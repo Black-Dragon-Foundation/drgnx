@@ -428,6 +428,10 @@ impl App {
         if let Some(x) = self.explorer.as_mut() {
             x.set_marks(&mut self.engine, &unsaved, &gone);
         }
+        // `history.pause` stops the history of files with the Clipboard
+        if let Some(history) = &self.history {
+            history.pause(self.pieces.paused());
+        }
         self.say_trouble();
         self.say_held();
         self.say_changed();

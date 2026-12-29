@@ -10,6 +10,8 @@ The undo of a file goes on after a save, a close and a restart. This page says w
   `<state>/text-history/files/<doc>/`.
 - A segment goes only after the pack is on the disk. A crash between the two gives each change one time: a reader joins
   the packs and the journal and takes each change once.
+- The owner reads the save points of the segments that stay too: when you type during a save, the save of a change is in
+  a later segment than the change.
 
 ## The owner
 
@@ -53,11 +55,18 @@ snapshots have the text: these cannot be cleaned. The text is a `hulda::Secret`,
 ## What is not kept
 
 - A private, denied or ignored file has no history. The history of a file that becomes private goes.
-- A secret inside a text (`stig::secret::content`) is masked, also when you typed it key by key. An undo stops there.
+- A secret inside a text (`stig::secret::content`) is masked, also when you typed it key by key over many saves. An undo
+  stops there.
 - A change above 1 MiB is named and not kept.
+- What was typed during a pause, saved while a file kept no history, or deleted by a command. The journal can give such
+  records again, so the owner writes what to leave out in `text-history/cuts`: a time, a file or folder, and why. A
+  reader and each new pack leave it out.
 
 A part that is not kept is a gap. An undo stops at a gap and says why. The older texts are not made from a chain that
 has a hole.
+
+The folder is in the state folder of drgnx, which the sandbox closes: no agent and no job in the sandbox reads it or
+writes it.
 
 ## Undo
 
@@ -75,5 +84,27 @@ has a hole.
 | `history.days` | 90 | changes older than this |
 | `history.limit-mib` | 256 | the oldest packs; one file takes a quarter at most |
 | `history.keep` | on | off: nothing new is kept |
+| `history.leave-out` | empty | files and folders (full paths) that keep nothing new |
+
+The file `gone` of a folder says why its oldest changes are gone: their age or the size limit. The words of the undo say
+which of the two.
 
 The packs are not compressed.
+
+## Crashes
+
+Each file of the folder is replaced whole (a temporary file and a rename). The next start removes what a crash left of a
+write.
+
+| A crash | What the next run has |
+|---|---|
+| while a pack is written | the old pack; the segments are still there |
+| after the pack, before the segments go | both; a reader takes each change once |
+| after the name of a folder, before its first pack | the folder; the next pack goes into it |
+| while segments go | the pack has all of them |
+| during a pause | the pause ends at the start |
+
+## Cost
+
+The history is never read on the UI thread: the thread that reads a file reads its history too, before the document
+shows. The test `measure_the_open_of_a_file_with_a_long_history` prints the time for 20,000 changes.

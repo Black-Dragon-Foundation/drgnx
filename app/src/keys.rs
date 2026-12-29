@@ -608,6 +608,7 @@ impl App {
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
             "edit.paste-older" => self.paste_older(b, os),
             "edit.yank-older" => self.yank_older(b, os),
+            i if i.starts_with("history.") => self.history_command(os, i),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

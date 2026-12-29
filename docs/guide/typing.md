@@ -95,7 +95,13 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
   made while it was closed, a pause, a change that was too large, a secret text, another branch of git, or the limit.
 - When the undo steps of a file take more than 64 MB of memory, the oldest ones go from memory. Your text stays.
 - drgnx keeps the changes of your files for 90 days and at most 256 MB (settings `history.days`, `history.limit-mib`).
-  `history.keep` off keeps nothing new. Private, denied and ignored files, and secret texts, are not kept.
+  `history.keep` off keeps nothing new. `history.leave-out` names files and folders, by their full path, that keep no
+  history: `history.leave-out = ["/srv/work/notes"]`. Private, denied and ignored files, and secret texts, are not
+  kept.
+- `history.pause` stops the history (and the Clipboard) until you run it again. Nothing that you type meanwhile is
+  kept, also when you save it after the pause.
+- `history.forget-file` and `history.forget-project` delete the older changes of one file or of the project. drgnx
+  asks first. The editor has no question window yet, so for now the history stays and a notice says so.
 
 ## Input methods
 

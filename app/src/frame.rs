@@ -159,7 +159,7 @@ pub struct App {
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
-    ask: Option<spurn::Ask>,
+    pub(crate) ask: Option<spurn::Ask>,
     /// The task that reads the open project's index; `opened` replaces it.
     _index: Index,
     /// The UI's one engine: the models below are its cells and lists, and `App` is their one writer.

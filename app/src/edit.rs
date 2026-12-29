@@ -54,6 +54,7 @@ fn end_words(end: &skjal::history::End) -> String {
         End::Secret => "This change has a secret text that is not kept.".to_owned(),
         End::TooLarge => "A change there was too large to keep.".to_owned(),
         End::Aged(days) => format!("Older changes are gone: {days} days."),
+        End::Full => "Older changes are gone: the history is at its size limit.".to_owned(),
         End::MoreOnDisk => "Older changes are in History.".to_owned(),
     }
 }

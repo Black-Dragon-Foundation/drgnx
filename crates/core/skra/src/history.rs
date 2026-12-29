@@ -185,11 +185,14 @@ impl Entry {
 }
 
 /// The committed entries of journal records: what a save wrote. Typing that no save wrote stays out.
+///
+/// The records of all segments go in, also of those that stay: the save of a step can be in a later segment than the
+/// step. Each entry knows whether its segment goes.
 #[derive(Default)]
 pub(crate) struct Committed {
-    done: Vec<Entry>,
+    done: Vec<(bool, Entry)>,
     /// Since the last save.
-    pending: Vec<Entry>,
+    pending: Vec<(bool, Entry)>,
     saving: Option<SavingNow>,
 }
 
@@ -216,25 +219,30 @@ fn holds(e: &Entry, id: EventId) -> bool {
 }
 
 impl Committed {
-    pub(crate) fn take(&mut self, record: Record) {
+    /// Takes a record; `goes`: its segment goes.
+    pub(crate) fn take(&mut self, record: Record, goes: bool) {
         match record {
-            Record::Step(s) => self.pending.push(Entry::Step(s)),
-            Record::Event(e) | Record::Applied(e) => self.pending.push(Entry::Other(e)),
+            Record::Step(s) => self.pending.push((goes, Entry::Step(s))),
+            Record::Event(e) | Record::Applied(e) => self.pending.push((goes, Entry::Other(e))),
             Record::Disk(d) => {
                 let branch = name_of(d.head.as_ref());
-                self.pending.push(Entry::Moved {
-                    time_ms: d.time_ms,
-                    hash: d.file,
-                    branch: branch.clone(),
-                });
-                self.pending.extend(d.step.map(Entry::Step));
+                self.pending.push((
+                    goes,
+                    Entry::Moved {
+                        time_ms: d.time_ms,
+                        hash: d.file,
+                        branch: branch.clone(),
+                    },
+                ));
+                self.pending.extend(d.step.map(|s| (goes, Entry::Step(s))));
                 if d.clean {
                     self.done.append(&mut self.pending);
-                    self.done.push(Entry::Saved {
+                    let saved = Entry::Saved {
                         time_ms: d.time_ms,
                         hash: d.file,
                         branch,
-                    });
+                    };
+                    self.done.push((goes, saved));
                 }
             }
             Record::Saving {
@@ -252,18 +260,19 @@ impl Committed {
                 });
             }
             Record::Saved { upto, .. } => {
-                let at = upto.and_then(|id| self.pending.iter().rposition(|e| holds(e, id)));
+                let at = upto.and_then(|id| self.pending.iter().rposition(|(_, e)| holds(e, id)));
                 if let Some(i) = at {
                     self.done.extend(self.pending.drain(..=i));
                 }
                 if let Some(saving) = self.saving.take()
                     && saving.upto == upto
                 {
-                    self.done.push(Entry::Saved {
+                    let saved = Entry::Saved {
                         time_ms: saving.time_ms,
                         hash: saving.hash,
                         branch: saving.branch,
-                    });
+                    };
+                    self.done.push((goes, saved));
                 }
             }
             // what was typed before it is in no later text
@@ -274,58 +283,159 @@ impl Committed {
                 ..
             } => {
                 self.pending.clear();
-                self.done.push(Entry::Base {
+                let base = Entry::Base {
                     time_ms,
                     hash,
                     branch: name_of(head.as_ref()),
-                });
+                };
+                self.done.push((goes, base));
             }
             Record::Whole(w) => {
                 self.pending.clear();
-                self.done.push(Entry::Base {
+                let base = Entry::Base {
                     time_ms: w.time_ms,
                     hash: w.hash,
                     branch: name_of(w.head.as_ref()),
-                });
+                };
+                self.done.push((goes, base));
             }
             _ => {}
         }
     }
 
+    /// The committed entries of the segments that go.
     pub(crate) fn done(self) -> Vec<Entry> {
         self.done
+            .into_iter()
+            .filter_map(|(goes, e)| goes.then_some(e))
+            .collect()
     }
 }
 
-/// Joins two lists of entries: what `later` has of `first` again is left out. A crash between the write of a pack and the
-/// removal of the segments leaves the same records in both.
-fn join(first: &mut Vec<Entry>, later: Vec<Entry>) {
-    let mut steps = HashSet::new();
-    let mut others: HashSet<Vec<u8>> = HashSet::new();
-    let key = |e: &Entry| {
-        let mut b = Vec::new();
-        e.put(&mut b);
-        b
+/// Joins lists of entries: what was added before is left out. A crash between the write of a pack and the removal of the
+/// segments leaves the same records in both.
+#[derive(Default)]
+struct Joined {
+    steps: HashSet<EventId>,
+    others: HashSet<Vec<u8>>,
+}
+
+impl Joined {
+    /// What `later` has that is new goes to the end of `into`.
+    fn add(&mut self, into: &mut Vec<Entry>, later: Vec<Entry>) {
+        for e in later {
+            let new = match &e {
+                Entry::Step(s) => self.steps.insert(s.first),
+                e => {
+                    let mut bytes = Vec::new();
+                    e.put(&mut bytes);
+                    self.others.insert(bytes)
+                }
+            };
+            if new {
+                into.push(e);
+            }
+        }
+    }
+}
+
+/// Why changes before the first one of a history are gone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Gone {
+    /// They were older than this many days.
+    Days(u64),
+    /// The history was at its size limit.
+    Size,
+}
+
+impl Gone {
+    fn word(self) -> String {
+        match self {
+            Gone::Days(days) => days.to_string(),
+            Gone::Size => "size".to_owned(),
+        }
+    }
+
+    fn of_word(word: &str) -> Option<Gone> {
+        match word {
+            "size" => Some(Gone::Size),
+            days => days.parse().ok().map(Gone::Days),
+        }
+    }
+}
+
+/// What is kept of nothing: what was made from `from` to `to`, in the files under `under` (empty: every file). One for
+/// each pause, for the last save of a file that keeps no history, and for what the user deleted. They are on the disk,
+/// because the journals can give their records in a later run.
+struct Cut {
+    from: u64,
+    /// `u64::MAX`: a pause that goes on.
+    to: u64,
+    why: Why,
+    under: PathBuf,
+}
+
+impl Cut {
+    fn holds(&self, path: &Path, time_ms: u64) -> bool {
+        (self.under.as_os_str().is_empty() || path.starts_with(&self.under))
+            && (self.from..=self.to).contains(&time_ms)
+    }
+}
+
+fn cuts_in(b: &saman::Blocking, dir: &Path) -> villa::Result<Vec<Cut>> {
+    let bytes = match eitri::fs::read_capped(b, dir.join(CUTS), MOST) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
     };
-    for e in first.iter() {
-        match e {
-            Entry::Step(s) => {
-                steps.insert(s.first);
-            }
-            e => {
-                others.insert(key(e));
-            }
-        }
+    let mut at = 0;
+    let mut cuts = Vec::new();
+    while let Some((payload, n)) = unframe(&bytes[at..]) {
+        let mut r = Reader::new(payload);
+        let cut = (|| {
+            Some(Cut {
+                from: r.var()?,
+                to: r.var()?,
+                why: Why::of_wire(r.u8()?)?,
+                under: PathBuf::from(
+                    <std::ffi::OsString as std::os::unix::ffi::OsStringExt>::from_vec(r.bytes()?),
+                ),
+            })
+        })();
+        let Some(cut) = cut else { break };
+        cuts.push(cut);
+        at += n;
     }
-    for e in later {
-        let new = match &e {
-            Entry::Step(s) => steps.insert(s.first),
-            e => others.insert(key(e)),
-        };
-        if new {
-            first.push(e);
+    Ok(cuts)
+}
+
+/// `entries` of the file `path` without the text that `cuts` name. A gap stands where text is left out; `before`: the
+/// history has text before the first entry, so also a gap at the start says something.
+fn cut(cuts: &[Cut], path: &Path, entries: Vec<Entry>, before: bool) -> Vec<Entry> {
+    let mut out: Vec<Entry> = Vec::with_capacity(entries.len());
+    let mut left = None;
+    let mut text = before;
+    for e in entries {
+        let held = matches!(e, Entry::Step(_) | Entry::Other(_));
+        let hit = cuts.iter().find(|c| held && c.holds(path, e.time_ms()));
+        if let Some(cut) = hit {
+            left = Some((e.time_ms(), cut.why));
+            continue;
         }
+        if let Some((time_ms, why)) = left.take()
+            && text
+        {
+            out.push(Entry::Gap { time_ms, why });
+        }
+        text |= held;
+        out.push(e);
     }
+    if let Some((time_ms, why)) = left
+        && text
+    {
+        out.push(Entry::Gap { time_ms, why });
+    }
+    out
 }
 
 /// The limits of the history on the disk.
@@ -374,6 +484,10 @@ enum Job {
     ForgetFile(PathBuf, mpsc::Sender<bool>),
     ForgetUnder(PathBuf, mpsc::Sender<bool>),
     Renamed(PathBuf, PathBuf, mpsc::Sender<bool>),
+    /// Whether the history pauses, and since when.
+    Pause(bool, u64),
+    /// The file was saved.
+    Saved(PathBuf),
     Limits(Limits),
     Rule(Rule),
     End,
@@ -437,9 +551,11 @@ impl History {
                 limits,
                 rule: Box::new(|_| None),
                 shared: seen,
+                cuts: Vec::new(),
+                cuts_unsaved: false,
             };
             if lock.is_some() {
-                owner.sweep(b);
+                owner.open(b);
             }
             while let Ok(job) = saman::recv(b, &todo) {
                 if !owner.run(b, job) {
@@ -464,9 +580,17 @@ impl History {
         saman::lock(&self.shared.trouble).clone()
     }
 
-    /// Pauses the history until the program ends, or goes on: what is saved meanwhile is a gap.
+    /// Pauses the history until the program ends, or goes on: nothing is kept of what is typed meanwhile.
     pub fn pause(&self, paused: bool) {
-        self.shared.paused.store(paused, Ordering::Release);
+        if self.shared.paused.swap(paused, Ordering::AcqRel) != paused {
+            drop(self.shared.jobs.send(Job::Pause(paused, now_ms())));
+        }
+    }
+
+    /// The file `path` was saved: with a rule that keeps nothing of it, nothing that was typed up to now is kept, also
+    /// when its segment is given later.
+    pub(crate) fn saved(&self, path: &Path) {
+        drop(self.shared.jobs.send(Job::Saved(path.to_owned())));
     }
 
     pub fn paused(&self) -> bool {
@@ -500,13 +624,13 @@ impl History {
             .unwrap_or_default()
     }
 
-    /// Removes the history of the file `path`.
+    /// Removes the history of the file `path`; nothing that was typed in it up to now comes back from a journal.
     pub fn forget_file(&self, b: &saman::Blocking, path: &Path) -> bool {
         self.ask(b, |t| Job::ForgetFile(path.to_owned(), t))
             .unwrap_or(false)
     }
 
-    /// Removes the histories of the files under `root`.
+    /// [`History::forget_file`] for every file under `root`.
     pub fn forget_project(&self, b: &saman::Blocking, root: &Path) -> bool {
         self.ask(b, |t| Job::ForgetUnder(root.to_owned(), t))
             .unwrap_or(false)
@@ -528,12 +652,12 @@ impl History {
     }
 
     /// The history of the file `path`, the oldest first: what the packs have, and what the journal under `journals` has
-    /// of saved text. With it, how many days the history keeps, when changes before the first one were removed.
+    /// of saved text. With it, why changes before the first one are gone, when they were removed.
     pub fn read(
         &self,
         b: &saman::Blocking,
         path: &Path,
-    ) -> villa::Result<(Vec<Entry>, Option<u64>)> {
+    ) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
         read(b, &self.shared.dir, &self.shared.journals, path)
     }
 
@@ -555,7 +679,7 @@ pub fn read_for(
     b: &saman::Blocking,
     journals: &Path,
     path: &Path,
-) -> Option<villa::Result<(Vec<Entry>, Option<u64>)>> {
+) -> Option<villa::Result<(Vec<Entry>, Option<Gone>)>> {
     of_journals(journals).map(|history| history.read(b, path))
 }
 
@@ -565,26 +689,48 @@ pub fn read(
     dir: &Path,
     journals: &Path,
     path: &Path,
-) -> villa::Result<(Vec<Entry>, Option<u64>)> {
+) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
     let doc = crate::journal::doc_id_of(path);
     let folder = dir.join("files").join(format!("{:016x}", doc.0));
+    let mut joined = Joined::default();
     let mut entries = Vec::new();
     for (_, pack) in packs_in(b, &folder)? {
-        join(&mut entries, pack_entries(b, &pack)?);
+        joined.add(&mut entries, pack_entries(b, &pack)?);
     }
     let mut committed = Committed::default();
     for record in crate::journal::records_of(b, journals, doc, |_| true)? {
-        committed.take(record);
+        committed.take(record, true);
     }
-    join(&mut entries, committed.done());
+    let mut later = Vec::new();
+    joined.add(&mut later, committed.done());
+    let mut later = cut(&cuts_in(b, dir)?, path, later, !entries.is_empty());
+    said_once(&entries, &mut later);
+    entries.extend(later);
     let gone = match eitri::fs::read_to_string(b, folder.join(GONE)) {
-        Ok(days) => days.trim().parse().ok(),
+        Ok(word) => Gone::of_word(word.trim()),
         Err(_) => None,
     };
     Ok((entries, gone))
 }
 
+/// One gap says a time once: `new` follows `old`.
+fn said_once(old: &[Entry], new: &mut Vec<Entry>) {
+    let said = old
+        .iter()
+        .rev()
+        .find(|e| !matches!(e, Entry::Saved { .. }))
+        .and_then(|e| match e {
+            Entry::Gap { why, .. } => Some(*why),
+            _ => None,
+        });
+    if matches!(new.first(), Some(Entry::Gap { why, .. }) if said == Some(*why)) {
+        new.remove(0);
+    }
+}
+
 const GONE: &str = "gone";
+/// The file of the cuts, beside `files`.
+const CUTS: &str = "cuts";
 /// The file that says which file a folder is the history of.
 const NAME: &str = "path";
 const PACK: &str = ".pack";
@@ -648,17 +794,17 @@ fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// A file of the history is replaced whole, for the user only: a crash leaves the old bytes or the new ones.
+fn put_file(b: &saman::Blocking, path: &Path, bytes: &[u8]) -> villa::Result<()> {
+    Ok(eitri::replace_file_mode(b, path, bytes, 0o600)?)
+}
+
 fn write_pack(b: &saman::Blocking, path: &Path, entries: &[Entry]) -> villa::Result<()> {
     let mut bytes = Vec::new();
     for e in entries {
         e.put(&mut bytes);
     }
-    eitri::fs::write(b, path, bytes)?;
-    Ok(eitri::fs::set_permissions(
-        b,
-        path,
-        Permissions::from_mode(0o600),
-    )?)
+    put_file(b, path, &bytes)
 }
 
 /// The places of the secret characters in the text after the entries, as ranges of characters.
@@ -670,17 +816,6 @@ struct Masker {
 }
 
 impl Masker {
-    fn of(entries: &[Entry]) -> Masker {
-        let mut m = Masker { at: Vec::new() };
-        for e in entries {
-            if let Entry::Step(s) = e {
-                let secret: Vec<bool> = s.edits.iter().map(|e| e.secret.1).collect();
-                m.follow(&s.edits, &secret);
-            }
-        }
-        m
-    }
-
     fn holds(&self, at: usize) -> bool {
         self.at.iter().any(|(from, to)| (*from..*to).contains(&at))
     }
@@ -770,32 +905,36 @@ fn typed(entries: &[Entry], run: &[usize]) -> String {
         .collect()
 }
 
-/// Masks the secrets of `new`, which follow `old`. A step that is too large becomes a gap.
-fn masked(old: &[Entry], mut new: Vec<Entry>) -> Vec<Entry> {
-    let secret_runs: HashSet<usize> = runs(&new)
+/// Masks the secrets of `new`, which follow `old`; `old` too, when a secret is complete only with `new`. A step of
+/// `new` that is too large becomes a gap. Whether `old` changed comes first.
+fn masked(old: Vec<Entry>, new: Vec<Entry>) -> (bool, Vec<Entry>, Vec<Entry>) {
+    let before = old.clone();
+    let at = old.len();
+    let mut all = old;
+    all.extend(new);
+    let secret =
+        |i: &usize| matches!(&all[*i], Entry::Step(s) if s.edits.iter().any(|e| e.secret.1));
+    let secret_runs: HashSet<usize> = runs(&all)
         .into_iter()
-        .filter(|run| stig::secret::content(typed(&new, run).as_bytes()))
+        .filter(|run| run.iter().any(secret) || stig::secret::content(typed(&all, run).as_bytes()))
         .flatten()
         .collect();
-    let mut masker = Masker::of(old);
-    for (i, e) in new.iter_mut().enumerate() {
+    let mut masker = Masker { at: Vec::new() };
+    for (i, e) in all.iter_mut().enumerate() {
         let Entry::Step(s) = e else {
             continue;
         };
         masker.step(s, secret_runs.contains(&i));
-        if s.edits
-            .iter()
-            .map(|e| e.del.len() + e.ins.len())
-            .sum::<usize>()
-            > CHANGE_BYTES
-        {
+        let bytes: usize = s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum();
+        if i >= at && bytes > CHANGE_BYTES {
             *e = Entry::Gap {
                 time_ms: s.time_ms,
                 why: Why::TooLarge,
             };
         }
     }
-    new
+    let new = all.split_off(at);
+    (all != before, all, new)
 }
 
 struct Owner {
@@ -803,9 +942,72 @@ struct Owner {
     limits: Limits,
     rule: Rule,
     shared: Arc<Shared>,
+    cuts: Vec<Cut>,
+    /// The last write of the cuts failed.
+    cuts_unsaved: bool,
 }
 
 impl Owner {
+    /// What a run before this one left: a pause that was open ends now, and what a crash left of a write goes.
+    fn open(&mut self, b: &saman::Blocking) {
+        match cuts_in(b, &self.dir) {
+            Ok(cuts) => self.cuts = cuts,
+            Err(e) => self.said(&Err(e)),
+        }
+        if self.end_pauses(now_ms()) {
+            self.save_cuts(b);
+        }
+        let mut folders = vec![self.dir.clone()];
+        folders.extend(self.files(b).into_iter().map(|(folder, _)| folder));
+        for folder in folders {
+            let swept = eitri::sweep_temps(b, &folder).map(drop);
+            self.said(&swept.map_err(villa::Error::from));
+        }
+        self.sweep(b);
+    }
+
+    fn end_pauses(&mut self, now: u64) -> bool {
+        let mut some = false;
+        for cut in self.cuts.iter_mut().filter(|c| c.to == u64::MAX) {
+            cut.to = now;
+            some = true;
+        }
+        some
+    }
+
+    fn save_cuts(&mut self, b: &saman::Blocking) {
+        let mut bytes = Vec::new();
+        for cut in &self.cuts {
+            let mut p = Vec::new();
+            put_var(&mut p, cut.from);
+            put_var(&mut p, cut.to);
+            p.push(cut.why.wire());
+            put_bytes(
+                &mut p,
+                std::os::unix::ffi::OsStrExt::as_bytes(cut.under.as_os_str()),
+            );
+            frame(&p, &mut bytes);
+        }
+        let wrote = put_file(b, &self.dir.join(CUTS), &bytes);
+        self.cuts_unsaved = wrote.is_err();
+        self.said(&wrote);
+    }
+
+    /// Nothing that was made up to now in the files under `under` is kept.
+    fn cut_up_to_now(&mut self, b: &saman::Blocking, why: Why, under: PathBuf) {
+        let now = now_ms();
+        let old = now.saturating_sub(self.limits.days.saturating_mul(86_400_000));
+        self.cuts
+            .retain(|c| c.to >= old && !(c.from == 0 && c.why == why && c.under == under));
+        self.cuts.push(Cut {
+            from: 0,
+            to: now,
+            why,
+            under,
+        });
+        self.save_cuts(b);
+    }
+
     fn run(&mut self, b: &saman::Blocking, job: Job) -> bool {
         let kept = self.shared.kept.load(Ordering::Acquire);
         match job {
@@ -825,21 +1027,49 @@ impl Owner {
                 drop(tell.send(out));
             }
             Job::ForgetFile(path, tell) => {
-                let done = kept && self.remove(b, &self.folder(&path)).is_ok();
+                let done = kept && {
+                    let gone = self.remove(b, &self.folder(&path)).is_ok();
+                    self.cut_up_to_now(b, Why::Off, path);
+                    gone && !self.cuts_unsaved
+                };
                 tell.send(done).unwrap_or_default();
             }
             Job::ForgetUnder(root, tell) => {
-                let mut done = kept;
-                for (folder, path) in self.files(b) {
-                    if kept && path.is_some_and(|p| p.starts_with(&root)) {
-                        done &= self.remove(b, &folder).is_ok();
+                let done = kept && {
+                    let mut gone = true;
+                    for (folder, path) in self.files(b) {
+                        if path.is_some_and(|p| p.starts_with(&root)) {
+                            gone &= self.remove(b, &folder).is_ok();
+                        }
                     }
-                }
+                    self.cut_up_to_now(b, Why::Off, root);
+                    gone && !self.cuts_unsaved
+                };
                 tell.send(done).unwrap_or_default();
             }
             Job::Renamed(from, to, tell) => {
                 let done = kept && self.renamed(b, &from, &to).is_ok();
                 tell.send(done).unwrap_or_default();
+            }
+            Job::Pause(on, at) => {
+                if kept {
+                    if !on {
+                        self.end_pauses(at);
+                    } else if !self.cuts.iter().any(|c| c.to == u64::MAX) {
+                        self.cuts.push(Cut {
+                            from: at,
+                            to: u64::MAX,
+                            why: Why::Paused,
+                            under: PathBuf::new(),
+                        });
+                    }
+                    self.save_cuts(b);
+                }
+            }
+            Job::Saved(path) => {
+                if kept && let Some(why) = (self.rule)(&path) {
+                    self.cut_up_to_now(b, why, path);
+                }
             }
             Job::Limits(limits) => {
                 self.limits = limits;
@@ -895,9 +1125,16 @@ impl Owner {
         let Some(path) = path else {
             return Ok(());
         };
-        let why = if self.shared.paused.load(Ordering::Acquire) {
-            Some(Why::Paused)
-        } else if secret {
+        // what a cut names must not come back in a later run: without the cuts on the disk the segments stay
+        if self.cuts_unsaved {
+            self.save_cuts(b);
+            if self.cuts_unsaved {
+                return Err(villa::Error::io(
+                    "the history cannot write what it must not keep",
+                ));
+            }
+        }
+        let why = if secret {
             Some(Why::Secret)
         } else {
             (self.rule)(&path)
@@ -907,37 +1144,50 @@ impl Owner {
             Some((no, pack)) => (*no, pack_entries(b, pack)?),
             None => (1, Vec::new()),
         };
-        let mut all = last.clone();
-        join(&mut all, entries);
-        let mut new = all.split_off(last.len());
-        if let Some(why) = why {
-            // nothing of the time is kept, and the list says so once
-            let time_ms = new.last().map_or_else(now_ms, Entry::time_ms);
-            let said = matches!(last.last(), Some(Entry::Gap { why: w, .. }) if *w == why);
-            new = if new.is_empty() || said || packs.is_empty() {
-                Vec::new()
-            } else {
-                vec![Entry::Gap { time_ms, why }]
-            };
-        }
-        if new.is_empty() {
+        let mut joined = Joined::default();
+        let mut old = Vec::new();
+        joined.add(&mut old, last);
+        let mut new = Vec::new();
+        joined.add(&mut new, entries);
+        // before anything is left out: what is new can complete a secret whose start is in the pack
+        let (masked_old, mut pack, mut new) = masked(old, new);
+        new = match why {
+            // nothing of the time is kept, and the list says so
+            Some(why) => new
+                .last()
+                .map(|e| Entry::Gap {
+                    time_ms: e.time_ms(),
+                    why,
+                })
+                .into_iter()
+                .collect(),
+            None => cut(&self.cuts, &path, new, !packs.is_empty()),
+        };
+        said_once(&pack, &mut new);
+        // a history begins with text
+        let text = |e: &Entry| matches!(e, Entry::Step(_) | Entry::Other(_));
+        let adds = !(new.is_empty() || packs.is_empty() && !new.iter().any(text));
+        if !adds && !masked_old {
             return Ok(());
         }
-        let new = masked(&last, new);
         eitri::fs::create_dir_all(b, &folder)?;
         eitri::fs::set_permissions(b, &folder, Permissions::from_mode(0o700))?;
-        eitri::fs::write(
+        put_file(
             b,
-            folder.join(NAME),
+            &folder.join(NAME),
             std::os::unix::ffi::OsStrExt::as_bytes(path.as_os_str()),
         )?;
-        let mut pack = last;
         let size: usize = pack.iter().chain(&new).map(size_of_entry).sum();
-        if size as u64 > self.limits.pack && !pack.is_empty() {
+        if adds && size as u64 > self.limits.pack && !pack.is_empty() {
+            if masked_old {
+                write_pack(b, &folder.join(format!("{no:06}{PACK}")), &pack)?;
+            }
             no += 1;
             pack = Vec::new();
         }
-        pack.extend(new);
+        if adds {
+            pack.extend(new);
+        }
         write_pack(b, &folder.join(format!("{no:06}{PACK}")), &pack)?;
         self.limit_file(b, &folder)?;
         self.limit_all(b)
@@ -958,7 +1208,12 @@ impl Owner {
             if !aged && total <= self.limits.total / 4 {
                 break;
             }
-            eitri::fs::write(b, folder.join(GONE), self.limits.days.to_string())?;
+            let gone = if aged {
+                Gone::Days(self.limits.days)
+            } else {
+                Gone::Size
+            };
+            put_file(b, &folder.join(GONE), gone.word().as_bytes())?;
             eitri::fs::remove_file(b, pack)?;
             total -= size;
         }
@@ -981,7 +1236,7 @@ impl Owner {
             if total <= self.limits.total {
                 break;
             }
-            eitri::fs::write(b, folder.join(GONE), self.limits.days.to_string())?;
+            put_file(b, &folder.join(GONE), Gone::Size.word().as_bytes())?;
             eitri::fs::remove_file(b, &pack)?;
             total -= size;
         }
@@ -1024,12 +1279,11 @@ impl Owner {
             eitri::fs::rename(b, &new, aside)?;
         }
         eitri::fs::rename(b, &old, &new)?;
-        eitri::fs::write(
+        put_file(
             b,
-            new.join(NAME),
+            &new.join(NAME),
             std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()),
-        )?;
-        Ok(())
+        )
     }
 }
 

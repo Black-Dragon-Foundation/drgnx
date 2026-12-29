@@ -254,6 +254,37 @@ fn the_list_of_changes_gives_the_text_before_each_one() {
     .unwrap();
 }
 
+/// The cost of a long history (docs/develop/history.md, "Cost"): the read is on the thread that reads the file, never on
+/// the UI thread. The numbers are printed, not asserted: a runner's load changes them.
+#[test]
+fn measure_the_open_of_a_file_with_a_long_history() {
+    saman::entry(|b| {
+        let (mut ed, mut d) = Editor::new(b, "");
+        for i in 0..20_000 {
+            ed.type_end(b, &mut d, "a");
+            if i % 500 == 499 {
+                ed.save(b, &mut d);
+            }
+        }
+        ed.save(b, &mut d);
+        let lap = stund::Lap::start();
+        let list = Timeline::read(b, &ed.history, &ed.path).expect("the list");
+        let read = lap.secs();
+        let lap = stund::Lap::start();
+        let d = ed.restart(b, d);
+        let open = lap.secs();
+        annall::cli_out(&format!(
+            "a history of {} changes: the list in {read:.3} s, the open of the file in {open:.3} s",
+            list.changes.len()
+        ))
+        .expect("the numbers");
+        assert_eq!(list.changes.len(), 20_000);
+        assert_eq!(text(&d).len(), 20_000);
+        ed.history.end(b);
+    })
+    .unwrap();
+}
+
 #[derive(Clone, Debug)]
 enum Act {
     Type(u8),

@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use skra::history::{Entry, History, MASK};
+use skra::history::{Entry, Gone, History, MASK};
 use skra::{EventId, Made, Step, StepEdit, StepKind, WriterId};
 use vefr::Edit;
 
@@ -47,16 +47,16 @@ pub struct Timeline {
     pub changes: Vec<Change>,
     /// For each gap: how many changes are before it.
     pub gaps: Vec<usize>,
-    /// Older changes were removed: how many days the history keeps.
-    pub aged: Option<u64>,
+    /// Older changes were removed, and why.
+    pub gone: Option<Gone>,
 }
 
 impl Timeline {
     /// The history of the file `path`.
     pub fn read(b: &saman::Blocking, history: &History, path: &Path) -> villa::Result<Timeline> {
-        let (entries, aged) = history.read(b, path)?;
+        let (entries, gone) = history.read(b, path)?;
         let mut out = Timeline {
-            aged,
+            gone,
             ..Timeline::default()
         };
         let mut branch = None;

@@ -945,6 +945,10 @@ impl Journal {
             }
             return self.forget(b, s);
         }
+        // before the next key can end this call: what the history must not keep of this save
+        if let (Some(history), Some(path), true) = (&history, &s.path, s.saved) {
+            history.saved(path);
+        }
         let mut s = s;
         let mut secret = false;
         {
@@ -1387,8 +1391,8 @@ impl Journal {
         remove_in(b, &self.dir, goes)
     }
 
-    /// Gives `history` the records of the segments that `goes` picks, as those of the file `path`. False when they are
-    /// not on the disk there.
+    /// Gives `history` the committed entries of the segments that `goes` picks, as those of the file `path`. False when
+    /// they are not on the disk there.
     fn give(
         &self,
         b: &saman::Blocking,
@@ -1400,12 +1404,10 @@ impl Journal {
         let mut committed = crate::history::Committed::default();
         let mut some = false;
         for num in segments_in(b, &self.dir)? {
-            if !goes(num) {
-                continue;
-            }
+            // those that stay too: the save of a step can be there
             for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
-                some = true;
-                committed.take(item?.1);
+                some |= goes(num);
+                committed.take(item?.1, goes(num));
             }
         }
         if !some {
