@@ -267,7 +267,6 @@ them are never trusted as a whole. The change counts at once. An agent cannot ca
 `agents/trust-folder` to every connection but yours. A file that the hub cannot read stays as it is, and the change is
 refused with the reason.
 
-## Running a scripted session
 ## The list of agents
 
 drgnx keeps a list of the agents of a project: those that run, those that ended and those of other programs that are

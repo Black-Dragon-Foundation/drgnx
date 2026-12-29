@@ -132,6 +132,7 @@ impl Store {
             _ => Ok(()),
         }
     }
+
     /// The entries written so far, in index order (a later line for an index replaces the earlier one: an entry that
     /// changed after it was written is appended again as its revision; a line that does not parse, a torn one or a
     /// blank one, is skipped).

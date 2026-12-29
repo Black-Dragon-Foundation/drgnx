@@ -467,6 +467,7 @@ impl Settings {
         }
         all
     }
+
     /// The chain of a gateway profile kind (`ai.agent-gateway-chain`): its provider, with the profile's model;
     /// `claude-openrouter` (and `codex-openrouter`, a gateway Codex's, which needs a step that speaks the Responses
     /// API) without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's
