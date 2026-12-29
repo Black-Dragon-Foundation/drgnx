@@ -571,29 +571,29 @@ impl App {
     }
 
     /// The hub's WORD on the file of DOC, whose text a choice is about to take: a normal file's text is kept and the choice
-    /// is made; else the strip asks the user first.
-    pub(crate) fn loses_told(&mut self, doc: DocId, word: Option<Privacy>) {
+    /// is made; else the strip asks the user first. Whether the window shows something else now: a choice that goes on
+    /// shows nothing before its job ends, which says it itself, so no frame shows its text half taken.
+    pub(crate) fn loses_told(&mut self, doc: DocId, word: Option<Privacy>) -> bool {
         let asked = self.changed.losing.get(&doc).filter(|l| l.warns.is_none());
         let Some(mut losing) = asked.cloned() else {
-            return;
+            return false;
         };
         // the question of the file is another one now, or is gone
         if self.file_ask(doc) != Some(losing.ask) || self.text_at(&losing.path) != Some(doc) {
             self.changed.losing.remove(&doc);
-            return;
+            return false;
         }
         match word {
             Some(Privacy::Normal) => {
                 self.changed.losing.remove(&doc);
                 let (os, tab, choice) = (losing.window, losing.tab, losing.choice);
                 let path = losing.path.clone();
-                match self.choose_text(&path, doc, losing.ask, choice, Some(losing)) {
-                    Ok(()) => self.keys_to(os, Some(tab)),
-                    Err(e) => {
-                        self.command_failed(choice.command(), &e);
-                    }
+                if let Err(e) = self.choose_text(&path, doc, losing.ask, choice, Some(losing)) {
+                    self.command_failed(choice.command(), &e);
+                    return true;
                 }
-                self.all_dirty();
+                self.keys_to(os, Some(tab));
+                false
             }
             word => {
                 losing.warns = Some(match word {
@@ -601,6 +601,7 @@ impl App {
                     _ => Unkept::NotKnown,
                 });
                 self.ask_once_more(doc, losing);
+                true
             }
         }
     }
