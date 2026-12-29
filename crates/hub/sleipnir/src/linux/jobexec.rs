@@ -27,6 +27,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+mod relay;
+
 /// The spec's file name in the attempt's folder.
 pub const SPEC: &str = "job.json";
 /// The attempt's record, which `serve` writes.
@@ -103,6 +105,10 @@ pub struct JobExec {
     /// (which starts it), and unmounts them when the command has ended. None: `argv` runs the container itself.
     #[serde(default)]
     pub own: Option<OwnStart>,
+    /// A debug job: the command's stdin and stdout are the debug stream ([`relay`]), and the progress guard is off
+    /// (a job that waits at a breakpoint uses no CPU and writes nothing).
+    #[serde(default)]
+    pub debug: bool,
 }
 
 /// A container that starts after the runner's own mounts of its layers.
@@ -142,6 +148,23 @@ pub fn container_start(
             mounts,
         }),
     ))
+}
+
+/// Makes the command line of [`container_start`] keep its stdin open (`-i`), for a debug job: `run` and `create` take it,
+/// and `start -a` of a container with layers of the runner's own too.
+pub fn interactive(argv: &mut Vec<String>, own: Option<&mut OwnStart>) {
+    let after = |words: &mut Vec<String>, word: &str| {
+        if let Some(i) = words.iter().position(|w| w == word) {
+            words.insert(i + 1, "-i".into());
+        }
+    };
+    match own {
+        None => after(argv, "run"),
+        Some(o) => {
+            after(&mut o.create, "create");
+            after(argv, "-a");
+        }
+    }
 }
 
 /// What the job helper serves the job: `sleipnir job-helper` in the job's own service, ended with job-exec.
@@ -820,13 +843,18 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
             args: spec.argv[1..].iter().map(Into::into).collect(),
             env: jord::tool::tool_env(b, &env),
             cwd: spec.cwd.clone(),
-            stdin_null: true,
+            stdin_null: !spec.debug,
             pass_fds: vec![],
             new_session: false,
         };
-        // the unit's stdout and stderr are the attempt's log: the job writes to them as they are
+        // the unit's stdout and stderr are the attempt's log: the job writes to them as they are. A debug job's stdout is
+        // the stream's
         let opts = draugr::Opts {
-            stdout: draugr::Redirect::Inherit,
+            stdout: if spec.debug {
+                draugr::Redirect::Pipe
+            } else {
+                draugr::Redirect::Inherit
+            },
             stderr: draugr::Redirect::Inherit,
             ..draugr::Opts::default()
         };
@@ -837,12 +865,32 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                 .map_err(|e| format!("the container's own mounts: {e}")),
             None => Ok(()),
         };
-        let spawned = made.and_then(|()| {
-            draugr::spawn_direct(b, &job, &opts).map_err(|e| format!("{}: {e}", spec.argv[0]))
+        // `serve` listens before it starts the job: a stream that cannot be joined starts no command
+        let socket = match spec.debug {
+            true => relay::connect(b, dir)
+                .map(Some)
+                .map_err(|e| format!("the debug stream: {e}")),
+            false => Ok(None),
+        };
+        let spawned = made.and(socket).and_then(|socket| {
+            draugr::spawn_direct(b, &job, &opts)
+                .map(|child| (child, socket))
+                .map_err(|e| format!("{}: {e}", spec.argv[0]))
         });
         match spawned {
             Err(e) => seen.setup = Some(e),
-            Ok(mut child) => {
+            Ok((mut child, socket)) => {
+                let stream = match (socket, child.stdin.take(), child.stdout.take()) {
+                    (Some(s), Some(i), Some(o)) => match relay::Relay::start(dir, s, i, o) {
+                        Ok(r) => Some(r),
+                        Err(e) => {
+                            seen.setup = Some(format!("the debug stream: {e}"));
+                            drop(child.kill());
+                            None
+                        }
+                    },
+                    _ => None,
+                };
                 // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder
                 // (the scheduler's kill reason) and a write of the slice's `memory.events` (a limit counted); the three
                 // bounds that have no event are in `jobwait`
@@ -946,6 +994,9 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                         None => stund::sleep_blocking(within.min(jobwait::NO_PIDFD_EVERY)),
                     }
                 }
+                if let Some(s) = stream {
+                    s.finish(b);
+                }
             }
         }
     }
@@ -1047,10 +1098,11 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
 /// The progress guard's limits for SPEC: its stall and silent limits or the defaults; the wall is its time box (the
 /// timeout above ends it first, as `timeout`).
 fn guard_limits(spec: &JobExec) -> GuardLimits {
+    let off = spec.debug.then_some(u64::from(u32::MAX));
     GuardLimits {
-        stall_s: spec.stall_s.unwrap_or(progress::STALL_S),
-        silent_s: spec.silent_s.unwrap_or(progress::SILENT_S),
-        cpu_s: spec.cpu_s,
+        stall_s: off.or(spec.stall_s).unwrap_or(progress::STALL_S),
+        silent_s: off.or(spec.silent_s).unwrap_or(progress::SILENT_S),
+        cpu_s: spec.cpu_s.filter(|_| !spec.debug),
         cpu_runs: spec.cpu_runs,
         ..GuardLimits::defaults(spec.timeout_s.max(1))
     }
@@ -1378,6 +1430,7 @@ mod tests {
             cache_stats: None,
             no_trace: None,
             own: None,
+            debug: false,
         }
     }
 

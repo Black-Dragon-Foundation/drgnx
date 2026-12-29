@@ -1059,6 +1059,13 @@ impl skyggna::host::Host for Front {
             annall::done(self.jobs().stop(id).await, "debug_hub");
         })
     }
+    fn debug_job<'a>(
+        &'a self,
+        caller: &'a stofn::caller::Caller,
+        ask: skyggna::host::DebugJobAsk,
+    ) -> Boxed<'a, villa::Result<String>> {
+        Box::pin(self.runner_jobs.start_debug(caller, ask))
+    }
     fn history(&self) -> Arc<dyn skyggna::host::History> {
         Arc::new(Steps(laekr::streams::service_of(self)))
     }

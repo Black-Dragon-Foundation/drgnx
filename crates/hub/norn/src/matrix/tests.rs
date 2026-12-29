@@ -69,7 +69,7 @@ fn balanced_is_the_mockups_table() {
     ];
     // the table above is the 41 rows before the two UI rows, which have their own test
     assert_eq!(p.cells.len(), Action::ALL.len() * 3);
-    assert_eq!(Action::ALL.len(), 41 + 2);
+    assert_eq!(Action::ALL.len(), 41 + 3);
     for (a, vs) in rows {
         for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
             .into_iter()
@@ -119,7 +119,7 @@ fn browser_rows_per_preset() {
             assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
         }
     }
-    assert_eq!(Action::ALL.len(), 43);
+    assert_eq!(Action::ALL.len(), 44);
     let at = |a| Action::ALL.iter().position(|x| *x == a).unwrap();
     assert_eq!(
         (at(Browser), at(BrowserWeb), at(BrowserPrivate)),
@@ -711,7 +711,10 @@ fn debug_rows_per_preset() {
     use Action::*;
     use Preset::*;
     use Verdict::*;
-    let table: [(Action, Preset, [Verdict; 3]); 15] = [
+    let table: [(Action, Preset, [Verdict; 3]); 18] = [
+        (DebugRun, Cautious, [Ask, Ask, Ask]),
+        (DebugRun, Balanced, [Ask, Ask, Ask]),
+        (DebugRun, Autonomous, [Allow, Allow, Ask]),
         (DebugRead, Cautious, [Ask, Ask, Ask]),
         (DebugRead, Balanced, [Allow, Allow, Allow]),
         (DebugRead, Autonomous, [Allow, Allow, Allow]),
@@ -745,6 +748,7 @@ fn debug_rows_per_preset() {
         (DebugFork, "debug.fork"),
         (DebugLiveEval, "debug.live-eval"),
         (DebugDrive, "debug.drive"),
+        (DebugRun, "debug.run"),
     ] {
         assert_eq!(Action::from_id(id), Some(a));
     }
@@ -811,7 +815,7 @@ const MUST_NEVER: [Action; 3] = [
 ];
 
 /// What an outside agent gets at most as an Ask (a card), written out here as the design lists it.
-const MUST_ASK: [Action; 25] = [
+const MUST_ASK: [Action; 26] = [
     Action::UiRun,
     Action::JobMove,
     Action::JobForce,
@@ -837,6 +841,7 @@ const MUST_ASK: [Action; 25] = [
     Action::DebugFork,
     Action::DebugLiveEval,
     Action::DebugDrive,
+    Action::DebugRun,
 ];
 
 /// Every column a layer can name for an agent: the three roles, a named agent's and a provider's.

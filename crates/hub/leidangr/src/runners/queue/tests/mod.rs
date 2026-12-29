@@ -1440,6 +1440,27 @@ fn ptrace_is_offered_only_on_mine_for_its_project() {
     .unwrap();
 }
 
+// [D] pure: a debug start asks this before it makes a job: the user's opt-in for `ptrace` counts only for its project
+#[test]
+fn a_debug_start_knows_whether_ptrace_is_turned_on() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_d, q) = feature_queue(b, &["podman"], &["ptrace"], "drgnx");
+            let asked = async |project: &str| {
+                q.opted_in(Feature::Ptrace, &ProjectId::from(project))
+                    .await
+                    .unwrap()
+            };
+            assert!(!asked("drgnx").await, "not turned on");
+            enable(&q, &[(Feature::Ptrace, "other")]);
+            assert!(!asked("drgnx").await, "another project's");
+            enable(&q, &[(Feature::Ptrace, "drgnx")]);
+            assert!(asked("drgnx").await);
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a Mac whose last `ready` said it ran on battery is `sleeping` when it goes quiet (a lid closed), not
 // `unreachable`: its attempt stays detached for the grace, and the lost link is no strike
 #[test]

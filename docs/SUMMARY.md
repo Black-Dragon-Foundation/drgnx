@@ -24,6 +24,7 @@
 - [The Agents panel](guide/agents-panel.md)
 - [The agent workbench](guide/workbench.md)
 - [Agents outside drgnx](guide/outside-agents.md)
+- [Debug on a runner](guide/debug-on-a-runner.md)
 - [Codex in drgnx](guide/codex.md)
 - [Kimi Code in drgnx](guide/kimi.md)
 - [Antigravity CLI as an agent](guide/antigravity.md)

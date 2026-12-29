@@ -1996,7 +1996,7 @@ mod tools {
         assert!(all.iter().any(|t| t.name() == "code"));
     }
 
-    /// The six debugger tools come only with the debug set (a session whose project debugs).
+    /// The seven debugger tools come only with the debug set (a session whose project debugs).
     #[test]
     fn debug_tools_only_with_the_debug_set() {
         let debug = |sets: ToolSets| {
@@ -2011,7 +2011,7 @@ mod tools {
                 debug: true,
                 ..ToolSets::default()
             }),
-            6
+            7
         );
         assert_eq!(
             tools_for(ToolSets {
@@ -2019,7 +2019,7 @@ mod tools {
                 ..ToolSets::default()
             })
             .len(),
-            44
+            45
         );
     }
 
@@ -2030,7 +2030,7 @@ mod tools {
             tracker: false,
             debug: true,
         });
-        assert_eq!(off.len(), 38);
+        assert_eq!(off.len(), 39);
         for name in [
             "settings_get",
             "settings_change",

@@ -583,6 +583,13 @@ impl Queue {
         self.ask_owner(|_, q, st| q.runners_in(st)).await
     }
 
+    /// Whether the user turned the opt-in FEATURE on for PROJECT on one of the runners.
+    pub async fn opted_in(&self, feature: Feature, project: &ProjectId) -> villa::Result<bool> {
+        let of = (feature, project.clone());
+        self.ask_owner(move |_, _, st| st.runners.values().any(|r| r.r.enabled.contains(&of)))
+            .await
+    }
+
     /// How many runners other than this machine's own are known.
     pub async fn remote_runners(&self) -> villa::Result<usize> {
         self.ask_owner(|_, q, st| q.remote_runners_in(st)).await

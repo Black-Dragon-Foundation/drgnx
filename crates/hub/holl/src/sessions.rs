@@ -677,12 +677,22 @@ fn related(cwd: &Path, root: &Path) -> bool {
     cwd.starts_with(root) || root.starts_with(cwd)
 }
 
+/// Whether a folder right under CWD is a repository of its own (it has a `.git`) with a launch configuration: CWD
+/// holds the projects then, as an organisation's folder does.
+fn holds_launch_project(b: &saman::Blocking, cwd: &Path, launch: impl Fn(&Path) -> bool) -> bool {
+    let Ok(entries) = eitri::fs::read_dir(b, cwd) else {
+        return false;
+    };
+    entries.flatten().map(|e| e.path()).any(|d| {
+        launch(&d)
+            && (eitri::fs::is_dir(b, d.join(".git")) || eitri::fs::is_file(b, d.join(".git")))
+    })
+}
+
 /// Whether a session in CWD gets the debugger's tools ([`Sessions::debug_wanted`]), FRONT's debug sessions asked.
 fn debug_wanted_at(b: &saman::Blocking, front: Option<&crate::front::Front>, cwd: &Path) -> bool {
-    if cwd
-        .ancestors()
-        .any(|d| eitri::fs::is_file(b, d.join(".vscode").join("launch.json")))
-    {
+    let launch = |d: &Path| eitri::fs::is_file(b, d.join(".vscode").join("launch.json"));
+    if cwd.ancestors().any(launch) || holds_launch_project(b, cwd, launch) {
         return true;
     }
     let Some(front) = front else {
@@ -1160,7 +1170,7 @@ impl Sessions {
     }
 
     /// Whether a session in CWD gets the debugger's tools: its project has a launch configuration (`.vscode/launch.json`
-    /// in CWD or a folder above), a live debug session or a recorded run.
+    /// in CWD, a folder above or a repository right under it), a live debug session or a recorded run.
     async fn debug_wanted(&self, cwd: Option<&str>) -> bool {
         let Some(cwd) = cwd.map(PathBuf::from) else {
             return false;
@@ -1950,6 +1960,22 @@ mod tests {
     use runstav::proof::Cap;
     use serde_json::{Value, json};
     use std::os::unix::fs::PermissionsExt;
+
+    /// A folder that holds repositories, one of them with a launch configuration, has something to debug.
+    #[test]
+    fn a_launch_configuration_of_a_repository_right_under_counts() {
+        saman::entry(|b| {
+            let dir = tempfile::tempdir().unwrap();
+            let vscode = dir.path().join("repo").join(".vscode");
+            eitri::fs::create_dir_all(b, &vscode).unwrap();
+            eitri::replace_file(b, &vscode.join("launch.json"), b"{}\n").unwrap();
+            // a folder that is no repository of its own does not count
+            assert!(!debug_wanted_at(b, None, dir.path()));
+            eitri::fs::create_dir_all(b, dir.path().join("repo").join(".git")).unwrap();
+            assert!(debug_wanted_at(b, None, dir.path()));
+        })
+        .unwrap();
+    }
 
     struct Hub {
         dir: tempfile::TempDir,

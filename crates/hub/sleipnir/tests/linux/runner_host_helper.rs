@@ -121,6 +121,7 @@ fn spec(id: &str, dir: &Path, argv: Vec<String>, helper: HelperSpec) -> JobExec 
         keyed: !helper.keys.is_empty(),
         no_trace: None,
         own: None,
+        debug: false,
         parser: Parser::Exit,
         expect: forseti::Expect::default(),
         grant: forseti::Grant {

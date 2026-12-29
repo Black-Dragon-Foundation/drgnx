@@ -557,6 +557,12 @@ async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<Debug
         });
     }
     if let Some(n) = p.config.strip_prefix("compound:") {
+        if p.on_runner.is_some() {
+            return Err(bad(
+                "onRunner",
+                "a compound does not run on a runner: start one configuration",
+            ));
+        }
         let n = n.to_owned();
         return Box::pin(start_compound(front, caller, p, &n)).await;
     }
@@ -588,13 +594,26 @@ async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<Debug
     // preLaunchTask: its steps run to the end (a background one to its end pattern) first; a failure is the start's
     // error. postDebugTask's are checked now, so a wrong name stops the start too
     let (steps, after) = task_steps(&p.root, &config, &vars, &answers, true).await?;
+    // a session on a runner is built by its stage: the tasks of this machine do not run
+    let (steps, after) = match &p.on_runner {
+        Some(_) if text(&config, "request") == "attach" => {
+            return Err(bad(
+                "onRunner",
+                "an attach configuration has no program to run on a runner",
+            ));
+        }
+        Some(_) => (Default::default(), Default::default()),
+        None => (steps, after),
+    };
     let watches = run_tasks(front, caller.conn_id, p.terminal, &steps)
         .await
         .map_err(err)?;
     // after the tasks: a TCP adapter's free port is picked just before it starts
-    let launcher = launcher(front, &p.root, p.file.as_deref(), &config, adapter)
-        .await
-        .map_err(err)?;
+    let launcher = match &p.on_runner {
+        Some(on) => super::onrunner::launcher(front, caller, &p.root, &on.stage, adapter).await,
+        None => launcher(front, &p.root, p.file.as_deref(), &config, adapter).await,
+    }
+    .map_err(err)?;
     let start = Start {
         name: text(&config, "name"),
         adapter_id: ty,

@@ -283,6 +283,11 @@ pub fn apply(job: &PackJob, spec: &mut JobSpec) {
     spec.derived.tree_bucket = bucket;
     spec.derived.stall_s = job.derived.stall_s.or(stall);
     spec.derived.silent_s = job.derived.silent_s.or(silent);
+    // a debug job runs once, for the session that asked, on a runner that serves its stream
+    if spec.derived.debug.is_some() {
+        spec.restartable = false;
+        spec.features.push(hofr::FEATURE_DEBUG_STREAM.into());
+    }
     // a `locked` cache is held by one job at a time: its folder is the job's `state`
     spec.state.extend(forseti::caches::locked_state(
         &spec.project.0,

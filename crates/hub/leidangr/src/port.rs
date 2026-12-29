@@ -380,6 +380,9 @@ pub mod calls {
     pub const RESTART_ON: &str = "jobs-port/job-restart-on";
     /// The hub's own start of a sealed job, made with a call of the hub so that the gate can be asked.
     pub const START_SEALED: &str = "jobs-port/start-sealed";
+    /// The start of a debug job ([`super::DebugStart`]), made with a call of the hub so that the gate can be asked; the
+    /// answer is [`runstav::methods::runners::CheckStarted`].
+    pub const DEBUG_START: &str = "jobs-port/debug-start";
 
     /// What `status` says of the jobs ([`Status`]).
     pub const STATUS: &str = "jobs-port/status";
@@ -466,6 +469,15 @@ pub mod calls {
     }
 
     pub type SealedStarted = Started;
+
+    /// A debug job ([`DEBUG_START`]): the check of one stage word, the adapter that its job runs after the stage's command,
+    /// and the socket of the hub's session, on which the hub listens. The service connects to it before it starts the job.
+    #[derive(Debug, Serialize, Deserialize)]
+    pub struct DebugStart {
+        pub params: runstav::methods::runners::CheckParams,
+        pub adapter: Vec<String>,
+        pub socket: PathBuf,
+    }
 }
 
 /// The jobs as the hub follows them: the service owns both and is their one writer.
