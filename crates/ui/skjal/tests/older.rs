@@ -228,6 +228,8 @@ fn found(b: &saman::Blocking, dir: &Path, what: &str) -> usize {
             n += found(b, &path, what);
         } else {
             let bytes = eitri::fs::read(b, &path).expect("a file");
+            // a pack is compressed; the other files are not
+            let bytes = skra::history::unpacked(&bytes).unwrap_or(bytes);
             n += usize::from(bytes.windows(what.len()).any(|w| w == what.as_bytes()));
         }
     }

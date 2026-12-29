@@ -17,6 +17,7 @@ vefr = { path = "../vefr", version = "0.1.0" }
 crc32fast.workspace = true
 sha2.workspace = true
 stig.workspace = true
+zstd.workspace = true  # the packs of the history
 
 [dev-dependencies]
 raun.workspace = true

@@ -7462,6 +7462,7 @@ dependencies = [
  "vag",
  "vefr",
  "villa",
+ "zstd",
 ]
 
 [[package]]

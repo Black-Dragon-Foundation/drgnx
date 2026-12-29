@@ -775,6 +775,14 @@ fn packs_in(b: &saman::Blocking, folder: &Path) -> villa::Result<Vec<(u32, PathB
     Ok(packs)
 }
 
+/// The level of zstd that a pack is compressed with.
+const LEVEL: i32 = 3;
+
+/// The framed entries of the bytes of a pack. A pack is one zstd stream.
+pub fn unpacked(bytes: &[u8]) -> villa::Result<Vec<u8>> {
+    Ok(zstd::stream::decode_all(bytes)?)
+}
+
 fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
     let bytes = match eitri::fs::read_capped(b, path, MOST) {
         Ok(bytes) => bytes,
@@ -782,6 +790,7 @@ fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e.into()),
     };
+    let bytes = unpacked(&bytes)?;
     let mut at = 0;
     let mut entries = Vec::new();
     while let Some((payload, n)) = unframe(&bytes[at..]) {
@@ -804,7 +813,7 @@ fn write_pack(b: &saman::Blocking, path: &Path, entries: &[Entry]) -> villa::Res
     for e in entries {
         e.put(&mut bytes);
     }
-    put_file(b, path, &bytes)
+    put_file(b, path, &zstd::bulk::compress(&bytes, LEVEL)?)
 }
 
 /// The places of the secret characters in the text after the entries, as ranges of characters.
