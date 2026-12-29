@@ -2554,7 +2554,8 @@ whatever a Stop held back; the user's own prompt then delivers the queue, a peer
 `:mode interrupt` is `queue`, and `:mode steer` puts the prompt ahead of the ordinary queued ones (a steer into the
 running turn needs an adapter request `hermod` does not send yet). A peer's prompt is quoted under a header naming the
 peer; its entry carries `origin: "peer:NAME"`. `agents/do`: `deliver-queue` releases the hold and sends the next
-prompt; `unqueue` (`n`) removes the Nth waiting prompt; `requeue` (`n`, `text`) replaces it (empty removes it). The
+prompt; `unqueue` (`item`) removes the waiting prompt with that number; `requeue` (`item`, `text`) replaces it (empty
+removes it). The numbers are those of [the list of agents](agents-panel.md)'s `queue`. The
 snapshot's `queue` lists the waiting texts and `paused` is true while they are held. `Hub::cancel_after_tool(sid)` is
 the pause: the running tool call completes, then the turn is cancelled and the queue held.
 

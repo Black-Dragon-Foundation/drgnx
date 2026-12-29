@@ -2,6 +2,8 @@
 //! connected outside agents), the profiles, the removal of a row from the list and the saved conversations.  Nothing
 //! here is kept: a row is read from its cell or its stored row when it is asked, and the bus store `agents` only says
 //! which ids to ask again.
+//!
+//! test-pattern: table (a session's life and holds, and what a row says of them)
 
 use crate::agent_names::{self as names, Label};
 use crate::host::Host;
@@ -285,6 +287,14 @@ fn row_hold(hold: &Hold) -> RowHold {
     }
 }
 
+/// The holds as a row shows them: each reason once, first what only the user can end.
+fn row_holds<'a>(holds: impl IntoIterator<Item = &'a Hold>) -> Vec<RowHold> {
+    let mut rows: Vec<RowHold> = holds.into_iter().map(row_hold).collect();
+    rows.sort();
+    rows.dedup();
+    rows
+}
+
 fn row_option(option: &Value) -> Option<RowOption> {
     let word = |key: &str| option.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(RowOption {
@@ -320,9 +330,7 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
         |f| (f.turn, f.working),
     );
 
-    let mut holds: Vec<RowHold> = stored.holds.iter().map(row_hold).collect();
-    holds.sort();
-    holds.dedup();
+    let holds = row_holds(&stored.holds);
 
     let mut doing = None;
     let mut requests = Vec::new();
@@ -730,6 +738,121 @@ pub(crate) async fn finish_deletes(front: &dyn Host) {
     for l in cut {
         if let Err(e) = erase(front, &l.rec.0).await {
             tracing::warn!(sid = l.rec.0, "a conversation not deleted: {}", e.message);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn held(source: Source) -> Hold {
+        Hold::Held { source }
+    }
+
+    #[test]
+    fn each_hold_has_its_own_reason_in_the_row() {
+        let error = |kind| Hold::Error { kind };
+        let holds = [
+            (held(Source::Wheel), RowHold::TookOver { pausing: false }),
+            (
+                Hold::Wheel {
+                    wheel: WheelHold::Taking,
+                },
+                RowHold::TookOver { pausing: true },
+            ),
+            (held(Source::Budget), RowHold::Budget { pausing: false }),
+            (held(Source::Stop), RowHold::Stopped { pausing: false }),
+            (held(Source::User), RowHold::Stopped { pausing: false }),
+            (
+                held(Source::Manager),
+                RowHold::Paused {
+                    by: RowPauser::Manager,
+                    pausing: false,
+                },
+            ),
+            (
+                held(Source::Supervisor),
+                RowHold::Paused {
+                    by: RowPauser::Supervisor,
+                    pausing: false,
+                },
+            ),
+            (
+                held(Source::Move),
+                RowHold::Moves {
+                    why: RowMoves::Move,
+                    pausing: false,
+                },
+            ),
+            (
+                held(Source::Revert),
+                RowHold::Moves {
+                    why: RowMoves::Revert,
+                    pausing: false,
+                },
+            ),
+            (held(Source::Hub), RowHold::WaitsForJob { pausing: false }),
+            (
+                Hold::Pausing {
+                    source: Source::Budget,
+                },
+                RowHold::Budget { pausing: true },
+            ),
+            (
+                error(ErrorKind::Prompt),
+                RowHold::Failed {
+                    kind: RowFail::Refused,
+                },
+            ),
+            (
+                error(ErrorKind::Cancelled),
+                RowHold::Failed { kind: RowFail::Cut },
+            ),
+            (
+                error(ErrorKind::NotSent),
+                RowHold::Failed {
+                    kind: RowFail::NotSent,
+                },
+            ),
+        ];
+        for (hold, row) in holds {
+            assert_eq!(row_holds([&hold]), [row], "{hold:?}");
+        }
+    }
+
+    #[test]
+    fn of_two_holds_the_one_that_only_you_can_end_shows_first() {
+        let holds = [
+            held(Source::Hub),
+            held(Source::Stop),
+            held(Source::Budget),
+            held(Source::Wheel),
+        ];
+        assert_eq!(
+            row_holds(&holds),
+            [
+                RowHold::TookOver { pausing: false },
+                RowHold::Budget { pausing: false },
+                RowHold::Stopped { pausing: false },
+                RowHold::WaitsForJob { pausing: false },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_detached_session_says_what_it_does() {
+        for (swap, said) in [
+            (life::SwapKind::Rewind, RowSwap::Rewind),
+            (life::SwapKind::Rotate, RowSwap::Rotate),
+            (life::SwapKind::Move, RowSwap::Move),
+        ] {
+            let life = Life::Detached {
+                epoch: 1,
+                swap,
+                deadline: 2,
+            };
+            assert_eq!(row_life(&life), RowLife::Changes { swap: said });
         }
     }
 }

@@ -507,7 +507,8 @@ impl Shell {
     /// The front of the queue is removed (`agents/do unqueue 0`).
     fn unqueue_front(&mut self) {
         let front = self.core.queue().texts().first().cloned();
-        let fx = self.feed(TurnEvent::QueueEdited(QueueEdit::Unqueue(0)));
+        let id = self.core.queue().items().next().map_or(0, |q| q.id);
+        let fx = self.feed(TurnEvent::QueueEdited(QueueEdit::Unqueue(id)));
         if let Some(t) = front.filter(|_| !fx.contains(&TurnEffect::NoSuchItem)) {
             self.unqueued.push(t);
         }

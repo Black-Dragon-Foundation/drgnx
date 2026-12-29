@@ -7,6 +7,8 @@
 //! `ext:` id no attached bridge holds is refused, never read as a worker.  Its role is the user's binding for its kind
 //! and root read again at every call ([`norn::bindings::role_for`]); the role read at `mcp/attach` only picks the tool
 //! list.
+//!
+//! test-pattern: table (the attached bridges, and what a listener hears)
 
 use crate::coord::fail;
 use crate::dispatch::Caller;
@@ -568,4 +570,37 @@ pub async fn list(f: &dyn Host, c: &Caller, _: Empty) -> Result<Bindings, Error>
     Ok(Bindings {
         bindings: rows.into_iter().map(row).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outside_agent_comes_and_goes_with_its_connection() {
+        let bound = Bound::default();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let told = heard.clone();
+        bound.on_change(move |id| saman::lock(&told).push(id.to_owned()));
+        let agent = OutsideActor {
+            id: "ext:codex:1".into(),
+            kind: "codex".into(),
+            root: PathBuf::from("/p"),
+            project: None,
+            home: PathBuf::from("/h"),
+            peer: 1,
+        };
+        let guard = bound.attach(agent);
+        assert_eq!(
+            bound
+                .list()
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ext:codex:1"]
+        );
+        drop(guard);
+        assert!(bound.list().is_empty());
+        assert_eq!(*saman::lock(&heard), ["ext:codex:1", "ext:codex:1"]);
+    }
 }

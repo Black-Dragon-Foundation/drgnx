@@ -38,7 +38,8 @@ committed. A write with no `req` that changed no row is no version: the writer r
 start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
 write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
-The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners: the instance is made when the
+The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners (so is `agents`, which says
+which rows of [the list of agents](agents-panel.md) changed): the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
 `runners/list` are the reads (`packs/list` for `packs`, delta kind `packs`, the names of the packs that changed); the events `machines-changed` and `runners-changed` are gone. Also on the bus:
 `hrafn/<project>` (the code index's published snapshots),
