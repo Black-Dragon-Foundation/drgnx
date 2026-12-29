@@ -11,7 +11,7 @@ use skald::registry::Grammars;
 use skjal::{Scroll, View};
 use skra::DocId;
 use skuggsja::highlight::{
-    HighlightOff, Highlighter, Told, builtin_queries, grammar_of, token_for,
+    HighlightOff, Highlighter, Told, builtin_queries, grammar_of, inline_of, token_for,
 };
 use skuggsja::{DisplayCfg, DisplayMap, Highlights, Window, layout_visible};
 use stafr::{FontSettings, Fonts, LineCache, Role, RoleFont};
@@ -119,8 +119,8 @@ fn every_builtin_pack_has_highlights_that_compile() {
     saman::entry(|b| {
         let g = grammars(b);
         let all = builtin_queries();
-        assert_eq!(all.len(), 27, "every built-in pack");
-        let mut compiled = 0;
+        assert_eq!(all.len(), 29, "every built-in pack");
+        let mut compiled = Vec::new();
         for (pack, text) in &all {
             assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
             let why = skald::highlights::check(text);
@@ -128,12 +128,159 @@ fn every_builtin_pack_has_highlights_that_compile() {
             if let Ok(loaded) = g.get(grammar_of(pack)) {
                 tree_sitter::Query::new(loaded.language(), text)
                     .unwrap_or_else(|e| panic!("{pack}: the query does not compile: {e}"));
-                compiled += 1;
+                compiled.push(*pack);
+            }
+            if let Some((name, second)) = inline_of(pack) {
+                let why = skald::highlights::check(second);
+                assert!(why.is_empty(), "{pack}: {why:?}");
+                let loaded = g.get(name).expect("the second grammar is built");
+                tree_sitter::Query::new(loaded.language(), second)
+                    .unwrap_or_else(|e| panic!("{pack}: the second query does not compile: {e}"));
             }
         }
-        assert!(compiled >= 10, "only {compiled} packs met their grammar");
+        assert!(compiled.len() >= 10, "only {compiled:?} met their grammar");
+        for usual in ["toml", "yaml", "json", "markdown", "dockerfile"] {
+            assert!(
+                compiled.contains(&usual),
+                "{usual} did not meet its grammar"
+            );
+        }
     })
     .unwrap();
+}
+
+/// The colour that the last span over the first char of NEEDLE paints, when one does (ASCII text only).
+fn colour(h: &Highlighter, b: &Buffer, needle: &str) -> Option<Token> {
+    let text = String::from_utf8(b.rope().to_vec().expect("the text")).expect("utf-8");
+    let at = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("no {needle} in {text}"));
+    h.spans(0..b.len_chars())
+        .into_iter()
+        .rfind(|(r, _)| r.contains(&at))
+        .map(|(_, t)| t)
+}
+
+/// The tree of TEXT under the grammar of the pack PACK, read by itself.
+fn parsed(g: &Grammars, pack: &str, text: &str) -> tree_sitter::Tree {
+    let loaded = g.get(grammar_of(pack)).expect("the pack's grammar");
+    let mut p = tree_sitter::Parser::new();
+    p.set_language(loaded.language()).expect("the language");
+    p.parse(text, None).expect("a tree")
+}
+
+#[test]
+fn jsonl_has_no_error_node() {
+    saman::entry(|b| {
+        let t = parsed(
+            &grammars(b),
+            "json",
+            "{\"a\": 1}\n{\"a\": [true, null]}\n\"s\"\n",
+        );
+        assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
+    })
+    .unwrap();
+}
+
+tests! {
+async fn an_empty_arg_does_not_break_the_dockerfile(tok) {
+    let g = grammars(tok);
+    let text = "FROM alpine\nARG NAME=\nRUN echo ok\n";
+    let t = parsed(&g, "dockerfile", text);
+    assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "dockerfile", &g, &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Dockerfile").await;
+    assert_eq!(colour(&h, &b, "RUN"), Some(Token::Kw));
+}
+
+async fn markdown_has_the_colours_of_both_layers(tok) {
+    let text = "# Title\n\nSome `code` and **bold** [word](u).\n\n> a *quoted*\n> line\n\n| h |\n|---|\n| _cell_ |\n\n```\n*not*\n```\n";
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Markdown").await;
+    assert_eq!(colour(&h, &b, "Title"), Some(Token::Kw), "the block layer");
+    assert_eq!(colour(&h, &b, "code"), Some(Token::Str), "a code span");
+    assert_eq!(colour(&h, &b, "bold"), Some(Token::Const), "strong text");
+    assert_eq!(colour(&h, &b, "word"), Some(Token::Fn), "a link's text");
+    assert_eq!(colour(&h, &b, "quoted"), Some(Token::Ty), "inside a quote");
+    assert_eq!(colour(&h, &b, "cell"), Some(Token::Ty), "a table cell");
+    assert_eq!(colour(&h, &b, "not"), Some(Token::Str), "a fence is one colour");
+}
+
+async fn an_open_star_in_one_paragraph_does_not_colour_the_next(tok) {
+    let b = Buffer::from_bytes(b"one *open\n\nnext word* here\n");
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Markdown").await;
+    assert_eq!(colour(&h, &b, "next"), None);
+    assert_eq!(colour(&h, &b, "open"), None);
+}
+
+async fn a_reload_keeps_the_colours_of_the_second_layer(tok) {
+    let g = grammars(tok);
+    let b = Buffer::from_bytes(b"text\n\nsome `code` here\n");
+    let mut h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
+    settle(&mut h, &b, "the first parse").await;
+    let again = Buffer::from_bytes(b"more text\n\nsome `code` here\n");
+    h.replaced(&again);
+    assert!(!h.ready(&again), "the text is not parsed yet");
+    assert_eq!(colour(&h, &again, "code"), Some(Token::Str), "moved with its text");
+}
+
+async fn a_markdown_text_above_four_mebibytes_has_the_block_colours_only(tok) {
+    let mut text = String::from("# Title\n\nsome `code` here\n\n");
+    while text.len() <= 4 << 20 {
+        text.push_str("a plain line of a long paragraph\n\n");
+    }
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the long Markdown").await;
+    let spans = h.spans(0..64);
+    assert!(spans.iter().any(|(_, t)| *t == Token::Kw), "{spans:?}");
+    assert!(!spans.iter().any(|(_, t)| *t == Token::Str), "{spans:?}");
+}
+
+async fn broken_documents_do_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    let dockerfile = "# syntax=docker/dockerfile:1\n# escape=`\nFROM a:1@sha256:00 AS b\nRUN <<-EOF\n\techo \"${X:-y}\"\nEOF\nRUN [\"a\", \"b\\\"]\nENV A=1 \\\n  B='2\n";
+    let markdown = "# h\n\n> - [a](b \"c\") *d **e `f\n> ```sh\n> x\n| a | b |\n|---|\n| [ | `\n<div>\n";
+    let long = |unit: &str| unit.repeat(200_000 / unit.len());
+    let cases = [
+        ("dockerfile", String::new()),
+        ("dockerfile", dockerfile.to_string()),
+        ("dockerfile", "RUN <<EOF\n".to_string()),
+        ("dockerfile", "RUN <<\"".to_string()),
+        ("dockerfile", format!("RUN {}\n", long("<<A "))),
+        ("dockerfile", format!("RUN <<{}\n", long("x"))),
+        ("dockerfile", format!("RUN [{}\n", long("\"a\","))),
+        ("dockerfile", long("$")),
+        ("dockerfile", "\0\0FROM a\0\n".to_string()),
+        ("markdown", String::new()),
+        ("markdown", markdown.to_string()),
+        ("markdown", long(">")),
+        ("markdown", long("- ")),
+        ("markdown", long("*a ")),
+        ("markdown", long("[")),
+        ("markdown", long("`")),
+        ("markdown", long("| a ")),
+        ("markdown", "\0# a\0\n\0".to_string()),
+    ];
+    for (pack, text) in &cases {
+        let b = Buffer::from_bytes(text.as_bytes());
+        let mut h = Highlighter::start(&b, pack, &g, &pool(), LIMIT);
+        settle(&mut h, &b, &format!("{pack}: {} bytes", text.len())).await;
+        h.spans(0..b.len_chars().min(4096));
+    }
+    // cut anywhere
+    for (pack, whole) in [("dockerfile", dockerfile), ("markdown", markdown)] {
+        for end in 0..whole.len() {
+            let b = Buffer::from_bytes(&whole.as_bytes()[..end]);
+            let mut h = Highlighter::start(&b, pack, &g, &pool(), LIMIT);
+            settle(&mut h, &b, &format!("{pack} cut at {end}")).await;
+            h.spans(0..b.len_chars());
+        }
+    }
+}
 }
 
 tests! {

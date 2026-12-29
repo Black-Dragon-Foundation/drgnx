@@ -61,6 +61,12 @@ A pack may use only these predicates: `#eq?`, `#match?` and `#not-match?` with a
 regexp (literals, `.`, classes, `^ $ * + ? |`, groups), `#any-of?` and `#not-eq?`. `#set!`, `#lua-match?` and other
 predicates, `{n}` intervals, `\d`-style escapes and `(?…)` groups are refused.
 
+Markdown has a second grammar and a second query, `queries/highlights-inline.scm` (`queries/inline.scm` is another
+thing: the inline-values query). The block grammar `markdown` parses the whole text; then `markdown-inline` parses each
+`inline` and `pipe_table_cell` node by itself, its named children cut out of the ranges, so a mark left open in one
+paragraph does not reach the next. Its spans paint over the block spans. A text above 4 MiB has the block colours only,
+and so does one with no `markdown-inline` library. The editor's table of second grammars is `skuggsja::highlight::inline_of`.
+
 ## Checking a pack
 
 ```
@@ -302,7 +308,8 @@ grammar the lock names that is built after the hub started is found without a re
 start.
 
 `drgnx packs install [PACK…]` installs them: it builds the grammars of the twelve packs the hub parses with (rust,
-c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp), or of the packs named, with the pack job (git,
+c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp) and of the five packs for documents and
+config files (toml, yaml, json, markdown, dockerfile), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.toml`. The lock's other grammars and its packs stay; a lock that does not read is refused and left
 as it is, before anything is built. The lock is read again just before the write, under a file lock
@@ -318,7 +325,8 @@ under (`hrafn::chunk::lang_stamp`: the packs, which grammars load, the language 
 before a query, run tier 1 when the stamp moved, though no file changed (`hrafn::index::langs_stale`): after an install
 and a hub restart, symbols, outlines and references come without an edit.
 
-**Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those twelve packs' grammars with the pack
+**Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds the grammars of those twelve packs and of the five
+document packs (toml, yaml, json, markdown, dockerfile) with the pack
 job (`drgnx packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
 sources) and prints `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`; before the hub installs anything, the registry reads
 those two variables, in a test build only (feature `test-grammars` of `skald`, which the `test-hooks` of `ratatoskr`
