@@ -1173,9 +1173,8 @@ impl Owner {
             None => cut(&self.cuts, &path, new, !packs.is_empty()),
         };
         said_once(&pack, &mut new);
-        // a history begins with text
-        let text = |e: &Entry| matches!(e, Entry::Step(_) | Entry::Other(_));
-        let adds = !(new.is_empty() || packs.is_empty() && !new.iter().any(text));
+        // with nothing before it, a gap for what is not kept at all says nothing; a change that was too large does
+        let adds = !(new.is_empty() || why.is_some() && packs.is_empty());
         if !adds && !masked_old {
             return Ok(());
         }
