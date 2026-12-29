@@ -267,7 +267,6 @@ them are never trusted as a whole. The change counts at once. An agent cannot ca
 `agents/trust-folder` to every connection but yours. A file that the hub cannot read stays as it is, and the change is
 refused with the reason.
 
-## Running a scripted session
 ## The list of agents
 
 drgnx keeps a list of the agents of a project: those that run, those that ended and those of other programs that are
@@ -276,6 +275,24 @@ connected. The panel that shows it is not built yet.
 - Each agent has a name such as "Claude" or "Claude 2" and a sign of one or two letters.
 - An ended agent stays in the list for 7 days (`agents.ended-days`). You can take it away earlier.
 - Its saved conversation stays until you delete it. drgnx deletes none by itself.
+
+### Private files in saved conversations
+
+A saved conversation holds no text of a private file (a secret file, a file of your deny list, a file that git ignores,
+or a file that drgnx cannot judge). It keeps the name of the file. A search keeps its words and the number of its hits.
+While the agent runs you still see all of it.
+
+The limit: a private text that a command prints without the name of its file can still be saved, and so can a private
+text that an agent repeats in its own words.
+
+Conversations that drgnx saved before this can be cleaned once. First look, then decide:
+
+```sh
+drgnx transcripts clean                      # counts and names; changes nothing
+drgnx transcripts clean --apply --count N    # N: the number that the first run gave
+```
+
+The text that is taken out cannot come back. No conversation is deleted.
 
 ## Running a scripted session
 

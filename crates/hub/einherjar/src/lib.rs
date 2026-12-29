@@ -60,9 +60,11 @@ pub mod net;
 pub mod pair;
 pub mod past;
 pub mod port;
+mod private_entry;
 pub mod probe;
 pub mod rewind;
 pub mod session;
+pub mod transcript_clean;
 pub mod wake;
 pub mod web;
 pub mod wheel;
@@ -136,6 +138,8 @@ pub struct Hub {
     cleanups: Cleanups,
     /// The Agents panel's list: its bus store and the starts that run ([`agents_list`]).
     pub list: Arc<agents_list::AgentList>,
+    /// The turns of the writes of the transcript files ([`transcript::Store`]).
+    pub(crate) transcript_writes: Arc<saman::Serial>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

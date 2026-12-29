@@ -189,6 +189,11 @@ static EVENTS: LazyLock<Vec<EventType>> = LazyLock::new(|| {
             "a session's entries new or changed since the last time, without `rawInput`, only to the connections that subscribed to the session (`agents/entries/subscribe`)"
         ),
         event!(
+            "agent-talk",
+            crate::methods::agent_talk::AgentTalk,
+            "a held conversation's blocks and tail changed, only to the connections with a view of the session (`agents/talk/open`)"
+        ),
+        event!(
             "events",
             EventsPage,
             "the event log's new rows (at most 200 a time, every 0.25 s at most)"
@@ -555,6 +560,8 @@ mod tests {
                     "gateway/keys-changed",
                     "settings/proposed",
                     "settings/explain",
+                    // the Agents panel's conversation
+                    "agent-talk",
                     // the agent core's (agent system part 1): the Lisp never sends them
                     "agent-step",
                     "exec-done",

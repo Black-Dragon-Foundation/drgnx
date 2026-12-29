@@ -26,6 +26,8 @@ pub enum UiAnswer {
     NoEditor,
     /// The editor had the call and did not answer in time.
     TimedOut,
+    /// The editor that the session used is gone, or the call names a pane of it: the agent lists the panes again.
+    EditorGone,
     /// The editor's result, or its error text.
     Answered(Result<Value, String>),
 }
@@ -50,6 +52,8 @@ pub struct Editors {
     next: AtomicU64,
     /// What waits on the user across the sessions, derived from their snapshots (`agents-attention`).
     attention: Mutex<Attention>,
+    /// The views of the sessions' conversations, and each session's editor for UI calls.
+    holders: crate::holders::Holders,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -80,6 +84,9 @@ impl Editors {
             set.remove(&conn);
             !set.is_empty()
         });
+        self.holders.gone(conn);
+        // its calls end now: the waiter goes, and the call says so
+        lock(&self.ui_calls).retain(|_, (to, _)| *to != conn);
     }
 
     /// EVENT with DATA to every subscriber: queued for each before any is written (a queue never waits), so a newer
@@ -230,6 +237,11 @@ impl Editors {
         }
     }
 
+    /// A number no other fold of this run of the hub has had (from 1; 0 is a saved conversation's).
+    pub fn next_epoch(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// Connection CONN no longer gets session SID's `agent-entries`.
     pub fn unsubscribe_entries(&self, sid: &str, conn: u64) {
         let mut subs = lock(&self.entry_subs);
@@ -362,19 +374,46 @@ impl Editors {
         got.ok().and_then(Result::ok).unwrap_or_default()
     }
 
-    /// `ui-call` CALL to the editor that session SID is attached to (the connection that shows its entries, which the
-    /// editor asked for with `agents/entries/subscribe`; the first of them that is connected), and its `ui/answered`
-    /// waited for at most WAIT. Never another connection: a session no editor shows has no editor.
+    /// A view of CONN holds session SID's conversation (`agents/talk/open`).
+    pub fn hold(&self, conn: u64, holder: &str, sid: &str) {
+        self.holders.hold(conn, holder, sid);
+    }
+
+    /// The view HOLDER of CONN holds nothing now; false when it held nothing.
+    pub fn close_view(&self, conn: u64, holder: &str) -> bool {
+        self.holders.close(conn, holder)
+    }
+
+    /// The user's last key or click was in the view HOLDER of CONN.
+    pub fn focus_view(&self, conn: u64, holder: &str) -> bool {
+        self.holders.focus(conn, holder)
+    }
+
+    /// The connections with a view of session SID.
+    pub fn holding(&self, sid: &str) -> Vec<u64> {
+        self.holders.conns(sid)
+    }
+
+    /// `ui-call` CALL to the editor that session SID is bound to (one with a view of it, or one that asked for its
+    /// entries with `agents/entries/subscribe`), and its `ui/answered` waited for at most WAIT. The session keeps that
+    /// editor for its later calls. Never another connection: a session no editor shows has no editor.
     pub async fn ui_call(&self, sid: &str, call: UiCall, wait: Duration) -> UiAnswer {
-        let conn = {
+        let lists = call.command == "ui.panes";
+        let names = call.args.get("pane").is_some()
+            || matches!(call.command.as_str(), "ui.poll" | "ui.unsubscribe");
+        let showing = self.entry_subscribers(sid);
+        let chosen = {
             let subs = lock(&self.subscribers);
-            self.entry_subscribers(sid)
-                .into_iter()
-                .find(|c| subs.contains_key(c))
+            self.holders
+                .choose(sid, &showing, |c| subs.contains_key(&c), lists, names)
         };
-        let Some(conn) = conn else {
+        let Some(chosen) = chosen else {
             return UiAnswer::NoEditor;
         };
+        if chosen.stale {
+            return UiAnswer::EditorGone;
+        }
+        let conn = chosen.conn;
         let req = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (s, rx) = oneshot::channel();
         // waited for before it is sent, so an answer never comes before its waiter
@@ -387,8 +426,17 @@ impl Editors {
         let got = crate::clock::timeout(wait, rx).await;
         lock(&self.ui_calls).remove(&req);
         match got {
-            Ok(Ok(a)) => UiAnswer::Answered(a),
-            _ => UiAnswer::TimedOut,
+            Ok(Ok(Ok(mut v))) => {
+                // the answer says whose pane ids these are
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("editor".into(), json!(conn));
+                }
+                UiAnswer::Answered(Ok(v))
+            }
+            Ok(Ok(Err(why))) => UiAnswer::Answered(Err(why)),
+            // the connection ended and its waiter went with it: the command may have run
+            Ok(Err(_)) => UiAnswer::EditorGone,
+            Err(_) => UiAnswer::TimedOut,
         }
     }
 
@@ -588,9 +636,10 @@ mod tests {
                 "an editor that did not get the call cannot answer it"
             );
             assert!(e.ui_answered(2, req, Ok(json!({ "panes": [] }))));
+            // the answer names the editor whose pane ids it holds
             assert_eq!(
                 waiting.await.unwrap(),
-                UiAnswer::Answered(Ok(json!({ "panes": [] })))
+                UiAnswer::Answered(Ok(json!({ "panes": [], "editor": 2 })))
             );
             // the editor's refusal is the answer
             let refused = {

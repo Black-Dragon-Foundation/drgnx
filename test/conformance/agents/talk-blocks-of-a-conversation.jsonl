@@ -1,0 +1,32 @@
+{"scenario": "agents/talk-blocks-of-a-conversation", "requires": ["v1", "test-hooks"], "doc": "The Agents panel's conversation: a view holds it and gets its blocks and its tail; an answered question comes as an event and leaves a block; a page and the inside of a block are read; after the session ends the conversation comes from its file; a session with none says so."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "t", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:permission edit"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "t", "json": {"id": 901, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v", "last": 50}}, "expect": {"id": 901, "result": {"source": {"from": "live"}, "epoch": "$capture:ep", "blocks": {"$contains": [{"id": 0, "kind": "you", "text": "ask:permission edit"}]}, "tail": {"requests": [{"id": "$capture:req", "title": "edit request"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "expect", "conn": "t", "json": {"event": "agent-talk", "data": {"session": "$sid", "epoch": "$ep", "blocks": {"$contains": [{"kind": "answered", "title": "edit request", "answer": "denied", "by": "you"}]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "t", "json": {"id": 4, "method": "agents/talk/page", "params": {"session": "$sid", "epoch": "$ep", "after": 0, "limit": 10}}}
+{"do": "expect", "conn": "t", "json": {"id": 4, "result": {"source": {"from": "live"}, "epoch": "$ep", "blocks": {"$contains": [{"kind": "answered"}]}, "earlier": true, "later": false}}, "within_ms": 10000}
+{"do": "send", "conn": "t", "json": {"id": 5, "method": "agents/talk/block", "params": {"session": "$sid", "epoch": "$ep", "block": 0}}}
+{"do": "expect", "conn": "t", "json": {"id": 5, "result": {"text": "ask:permission edit"}}, "within_ms": 10000}
+{"do": "send", "conn": "t", "json": {"id": 6, "method": "agents/talk/focus", "params": {"holder": "v"}}}
+{"do": "expect", "conn": "t", "json": {"id": 6, "result": true}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/kill", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "poll", "conn": "t", "json": {"id": 903, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v"}}, "expect": {"id": 903, "result": {"source": {"from": "stored"}, "epoch": 0, "blocks": {"$contains": [{"id": 0, "kind": "you"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "t", "json": {"id": 7, "method": "agents/talk/open", "params": {"session": "no-such-session", "holder": "w"}}}
+{"do": "expect", "conn": "t", "json": {"id": 7, "result": {"source": {"from": "gone"}, "epoch": 0, "blocks": []}}, "within_ms": 10000}
+{"do": "send", "conn": "t", "json": {"id": 8, "method": "agents/talk/close", "params": {"holder": "v"}}}
+{"do": "expect", "conn": "t", "json": {"id": 8, "result": true}, "within_ms": 10000}
+{"do": "send", "conn": "t", "json": {"id": 9, "method": "agents/talk/close", "params": {"holder": "v"}}}
+{"do": "expect", "conn": "t", "json": {"id": 9, "result": false}, "within_ms": 10000}

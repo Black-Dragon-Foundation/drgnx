@@ -484,7 +484,8 @@ mod tests {
                 .collect();
             let mut want = vec![
                 "agents/config",
-                // conversations deleted and a row left the list
+                // the private text taken out of old conversations, conversations deleted and a row left the list
+                "agents/conversation/clean",
                 "agents/conversation/delete",
                 "agents/do",
                 "agents/forget",

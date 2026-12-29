@@ -276,6 +276,16 @@ impl einherjar::host::Host for Front {
     fn past_disks(&self) -> urdr::disk::Disks {
         self.search.disks()
     }
+    fn private<'a>(
+        &'a self,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        Box::pin(async move {
+            crate::private::words(self, paths)
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
 }
 
 impl einherjar::host::Mcp for crate::sessions::McpHandle {
@@ -549,16 +559,6 @@ impl laekr::host::Host for Front {
         Box::pin(async move {
             self.search
                 .refusals(paths)
-                .await
-                .map_err(|e| villa::Error::unavailable(e.message))
-        })
-    }
-    fn private<'a>(
-        &'a self,
-        paths: Vec<std::path::PathBuf>,
-    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
-        Box::pin(async move {
-            crate::private::words(self, paths)
                 .await
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
