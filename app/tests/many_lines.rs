@@ -241,7 +241,9 @@ run!(
     "one two\nx",
     |b, rt, app, file| {
         app.use_profile("emacs").unwrap();
-        keys(&mut app, b, &["alt+d", "ctrl+k"]);
+        keys(&mut app, b, &["alt+d"]);
+        assert_eq!(app.window_rows(1), [" two", "x"]);
+        keys(&mut app, b, &["ctrl+k"]);
         assert_eq!(app.window_rows(1), ["", "x"]);
         keys(&mut app, b, &["ctrl+k", "tab"]);
         assert_eq!(app.window_rows(1), ["    x"]);

@@ -119,23 +119,43 @@ run!(
     |b, rt, dir, stub, app, file| {
         stub.answer(ASKS, says("normal"));
         put(b, &mut app, "typed ");
-        app.keep_unsaved(b).unwrap();
-        let parts = |b: &saman::Blocking| -> Vec<std::ffi::OsString> {
-            let all = eitri::fs::read_dir(b, journal(dir, &file)).unwrap();
-            all.map(|e| e.unwrap().file_name()).collect()
-        };
-        let before = parts(b);
         save(b, &rt, &mut app);
         answered(b, &rt, &mut app);
-        let now = parts(b);
-        // the hub read nothing, so no part of the journal goes
-        assert!(before.iter().all(|p| now.contains(p)), "{before:?} {now:?}");
         assert!(has(b, dir, &file, "typed "));
         // its journal is settled: a new connection has nothing to ask
         lose_unseen(&rt, stub);
         app.poll_hub(b).unwrap();
         assert_eq!(app.journals_asked(), 0);
         assert!(stub.try_next().is_none_or(|r| r["method"] != ASKS));
+    }
+);
+
+run!(
+    a_part_of_the_journal_that_the_hub_has_not_read_stays_after_a_later_save,
+    |b, rt, dir, stub, app, file| {
+        let parts = |b: &saman::Blocking| -> Vec<std::ffi::OsString> {
+            let all = eitri::fs::read_dir(b, journal(dir, &file)).unwrap();
+            let names = all.map(|e| e.unwrap().file_name());
+            names.filter(|n| n != "lock").collect()
+        };
+        stub.answer(ASKS, says("normal"));
+        put(b, &mut app, "typed ");
+        save(b, &rt, &mut app);
+        answered(b, &rt, &mut app);
+        let old = parts(b);
+        // the file is opened again, so its journal has a second part
+        app.close_file_tab(1, &file).unwrap();
+        common::draw(&mut app, b, 1);
+        app.pin_file_tab(1, &file).unwrap();
+        rows_are(b, &rt, &mut app, &["typed TOKEN=abc"]);
+        let view = views(&mut app)[0];
+        common::click(&mut app, b, 1, start_of(view, 0));
+        put(b, &mut app, "new ");
+        save(b, &rt, &mut app);
+        answered(b, &rt, &mut app);
+        let now = parts(b);
+        assert!(now.len() > old.len(), "{old:?} {now:?}");
+        assert!(old.iter().all(|p| now.contains(p)), "{old:?} {now:?}");
     }
 );
 
