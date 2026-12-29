@@ -31,12 +31,13 @@ const LAST_LINES: usize = 4;
 /// What a row says of a step that works on a private file.
 const PRIVATE: &str = "Reading a private file";
 
-/// The hub's part of the list: the bus store and the starts that run now.
+/// The hub's part of the list: the bus store, the starts that run now, and the saved conversations that views hold.
 #[derive(Default)]
 pub struct AgentList {
     bus: OnceLock<straumr::Volatile>,
     /// `agents/start`'s request ids whose session is being made: a second start of one waits for the first.
     starting: Mutex<HashMap<String, watch::Receiver<()>>>,
+    pub(crate) saved: session::talk::SavedTalks,
 }
 
 /// One start's claim of its request id; its drop lets the next one look.
@@ -73,6 +74,12 @@ impl AgentList {
         {
             bus.transition(straumr::Delta::Agents { ids });
         }
+    }
+
+    /// A view, or a connection with all its views, let go of what it held: a saved conversation that no view of EDITORS
+    /// holds is not kept.
+    pub fn views_ended(&self, editors: &kall::editors::Editors) {
+        self.saved.keep_held(editors);
     }
 
     /// REQUEST is the caller's to start from now on; while another start holds it, this waits for that start's end.

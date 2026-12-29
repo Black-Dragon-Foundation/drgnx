@@ -40,7 +40,7 @@ mod permission;
 mod resume;
 mod spawn;
 mod steps;
-mod talk;
+pub(crate) mod talk;
 pub mod tool;
 mod turn;
 

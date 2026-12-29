@@ -38,6 +38,14 @@ pub struct Store {
     writes: Arc<saman::Serial>,
 }
 
+/// Which file a conversation was read from, and how it was then: another one says that there is more to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    inode: u64,
+    len: u64,
+    written: (i64, i64),
+}
+
 impl Store {
     /// `<hub dir>/transcripts`, written in turns of WRITES.
     pub fn new(hub_dir: &std::path::Path, writes: Arc<saman::Serial>) -> Store {
@@ -227,6 +235,20 @@ impl Store {
             out.push(e);
         }
         Ok(Some(out))
+    }
+
+    /// What SID's file is now; none for a session with no file.
+    pub fn stamp(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<Stamp>> {
+        use std::os::unix::fs::MetadataExt as _;
+        match eitri::fs::metadata(b, self.file(sid, "jsonl")) {
+            Ok(m) => Ok(Some(Stamp {
+                inode: m.ino(),
+                len: m.len(),
+                written: (m.mtime(), m.mtime_nsec()),
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     fn text(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<String>> {

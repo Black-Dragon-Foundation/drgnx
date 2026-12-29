@@ -68,8 +68,9 @@ answer has left the list.
 ## A conversation
 
 A view of an editor **holds** a session's conversation. The hub folds the session's entries into blocks: from the
-running process, else from the saved file. Nothing is kept for a session that no view holds, and nothing is kept for a
-saved one: each page reads the file again.
+running process, else from the saved file. The fold is kept while a view holds the session, so a page does not read the
+whole file again (`SavedTalks`); each use looks whether the file is still the one that was read. Nothing is kept for a
+session that no view holds.
 
 | Method | What it does |
 |---|---|
@@ -88,7 +89,9 @@ event, or the epoch is new, so the view asks again. An event of an old epoch is 
   moves: a line of the file that cannot be read is a block `lost`.
 - `epoch` is 0 for a saved conversation. A new process, a step back and a turn that was taken back give a new number.
 - `kind`: `you`, `explored`, `text`, `finding`, `edit`, `step`, `answered`, `subagent`, `notice`, `cut` (you went
-  back to an earlier step), `lost`. A `text` over 64 KiB is cut, with `more: true`.
+  back to an earlier step), `lost`. A `text` over 64 KiB is cut, with `more: true`. `explored`, `edit` and `step` have
+  `secs` and the `status` of the (last) step; `explored` has the `names` of the last 3 files that were read. A step on
+  a private file is a `step` with `private: true`, also when it is a read.
 - What has no entry is the `tail`: the questions that wait, what the turn does now and the queue.
 - A page and an event have at most 200 blocks and 1 MiB, and are cut at a whole block.
 

@@ -4471,9 +4471,10 @@ steps draw as their own groups only while the run is open: `look.rows` for its f
   `b:I:N` rows), `Explored {reads, searches, secs, steps}`, `Finding {conclusion, text, sources}`, `Edit {path, plus,
   minus, hunks}`, `Step` (any other tool call: a shell command, a fetch), `Subagent {call_id, title, blocks}`, `Notice`
   (a notice, an error or a compaction), and, after them, `Ask`, `Live` and `Queued`.
-- **Explored.** Consecutive `read` and `search` tool calls fold into one block. Any other block, or a turn's end,
-  breaks the run; thoughts, usage and plan entries break nothing. `secs` is the run's steps' seconds (from their
-  timeline steps), summed, then rounded.
+- **Explored.** Consecutive `read` and `search` tool calls fold into one block. Any other block, a turn's end, or a
+  step on a private file breaks the run; thoughts, usage and plan entries break nothing. `secs` is the run's steps'
+  seconds, summed: from their timeline steps, else from the entry's own `secs`, which the session writes when the step
+  closes (it is in the saved conversation too).
 - **Findings.** A `work op=decide` or `work op=note` call of the drgnx MCP server (any provider's spelling,
   `work::conclusions::mcp_tool_of`) is a `Finding`: `decision` with "subject: reason", or `finding` with its text, and
   the sources its call named.

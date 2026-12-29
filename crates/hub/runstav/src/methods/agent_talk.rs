@@ -67,6 +67,12 @@ pub enum BlockBody {
         reads: u32,
         searches: u32,
         secs: u32,
+        /// The names of the last files that were read, at most 3.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        names: Vec<String>,
+        /// The status of the last step.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        status: String,
     },
     /// What the agent said; MORE: it is longer than 64 KiB and is cut here.
     Text {
@@ -82,6 +88,10 @@ pub enum BlockBody {
         path: String,
         plus: u32,
         minus: u32,
+        #[serde(default)]
+        secs: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        status: String,
     },
     Step {
         title: String,
@@ -90,6 +100,8 @@ pub enum BlockBody {
         /// The text of the step was not saved: it names a private file.
         #[serde(default)]
         private: bool,
+        #[serde(default)]
+        secs: u32,
     },
     Answered {
         title: String,

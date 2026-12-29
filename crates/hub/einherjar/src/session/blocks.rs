@@ -2,7 +2,7 @@
 //! conversation view shows it, and the plan strip.  Pure: no lock, no I/O, no clock.
 //!
 //! - Consecutive read and search steps fold into one [`Block::Explored`]; any other block (or a turn's end) breaks
-//!   the run.  Thoughts and usage break nothing.
+//!   the run, and so does a step on a private file, which is a [`Block::Step`].  Thoughts and usage break nothing.
 //! - A `record_decision` or `note_add` call is a [`Block::Finding`] with its sources; an edit a [`Block::Edit`] with
 //!   its line counts and hunks; any other tool a [`Block::Step`].
 //! - A subagent's steps (their `parentToolUseId`, kept beside the entries in [`Meta::parents`]) nest in a
@@ -57,7 +57,7 @@ pub enum Block {
     Explored {
         reads: u32,
         searches: u32,
-        secs: u32,
+        secs: f64,
         steps: Vec<StepRef>,
     },
     /// An agent message: its entry (its Markdown blocks are the panel's `b:I:N` rows).
@@ -254,7 +254,13 @@ impl Folder {
         self.blocks.truncate(k);
         self.starts.truncate(k);
         self.next = start;
-        self.open = matches!(self.blocks.last(), Some(Block::Explored { .. }));
+        // a run that a turn's end closed stays closed
+        self.open = matches!(self.blocks.last(), Some(Block::Explored { .. }))
+            && self.starts.last().is_some_and(|s| {
+                entries[*s..start.min(entries.len())]
+                    .iter()
+                    .all(|e| e.kind != EntryType::Stop)
+            });
         // a subagent's steps were folded into the block before; fold that one again too when it is one
         let p = self.append(&entries[start..], m);
         Patch {
@@ -374,12 +380,18 @@ impl Folder {
         let title = str_of(e, "title").unwrap_or("");
         let step = e.rest.get("step").and_then(Value::as_u64);
         let at = StepRef { entry: i, step };
-        if matches!(kind, "read" | "search") {
+        // a step on a private file says so on a line of its own
+        let private = e.rest.get("private").and_then(Value::as_bool) == Some(true);
+        if matches!(kind, "read" | "search") && !private {
+            let took = step
+                .and_then(|n| m.secs.get(&n).copied())
+                .or_else(|| e.rest.get("secs").and_then(Value::as_f64))
+                .unwrap_or(0.0);
             if self.open
                 && let Some(Block::Explored {
                     reads,
                     searches,
-                    secs: total,
+                    secs,
                     steps,
                 }) = self.blocks.last_mut()
             {
@@ -388,28 +400,19 @@ impl Folder {
                 } else {
                     *searches += 1;
                 }
+                *secs += took;
                 steps.push(at);
-                // the run's seconds, rounded once
-                let sum: f64 = steps
-                    .iter()
-                    .filter_map(|s| s.step.and_then(|n| m.secs.get(&n)))
-                    .sum();
-                *total = sum.round() as u32;
                 return Some(self.blocks.len() - 1);
             }
-            return Some(
-                self.push(
-                    i,
-                    Block::Explored {
-                        reads: u32::from(kind == "read"),
-                        searches: u32::from(kind == "search"),
-                        secs: step
-                            .and_then(|s| m.secs.get(&s))
-                            .map_or(0, |s| s.round() as u32),
-                        steps: vec![at],
-                    },
-                ),
-            );
+            return Some(self.push(
+                i,
+                Block::Explored {
+                    reads: u32::from(kind == "read"),
+                    searches: u32::from(kind == "search"),
+                    secs: took,
+                    steps: vec![at],
+                },
+            ));
         }
         if let Some(tool) = crate::work::conclusions::conclusion_tool(title, e.rest.get("rawInput"))
         {

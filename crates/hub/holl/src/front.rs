@@ -533,6 +533,7 @@ impl Front {
             "the holds of a connection that ended",
         );
         self.editors.gone(conn);
+        self.core.agents.list.views_ended(&self.editors);
         self.bus.gone(conn);
         self.pair.editor_gone(conn);
         self.follows.gone(conn);
