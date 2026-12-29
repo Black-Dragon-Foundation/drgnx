@@ -360,6 +360,7 @@ mod tests {
             path: path.into(),
             line: lines[0],
             lines: lines.to_vec(),
+            text: Vec::new(),
             n: lines.len() as u32,
             enclosing: None,
             source: None,

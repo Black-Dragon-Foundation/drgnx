@@ -125,6 +125,8 @@ pub struct ExactHit {
     pub end: u64,
     /// Its first line, without the line end.
     pub text: String,
+    #[serde(default)]
+    pub col: u32, // the byte of `text` where the match starts
     /// As [`SymbolHit::source`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<TextSource>,
@@ -2004,6 +2006,9 @@ pub struct Usage {
     /// The first lines it is used on, at most 8.
     #[schemars(length(max = 8))]
     pub lines: Vec<u32>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 8))]
+    pub text: Vec<String>, // the text of each of `lines`; empty where it was not read
     /// How often the file uses it.
     pub n: u32,
     /// The innermost definition holding `line`.

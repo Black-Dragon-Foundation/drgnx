@@ -1032,6 +1032,10 @@ static REDIRECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;&|<>]+)").expect("a fixed pattern")
 });
 
+static CD: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:^|[;&|(\n])\s*cd\s+([^\s;&|<>()]+)").expect("a fixed pattern")
+});
+
 /// CMD without its heredoc bodies and comments, twice: as written, and with each quoted or escaped byte as `_`. A
 /// redirect is a word of the shell, so a body, a quoted text or a comment only shows one. `$(` in double quotes is
 /// shell again.
@@ -1119,14 +1123,33 @@ fn heredoc_writes(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
         return Vec::new();
     }
     let (code, mask) = shell_code(cmd);
+    let word =
+        |r: std::ops::Range<usize>| code[r].trim_matches(|c| c == '"' || c == '\'').to_owned();
+    // where the shell is at each redirect: the `cd`s before it in the same command (none: a folder the hook cannot
+    // know, so a relative file of it is not judged)
+    let moves: Vec<(usize, String)> = CD
+        .captures_iter(&mask)
+        .filter_map(|m| m.get(1).map(|to| (to.start(), word(to.range()))))
+        .collect();
     REDIRECT
         .captures_iter(&mask)
         .filter_map(|m| {
-            let p = code[m.get(1)?.range()].trim_matches(|c| c == '"' || c == '\'');
-            if p.starts_with("/dev/") || p.starts_with('&') || unknown(p) {
+            let to = m.get(1)?;
+            let p = word(to.range());
+            if p.starts_with("/dev/") || p.starts_with('&') || unknown(&p) {
                 return None;
             }
-            let p = cx.norm(cwd, p);
+            let dir = moves
+                .iter()
+                .take_while(|(at, _)| *at < to.start())
+                .try_fold(cwd.to_owned(), |dir, (_, cd)| {
+                    (!unknown(cd)).then(|| cx.norm(&dir, cd))
+                });
+            let p = match dir {
+                Some(dir) => cx.norm(&dir, &p),
+                None if p.starts_with('/') || p.starts_with('~') => cx.norm(cwd, &p),
+                None => return None,
+            };
             cx.guarded(&p).then_some(p)
         })
         .collect()
@@ -1702,6 +1725,24 @@ fn target<'a>(v: &Verdict, cx: &'a Context) -> Option<&'a Served> {
         .copied()
 }
 
+impl Context {
+    /// What a call passes as `worktree` for ROOT: its folder name when no other served root has it, else its path.
+    fn worktree_name(&self, root: &Path) -> String {
+        let name = root.file_name();
+        match name.and_then(|n| n.to_str()) {
+            Some(n)
+                if self
+                    .served
+                    .iter()
+                    .all(|o| o.root == root || o.root.file_name() != name) =>
+            {
+                n.to_owned()
+            }
+            _ => root.display().to_string(),
+        }
+    }
+}
+
 const RULE: &str =
     " Rule: the search-and-edit hook (`drgnx agents setup` installed it; docs/guide/agents.md).";
 
@@ -1715,7 +1756,7 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
     // a repository inside the project is not the session's own: `code` asks it by its root as the `worktree` (the project's
     // own folder is the session's, and takes none)
     let wt_path = match t {
-        Some(s) if s.worktree || s.server != "drgnx-search" => Some(s.root.display().to_string()),
+        Some(s) if s.worktree || s.server != "drgnx-search" => Some(cx.worktree_name(&s.root)),
         _ => None,
     };
     let wt = wt_path.as_deref();

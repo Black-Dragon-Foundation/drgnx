@@ -111,6 +111,64 @@ pub(super) fn sourced(hit: w::SymbolHit, live: &hrafn::live::Live) -> w::SymbolH
     }
 }
 
+/// The text of each line that USAGES name: of ASIDES' text where the file has one that is not on disk, else of the file
+/// in OF's view. A file that the deny list keeps out, or that cannot be read, gets none.
+pub(super) async fn line_texts(
+    p: &Project,
+    of: &ViewOf,
+    asides: Asides,
+    usages: &mut [&mut w::Usage],
+) -> Result<(), Error> {
+    let wanted: Vec<(String, Vec<u32>)> = usages
+        .iter()
+        .map(|u| (u.path.clone(), u.lines.clone()))
+        .collect();
+    let (root, allow) = (of.root.clone(), p.allow_under(&of.root));
+    let texts = crate::clock::blocking(move |b| {
+        let dir = eitri::open_path(b, &root, eitri::Kind::Dir).ok();
+        wanted
+            .into_iter()
+            .map(|(path, lines)| {
+                let bytes = match asides.get(&path).map(|a| &a.body) {
+                    Some(Body::Text(t)) => Some(t.to_vec()),
+                    Some(_) => None,
+                    None => dir
+                        .as_ref()
+                        .filter(|_| allow(b, &path))
+                        .and_then(|d| {
+                            eitri::read_regular_meta(
+                                b,
+                                std::os::fd::AsFd::as_fd(&d.fd),
+                                Path::new(&path),
+                                hrafn::files::MAX_FILE_BYTES,
+                            )
+                            .ok()
+                        })
+                        .map(|read| read.0),
+                };
+                bytes.map_or_else(Vec::new, |bytes| {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let all: Vec<&str> = text.lines().collect();
+                    lines
+                        .iter()
+                        .filter_map(|&n| all.get((n as usize).checked_sub(1)?))
+                        .map(|l| l.chars().take(LINE_TEXT).collect())
+                        .collect()
+                })
+            })
+            .collect::<Vec<Vec<String>>>()
+    })
+    .await
+    .map_err(internal)?;
+    for (u, text) in usages.iter_mut().zip(texts) {
+        u.text = text;
+    }
+    Ok(())
+}
+
+/// The most characters of a line of a use that goes over the wire.
+const LINE_TEXT: usize = 2000;
+
 impl Hub {
     /// What the ranked part of a query of SESSION takes from ASIDES. Their texts rank only by the model of this
     /// machine's engine, and only when it is the model that ranks the query (CACHE's): the chunks that have no vector

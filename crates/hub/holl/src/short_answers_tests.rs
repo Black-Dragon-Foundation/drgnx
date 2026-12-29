@@ -160,9 +160,7 @@ fn words(table: &mut Table, path: &str, text: &str, word: &str, wanted: kvedja::
         kvedja::mcp::Wanted::Lines => "search lines",
         _ => "search count",
     };
-    let new = kvedja::mcp::render_words(&[(word.to_owned(), answer)], wanted, |e| {
-        format!("{}:{}", e.path, e.line)
-    });
+    let new = kvedja::mcp::render_words(&[(word.to_owned(), answer)], wanted, None, None);
     table.add(kind, &old, &new);
 }
 
