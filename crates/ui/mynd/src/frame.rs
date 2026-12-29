@@ -99,11 +99,16 @@ impl Documents {
             p.run(b2, &mine);
             let windows = std::mem::take(&mut p.windows);
             let rooms = std::mem::take(&mut p.rooms);
-            if (windows.is_empty() && rooms.is_empty()) || pass + 1 == MAX_PASSES {
+            let rests = std::mem::take(&mut p.rests);
+            let settled = windows.is_empty() && rooms.is_empty() && rests.is_empty();
+            if settled || pass + 1 == MAX_PASSES {
                 break;
             }
             for (b, now) in rooms {
                 self.set_room(e, b, now);
+            }
+            for (b, now) in rests {
+                self.set_rest(e, b, now);
             }
             for (b, first, count) in windows {
                 self.set_window(e, b, first, count);

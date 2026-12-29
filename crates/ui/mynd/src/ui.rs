@@ -504,8 +504,17 @@ impl<'a> Ui<'a> {
 
     /// A key as its cap, with the key's name that F computes (a row's chord, which a rebind changes).
     pub fn keycap_of(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
+        self.keycap_in(mot::Token::Subtle, f)
+    }
+
+    /// A key as its cap, with its name in COLOUR.
+    pub(crate) fn keycap_in(
+        &mut self,
+        colour: mot::Token,
+        f: impl Fn(&Rd) -> String + 'static,
+    ) -> BlockRef<'_> {
         let mut b = self.row(move |ui| {
-            ui.text(f).style(Style::Subtle);
+            ui.text(f).style(Style::Subtle).colour(colour);
         });
         b.pad(crate::block::Pad::xy(crate::kit::size::KEY_PAD, 0.0))
             .height(Lp(crate::kit::size::KEY))
@@ -743,6 +752,20 @@ impl<'a> Ui<'a> {
         f: impl Fn(&mut Ui, Obj<T>) + 'static,
     ) -> BlockRef<'_> {
         self.each_of(l, true, f)
+    }
+
+    /// The list L as [`Ui::list`] makes it, and the state that says how many lines of it, each LINE high, are below its
+    /// view, and whether it is higher than its view.
+    pub(crate) fn list_with_rest<T: Model>(
+        &mut self,
+        l: List<T>,
+        line: f32,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> (BlockRef<'_>, State<(usize, bool)>) {
+        let now = self.e.state(self.slab, (0, false));
+        let mut b = self.list(l, f);
+        b.mods(|m| m.rest = Some(crate::block::Rest { line, now }));
+        (b, now)
     }
 
     /// The row of a list's item that has more than its row (a heading over the first of a group): a kit's `list_row` that

@@ -220,6 +220,12 @@ impl Documents {
         true
     }
 
+    /// The list of group GROUP in window WINDOW, which is only read, goes on by what is in its view; whether there is one.
+    pub fn read_on(&mut self, e: &mut Engine, window: u64, group: &str) -> bool {
+        self.list_in_window(window, group)
+            .is_some_and(|b| self.read_key(e, b, lykill::Named::PageDown))
+    }
+
     /// Move the rows LIST of list block B by BY; whether they moved.
     fn scroll_list(&mut self, e: &mut Engine, b: BlockId, list: tafl::AnyList, by: Wheel) -> bool {
         list.pull(e);

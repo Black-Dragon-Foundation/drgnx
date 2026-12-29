@@ -19,7 +19,7 @@ const NARROW: (i32, i32) = (640, 900);
 fn agent(id: &str, name: &str, more: &Value) -> Value {
     let mut row = json!({
         "id": id, "name": name, "sign": "C", "number": 1, "folder": "/srv/aurora",
-        "life": {"state": "live"}, "holds": [], "turn": 1, "working": true, "since": 100.0,
+        "life": {"state": "live"}, "holds": [], "turn": 1, "working": true, "since": 1_700_000_000.0,
         "files": 0, "requests": [], "queue": [], "outside": false, "needs_you": false,
     });
     let fields = row.as_object_mut().expect("a row");
@@ -362,17 +362,53 @@ fn the_line_of_a_question_says_who_answered(b) {
     t
 }
 
-// Proves: the agents of another project take one line, and are not in the list.
+// Proves: a command that is longer than its card says how many lines follow; the button and the key show them, to the
+// last one, and the answers stay where they are.
+fn a_long_command_says_that_more_follows(b) {
+    let command = "aurora migrate --to 14 --store /srv/aurora/store ".repeat(40);
+    let ask = json!({"id": 1, "title": command, "kind": "execute", "options": [
+        {"id": "yes", "name": "Yes", "kind": "allow_once"}]});
+    let row = agent("a", "Claude", &json!({"needs_you": true, "requests": [ask]}));
+    let mut t = Bench::start(b, WIDE, &[row]);
+    t.says("Claude wants to run a command");
+    t.turn();
+    let left = |app: &App| {
+        let all = words(app, 1);
+        let line = all.iter().find_map(|w| w.strip_suffix(" more lines"));
+        line.and_then(|n| n.parse::<usize>().ok())
+    };
+    let first = left(&t.app).expect("the card says that more follows");
+    let answer = place(&t.app, 1, "Allow once");
+    t.click(1, "Show more");
+    t.turn();
+    let then = left(&t.app).expect("more follows still");
+    assert!(then < first, "{then} of {first}");
+    assert!(t.app.agents_ask_has_keys(1));
+    for _ in 0..first {
+        t.key(named(Named::PageDown));
+        t.turn();
+    }
+    assert!(says(&t.app, 1, "All lines shown"), "{:?}", left(&t.app));
+    assert_eq!(place(&t.app, 1, "Allow once"), answer);
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: the agents of another project take one line, and are not in the list; the line says that there are more such
+// projects.
 fn agents_of_another_project_are_one_line(b) {
     let mut t = Bench::start(b, WIDE, &[]);
-    t.answers(
-        &[agent("a", "Claude", &json!({}))],
-        &[json!({"project": "2", "folder": "/srv/borealis", "needs_you": 1})],
-    );
+    let one = json!({"project": "2", "folder": "/srv/borealis", "needs_you": 1});
+    let two = json!({"project": "3", "folder": "/srv/corona", "needs_you": 1});
+    let row = agent("a", "Claude", &json!({}));
+    t.answers(std::slice::from_ref(&row), std::slice::from_ref(&one));
     t.event(&["a"]);
     t.says("borealis: 1 needs you");
     assert!(says(&t.app, 1, "1 running"));
     assert!(says(&t.app, 1, "Show"));
+    t.answers(&[row], &[one, two]);
+    t.event(&["a"]);
+    t.says("borealis: 1 needs you, and 1 more project");
     t
 }
 
@@ -431,13 +467,13 @@ fn esc_closes_the_drawer_and_gives_the_keys_back(b) {
 }
 
 // Proves: in the narrowest dock the head keeps the one count that matters.
-fn at_300_wide_the_heading_says_who_needs_you(b) {
+fn in_the_narrowest_dock_the_heading_says_who_needs_you(b) {
     let rows = [asks("a", "Claude", &[1]), agent("c", "Codex", &json!({}))];
     let mut t = Bench::start(b, WIDE, &rows);
     t.says("1 running \u{b7} 1 needs you");
     t.app
         .intent(1, |d, w| {
-            d.resize(w, smidja::Region::Right, 300, smidja::Origin::User)
+            d.resize(w, smidja::Region::Right, 320, smidja::Origin::User)
         })
         .expect("the dock is as narrow as it can be");
     t.says("1 needs you");
@@ -537,8 +573,10 @@ fn the_end_of_a_chat_asks_what_it_stops(b) {
     assert!(!says(&t.app, 1, "Subagent: review the retry"));
     assert_eq!(t.sent("agents/kill"), 0);
     t.press(1, "agent.end");
-    t.says("Stop them and end");
-    t.click(1, "Stop them and end");
+    // one thing runs, so the words are about one
+    t.says("Stop it and end");
+    assert!(says(&t.app, 1, "This is still running and will stop when the chat ends:"));
+    t.click(1, "Stop it and end");
     assert_eq!(t.asked("agents/kill")["params"], json!({"id": "a"}));
     t.stub.answer("agents/get", chat(json!({"id": "a"})));
     t.press(1, "agent.end");
@@ -551,7 +589,7 @@ fn the_end_of_a_chat_asks_what_it_stops(b) {
         assert!(woke.is_ok(), "the chat never ended");
         t.app.poll_hub(b).unwrap();
         t.turn();
-        assert!(!says(&t.app, 1, "Stop them and end"));
+        assert!(!says(&t.app, 1, "Stop it and end"));
     }
     t
 }

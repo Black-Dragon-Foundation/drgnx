@@ -78,9 +78,11 @@ and `ui.keycap`.
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `note` | as high as its text | What is so with the thing that the pane shows, and buttons under the words. With no tone nothing is wrong: the box has no tint |
-| `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys |
+| `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys (high contrast: 2 px wide then) |
+| `key_words` | the cap 18 | A key and what it does, on a tint: both are muted, as the subtle colour is too weak there |
 | `code_box` | 18 a line | What a program said, in small code |
-| `dialog` | 400 wide, 96 under the top | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
+| `code_reader` | 18 a line, at most the height that it is given | Code that is only read. When it is longer than its box, a line under it says how many lines follow, with a button that goes on. The layout counts them, so the number is right after a resize too |
+| `dialog` | 400 wide, 96 under the top (108 over a list of two rows or more) | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
 | `pop_menu`, `pop_row` | 190 wide; 28 | A menu over a pane, and its rows |
 | `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |

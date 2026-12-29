@@ -261,6 +261,7 @@ fn blank_line() -> AgentLine {
 fn blank_code() -> CodeLine {
     CodeLine {
         text: String::new(),
+        prose: false,
     }
 }
 
@@ -293,6 +294,7 @@ fn blank_page() -> Page {
         again: false,
         others: String::new(),
         dialog: Keep(None),
+        low: false,
         menu: Keep(None),
         badge: String::new(),
         shown: false,
@@ -448,7 +450,11 @@ impl App {
         let answers = |cmd: &str| {
             matches!(
                 cmd,
-                "agent.allow-once" | "agent.allow-chat" | "agent.deny" | "agent.answer"
+                "agent.allow-once"
+                    | "agent.allow-chat"
+                    | "agent.deny"
+                    | "agent.answer"
+                    | "agent.show-more"
             )
         };
         tag.is_some_and(|t| *t == list::card(os))
@@ -590,7 +596,9 @@ impl App {
     ) {
         let ask = line.and_then(|l| self.team.asked(&l.row).next());
         let code = ask.map(rows::ask_lines).unwrap_or_default();
-        let code = code.into_iter().map(|text| CodeLine { text });
+        let code = code
+            .into_iter()
+            .map(|(text, prose)| CodeLine { text, prose });
         let choices = ask.map(rows::answers).unwrap_or_default().into_iter();
         let choices = choices.map(|a| Choice {
             option: a.option,
@@ -683,10 +691,16 @@ impl App {
         page.counts = rows::counts(lines, false);
         page.counts_narrow = rows::counts(lines, true);
         page.empty = lines.is_empty() && team.feed.as_ref().is_some_and(|f| f.read());
-        if let Some(o) = team.feed.as_ref().and_then(|f| f.others().first().copied()) {
+        let others = team.feed.as_ref().map(|f| f.others()).unwrap_or_default();
+        if let Some(o) = others.first() {
             let name = std::path::Path::new(&o.folder).file_name();
             let name = name.map_or(o.folder.clone().into(), |n| n.to_string_lossy());
-            page.others = format!("{name}: {}", need(u64::from(o.needs_you)));
+            let more = match others.len() - 1 {
+                0 => String::new(),
+                1 => ", and 1 more project".to_owned(),
+                n => format!(", and {n} more projects"),
+            };
+            page.others = format!("{name}: {}{more}", need(u64::from(o.needs_you)));
         }
         let Some(line) = line else {
             return page;
@@ -718,6 +732,7 @@ impl App {
                 ask::Dialog::Raise { says, yes }
             }
         }));
+        page.low = v.items_of(lines, now.after < lines.len()).len() > 1;
         page.menu = Keep(v.menu);
         page
     }

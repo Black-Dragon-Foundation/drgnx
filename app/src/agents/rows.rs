@@ -375,9 +375,12 @@ pub(crate) fn counts(lines: &[Line], narrow: bool) -> String {
     parts.join(" \u{b7} ")
 }
 
+/// A moment before this one (September 2001) is not a time that an agent can have: it is not known.
+const KNOWN: f64 = 1.0e9;
+
 /// How long ago SINCE was at NOW (seconds since the epoch), in the few letters of a row; empty when it is not known.
 pub(crate) fn ago(since: f64, now: f64) -> String {
-    if since <= 0.0 {
+    if since < KNOWN {
         return String::new();
     }
     let minutes = ((now - since).max(0.0) / 60.0) as u64;
@@ -398,7 +401,7 @@ pub(crate) fn ago(since: f64, now: f64) -> String {
 /// The clock time of AT (seconds since the epoch): what a row shows while the hub is away, as nothing goes on then that
 /// the editor knows of.
 pub(crate) fn clock(at: f64) -> String {
-    if at <= 0.0 {
+    if at < KNOWN {
         return String::new();
     }
     let minute = stund::local(at as u64).minute;
@@ -407,7 +410,7 @@ pub(crate) fn clock(at: f64) -> String {
 
 /// The seconds from NOW until the words of a row of SINCE change; none when they change on no minute that is near.
 pub(crate) fn next_words(since: f64, now: f64) -> Option<f64> {
-    if since <= 0.0 {
+    if since < KNOWN {
         return None;
     }
     let age = (now - since).max(0.0);
@@ -538,11 +541,12 @@ fn budget_note(name: &str, limits: &[RowLimit]) -> Note {
         Some(S::Task(_)) => "this task",
         Some(S::Manager(_)) => "its manager",
         Some(S::Worker(_)) => "this agent",
-        // the limit is of something above it that has no card of its own: there is nothing to raise from here
+        // the limit is of something above it that has no card of its own: there is nothing to raise from here, and no
+        // other place to name
         None => {
             return Note {
                 warns: true,
-                words: format!("The budget is used up. {name} goes on when it is raised."),
+                words: format!("The budget is used up, and {name} waits."),
                 act: None,
             };
         }
@@ -609,14 +613,19 @@ pub(crate) fn ask_title(name: &str, ask: &RowRequest) -> String {
 }
 
 /// The lines of what ASK is about: the command or the title as the agent sent it, then the files that the title does
-/// not name.
-pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<String> {
-    let title = ask.title.trim().trim_matches('`');
-    let mut lines: Vec<String> = title.lines().map(str::to_owned).collect();
+/// not name. Each with whether it is prose: a question in words is not code.
+pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<(String, bool)> {
+    let whole = ask.title.trim();
+    let title = whole.trim_matches('`');
+    let prose = ask.kind.as_deref() != Some("execute") && title == whole;
+    let of = |words: &str, prose: bool| -> Vec<(String, bool)> {
+        words.lines().map(|l| (l.to_owned(), prose)).collect()
+    };
+    let mut lines = of(title, prose);
     if let Some(detail) = ask.detail.as_deref()
         && !title.contains(detail)
     {
-        lines.extend(detail.lines().map(str::to_owned));
+        lines.extend(of(detail, false));
     }
     lines
 }
