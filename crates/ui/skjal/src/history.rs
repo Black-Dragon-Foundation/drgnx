@@ -19,7 +19,10 @@ use self::deleted::Took;
 pub use self::deleted::{Deletion, deletions_of};
 pub use self::forget::{UndoHits, UndoLook};
 use crate::delta::Delta;
-pub use crate::timeline::{Change, Stop, Timeline};
+pub use crate::timeline::{
+    Amount, Cannot, Change, Did, Gap, Kind, Line, Mark, MarkKind, Picture, Place, Row, Scope, Spot,
+    Stop, TakeOut, Then, Timeline, moved_along,
+};
 
 /// Whose undo steps: those of the person at this editor (over restarts, where the person has another writer id), or those
 /// of another writer.

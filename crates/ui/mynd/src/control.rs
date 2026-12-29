@@ -7,7 +7,7 @@ use kvardi::Lp;
 use mot::Token;
 use tafl::{AnyObj, Rd};
 
-use crate::block::{BlockId, Kind, Pad, Style};
+use crate::block::{BlockId, Kind, Pad, Size, Style};
 use crate::host::Documents;
 use crate::kit::size;
 use crate::ui::{BlockRef, Ui};
@@ -27,7 +27,8 @@ pub(crate) enum Control {
     Check(bool),
 }
 
-/// The measures of the parts of a choice: the room at the sides of the words, the height, and the letters.
+/// The measures of the parts of a choice: the room at the sides of the words (0: the parts share the width), the height,
+/// and the letters.
 type PartLook = (f32, f32, Style);
 
 impl Ui<'_> {
@@ -57,6 +58,20 @@ impl Ui<'_> {
         self.choice_in(name, parts, look, on)
     }
 
+    /// [`Ui::choice`] over the whole width of its place: the parts share it.
+    pub fn wide_choice(
+        &mut self,
+        name: &str,
+        parts: &[(&str, &str)],
+        on: impl Fn(&Rd) -> usize + 'static,
+    ) -> BlockRef<'_> {
+        // the words stand in the middle of their part, so no room at their sides is needed
+        let look = (0.0, size::CHOICE_PART, Style::Label);
+        let mut b = self.choice_in(name, parts, look, on);
+        b.width(Size::Fill(1.0));
+        b
+    }
+
     fn choice_in(
         &mut self,
         name: &str,
@@ -65,6 +80,7 @@ impl Ui<'_> {
         on: impl Fn(&Rd) -> usize + 'static,
     ) -> BlockRef<'_> {
         let on = Rc::new(on);
+        let shares = pad == 0.0;
         let mut b = self.row(|ui| {
             for (i, (cmd, word)) in parts.iter().enumerate() {
                 let (on, cmd, word) = (Rc::clone(&on), (*cmd).to_owned(), (*word).to_owned());
@@ -72,15 +88,24 @@ impl Ui<'_> {
                     move |r| on(r) == i,
                     move |ui, on| {
                         let colour = if *on { Token::Fg } else { Token::Muted };
-                        ui.row(|ui| {
+                        let mut part = ui.row(|ui| {
+                            if shares {
+                                ui.spacer();
+                            }
                             ui.label(&word).style(style).colour(colour);
-                        })
-                        .pad(Pad::xy(pad, 0.0))
-                        .height(Lp(high))
-                        .centre()
-                        .label(&word)
-                        .press(&cmd, None)
-                        .control(Control::Part(*on));
+                            if shares {
+                                ui.spacer();
+                            }
+                        });
+                        if shares {
+                            part.width(Size::Fill(1.0));
+                        }
+                        part.pad(Pad::xy(pad, 0.0))
+                            .height(Lp(high))
+                            .centre()
+                            .label(&word)
+                            .press(&cmd, None)
+                            .control(Control::Part(*on));
                     },
                 );
             }
@@ -156,6 +181,22 @@ impl Ui<'_> {
             .label(name)
             .press(cmd, arg)
             .control(Control::Check(on));
+        b
+    }
+
+    /// The sign of one of several writers: the first letter of its NAME in a round spot of COLOUR.
+    pub fn initial(&mut self, name: &str, colour: Token) -> BlockRef<'_> {
+        let letter: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+        let mut b = self.row(|ui| {
+            ui.spacer();
+            ui.label(&letter).style(Style::Tag).colour(Token::Editor);
+            ui.spacer();
+        });
+        b.width(Lp(size::INITIAL))
+            .height(Lp(size::INITIAL))
+            .centre()
+            .fill(colour)
+            .round(Token::RPop);
         b
     }
 }

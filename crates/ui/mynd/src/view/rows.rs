@@ -27,6 +27,7 @@ use super::columns::{self, CARET_WIDE, Rows};
 use super::deco::Range;
 use super::many::cursors_word;
 use super::nav;
+use super::picture;
 use super::preview;
 use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
@@ -103,8 +104,12 @@ const WENT: u64 = 0xf3;
 /// border of two rows.
 const WENT_BAR: (f32, f32) = (46.0, 2.0);
 
+/// The ground, the bar and the lines under the text of a picture, and its signs and words.
+pub(super) const PICTURE: u64 = 0xf2;
+pub(super) const PICTURE_WORD: u64 = 0xf1;
+
 /// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
-/// piece 1, those of the lines from the disk its piece 2.
+/// piece 1, those of the lines from the disk its piece 2, and those of a picture its piece 3.
 const BAR_ROW: u64 = 0x1f_ffff;
 /// The mark of lines from the disk in the bar (`.mk.chg`): its width, its height and the room at its right.
 const CAME_MARK: (f32, f32, f32) = (3.0, 4.0, 1.0);
@@ -677,6 +682,7 @@ impl Emit<'_> {
             rows: fit,
             total,
             line_h: lh as f32 / eff,
+            left: gutter as f32 / eff,
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
             width: r.w as f32 / eff,
@@ -685,7 +691,7 @@ impl Emit<'_> {
             px: 1.0 / eff,
             bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
         });
-        let (n, reveal) = (p.n, p.reveal.take());
+        let (n, reveal, looks) = (p.n, p.reveal.take(), p.looks.clone());
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
@@ -795,11 +801,11 @@ impl Emit<'_> {
                 }
             }
         }
-        // the line of the user's main caret has a surface, across the gutter too
+        // the line of the user's main caret has a surface, across the gutter too; the lines of a picture have their own
         let current = caret
             .filter(|_| match gutter_of {
                 Gutter::None => false,
-                Gutter::File => true,
+                Gutter::File => looks.is_none(),
                 Gutter::Part { .. } => vin.focused,
             })
             .map(|head| map.to_display(buf, head).row)
@@ -883,7 +889,11 @@ impl Emit<'_> {
                     (small, small || end.is_some()),
                 );
                 // a comment is too weak on the ground of these lines
-                if !self.theme.current_rings() && is_from_disk(line.buffer_line) {
+                let tinted = is_from_disk(line.buffer_line)
+                    || looks
+                        .as_ref()
+                        .is_some_and(|l| l.is_tinted(line.buffer_line));
+                if !self.theme.current_rings() && tinted {
                     let comments = shaped.pieces.iter_mut();
                     for piece in comments.filter(|p| p.2 == Token::Comment) {
                         piece.2 = Token::Faded;
@@ -1219,7 +1229,7 @@ impl Emit<'_> {
         let lit = if vin.focused {
             vin.blink
         } else {
-            gutter_of == Gutter::File
+            gutter_of == Gutter::File && looks.is_none()
         };
         for (w, head) in &carets {
             if *w == me && map.row_of_char(buf, *head).is_none() {
@@ -1308,19 +1318,21 @@ impl Emit<'_> {
             }
         }
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
-        let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>)> = Vec::new();
+        let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>, bool)> = Vec::new();
         for (line, _) in &vis.lines {
             if !shown(line.row) {
                 continue;
             }
             let row_r = Rect::new(Px(r.x), Px(y_of(line.row)), Px(r.w), Px(lh));
-            let number = match &through {
-                _ if !numbers || map.row_of_line(line.buffer_line) != line.row => None,
-                Some(t) => t.number(text, line.buffer_line),
-                None => Some(line.buffer_line + gutter_of.first()),
+            let first = map.row_of_line(line.buffer_line) == line.row;
+            let number = match (&through, &looks) {
+                _ if !numbers || !first => None,
+                (_, Some(looks)) => looks.number(line.buffer_line),
+                (Some(t), None) => t.number(text, line.buffer_line),
+                (None, None) => Some(line.buffer_line + gutter_of.first()),
             };
             let number = number.map(|n| n.to_string());
-            texts.push((line, row_r, number));
+            texts.push((line, row_r, number, first));
         }
         // where the display row ROW is on the bar, for a mark HIGH px high
         let in_all = map.display_lines().max(1) as f64;
@@ -1366,12 +1378,33 @@ impl Emit<'_> {
             }
             came_marks.dedup();
         }
+        // one mark for each place of a picture
+        let mut look_marks: Vec<(i32, Token)> = Vec::new();
+        if let Some(looks) = looks.as_ref().filter(|_| bar > 0 && total > fit) {
+            let high = Lp(picture::MARK_HIGH).to_px(s).0.max(1);
+            for (lines, colour) in &looks.marks {
+                let middle = lines.start + lines.len() / 2;
+                look_marks.push((on_bar(map.row_of_line(middle), high), *colour));
+            }
+            look_marks.dedup();
+        }
         p.rows = columns;
+        if let Some(looks) = &looks {
+            let area = whole.intersect(&clip);
+            for (line, _) in vis.lines.iter().filter(|l| shown(l.0.row)) {
+                let band = Rect::new(Px(whole.x), Px(y_of(line.row)), Px(whole.w), Px(lh));
+                let band = band.intersect(&area);
+                if band.w > 0 && band.h > 0 {
+                    let at = (line.row, line.buffer_line);
+                    self.picture_ground(name, looks, at, band, &mut drawn);
+                }
+            }
+        }
         for q in quads {
             self.push_content(q);
         }
         self.preview_tint(name, &bands, &at_rows, &mut drawn);
-        for (line, row_r, number) in &texts {
+        for (line, row_r, number, first) in &texts {
             if let Some(number) = number {
                 let w = self
                     .cache
@@ -1383,7 +1416,11 @@ impl Emit<'_> {
                 // the number of the caret's line is the strong one
                 let ink = if current == Some(line.row) {
                     Token::Fg
-                } else if is_from_disk(line.buffer_line) {
+                } else if is_from_disk(line.buffer_line)
+                    || looks
+                        .as_ref()
+                        .is_some_and(|l| l.is_tinted(line.buffer_line))
+                {
                     Token::Muted
                 } else {
                     Token::Subtle
@@ -1397,6 +1434,17 @@ impl Emit<'_> {
                 let origin = r.x.saturating_sub(shaped.columns.edge_of(left));
                 let at = (origin, *row_r, inside);
                 self.draw_row(b, name, (line.row, shaped), at, selected)?;
+            }
+            if let Some(looks) = &looks {
+                let of = picture::Row {
+                    row: line.row,
+                    line: line.buffer_line,
+                    first: *first,
+                    rect: *row_r,
+                    columns: shapes.get(&line.row).map(|x| &x.columns),
+                    left,
+                };
+                self.picture_words(b, name, looks, &of, (whole, clip))?;
             }
             if let Some(mark) = folded.get(&line.row) {
                 self.draw_fold(b, name, (line.row, mark), (*row_r, inside), selected)?;
@@ -1456,6 +1504,19 @@ impl Emit<'_> {
                     fill: self.theme.colour(Token::Info).to_argb(),
                 });
                 drawn.came_marks.push(self_lp(rect, eff));
+            }
+            let side = Lp(picture::MARK_SIDE).to_px(s).0;
+            let high = Lp(picture::MARK_HIGH).to_px(s).0.max(1);
+            for (y, colour) in look_marks {
+                let wide = Px((track.w - 2 * side).max(1));
+                let rect = Rect::new(Px(track.x + side), Px(track.y + y), wide, Px(high));
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, BAR_ROW, 3, 0),
+                    rect: rect.intersect(&clip),
+                    radius: Lp(MARK_RADIUS).to_px_f32(s),
+                    fill: self.theme.colour(colour).to_argb(),
+                });
+                drawn.look_marks.push(self_lp(rect, eff));
             }
             let mut ink = self.theme.colour(Token::Fg);
             if !self.theme.current_rings() {

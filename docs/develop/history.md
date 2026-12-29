@@ -28,8 +28,7 @@ it removes no segment. The folder has mode 0700 and the files have mode 0600.
 - `pause`: keep nothing for a time, and leave a gap;
 - `files`, `read`: the files that have a history, and the changes of one.
 
-`skjal::history::Timeline` gives the saved changes of a file as a list, the text before each change, and the edit that
-goes back to it.
+The views read a file's history as a [timeline](#the-timeline).
 
 ## Agents, commits and tests
 
@@ -101,6 +100,42 @@ writes it.
 - a gap (a pause, a secret, a change that was too large, a text that another program wrote while the file was closed);
 - a change of the branch of git: the older steps are kept aside, and a checkout of that branch brings them back;
 - the limit of the history.
+
+## The timeline
+
+`skjal::history::Timeline` is the history of one file as a list, for the views. `Timeline::read` takes the packs and the
+journal, off the UI thread, at each call. A place in the list is a number: the text with the first `n` changes. The text of
+now has all of them, so an older text is made from the open text by taking the changes back (`state`). `settle` does this
+one time over the whole list: a change that does not fit the text after it is a gap, and before a gap no text is known.
+`rows` gives the list as a person reads it: one run of typing at one place is one row, and an undo is no row of its own.
+
+### A part of the text
+
+`Timeline::scope` follows a part of the text of now back through the changes:
+
+| The change | The part before it |
+|---|---|
+| all of it is inside | without it |
+| text came in directly before the start or after the end | not touched |
+| it goes over an edge | only its side inside |
+| text went exactly at an edge | the text is in the part again |
+| one change replaced many lines | only the lines that differ count |
+
+`state_in` gives the text of now with only this part as it was.
+
+### The picture
+
+`Picture` is two texts in one: the lines that both have, those that go and those that come. A view draws it with
+`Documents::show_picture` (`mynd`). `Picture::edits` makes the one text the other, or takes only some of its lines.
+`moved_along` puts a change of the text of now into a result that was made before it. It gives nothing when both changed one
+place; then the user looks again.
+
+### Take out
+
+`Timeline::take_out` takes one change out and keeps the later ones. It plays the later changes again from the text right after
+the change, and the places of the change move along. Changes that were undone go first, together with their undo. A place
+that a later change touched is a question: it is written only with the user's answer. Of what another program wrote, only the
+texts are known, so whole lines are judged there and the user is told so.
 
 ## Limits
 

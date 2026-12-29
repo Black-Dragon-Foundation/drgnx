@@ -315,6 +315,12 @@ impl Committed {
             .filter_map(|(goes, e)| goes.then_some(e))
             .collect()
     }
+
+    /// [`Committed::done`], and after it what no save wrote.
+    fn all(mut self) -> Vec<Entry> {
+        self.done.append(&mut self.pending);
+        self.done()
+    }
 }
 
 /// Joins lists of entries: what was added before is left out. A crash between the write of a pack and the removal of the
@@ -688,6 +694,17 @@ impl History {
         read(b, &self.shared.dir, &self.shared.journals, path)
     }
 
+    /// [`History::read`], and after it what no save wrote yet: all that the text of now is made of, when the journal of
+    /// this process is on the disk ([`History::caught_up`]).
+    pub fn read_now(
+        &self,
+        b: &saman::Blocking,
+        path: &Path,
+    ) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
+        let (dir, journals) = (&self.shared.dir, &self.shared.journals);
+        read_of(b, dir, journals, path, Committed::all)
+    }
+
     /// The files that have a history, in packs or in their journal, for a view that asks for more files than the open
     /// ones. In the order of their paths.
     pub fn files(&self, b: &saman::Blocking) -> Vec<PathBuf> {
@@ -706,6 +723,13 @@ impl History {
         all.into_iter().collect()
     }
 
+    /// The text that the journal still has of the file `path`, which is not on the disk any more: with what was typed in
+    /// it after its last save. None: the journal has no whole text.
+    pub fn last_text(&self, b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
+        let doc = crate::journal::doc_id_of(path);
+        let journal = Journal::read_unsaved(b, &self.shared.journals, doc, &|_| Ok(false))?;
+        Ok(journal.draft()?.map(|d| d.text))
+    }
     /// Waits until a reader of the disk sees all that this process has given its journals so far.
     pub fn caught_up(&self, b: &saman::Blocking) -> villa::Result<()> {
         crate::syncer::flush(b)
@@ -729,6 +753,17 @@ pub fn read(
     journals: &Path,
     path: &Path,
 ) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
+    read_of(b, dir, journals, path, Committed::done)
+}
+
+/// The history of the file `path`: the packs, and `of` the records of the journal.
+fn read_of(
+    b: &saman::Blocking,
+    dir: &Path,
+    journals: &Path,
+    path: &Path,
+    of: fn(Committed) -> Vec<Entry>,
+) -> villa::Result<(Vec<Entry>, Option<Gone>)> {
     let doc = crate::journal::doc_id_of(path);
     let folder = dir.join("files").join(format!("{:016x}", doc.0));
     let mut joined = Joined::default();
@@ -741,7 +776,7 @@ pub fn read(
         committed.take(record, true);
     }
     let mut later = Vec::new();
-    joined.add(&mut later, committed.done());
+    joined.add(&mut later, of(committed));
     let mut later = cut(&cuts_in(b, dir)?, path, later, !entries.is_empty());
     said_once(&entries, &mut later);
     entries.extend(later);
@@ -1163,7 +1198,6 @@ impl Owner {
             _ => Ok(()),
         }
     }
-
     fn take(&mut self, b: &saman::Blocking, take: Take) -> villa::Result<()> {
         let Take {
             doc,

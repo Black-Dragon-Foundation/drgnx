@@ -244,13 +244,43 @@ fn the_list_of_changes_gives_the_text_before_each_one() {
             ed.type_end(b, &mut d, s);
             ed.save(b, &mut d);
         }
-        let list = Timeline::read(b, &ed.history, &ed.path).expect("the list");
-        let before: Vec<String> = list
-            .changes
-            .iter()
-            .map(|c| list.state_before(&text(&d), c.id).expect("a text"))
+        // and one that no save wrote
+        ed.type_end(b, &mut d, "d");
+        d.sync_journal(b).expect("sync");
+        let mut list = Timeline::read(b, &ed.history, &ed.path).expect("the list");
+        let now = d.buffer().rope();
+        list.settle(now);
+        let before: Vec<String> = (0..list.changes.len())
+            .map(|i| list.state(now, i).expect("a text").text)
+            .map(|t| String::from_utf8(t.to_vec().expect("bytes")).expect("text"))
             .collect();
-        assert_eq!(before, ["x", "xa", "xab"]);
+        assert_eq!(before, ["x", "xa", "xab", "xabc"]);
+        ed.history.end(b);
+    })
+    .unwrap();
+}
+
+// Proves: a change that is taken out is one step of the user, and one undo of it gives the text back.
+#[test]
+fn take_out_then_undo_gives_the_same_text() {
+    saman::entry(|b| {
+        let (ed, mut d) = Editor::new(b, "one\n");
+        for s in ["two\n", "three\n", "four\n"] {
+            ed.type_end(b, &mut d, s);
+        }
+        d.sync_journal(b).expect("sync");
+        let list = Timeline::read(b, &ed.history, &ed.path).expect("the list");
+        let was = text(&d);
+        let out = list.take_out(d.buffer().rope(), &(1..2)).expect("it can");
+        let step = NewStep {
+            user: true,
+            made: skra::Made::TakenOut,
+            ..NewStep::by(ed.me(), out.edits(|_| false))
+        };
+        d.step(b, step).expect("one step");
+        assert_eq!(text(&d), "one\ntwo\nfour\n");
+        assert!(matches!(ed.undo(b, &mut d), Undone::Done(_)));
+        assert_eq!(text(&d), was);
         ed.history.end(b);
     })
     .unwrap();

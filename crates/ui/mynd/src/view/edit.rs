@@ -254,6 +254,30 @@ impl Documents {
         Ok(undone)
     }
 
+    /// EDITS, each at its place in the text of view V as its version VERSION has it, are one step of the user that is MADE.
+    /// The cursor goes to the start of the first one. False: the text is another one now, and nothing changes.
+    pub fn change_text(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        version: u64,
+        (edits, made): (Vec<Edit>, Made),
+    ) -> villa::Result<bool> {
+        let mut same = false;
+        self.step_view(b, e, v, |d, _| {
+            same = d.buffer().local_version() == version;
+            let at = edits.iter().map(|x| x.at).min().filter(|_| same)?;
+            Some(Typed {
+                edits,
+                after: vec![Sel::caret(at)],
+                how: How::Make,
+                made,
+            })
+        })?;
+        Ok(same)
+    }
+
     /// `Refused`, with the reason in words, when the document of view V takes no edit.
     pub fn editable(&self, v: Obj<ViewModel>) -> villa::Result<()> {
         let doc = self.view_doc(v)?;

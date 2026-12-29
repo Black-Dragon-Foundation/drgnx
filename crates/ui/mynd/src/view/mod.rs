@@ -23,6 +23,7 @@ mod many;
 mod motion;
 mod nav;
 mod paste;
+mod picture;
 mod preview;
 mod rows;
 
@@ -100,6 +101,8 @@ pub(crate) struct Pane {
     pub preview: Option<preview::Preview>,
     /// The copy of the text that the last frame drew, when it drew a preview: what a press reads.
     pub through: Option<preview::Through>,
+    /// The text is two texts in one, and how its lines are drawn.
+    pub looks: Option<std::sync::Arc<picture::Looks>>,
 }
 
 /// What a view's last frame drew, logical px.
@@ -110,6 +113,8 @@ pub(crate) struct Seen {
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
+    /// How wide the room at the left of the text is.
+    pub left: f32,
     /// The left edge of the text's first column, and the view's top.
     pub x: f32,
     pub y: f32,
@@ -146,6 +151,9 @@ pub(crate) struct Drawn {
     /// The blocks of lines that came in from the disk, a bar where lines went away, and their marks on the scroll bar.
     pub came: Vec<LpRect>,
     pub came_marks: Vec<LpRect>,
+    /// The lines of a picture that have a ground, and the marks of its places on the scroll bar.
+    pub looks: Vec<(usize, skjal::history::Kind, LpRect)>,
+    pub look_marks: Vec<LpRect>,
     /// The last of `rows` is the empty line after the text's last newline.
     pub tail: bool,
 }
@@ -463,6 +471,7 @@ impl Documents {
                 placed: 0,
                 preview: None,
                 through: None,
+                looks: None,
             },
         );
         Ok(obj)
