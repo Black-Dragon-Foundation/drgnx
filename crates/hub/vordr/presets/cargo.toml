@@ -12,7 +12,11 @@ jobserver = true
 # first on PATH adds `--message-format json-render-diagnostics` to `build`, `check` and `clippy` (before a `--`), and writes
 # the unit hash (`-` and 16 hex digits, as in `deps/libx-0123456789abcdef.rlib`) of every `compiler-artifact` and
 # `build-script-executed` line, fresh units too, to `used-units` in the target folder, which the output's `trim.prune` reads
-# when the job passes. The shim keeps cargo's exit code (`pipefail`), and its rendered diagnostics stay on stderr. It runs
+# when the job passes. A program or an example that cargo puts beside the units (`debug/NAME`) has no hash in cargo's words,
+# so the shim looks for its unit by the name that cargo gives its fingerprint, in both layouts (`build/PACKAGE/HASH/` and
+# `.fingerprint/PACKAGE-HASH/`): the unit that holds the same file, else each unit of that name. When it finds none, the
+# list would be short, so it is left empty and nothing is removed. The shim keeps cargo's exit code (`pipefail`), and its
+# rendered diagnostics stay on stderr. It runs
 # cargo with `-v` and drops the `Running` and `Fresh` lines from stderr, so the log keeps one `Dirty CRATE: reason` line for
 # each unit cargo rebuilt (the proof of why a run was cold; no cargo variable gave these lines in the job log).
 used-report = '''
@@ -45,8 +49,42 @@ while [ "$n" -gt 0 ]; do
   set -- "$@" "$a"
 done
 [ $dashed = 1 ] || set -- "$@" --message-format json-render-diagnostics
+# the unit of the file $1, which cargo put beside the units: package $2, fingerprint $3
+unit_of() {
+  local at=${1%/*} u all=
+  at=${at%/examples}
+  for u in "$at/build/$2"/*/fingerprint/"$3" "$at/.fingerprint/$2"-*/"$3"; do
+    [ -e "$u" ] || continue
+    u=${u%/*}
+    u=${u%/fingerprint}
+    if [ -n "$(find "$u" -samefile "$1" -print -quit)" ]; then
+      echo "-${u: -16}"
+      return
+    fi
+    all+="-${u: -16}"$'\n'
+  done
+  printf %s "$all"
+}
 rc=0
-{ "$REAL_CARGO" "$sub" -v "$@" 2>&1 1>&3 | tee "$CARGO_SAID" | { grep --line-buffered -E -v '^ +(Running|Fresh) ' || true; } >&2; } 3>&1 | jq -r --arg re "$UNIT_RE" 'select(.reason == "compiler-artifact" or .reason == "build-script-executed") | ((.filenames // [])[], (.out_dir // empty)) | scan($re) | "-" + .[1:]' >> "$USED_UNITS" || rc=$?
+{ "$REAL_CARGO" "$sub" -v "$@" 2>&1 1>&3 | tee "$CARGO_SAID" | { grep --line-buffered -E -v '^ +(Running|Fresh) ' || true; } >&2; } 3>&1 | jq -r --arg re "$UNIT_RE" '
+select(.reason == "compiler-artifact" or .reason == "build-script-executed")
+| [((.filenames // [])[], (.out_dir // empty)) | scan($re) | "-" + .[1:]] as $units
+| if ($units | length) > 0 then $units[]
+  elif .reason == "compiler-artifact" and ((.filenames // []) | length) > 0 then
+    (.package_id | split("#") | (.[1] // "") as $v | if ($v | contains("@")) then ($v | split("@")[0]) else (.[0] | split("/")[-1]) end) as $package
+    | (.target.kind[0] as $k | (if $k == "bin" or $k == "example" then $k else "lib" end) + "-" + .target.name) as $print
+    | [.filenames[0], $package, $print] | @tsv
+  else empty end' > "$CARGO_SAID.units" || rc=$?
+while IFS=$'\t' read -r file package print; do
+  [ -n "$print" ] || { printf '%s\n' "$file"; continue; }
+  units=$(unit_of "$file" "$package" "$print")
+  if [ -n "$units" ]; then
+    echo "$units"
+  else
+    echo "drgnx: no unit of $file is known, so this job removes no unit" >&2
+    : > "$CARGO_SAID.short"
+  fi
+done < "$CARGO_SAID.units" >> "$USED_UNITS"
 # the last line of a job whose tree does not compile says so (`compile-errors` below). A lint that is denied also ends with
 # `could not compile`, so clippy must have shown an error with a code
 if [ "$rc" != 0 ] && grep -Eq '^error: could not compile .* due to ' "$CARGO_SAID" &&
@@ -56,7 +94,10 @@ fi
 exit "$rc"
 EOF
 chmod +x "$shim/cargo"
-PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" CARGO_SAID="$shim/said" UNIT_RE="[-/]$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" exec "$@"
+rc=0
+PATH="$shim:$PATH" REAL_CARGO="$real" USED_UNITS="$t/used-units" CARGO_SAID="$shim/said" UNIT_RE="[-/]$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x$x" "$@" || rc=$?
+[ ! -e "$shim/said.short" ] || : > "$t/used-units"
+exit "$rc"
 '''
 
 # What a stage that starts from a build and may not compile runs through: the stage's own command is the script's

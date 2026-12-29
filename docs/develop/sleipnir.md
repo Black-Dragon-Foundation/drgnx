@@ -1341,7 +1341,8 @@ stage that declares no output holds none (`not_pooled`).
   shared by the jobs of one tree, and two results disagree about a file, so each such job reads its own clone of the source
   (`needs_own_source`).
 - **Units that a job did not use** (`unused_units`) are named by the list that the preset's tool wrote; the flat folder of a
-  result leaves them out.
+  result leaves them out. The list must have every used unit, also the programs and the examples: a unit that it does not have
+  is gone from the flat folder, and the tests over that result are then not fresh. An empty list removes nothing.
 - **The locks.** `pool-hold` in the attempt's folder names the lock file of each part that the job has. Its `job-exec` holds
   them for the job's life (`hold_for_job`), so a restarted `serve` frees nothing that a running job uses.
 - **The fact** (`Lend`, `lend.json`, and `lend` in the result) says what each output started from. The hub keeps it as
@@ -1411,8 +1412,10 @@ pooled outputs works on them.
 - **A stage that may not compile** (`start_from` without `may_build`) runs with `DRGNX_NO_COMPILE=1`. The runner puts the command behind the
   script of its preset (`start_from.fresh_only`) at the launch, so also the command of a units plan; the record keeps the stage's own words. Its preset stops the tool at
   the first unit that is not fresh, and the last line of the log is `drgnx: not fresh: UNIT: REASON`. The red result is then
-  `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one, and only for a
-  stage that ran with the variable: a job can print it too.
+  `infra: not fresh`, and the hub runs the job one time as a build. The line counts only as the last one (`job-exec`'s own
+  notes, `forseti::classify::RUNNER_NOTE`, can come after it), and only for a stage that ran with the variable: a job can
+  print it too. The result that the job ran over is lost (`Ctx::lose_results`, `Gone{unreadable}`), so its pass serves no
+  other job and the build runs again. Test: `a_stop_at_a_unit_that_is_not_fresh_is_no_red`.
 - **The end** (`Ctx::end_results`) comes before `finished`. A stage with `outputs-mode = "scratch"` leaves no result. After it comes a look at what ended
   (`Serve::look_at_ended`): it syncs the parts and makes the flat folders (class `serve-durable`), then it removes what ended.
   Each flat folder has a call of its own (`Serve::results_kept`), so one is made at a time for all lines of builds, and the
@@ -2293,7 +2296,8 @@ The levels, the btrfs notice and its 24 h memory (`NoticeMemory`), the hosted fl
 user. Its limit, and `podman::run_limited`'s, is a **no-progress bound** (the proof run ipf11: a healthy podman took
 longer than a fixed 60 s on a loaded machine and the attempt could not start): `draugr::run::run_supervised` arms its one
 deadline for the window, and at its end reads the process group's work (`draugr::progress::group_work`: CPU ticks of
-`/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`); a group that worked gets the deadline armed again, one that did
+`/proc/PID/stat` and `rchar` + `wchar` of `/proc/PID/io`; the look at the start reads only the child's own two files, not
+those of all processes); a group that worked gets the deadline armed again, one that did
 not is killed ("made no progress for N s"). A slow tool that works is never failed; the job's own time box is the only
 absolute bound. On macOS `group_work` reads the group from `proc_listpgrppids` and each member's CPU time and disk bytes
 from `proc_pid_rusage`; bytes of pipes and sockets are not counted there. A Mac stage's unit listing has the same kind

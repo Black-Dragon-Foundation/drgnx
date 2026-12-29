@@ -218,8 +218,10 @@ fn a_job_whose_named_result_is_not_here_goes_back_to_the_hub() {
 }
 
 /// [D] (tests that compiled the workspace again in a test's memory, 2026-12-24) A stage that may not compile gets the
-/// variable that stops its tool, and the stop is `infra: not fresh`. The same line from a stage without the variable, or
-/// before another line, is the job's own text: red stays red.
+/// variable that stops its tool, and the stop is `infra: not fresh`, also when the runner's own note comes after the line (a
+/// stage that was stopped left no report, 2026-12-29: two checks ended red). The result that did not serve it is lost, so the
+/// next job that names it makes the build run again. The same line from a stage without the variable, or before another line
+/// of the job, is the job's own text: red stays red.
 #[test]
 fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
     saman::entry(|b| {
@@ -238,8 +240,8 @@ fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
                 f.fresh_only = Some("SCRIPT".into());
             }
         }
+        let note = "sleipnir job-exec: the stage's report junit.xml was not written\n";
         for (id, spec, log, stopped) in [
-            ("t1", held, line.to_string(), true),
             (
                 "t2",
                 tests("b2", "k1"),
@@ -247,7 +249,9 @@ fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
                 false,
             ),
             ("t3", may, line.to_string(), false),
+            ("t1", held, format!("{line}{note}"), true),
         ] {
+            assert!(matches!(c.state("b2"), Some(State::Ready { .. })), "{id}");
             c.start(id, &spec);
             let set = saman::lock(&c.calls).envs.last().is_some_and(|env| {
                 env.contains(&("DRGNX_NO_COMPILE".to_string(), "1".to_string()))
@@ -268,6 +272,14 @@ fn a_stop_at_a_unit_that_is_not_fresh_is_no_red() {
                 assert_eq!(result["verdict"], "Red", "{id}: {result}");
             }
         }
+        let frames = c.start("t4", &tests("b2", "k1"));
+        assert!(
+            matches!(
+                refused(&frames),
+                Some(forseti::WaitReason::ResultGone { .. })
+            ),
+            "{frames:?}"
+        );
     })
     .unwrap();
 }

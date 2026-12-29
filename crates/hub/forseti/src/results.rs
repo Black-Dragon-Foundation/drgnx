@@ -73,7 +73,8 @@ pub enum Gone {
     Crashed,
     /// The machine started again before the files were known to be on the disk.
     PowerLoss,
-    /// The files cannot be read or mounted.
+    /// The files cannot be read or mounted, or a job that ran over them had to compile: a unit is not there. One word for
+    /// both, so a hub and a runner of two versions understand each other.
     Unreadable,
     /// No job needed it, and the disk plan removed it.
     Evicted,
@@ -94,7 +95,7 @@ impl Gone {
             Gone::NotFinished => "its job did not end by itself",
             Gone::Crashed => "its job ended while the runner was down",
             Gone::PowerLoss => "the machine started again before its files were on the disk",
-            Gone::Unreadable => "its files cannot be read",
+            Gone::Unreadable => "its files cannot be read, or a job over them had to compile",
             Gone::Evicted => "no job needed it and the disk was full",
             Gone::ByUser => "the user removed it",
             Gone::NoRecord => "the runner has no record of it",
