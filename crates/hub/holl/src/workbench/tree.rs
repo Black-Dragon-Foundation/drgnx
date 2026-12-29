@@ -398,6 +398,18 @@ async fn bound(f: &Arc<Front>, sid: &str) -> Result<(), String> {
     }
 }
 
+/// The checkout that the `worktree` argument W of an agent in HOME is about: an absolute path as it is, a folder name as
+/// the checkout that has it. A name that no checkout has stays as it is: the tool refuses it, with why.
+pub(crate) async fn asked_checkout(f: &Arc<Front>, home: &Path, w: &str) -> PathBuf {
+    if Path::new(w).is_absolute() {
+        return PathBuf::from(w);
+    }
+    let ctx = context_of(f, home.to_path_buf()).await;
+    crate::search_mcp::checkout_of_worktree(&ctx, w)
+        .await
+        .unwrap_or_else(|_| PathBuf::from(w))
+}
+
 /// The search context of an agent that works in HOME, to judge a `worktree` as `code` does.
 async fn context_of(f: &Arc<Front>, home: PathBuf) -> crate::search_mcp::SearchCtx {
     let at = home.clone();

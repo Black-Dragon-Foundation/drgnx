@@ -7,9 +7,11 @@ indexes on the CPU unless you say so.
 
 An agent's search ops (the tool `code` with `op` `search`, `files`, `symbols`, `outline`, `read`, `map`, `usages`, `commits`, `commit`,
 `index`, `status`, `why`, `at`, `bases` or `searches`) answer for the project folder the agent
-started in. An agent that works in a git worktree of that project passes `worktree` (the worktree's absolute path)
-to get answers from the worktree: its uncommitted and branch changes over the base. Only a worktree that `git worktree list` names for the project is accepted; any other path
-is refused, so an agent cannot search another project. With `base: true` the answer comes from the base (the main
+started in. An agent that works in a git worktree of that project passes `worktree` to get answers from the worktree:
+its uncommitted and branch changes over the base. The value is the worktree's folder name, or its absolute path. Only a
+worktree that `git worktree list` names for the project is accepted; any other path is refused, so an agent cannot
+search another project. A name that no checkout has, or that two have, is refused with at most five near names (or the
+two paths). With `base: true` the answer comes from the base (the main
 checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it. `status` and `why`
 take `worktree` too: they answer for that worktree's project.
 
@@ -228,9 +230,11 @@ and docs included, unless `scope` says otherwise. These are the forms for what `
 
 - The rows of `search`, `symbols`, `outline` and `usages` end with no handle. `handles: true` adds them, and on the
   exact lines of `search` the `@hash` that `change replace` takes.
-- `outline` names the path once. Fields, variants and imports are counts in the row of their type (`5 fields`);
-  `members: true` lists them. A doc line is cut at 80 characters. In an outline of more than 150 rows, what is in an
-  impl, a trait or a module is counted only; `within: "NAME"` opens one.
+- The hits of a file stand under its path, one `LINE:text` row each. A long line is cut around the match, so that the
+  match always shows. `usages` gives the text of each line.
+- `outline` names the path once, and a row is `A-B` and the signature. Fields, variants and imports are counts in the
+  row of their type (`5 fields`); `members: true` lists them. Doc lines come with `docs: true`. In an outline of more
+  than 150 rows, what is in an impl, a trait or a module is counted only; `within: "NAME"` opens one.
 - A `read` of a large range is folded ([handles and the seen ledger](workbench.md#handles-and-the-seen-ledger)).
 - A footer is there only when something is not normal: the view lags, the vectors are not current, files wait to be
   indexed.

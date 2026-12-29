@@ -252,6 +252,13 @@ leads to its text. Only the lines that were sent are recorded as seen.
   - **What it does not check.** A file of another type (TOML, Luau, Markdown, JSON), a deleted file, or a language
     whose grammar is not installed is `not checked: … (why)`. The last line is `no problems` only when every file was
     read and nothing was found. Otherwise it is `no problems found, but not every file was checked`, or `no check ran`.
+- **One call: `change` with `commit: true`.** Each op of `change` takes `commit: true`: it edits, checks and writes in
+  one call, with an optional `message`. It writes only the files that this call changed, and only the texts that its
+  own check saw. It writes nothing when your overlay already held a change of one of these files from an earlier call,
+  when another call changes one of them while this one runs, or when the check finds a new problem. The change stays in
+  the overlay then, and the answer says why. After a new problem the answer gives a `token`: correct the text and send
+  that change with `commit: true` and `token`, and the earlier text of the token is written with it. The separate calls
+  `tx check` and `tx commit` stay.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
   those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or

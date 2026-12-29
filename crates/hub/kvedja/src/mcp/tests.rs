@@ -402,7 +402,7 @@ fn files_keeps_to_the_pinned_root_and_its_worktrees() {
     assert!(matches!(r, ToolResult::Err(_)), "another folder is refused");
     assert!(saman::lock(&b.seen).is_empty(), "the hub was not asked");
     assert!(checks("files", json!({"query": "x", "worktree": "/p/../q"})).is_err());
-    assert!(checks("files", json!({"query": "x", "worktree": "rel"})).is_err());
+    assert!(checks("files", json!({"query": "x", "worktree": "a/rel"})).is_err());
 }
 
 /// [Doc A §7] Every op of the `code` tool is named in the guide's search page, and each answers with a search tool.
@@ -542,7 +542,7 @@ fn a_symbol_hit_ends_with_a_handle_that_read_accepts() {
     let first = t.lines().next().unwrap();
     assert_eq!(
         first,
-        "src/widget.rs:2-4  function  make_widget  — Makes a widget.  H:src/widget.rs#make_widget:2-4@0000000007d4"
+        "src/widget.rs:2-4 pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4"
     );
     // the handle is the text form that `read` takes back
     let token = first.rsplit(' ').next().unwrap();
@@ -593,7 +593,9 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
         None,
     ));
     assert!(
-        t.contains("\n2-4  function  pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4\n"),
+        t.contains(
+            "\n2-4 pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4\n"
+        ),
         "{t}"
     );
     let usages = json!({
@@ -856,7 +858,7 @@ fn status_and_why_take_a_worktree() {
         ("index_status", json!({"worktree": "p/wt"})),
         ("index_status", json!({"worktree": "/p/../x"})),
         ("index_status", json!({"other": 1})),
-        ("why", json!({"path": "a.rs", "worktree": "rel"})),
+        ("why", json!({"path": "a.rs", "worktree": "a/rel"})),
     ] {
         assert!(checks(tool, args.clone()).is_err(), "{tool}: {args}");
     }

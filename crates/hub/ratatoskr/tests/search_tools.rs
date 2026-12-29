@@ -883,7 +883,7 @@ fn symbols_takes_a_list_of_names() {
         let text = text_of(&r);
         assert!(
             text.starts_with(
-                "make_widget:\nsrc/widget.rs:2-4  function  make_widget  — Makes a widget.\n    pub fn make_widget() -> Widget\nno_such_name: not found\n"
+                "make_widget:\nsrc/widget.rs:2-4 pub fn make_widget() -> Widget\nno_such_name: not found\n"
             ),
             "{text}"
         );
@@ -991,134 +991,145 @@ const TOOLS: [&str; 14] = [
 /// Pattern C. A session's search socket serves the three tools; their text answers; refusals are tool errors.
 #[test]
 fn the_session_socket_serves_symbols_and_outline() {
-    saman::entry(|b| saman::Executor::new(2).unwrap().drive(async move {
-    let root = Root::new(b);
-    settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
-    let (proj, _wt) = project(b, &root, "proj");
-    let (hub, mut c) = ready(b, &root);
-    base_pass_done(b, &root, &proj).await;
-    let a = call(
-        &mut c,
-        1,
-        "mcp/session",
-        json!({"agent": "s-tools", "cwd": proj, "owner": std::process::id()}),
-    );
-    let sock = PathBuf::from(
-        a["result"]["socket"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{a}")),
-    );
-    let stream = tokio::net::UnixStream::connect(sock.with_file_name("search.sock"))
-        .await
-        .unwrap();
-    let (r, w) = stream.into_split();
-    let client = mcp_on!(r, w);
-    let tools = client.list_all_tools().await.unwrap();
-    assert_eq!(
-        tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
-        TOOLS
-    );
-    // the index's state, read only (§11A): this project's status, and every root in the list
-    let r = client
-        .call_tool(CallToolRequestParams::new("index_status").with_arguments(args(json!({}))))
-        .await
-        .unwrap();
-    let text = text_of(&r);
-    assert!(
-        text.contains(" files, ") && text.contains("tier 2"),
-        "{text}"
-    );
-    let r = client
-        .call_tool(CallToolRequestParams::new("index_list").with_arguments(args(json!({}))))
-        .await
-        .unwrap();
-    let text = text_of(&r);
-    let real = eitri::fs::canonicalize_async(&proj).await.unwrap();
-    assert!(text.contains(&*real.to_string_lossy()), "{text}");
-    for verb in ["index_pause", "index_stop", "index_delete"] {
-        let r = client
-            .call_tool(CallToolRequestParams::new(verb).with_arguments(args(json!({}))))
-            .await;
-        assert!(r.is_err(), "{verb}: {r:?}");
-    }
-    let r = client
-        .call_tool(
-            CallToolRequestParams::new("symbols")
-                .with_arguments(args(json!({"name": "make_widget"}))),
-        )
-        .await
-        .unwrap();
-    let text = text_of(&r);
-    assert!(
-        text.starts_with("src/widget.rs:2-4  function  make_widget  — Makes a widget.\n    pub fn make_widget() -> Widget\n"),
-        "{text}"
-    );
-    assert!(!text.contains("; exact"), "a normal answer has no view line: {text}");
-    let r = client
-        .call_tool(
-            CallToolRequestParams::new("outline")
-                .with_arguments(args(json!({"path": "src/widget.rs", "docs": false}))),
-        )
-        .await
-        .unwrap();
-    let text = text_of(&r);
-    assert!(
-        text.starts_with("src/widget.rs (rust)\n2-4  function  pub fn make_widget() -> Widget\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("\n  9-11  method  pub fn size(&self) -> u32\n"),
-        "{text}"
-    );
-    let r = client
-        .call_tool(
-            CallToolRequestParams::new("repo_map").with_arguments(args(json!({"budget": 512}))),
-        )
-        .await
-        .unwrap();
-    let text = text_of(&r);
-    assert!(
-        text.starts_with("src/widget.rs:\n   2│ pub fn make_widget() -> Widget\n"),
-        "{text}"
-    );
-    assert!(text.contains("\nmap: "), "{text}");
-    let r = client
-        .call_tool(
-            CallToolRequestParams::new("find_usages")
-                .with_arguments(args(json!({"name": "make_widget"}))),
-        )
-        .await
-        .unwrap();
-    let text = text_of(&r);
-    assert!(
-        text.starts_with("make_widget: defined at src/widget.rs:2-4; usages by name only\n"),
-        "{text}"
-    );
-    assert!(
-        text.contains("\nsrc/user.rs:2  in use_widget  ×1  [lines 2]\n"),
-        "{text}"
-    );
-    assert!(!text.contains("server.key"), "{text}");
-    for (tool, bad) in [
-        ("outline", json!({"path": "/etc/passwd"})),
-        ("outline", json!({"path": "src/server.key"})),
-        ("outline", json!({"path": "x", "extra": 1})),
-        ("repo_map", json!({"focus": ["/etc/passwd"]})),
-        ("repo_map", json!({"budget": 10})),
-        ("find_usages", json!({"name": ""})),
-    ] {
-        let r = client
-            .call_tool(CallToolRequestParams::new(tool).with_arguments(args(bad.clone())))
-            .await;
-        let refused = match r {
-            Ok(r) => r.is_error == Some(true),
-            Err(_) => true,
-        };
-        assert!(refused, "{tool} {bad}");
-    }
-    client.cancel().await.unwrap();
-    hub.end(b);
-})).unwrap()
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let (proj, _wt) = project(b, &root, "proj");
+            let (hub, mut c) = ready(b, &root);
+            base_pass_done(b, &root, &proj).await;
+            let a = call(
+                &mut c,
+                1,
+                "mcp/session",
+                json!({"agent": "s-tools", "cwd": proj, "owner": std::process::id()}),
+            );
+            let sock = PathBuf::from(
+                a["result"]["socket"]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{a}")),
+            );
+            let stream = tokio::net::UnixStream::connect(sock.with_file_name("search.sock"))
+                .await
+                .unwrap();
+            let (r, w) = stream.into_split();
+            let client = mcp_on!(r, w);
+            let tools = client.list_all_tools().await.unwrap();
+            assert_eq!(
+                tools.iter().map(|t| t.name.as_ref()).collect::<Vec<_>>(),
+                TOOLS
+            );
+            // the index's state, read only (§11A): this project's status, and every root in the list
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("index_status").with_arguments(args(json!({}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.contains(" files, ") && text.contains("tier 2"),
+                "{text}"
+            );
+            let r = client
+                .call_tool(CallToolRequestParams::new("index_list").with_arguments(args(json!({}))))
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            let real = eitri::fs::canonicalize_async(&proj).await.unwrap();
+            assert!(text.contains(&*real.to_string_lossy()), "{text}");
+            for verb in ["index_pause", "index_stop", "index_delete"] {
+                let r = client
+                    .call_tool(CallToolRequestParams::new(verb).with_arguments(args(json!({}))))
+                    .await;
+                assert!(r.is_err(), "{verb}: {r:?}");
+            }
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("symbols")
+                        .with_arguments(args(json!({"name": "make_widget"}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.starts_with("src/widget.rs:2-4 pub fn make_widget() -> Widget\n"),
+                "{text}"
+            );
+            assert!(
+                !text.contains("; exact"),
+                "a normal answer has no view line: {text}"
+            );
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("outline")
+                        .with_arguments(args(json!({"path": "src/widget.rs", "docs": false}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.starts_with("src/widget.rs (rust)\n2-4 pub fn make_widget() -> Widget\n"),
+                "{text}"
+            );
+            assert!(
+                text.contains("\n 9-11 pub fn size(&self) -> u32\n"),
+                "{text}"
+            );
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("repo_map")
+                        .with_arguments(args(json!({"budget": 512}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.starts_with("src/widget.rs:\n   2│ pub fn make_widget() -> Widget\n"),
+                "{text}"
+            );
+            assert!(text.contains("\nmap: "), "{text}");
+            let r = client
+                .call_tool(
+                    CallToolRequestParams::new("find_usages")
+                        .with_arguments(args(json!({"name": "make_widget"}))),
+                )
+                .await
+                .unwrap();
+            let text = text_of(&r);
+            assert!(
+                text.starts_with(
+                    "make_widget: defined at src/widget.rs:2-4; usages by name only\n"
+                ),
+                "{text}"
+            );
+            assert!(
+                text.contains("\nsrc/user.rs\n2:make_widget();  in use_widget\n"),
+                "{text}"
+            );
+            assert!(!text.contains("server.key"), "{text}");
+            for (tool, bad) in [
+                ("outline", json!({"path": "/etc/passwd"})),
+                ("outline", json!({"path": "src/server.key"})),
+                ("outline", json!({"path": "x", "extra": 1})),
+                ("repo_map", json!({"focus": ["/etc/passwd"]})),
+                ("repo_map", json!({"budget": 10})),
+                ("find_usages", json!({"name": ""})),
+            ] {
+                let r = client
+                    .call_tool(CallToolRequestParams::new(tool).with_arguments(args(bad.clone())))
+                    .await;
+                let refused = match r {
+                    Ok(r) => r.is_error == Some(true),
+                    Err(_) => true,
+                };
+                assert!(refused, "{tool} {bad}");
+            }
+            client.cancel().await.unwrap();
+            hub.end(b);
+        })
+    })
+    .unwrap()
 }
 
 /// Pattern C (Task 36 Wave B). The tools a session's socket got in Wave B answer through the real hub: `why`,
@@ -1178,7 +1189,7 @@ fn the_wave_b_tools_answer_through_the_hub() {
             json!({"query": "make_widget", "mode": "text", "include": ["src/"], "exclude": ["src/user.rs"]}),
         )
         .await;
-        assert!(!err && t.contains("src/widget.rs:"), "{t}");
+        assert!(!err && t.contains("src/widget.rs\n"), "{t}");
         assert!(!t.contains("src/user.rs") && !t.contains("tests/"), "{t}");
         client.cancel().await.unwrap();
         hub.end(b);

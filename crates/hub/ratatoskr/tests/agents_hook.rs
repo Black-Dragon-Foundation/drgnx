@@ -1431,7 +1431,7 @@ fn the_native_grep_is_judged_as_the_shells_grep_and_a_glob_is_allowed() {
     let out = out.expect("a refusal prints a deny");
     assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
     assert!(
-        out.contains("mcp__drgnx__code op=search") && out.contains(W),
+        out.contains("mcp__drgnx__code op=search") && out.contains("runners-a3b"),
         "{out}"
     );
     // the default is a file list; the call asks for the same
@@ -1511,7 +1511,7 @@ fn a_read_of_a_rust_file_is_refused_with_the_same_range_as_code_read() {
         out.contains("mcp__drgnx__code op=read")
             && out.contains("crates/x/src/lib.rs")
             && out.contains("40-60")
-            && out.contains(W),
+            && out.contains("runners-a3b"),
         "{out}"
     );
     // the whole file: no lines in the call

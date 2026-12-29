@@ -92,6 +92,14 @@ fn a_text_that_stands_twice_is_refused_with_its_lines_and_two_lines_name_a_place
         ),
         RefuseWhy::Many("to", vec![5, 9])
     );
+    // `from` alone with a whole body under the first line of a body would leave the old body behind
+    assert_eq!(
+        refusal(
+            FILE,
+            serde_json::json!({"at": at, "from": "fn one() {", "new": "fn one() {\n    y();\n}\n"})
+        ),
+        RefuseWhy::HeadAlone
+    );
     assert_eq!(
         refusal(
             FILE,
@@ -199,8 +207,15 @@ fn several_edits_under_one_at_go_in_together_or_not_at_all() {
         "{after}"
     );
     assert_eq!(said(&out), ["after 1 -> 2", "7 -> 8"]);
-    let (same, out) = run(FILE, edits("fn three() {"));
-    assert_eq!(same, FILE, "{out:?}");
+    // the refused one says so, and the caller then writes nothing of the call
+    let (_, out) = run(FILE, edits("fn three() {"));
+    assert!(
+        matches!(
+            out.as_slice(),
+            [Outcome::In { .. }, Outcome::Refused { .. }]
+        ),
+        "{out:?}"
+    );
 }
 
 /// The file changed above the range after the read: a place by its text follows, a place by number is refused.

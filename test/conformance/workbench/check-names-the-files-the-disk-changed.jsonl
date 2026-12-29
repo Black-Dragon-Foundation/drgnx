@@ -24,7 +24,7 @@
 {"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
 {"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["9e77373feea668efb0461a0b28b78d68003976289ebca88e36b6f3face1b8280"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "9e77373feea668efb0461a0b28b78d68003976289ebca88e36b6f3face1b8280"}}}}}
-{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files: docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md", "`tx discard` with `paths` [\"docs/a.md\"]", "[\"docs/b.md\"]"]}}], "isError": true}}, "within_ms": 30000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "rebase", "args": {}}}}}
@@ -34,7 +34,7 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["docs/b.md"]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["3ffbbb2407b5e76140a40b556052988c1502d12d0e9865b87960c6badedd3e0d"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "3ffbbb2407b5e76140a40b556052988c1502d12d0e9865b87960c6badedd3e0d"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files: docs/b.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"paths": ["docs/a.md"]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 9, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 10, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:docs/a.md:2-2@60401f5719a8", "after": 2, "new": "SESSION TWO\n"}]}}}}}
@@ -42,5 +42,5 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 11, "result": {"content": [{"type": "text", "text": {"$text": ["dc4825bf36d36e1047d8d28df191eca406de5533049308704e878bb17e6c4ecf"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "dc4825bf36d36e1047d8d28df191eca406de5533049308704e878bb17e6c4ecf"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files: docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 12, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/p/docs/a.md $ROOT/p/docs/b.md"], "expect_code": 0, "expect_stdout": "one\nSESSION ONE\nSESSION TWO\nthree\nfour\nalpha\nTWO IN B\n"}

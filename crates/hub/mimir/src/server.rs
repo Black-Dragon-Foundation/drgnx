@@ -915,8 +915,8 @@ mod tests {
                     "instructions": INSTRUCTIONS,
                 }})
             );
-            // B1: the instructions tell an agent when to use `code` and how; a deferred-tool client puts them in its prompt
-            for word in ["code", "worktree", "grep", "Read", "outline", "search"] {
+            // B1: the instructions tell an agent when to use `code`; a deferred-tool client puts them in its prompt
+            for word in ["code", "worktree", "grep", "op=help"] {
                 assert!(INSTRUCTIONS.contains(word), "{word}: {INSTRUCTIONS}");
             }
             // every session of every agent starts with it

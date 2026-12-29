@@ -7089,7 +7089,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
   reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
   are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
-  such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
+  such an overlay `open` again. No timer ends an overlay. A change with `commit: true` (`serve`, `write_made`) is the
+  same change, check and commit in one call: it writes only what this call changed and its check saw, and a text that
+  another call of the session put in the overlay stays there. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
   `einherjar::host::Host::overlay_holds`. Before a refusal that names a call, the hook asks `agents/can-answer`

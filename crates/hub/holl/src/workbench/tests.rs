@@ -488,9 +488,9 @@ fn a_session_is_sent_the_text_by_every_read() {
 #[test]
 fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
     /// `changes` holds a `handle` in each of its own items.
-    const NO_PLACE: [&str; 14] = [
+    const NO_PLACE: [&str; 15] = [
         "changes", "patch", "old", "new", "word", "pattern", "rewrite", "partial", "to", "add",
-        "remove", "prune", "edits", "paths",
+        "remove", "prune", "edits", "paths", "commit",
     ];
     const TEXT: [&str; 2] = ["token", "message"];
     for op in runstav::methods::workbench::OP_ARGS {
@@ -508,7 +508,7 @@ fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
 /// Each argument of `code` too: the one that holds a handle loses its tag, and a new one is sorted when it is added.
 #[test]
 fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
-    const NO_PLACE: [&str; 41] = [
+    const NO_PLACE: [&str; 42] = [
         "answer",
         "any",
         "author",
@@ -538,6 +538,7 @@ fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
         "members",
         "mode",
         "name",
+        "numbers",
         "names",
         "path",
         "query",

@@ -9,6 +9,7 @@ description: How to change files: drgnx's `change` tool for many places, your Re
 
 A change goes into your overlay, not to the disk. `tx op=check` shows the parse errors and other problems (it runs no
 compiler) and gives a token; `tx op=commit args={token}` writes the files that the check saw. `tx op=discard` drops them.
+`commit: true` on a `change` call does the three in one: it writes only what that call changed.
 
 All agents of one session (you and your subagents) share one overlay. Pass `args={paths: [...]}` with your own files
 to `tx op=check` and `tx op=discard`: then your commit writes only those files, and you drop only their text. `paths`
@@ -41,7 +42,7 @@ files that they cover.
 
 - Change a file with Read, then Edit (the exact old and new text), or Write for a new file. When the edit hook refuses
   it, make the `change` call that the refusal names, then `tx op=check` and `tx op=commit`.
-- In a git worktree, pass `worktree` (its absolute path) in `args` of `change` and `tx`, as for `code`.
+- In a git worktree, pass `worktree` (its folder name or absolute path) in `args` of `change` and `tx`, as for `code`.
 - Never write a `sed -i`, `perl -pi` or `python3` script to change one file or a few, and never a heredoc into a
   project file: the shell hook refuses them.
 - **One exception:** a codemod for one mechanical change across many files, where Edit would take dozens of calls.

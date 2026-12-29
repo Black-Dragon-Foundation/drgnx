@@ -504,3 +504,16 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
     end_structural(&mut out, &a.fresh, a.notice.as_deref(), true);
     out
 }
+
+#[cfg(test)]
+mod cut_tests {
+    #[test]
+    fn a_cut_line_always_shows_the_hit() {
+        for hit in [0, 70, 300, 640] {
+            let text = format!("   {}HIT{}", "a".repeat(hit), "b".repeat(700 - hit));
+            let shown = super::around(&text, hit as u32 + 3);
+            assert!(shown.contains("HIT"), "at {hit}: {shown}");
+            assert!(shown.chars().count() <= super::LINE_SHOWN + 2, "{shown}");
+        }
+    }
+}

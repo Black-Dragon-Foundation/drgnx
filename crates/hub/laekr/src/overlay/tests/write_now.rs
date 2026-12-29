@@ -25,17 +25,18 @@ fn a_call_writes_what_it_changed_and_nothing_that_was_there_before() {
     run(async {
         let svc = service(d.path()).await;
         let root = d.path().join("w");
-        disk(&root, "a.rs", A).await;
+        // a text file: no parser judges its lines
+        disk(&root, "a.txt", A).await;
         let s = seat(&svc, &root, "ext:claude:1-ab").await;
-        let first = made(&svc, &s, vec![line("a.rs", 1, "ONE\n")]).await;
+        let first = made(&svc, &s, vec![line("a.txt", 1, "ONE\n")]).await;
         assert_eq!(earlier(&first, &none()), None);
-        let verdict = check_of(&svc, &s, &["a.rs"]).await;
+        let verdict = check_of(&svc, &s, &["a.txt"]).await;
         assert_eq!(stands(&first, &verdict), None, "{}", verdict.text());
         // the overlay holds the first change now: a second call may not write it with its own
-        let second = made(&svc, &s, vec![line("a.rs", 5, "FIVE\n")]).await;
+        let second = made(&svc, &s, vec![line("a.txt", 5, "FIVE\n")]).await;
         let why = earlier(&second, &none()).expect("the first change is not this call's");
-        assert!(why.contains("a.rs"), "{why}");
-        let allowed = BTreeSet::from(["a.rs".to_owned()]);
+        assert!(why.contains("a.txt"), "{why}");
+        let allowed = BTreeSet::from(["a.txt".to_owned()]);
         assert_eq!(earlier(&second, &allowed), None);
     });
 }

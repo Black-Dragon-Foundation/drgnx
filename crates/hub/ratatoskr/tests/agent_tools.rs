@@ -329,7 +329,7 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
         );
         for (path, line, _) in &places {
             assert!(
-                after.contains(&format!("{path}:{line}")),
+                after.contains(&format!("{path}\n")) && after.contains(&format!("\n{line}:")),
                 "{path}:{line}: {after}"
             );
         }

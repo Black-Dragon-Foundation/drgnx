@@ -101,7 +101,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": with_help(&OPS)},
                 "args": {
                     "type": "object",
-                    "description": "edit: changes; patch: patch; replace: handles, old, new, word, pattern, rewrite, partial; rename, move: def, to; signature: def, edits; imports: add, remove, prune. All take worktree, and commit (check and write), message, token. op=help has the forms"
+                    "description": "changes|patch|handles|def|add; commit writes"
                 }
             },
             "required": ["op"],
