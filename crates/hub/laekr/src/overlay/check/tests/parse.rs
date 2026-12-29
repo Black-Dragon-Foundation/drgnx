@@ -407,7 +407,9 @@ fn deep(body: String) -> String {
 fn assert_too_deep(body: String) {
     let t = deep(body);
     assert!(
-        t.contains("not confirmed by the Rust parser: src/a.rs (nested too deeply)\n"),
+        t.contains(
+            "not confirmed by the Rust parser: src/a.rs (too deep or too broken to confirm)\n"
+        ),
         "{t}"
     );
     assert!(t.contains("src/a.rs:1: parse error"), "{t}");
@@ -473,4 +475,132 @@ fn nesting_just_below_the_limit_is_read_by_the_rust_parser() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A note never takes the place of a problem: a long list of unsaved files is cut before a problem line is.
+#[test]
+fn a_note_never_takes_the_place_of_a_problem() {
+    let folder = "a_folder_with_a_rather_long_name/and_one_more";
+    let mut files = vec![changed("src/broken.rs", None, Some("fn f( {}\n"))];
+    for i in 0..15 {
+        let path = format!("{folder}/file_{i:02}.toml");
+        files.push(changed(&path, None, Some("[a]\n")));
+    }
+    files.push(changed("gone.rs", Some("fn g() {}\n"), None));
+    let mut verdict = run(&files);
+    verdict.unsaved = (0..40).map(|i| format!("{folder}/n_{i:02}")).collect();
+    let t = verdict.text();
+    assert!(t.contains("src/broken.rs:1: parse error"), "{t}");
+    assert!(t.len() <= VERDICT_MAX, "{}: {t}", t.len());
+    // the honesty of the notes stays: what was not checked, and that a commit writes nothing
+    assert!(
+        t.contains("not checked") && t.contains("unsaved in the editor"),
+        "{t}"
+    );
+}
+
+/// One wrong bracket in a large file makes the grammar give up over much of it: the error is still a plain one, and no
+/// word says that the file nests too deeply.
+#[test]
+fn a_wrong_bracket_in_a_large_file_is_confirmed() {
+    let fns: String = (0..200)
+        .map(|i| format!("fn f{i}() {{\n    let _ = ({i}, [1]);\n}}\n"))
+        .collect();
+    let cases = [
+        ("a `(` at the start", format!("fn a() {{ (\n{fns}")),
+        (
+            "a `[` at the start",
+            format!("static A: [u8; 1] = [\n{fns}"),
+        ),
+        ("a `{` at the start", format!("mod m {{\n{fns}")),
+        ("a `}` at the start", format!("}}\n{fns}")),
+        ("a `)` at the end", format!("{fns})\n")),
+    ];
+    let mut wrong = Vec::new();
+    for (case, after) in cases {
+        let t = one("src/a.rs", &fns, &after).text();
+        if t.contains("not confirmed") || !reports_a_new_parse_error(&t) {
+            wrong.push(format!("{case}: {t}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The text had an error already, and the grammar shows nothing more below it: a bracket too few or too many there is
+/// still named as new.
+#[test]
+fn a_new_wrong_bracket_below_an_old_error_is_named() {
+    let olds = [
+        "fn a() {\n    let = = ;\n    let x = 1;\n}\n",
+        "fn a() {\n    @ @\n    let x = 1;\n}\n",
+        "@@@ fn a() {\n    let x = 1;\n}\n",
+        "struct S {\n    a: u8 b c d\n    let x = 1;\n}\n",
+    ];
+    let mut wrong = Vec::new();
+    for before in olds {
+        for extra in ["{", "}", "(", "]"] {
+            let new = format!("    let x = 1; {extra}");
+            let after = before.replacen("    let x = 1;", &new, 1);
+            let t = one("src/a.rs", before, &after).text();
+            if !reports_a_new_parse_error(&t) {
+                wrong.push(format!("{before:?} + {extra}: {t}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A file with a place that the grammar does not know gets one brace too many: the gaps were there before.
+#[test]
+fn a_grammar_gap_stays_old_when_the_file_gets_a_wrong_brace() {
+    let before = "unsafe extern \"C\" {\n    fn os() -> u8;\n}\n\nfn last(raw: &Raw) -> usize {\n    for _ in &raw.writers {}\n    0\n}\n";
+    let after = format!("{before}}}\n");
+    let t = one("src/a.rs", before, &after).text();
+    let parse: Vec<&str> = t.lines().filter(|l| l.contains(": parse error")).collect();
+    let new = parse
+        .iter()
+        .filter(|l| !l.ends_with("(there before this change)"))
+        .count();
+    assert_eq!(new, 1, "{t}");
+    assert!(parse.len() > 1, "the gaps are listed as old: {t}");
+}
+
+/// A fetched pack's file: drgnx has a grammar for it, and this check does not use it.
+#[test]
+fn a_fetched_packs_file_is_not_said_to_have_no_grammar() {
+    use hrafn::chunk::worker::{Fetched, Init, Launch, Started, WorkerSpec};
+    struct NoWorker;
+    impl Launch for NoWorker {
+        fn start(&self, _b: &saman::Blocking, _: &WorkerSpec) -> Result<Started, String> {
+            Err("no worker in this test".into())
+        }
+    }
+    let files = [changed("A.xcs", None, Some("class A {}\n"))];
+    let t = saman::entry(|b| {
+        let pack = Fetched {
+            spec: WorkerSpec {
+                pack: "csharpx".into(),
+                lib: "/nowhere".into(),
+                grammar: "c-sharp".into(),
+                sha256: String::new(),
+            },
+            init: Init::default(),
+            extensions: vec!["xcs".into()],
+        };
+        let set = ParserSet::build(
+            Default::default(),
+            vec![pack],
+            std::sync::Arc::new(NoWorker),
+        );
+        let view = Texts(Default::default());
+        check(b, &set, &view, &files, &Commands::default())
+            .unwrap()
+            .text()
+    })
+    .unwrap();
+    assert!(!t.contains("has no grammar for this file type"), "{t}");
+    assert!(
+        t.contains("not checked: A.xcs (") && t.contains("csharpx"),
+        "{t}"
+    );
 }
