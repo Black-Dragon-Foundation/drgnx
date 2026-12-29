@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use crate::snapshot::Held;
 use einherjar::history::{EditHistory, Flight, Landing, Start, StepClaim, TreeHistory};
+use runstav::methods::files::Privacy;
 use skra::TaskId;
 use spor::{Cause, RepoBranch, TakeFrom};
 
@@ -271,6 +272,54 @@ impl InTree {
         }
         Ok(())
     }
+
+    /// Leaves in PATHS (from the top) those whose text the history may take. Each other file (a secret or ignored one,
+    /// or one that nobody can ask about now) is told in its stream, because no undo can change it.
+    fn leave_private_out(
+        &self,
+        b2: &saman::Blocking,
+        task: Option<TaskId>,
+        paths: &mut Vec<PathBuf>,
+    ) -> villa::Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        // asked here and not on the store's thread: the answer can wait for the deny list
+        let asked = paths.iter().map(|p| self.top.join(p)).collect();
+        let words = (self.svc.hooks().private)(asked)
+            .unwrap_or_else(|_| vec![Privacy::NotKnown; paths.len()]);
+        let mut words = words.into_iter();
+        let mut left = Vec::new();
+        paths.retain(|p| match words.next().unwrap_or(Privacy::NotKnown) {
+            Privacy::Normal => true,
+            word => {
+                left.push((p.clone(), word));
+                false
+            }
+        });
+        if left.is_empty() {
+            return Ok(());
+        }
+        let branch = self.branch(b2);
+        self.svc.call_sync(b2, move |b, st| -> villa::Result<()> {
+            let s = st.stream_for(b, task, &branch)?;
+            for (rel, word) in left {
+                let rel = rel.display();
+                let told = match word {
+                    Privacy::NotKnown => format!(
+                        "The history keeps no copy of {rel}: the hub cannot ask now whether it is private, so it \
+                         cannot undo a change of it."
+                    ),
+                    _ => format!(
+                        "The history keeps no copy of {rel} (a secret or ignored file), so it cannot undo a change of \
+                         it."
+                    ),
+                };
+                st.notice(s, &format!("no-copy:{rel}"), &told)?;
+            }
+            Ok(())
+        })?
+    }
 }
 
 impl TreeHistory for InTree {
@@ -304,6 +353,7 @@ impl TreeHistory for InTree {
         });
         paths.sort();
         paths.dedup();
+        self.leave_private_out(b2, task_of(&cause), &mut paths)?;
         if paths.is_empty() {
             return Ok(());
         }
@@ -551,6 +601,7 @@ impl TreeHistory for InTree {
             return Ok(());
         };
         let mut rels = vec![self.prefix.join(rel)];
+        self.leave_private_out(b2, task_of(&cause), &mut rels)?;
         self.take_typing(b2, &mut rels)?;
         // a file whose journal does not read is left out; the write still lands
         let Some(rel) = rels.pop() else {

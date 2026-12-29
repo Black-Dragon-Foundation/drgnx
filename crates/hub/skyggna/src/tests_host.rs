@@ -115,6 +115,9 @@ impl Host for Fake {
     fn store_open(&self) -> bool {
         false
     }
+    fn checkpoints(&self) -> Option<eykt::snapshot::Checkpoints> {
+        None
+    }
     fn task_of(&self, _root: &str) -> Option<String> {
         None
     }

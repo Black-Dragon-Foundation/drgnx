@@ -48,7 +48,7 @@ pub(super) fn forks(front: &dyn Host) -> villa::Result<&Forks> {
         Forks::new(
             front.sink(),
             runs,
-            Arc::new(DirTrees::new(forks_root(&env))),
+            Arc::new(DirTrees::new(forks_root(&env), front.checkpoints())),
             Arc::new(Sealed {
                 env,
                 path,

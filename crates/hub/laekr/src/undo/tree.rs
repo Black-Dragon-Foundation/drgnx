@@ -367,11 +367,7 @@ pub async fn fork_tree(
             format!("session {} has no step {}", source.sid, source.seq),
         )
     })?;
-    let root = front
-        .dirs()
-        .get()
-        .map(|d| d.hub.join("checkpoints"))
-        .ok_or_else(|| internal("the hub has no state folder"))?;
+    let root = super::revert::checkpoints(front)?;
     let git = front.runs().git();
     let repo = match &base_row {
         Some(b) => PathBuf::from(&b.repo),

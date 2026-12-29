@@ -208,7 +208,7 @@ impl EditCell {
 /// change applies at once) and the shared state.
 #[derive(Clone)]
 pub struct Snap {
-    root: PathBuf,
+    root: snapshot::Checkpoints,
     state: Arc<SnapState>,
     settings: Arc<crate::settings::Settings>,
 }
@@ -217,7 +217,7 @@ impl Snap {
     /// None until the store's folders are known (a front without a state folder takes no snapshots).
     pub fn of(front: &dyn Host) -> Option<Snap> {
         let dirs = front.dirs().get()?;
-        let root = dirs.hub.join("checkpoints");
+        let root = dirs.checkpoints.clone();
         front.timelines().state.attach(&root);
         Some(Snap {
             root,
@@ -229,7 +229,7 @@ impl Snap {
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test(root: PathBuf, settings: Arc<crate::settings::Settings>) -> Snap {
         Snap {
-            root,
+            root: snapshot::Checkpoints::unguarded(root),
             state: Arc::default(),
             settings,
         }
@@ -268,7 +268,7 @@ impl Snap {
                 .ok()?
                 .map_err(|e| tracing::warn!(sid, "the tree before a call is not taken: {e}"))
                 .ok()?;
-        Some((self.root.clone(), tree))
+        Some((self.root.to_path_buf(), tree))
     }
 
     /// The tree of WORKTREE before SID's agent's next write is served, kept in CELLS (edit steps closed before the write

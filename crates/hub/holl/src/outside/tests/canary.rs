@@ -1419,6 +1419,9 @@ fn no_agent_reads_a_past_session() {
                     home: home.clone(),
                     config: w.dir.path().join("config"),
                     hub: w.dir.path().join("hub"),
+                    checkpoints: laekr::snapshot::Checkpoints::unguarded(
+                        w.dir.path().join("hub").join("checkpoints"),
+                    ),
                 }),
                 "canary",
             );

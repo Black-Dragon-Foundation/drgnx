@@ -8,6 +8,7 @@ use runstav::wire::{Error, ErrorCode};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 /// What git says of a file.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -151,4 +152,47 @@ fn git_says(b: &saman::Blocking, paths: &[PathBuf]) -> Vec<Git> {
         }
     }
     says
+}
+
+/// The rule of the trees of the agents' steps ([`laekr::snapshot::KeepOut`]): a tree holds no copy of a file of the
+/// deny list. The names of secrets and what git ignores are left out by the trees themselves.
+struct KeptOut(Weak<Front>);
+
+impl KeptOut {
+    fn front(&self) -> villa::Result<Arc<Front>> {
+        let front = self.0.upgrade();
+        front.ok_or_else(|| villa::Error::cancelled("the hub is ending"))
+    }
+}
+
+impl laekr::snapshot::KeepOut for KeptOut {
+    fn reaches(&self, b: &saman::Blocking, worktree: &Path) -> villa::Result<bool> {
+        let root = eitri::fs::canonicalize(b, worktree)?;
+        let front = self.front()?;
+        let asked = saman::apart(b, "checkpoints:deny", async move {
+            front.search.deny_reaches(&root).await
+        })?;
+        asked.map_err(|e| villa::Error::unavailable(e.message))
+    }
+
+    fn kept_out(
+        &self,
+        b: &saman::Blocking,
+        worktree: &Path,
+        paths: &[PathBuf],
+    ) -> villa::Result<Vec<bool>> {
+        let front = self.front()?;
+        let asked = paths.iter().map(|p| worktree.join(p)).collect();
+        let whys = saman::apart(b, "checkpoints:deny", async move {
+            front.search.refusals(asked).await
+        })?;
+        let whys = whys.map_err(|e| villa::Error::unavailable(e.message))?;
+        Ok(whys.iter().map(Option::is_some).collect())
+    }
+}
+
+/// DIR, the hub's checkpoints folder, with its rule: its trees hold no copy of a file that the user keeps out.
+pub(crate) fn checkpoints(front: &Arc<Front>, dir: PathBuf) -> laekr::snapshot::Checkpoints {
+    let rule = KeptOut(Arc::downgrade(front));
+    laekr::snapshot::Checkpoints::new(dir, Arc::new(rule))
 }

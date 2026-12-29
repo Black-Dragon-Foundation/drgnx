@@ -418,7 +418,13 @@ fn a_hunk_revert_of_an_ignored_file_asks() {
             eitri::fs::write(b, root.join("x.log"), "one\n").unwrap();
             let start = einherjar::history::Start {
                 mark: tree.mark(b, &of_a3("2")).unwrap(),
-                tree: crate::snapshot::write_tree_before(b, &at, &root, "a3").unwrap(),
+                tree: crate::snapshot::write_tree_before(
+                    b,
+                    &crate::snapshot::Checkpoints::unguarded(at.clone()),
+                    &root,
+                    "a3",
+                )
+                .unwrap(),
                 checkpoints: at,
                 before_run: true,
             };

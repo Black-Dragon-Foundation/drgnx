@@ -38,7 +38,12 @@ async fn record_into(
     let path = file.to_string_lossy().into_owned();
     let ev = Arc::new(Events::default());
     let dbg = Debug::new(ev.clone(), Arc::new(NoTerms));
-    let mut opts = Opts::new(dir.join("runs"), dir.join("checkpoints"));
+    let mut opts = Opts::new(
+        dir.join("runs"),
+        Some(eykt::snapshot::Checkpoints::unguarded(
+            dir.join("checkpoints"),
+        )),
+    );
     opts.key = key;
     opts.store = store;
     dbg.record_into(opts);
@@ -167,7 +172,12 @@ fn a_run_is_sealed_on_disk_and_reads_back_after_a_restart() {
             // a restarted hub, the same keyring: the run reads back
             let ev2 = Arc::new(Events::default());
             let dbg2 = Debug::new(ev2, Arc::new(NoTerms));
-            let mut opts = Opts::new(d.path().join("runs"), d.path().join("checkpoints"));
+            let mut opts = Opts::new(
+                d.path().join("runs"),
+                Some(eykt::snapshot::Checkpoints::unguarded(
+                    d.path().join("checkpoints"),
+                )),
+            );
             opts.key = key.clone();
             let rec2 = dbg2.record_into(opts);
             rec2.unlock().await.unwrap();
@@ -247,7 +257,12 @@ fn with_the_key_gone_runs_cannot_be_read_and_removal_still_works() {
             .await;
             // the keyring lost its key: a new, empty one
             let dbg2 = Debug::new(Arc::new(Events::default()), Arc::new(NoTerms));
-            let mut opts = Opts::new(d.path().join("runs"), d.path().join("checkpoints"));
+            let mut opts = Opts::new(
+                d.path().join("runs"),
+                Some(eykt::snapshot::Checkpoints::unguarded(
+                    d.path().join("checkpoints"),
+                )),
+            );
             opts.key = memory(|_| {});
             let rec2 = dbg2.record_into(opts);
             annall::done(rec2.unlock().await, "tests_record_sealed");
@@ -300,7 +315,12 @@ fn a_sent_run_opens_with_its_code_read_only_under_the_other_keyring() {
             eitri::fs::create_dir_all_async(&root_b).await.unwrap();
             let ev2 = Arc::new(Events::default());
             let dbg2 = Debug::new(ev2, Arc::new(NoTerms));
-            let mut opts = Opts::new(b.join("runs"), b.join("checkpoints"));
+            let mut opts = Opts::new(
+                b.join("runs"),
+                Some(eykt::snapshot::Checkpoints::unguarded(
+                    b.join("checkpoints"),
+                )),
+            );
             opts.key = memory(|_| {});
             let rec2 = dbg2.record_into(opts);
             let root2 = root_b.to_string_lossy().into_owned();
@@ -324,7 +344,7 @@ fn a_sent_run_opens_with_its_code_read_only_under_the_other_keyring() {
                 let text = info.snapshot.as_ref().map(|snap| {
                     crate::timeline::snapshot::blob(
                         b,
-                        &snap.checkpoints,
+                        &eykt::snapshot::Checkpoints::unguarded(snap.checkpoints.clone()),
                         &snap.source,
                         &snap.tree,
                         "app.py",

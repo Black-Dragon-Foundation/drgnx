@@ -216,13 +216,13 @@ pub struct Hunk {
 /// holds the states' trees, WORK the bisect's own folder (`slot-N` in it).
 #[derive(Clone)]
 pub struct Stage {
-    pub root: PathBuf,
+    pub root: eykt::snapshot::Checkpoints,
     pub source: PathBuf,
     pub work: PathBuf,
 }
 
 impl Stage {
-    pub fn new(root: PathBuf, source: PathBuf, work: PathBuf) -> Stage {
+    pub fn new(root: eykt::snapshot::Checkpoints, source: PathBuf, work: PathBuf) -> Stage {
         Stage { root, source, work }
     }
 

@@ -69,6 +69,8 @@ pub struct StoreDirs {
     pub config: PathBuf,
     /// `<state>/hub` (the session transcripts in `sessions/`).
     pub hub: PathBuf,
+    /// The trees of the agents' steps, `<state>/hub/checkpoints`, with the rule of what they must not hold.
+    pub checkpoints: eykt::snapshot::Checkpoints,
 }
 
 fn error(code: ErrorCode, message: impl ToString, path: Option<&str>) -> Error {

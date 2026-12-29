@@ -258,6 +258,9 @@ fn the_mirrors_task_hears_another_deny_list() {
                 home: dir.path().join("home"),
                 config: dir.path().join("config"),
                 hub: dir.path().join("hub"),
+                checkpoints: laekr::snapshot::Checkpoints::unguarded(
+                    dir.path().join("hub").join("checkpoints"),
+                ),
             };
             assert!(front.dirs.set(dirs).is_ok());
             let db = front.writer.db.clone();

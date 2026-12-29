@@ -99,7 +99,7 @@ fn hub(e: &Env, mode: TreeMode) -> (HubGit, Rows) {
             e.home.to_string_lossy().into_owned(),
         )])
         .with_bases(
-            e.snaps.clone(),
+            eykt::snapshot::Checkpoints::unguarded(e.snaps.clone()),
             Arc::new(move |r| saman::lock(&sink).push(r)),
         );
     // the owners run on the test's runtime, in a strict tree that the git keeps (its drop asks them to end)
@@ -207,7 +207,13 @@ fn docs_agent_measures_from_the_org_head() {
         // a docs agent works in the folder itself, here a subfolder of the repository
         eitri::fs::create_dir_all(b, e.repo.join("docs")).unwrap();
         let cwd = e.repo.join("docs");
-        let r = session_base(b, &e.snaps, &cwd, "s1").expect("inside a repository");
+        let r = session_base(
+            b,
+            &eykt::snapshot::Checkpoints::unguarded(e.snaps.clone()),
+            &cwd,
+            "s1",
+        )
+        .expect("inside a repository");
         assert_eq!(r.repo, e.repo.to_string_lossy());
         assert_eq!(r.base_commit.as_deref(), Some(head.as_str()));
         assert_eq!(r.base_branch.as_deref(), Some("main"));
@@ -215,7 +221,15 @@ fn docs_agent_measures_from_the_org_head() {
         assert!(r.base_tree.is_some());
         // not a repository: no base
         let plain = tempfile::tempdir().unwrap();
-        assert!(session_base(b, &e.snaps, plain.path(), "s2").is_none());
+        assert!(
+            session_base(
+                b,
+                &eykt::snapshot::Checkpoints::unguarded(e.snaps.clone()),
+                plain.path(),
+                "s2"
+            )
+            .is_none()
+        );
     })
     .unwrap();
 }

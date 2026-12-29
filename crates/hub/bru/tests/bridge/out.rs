@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use crate::common::{files, on, person, put, repo, store, text, tree_files};
+use super::common::{files, on, person, put, repo, store, text, tree_files};
 
 /// A bare repository at `bare`, and the repository `r` opened again with a remote `name` that points at it.
 fn add_remote(

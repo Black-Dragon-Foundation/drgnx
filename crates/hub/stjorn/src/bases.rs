@@ -88,7 +88,7 @@ pub fn branch_for(
 
 fn row(
     b: &saman::Blocking,
-    snap_root: &Path,
+    snap_root: &snapshot::Checkpoints,
     repo: &Path,
     worktree: &Path,
     key: &str,
@@ -109,7 +109,7 @@ fn row(
 /// base tree. Blocking: callers run it off the async threads.
 pub fn row_for(
     b: &saman::Blocking,
-    snap_root: &Path,
+    snap_root: &snapshot::Checkpoints,
     repo: &Path,
     worktree: &Path,
     base: &str,
@@ -135,7 +135,7 @@ pub fn row_for(
 /// None when CWD is not in a git repository. Blocking.
 pub fn session_base(
     b: &saman::Blocking,
-    snap_root: &Path,
+    snap_root: &snapshot::Checkpoints,
     cwd: &Path,
     key: &str,
 ) -> Option<WorktreeBase> {
@@ -179,7 +179,7 @@ pub async fn record(
         return;
     };
     let (root, repo, wt) = (
-        dirs.hub.join("checkpoints"),
+        dirs.checkpoints.clone(),
         repo.to_path_buf(),
         wt.to_path_buf(),
     );
@@ -199,7 +199,13 @@ pub async fn record(
 /// A session starts in CWD, a folder the hub did not make for it (not under HUB's `runs`, where the trees of plan runs
 /// and workers are, and which record their own base): record the folder's head as the session's base, unless a row
 /// for the folder is there.
-pub async fn session_started(writer: Writer, hub: PathBuf, session: String, cwd: PathBuf) {
+pub async fn session_started(
+    writer: Writer,
+    hub: PathBuf,
+    checkpoints: snapshot::Checkpoints,
+    session: String,
+    cwd: PathBuf,
+) {
     if cwd.starts_with(hub.join("runs")) {
         return;
     }
@@ -212,9 +218,8 @@ pub async fn session_started(writer: Writer, hub: PathBuf, session: String, cwd:
     if known {
         return;
     }
-    let root = hub.join("checkpoints");
     if let Ok(Some(r)) =
-        crate::clock::blocking(move |b| session_base(b, &root, &cwd, &session)).await
+        crate::clock::blocking(move |b| session_base(b, &checkpoints, &cwd, &session)).await
     {
         put(&writer, r).await;
     }

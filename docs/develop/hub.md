@@ -4003,6 +4003,18 @@ No file is read, and a file does not have to exist. Nothing is kept between two 
 that they did: the list of the deny file has a generation inside the hub that is not on the bus, and git's status is read
 again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
 keeps any text ([the streams](streams.md), "Files that the hub keeps no text of").
+
+Two other keepers of text ask before they take it:
+
+- **The history of an agent's work.** A step's claim and a write through the hub ask `files/private`'s function first. A
+  file whose word is not `normal` leaves no text in the stream, the write still lands, and a notice of the stream names
+  the file: no undo can change it.
+- **The trees of the step snapshots** (`eykt::snapshot`, under `<state>/hub/checkpoints`). A tree is written only
+  through `Checkpoints`, which holds the folder and the rule of what its trees must not hold
+  (`holl::private::checkpoints`: the deny list; secret names are in the fixed excludes of the module). A file that the
+  rule keeps out is in the tree as a commit entry that names no commit: it has no bytes, and a restore, a revert and a
+  redo leave it as it is and list it as `protected`. While the rule cannot answer, no tree is taken. The debugger's
+  launch snapshots, forks and bisects use the same folder and rule.
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).

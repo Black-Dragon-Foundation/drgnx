@@ -732,7 +732,13 @@ async fn claimed_after_outside_change(p: &Proj, b: &saman::Blocking, before: boo
         };
         let start = before.then(|| Start {
             mark: tree.mark(b, &cause).unwrap(),
-            tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+            tree: crate::snapshot::write_tree_before(
+                b,
+                &crate::snapshot::Checkpoints::unguarded(checkpoints.clone()),
+                &dir,
+                "a1",
+            )
+            .unwrap(),
             checkpoints: checkpoints.clone(),
             before_run: true,
         });
@@ -788,7 +794,13 @@ case!(a_claim_after_the_stream_moved_is_unsure, b, {
             .unwrap();
         Start {
             mark: tree.mark(b, &c).unwrap(),
-            tree: crate::snapshot::write_tree_before(b, &at, &dir, "a1").unwrap(),
+            tree: crate::snapshot::write_tree_before(
+                b,
+                &crate::snapshot::Checkpoints::unguarded(at.clone()),
+                &dir,
+                "a1",
+            )
+            .unwrap(),
             checkpoints: at,
             before_run: true,
         }
@@ -2495,7 +2507,12 @@ impl Proj {
             };
             let start = Start {
                 mark: tree.mark(b, &cause)?,
-                tree: crate::snapshot::write_tree_before(b, checkpoints.path(), &dir, "a1")?,
+                tree: crate::snapshot::write_tree_before(
+                    b,
+                    &crate::snapshot::Checkpoints::unguarded(checkpoints.path().to_path_buf()),
+                    &dir,
+                    "a1",
+                )?,
                 checkpoints: checkpoints.path().to_path_buf(),
                 before_run: true,
             };
@@ -2820,7 +2837,13 @@ case!(only_a_file_that_the_call_named_is_the_agents_alone, b, {
             };
             let start = Start {
                 mark: tree.mark(b, &cause).unwrap(),
-                tree: crate::snapshot::write_tree_before(b, &checkpoints, &dir, "a1").unwrap(),
+                tree: crate::snapshot::write_tree_before(
+                    b,
+                    &crate::snapshot::Checkpoints::unguarded(checkpoints.clone()),
+                    &dir,
+                    "a1",
+                )
+                .unwrap(),
                 checkpoints,
                 before_run: true,
             };

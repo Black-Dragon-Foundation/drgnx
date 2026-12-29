@@ -381,8 +381,9 @@ pub fn ingest_files(
 /// The files of commit `c` as the git writer's edits against the stream now. A file of the stream that the commit has
 /// not is removed.
 ///
-/// No product code may call this yet: a restore of a commit that a private file was left out of is not handled in all
-/// cases.
+/// Only tests can call it (feature `test-hooks`): a restore of a commit that a private file was left out of is not
+/// handled in all cases.
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn ingest_commit(
     b: &saman::Blocking,
     st: &mut Store,

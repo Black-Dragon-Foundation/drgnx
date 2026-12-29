@@ -81,6 +81,7 @@ fn disk(b: &saman::Blocking, commit: bool) -> Disk {
             home: d.path().join("home"),
             config: d.path().join("config"),
             hub: d.path().join("hub"),
+            checkpoints: snapshot::Checkpoints::unguarded(d.path().join("hub").join("checkpoints")),
         }),
         "tests",
     );
@@ -101,14 +102,30 @@ fn disk(b: &saman::Blocking, commit: bool) -> Disk {
     sh(b, &wt, &["add", "-A"]);
     sh(b, &wt, &["commit", "-q", "-m", "base"]);
     let h0 = sh(b, &wt, &["rev-parse", "HEAD"]);
-    let cp2 = snapshot::take(b, &root, &wt, "s1", 2, &[]).unwrap();
+    let cp2 = snapshot::take(
+        b,
+        &snapshot::Checkpoints::unguarded(root.clone()),
+        &wt,
+        "s1",
+        2,
+        &[],
+    )
+    .unwrap();
     eitri::fs::write(b, wt.join("a.txt"), AGENT).unwrap();
     eitri::fs::write(b, wt.join("b.txt"), "agent's\n").unwrap();
     if commit {
         sh(b, &wt, &["add", "-A"]);
         sh(b, &wt, &["commit", "-q", "-m", "agent"]);
     }
-    let cp3 = snapshot::take(b, &root, &wt, "s1", 3, &[]).unwrap();
+    let cp3 = snapshot::take(
+        b,
+        &snapshot::Checkpoints::unguarded(root.clone()),
+        &wt,
+        "s1",
+        3,
+        &[],
+    )
+    .unwrap();
     let h3 = sh(b, &wt, &["rev-parse", "HEAD"]);
     Disk {
         d,

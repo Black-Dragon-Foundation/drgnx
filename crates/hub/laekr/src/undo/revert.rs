@@ -348,11 +348,7 @@ async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverla
         }
         None => None,
     };
-    let root = f
-        .dirs()
-        .get()
-        .map(|d| d.hub.join("checkpoints"))
-        .ok_or_else(|| internal("the hub has no state folder"))?;
+    let root = checkpoints(f)?;
     let caps = f
         .agent_hub()
         .find_process(&t.sid)
@@ -388,6 +384,14 @@ async fn plan_for(f: &dyn Host, t: &Target) -> Result<(Plan, Vec<w::RevertOverla
     Ok((plan, cards))
 }
 
+/// The checkpoints of the hub's state folder, where the trees of an undo are written.
+pub(super) fn checkpoints(f: &dyn Host) -> Result<snapshot::Checkpoints, Error> {
+    f.dirs()
+        .get()
+        .map(|d| d.checkpoints.clone())
+        .ok_or_else(|| internal("the hub has no state folder"))
+}
+
 /// The streams a revert reads its keep-mine text from: the service, and the step whose checkpoint the revert goes back to
 /// (the session's takes after it are its scope).
 struct FromStreams {
@@ -421,7 +425,7 @@ fn asks(
 #[allow(clippy::too_many_arguments)]
 fn classify(
     b2: &saman::Blocking,
-    root: PathBuf,
+    root: snapshot::Checkpoints,
     cwd: PathBuf,
     sid: String,
     seq: i64,
@@ -462,7 +466,7 @@ fn classify(
         sid,
         seq,
         cwd: cwd.clone(),
-        root: root.clone(),
+        root: root.to_path_buf(),
         live,
         manager: None,
         level,
@@ -497,7 +501,7 @@ fn classify(
     }
     for c in changes {
         let p = c.path.to_string_lossy().into_owned();
-        if !super::tree::restorable(&c.path, &[]) {
+        if c.no_copy || !super::tree::restorable(&c.path, &[]) {
             plan.skipped.push((c.path, "protected".into()));
             continue;
         }
@@ -753,7 +757,11 @@ type Wrote = (Vec<PathBuf>, Vec<(PathBuf, String)>, Vec<(PathBuf, String)>);
 /// The files written by S's mode and choices, by content (a second run writes the same): the written paths and the
 /// skipped ones. Each file goes through the safe write, over the text it had at the preview: a file that got another
 /// text since (also while the hub was stopped) is left as it is and listed.
-fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
+fn write_files(
+    b: &saman::Blocking,
+    trees: &snapshot::Checkpoints,
+    s: &Saved,
+) -> villa::Result<Wrote> {
     use std::os::fd::AsFd;
     const KEPT: &str = "changed after the preview; kept";
     let p = &s.plan;
@@ -774,7 +782,7 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
         .iter()
         .map(|rel| held_at(b, &p.cwd.join(rel)))
         .collect();
-    let current = snapshot::tree_now(b, &p.root, &p.cwd, &p.cwd, &[])?;
+    let current = snapshot::tree_now(b, trees, &p.cwd, &p.cwd, &[])?;
     let moved: HashSet<PathBuf> = snapshot::changed(b, &p.root, &p.cwd, &p.now, &current)?
         .into_iter()
         .map(|c| c.path)
@@ -795,7 +803,7 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
                 let Some(c) = entries.get(&rel) else {
                     continue;
                 };
-                if !crate::undo::tree::restorable(&rel, &[]) {
+                if c.no_copy || !crate::undo::tree::restorable(&rel, &[]) {
                     skipped.push((rel, "protected".into()));
                     continue;
                 }
@@ -899,7 +907,7 @@ fn write_files(b: &saman::Blocking, s: &Saved) -> villa::Result<Wrote> {
         }
     }
     if !links.is_empty() {
-        let r = snapshot::restore_links(b, &p.root, &p.cwd, &p.now, &p.checkpoint, &links)?;
+        let r = snapshot::restore_links(b, trees, &p.cwd, &p.now, &p.checkpoint, &links)?;
         written.extend(r.written);
         skipped.extend(r.skipped);
     }
@@ -1218,7 +1226,7 @@ async fn steps(
                 }
             },
             E::Rescan => {
-                let (root, cwd) = (p.root.clone(), p.cwd.clone());
+                let (root, cwd) = (checkpoints(f)?, p.cwd.clone());
                 let now =
                     crate::clock::blocking(move |b| snapshot::tree_now(b, &root, &cwd, &cwd, &[]))
                         .await
@@ -1244,8 +1252,8 @@ async fn steps(
             // no watcher of the old history is told: the streams take what is on disk by content
             E::ExpectWrite(_) => continue,
             E::WriteFiles => {
-                let s2 = s.clone();
-                let wrote = crate::clock::blocking(move |b| write_files(b, &s2))
+                let (trees, s2) = (checkpoints(f)?, s.clone());
+                let wrote = crate::clock::blocking(move |b| write_files(b, &trees, &s2))
                     .await
                     .map_err(|e| villa::Error::internal(e.to_string()))
                     .and_then(|r| r);

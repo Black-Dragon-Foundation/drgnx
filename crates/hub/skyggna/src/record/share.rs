@@ -103,10 +103,10 @@ impl Records {
             .unwrap_or(0)
             + 1;
         let (from_root, to_root) = (meta.root.clone(), root.to_owned());
-        let snapshot = match (meta.snapshot.as_ref(), pack) {
-            (Some(s), Some(pack)) => {
+        let snapshot = match (meta.snapshot.as_ref(), pack, self.opts.checkpoints.as_ref()) {
+            (Some(s), Some(pack), Some(hub)) => {
                 let (checkpoints, tree, name) = (
-                    self.opts.checkpoints.clone(),
+                    hub.to_path_buf(),
                     s.tree.clone(),
                     format!("refs/drgnx/debug/{id}"),
                 );

@@ -161,7 +161,7 @@ pub struct HubGit {
     /// [`HubGit::start`].
     making: saman::ordered::Ordered,
     /// Where each new tree branched from (`work::bases`): the folder of the base snapshots and who is told.
-    bases: Option<(PathBuf, BaseSink)>,
+    bases: Option<(eykt::snapshot::Checkpoints, BaseSink)>,
     /// The stop tree the owners started in: kept, so it outlives them whoever drops first. The drop asks the owners.
     owners: std::sync::OnceLock<saman::tree::Tree>,
 }
@@ -258,7 +258,7 @@ impl HubGit {
     }
 
     /// Tell SINK where each tree made from now on branched from; the base snapshots go under SNAP_ROOT.
-    pub fn with_bases(mut self, snap_root: PathBuf, sink: BaseSink) -> Self {
+    pub fn with_bases(mut self, snap_root: eykt::snapshot::Checkpoints, sink: BaseSink) -> Self {
         self.bases = Some((snap_root, sink));
         self
     }

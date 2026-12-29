@@ -61,7 +61,8 @@ fn tip_of(repo: &gix::Repository, name: &str) -> villa::Result<Option<gix::Objec
 /// Updates `refs/heads/stream/<task_slug>` to a snapshot of stream `s` and no other ref. The commit chains onto the
 /// ref's last one; when the files are the same as in that commit, the ref stays and its commit is the answer.
 ///
-/// No product code may call this yet: see [`crate::snapshot`].
+/// Only tests can call it (feature `test-hooks`): see [`crate::snapshot`].
+#[cfg(any(test, feature = "test-hooks"))]
 pub fn mirror(
     b: &saman::Blocking,
     repo: &gix::Repository,

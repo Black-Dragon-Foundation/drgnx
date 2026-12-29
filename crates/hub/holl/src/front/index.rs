@@ -198,6 +198,15 @@ impl Search {
         methods::refuse_denied(&self.doors()?.deny, path, field).await
     }
 
+    /// Whether the deny-list can keep a file under ROOT, a true path, out. An error while there is no list.
+    pub(crate) async fn deny_reaches(&self, root: &std::path::Path) -> Result<bool, Error> {
+        let looked = self.doors()?.deny.look().await;
+        let list = looked
+            .search()
+            .map_err(|why| Error::new(runstav::wire::ErrorCode::NotAllowed, why.to_string()))?;
+        Ok(list.reaches(root))
+    }
+
     /// Why the deny-list keeps each of PATHS out ([`methods::refusals`]).
     pub(crate) async fn refusals(&self, paths: Vec<PathBuf>) -> Result<Vec<Option<String>>, Error> {
         methods::refusals(&self.doors()?.deny, paths).await
