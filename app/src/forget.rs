@@ -25,11 +25,11 @@ use tafl::{AnyObj, Engine, Obj};
 use tidindi::{DedupTag, Level, Notice};
 
 use self::page::{Core, Page};
-use self::places::{Found, Local, Open, Place, Stores, hub_rows, plural};
+use self::places::{Found, Local, Open, Place, Stores, hub_rows};
 use crate::clipboard::owner::Act;
 use crate::frame::{App, Changed};
 use crate::link::Link;
-use crate::parts::ENTER;
+use crate::parts::{ENTER, plural};
 use crate::strip::name_of;
 
 pub(crate) use self::page::ForgetRow;

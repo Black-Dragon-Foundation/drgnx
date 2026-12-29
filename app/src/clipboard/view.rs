@@ -31,7 +31,7 @@ use super::target::Target;
 use crate::frame::App;
 use crate::link::Msg;
 use crate::models::Keep;
-use crate::parts::ENTER;
+use crate::parts::{ENTER, plural};
 
 /// A search through more bytes than this runs on a thread of its own.
 const SEARCH_HERE: usize = 256 << 10;
@@ -487,14 +487,6 @@ fn in_chars(text: &str, found: &[(usize, usize)]) -> Vec<(usize, usize)> {
         chars
     };
     found.iter().map(|(a, z)| (to(*a), to(*z))).collect()
-}
-
-fn plural(n: usize, what: &str) -> String {
-    if n == 1 {
-        format!("1 {what}")
-    } else {
-        format!("{n} {what}s")
-    }
 }
 
 /// How many lines ROW has, in words.

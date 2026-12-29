@@ -567,7 +567,7 @@ pub fn time(row: &Row) -> String {
 }
 
 /// The day DAY as `12 December`, with its year when TODAY is in another one.
-fn date(day: i64, today: i64) -> String {
+pub(crate) fn date(day: i64, today: i64) -> String {
     const MONTHS: [&str; 12] = [
         "January",
         "February",

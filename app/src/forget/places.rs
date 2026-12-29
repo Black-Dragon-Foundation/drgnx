@@ -10,6 +10,7 @@ use runstav::methods::history::ForgottenText;
 use skra::history::History;
 use skra::{Aside, DocId, Journal, KeptId, KeptText};
 
+use crate::parts::plural;
 use crate::strip::name_of;
 
 /// A file above this is not looked through, and its row says so.
@@ -104,14 +105,6 @@ impl Found {
             words,
             link: String::new(),
         }
-    }
-}
-
-/// N things that are called WHAT, in words.
-pub(super) fn plural(n: usize, what: &str) -> String {
-    match n {
-        1 => format!("1 {what}"),
-        n => format!("{n} {what}s"),
     }
 }
 

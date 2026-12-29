@@ -16,6 +16,14 @@ const FOOT: f32 = 46.0;
 /// The key that a button shows for Enter.
 pub(crate) const ENTER: &str = "\u{21b5}";
 
+/// N things that are called WHAT, in words.
+pub(crate) fn plural(n: usize, what: &str) -> String {
+    match n {
+        1 => format!("1 {what}"),
+        n => format!("{n} {what}s"),
+    }
+}
+
 /// A hairline over the whole width.
 pub(crate) fn rule(ui: &mut Ui) {
     ui.row(|_| {})
