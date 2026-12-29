@@ -412,8 +412,8 @@ impl<'a> Ui<'a> {
         })
     }
 
-    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, a hairline in `border-strong` around
-    /// it, the chip radius, 5 and 2 logical px of room).
+    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, one line in `border-strong` around it
+    /// that is two px thick below, the chip radius, 5 logical px of room inside the line).
     pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
         let key = key.to_string();
         self.keycap_of(move |_| key.clone())

@@ -1,8 +1,10 @@
 //! The items of the controls that the kit draws whole, and of a button's words with its key.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use glitnir::geom::Rect;
+use glitnir::path::Path;
 use glitnir::prim::Prim;
 use kvardi::{Lp, Px};
 use mot::Token;
@@ -16,6 +18,16 @@ use crate::layout::text::ellipsize;
 
 /// How strong the key of a button is beside its words, of 255 (the look's 0.7).
 const KEY_INK: u32 = 179;
+
+/// The line of a key's cap at R, as item ID: LINE px wide, and twice that below.
+pub(super) fn cap_line(id: u64, r: Rect, radius: f32, line: u32, argb: u32) -> Prim {
+    let line = line as f32;
+    Prim::Path {
+        id,
+        path: Arc::new(Path::frame(r, radius, line, 2.0 * line)),
+        fill: argb,
+    }
+}
 
 impl Emit<'_> {
     /// The control WHAT, block B named NAME, at R; OFF: it is disabled.
@@ -177,33 +189,15 @@ impl Emit<'_> {
             Px(wide),
             Px(high),
         );
-        // the look's key in a button is in the button's own ink, and weaker; high contrast has no weak ink
-        let ink = if self.theme.current_rings() {
+        // the look's key in a button is in the button's own ink: as strong as the words on a main button, whose surface
+        // would take the contrast of a weak one, and weaker on another one; high contrast has no weak ink
+        let ink = if n.mods.primary || self.theme.current_rings() {
             self.ink(fg)
         } else {
             weaker(self.ink(fg), KEY_INK)
         };
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
-        let line = hairline(s);
-        self.push(Prim::Ring {
-            id: n.key.item(20),
-            rect: cap,
-            radius,
-            width: line,
-            argb: ink,
-        });
-        let (line, corner) = (line as i32, radius.round() as i32);
-        self.push(Prim::Quad {
-            id: n.key.item(21),
-            rect: Rect::new(
-                Px(cap.x + corner),
-                Px(cap.y + cap.h - 2 * line),
-                Px((cap.w - 2 * corner).max(0)),
-                Px(line),
-            ),
-            radius: 0.0,
-            fill: ink,
-        });
+        self.push(cap_line(n.key.item(20), cap, radius, hairline(s), ink));
         let inset = Lp(size::KEY_PAD).to_px(s).0;
         let place = Placed {
             r: cap,

@@ -34,9 +34,9 @@ pub mod size {
     pub const TREE_GAP: f32 = 6.0;
     pub const INDENT: f32 = 16.0;
     pub const CHEVRON: f32 = 14.0;
-    /// The room a key cap has at its ends, a menu row's and a tree list's gap, a notice's room above and below, and an
-    /// empty state's icon.
-    pub const KEY_PAD: f32 = 5.0;
+    /// The room a key cap has at its ends (the look's 5, and its line of 1), a menu row's and a tree list's gap, a notice's
+    /// room above and below, and an empty state's icon.
+    pub const KEY_PAD: f32 = 6.0;
     pub const MENU_GAP: f32 = 10.0;
     pub const NOTICE_PAD: f32 = 7.0;
     pub const NOTICE_SIDE: f32 = 9.0;
@@ -46,8 +46,10 @@ pub mod size {
     pub const GIT_MARK: f32 = 12.0;
     /// The dot of a folder that holds changes.
     pub const GIT_DOT: f32 = 5.0;
-    /// A chip, a field inside a card, and an empty state's room at its sides and above.
+    /// A chip, and the room between its icon and its word; a field inside a card, and an empty state's room at its sides
+    /// and above.
     pub const CHIP: f32 = 20.0;
+    pub const CHIP_GAP: f32 = 5.0;
     pub const FIELD: f32 = 28.0;
     pub const EMPTY_SIDE: f32 = 18.0;
     pub const EMPTY_TOP: f32 = 40.0;
@@ -291,7 +293,7 @@ impl Ui<'_> {
             ui.label(&text).style(Style::Small).colour(colour);
         });
         b.pad(Pad::xy(size::NOTICE_PAD, 0.0))
-            .gap(Lp(size::KEY_PAD))
+            .gap(Lp(size::CHIP_GAP))
             .height(Lp(size::CHIP))
             .centre()
             .fill(tint)

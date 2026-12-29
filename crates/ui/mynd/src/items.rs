@@ -385,27 +385,32 @@ impl Emit<'_> {
             let width = n.mods.ring_width.map_or(hairline(s), |w| {
                 u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
             });
-            self.push(Prim::Ring {
-                id: name.item(4),
-                rect: r,
-                radius,
-                width,
-                argb: t.colour(if within { Token::Focus } else { ring }).to_argb(),
+            let argb = t.colour(if within { Token::Focus } else { ring }).to_argb();
+            self.push(if n.mods.lifted {
+                control::cap_line(name.item(4), r, radius, width, argb)
+            } else {
+                Prim::Ring {
+                    id: name.item(4),
+                    rect: r,
+                    radius,
+                    width,
+                    argb,
+                }
             });
-            if n.mods.lifted {
-                // the lower hairline, a px above the ring's own
-                let line = hairline(s) as i32;
-                let corner = radius.round() as i32;
-                self.push(Prim::Quad {
-                    id: name.item(11),
+            // the look's soft line outside a field that has the keys; high contrast has the ring alone
+            if within && !hc {
+                let wide = Lp(2.0).to_px(s).0;
+                self.push(Prim::Ring {
+                    id: name.item(10),
                     rect: Rect::new(
-                        Px(r.x + corner),
-                        Px(r.y + r.h - 2 * line),
-                        Px((r.w - 2 * corner).max(0)),
-                        Px(line),
+                        Px(r.x - wide),
+                        Px(r.y - wide),
+                        Px(r.w + 2 * wide),
+                        Px(r.h + 2 * wide),
                     ),
-                    radius: 0.0,
-                    fill: t.colour(ring).to_argb(),
+                    radius: radius + wide as f32,
+                    width: u32::try_from(wide).unwrap_or(1),
+                    argb: t.colour(Token::AccentTint).to_argb(),
                 });
             }
         }
@@ -582,9 +587,13 @@ impl Emit<'_> {
                 let focused =
                     self.focus == Some(b) || n.mods.shows == Some(crate::kit::State::Focus);
                 let primary = n.mods.primary && !off;
+                // the main button that is off has no surface: a quiet ring and words that can still be read
+                let main_off = n.mods.primary && off;
                 let bare = icon.is_some() || n.mods.flat;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
+                } else if main_off {
+                    (None, Token::Subtle)
                 } else if hovered {
                     (Some(Token::Hover), Token::Fg)
                 } else if bare {
@@ -597,7 +606,11 @@ impl Emit<'_> {
                 } else {
                     (Some(Token::Control), Token::Fg)
                 };
-                let fg = ink(n.mods.colour.unwrap_or(fg));
+                let fg = if main_off {
+                    fg
+                } else {
+                    ink(n.mods.colour.unwrap_or(fg))
+                };
                 let radius = t.metric(Token::RBtn).to_px_f32(s);
                 if let Some(surface) = surface {
                     self.push(Prim::Quad {
@@ -680,7 +693,13 @@ impl Emit<'_> {
                             .to_argb(),
                     });
                 }
-                let pad = Lp(PAD / 2.0).to_px(s).0;
+                // the box around a plain field has the room
+                let pad = if boxed && n.mods.plain {
+                    0.0
+                } else {
+                    PAD / 2.0
+                };
+                let pad = Lp(pad).to_px(s).0;
                 // the value, and after it the text that the input method still composes
                 let composed = self.preedit;
                 let preedit = composed.get(&b).map(|(text, _)| text);
@@ -716,8 +735,8 @@ impl Emit<'_> {
                 };
                 match n.mods.hint.as_deref() {
                     Some(hint) if shown.is_empty() => {
-                        let muted = (TextRole::Ui, Token::Muted);
-                        self.text(b2, name.item(1), muted, hint, Placed { r, clip }, pad)?;
+                        let hinted = (TextRole::Ui, Token::Subtle);
+                        self.text(b2, name.item(1), hinted, hint, Placed { r, clip }, pad)?;
                     }
                     _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
                 }

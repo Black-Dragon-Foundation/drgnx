@@ -51,6 +51,22 @@ impl Path {
         ])
     }
 
+    /// The line inside the edge of RECT, whose corners have RADIUS: SIDE px wide at the top and the sides, BELOW px at the
+    /// bottom.
+    pub fn frame(rect: Rect, radius: f32, side: f32, below: f32) -> Path {
+        let (left, top) = (rect.x as f32, rect.y as f32);
+        let (right, bottom) = (left + rect.w as f32, top + rect.h as f32);
+        let outer = round_corners([left, top, right, bottom], radius, radius, radius);
+        let (across, low) = ((radius - side).max(0.0), (radius - below).max(0.0));
+        let hole = [left + side, top + side, right - side, bottom - below];
+        let mut hole = round_corners(hole, across, across, low);
+        // it goes the other way round, so its area is taken from the first
+        hole.reverse();
+        Path {
+            contours: vec![outer, hole],
+        }
+    }
+
     /// The path moved by (DX, DY).
     pub fn translated(&self, dx: f32, dy: f32) -> Path {
         Path {
@@ -61,6 +77,29 @@ impl Path {
                 .collect(),
         }
     }
+}
+
+/// The points round the edges [left, top, right, bottom]; the corners are quarters of an ellipse, ACROSS wide, and ABOVE
+/// high at the top and BELOW at the bottom.
+fn round_corners(edges: [f32; 4], across: f32, above: f32, below: f32) -> Vec<(f32, f32)> {
+    const STEPS: u8 = 8;
+    let [left, top, right, bottom] = edges;
+    let corners = [
+        (right - across, bottom - below, below),
+        (left + across, bottom - below, below),
+        (left + across, top + above, above),
+        (right - across, top + above, above),
+    ];
+    let mut out = Vec::new();
+    let mut from = 0.0;
+    for (x, y, high) in corners {
+        for step in 0..=STEPS {
+            let turn = from + std::f32::consts::FRAC_PI_2 * f32::from(step) / f32::from(STEPS);
+            out.push((x + across * turn.cos(), y + high * turn.sin()));
+        }
+        from += std::f32::consts::FRAC_PI_2;
+    }
+    out
 }
 
 /// The rectangle PATH's pixels lie in (device px); empty for a path with no point.

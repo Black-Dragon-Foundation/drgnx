@@ -673,3 +673,155 @@ fn a_dimmed_text_reads_on_every_ground_and_looks_weaker_than_a_normal_one() {
         }
     }
 }
+
+/// The outlines that were drawn, each with its colour.
+fn outlines(prims: &[Prim]) -> Vec<(glitnir::path::Path, u32)> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Path { path, fill, .. } => Some((path.as_ref().clone(), *fill)),
+            _ => None,
+        })
+        .collect()
+}
+
+// Proves: the cap of a key is one line round its name, one px at the top and the sides and two at the bottom, and the
+// thick lower line goes into the corners; the name has 5 px of room inside the line.
+#[test]
+fn a_key_cap_is_one_line_that_is_thicker_below() {
+    let (prims, all, t) = drawn(|ui| {
+        ui.row(|ui| {
+            ui.keycap("Ctrl P");
+        });
+    });
+    let caps = outlines(&prims);
+    assert_eq!(caps.len(), 1, "{:?}", surfaces(&prims));
+    assert_eq!(caps[0].1, t.colour(Token::BorderStrong).to_argb());
+    assert_eq!(surfaces(&prims), (Vec::new(), Vec::new()), "another part");
+    let area = glitnir::path::bounds(&caps[0].0);
+    let name = text(&all, "Ctrl P").rect;
+    assert_eq!((area.x, area.h), (0, size::KEY as i32));
+    assert_eq!(name.x.0, 6.0, "the room before the name");
+    let room = area.w as f32 - name.w.0;
+    assert!((12.0..13.0).contains(&room), "{room} of room");
+    let share = glitnir::path::fill_coverage(&caps[0].0, area);
+    let at = |x: i32, y: i32| share[(y * area.w + x) as usize];
+    let (mid, low) = (area.w / 2, area.h - 1);
+    let down: Vec<u8> = (0..area.h).map(|y| at(mid, y)).collect();
+    let mut want = vec![0; area.h as usize];
+    for y in [0, low - 1, low] {
+        want[y as usize] = 255;
+    }
+    assert_eq!(down, want, "the lines above and below");
+    let across: Vec<u8> = (0..area.w).map(|x| at(x, area.h / 2)).collect();
+    let mut want = vec![0; area.w as usize];
+    (want[0], want[area.w as usize - 1]) = (255, 255);
+    assert_eq!(across, want, "the lines at the sides");
+    // over the thick line the corner is still a line, and outside of the round corner there is nothing
+    assert!(at(1, low - 2) > 128, "the corner is open");
+    assert!(at(0, low) < 32, "the corner is square");
+}
+
+// Proves: on a main button the key is as strong as the words, and on another button weaker, except in high contrast.
+#[test]
+fn the_key_of_a_main_button_is_as_strong_as_its_words() {
+    for theme in ["dark", "light", "high-contrast"] {
+        for primary in [true, false] {
+            let (prims, _, _) = drawn_in(theme, move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Paste").key_hint("Enter");
+                if primary {
+                    b.primary();
+                }
+            });
+            let inks: Vec<u32> = runs(&prims).iter().map(|r| r.2).collect();
+            let line = outlines(&prims)[0].1;
+            assert_eq!(line, inks[1], "{theme}: the cap is not of the key's colour");
+            let same = primary || theme == "high-contrast";
+            assert_eq!(inks[0] == inks[1], same, "{theme}, main {primary}");
+        }
+    }
+}
+
+// Proves: a main button that is off has no surface, a quiet ring and words that can be read; a second button beside it
+// has its surface, so that the two are not one look.
+#[test]
+fn a_main_button_that_is_off_has_a_ring_and_words_that_can_be_read() {
+    for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+        let look = |primary: bool| {
+            drawn_in(theme, move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Paste").key_hint("Enter");
+                if primary {
+                    b.primary().disabled();
+                }
+            })
+        };
+        let (prims, _, t) = look(true);
+        let c = |x: Token| t.colour(x).to_argb();
+        let edge = vec![(c(Token::Border), 1)];
+        assert_eq!(surfaces(&prims), (Vec::new(), edge), "{theme}");
+        for (_, _, ink) in runs(&prims) {
+            assert_eq!(ink, c(Token::Subtle), "{theme}");
+            for ground in [Token::Editor, Token::Panel, Token::Raised] {
+                let got = contrast(ink, c(ground));
+                assert!(got >= least, "{theme}: {got} on {ground:?}");
+            }
+        }
+        let (second, _, _) = look(false);
+        assert_eq!(surfaces(&second).0[0].0, c(Token::Control), "{theme}");
+        assert_eq!(runs(&second)[0].2, c(Token::Fg), "{theme}");
+    }
+}
+
+// Proves: the box of a field with the keys has a soft line of 2 px outside its ring, except in high contrast; its hint is
+// subtle, and it starts where the field does: the box has the room.
+#[test]
+fn a_field_box_with_the_keys_has_a_soft_line_outside() {
+    for theme in ["dark", "light", "high-contrast"] {
+        for keys in [true, false] {
+            let (prims, all, t) = drawn_in(theme, move |ui| {
+                let q = ui.state("q", String::new());
+                ui.field_box(move |ui| {
+                    let mut field = ui.input(q);
+                    field.plain().label("Query").hint("Search");
+                    if keys {
+                        field.autofocus();
+                    }
+                });
+            });
+            let c = |x: Token| t.colour(x).to_argb();
+            let ring = |argb: u32, width: u32| {
+                prims.iter().find_map(|p| match p {
+                    Prim::Ring {
+                        rect,
+                        argb: a,
+                        width: w,
+                        ..
+                    } if *a == argb && *w == width => Some(*rect),
+                    _ => None,
+                })
+            };
+            let edge = if keys {
+                Token::Focus
+            } else {
+                Token::BorderStrong
+            };
+            let inner = ring(c(edge), 1).unwrap_or_else(|| panic!("{theme}: no ring"));
+            let soft = ring(c(Token::AccentTint), 2);
+            let want = (keys && theme != "high-contrast").then(|| {
+                let (x, y) = (kvardi::Px(inner.x - 2), kvardi::Px(inner.y - 2));
+                let (w, h) = (kvardi::Px(inner.w + 4), kvardi::Px(inner.h + 4));
+                glitnir::geom::Rect::new(x, y, w, h)
+            });
+            assert_eq!(soft, want, "{theme}, keys {keys}");
+            let hint = prims.iter().find_map(|p| match p {
+                Prim::Text { run, .. } => Some((run.x, run.color)),
+                _ => None,
+            });
+            let field = all.iter().find(|x| x.kind == "input").expect("a field");
+            let at = field.rect.x.0 as i32;
+            assert_eq!(hint, Some((at, c(Token::Subtle))), "{theme}");
+        }
+    }
+}
