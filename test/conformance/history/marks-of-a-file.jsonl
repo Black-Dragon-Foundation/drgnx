@@ -13,4 +13,4 @@
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "history/marks", "params": {"path": "a.txt", "worktree": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": {"marks": {"$contains": [{"kind": "commit", "summary": "init", "sha": "$string", "time_ms": "$number"}]}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "history/marks", "params": {"path": "../a.txt", "worktree": "$ROOT/work"}}}
-{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": -32602}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params"}}}

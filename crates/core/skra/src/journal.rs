@@ -1380,23 +1380,24 @@ impl Journal {
         }
         let goes = |num| num < taken.segment && num < floor.min(needed) && num < current;
         if let Some(history) = crate::history::of_journals(self.root())
-            && !self.give(b, &history, &goes, secret)?
+            && !self.give(b, &history, fold.out.path.clone(), &goes, secret)?
         {
             return Ok(0);
         }
         remove_in(b, &self.dir, goes)
     }
 
-    /// Gives `history` the records of the segments that `goes` picks. False when they are not on the disk there.
+    /// Gives `history` the records of the segments that `goes` picks, as those of the file `path`. False when they are
+    /// not on the disk there.
     fn give(
         &self,
         b: &saman::Blocking,
         history: &crate::history::History,
+        path: Option<PathBuf>,
         goes: &impl Fn(u32) -> bool,
         secret: bool,
     ) -> villa::Result<bool> {
         let mut committed = crate::history::Committed::default();
-        let mut path = None;
         let mut some = false;
         for num in segments_in(b, &self.dir)? {
             if !goes(num) {
@@ -1409,17 +1410,6 @@ impl Journal {
         }
         if !some {
             return Ok(true);
-        }
-        // the name of the file is in a segment that stays, or in one that goes
-        for num in segments_in(b, &self.dir)? {
-            for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
-                if let Record::Base { path: Some(p), .. } = item?.1 {
-                    path = Some(p);
-                }
-            }
-            if path.is_some() {
-                break;
-            }
         }
         let doc = self.dir.file_name().unwrap_or_default();
         Ok(history.take(

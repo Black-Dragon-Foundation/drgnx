@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use skra::history::{Entry, History, Limits, Why};
 use skra::{
-    DocId, EventId, Journal, JournalPos, Made, Step, StepEdit, StepKind, Version, WriterId,
-    content_hash, doc_id_of,
+    DocId, EventId, Journal, JournalPos, Keep, Made, Settled, Step, StepEdit, StepKind, Version,
+    WriterId, content_hash, doc_id_of,
 };
 
 const ME: WriterId = WriterId([7; 16]);
@@ -86,13 +86,27 @@ impl Bed {
             .saving(self.doc, Some(step.last()), hash, seqs.clone())
             .expect("the intent");
         self.journal
-            .mark_saved(b, self.doc, Some(step.last()), seqs)
+            .mark_saved(b, self.doc, Some(step.last()), seqs.clone())
             .expect("the save point");
+        // as after a save of the editor: the journal writes the text again, then drops what the hub has
+        let text = self.text.clone().into_bytes();
+        let settled = Settled {
+            doc: self.doc,
+            path: Some(self.path.clone()),
+            upto: Some(step.last()),
+            seqs,
+            saved: true,
+            hash,
+            len: text.len(),
+            text: Box::new(move || Ok(text)),
+        };
         let all = JournalPos {
             segment: u32::MAX,
             offset: 0,
         };
-        self.journal.retire(b, all).expect("retired");
+        self.journal
+            .settle(b, settled, Keep::Text, all)
+            .expect("settled");
     }
 
     fn entries(&self, b: &saman::Blocking, history: &History) -> Vec<Entry> {

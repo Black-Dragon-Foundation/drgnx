@@ -35,7 +35,7 @@ The editor does not know who wrote through the hub, which commit has a change, o
 - the writes of agents, with the session, the step and the first event. The editor's change with the same event is the
   same change, so a view shows one row;
 - the commits of `HEAD` that changed the file;
-- the test reports from that worktree (`report_test` keeps the folder), with a mark when no run of the hub is behind one.
+- the test reports from that worktree (the report keeps the folder), with a mark when no run of the hub is behind one.
 
 ## What is not kept
 

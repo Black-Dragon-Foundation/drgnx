@@ -443,7 +443,7 @@ pub struct MarksParams {
     /// Only marks at this time or later, in milliseconds since 1970.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since_ms: Option<u64>,
-    /// The most marks of each kind: 1 to [`MARKS_MAX_LIMIT`]; [`MARKS_DEFAULT_LIMIT`] when not given.
+    /// The most marks, the newest of them: 1 to [`MARKS_MAX_LIMIT`]; [`MARKS_DEFAULT_LIMIT`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
 }
@@ -497,6 +497,7 @@ pub struct Mark {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Marks {
+    #[schemars(length(max = 500))]
     pub marks: Vec<Mark>,
 }
 

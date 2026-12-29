@@ -616,8 +616,6 @@ pub async fn marks(f: &dyn Host, c: &Caller, p: w::MarksParams) -> Result<w::Mar
     let (svc, root, branch) = at(f, &p.worktree).await?;
     let (br, of) = (branch.clone(), rel.clone());
     let mut marks = on(&svc, move |b, st| agent_marks(b, st, &br, &of)).await?;
-    let older = marks.len().saturating_sub(limit as usize);
-    marks.drain(..older);
     let folder = root.to_string_lossy().into_owned();
     let path = p.path.clone();
     let commits = blocked(
@@ -640,6 +638,8 @@ pub async fn marks(f: &dyn Host, c: &Caller, p: w::MarksParams) -> Result<w::Mar
     let since = p.since_ms.unwrap_or(0);
     marks.retain(|m| m.time_ms >= since);
     marks.sort_by_key(|m| m.time_ms);
+    let older = marks.len().saturating_sub(limit as usize);
+    marks.drain(..older);
     Ok(w::Marks { marks })
 }
 /// An entity's kind, title and body.
