@@ -56,13 +56,7 @@ enum OfferOut {
     /// The answer, as it is.
     Answer(Frame),
     /// The machine has no room now: the hub hears why, and offers it again.
-    Waited {
-        r: JobRef,
-        no: admit::Refused,
-        est: forseti::estimate::KeyEstimate,
-        /// The job's `mem.min`: the controller judges a job that waits for room with it, as the admission did.
-        mem_min: u64,
-    },
+    Waited { r: JobRef, no: admit::Refused },
     /// Admitted: the attempt's folder and record are made.
     Admitted {
         dir: PathBuf,
@@ -214,12 +208,7 @@ impl Ctx {
         let admitted = admit::admit(&here, &offer);
         let admitted = match admitted {
             Err(no) => {
-                return OfferOut::Waited {
-                    mem_min: o.spec.mem_mib.min,
-                    r: o.r,
-                    no,
-                    est: o.est,
-                };
+                return OfferOut::Waited { r: o.r, no };
             }
             Ok(a) => a,
         };
@@ -402,12 +391,7 @@ impl<W: Write + 'static> Serve<W> {
                 }
                 self.send(&f)
             }
-            OfferOut::Waited {
-                r,
-                no,
-                est,
-                mem_min,
-            } => {
+            OfferOut::Waited { r, no } => {
                 // a check after the controller's refused it: nothing started, so its settle ends
                 if !matches!(no.reason, Some(forseti::WaitReason::Gap { .. })) {
                     self.link.unstart(&r.job);
@@ -416,9 +400,9 @@ impl<W: Write + 'static> Serve<W> {
                 if self.waited.insert(r.job.clone()) {
                     self.mark(&r.job, "waited", &no.why);
                 }
-                // a job refused for memory or a pressure holds the controller until it fits (every look is judged for it),
-                // and the look that finds the room grown sends the state that ends the hub's hold; a read-only disk arms
-                // the free-space check: an idle runner has no other event that reports the disk as writable again
+                // the hub is the one owner of who waits and who keeps room: the runner keeps no job of its own, and
+                // the controller holds for none. A read-only disk arms the free-space check: an idle runner has no
+                // other event that reports the disk as writable again
                 let disk = matches!(
                     &no.reason,
                     Some(
@@ -427,20 +411,6 @@ impl<W: Write + 'static> Serve<W> {
                             | forseti::WaitReason::DiskReadOnly
                     )
                 );
-                if matches!(
-                    &no.reason,
-                    Some(
-                        forseti::WaitReason::NoRoom { .. }
-                            | forseti::WaitReason::OverCeiling { .. }
-                            | forseti::WaitReason::Pressure { .. }
-                    )
-                ) {
-                    self.link.next = Some(forseti::control::Next {
-                        job: JobId(r.job.clone()),
-                        est,
-                        min_mib: mem_min,
-                    });
-                }
                 let pressure = matches!(&no.reason, Some(forseti::WaitReason::Pressure { .. }));
                 self.link.refused(&r.job, disk, pressure);
                 // a disk that is low may need a pass: an event of the wait, never a hold of the job
@@ -466,7 +436,7 @@ impl<W: Write + 'static> Serve<W> {
                     self.health_owed = true;
                     return self.disk_report();
                 }
-                // the refusal changes what the controller holds for: the next look says it
+                // the state that judged the pulled job goes; the next look judges no job, and its state follows
                 self.ready_due = true;
                 if disk_wait {
                     self.disk.check_soon();

@@ -268,8 +268,7 @@ impl Cx<'_> {
 
     /// Whether a job with estimate CAND fits now (5.3.3, rules 2 and 3 and the ceiling); Err: why it does not.
     /// The one room formula ([`super::fits`]) on the frame this look makes, with the job's `mem.min`: the runner's
-    /// admission reads the same frame and the same minimum, so a job it refused for room never finds the controller in
-    /// `fill`.
+    /// admission reads the same frame and the same minimum.
     pub(super) fn fit(&self, cand: &KeyEstimate) -> Result<(), Reason> {
         let fr = self.frame_of(State::Fill);
         let min = self.cand_min();

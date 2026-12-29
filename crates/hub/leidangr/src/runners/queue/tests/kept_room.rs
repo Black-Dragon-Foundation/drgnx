@@ -178,3 +178,94 @@ fn the_kept_job_starts_before_a_shorter_one_of_its_priority() {
     })
     .unwrap();
 }
+
+// [D] pure (F4 of the review, 2026-12-29): a job that a person paused is on the runner until that person lets it go on,
+// so `jobs why` of the job that keeps the room names it and gives no time limit
+#[test]
+fn a_kept_job_says_that_it_waits_for_the_one_who_paused_a_job() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello_free(&q, "r1", true, 100, 100);
+            room_of(&q, "r1", 25_000, 30_000, 100);
+            q.submit_on_owner(job("s1", Priority::P2, 3000), 100);
+            q.tick(100);
+            let r = current(&q, "s1");
+            admitted(&q, "r1", &r, 3000, 100);
+            started(&q, "r1", &r, 100);
+            let paused = Frame::Froze {
+                r,
+                need_mib: 3000,
+                signal: None,
+                pct: 0,
+                since_ms: 100_000,
+                box_left_s: 3000,
+                by: Some("ana".into()),
+                disk_mbs: None,
+            };
+            frame(&q, "r1", paused, 101);
+            room_of(&q, "r1", 12_000, 30_000, 102);
+            q.submit_on_owner(job("big", Priority::P2, 20_000), 102);
+            q.tick(102);
+            let words = why(&q, "big");
+            assert!(
+                words.contains("which ana paused. That job goes on only after `jobs resume s1`"),
+                "{words}"
+            );
+            assert!(!words.contains("at most"), "{words}");
+        })
+    })
+    .unwrap();
+}
+
+// [D] pure (F1 of the review, 2026-12-29): a runner refused a large job for memory and is in `fill` again, short of the
+// memory that the job needs: the small jobs start there, of a lower and of a higher priority, the large one gets the
+// kept room, and it starts at the first state with its memory
+#[test]
+fn a_refused_job_holds_up_no_other_and_starts_when_it_fits() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello_free(&q, "r1", true, 100, 100);
+            room_of(&q, "r1", 25_000, 30_000, 100);
+            q.submit_on_owner(job("big", Priority::P2, 20_000), 100);
+            q.tick(100);
+            let r = current(&q, "big");
+            // the memory went to other programs before the offer arrived: the state says it, then the refusal
+            room_of(&q, "r1", 12_000, 30_000, 101);
+            let why_not = forseti::WaitReason::NoRoom {
+                need_mib: 20_000,
+                free_mib: 12_000,
+            };
+            let refuse = Frame::Refuse {
+                r,
+                why: "no room".into(),
+                reason: Some(why_not),
+            };
+            frame(&q, "r1", refuse, 101);
+            q.submit_on_owner(job("low", Priority::P3, 1000), 102);
+            q.tick(102);
+            assert!(machine(&q, "low").is_some(), "{}", why(&q, "low"));
+            let words = why(&q, "big");
+            assert!(words.contains("Room is kept for it on r1"), "{words}");
+            q.submit_on_owner(job("urgent", Priority::P1, 1000), 103);
+            room_of(&q, "r1", 11_000, 30_000, 103);
+            q.tick(103);
+            assert!(machine(&q, "urgent").is_some(), "{}", why(&q, "urgent"));
+            assert_eq!(machine(&q, "big"), None);
+            room_of(&q, "r1", 25_000, 30_000, 104);
+            q.tick(104);
+            assert_eq!(
+                machine(&q, "big").as_deref(),
+                Some("r1"),
+                "{}",
+                why(&q, "big")
+            );
+        })
+    })
+    .unwrap();
+}

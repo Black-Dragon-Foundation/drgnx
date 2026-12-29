@@ -520,8 +520,9 @@ record (`jobs why J`) and one WARN line of the hub say `user`, or `agent NAME (s
 - `jobs start J --force` offers the waiting job J to a machine past the soft holds: a pressure over its limit and the
   battery. The hard limits still hold: a machine that has no podman, the wrong architecture, no disk or no trust still
   refuses, and the job still runs in its container with its memory limit (the machine's ceiling less the runaway
-  margin), under the machine's controller. The runner's own room check is not a soft hold: a runner that has less memory free than the job
-  needs (for example "needs 512 MiB; -5551 MiB free") refuses it again, and `--force` says so in its reply.
+  margin), under the machine's controller. The room that a machine keeps for another job still holds, and so does the
+  runner's own room check: a runner that has less memory free than the job needs (for example "needs 512 MiB; -5551 MiB
+  free") refuses it again, and `--force` says so in its reply.
 - `jobs pause J` holds a queued job (placement skips it; `jobs why J` names who paused it) or freezes a running job's attempt
   (the cgroup freezer; the paused time is not run time, so neither its time box nor the stall guard ends it). A job that waits for other jobs can be paused too: it keeps the jobs
   it still waits for, a need that passes while it is paused leaves that list, and a need that fails ends it.

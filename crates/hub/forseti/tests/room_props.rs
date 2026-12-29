@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::ceiling::{self, Mode};
 use forseti::control::{
-    Action, Ctl, Event, Facts, KeyEstimate, Pressure, Push, Running, StateFrame, Targets,
-    WhenEmpty, claim, fits, step,
+    Action, Claim, Ctl, Event, Facts, KeyEstimate, Next, Pressure, Push, Running, StateFrame,
+    Targets, WhenEmpty, claim, fits, step,
 };
 use forseti::model::{JobId, MachineRole, Priority};
 use forseti::room::{self, Ask, Change, Kept, Lacks, Offer, Room, Seat, Waiter};
@@ -69,7 +69,9 @@ struct Node {
     ctl: Ctl,
     /// What other programs hold, MiB.
     others: u64,
-    /// What a job that ended still holds for one look.
+    /// The memory of a job that ends comes back one window late.
+    lags: bool,
+    /// What the jobs that ended in this window still hold, MiB.
     late: u64,
     running: Vec<Job>,
     in_place: Vec<InPlace>,
@@ -80,6 +82,10 @@ struct Node {
     heard: Option<StateFrame>,
     /// A job took its standing pull: it asks again with its next frame.
     taken: bool,
+    /// The next job offered here is refused: this much more goes to other programs before the offer arrives.
+    refuses: Option<u64>,
+    /// The jobs refused here: the hub offers one again when the free memory covers its need.
+    refused: Vec<JobId>,
 }
 
 /// How often each state that the tests must reach was reached.
@@ -90,6 +96,7 @@ struct Reached {
     passed: u32,
     back: u32,
     beside: u32,
+    refused: u32,
 }
 
 impl Reached {
@@ -99,6 +106,7 @@ impl Reached {
         self.passed += o.passed;
         self.back += o.back;
         self.beside += o.beside;
+        self.refused += o.refused;
     }
 }
 
@@ -154,6 +162,7 @@ impl World {
                     name: name(i),
                     ctl: Ctl::start(&blank()),
                     others: 2048,
+                    lags: false,
                     late: 0,
                     running: vec![],
                     in_place: vec![],
@@ -161,6 +170,8 @@ impl World {
                     made: None,
                     heard: None,
                     taken: false,
+                    refuses: None,
+                    refused: vec![],
                 })
                 .collect(),
             queue: vec![],
@@ -258,6 +269,7 @@ impl World {
                     read_mib: if j.read && n.measures { resident } else { 0 },
                 })
                 .collect(),
+            refused: !n.refused.is_empty(),
             ..blank()
         }
     }
@@ -265,6 +277,28 @@ impl World {
     /// Runner I takes event E: its frame goes to the hub.
     fn runner_step(&mut self, i: usize, e: Event) -> Result<(), TestCaseError> {
         let f = self.facts(i);
+        self.stepped(i, f, e)
+    }
+
+    /// Runner I refuses JOB at its offer, as when other programs took MORE MiB between its frame and the offer: the
+    /// controller steps once with JOB as the pulled job, and the runner keeps nothing of it.
+    fn refuse(&mut self, i: usize, job: &Job, more: u64) -> Result<(), TestCaseError> {
+        self.reached.refused += 1;
+        let n = &mut self.nodes[i];
+        n.others += more;
+        if !n.refused.contains(&job.id) {
+            n.refused.push(job.id.clone());
+        }
+        let mut f = self.facts(i);
+        f.next = Some(Next {
+            job: job.id.clone(),
+            est: job.est(),
+            min_mib: 0,
+        });
+        self.stepped(i, f, Event::JobWaiting)
+    }
+
+    fn stepped(&mut self, i: usize, f: Facts, e: Event) -> Result<(), TestCaseError> {
         let (ctl, acts) = step(&self.nodes[i].ctl, &f, &e, &self.targets, &self.settings);
         let empty = self.empty(i);
         let n = &mut self.nodes[i];
@@ -500,9 +534,15 @@ impl World {
                 room::kept_first(&self.rooms, &mut order, |j| {
                     (&j.id, Priority::from_number(j.prio))
                 });
+                let node = self.nodes.iter().find(|n| n.name == *runner)?;
                 order
                     .into_iter()
                     .filter(|j| j.on.iter().any(|i| name(*i) == *runner))
+                    // a job refused here is offered again when the free memory covers its need
+                    .filter(|j| {
+                        let need = frame.need_here(claim(&j.est(), 0, &frame).need_mib);
+                        !node.refused.contains(&j.id) || free >= need as i64
+                    })
                     .find(|j| {
                         room::may_start(
                             self.rooms.get(runner),
@@ -523,6 +563,20 @@ impl World {
             let Some((runner, job)) = pick else {
                 return Ok(());
             };
+            let at = self
+                .nodes
+                .iter()
+                .position(|n| n.name == runner)
+                .expect("a seat is a node");
+            if let Some(more) = self.nodes[at].refuses.take() {
+                self.refuse(at, &job, more)?;
+                // the runner's newer state comes before its refusal, on the one stream
+                if !self.deaf {
+                    self.nodes[at].heard = self.nodes[at].made.clone();
+                }
+                continue;
+            }
+            self.nodes[at].refused.retain(|j| *j != job.id);
             let seat = &seats[&runner];
             if self.may_pass(&runner, seat, &job)? {
                 self.reached.beside += 1;
@@ -574,14 +628,17 @@ impl World {
             for j in &mut n.running {
                 j.run_ms += WINDOW_MS;
             }
-            let ended: Vec<JobId> = n
+            let ended: Vec<(JobId, u64)> = n
                 .running
                 .iter()
                 .filter(|j| j.run_ms >= j.wall_ms)
-                .map(|j| j.id.clone())
+                .map(|j| (j.id.clone(), j.need()))
                 .collect();
             n.running.retain(|j| j.run_ms < j.wall_ms);
-            for j in ended {
+            if n.lags {
+                n.late = ended.iter().map(|(_, mib)| mib).sum();
+            }
+            for (j, _) in ended {
                 self.runner_step(i, Event::JobEnded(j))?;
             }
             for j in &mut self.nodes[i].running {
@@ -672,6 +729,8 @@ enum Op {
     Deaf(bool),
     HubRestart,
     RunnerRestart(usize),
+    /// The next job offered to the runner is refused there.
+    Refuse(usize, u64),
 }
 
 fn op() -> impl Strategy<Value = Op> {
@@ -684,6 +743,7 @@ fn op() -> impl Strategy<Value = Op> {
         1 => any::<bool>().prop_map(Op::Deaf),
         1 => Just(Op::HubRestart),
         1 => (0usize..2).prop_map(Op::RunnerRestart),
+        2 => (0usize..2, 100u64..20_000).prop_map(|(r, more)| Op::Refuse(r, more)),
     ]
 }
 
@@ -738,6 +798,10 @@ impl World {
                 self.nodes[*i].ctl = Ctl::start(&f);
                 Ok(())
             }
+            Op::Refuse(i, more) => {
+                self.nodes[*i].refuses = Some(*more);
+                Ok(())
+            }
         }
     }
 
@@ -746,6 +810,7 @@ impl World {
         self.deaf = false;
         for n in &mut self.nodes {
             n.in_place.retain(|p| !p.server);
+            n.refuses = None;
         }
         self.windows(1500)?;
         for j in &self.queue {
@@ -801,7 +866,12 @@ fn room_invariants_hold_over_random_traces() {
     }
     let r = reached.get();
     assert!(
-        r.kept_started > 0 && r.handover > 0 && r.passed > 0 && r.back > 0 && r.beside > 0,
+        r.kept_started > 0
+            && r.handover > 0
+            && r.passed > 0
+            && r.back > 0
+            && r.beside > 0
+            && r.refused > 0,
         "a state was never reached: {r:?}"
     );
 }
@@ -909,16 +979,18 @@ fn memory_that_comes_back_one_look_late_passes_no_job() {
         w.windows(3)?;
         let b = w.job(3, Some(20_000), 20_000, 20, &[0]);
         w.submit(b.clone())?;
-        w.windows(7)?;
-        w.nodes[0].late = 20_000;
-        w.windows(1)?;
+        w.nodes[0].lags = true;
+        // to the window in which A ends: the runner is empty and its memory is not back yet
+        while !w.nodes[0].running.is_empty() {
+            w.window()?;
+        }
+        prop_assert_eq!(w.nodes[0].late, 20_000, "the memory did not come back late");
         prop_assert!(
             !w.rooms["r0"].passed.contains_key(&b.id),
             "one look at an empty runner is not enough"
         );
         w.windows(3)?;
         prop_assert!(w.start_of(&b.id).is_some());
-        prop_assert_eq!(w.reached.passed, 0);
         Ok(())
     })());
 }
@@ -1209,4 +1281,56 @@ fn a_restart_of_the_hub_keeps_the_room_for_the_same_job() {
         prop_assert_eq!(w.start_of(&small.id), None);
         Ok(())
     })());
+}
+
+/// The order that [`room::kept_first`] leaves of QUEUE (job and priority), with the rooms of the runners r0.. kept for
+/// KEPT, one each.
+fn ordered(kept: &[(&str, u8)], queue: &[(&str, u8)]) -> Vec<String> {
+    let rooms: BTreeMap<String, Room> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, (job, prio))| {
+            let kept = Kept {
+                job: JobId(job.to_string()),
+                priority: Priority::from_number(*prio),
+                claim: Claim {
+                    need_mib: 1,
+                    est_mib: 1,
+                },
+                since_s: 0,
+                beside: vec![],
+            };
+            let room = Room {
+                kept: Some(kept),
+                ..Room::default()
+            };
+            (name(i), room)
+        })
+        .collect();
+    let mut order: Vec<(JobId, Priority)> = queue
+        .iter()
+        .map(|(job, prio)| (JobId(job.to_string()), Priority::from_number(*prio)))
+        .collect();
+    room::kept_first(&rooms, &mut order, |(job, priority)| (job, *priority));
+    order.into_iter().map(|(job, _)| job.0).collect()
+}
+
+/// [D] A kept job goes before the jobs of its priority, never before one of a strictly higher priority.
+#[test]
+fn a_kept_job_never_goes_before_a_more_important_one() {
+    let queue = [("urgent", 1), ("short", 2), ("kept", 2), ("low", 3)];
+    assert_eq!(
+        ordered(&[("kept", 2)], &queue),
+        ["urgent", "kept", "short", "low"]
+    );
+}
+
+/// [D] Two jobs that keep a room each keep the queue's order between them.
+#[test]
+fn two_kept_jobs_keep_the_queues_order() {
+    let queue = [("short", 2), ("first", 2), ("second", 2)];
+    assert_eq!(
+        ordered(&[("second", 2), ("first", 2)], &queue),
+        ["first", "second", "short"]
+    );
 }

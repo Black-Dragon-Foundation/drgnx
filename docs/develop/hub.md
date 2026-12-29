@@ -5589,7 +5589,7 @@ the reason names the table, the key, the value and the ways back.
   every machine with its command; a wait that may never be met (a gap, a priority ahead, a machine that never comes, a
   refusal no card answers) ends at its deadline (`since + min(timeout_s, jobs.wait-limit)`, kept from the first such
   wait; the setting is read at each transition through `Queue::read_wait_limit`, so a change applies to the next wait), naming each machine with when it was last heard from. A wait the jobs ahead bound has no deadline
-  (`Why::bounded_by_others`: a drain, or a machine refusing only for its room, the head's reservation, its island,
+  (`Why::bounded_by_others`: a drain, or a machine refusing only for its room, a room kept for another job, its island,
   threads, disk bandwidth or an output folder): each job ahead has its own time box, and its end frees the wait. A
   card waits for the user with no deadline. A stop works from every phase that has not ended: one with no attempt ends
   cancelled, one on a runner is `Stopping` (its cancel sent) until its end or the stop wait, one here is `Stopping`
@@ -5928,7 +5928,7 @@ worktrees (what a runner returns goes to the job's own), or from before and afte
 only driver: it alone decides when a pass runs, and an idle queue with a proven local runner wakes nothing.
 - *A pass* is the clock half of the old tick (graces, the wall maximum, the outbox, the health checks, the log reads whose time is over, the store's due jobs, the
   hub's disk sources, sent to the disk thread) and, when something asked for it or the clock half changed what placement reads, the placement half
-  (held inputs, drains, the queue's order, the head's reservation, each job placed). `Core::wake` (`Wake { pass, place }`)
+  (held inputs, drains, the queue's order, the kept rooms, each job placed). `Core::wake` (`Wake { pass, place }`)
   holds what the batch asked; only the owner thread writes it, and a pass clears it. A new or rebuilt state asks for one
   pass, and the restore message asks for one. There is no pass before the restore.
 - *What asks:* a submit, a restore, a `Tick` (the job layer: a job ended, a start went out), a `Due`, and a link event by the

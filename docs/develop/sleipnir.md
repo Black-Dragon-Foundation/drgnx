@@ -2102,14 +2102,15 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The machine read has one bounded deadline while a job waits, even with a pressure trigger.** A process outside
   drgnx's jobs that frees memory sends no event (the trigger fires when pressure rises, never when it falls), so the
   `state` that lets the hub offer the job again would never be sent (proof run ipf8b: a job waited hours for memory that was
-  free). The controller's fact `waiting` is true when the hub says a job waits (`job-waiting`) or a job the runner refused
-  for room is kept in `Link::waits`; while it is true and the controller is not in `fill`, it arms one re-read per window
-  (`Action::ArmReRead`, `Link::reread_at`; the allocator design 5.3.8). In `fill` it arms none, and there is no other
-  room timer. A wait ends with its job: the hub
-  sends `cancel` of a job that no longer waits for that runner (stopped, ended, running elsewhere, moved), and the runner
-  drops it (`Link::released`), reads at once and says its state. A job that ends on the runner asks for that read too.
-  The controller judges each look for the refused job (`Link::next`) until it is admitted or withdrawn; the hello of a new
-  link forgets the waits (`Link::forget_waits`), and a restart has none.
+  free). The controller's fact `waiting` is true when the hub says a job waits that this runner could take
+  (`job-waiting`), in `fill` too; a job that the runner refused is kept in `Link::waits`, and while one is there and the
+  controller is not in `fill`, it arms the same re-read (`Action::ArmReRead`, `Link::reread_at`; the allocator design
+  5.3.8): one per window, and there is no other room timer.
+- **The runner keeps no job of its own after a refusal.** The hub is the one owner of who waits and who keeps room. The
+  controller judges only the job that a pull was answered with; after the refusal the next look is judged for no job, so
+  it is in `fill` again and the runner pulls (the review of 2026-12-29: a runner held for its refused job took no other
+  job for as long as other programs held the memory). The hub offers the refused job again when a `state` covers its
+  need, or gives it the runner's kept room.
 - **The machine read has a timer while a job refused for a pressure waits.** A pressure that falls sends no event either
   (install proof of 2026-12-16: the only job was refused for a memory pressure of 22.85 %, the figure fell to 0 within
   seconds, and nothing read it again, so the hub never offered the job). A refusal for a pressure (`WaitReason::Pressure`)
