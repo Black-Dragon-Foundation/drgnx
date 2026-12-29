@@ -352,7 +352,8 @@ impl Emit<'_> {
         let selected = self.selected_under(b);
         let hc = t.current_rings();
         // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
-        self.dim = self.dimmed(b) && !(hc && selected);
+        // (what stands on a surface of its own would go into it)
+        self.dim = self.dimmed(b) && !(hc && selected) && !n.mods.own_ink;
         self.stale = self.staled(b);
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {

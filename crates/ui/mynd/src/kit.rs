@@ -276,11 +276,13 @@ impl Ui<'_> {
         });
         b.pad(Pad {
             left: size::S2,
-            top: size::S2,
+            top: 0.0,
             right: size::S2,
-            bottom: size::S1,
+            bottom: size::CHOICE_GAP,
         })
         .gap(Lp(size::TREE_GAP))
+        .height(Lp(size::TREE_ROW))
+        .centre()
         .round(Token::RBtn);
         b
     }

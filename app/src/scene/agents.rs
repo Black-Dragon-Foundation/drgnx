@@ -18,7 +18,7 @@ use crate::frame::App;
 use crate::project::Project;
 
 /// The time of the pictures, in seconds since the epoch.
-const NOW: f64 = 1_800_000_000.0;
+pub(super) const NOW: f64 = 1_800_000_000.0;
 
 /// The agent NAME, which is in its state for so many MINUTES, with the fields of MORE.
 fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
@@ -300,6 +300,10 @@ pub(super) fn draw(
     let width = if scene == "thin" { 300 } else { 392 };
     app.intent(WINDOW, |d, w| {
         d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
+        // in a narrow window this opens the drawer, and the strip is the dock that nobody opened
+        if scene == "strip" {
+            return Ok(());
+        }
         d.side(w, Region::Right, Vis::Show, smidja::Origin::User)?;
         d.resize(w, Region::Right, width, smidja::Origin::User)
     })
@@ -318,7 +322,7 @@ pub(super) fn draw(
     let away = scene == "away";
     app.hold_made_agents(PathBuf::from(ROOT), answer(scene)?, NOW, away);
     let picked = match scene {
-        "need" | "states" => "Codex",
+        "need" | "states" | "took" | "drawer" => "Codex",
         "broken" => "Claude 2",
         _ => "",
     };
@@ -337,13 +341,16 @@ pub(super) fn draw(
         }
     }
     show(b, app, theme)?;
-    if matches!(scene, "ended" | "menu") {
+    let keys: &[Named] = match scene {
         // the heading of the ended ones opens, and the last one is selected
-        let keys = [Named::End, Named::Enter, Named::End];
-        for key in keys {
-            app.key(b, WINDOW, KeyEvent::plain(KeyCode::Named(key)));
-            show(b, app, theme)?;
-        }
+        "ended" | "menu" => &[Named::End, Named::Enter, Named::End],
+        // the only heading opens
+        "forty" => &[Named::Home, Named::Enter],
+        _ => &[],
+    };
+    for key in keys {
+        app.key(b, WINDOW, KeyEvent::plain(KeyCode::Named(*key)));
+        show(b, app, theme)?;
     }
     match scene {
         "menu" => {

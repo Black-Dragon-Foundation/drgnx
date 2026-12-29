@@ -5,6 +5,7 @@ use crate::explorer::Item;
 use crate::frame::App;
 use crate::index::View;
 use crate::project::{Project, Wanted};
+use runstav::methods::agent_rows::Rows;
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
 use runstav::methods::search::{Device, IndexState, PauseWhy};
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ pub(super) fn ready() -> villa::Result<erindi::State> {
     })
 }
 
-/// Put the state of the scene NAME into APP.
+/// Put the state of the scene NAME into APP. A project of such a scene has no agents.
 pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Result<()> {
     let hub = ready()?;
     app.hub_state.set(&mut app.engine, hub);
@@ -29,6 +30,16 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         start(app, name);
     } else {
         explorer(app, name);
+        // no agent runs in its project
+        let none = Rows {
+            instance: String::new(),
+            version: 1,
+            project: None,
+            rows: Vec::new(),
+            others: Vec::new(),
+        };
+        let away = name.starts_with("explorer-away");
+        app.hold_made_agents(PathBuf::from(ROOT), none, super::agents::NOW, away);
     }
     if name == "explorer-tab" {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;

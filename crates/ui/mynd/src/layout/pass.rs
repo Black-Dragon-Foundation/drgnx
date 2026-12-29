@@ -543,7 +543,9 @@ impl<'a> Pass<'a> {
                         + 2.0 * crate::kit::size::KEY_PAD
                         + crate::kit::size::BUTTON_KEY_GAP
                 });
-                let w = self.measure(b2, role, &text) + key + 2.0 * pad;
+                let lead = crate::kit::size::CHEVRON + crate::kit::size::TREE_GAP;
+                let lead = n.mods.lead.map_or(0.0, |_| lead);
+                let w = lead + self.measure(b2, role, &text) + key + 2.0 * pad;
                 Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
             }
             Kind::Input { .. } => {
@@ -779,8 +781,8 @@ impl<'a> Pass<'a> {
         )
     }
 
-    /// A row that goes on in more lines: each block as wide as its content, and at most as wide as the row; one that does
-    /// not fit beside the ones before it starts a new line. The blocks of a line stand in its middle.
+    /// A row that goes on in more lines: each block as wide as it says or as its content, and at most as wide as the row;
+    /// one that does not fit beside the ones before it starts a new line. The blocks of a line stand in its middle.
     fn flow(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
         let p = pad_of(self.tree, b);
         let room = inner(outer, p).w;
@@ -791,14 +793,20 @@ impl<'a> Pass<'a> {
         let mut x = 0.0f32;
         let mut hidden = Vec::new();
         for k in kids {
-            let mut s = self.lay(b2, k, Cons { w: None, h: None });
+            let own = self.sizing(k);
+            let fixed = |size: Option<Size>| match size {
+                Some(Size::Fixed(l)) => Some(l.0),
+                _ => None,
+            };
+            let (w, h) = (fixed(own.width), fixed(own.height));
+            let mut s = self.lay(b2, k, Cons { w, h });
             if s == (0.0, 0.0) {
                 hidden.push((k, None));
                 continue;
             }
             if let Some(room) = room.filter(|room| s.0 > *room) {
                 let w = Some(room);
-                s = self.lay(b2, k, Cons { w, h: None });
+                s = self.lay(b2, k, Cons { w, h });
             }
             let line_is_new = lines.last().is_none_or(Vec::is_empty);
             if !line_is_new && room.is_some_and(|room| x + gap + s.0 > room) {
@@ -1031,6 +1039,7 @@ impl<'a> Pass<'a> {
     /// A windowed list: its built rows are measured, then placed from its anchor (the anchor's row at its offset, the
     /// rows below it down, the rows above it up), the rows not built at the estimate. When the rows in view are not
     /// the ones built, the list asks for its new window, and the frame builds it and lays out again.
+    /// The list's gap is a part of each row's height: the room after it.
     fn list(&mut self, b2: &saman::Blocking, b: BlockId, c: Cons) -> Out {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
@@ -1051,10 +1060,11 @@ impl<'a> Pass<'a> {
             .unwrap_or_else(|| Heights::new(Lp(line)));
         let mut hs = Vec::with_capacity(items.len());
         let mut wide = 0.0f32;
+        let gap = pad_gap(tree, b).map_or(0.0, |g| g.0);
         for (k, id) in items {
             let s = self.lay(b2, *id, Cons { w: c.w, h: None });
-            heights.set(*k, Lp(s.1));
-            hs.push(s.1);
+            heights.set(*k, Lp(s.1 + gap));
+            hs.push(s.1 + gap);
             wide = wide.max(s.0);
         }
         let built: HashSet<tafl::Key> = items.iter().map(|(k, _)| *k).collect();

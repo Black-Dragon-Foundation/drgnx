@@ -9,6 +9,14 @@ use mynd::{Obj, Pad, Role, Size, Style, Ui};
 
 use super::list::{self, Choice, Core};
 
+/// The buttons and the keys of a card stand 8 under what is above them: the card's own gap and this.
+const ABOVE: Pad = Pad {
+    left: 0.0,
+    top: size::S2 - size::TREE_GAP,
+    right: 0.0,
+    bottom: 0.0,
+};
+
 /// The card of the question that is asked now. It is drawn again when a word of it changes, and never for another
 /// reason: the keys stay in it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -84,6 +92,7 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 ui.each(core.choices, choice);
             })
             .gap(Lp(size::S2))
+            .pad(ABOVE)
             .flow();
             let (yes, no) = (c.yes.clone(), c.no.clone());
             if yes.is_some() || no.is_some() {
@@ -93,17 +102,16 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                         let keys = [yes.clone(), no.clone()];
                         ui.row(move |ui| {
                             for (key, words) in keys.into_iter().flatten() {
-                                ui.keycap(&key);
-                                ui.label(&words)
-                                    .style(Style::Label)
-                                    .colour(T::Muted)
-                                    .pad(Pad {
-                                        right: size::S2,
-                                        ..Pad::default()
-                                    });
+                                ui.row(move |ui| {
+                                    ui.keycap(&key);
+                                    ui.label(&words).style(Style::Label).colour(T::Muted);
+                                })
+                                .gap(Lp(size::S1))
+                                .centre();
                             }
                         })
-                        .gap(Lp(size::TREE_GAP))
+                        .gap(Lp(size::CHOICE_PAD))
+                        .pad(ABOVE)
                         .centre();
                     },
                 );
@@ -204,14 +212,18 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str) {
 }
 
 fn says(ui: &mut Ui, words: &str) {
-    ui.label(words)
-        .colour(T::Muted)
-        .width(Size::Fill(1.0))
-        .pad(Pad {
-            top: size::TREE_GAP,
-            ..Pad::default()
-        })
-        .wrap();
+    let words = words.to_owned();
+    ui.row(move |ui| {
+        ui.label(&words)
+            .colour(T::Muted)
+            .width(Size::Fill(1.0))
+            .wrap();
+    })
+    .pad(Pad {
+        top: size::TREE_GAP,
+        ..Pad::default()
+    })
+    .width(Size::Fill(1.0));
 }
 
 fn runs(ui: &mut Ui, item: Item) {
@@ -226,7 +238,12 @@ fn runs(ui: &mut Ui, item: Item) {
         ui.label(&item.time).style(Style::Time).colour(T::Muted);
     })
     .gap(Lp(size::S2))
-    .height(Lp(size::STEP))
+    // a line is 24 high, and 4 under the one before it
+    .pad(Pad {
+        top: size::S1,
+        ..Pad::default()
+    })
+    .height(Lp(size::STEP + size::S1))
     .centre()
     .width(Size::Fill(1.0));
 }

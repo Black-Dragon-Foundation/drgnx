@@ -82,12 +82,14 @@ and `ui.keycap`.
 | `code_box` | 18 a line | What a program said, in small code |
 | `dialog` | 400 wide, 96 under the top | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
 | `pop_menu`, `pop_row` | 190 wide; 28 | A menu over a pane, and its rows |
-| `group_line` | as high as its text | The heading of a group of a list's rows: its words, and what a click does |
+| `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
 | `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
 | `disc` | 18; 22 with two letters | One or two letters on a colour |
 | `.badge(words)` on an icon button | 14 | A small number on its upper corner; none for an empty one |
 | `.danger()` on a button | | It ends or deletes something for good |
+| `.lead(icon)` on a button | 14 | A picture before its words |
+| `.gap(lp)` on a list | | The room after each row, the last one too |
 | `.flow()`, `.flow_end()` on a row | | Blocks that do not fit go on in the next line, at the start or at the end edge |
 | `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
@@ -377,7 +379,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   built again: its window's focus goes with it, and `autofocus` takes it again.
 - **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
   at the frame in which it is built; `App::keys_to`; `Documents::focus_field`: the field of a group, as the Explorer's
-  filter does), in its own window only. Close of a tab (the strip's button, "Cancel"
+  filter does; `Documents::want_list`: the list of a group), in its own window only. While an overlay is open, only a
+  part inside it gets them; one under it waits until the overlay closes. Close of a tab (the strip's button, "Cancel"
   of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
   group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
   a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it; when a dropped

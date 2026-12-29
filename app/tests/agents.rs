@@ -197,6 +197,12 @@ fn says(app: &App, os: u64, want: &str) -> bool {
     words(app, os).iter().any(|t| t == want)
 }
 
+/// What the notices of window 1 say.
+fn notices(app: &App) -> Vec<String> {
+    let words = app.notice_boxes(1).into_iter().map(|x| x.text);
+    words.filter(|t| !t.is_empty()).collect()
+}
+
 /// The middle of what says WORDS in the panel of window OS.
 fn place(app: &App, os: u64, words: &str) -> (f32, f32) {
     let boxes = app.agents_boxes(os);
@@ -352,7 +358,7 @@ fn the_line_of_a_question_says_who_answered(b) {
         "code": "conflict", "message": "answered",
         "data": {"kind": "already-answered", "by": "rules", "what": "denied"}}}));
     t.says("Denied by the rules");
-    assert!(t.app.notice_boxes(1).is_empty());
+    assert_eq!(notices(&t.app), Vec::<String>::new());
     t
 }
 
@@ -398,8 +404,8 @@ fn a_folded_dock_has_no_cut_text(b) {
             .filter(|t| !t.is_empty())
             .collect()
     };
-    t.until("the number", |app| strip(app).iter().any(|t| t == "1"));
-    assert_eq!(strip(&mut t.app), ["1"]);
+    let all = ["Agents, 1 needs you"];
+    t.until("the number", |app| strip(app) == all);
     t
 }
 
@@ -442,7 +448,8 @@ fn at_300_wide_the_heading_says_who_needs_you(b) {
 fn an_idle_minute_with_no_visible_row_wakes_nothing(b) {
     let mut t = Bench::start(b, NARROW, &[asks("a", "Claude", &[1])]);
     t.until("the number", |app| {
-        app.window_boxes(1).iter().any(|x| x.text == "1")
+        let mut boxes = app.window_boxes(1).into_iter();
+        boxes.any(|x| x.text == "Agents, 1 needs you")
     });
     assert!(!t.app.agents_wait_for_a_minute());
     t.press(1, "agent.focus");
@@ -506,7 +513,7 @@ fn a_budget_is_raised_once_and_only_after_a_yes(b) {
     t.stub.push(&json!({"id": sent["id"], "error": {
         "code": "conflict", "message": "The limit changed."}}));
     t.says("Raise the budget\u{2026}");
-    assert!(!t.app.notice_boxes(1).is_empty());
+    assert!(!notices(&t.app).is_empty());
     t
 }
 

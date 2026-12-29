@@ -245,6 +245,7 @@ fn blank_line() -> AgentLine {
     AgentLine {
         heading: String::new(),
         link: String::new(),
+        under: false,
         sign: String::new(),
         number: 0,
         dot: Keep(Dot::default()),
@@ -537,7 +538,12 @@ impl App {
         v.sinces.clear();
         for (pick, i) in &items {
             let model = match (pick, i) {
-                (Pick::Heading(g), _) => heading(*g, &lines, v.is_open(*g)),
+                (Pick::Heading(g), _) => AgentLine {
+                    under: models
+                        .last()
+                        .is_some_and(|(_, m): &(u64, AgentLine)| m.heading.is_empty()),
+                    ..heading(*g, &lines, v.is_open(*g))
+                },
                 (Pick::Agent(_), Some(i)) => {
                     v.sinces.push(lines[*i].row.since);
                     self.agent_model(&lines[*i], away, now)

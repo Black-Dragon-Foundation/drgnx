@@ -1086,7 +1086,7 @@ fn a_button_that_ends_something_has_the_surface_of_an_error() {
     assert!(rings.is_empty(), "{rings:?}");
 }
 
-// Proves: the box of a question says with its ring whether it has the keys.
+// Proves: the box of a question has the soft line of a field with the keys only while something in it has them.
 #[test]
 fn a_box_that_asks_shows_whether_it_has_the_keys() {
     for keys in [false, true] {
@@ -1098,10 +1098,69 @@ fn a_box_that_asks_shows_whether_it_has_the_keys() {
                 }
             });
         });
-        let calm = t.colour(Token::Attention).to_argb();
+        let soft = t.colour(Token::AccentTint).to_argb();
         let rings = surfaces(&prims).1;
-        assert_eq!(rings.iter().any(|r| r.0 == calm), !keys, "{rings:?}");
+        assert_eq!(rings.iter().any(|r| r.0 == soft), keys, "{rings:?}");
     }
+}
+
+// Proves: a picture before the words of a button makes it wider by its room, and the words stand after it.
+#[test]
+fn a_picture_before_the_words_of_a_button_has_its_room() {
+    let look = |lead: bool| {
+        let (prims, all, _) = drawn(move |ui| {
+            let mut b = ui.command_button("a.run");
+            b.words("Go");
+            if lead {
+                b.lead(mynd::Icon("play"));
+            }
+        });
+        let wide = all.iter().find(|x| x.kind == "button").expect("a button");
+        let picture = prims.iter().find_map(|p| match p {
+            Prim::Sprite { at, .. } => Some(at.0),
+            _ => None,
+        });
+        let words = prims.iter().find_map(|p| match p {
+            Prim::Text { run, .. } => Some(run.x),
+            _ => None,
+        });
+        (wide.rect.w.0, picture, words.expect("words"))
+    };
+    let (plain, with) = (look(false), look(true));
+    let room = size::CHEVRON + size::TREE_GAP;
+    assert_eq!(with.0 - plain.0, room);
+    assert_eq!((plain.1, with.1), (None, Some(plain.2)));
+    assert_eq!(with.2 - plain.2, room as i32);
+}
+
+// Proves: the rows of a list stand its gap apart, also where it scrolls.
+#[test]
+fn the_rows_of_a_list_stand_its_gap_apart() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 4);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, f| {
+                ui.row(move |ui| {
+                    ui.text(move |r| f.name(r).to_string());
+                })
+                .height(Lp(30.0));
+            })
+            .gap(Lp(2.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let tops = all.iter().filter(|x| x.kind == "row").map(|x| x.rect.y.0);
+        assert_eq!(tops.collect::<Vec<_>>(), [0.0, 32.0, 64.0, 96.0]);
+    })
+    .unwrap();
 }
 
 // Proves: a dialog stands under the top of its pane with the pane around it, and its buttons at the end edge.

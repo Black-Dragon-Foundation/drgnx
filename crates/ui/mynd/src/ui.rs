@@ -178,8 +178,14 @@ impl BlockRef<'_> {
     }
 
     /// The text or the icon keeps its colour on a selection too: it stands on a surface of its own.
+    /// (A dimmed row leaves it too.)
     pub(crate) fn own_ink(&mut self) -> &mut Self {
         self.mods(|m| m.own_ink = true)
+    }
+
+    /// A picture before the words of a button.
+    pub fn lead(&mut self, icon: Icon) -> &mut Self {
+        self.mods(|m| m.lead = Some(icon))
     }
 
     /// The key that runs a button too, as a cap after its words. Where the button is cut, the key stays whole.

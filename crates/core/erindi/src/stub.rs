@@ -330,6 +330,11 @@ fn answer(s: &Serve, v: &Value, hub_nonce: &str) -> Option<(Option<&'static [u8]
         }
         "subscribe" => Some((None, json!({"id": id, "result": true}))),
         "bus/heads" => Some((None, json!({"id": id, "result": {"heads": []}}))),
+        // the editor asks for it by itself, as soon as it has a project
+        "agents/rows" => Some((
+            None,
+            json!({"id": id, "result": {"instance": "", "version": 0, "rows": [], "others": []}}),
+        )),
         "extra" => Some((None, json!({"id": id, "result": {"heads": [], "extra": 1}}))),
         "noisy" => Some((
             Some(b"this is not json\n"),

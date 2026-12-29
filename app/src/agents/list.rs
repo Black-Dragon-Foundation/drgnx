@@ -26,6 +26,8 @@ tafl::model! {
         /// The words of a heading, and what a click on it does; both empty for an agent.
         pub heading: String,
         pub link: String,
+        /// The heading stands under an agent: with more room above it.
+        pub under: bool,
         pub sign: String,
         pub number: u32,
         pub dot: Keep<Dot>,
@@ -305,7 +307,8 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
                 }
             },
         );
-    });
+    })
+    .gap(Lp(size::S3));
     ui.when(
         move |r| !p.away(r).is_empty(),
         move |ui| {
@@ -348,7 +351,13 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             .width(Size::Fill(1.0))
             .shrink();
     })
-    .pad(Pad::xy(size::TREE_PAD, size::S1))
+    // the last row has the list's gap under it
+    .pad(Pad {
+        left: size::TREE_PAD,
+        top: size::S1,
+        right: size::TREE_PAD,
+        bottom: size::S1 - size::CHOICE_GAP,
+    })
     .width(Size::Fill(1.0))
     .shrink();
     ui.switch(
@@ -398,6 +407,7 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             ui.foot_buttons(|ui| {
                 ui.command_button("agent.resume")
                     .words("Start again")
+                    .lead(mynd::Icon("play"))
                     .primary();
                 ui.command_button("agent.end").words("End");
             });
@@ -424,25 +434,38 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
 /// A line of the list. WIDE: there is room for the time.
 fn line(ui: &mut Ui, it: Obj<AgentLine>, wide: bool) {
     ui.switch(
-        move |r| (it.heading(r).is_empty(), it.need(r), it.faded(r)),
-        move |ui, (agent, need, faded)| {
+        move |r| {
+            let under = it.under(r);
+            (it.heading(r).is_empty(), it.need(r), it.faded(r), under)
+        },
+        move |ui, (agent, need, faded, under)| {
             if *agent {
                 agent_line(ui, it, wide, (*need, *faded));
             } else {
-                ui.item_row(
-                    move |r| it.says(r),
-                    move |ui| {
-                        ui.group_line(move |r| it.heading(r), move |r| it.link(r))
-                            .width(Size::Fill(1.0));
-                    },
-                )
-                .pad(Pad::default())
-                .height(Size::Fit)
-                .width(Size::Fill(1.0))
-                .press("agent.group", Some(it.erase()));
+                let top = if *under { size::TREE_GAP } else { 0.0 };
+                ui.column(move |ui| heading(ui, it))
+                    .pad(Pad {
+                        top,
+                        ..Pad::default()
+                    })
+                    .width(Size::Fill(1.0));
             }
         },
     );
+}
+
+fn heading(ui: &mut Ui, it: Obj<AgentLine>) {
+    ui.item_row(
+        move |r| it.says(r),
+        move |ui| {
+            ui.group_line(move |r| it.heading(r), move |r| it.link(r))
+                .width(Size::Fill(1.0));
+        },
+    )
+    .pad(Pad::default())
+    .height(Size::Fit)
+    .width(Size::Fill(1.0))
+    .press("agent.group", Some(it.erase()));
 }
 
 fn agent_line(ui: &mut Ui, it: Obj<AgentLine>, wide: bool, (need, faded): (bool, bool)) {
@@ -521,6 +544,7 @@ fn program_ended(ui: &mut Ui, words: &str, last: &[String]) {
                 .colour(T::Error);
             ui.label(&words)
                 .style(Style::Label)
+                .colour(T::Muted)
                 .width(Size::Fill(1.0))
                 .cut();
         })

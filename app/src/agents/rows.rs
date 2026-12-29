@@ -79,7 +79,11 @@ fn live_state(row: &AgentRow) -> RowState {
         };
     }
     let works = |stops: bool| RowState::Works {
-        doing: row.doing.as_deref().map(plain).filter(|d| !d.is_empty()),
+        doing: row
+            .doing
+            .as_deref()
+            .map(|d| plain(&d.replace('`', "")))
+            .filter(|d| !d.is_empty()),
         stops,
     };
     if let Some(hold) = row.holds.first() {
@@ -129,9 +133,11 @@ fn jobs(row: &AgentRow) -> Vec<String> {
         .collect()
 }
 
-/// WORDS of an agent on one line, with no mark of code around them.
+/// WORDS of an agent on one line, with no marks of code around the whole of them.
 pub(crate) fn plain(words: &str) -> String {
-    let line = words.trim().trim_matches('`');
+    let line = words.trim();
+    let code = line.strip_prefix('`').and_then(|l| l.strip_suffix('`'));
+    let line = code.filter(|l| !l.contains('`')).unwrap_or(line);
     line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 

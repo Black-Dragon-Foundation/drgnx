@@ -355,6 +355,8 @@ pub(crate) struct Mods {
     pub reader: bool,
     /// A small number on the upper corner of an icon button.
     pub badge: Option<String>,
+    /// A picture before the words of a button.
+    pub lead: Option<Icon>,
     /// The text keeps its own colour on a selection too (it stands on a surface of its own).
     pub own_ink: bool,
     /// The small button of a notice or a strip.

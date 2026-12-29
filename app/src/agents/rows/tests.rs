@@ -82,7 +82,7 @@ fn each_state_and_each_ended_reason_has_a_sentence() {
         ),
         (
             json!({ "working": true, "doing": "Editing `src/a.rs`" }),
-            "Editing `src/a.rs`",
+            "Editing src/a.rs",
             Dot::Runs,
             Group::Running,
         ),

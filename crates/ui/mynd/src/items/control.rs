@@ -236,14 +236,24 @@ impl Emit<'_> {
             (key, words + 2 * Lp(size::KEY_PAD).to_px(s).0)
         });
         let taken = key.map_or(0, |(_, wide)| wide + Lp(size::BUTTON_KEY_GAP).to_px(s).0);
-        let room = r.w - 2 * pad - taken;
+        let lead = n
+            .mods
+            .lead
+            .map_or(0, |_| Lp(size::CHEVRON + size::TREE_GAP).to_px(s).0);
+        if let Some(icon) = n.mods.lead {
+            let side = Lp(size::CHEVRON).to_px(s).0;
+            let place = Rect::new(Px(r.x + pad), Px(r.y), Px(side), Px(r.h));
+            self.icon(n.key.item(21), icon.0, size::CHEVRON, place, fg);
+        }
+        let room = r.w - 2 * pad - taken - lead;
         let wide = self.cache.get(b, self.fonts, role, text, None, s).width();
         let words = if n.mods.cut && wide > room + 1 {
             Cow::Owned(ellipsize(b, self.fonts, role, text, room, s))
         } else {
             Cow::Borrowed(text)
         };
-        self.text(b, n.key.item(1), (role, fg), &words, at, pad)?;
+        let start = pad + lead;
+        self.text(b, n.key.item(1), (role, fg), &words, at, start)?;
         let Some((key, wide)) = key else {
             return Ok(());
         };
