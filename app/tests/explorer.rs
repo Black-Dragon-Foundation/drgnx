@@ -618,7 +618,8 @@ fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
     let head = app.explorer_head().unwrap();
     // the typed reason of the failed dial, in the one sentence
     assert_eq!(head.away, "Hub not connected: the hub refused the connection.");
-    assert_eq!(head.title, "proj");
+    // the project's name is in the title row, not here
+    assert_eq!(head.title, "Explorer");
     (app, rt)
 }
 

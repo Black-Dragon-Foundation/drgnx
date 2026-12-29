@@ -11,6 +11,8 @@ use std::path::PathBuf;
 
 /// The project of the `explorer` scenes. It is a name only.
 pub(super) const ROOT: &str = "/projects/aurora";
+/// The project of `explorer-long`: a name that is wider than the head of a dock.
+const LONG_ROOT: &str = "/projects/aurora-observatory-control-room";
 
 /// A hub that answers, with no detail a scene shows.
 pub(super) fn ready() -> villa::Result<erindi::State> {
@@ -29,6 +31,13 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         start(app, name);
     } else {
         explorer(app, name);
+    }
+    if name.starts_with("explorer-away-small") {
+        app.intent(super::WINDOW, |d, w| {
+            // the workbench makes it the smallest width that a dock has
+            d.resize(w, smidja::Region::Left, 0, smidja::Origin::User)
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
     }
     if name == "explorer-tab" {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
@@ -498,9 +507,14 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
 /// A project with its Explorer, and its index in the state of NAME. `explorer-empty` and `explorer-focus` have an empty
 /// folder, `explorer-listing` waits for its first listing, `explorer-filter` filters by `rs`, `explorer-away` has a hub
 /// that gave up, `explorer-more` has a root with more entries than its window, `explorer-changed` shows the changed
-/// files only.
+/// files only. `explorer-long` has a project with a long name and a folder that git ignores, `explorer-away-small` a hub that
+/// gave up and the changed files only in a dock of the smallest width.
 pub(super) fn explorer(app: &mut App, name: &str) {
-    let root = PathBuf::from(ROOT);
+    let root = PathBuf::from(if name.starts_with("explorer-long") {
+        LONG_ROOT
+    } else {
+        ROOT
+    });
     app.project = Some(Project::unread(root.clone()));
     let gave_up = erindi::State::GaveUp {
         why: erindi::DialFailure::NoSocket,
@@ -554,7 +568,10 @@ pub(super) fn explorer(app: &mut App, name: &str) {
     let made = super::many::scene(name)
         .or_else(|| super::disk::scene(name).map(|_| "disk"))
         .or_else(|| typing(name));
-    let folders = made.map_or(folders, typing_folders);
+    let mut folders = made.map_or(folders, typing_folders);
+    if name.starts_with("explorer-long") {
+        folders[0].1.insert(3, item("target", true, "ignored"));
+    }
     if let Some(x) = app.explorer.as_mut() {
         if empty {
             x.listed(root.clone(), Ok((Vec::new(), 0)));
@@ -580,7 +597,7 @@ pub(super) fn explorer(app: &mut App, name: &str) {
             // the field shows; the text is typed after the first frame, as the user types it
             x.start_filter();
         }
-        if name == "explorer-changed" {
+        if name == "explorer-changed" || name.starts_with("explorer-away-small") {
             x.toggle_changed();
         }
         // the Explorer takes this from the cell when there is a link, and a scene's app has none: put in here
@@ -604,7 +621,7 @@ pub(super) fn explorer(app: &mut App, name: &str) {
     app.held.accept(
         &mut app.engine,
         View {
-            root: ROOT.into(),
+            root: root.to_string_lossy().into_owned(),
             state,
             files: 1_248,
             chunks: 9_310,

@@ -53,7 +53,7 @@ use std::sync::{Arc, mpsc};
 /// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 324] = [
+pub const SCENES: [(&str, &str); 326] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -98,6 +98,8 @@ pub const SCENES: [(&str, &str); 324] = [
     ("explorer-paused", "dark"),
     ("explorer-more", "dark"),
     ("explorer-changed", "dark"),
+    ("explorer-long-dark", "dark"),
+    ("explorer-away-small-dark", "dark"),
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),

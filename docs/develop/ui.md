@@ -70,10 +70,10 @@ and `ui.keycap`.
 | `tree_row`, `tree_lead` | 26 high; 16 per level; chevron column 14 | A tree's row. `tree_lead` is the depth's room and the chevron column; a row with no chevron leaves it empty, so the icons of one depth are in one column |
 | `list_row` | 30 | An icon, a name, what it is, a key at the end |
 | `menu_row` | 32 | A row of the palette or a menu |
-| `pane_head` | 34 | A pane's title and its buttons |
+| `pane_head` | 34 | A pane's title and its buttons. The title is the first block, a text: in too little room it is cut before a chip or a button leaves the head |
 | `section_title` | 24 | The title over a section, in the section role |
 | `keycap` | 18 | A key hint: one line round the key's name, two px thick below |
-| `chip` | 20 | A short word on a tint, with an optional icon |
+| `chip` | 20 | A short word on a tint, with an optional icon. With `.cut()` a row that is too narrow may cut its word |
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
@@ -630,7 +630,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   keeps the old rows). A folder with more entries than one window shows how many are left.
 - **Compact folders.** An open folder whose only entry is a folder shares its row (`src/app`).
 - **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
-  `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
+  `Head` model (the card's title row with the view's name, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
   hub-away note), `away_text` (the hub link's typed state as one sentence: `Hub not connected: no hub is running.`),
   `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). A list
   that a filter or the chip leaves empty says so in `Head::none` (`No file matches.`): words, not a row, so no key or

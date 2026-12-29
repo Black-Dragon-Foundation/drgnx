@@ -239,6 +239,16 @@ impl BlockRef<'_> {
     pub fn at_most(&mut self, most: Lp) -> &mut Self {
         self.mods(|m| m.at_most = Some(most))
     }
+    /// The first block of the row, when it is a text, may be [`Self::cut`].
+    pub(crate) fn cut_first_text(&mut self) -> &mut Self {
+        let first = self.tree.children(self.id).first().copied();
+        if let Some(n) = first.and_then(|b| self.tree.get_mut(b))
+            && matches!(n.kind, Kind::Text { .. })
+        {
+            n.mods.cut = true;
+        }
+        self
+    }
     /// The row is a strip ([`Ui::strip`]).
     pub(crate) fn as_strip(&mut self) -> &mut Self {
         self.mods(|m| m.strip = true)

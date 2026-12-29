@@ -157,7 +157,10 @@ fn renders_at_s1_and_s2(n: usize) {
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g, "{name}");
                 if shown > 2 {
-                    assert_eq!(at(0, "w"), 248 * m, "{name}");
+                    // the smallest width of a dock
+                    let small = name.starts_with("explorer-away-small");
+                    let dock = if small { 200 } else { 248 };
+                    assert_eq!(at(0, "w"), dock * m, "{name}");
                 }
                 for i in 1..shown {
                     assert_eq!(at(i, "x"), at(i - 1, "x") + at(i - 1, "w") + g, "{name}");
@@ -315,8 +318,8 @@ fn the_more_rows_button_stands_inside_the_dock() {
                 .find(|x| x.text == t)
                 .unwrap_or_else(|| panic!("no block says {t}"))
         };
-        // the dock's right edge is that of its head's last button
-        let (button, name) = (at("Show all"), at("aurora"));
+        // the dock's right edge is 248 px from the card's left one, 12 px before the head's title
+        let (button, name) = (at("Show all"), at("Explorer"));
         assert!(
             button.w > 0.0 && button.x + button.w <= name.x + 240.0,
             "Show all stands at {} with width {}, past the dock",
@@ -482,6 +485,54 @@ fn leaves(all: &[Bx], top: usize) -> Vec<usize> {
         .filter(|&i| matches!(all[i].kind.as_str(), "text" | "icon") && !all[i].text.is_empty())
         .filter(|&i| std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == top))
         .collect()
+}
+
+// Proves: a head with both chips in a dock of the smallest width has its button inside the card, and a long name of the
+// project is not in the head; a folder that git ignores has no sign of a change.
+#[test]
+fn the_head_of_the_explorer_keeps_its_buttons_in_the_card() {
+    saman::entry(|b| {
+        for (name, buttons, chips) in [
+            ("explorer-long-dark", 3, 0),
+            ("explorer-away-small-dark", 1, 2),
+        ] {
+            let all = boxes(b, name);
+            let (x, _, w, _) = card(b, name, 0);
+            let head = row_of(&all, text(&all, "Explorer"));
+            let under = |i: usize| {
+                std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == head && j != i)
+            };
+            let of = |kind: &str| -> Vec<&Bx> {
+                let all = all.iter().enumerate();
+                all.filter(|(i, x)| x.kind == kind && under(*i))
+                    .map(|(_, x)| x)
+                    .collect()
+            };
+            assert_eq!(of("button").len(), buttons, "{name}");
+            assert_eq!(of("row").len(), chips, "{name}");
+            for part in of("button").into_iter().chain(of("row")) {
+                assert!(
+                    part.w > 0.0 && part.x >= x && part.x + part.w <= x + w,
+                    "{name}: {part:?} is not in the card from {x}, {w} wide"
+                );
+            }
+        }
+        let all = boxes(b, "explorer-long-dark");
+        // the column of the sign: a row in the row of the folder
+        let signs = |folder: &str| {
+            let row = row_of(&all, text(&all, folder));
+            let column = f64::from(mynd::kit::size::GIT_MARK);
+            all.iter()
+                .enumerate()
+                .filter(|(i, x)| x.kind == "row" && x.w == column && *i != row)
+                .filter(|(i, _)| {
+                    std::iter::successors(Some(*i), |&j| all[j].parent).any(|j| j == row)
+                })
+                .count()
+        };
+        assert_eq!((signs("src"), signs("target")), (1, 0));
+    })
+    .unwrap();
 }
 
 #[test]

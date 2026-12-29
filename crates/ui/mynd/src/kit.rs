@@ -205,7 +205,8 @@ impl Ui<'_> {
         b
     }
 
-    /// A pane's head: its title and its buttons.
+    /// A pane's head: its title and its buttons. F puts the title first, as a text: in too little room the title is cut
+    /// before anything after it leaves the head.
     pub fn pane_head(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         let mut b = self.row(f);
         b.pad(Pad {
@@ -216,7 +217,8 @@ impl Ui<'_> {
         })
         .gap(Lp(size::TREE_GAP))
         .height(Lp(size::HEAD))
-        .centre();
+        .centre()
+        .cut_first_text();
         b
     }
 
@@ -302,7 +304,8 @@ impl Ui<'_> {
         b
     }
 
-    /// A chip: a short word on a tint (the look's `.chip`); TONE `None` is the quiet one.
+    /// A chip: a short word on a tint (the look's `.chip`); TONE `None` is the quiet one. With `cut` a row that is too narrow
+    /// may cut its word.
     pub fn chip(
         &mut self,
         tone: Option<Tone>,
@@ -317,7 +320,7 @@ impl Ui<'_> {
                     .width(Lp(size::CHEVRON))
                     .colour(colour);
             }
-            ui.label(&text).style(Style::Small).colour(colour);
+            ui.label(&text).style(Style::Small).colour(colour).cut();
         });
         b.pad(Pad::xy(size::NOTICE_PAD, 0.0))
             .gap(Lp(size::CHIP_GAP))

@@ -33,8 +33,8 @@ fn not_yet() -> villa::Error {
 /// The left dock's width at the start: the approved look's explorer (`docs/specs/drgnx/the-look/window-dark.html`).
 pub const LEFT_WIDTH: u32 = 248;
 
-/// The title of the left dock's card and of the right one's.
-const LEFT_TITLE: &str = "Explorer";
+/// The title of the left dock's card and of the right one's. The head of the Explorer has the left one.
+pub(crate) const LEFT_TITLE: &str = "Explorer";
 const RIGHT_TITLE: &str = "Agent";
 
 /// What the editor tells `smidja` it has: the left place that shows the project's files, and the right region's agent
