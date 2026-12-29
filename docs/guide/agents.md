@@ -19,11 +19,12 @@ drgnx agents setup [--kind claude|opencode|zed] [--project DIR | --user] [--chec
 - The MCP server and every hook command run the install's stable path, `<data folder>/bin/drgnx` (by default
   `~/.local/share/drgnx/bin/drgnx`), never the path of one version: `drgnx update` deletes old versions. An
   entry that names a version's path is out of date, and `drgnx agents setup` rewrites it.
-- The server entry runs `mcp-bridge --outside --kind KIND`. The bridge serves the `process` tier of tools by default.
-  `agents setup --tier core|process|full` writes that tier into the entry (`full` serves every tool your role gets).
-  Without the flag, setup keeps the tier that is already on the entry (also one you added by hand) each time it
-  rewrites the entry, and `--check` does not count it as a difference. `--check --tier T` calls an entry with another
-  tier out of date.
+- The server entry runs `mcp-bridge --outside --kind KIND --tier full`: `full` serves every tool your role gets, the
+  debugger's tools too when the project has a launch configuration. `agents setup --tier core|process|full` writes
+  another tier. Without the flag, setup keeps the tier that is already on the entry (also one you added by hand) each
+  time it rewrites the entry, and `--check` does not count it as a difference. An entry with no `--tier` gets `full`.
+  `--check --tier T` calls an entry with another tier out of date. A bridge that you start yourself with no `--tier`
+  serves the `process` tier.
 - Only drgnx's own entries are touched: the `drgnx-*` MCP servers, the hook whose command runs `drgnx agents hook`,
   the `drgnx-*` skills and the block between `<!-- drgnx:begin … -->` and `<!-- drgnx:end -->`. Your own servers,
   hooks, skills and text stay as they are. A file that held only drgnx's entries is removed.

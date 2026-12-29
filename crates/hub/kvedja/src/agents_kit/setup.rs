@@ -215,7 +215,8 @@ impl Setup {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        if let Some(word) = tier.and_then(tier_word) {
+        // every kind gets the debugger's tools unless the user set another tier
+        if let Some(word) = tier_word(tier.unwrap_or(ToolTier::Full)) {
             args.extend(["--tier".to_owned(), word]);
         }
         vec![(SERVER.to_owned(), args)]

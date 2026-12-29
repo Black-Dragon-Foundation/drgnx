@@ -62,6 +62,8 @@ proposals. It works in its own project only, and it follows the matrix like drgn
 - Every tier also has one tool that the bridge answers itself, from the hub's control socket: `hub`, with the ops `status` (each
   beat's age and state, the queue, the sessions, the open files) and `stacks` (one dump of the hub's threads, with
   its path). They answer when the hub is stalled or restarting. Both only read.
+- The entry that `agents setup` writes (Claude, opencode, Zed) has `--tier full`; an agent that you configure by hand
+  has the tier you give it.
 - A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
   `full` adds the debugger's six ops (`debug op=read`, `debug op=probe`, `debug op=fork`, `debug op=live`,

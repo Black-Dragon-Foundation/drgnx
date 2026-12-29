@@ -117,7 +117,7 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
     // one server: the outside bridge; the older search and code servers are none
     assert_eq!(
         m["mcpServers"]["drgnx"],
-        json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude"]})
+        json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude", "--tier", "full"]})
     );
     let mut names: Vec<&String> = m["mcpServers"].as_object().unwrap().keys().collect();
     names.sort();
@@ -303,7 +303,7 @@ fn the_user_scope_serves_every_folder() {
         assert_eq!(m["mcpServers"]["mine"], json!({"command": "x"}));
         assert_eq!(
             m["mcpServers"]["drgnx"],
-            json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude"]}),
+            json!({"command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "claude", "--tier", "full"]}),
             "the folder the agent starts in"
         );
         assert!(m["mcpServers"].get("drgnx-code").is_none());
@@ -347,7 +347,7 @@ fn opencode_gets_its_servers_plugin_and_instructions() {
     assert_eq!(c["mcp"]["mine"], json!({"type": "local", "command": ["x"]}));
     assert_eq!(
         c["mcp"]["drgnx"],
-        json!({"type": "local", "command": [BIN, "mcp-bridge", "--outside", "--kind", "opencode"], "enabled": true})
+        json!({"type": "local", "command": [BIN, "mcp-bridge", "--outside", "--kind", "opencode", "--tier", "full"], "enabled": true})
     );
     assert_eq!(c["instructions"], json!(["docs/mine.md"]), "the user's own");
     let plugin = read(b2, &p.proj.join(".opencode/plugin/drgnx-hook.js"));
@@ -399,7 +399,7 @@ fn zed_gets_its_context_servers_and_the_rules_in_its_instructions() {
         assert_eq!(c["theme"], "One Dark");
         assert_eq!(
             c["context_servers"]["drgnx"],
-            json!({"source": "custom", "command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "zed"]})
+            json!({"source": "custom", "command": BIN, "args": ["mcp-bridge", "--outside", "--kind", "zed", "--tier", "full"]})
         );
         let agents = read(b2, &p.proj.join("AGENTS.md"));
         let b = block(&agents);
@@ -656,7 +656,7 @@ fn a_rewrite_keeps_the_tier_the_user_set_on_the_entry() {
                 run(b, &s);
                 assert_eq!(
                     json_of(b, &path)[key]["drgnx"],
-                    entry(BIN, tier),
+                    entry(BIN, tier.or(Some("full"))),
                     "{kind:?} keeps tier {tier:?}"
                 );
             }
