@@ -1504,6 +1504,11 @@ impl Proj {
 
     /// What `streams/text` answers for the file.
     async fn text_method(&self) -> Result<Option<String>, String> {
+        self.text_method_as(false).await
+    }
+
+    /// What `streams/text` answers for the file, to an agent with NAMED, else to the user.
+    async fn text_method_as(&self, named: bool) -> Result<Option<String>, String> {
         let p = runstav::methods::streams::TextParams {
             stream: self.trunk.0,
             path: "a.txt".to_owned(),
@@ -1511,13 +1516,32 @@ impl Proj {
             max_bytes: None,
         };
         self.svc
-            .text(p, false)
+            .text(p, named)
             .await
             .map(|(answer, ..)| answer.text)
             .map_err(|e| e.message().to_owned())
     }
 }
 
+case!(an_agent_gets_no_secret_that_is_read_from_the_disk, b, {
+    let mut p = proj("v0\n", b).await;
+    p.answers(&Arc::new(std::sync::Mutex::new(Privacy::Ignored)));
+    let mut r = p.open(b, 7);
+    // made up, and in two parts so that no scanner takes the source for a key
+    p.type_text(b, &mut r, concat!("AKIA", "ABCDEFGHIJKLMNOP"));
+    p.save(b, &mut r);
+    p.intake().await;
+    let users = p.text_method().await;
+    assert!(
+        matches!(&users, Ok(Some(t)) if t.contains("ABCDEFGHIJKLMNOP")),
+        "{users:?}"
+    );
+    let agents = p.text_method_as(true).await;
+    assert!(
+        matches!(&agents, Err(why) if why.contains("has a secret inside")),
+        "{agents:?}"
+    );
+});
 case!(a_saved_private_file_is_read_from_the_disk, b, {
     // with a text that the hub had before, and with a file that it never had
     for had in [true, false] {

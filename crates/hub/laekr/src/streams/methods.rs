@@ -360,6 +360,11 @@ impl Service {
             .await??;
         if let Some(branch) = on_disk {
             let text = self.disk_text(branch, path).await?;
+            // NAMED: the reader is an agent, and the store has no events of this file for the door to judge
+            let secret = |t: &str| stig::secret::content(t.as_bytes());
+            if named && text.as_deref().is_some_and(secret) {
+                return Err(villa::Error::refused(door::SECRET));
+            }
             answer.bytes = text.as_ref().map(|t| t.len() as u64);
             answer.text = text;
         }
@@ -877,9 +882,6 @@ pub async fn text(f: &dyn Host, c: &Caller, p: TextParams) -> Result<Text, Error
         kept.refuse_path(doc)?;
     }
     if let Some(whole) = t.text.take() {
-        if door::asks(c) {
-            door::refuse_secret(&whole)?;
-        }
         // a read starts and ends at a character
         let mut start = usize::try_from(from).unwrap_or(usize::MAX).min(whole.len());
         while !whole.is_char_boundary(start) {

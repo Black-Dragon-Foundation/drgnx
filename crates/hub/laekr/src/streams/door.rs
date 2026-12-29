@@ -305,16 +305,7 @@ fn refusal(why: &str) -> Error {
     Error::new(ErrorCode::NotAllowed, why)
 }
 
-const SECRET: &str = "this file of the stream has a secret inside (a key or a token), so its text is not shown to an agent";
-
-/// An error when TEXT, which an agent would get, holds a secret: also for a text that is read from the disk.
-pub(super) fn refuse_secret(text: &str) -> Result<(), Error> {
-    match stig::secret::content(text.as_bytes()) {
-        true => Err(refusal(SECRET)),
-        false => Ok(()),
-    }
-}
-
+pub(super) const SECRET: &str = "this file of the stream has a secret inside (a key or a token), so its text is not shown to an agent";
 /// What of the documents NAMES, and of the path PATH that the call names, is kept from the agent C: by one look, after they
 /// were read. An error while nobody knows what the user keeps out.
 pub(super) async fn judge(

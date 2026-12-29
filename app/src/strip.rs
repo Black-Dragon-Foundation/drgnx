@@ -490,7 +490,8 @@ impl App {
             "file.go-back" => {
                 self.changed.losing.remove(&doc);
                 self.sync_chrome();
-                self.keys_to_strip(os, tab);
+                // as Esc: the question before is built anew, and no button of it was chosen
+                self.keys_to(os, Some(tab));
             }
             "file.compare" => {
                 self.start_compare(tab, None);

@@ -254,9 +254,10 @@ fn a_text_with_a_secret_inside_is_kept_nowhere() {
         let (stub, mut app, file) = in_file(b, &rt, dir, SECRET);
         stub.answer(ASKS, says("normal"));
         // first only the file's text has it, then only the user's
-        keys(&mut app, b, &["ctrl+a"]);
         for (typed, theirs) in [("mine", "clean"), (SECRET, "other")] {
+            keys(&mut app, b, &["ctrl+a"]);
             put(b, &mut app, typed);
+            eitri::fs::write(b, &file, theirs).unwrap();
             eitri::fs::write(b, &file, theirs).unwrap();
             says_in_strip(b, &rt, &mut app, "See both");
             app.run_id(b, 1, "file.keep-disk", Value::Null);
