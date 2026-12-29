@@ -476,7 +476,11 @@ impl World {
                 );
             }
             Watch::OneRuns => {
-                let all = !f.running.is_empty()
+                // on a shared machine with its user at it a stall of the user's session pauses also the only job (design
+                // 5.3.5): the user's desktop goes first
+                let user_first = f.role == MachineRole::Shared && f.mode == Mode::Present;
+                let all = !user_first
+                    && !f.running.is_empty()
                     && f.running.iter().all(|r| {
                         let frozen = r.frozen_since_ms.is_some();
                         let freeze = acts

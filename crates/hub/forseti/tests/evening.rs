@@ -507,6 +507,14 @@ impl World {
                 self.out.cold.push((need, f.avail_mib));
             }
             self.jobs[i].started_ms = Some(self.now_ms);
+            let line = format!(
+                "{} s: start {} P{}, submitted {} s",
+                self.now_ms / 1000,
+                self.jobs[i].id.0,
+                self.jobs[i].row.1,
+                self.jobs[i].row.3
+            );
+            self.out.log.push(line);
             let started = room::Event::Started {
                 runner: RUNNER,
                 job: &self.jobs[i].id,
@@ -552,7 +560,10 @@ impl World {
             seats: &seats,
             waiters: &waiters,
         };
-        self.rooms = room::step(&self.rooms, event, now_s).0;
+        let (rooms, changes) = room::step(&self.rooms, event, now_s);
+        self.rooms = rooms;
+        let lines = changes.iter().map(|c| format!("{now_s} s: {c:?}"));
+        self.out.log.extend(lines);
     }
 
     fn running(&self) -> Vec<JobId> {

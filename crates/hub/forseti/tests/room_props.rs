@@ -205,6 +205,17 @@ impl World {
         let n = &self.nodes[i];
         let held: u64 = n.running.iter().map(Job::need).sum();
         let here: u64 = n.in_place.iter().map(|p| p.job.need()).sum();
+        // what the jobs need over the memory of the machine is in swap: a look measures only what is resident
+        let mut left = MEM_TOTAL.saturating_sub(n.others + n.late + here);
+        let resident: Vec<u64> = n
+            .running
+            .iter()
+            .map(|j| {
+                let mib = j.need().min(left);
+                left -= mib;
+                mib
+            })
+            .collect();
         let waiting = self.queue.iter().any(|j| {
             j.on.contains(&i)
                 && !matches!(
@@ -221,7 +232,8 @@ impl World {
             running: n
                 .running
                 .iter()
-                .map(|j| Running {
+                .zip(resident)
+                .map(|(j, resident)| Running {
                     job: j.id.clone(),
                     priority: Priority::from_number(j.prio),
                     need_mib: if j.read { j.need() } else { j.top },
@@ -242,7 +254,7 @@ impl World {
                     test_job: false,
                     shares_lock: false,
                     held: false,
-                    read_mib: if j.read && n.measures { j.need() } else { 0 },
+                    read_mib: if j.read && n.measures { resident } else { 0 },
                 })
                 .collect(),
             ..blank()
