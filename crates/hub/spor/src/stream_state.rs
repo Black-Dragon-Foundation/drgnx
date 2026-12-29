@@ -98,6 +98,22 @@ pub(crate) fn parse_why(s: &str, event: Option<&[u8]>) -> Option<BadWhy> {
     }
 }
 
+/// Puts `event` in the place of the text of one row of the quarantine, in the order (root, document, segment, offset);
+/// none leaves the row with its reason alone.
+pub(crate) fn mask_quarantined(
+    c: &Connection,
+    row: (&str, DocId, u32, i64),
+    event: Option<Vec<u8>>,
+) -> villa::Result<()> {
+    let (root, doc, segment, offset) = row;
+    c.execute(
+        "update quarantine set event = ?5 where root = ?1 and doc = ?2 and segment = ?3 and offset = ?4",
+        (root, doc.0 as i64, segment, offset, event),
+    )
+    .map_err(db)?;
+    Ok(())
+}
+
 /// What compaction or redaction rewrote: the stream's new seals, sequence floors and index.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RewriteWrite {

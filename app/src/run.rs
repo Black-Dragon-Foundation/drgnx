@@ -67,7 +67,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         let opts = hub_opts(b, args.no_ensure);
         Ok(erindi::Hub::open(b, &env, opts, &pool.handle()))
     })?;
-    let files = Files::in_dir(stig::config()).recent_in(stig::state());
+    let mut files = Files::in_dir(stig::config()).recent_in(stig::state());
+    files.backups = Some(runstav::paths::data_dir(&env).join("backup"));
     let mut app = start_step("the settings and the models", || {
         App::open(b, &files, hub, pool.handle())
     })?;
@@ -215,6 +216,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
         annall::log_error(&e);
     }
     app.end_pieces(b);
+    app.end_history(b);
     raster.end();
     shell.backend().close();
     if app.saves_pending() > 0 {

@@ -272,8 +272,8 @@ impl App {
                 // the turn reads them before this ([`App::read_composed`])
                 Input::Composed { .. } => Changed::Nothing,
             };
-            // what the key pressed in the Clipboard is done before the next key
-            for did in [did, self.run_clipboard(b)] {
+            // what the key pressed in the Clipboard or the History is done before the next key
+            for did in [did, self.run_clipboard(b), self.run_pasts(b)] {
                 if did.redraws() {
                     out = did;
                 }
@@ -288,20 +288,32 @@ impl App {
         Ok(out)
     }
 
-    /// What the keymap's conditions read in window OS: `fileView`, no field and no list of the Clipboard takes the keys;
-    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them.
+    /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
+    /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
+    /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
+    /// text has them; `history`, a History view has them, also in its older text.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
-        let text = docs.keys_view(os).is_some();
-        let clipboard = self.clip_at(os).is_some();
+        let view = docs.keys_view(os);
+        let text = view.is_some();
+        let sels = view.and_then(|v| docs.cursors_of(v, docs.user_writer()).ok());
+        let selection = sels.is_some_and(|s| s.iter().any(|s| s.anchor != s.head));
+        let edit = self.edits_piece(os);
+        let clipboard = !edit && self.clip_at(os).is_some();
+        let forget = self.forget_at(os).is_some();
+        let history = self.past_at(os).is_some();
         KeyContext::new()
             .with_flag(
                 "fileView",
-                free && !docs.text_focused(os) && (text || !clipboard),
+                free && !docs.text_focused(os) && (text || !(clipboard || forget || history)),
             )
             .with_flag("fileText", free && text)
+            .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
+            .with_flag("clipboardEdit", free && edit)
+            .with_flag("forget", free && forget)
+            .with_flag("history", free && history)
     }
 
     /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none
@@ -369,7 +381,7 @@ impl App {
             if self.palette_mode(os).is_some() {
                 return self.palette_close(os);
             }
-            if self.explorer_end_filter(os) || self.leave_strip(os) {
+            if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
         }
@@ -379,6 +391,12 @@ impl App {
         }
         // 3. a Clipboard view that has the keys: its own keys and commands
         if let Some(did) = self.clip_key(b, os, ev) {
+            return did;
+        }
+        if let Some(did) = self.forget_key(b, os, ev) {
+            return did;
+        }
+        if let Some(did) = self.past_key(b, os, ev) {
             return did;
         }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
@@ -507,6 +525,7 @@ impl App {
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
         // a new command ends the pick that waited for a file
         self.end_pick();
+        self.small_for(os, id);
         let said = self.hush(os);
         let docs = self.docs.documents();
         if let Some(view) = docs.keys_view(os) {
@@ -581,7 +600,10 @@ impl App {
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
-            i if i.starts_with("cursor.") || i.starts_with("select.") || i == "edit.copy" => {
+            i if i.starts_with("cursor.")
+                || i.starts_with("select.")
+                || crate::held::is_copy(i) =>
+            {
                 self.cursor_command(os, i)
             }
             "file.save" => self.save_command(os),
@@ -599,6 +621,14 @@ impl App {
                 Ok(self.all_dirty())
             }
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
+            "edit.paste-older" => self.paste_older(b, os),
+            "edit.yank-older" => self.yank_older(b, os),
+            "history.forget-text" => self.forget_command(os),
+            "forget.next" | "forget.previous" => {
+                Ok(self.forget_step(b, os, id == "forget.previous"))
+            }
+            i if i.starts_with("forget.") => self.forget_act(os, i, None),
+            i if i.starts_with("history.") => self.history_command(b, os, i),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

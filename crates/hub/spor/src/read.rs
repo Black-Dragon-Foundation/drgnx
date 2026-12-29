@@ -78,6 +78,14 @@ pub struct TakeRow {
     pub cause: Cause,
 }
 
+/// One take that changed a document: what a list of the changes of a file shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocTake {
+    pub first: EventId,
+    pub time_ms: u64,
+    pub cause: Cause,
+}
+
 impl Store {
     /// How many events the logical list of stream `s` holds.
     pub fn list_len(&mut self, b: &saman::Blocking, s: StreamId) -> villa::Result<usize> {
@@ -183,6 +191,33 @@ impl Store {
         let tip = eng.tip().clone();
         let lvs = eng.ids_at(&tip)?;
         Ok(Some(lvs.into_iter().map(|lv| eng.event_of(lv)).collect()))
+    }
+
+    /// The takes of stream `s` that changed the document at `path` now, the oldest first; none when no document is
+    /// there.
+    pub fn takes_of_doc(
+        &mut self,
+        b: &saman::Blocking,
+        s: StreamId,
+        path: &Path,
+    ) -> villa::Result<Vec<DocTake>> {
+        let Some(doc) = self.paths(b, s)?.get(path).copied() else {
+            return Ok(Vec::new());
+        };
+        let takes = self.takes(b, s)?;
+        let list = self.list(b, s)?;
+        Ok(takes
+            .into_iter()
+            .filter_map(|t| {
+                let own = list.get(t.index..t.index + t.count)?;
+                let first = own.iter().find(|e| doc_of(&e.op) == Some(doc))?;
+                Some(DocTake {
+                    first: first.id,
+                    time_ms: first.time_ms,
+                    cause: t.cause,
+                })
+            })
+            .collect())
     }
 
     /// The events that a new `Create`, `Rename` or `Remove` of stream `s` names as its parents now: the maximal path

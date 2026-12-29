@@ -6,9 +6,9 @@ use super::common::{Author, bus, on, open, take, text_of, writer};
 use skra::{StreamId, TaskId, Version};
 use spor::{Cause, Crash, Keep, Step, Store, TakeFrom, compact_step, redact};
 
-const SECRET: &str = "sk-SECRET-0123456789";
+pub const SECRET: &str = "sk-SECRET-0123456789";
 
-fn compact_all(b: &saman::Blocking, st: &mut Store, s: StreamId, keep: &Keep) -> u64 {
+pub fn compact_all(b: &saman::Blocking, st: &mut Store, s: StreamId, keep: &Keep) -> u64 {
     let mut freed = 0;
     loop {
         match compact_step(b, st, s, keep, 65_536).expect("a step") {
@@ -33,7 +33,7 @@ fn files(b: &saman::Blocking, root: &Path, out: &mut Vec<Vec<u8>>) {
     }
 }
 
-fn hits(b2: &saman::Blocking, root: &Path, needle: &str) -> usize {
+pub fn hits(b2: &saman::Blocking, root: &Path, needle: &str) -> usize {
     let mut all = Vec::new();
     files(b2, root, &mut all);
     all.iter()
@@ -218,16 +218,16 @@ fn compaction_keeps_a_forked_childs_base() {
 
 /// The scene of Review Focus 4: insert the secret, fork a child that deletes it too, delete it in the parent, compact so
 /// that a snapshot holds the text at the version where the secret was alive, and return what the redaction needs.
-struct Scene {
-    d: tempfile::TempDir,
-    st: Store,
-    parent: StreamId,
-    child: StreamId,
+pub struct Scene {
+    pub d: tempfile::TempDir,
+    pub st: Store,
+    pub parent: StreamId,
+    pub child: StreamId,
     insert: skra::EventId,
     hub: skra::WriterId,
 }
 
-fn scene(b2: &saman::Blocking) -> Scene {
+pub fn scene(b2: &saman::Blocking) -> Scene {
     let d = tempfile::tempdir().expect("a folder");
     let mut st = open(b2, d.path(), &bus());
     st.set_segment_events(4);

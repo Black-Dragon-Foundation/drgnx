@@ -490,6 +490,8 @@ params! {
     HistoryForkDrop(history::ForkDropParams),
     HistoryCompare(history::CompareParams),
     HistoryBlame(history::BlameParams),
+    HistoryMarks(history::MarksParams),
+    HistoryForgetText(history::ForgetTextParams),
     HistoryHunks(history::BranchHunksParams),
     GitBlame(history::GitBlameParams),
     GitBlameLine(history::GitBlameLineParams),

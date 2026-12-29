@@ -65,6 +65,8 @@ grep to drgnx's search); [search](guide/search.md) (the engine per GPU, the down
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);
 [the Clipboard](guide/clipboard.md) (what you copied, cut and deleted: find it, paste it, delete it, pause it);
 [large files](guide/large-files.md) (what opens at once, what reads again);
+[the history of your files](guide/history.md) (delete a text at every place that has it; what to leave out of a backup);
+[how the history is kept](develop/history.md) (undo after a restart, what is kept and for how long);
 [the text pane](develop/text-pane.md) (what a file's tab shows: who reads the file, who owns what, colours);
 [customising the window](guide/customising.md) (the title row, tabs, status bar and notices as Luau parts you may override; `chrome.reset`, `--default-chrome`; how it works: [develop/workbench.md](develop/workbench.md));
 [drgnx's folders](guide/folders.md) (config, state, cache, data and runtime, the profile, and the GPU driver's cache).

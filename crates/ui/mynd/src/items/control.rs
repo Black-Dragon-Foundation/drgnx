@@ -16,8 +16,9 @@ use crate::control::Control;
 use crate::kit::{State, size};
 use crate::layout::text::ellipsize;
 
-/// How strong the key of a button is beside its words, of 255 (the look's 0.7).
-const KEY_INK: u32 = 179;
+/// How strong the key of a button is beside its words, of 255: the least part (0.9) with which the key of each button reads
+/// on each ground of a button with 4.5:1.
+const KEY_INK: u32 = 230;
 
 /// The line of a key's cap at R, as item ID: LINE px wide, and twice that below.
 pub(super) fn cap_line(id: u64, r: Rect, radius: f32, line: u32, argb: u32) -> Prim {
@@ -97,6 +98,32 @@ impl Emit<'_> {
                 if self.focus == Some(b) || shown == Some(State::Focus) {
                     self.edge(name.item(9), r, round, 3 * line, Token::Editor);
                     self.edge(name.item(10), r, round, 2 * line, Token::Focus);
+                }
+            }
+            Control::Mark(on) | Control::Check(on) => {
+                let round = Lp(size::MARK_ROUND).to_px_f32(s);
+                if on {
+                    // a mark is a little larger than its empty box, in the same place
+                    let more = match what {
+                        Control::Mark(_) => Lp(size::MARK_MORE).to_px(s).0,
+                        _ => 0,
+                    };
+                    let (x, y) = (Px(r.x - more), Px(r.y - more));
+                    let rect = Rect::new(x, y, Px(r.w + 2 * more), Px(r.h + 2 * more));
+                    self.surface(name.item(3), rect, round, Token::AccentFill);
+                    // the fill of a check is near the tint of the row with the keys: a line parts the two
+                    if matches!(what, Control::Check(_)) && self.selected_under(b) {
+                        self.edge(name.item(4), rect, round, line, Token::Fg);
+                    }
+                } else {
+                    let ink = if self.selected_under(b) || hovered {
+                        Token::Fg
+                    } else {
+                        Token::Subtle
+                    };
+                    let wide = Lp(size::SWITCH_RING).to_px(s).0.max(1);
+                    let wide = u32::try_from(wide).unwrap_or(1);
+                    self.edge(name.item(4), r, round, wide, ink);
                 }
             }
         }

@@ -7,6 +7,7 @@
 //! - `step`: what one key press does at every cursor, as one record of the journal.
 //! - `kept`: the texts that left their window, one file for each, beside the journals.
 //! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
+//! - [`history`]: the older changes of files, in packs, for undo through saves and restarts.
 //! - [`pieces`]: what was copied, cut and killed, with a log of its own (`docs/develop/clipboard.md`).
 //!
 //! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
@@ -14,6 +15,7 @@
 mod checkpoint;
 mod event;
 mod frame;
+pub mod history;
 mod journal;
 mod kept;
 mod open;
@@ -32,10 +34,10 @@ pub use event::{
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{
-    BadRecord, BadWhy, Begin, Draft, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over,
-    Probe, SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
+    Aside, BadRecord, BadWhy, Begin, Draft, Intake, Journal, JournalPos, Keep, Mark, MarkWhat,
+    Over, Probe, SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
 };
-pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, WhyKept};
+pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, KeptWithText, WhyKept};
 pub use open::{Opened, open_document};
 pub use segment::{Records, Segment, Told, Trouble, refuse_writes_under};
 pub use step::{Caret, Made, Step, StepEdit, StepKind};

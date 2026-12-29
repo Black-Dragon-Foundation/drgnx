@@ -16,12 +16,14 @@ mod columns;
 mod deco;
 mod edit;
 mod excerpts;
+mod fit;
 mod ime;
 mod lines;
 mod many;
 mod motion;
 mod nav;
 mod paste;
+mod picture;
 mod preview;
 mod rows;
 
@@ -86,6 +88,9 @@ pub(crate) struct Pane {
     /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
     /// is read. A scroll, a click or another jump ends it.
     pub target: Option<(usize, usize)>,
+    /// The line that is to be in the view at its next frame: a jump of a view that no frame drew yet, so that nobody knows
+    /// how many rows it has.
+    pub first: Option<usize>,
     /// The column that Up and Down keep for each cursor, in the order of the cursors, set by the first of them; any other
     /// move and a press end them.
     pub goal: Vec<u32>,
@@ -99,6 +104,8 @@ pub(crate) struct Pane {
     pub preview: Option<preview::Preview>,
     /// The copy of the text that the last frame drew, when it drew a preview: what a press reads.
     pub through: Option<preview::Through>,
+    /// The text is two texts in one, and how its lines are drawn.
+    pub looks: Option<std::sync::Arc<picture::Looks>>,
 }
 
 /// What a view's last frame drew, logical px.
@@ -109,6 +116,8 @@ pub(crate) struct Seen {
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
+    /// How wide the room at the left of the text is.
+    pub left: f32,
     /// The left edge of the text's first column, and the view's top.
     pub x: f32,
     pub y: f32,
@@ -145,6 +154,9 @@ pub(crate) struct Drawn {
     /// The blocks of lines that came in from the disk, a bar where lines went away, and their marks on the scroll bar.
     pub came: Vec<LpRect>,
     pub came_marks: Vec<LpRect>,
+    /// The lines of a picture that have a ground, and the marks of its places on the scroll bar.
+    pub looks: Vec<(usize, skjal::history::Kind, LpRect)>,
+    pub look_marks: Vec<LpRect>,
     /// The last of `rows` is the empty line after the text's last newline.
     pub tail: bool,
 }
@@ -456,12 +468,14 @@ impl Documents {
                 wheel_rest: 0.0,
                 kept: None,
                 target: None,
+                first: None,
                 goal: Vec::new(),
                 mark: false,
                 many: many::Many::default(),
                 placed: 0,
                 preview: None,
                 through: None,
+                looks: None,
             },
         );
         Ok(obj)

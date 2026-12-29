@@ -14,7 +14,6 @@ use skra::pieces::{
     Taken, Use,
 };
 
-use super::rows::{Row, RowId};
 use crate::inbox::Post;
 use crate::link::Msg;
 
@@ -59,25 +58,33 @@ pub enum Act {
     ClipboardLost,
     /// The piece was copied from the list.
     Used(PieceId),
-    /// The Clipboard view of window `os` deletes a piece.
+    /// The user pins the piece, or takes its pin away.
+    Pin {
+        id: PieceId,
+        on: bool,
+    },
+    /// The user gives the piece a name, which pins it too. An empty one takes its name away.
+    Name {
+        id: PieceId,
+        name: String,
+    },
+    /// A new piece has the text of this one and more: this one goes, and nothing brings it back.
+    Joined(PieceId),
+    /// The user deletes this text everywhere: each piece that has it inside goes, and nothing brings it back.
+    Forget(Arc<str>),
+    /// The view with the number `view` ([`super::view::Views`]) deletes a piece.
     Delete {
         id: PieceId,
-        os: u64,
+        view: u64,
     },
     BringBack {
         id: PieceId,
-        os: u64,
+        view: u64,
     },
-    /// The Clipboard view of the window is closed: what it deleted cannot come back.
+    /// The view is closed: what it deleted cannot come back.
     ViewClosed(u64),
     Pause(bool),
     Limits(Limits),
-    /// A text closed, and these are what the user deleted there.
-    Left(Vec<Row>),
-    /// The file is private: what it left goes.
-    NoneLeftOf(PathBuf),
-    /// The user deletes one of those.
-    DeleteLeft(RowId),
 }
 
 /// What the thread does, in the order of the acts.
@@ -90,6 +97,8 @@ enum Job {
     Answered(PieceId, Private),
     Leave(PieceId),
     Top(PieceId),
+    Pin(PieceId, bool),
+    Name(PieceId, String),
     Delete(PieceId),
     BringBack {
         piece: Piece,
@@ -123,12 +132,14 @@ enum Ahead {
     /// The piece, at the place of its time.
     In(Piece),
     Top(PieceId),
+    /// The piece with this id is this one now, at its place.
+    Now(Piece),
     Out(PieceId),
 }
 
-/// A piece that the view of window `os` deleted and can bring back. Only the memory has it.
+/// A piece that the view with the number `view` deleted and can bring back. Only the memory has it.
 struct Back {
-    os: u64,
+    view: u64,
     piece: Piece,
 }
 
@@ -149,15 +160,13 @@ pub struct Pieces {
     /// The text that the clipboard has, with the id of its copy.
     on_clipboard: Option<(PieceId, Arc<str>)>,
     not_kept: Option<NotKept>,
-    /// The deletes with no answer yet, each with the window whose view asked.
+    /// The deletes with no answer yet, each with the view that asked.
     deleting: Vec<(PieceId, u64)>,
     back: Vec<Back>,
     /// Why the last delete of a piece did not work.
     failed: BTreeMap<PieceId, String>,
     /// The pieces of files that are perhaps private: the answer is still to come.
     asked: BTreeSet<PieceId>,
-    /// What the user deleted in texts that are closed, the newest first. Only the memory has it.
-    left: Vec<Row>,
     revision: u64,
 }
 
@@ -174,6 +183,12 @@ pub fn limits(settings: &skipan::Settings) -> villa::Result<Limits> {
         age_ms: Some(read("clipboard.days")? * DAY_MS),
         part: ships.part,
     })
+}
+
+/// Whether PIECE has TEXT inside, in its name too.
+fn has(piece: &Piece, text: &str) -> bool {
+    let name = piece.name.as_deref();
+    piece.text.contains(text) || name.is_some_and(|n| n.contains(text))
 }
 
 /// The time now, as the pieces have it.
@@ -219,7 +234,6 @@ impl Pieces {
             back: Vec::new(),
             failed: BTreeMap::new(),
             asked: BTreeSet::new(),
-            left: Vec::new(),
             revision: 0,
         })
     }
@@ -266,14 +280,41 @@ impl Pieces {
                 self.clipboard_has(has, None);
                 self.send(Job::Top(id), Some(Ahead::Top(id)));
             }
-            Act::Delete { id, os } => {
+            Act::Pin { id, on } => {
+                let state = if on {
+                    PieceState::Pinned
+                } else {
+                    PieceState::Kept
+                };
+                let ahead = self.changed(id, |p| p.state = state);
+                self.send(Job::Pin(id, on), ahead);
+            }
+            Act::Name { id, name } => {
+                let ahead = self.changed(id, |p| {
+                    p.name = (!name.is_empty()).then(|| name.clone());
+                    if p.name.is_some() {
+                        p.state = PieceState::Pinned;
+                    }
+                });
+                self.send(Job::Name(id, name), ahead);
+            }
+            Act::Joined(id) => self.send(Job::Delete(id), Some(Ahead::Out(id))),
+            Act::Forget(text) => {
+                self.back.retain(|b| !has(&b.piece, &text));
+                let rows = self.rows().into_iter();
+                let gone: Vec<PieceId> = rows.filter(|p| has(p, &text)).map(|p| p.id).collect();
+                for id in gone {
+                    self.send(Job::Delete(id), Some(Ahead::Out(id)));
+                }
+            }
+            Act::Delete { id, view } => {
                 self.failed.remove(&id);
-                self.deleting.push((id, os));
+                self.deleting.push((id, view));
                 self.send(Job::Delete(id), None);
             }
-            Act::BringBack { id, os } => {
+            Act::BringBack { id, view } => {
                 let mut back = self.back.iter();
-                let at = back.position(|b| b.os == os && b.piece.id == id)?;
+                let at = back.position(|b| b.view == view && b.piece.id == id)?;
                 let piece = self.back.remove(at).piece;
                 let id = self.ids.next_id();
                 let ahead = Ahead::In(Piece {
@@ -283,30 +324,24 @@ impl Pieces {
                 self.send(Job::BringBack { piece, id }, Some(ahead));
                 return Some(id);
             }
-            Act::ViewClosed(os) => {
-                self.back.retain(|b| b.os != os);
-                self.deleting.retain(|(_, by)| *by != os);
+            Act::ViewClosed(view) => {
+                self.back.retain(|b| b.view != view);
+                self.deleting.retain(|(_, by)| *by != view);
             }
             Act::Pause(on) => self.paused = on,
             Act::Limits(limits) => {
                 self.limits = limits;
-                self.limit_left();
                 self.send(Job::Limits(limits), None);
             }
-            Act::Left(mut rows) => {
-                if !self.paused {
-                    self.left.retain(|l| rows.iter().all(|r| r.id != l.id));
-                    rows.retain(|r| !stig::secret::content(r.text.as_bytes()));
-                    self.left.extend(rows);
-                    self.limit_left();
-                }
-            }
-            Act::NoneLeftOf(path) => {
-                self.left.retain(|r| r.place().1 != Some(path.as_path()));
-            }
-            Act::DeleteLeft(id) => self.left.retain(|r| r.id != id),
         }
         None
+    }
+
+    /// The piece ID as CHANGE makes it, in the list before the answer.
+    fn changed(&self, id: PieceId, change: impl FnOnce(&mut Piece)) -> Option<Ahead> {
+        let mut piece = self.rows().into_iter().find(|p| p.id == id)?.clone();
+        change(&mut piece);
+        Some(Ahead::Now(piece))
     }
 
     /// The clipboard has this text, with the id of its copy, or one that is no piece for the reason NOT_KEPT.
@@ -315,7 +350,6 @@ impl Pieces {
         self.not_kept = not_kept;
     }
 
-    /// NEW goes into the list, if it may; whether it did.
     /// NEW goes into the list, if it may; whether it did. What a text holds counts beside what PRIVATE says of its file.
     fn new_piece(&mut self, new: NewPiece, private: Option<Private>) -> bool {
         let bytes = new.text.len() as u64;
@@ -400,7 +434,7 @@ impl Pieces {
             let by = self.deleting.iter().position(|(of, _)| *of == id);
             let by = by.map(|at| self.deleting.remove(at).1);
             match got {
-                Ok(piece) => self.back.extend(by.map(|os| Back { os, piece })),
+                Ok(piece) => self.back.extend(by.map(|view| Back { view, piece })),
                 Err(e) => {
                     self.failed.insert(id, e.to_string());
                 }
@@ -427,6 +461,11 @@ impl Pieces {
                         rows.push(piece);
                     }
                 }
+                Ahead::Now(piece) => {
+                    if let Some(at) = rows.iter().position(|p| p.id == piece.id) {
+                        rows[at] = piece;
+                    }
+                }
                 Ahead::Out(id) => rows.retain(|p| p.id != *id),
             }
         }
@@ -434,33 +473,31 @@ impl Pieces {
         rows
     }
 
-    /// What the user deleted in texts that are closed, the newest first.
-    pub fn left(&self) -> &[Row] {
-        &self.left
+    /// The pieces with no pin, each with its text.
+    pub fn unpinned(&self) -> Vec<(PieceId, Arc<str>)> {
+        let rows = self.rows().into_iter();
+        rows.filter(|p| p.state != PieceState::Pinned)
+            .map(|p| (p.id, Arc::clone(&p.text)))
+            .collect()
     }
 
-    /// The limits take what is too much of `left`: they are the ones of the pieces, for the deletions alone.
-    fn limit_left(&mut self) {
-        let limits = self.limits;
-        let oldest = limits.age_ms.map_or(0, |age| now_ms().saturating_sub(age));
-        self.left.sort_by_key(|r| std::cmp::Reverse(r.time_ms));
-        self.left.truncate(limits.pieces);
-        let mut bytes = 0;
-        self.left.retain(|r| {
-            let size = r.text.len() as u64;
-            let fits = size <= limits.largest && r.time_ms >= oldest;
-            bytes += if fits { size } else { 0 };
-            fits && bytes <= limits.bytes
-        });
+    /// How many pieces have TEXT inside, those that a view can bring back too.
+    pub fn with_text(&self, text: &str) -> usize {
+        let back = self.back.iter().map(|b| &b.piece);
+        self.rows()
+            .into_iter()
+            .chain(back)
+            .filter(|p| has(p, text))
+            .count()
     }
 
     pub fn limits(&self) -> Limits {
         self.limits
     }
 
-    /// The pieces that the view of window OS deleted and can bring back.
-    pub fn deleted_in(&self, os: u64) -> impl Iterator<Item = &Piece> {
-        let mine = self.back.iter().filter(move |b| b.os == os);
+    /// The pieces that the view with the number VIEW deleted and can bring back.
+    pub fn deleted_in(&self, view: u64) -> impl Iterator<Item = &Piece> {
+        let mine = self.back.iter().filter(move |b| b.view == view);
         mine.map(|b| &b.piece)
     }
 
@@ -474,6 +511,12 @@ impl Pieces {
         self.on_clipboard
             .as_ref()
             .is_some_and(|(_, t)| **t == *text)
+    }
+
+    /// Whether that text has TEXT inside.
+    pub fn clipboard_holds(&self, text: &str) -> bool {
+        let own = self.on_clipboard.as_ref();
+        own.is_some_and(|(_, t)| t.contains(text))
     }
 
     /// The text that is on the clipboard and that is no piece.
@@ -515,18 +558,25 @@ impl Pieces {
         }
     }
 
-    /// The pieces are MADE, and their thread does not know of them: a made-up state of a picture. The view of window OS
-    /// deleted the ones that are gone.
-    pub(crate) fn hold_made(&mut self, os: u64, made: Made) {
+    /// The pieces are MADE, and their thread does not know of them: a made-up state of a picture. No view has the ones that
+    /// are gone yet ([`Pieces::hold_gone_in`]).
+    pub(crate) fn hold_made(&mut self, made: Made) {
         self.kept = made.pieces;
-        self.left = made.left;
         let back = made.gone.into_iter();
-        self.back = back.map(|piece| Back { os, piece }).collect();
+        self.back = back.map(|piece| Back { view: 0, piece }).collect();
         self.failed = made.failed.into_iter().collect();
         self.asked = made.asked.into_iter().collect();
         self.no_disk = made.no_disk;
         self.not_kept = made.not_kept;
         self.paused = made.paused;
+        self.revision += 1;
+    }
+
+    /// The view with the number VIEW deleted the made-up pieces that are gone.
+    pub(crate) fn hold_gone_in(&mut self, view: u64) {
+        for back in &mut self.back {
+            back.view = view;
+        }
         self.revision += 1;
     }
 }
@@ -536,7 +586,6 @@ impl Pieces {
 pub(crate) struct Made {
     /// The oldest use first.
     pub pieces: Vec<Piece>,
-    pub left: Vec<Row>,
     pub gone: Vec<Piece>,
     /// The piece that could not be deleted, and why.
     pub failed: Option<(PieceId, String)>,
@@ -547,12 +596,65 @@ pub(crate) struct Made {
     pub paused: bool,
 }
 
+/// A copy that waits for the word on its file.
+struct Wait {
+    /// The piece that has the text: perhaps one that the list had before.
+    at: PieceId,
+    used: Use,
+}
+
 /// The thread that has the log.
 struct Thread {
-    /// The copies that wait for their answer: the piece that has the text, and how it was copied.
-    waits: HashMap<PieceId, (PieceId, Use)>,
+    waits: HashMap<PieceId, Wait>,
     tell: mpsc::Sender<Told>,
     post: Post<Msg>,
+}
+
+/// The word PRIVATE came for the copy ID, which WAIT is about.
+fn judged(
+    b: &saman::Blocking,
+    log: &mut PieceLog,
+    (id, Wait { at, used }): (PieceId, Wait),
+    private: Private,
+    now_ms: u64,
+) {
+    // the user can delete the piece before the answer comes
+    let Some(piece) = log.pieces().iter().find(|p| p.id == at).cloned() else {
+        return;
+    };
+    // a paste says nothing new of a text that the list has
+    let pasted = used.how == How::Pasted && at != id;
+    if private == Private::Normal {
+        if !pasted {
+            said(log.keep(b, at, used));
+        }
+        return;
+    }
+    if at == id {
+        if private == Private::Denied {
+            log.leave(id);
+        }
+        return;
+    }
+    // the text of another program was read before it went into this private file: that piece goes by the file too
+    let outside = matches!(piece.used.origin, Origin::Outside { .. });
+    if !pasted || !outside || piece.state == PieceState::Pinned {
+        return;
+    }
+    match log.delete(b, at) {
+        Err(e) => tracing::warn!("a piece of a private text stays: {e}"),
+        Ok(_) if private == Private::Denied => {}
+        Ok(piece) => {
+            let new = NewPiece {
+                id,
+                how: piece.used.how,
+                origin: piece.used.origin,
+                parts: piece.used.parts,
+                text: piece.text,
+            };
+            log.add(b, new, Keep::Memory, now_ms);
+        }
+    }
 }
 
 impl Thread {
@@ -609,41 +711,33 @@ impl Thread {
                 let answer = log.add(b, new, keep, now_ms);
                 let gone = &answer.gone;
                 self.waits
-                    .retain(|_, (id, _)| !gone.iter().any(|(gone, _)| gone == id));
-                match answer.taken {
-                    Taken::New(at) if asked => {
-                        self.waits.insert(id, (at, used));
-                    }
-                    // a paste says nothing new of a text that the list has
-                    Taken::Known(at) if asked && how != How::Pasted => {
-                        self.waits.insert(id, (at, used));
-                    }
-                    _ => {}
+                    .retain(|_, w| !gone.iter().any(|(gone, _)| *gone == w.at));
+                if let Taken::New(at) | Taken::Known(at) = answer.taken
+                    && asked
+                {
+                    self.waits.insert(id, Wait { at, used });
                 }
             }
             Job::Answered(id, private) => {
-                if let Some((at, used)) = self.waits.remove(&id) {
-                    match private {
-                        Private::Normal => {
-                            // the user can delete the piece before the answer comes
-                            if log.pieces().iter().any(|p| p.id == at) {
-                                said(log.keep(b, at, used));
-                            }
-                        }
-                        Private::Ignored => {}
-                        Private::Denied if at == id => log.leave(id),
-                        Private::Denied => {}
-                    }
+                if let Some(wait) = self.waits.remove(&id) {
+                    judged(b, log, (id, wait), private, now_ms);
                 }
             }
             Job::Leave(id) => {
                 // a text that the list had before stays, as the piece that it was
-                let at = self.waits.remove(&id).map_or(id, |(at, _)| at);
+                let at = self.waits.remove(&id).map_or(id, |w| w.at);
                 if at == id {
                     log.leave(id);
                 }
             }
             Job::Top(id) => said(log.top(b, id, now_ms)),
+            Job::Pin(id, on) => said(log.pin(b, id, on)),
+            Job::Name(id, name) => {
+                said(log.name(b, id, &name));
+                if !name.is_empty() {
+                    said(log.pin(b, id, true));
+                }
+            }
             Job::Delete(id) => {
                 let got = log.delete(b, id);
                 return Some(Deleted { id, got });

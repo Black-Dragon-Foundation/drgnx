@@ -21,15 +21,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 use mynd::view::ViewModel;
 use mynd::{Erase, Obj, Taken};
 use runstav::methods::files::Privacy;
-use skra::DocId;
-use skra::pieces::{How, Origin, PieceId};
+use skra::pieces::{How, Keep, Origin, PieceId, PieceState};
 
 use super::owner::{Act, Private};
-use super::rows::Row;
+use super::rows::RowId;
 use super::view::OUTSIDE;
 use crate::frame::{App, Changed, WindowAct};
 use crate::link::Msg;
-use crate::paste::{Clip, Pasted};
+use crate::paste::{AskPaste, Clip, Pasted};
 use crate::private::{Answered, answered};
 use crate::turn::Desktop;
 
@@ -70,8 +69,6 @@ enum Asker {
     /// The mark of the next copy only.
     Mark,
     Piece(PieceId),
-    /// The deletions that the file left when it closed.
-    Deletions,
 }
 
 #[derive(Default)]
@@ -92,6 +89,24 @@ pub(crate) struct Copies {
     last: u64,
     /// The newest text of another program that the pieces were told of, when nothing was copied here since.
     outside: Option<u64>,
+    /// The clipboard has the text of another program.
+    pub(crate) theirs: bool,
+    /// The last paste, until another command ([`super::small::keeps_paste`]).
+    pub(super) pasted: Option<LastPaste>,
+    /// The piece that `M-y` put in the place of the last paste: the next pastes take it, until the next copy or kill.
+    pub(super) chosen: Option<Arc<Taken>>,
+}
+
+/// A paste after which nothing was done.
+#[derive(Clone, Copy)]
+pub(super) struct LastPaste {
+    pub os: u64,
+    pub view: Obj<ViewModel>,
+    /// The text and the cursors as it left them.
+    after: (u64, u64),
+    /// The hash of its text, and the row that it is from.
+    pub same: u64,
+    pub row: Option<RowId>,
 }
 
 impl Copies {
@@ -258,25 +273,105 @@ impl App {
 
     /// TAKEN from ORIGIN goes to the pieces: the piece, and whether the text is a secret, which is no piece.
     fn new_piece(&mut self, how: How, origin: Origin, taken: &Taken) -> (Option<PieceId>, bool) {
-        let secret = match &origin {
-            Origin::File { path, .. } => self.copies.is_secret(path),
-            _ => false,
-        };
-        let private = match &origin {
-            _ if secret => Some(Private::Denied),
+        let private = self.private_of(&origin);
+        let piece = self.take_piece(how, origin, taken, private);
+        (piece, private == Some(Private::Denied))
+    }
+
+    /// If the disk may have a text from ORIGIN; none when only the hub knows.
+    pub(super) fn private_of(&self, origin: &Origin) -> Option<Private> {
+        match origin {
+            Origin::File { path, .. } if self.copies.is_secret(path) => Some(Private::Denied),
             Origin::File { .. } => None,
             Origin::Outside { .. } => Some(Private::Normal),
             // nothing says that the disk may have it
             _ => Some(Private::Ignored),
-        };
-        let piece = self.pieces.take(Act::New {
+        }
+    }
+
+    fn take_piece(
+        &mut self,
+        how: How,
+        origin: Origin,
+        taken: &Taken,
+        private: Option<Private>,
+    ) -> Option<PieceId> {
+        self.pieces.take(Act::New {
             how,
             origin,
             parts: taken.sizes(),
             text: Arc::from(taken.text.as_str()),
             private,
-        });
-        (piece, secret)
+        })
+    }
+
+    /// TAKEN from ORIGIN is a piece now, and the clipboard stays as it is. The hub is asked when PRIVATE is not known.
+    pub(super) fn keep_piece(
+        &mut self,
+        how: How,
+        origin: Origin,
+        taken: &Taken,
+        private: Option<Private>,
+    ) -> Option<PieceId> {
+        let piece = self.take_piece(how, origin.clone(), taken, private)?;
+        if let (Origin::File { path, .. }, None) = (origin, private) {
+            self.ask_copy(path, Asker::Piece(piece));
+        }
+        Some(piece)
+    }
+
+    /// The clipboard gets TAKEN from window OS, a text that the user made of pieces; PRIVATE says if the disk may have it.
+    pub(super) fn copied_made(
+        &mut self,
+        os: u64,
+        origin: Origin,
+        taken: &Taken,
+        private: Option<Private>,
+    ) -> Changed {
+        self.own_copy();
+        self.keep_piece(How::Copied, origin, taken, private);
+        let text = Arc::from(taken.text.as_str());
+        let secret = private == Some(Private::Denied);
+        self.shell_act(os, WindowAct::CopyText { text, secret })
+    }
+
+    /// `edit.copy-append` in view VIEW of window OS: the selection goes to the end of the newest piece, and the clipboard and
+    /// the list have the two as one text.
+    pub(crate) fn copy_append(&mut self, os: u64, view: Obj<ViewModel>) -> villa::Result<Changed> {
+        if self.pieces.not_kept().is_some() {
+            return Err(villa::Error::refused(
+                "The newest text is not kept, so nothing can go to its end.",
+            ));
+        }
+        let Some(taken) = self.docs.documents().copy_selection(view)? else {
+            return Ok(Changed::Nothing);
+        };
+        let old = self.pieces.rows().first().map(|p| (*p).clone());
+        let Some(old) = old else {
+            return Ok(self.copied(os, view, How::Copied, &taken));
+        };
+        let from = self.origin_of(view, taken.line);
+        let private = match self.private_of(&from) {
+            Some(Private::Denied) => Some(Private::Denied),
+            _ if old.keep == Keep::Memory => Some(Private::Ignored),
+            private => private,
+        };
+        let joined = Taken::of(vec![format!("{}{}", old.text, taken.text)], 0);
+        self.docs.documents().on_clipboard(&joined);
+        self.own_copy();
+        // the joined text begins where the old one does, but the file of the new part is the one that nobody knows yet
+        let piece = self.take_piece(How::Copied, old.used.origin, &joined, private);
+        if let Some(piece) = piece {
+            if let (Origin::File { path, .. }, None) = (from, private) {
+                self.ask_copy(path, Asker::Piece(piece));
+            }
+            if old.state != PieceState::Pinned {
+                self.pieces.take(Act::Joined(old.id));
+            }
+        }
+        let text = Arc::from(joined.text.as_str());
+        let secret = private == Some(Private::Denied);
+        Ok(self.shell_act(os, WindowAct::CopyText { text, secret }))
     }
 
     /// The hub is asked about the file PATH for ASKER.
@@ -332,14 +427,8 @@ impl App {
                     continue;
                 }
             };
-            match asker {
-                Asker::Piece(piece) => {
-                    self.pieces.take(Act::Answered(piece, private));
-                }
-                Asker::Deletions if private != Private::Normal => {
-                    self.pieces.take(Act::NoneLeftOf(path));
-                }
-                Asker::Deletions | Asker::Mark => {}
+            if let Asker::Piece(piece) = asker {
+                self.pieces.take(Act::Answered(piece, private));
             }
         }
         left.append(&mut self.copies.waits);
@@ -373,6 +462,7 @@ impl App {
         let Some(mut taken) = docs.kill(b, e, view, what)? else {
             return Ok(());
         };
+        self.copies.chosen = None;
         let mut before = None;
         let old = self.copies.kill.take_if(|_| goes_on);
         let before_it = what == Erase::WordBack;
@@ -437,29 +527,9 @@ impl App {
         })
     }
 
-    /// The text DOC of the file PATH closes, and its undo steps go: the pieces take what the user deleted there, in memory
-    /// only. A private file leaves nothing.
-    pub(crate) fn leave_deletions(&mut self, path: &Path, doc: DocId) {
-        let ignored = self.copies.said.get(path) == Some(&Privacy::Ignored);
-        if ignored || self.copies.is_secret(path) || self.pieces.paused() {
-            return;
-        }
-        let project = self.project_of(path);
-        let largest = self.pieces.limits().largest as usize;
-        let rows = self.docs.docs().text_doc(doc, |d| {
-            // a text above the limit is not even joined
-            let fits = |x: &skjal::Deletion<'_>| {
-                x.parts.iter().map(|p| p.len() + 1).sum::<usize>() <= largest + 1
-            };
-            let made = d.deletions().filter(fits);
-            made.map(|x| Row::deletion(doc, &x, &project, path))
-                .collect::<Vec<_>>()
-        });
-        let rows = rows.unwrap_or_default();
-        if !rows.is_empty() {
-            self.pieces.take(Act::Left(rows));
-            self.ask_copy(path.to_path_buf(), Asker::Deletions);
-        }
+    /// Whether the hub or its name says that the file PATH is private.
+    pub(crate) fn is_private(&self, path: &Path) -> bool {
+        self.copies.said.get(path) == Some(&Privacy::Ignored) || self.copies.is_secret(path)
     }
 
     /// The run of kills ends: its text is whole, and the hub is asked if the disk may have it.
@@ -481,6 +551,8 @@ impl App {
         self.end_kill();
         self.copies.outside = None;
         self.copies.look = None;
+        self.copies.theirs = false;
+        self.copies.chosen = None;
     }
 
     /// The piece with TEXT is deleted: the clipboard and the next paste have it no more. Window OS asks.
@@ -499,18 +571,57 @@ impl App {
         }
     }
 
-    /// `edit.paste` in view VIEW of window OS: what is the newest of the clipboard and the last kill.
+    /// TEXT is deleted everywhere: what the next paste takes has it no more. Window OS asks.
+    pub(crate) fn forget_copies(&mut self, os: u64, text: &str) {
+        let kill = self.copies.kill.as_ref();
+        if kill.is_some_and(|k| k.taken.text.contains(text)) {
+            self.end_kill();
+        }
+        let chosen = self.copies.chosen.as_ref();
+        if chosen.is_some_and(|t| t.text.contains(text)) {
+            self.copies.chosen = None;
+        }
+        if self.pieces.clipboard_holds(text) {
+            self.pieces.take(Act::ClipboardLost);
+            self.shell_act(os, WindowAct::Uncopy);
+        }
+    }
+
+    /// The paste that ASK says: what is the newest of the clipboard and the last kill, or the piece that `M-y` chose.
     pub(crate) fn paste_newest(
         &mut self,
         b: &saman::Blocking,
-        os: u64,
-        view: Obj<ViewModel>,
+        ask: AskPaste,
         desk: &mut dyn Desktop,
     ) -> Changed {
-        match self.copies.newest_kill() {
-            Some(kill) => self.paste_kill(b, os, view, &kill),
-            None => self.paste_from(b, os, view, desk.paste()),
+        let own = self.copies.chosen.clone();
+        match own.or_else(|| self.copies.newest_kill()) {
+            Some(taken) => self.paste_kill(b, ask, &taken),
+            None => self.paste_from(b, ask, desk.paste()),
         }
+    }
+
+    /// A text with the hash SAME went in at the cursors of view VIEW in window OS; ROW is its row, when a list had it.
+    pub(crate) fn note_paste(
+        &mut self,
+        os: u64,
+        view: Obj<ViewModel>,
+        same: u64,
+        row: Option<RowId>,
+    ) {
+        self.copies.pasted = self.place_of_run(view).map(|after| LastPaste {
+            os,
+            view,
+            after,
+            same,
+            row,
+        });
+    }
+
+    /// The last paste of window OS, when nothing else was done after it.
+    pub(super) fn last_paste(&self, os: u64) -> Option<LastPaste> {
+        let last = self.copies.pasted.filter(|p| p.os == os)?;
+        (self.place_of_run(last.view) == Some(last.after)).then_some(last)
     }
 
     /// TEXT of another program (SECRET: it has the mark) went in at view VIEW. OLDER is the kill that it is newer than.
@@ -535,7 +646,18 @@ impl App {
     /// the next look either.
     fn outside_piece(&mut self, text: &str, secret: bool, into: Option<PathBuf>) {
         self.copies.outside = (!text.is_empty()).then(|| hash(text));
-        // the file that got it says if the disk may have it, as for a copy from it
+        if secret {
+            // a piece that a look made of this text before it went into the private file
+            let rows = self.pieces.rows();
+            let known = rows.iter().find(|p| {
+                *p.text == *text
+                    && p.state != PieceState::Pinned
+                    && matches!(p.used.origin, Origin::Outside { .. })
+            });
+            if let Some(id) = known.map(|p| p.id) {
+                self.pieces.take(Act::Joined(id));
+            }
+        }
         let private = match &into {
             _ if secret => Some(Private::Denied),
             Some(_) => None,
@@ -559,6 +681,8 @@ impl App {
             return;
         }
         self.pieces.take(Act::ClipboardLost);
+        self.copies.theirs = true;
+        self.copies.chosen = None;
         if let Some(kill) = &mut self.copies.kill {
             kill.moved = true;
         }

@@ -70,6 +70,11 @@ fn the_roles_of_the_clipboard_have_the_sizes_of_its_picture() {
     };
     assert_eq!(f.get(Role::ListCodeItalic), &want);
     let want = RoleFont {
+        weight: 600,
+        ..code.clone()
+    };
+    assert_eq!(f.get(Role::CodeStrong), &want);
+    let want = RoleFont {
         italic: true,
         ..code
     };

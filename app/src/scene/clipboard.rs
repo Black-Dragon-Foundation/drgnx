@@ -1,10 +1,10 @@
 //! The `clipboard` scenes: the Clipboard beside a file, in a narrow tile, empty, with the keys on a filter, and one for each
-//! state of its rows and strips. The pieces are made by hand; the selection, the search and the preview come from keys, as
-//! the user gives them.
+//! state of its rows and strips; and the small list over a file (`small…`). The pieces are made by hand; the selection, the
+//! search and the preview come from keys, as the user gives them.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
@@ -18,10 +18,11 @@ use super::{WINDOW, colour, coloured};
 use crate::clipboard::owner::{Made, NotKept};
 use crate::clipboard::rows::Row;
 use crate::frame::App;
+use crate::history::source::Held;
 use crate::project::Project;
 
 /// The project of these scenes, and another one that a piece is from. They are names only.
-const ROOT: &str = "/projects/drgnx";
+pub(super) const ROOT: &str = "/projects/drgnx";
 const OTHER: &str = "/projects/notes-app";
 
 /// The file beside the Clipboard, from line 100 on: a function was deleted at line 118.
@@ -69,7 +70,7 @@ fn jitter() -> Duration {
 "#;
 
 /// The function that was deleted.
-const RETRY: &str = r#"fn retry_after(headers: &HeaderMap) -> Option<Duration> {
+pub(super) const RETRY: &str = r#"fn retry_after(headers: &HeaderMap) -> Option<Duration> {
     let value = headers.get("retry-after")?.to_str().ok()?;
     let seconds: u64 = value.trim().parse().ok()?;
     if seconds == 0 {
@@ -91,10 +92,11 @@ const GREETING: &str =
     "\u{645}\u{631}\u{62d}\u{628}\u{627} \u{628}\u{627}\u{644}\u{639}\u{627}\u{644}\u{645}";
 
 /// The name of a file that is too long for a button.
-const LONG_NAME: &str = "reconnect-after-the-server-was-busy-and-said-when-to-come-again.rs";
+pub(super) const LONG_NAME: &str =
+    "reconnect-after-the-server-was-busy-and-said-when-to-come-again.rs";
 
 /// The whole file: 99 lines, and [`GATEWAY`].
-fn gateway() -> String {
+pub(super) fn gateway() -> String {
     let mut text = "//! The gateway\n".to_owned();
     for n in 2..99 {
         text.push_str(&format!("// Rule {n} of the gateway.\n"));
@@ -104,10 +106,10 @@ fn gateway() -> String {
 }
 
 /// The time of a day: so many days before now, the hour and the minute.
-type Time = (u64, u64, u64);
+pub(super) type Time = (u64, u64, u64);
 
 /// TIME in milliseconds since 1970, on the clock of this machine.
-fn at((days, hour, minute): Time) -> u64 {
+pub(super) fn at((days, hour, minute): Time) -> u64 {
     let now = stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -255,11 +257,24 @@ fn thousand() -> Vec<Piece> {
         .collect()
 }
 
+/// What was deleted in closed files in the scene SCENE.
+fn closed(scene: &str) -> Vec<Row> {
+    let retry = deleted(1, "src/gateway.rs", 120, RETRY, (0, 14, 31));
+    match scene {
+        // in some the scene deletes a line of the open file
+        "empty" | "on" | "many" | "nodeleted" | "heredeleted" | "undo" | "nohere" => Vec::new(),
+        "deleted" => {
+            let old = "let old = cfg.clone();\ncfg.merge(new);";
+            vec![retry, deleted(2, "src/config.rs", 88, old, (0, 10, 15))]
+        }
+        _ => vec![retry],
+    }
+}
+
 /// What the pieces are in the scene SCENE.
 fn made(scene: &str) -> Made {
     let mut out = Made {
         pieces: pieces(),
-        left: vec![deleted(1, "src/gateway.rs", 120, RETRY, (0, 14, 31))],
         ..Made::default()
     };
     let of = |n| PieceId([n; 16]);
@@ -276,12 +291,7 @@ fn made(scene: &str) -> Made {
             let cut = out.pieces.iter().position(|p| p.id == of(CUT));
             out.gone.extend(cut.map(|at| out.pieces.remove(at)));
         }
-        "deleted" => {
-            let old = "let old = cfg.clone();\ncfg.merge(new);";
-            out.left
-                .push(deleted(2, "src/config.rs", 88, old, (0, 10, 15)));
-        }
-        "search" => {
+        "search" | "marks" | "unequal" => {
             let from = |line| file(ROOT, "src/gateway.rs", line);
             let none = piece(10, How::Cut, from(64), "return None;", (0, 9, 50));
             let call = "retry_after(&headers)";
@@ -303,14 +313,11 @@ fn made(scene: &str) -> Made {
         "full" => out.no_disk = Some(NoDisk::Trouble(Trouble::DiskFull)),
         "other" => out.no_disk = Some(NoDisk::OtherProgram),
         "newer" => out.no_disk = Some(NoDisk::Newer { version: 2 }),
-        // the scene deletes a line of the open file
-        "nodeleted" | "heredeleted" | "undo" => out.left.clear(),
         "nocopied" => out.pieces.clear(),
         "nooutside" => out
             .pieces
             .retain(|p| !matches!(p.used.origin, Origin::Outside { .. })),
         "nohere" => {
-            out.left.clear();
             out.pieces.retain(|p| match &p.used.origin {
                 Origin::File { project, .. } | Origin::Terminal { project } => {
                     project != Path::new(ROOT)
@@ -344,6 +351,16 @@ fn keys(scene: &str) -> Vec<KeyEvent> {
     let down = |n| vec![key(Named::Down); n];
     match scene {
         "search" => "ret".chars().map(KeyEvent::ch).collect(),
+        // each hit gets a mark, and the first one is the selected one again; or two of them
+        "marks" | "unequal" => {
+            let mut out: Vec<KeyEvent> = "ret".chars().map(KeyEvent::ch).collect();
+            let marks = if scene == "marks" { 3 } else { 2 };
+            for _ in 0..marks {
+                out.extend([key(Named::Down), KeyEvent::ch(' ')]);
+            }
+            out.extend(vec![key(Named::Up); marks - 1]);
+            out
+        }
         "nohit" | "deletednohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
         "empty" | "on" | "many" | "asks" => Vec::new(),
         // back over the projects to the filters
@@ -377,7 +394,7 @@ fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> 
     Ok(())
 }
 
-fn refused(why: smidja::Refusal) -> villa::Error {
+pub(super) fn refused(why: smidja::Refusal) -> villa::Error {
     villa::Error::refused(why.to_string())
 }
 
@@ -397,8 +414,13 @@ pub(super) fn draw(
         d.side(w, Region::Right, Vis::Hide, smidja::Origin::User)
     })
     .map_err(refused)?;
-    app.pieces.hold_made(WINDOW, made(scene));
+    app.pieces.hold_made(made(scene));
+    app.clip.closed.hold(closed(scene));
     app.clip.desktop = "GNOME".to_owned();
+    if scene == "nohit" {
+        // the older changes can have what no piece has
+        app.hold_past(Held::default());
+    }
     if scene == "on" {
         // for this picture only: no file and no hub has it
         let on = serde_json::json!(true);
@@ -441,8 +463,34 @@ pub(super) fn draw(
             } else {
                 docs.scroll_view(view, ScrollBy::Lines(99));
             }
-            let line = if scene == "undo" { 118 } else { 117 };
+            let line = match scene {
+                "undo" => 118,
+                // no room for the list over the row of the cursor
+                "smalllow" => 104,
+                // a line with an indent
+                "smallindent" => 123,
+                _ => 117,
+            };
             docs.goto_line(&mut app.engine, view, line, 0);
+            if let Some(doc) = tab
+                .and_then(|t| app.doc_of_tab(t))
+                .filter(|_| scene == "marks")
+            {
+                // a cursor in each empty line between two functions
+                let docs = app.docs.documents();
+                let at = docs.text_doc(doc, |d| {
+                    let starts = [117, 125, 132].map(|line| d.buffer().line_chars(line));
+                    let starts = starts.into_iter().flatten().map(|l| l.start);
+                    starts
+                        .map(|at| skjal::Sel {
+                            anchor: at,
+                            head: at,
+                        })
+                        .collect::<Vec<_>>()
+                })?;
+                let me = docs.user_writer();
+                docs.set_cursors(&mut app.engine, view, me, &at)?;
+            }
         }
         if scene == "undo" {
             // the user deletes the line
@@ -460,13 +508,22 @@ pub(super) fn draw(
         // the text below the list has colours without a file too
         parses = colour(b, app, theme)?;
     }
+    if scene.starts_with("small") {
+        small(b, app, theme, scene)?;
+        return done(b, app, theme, parses);
+    }
     app.clip_command(b, WINDOW, "clipboard.open")?;
+    if let Some(tab) = app.current_tab(WINDOW) {
+        app.pieces.hold_gone_in(tab.0);
+    }
     if beside {
         let group = app.group_ids(WINDOW).first().copied();
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
         // the Clipboard is at the right, or below the file
         let (side, sizes) = match scene {
-            "narrow" | "text" | "open" | "here" | "name" => (Side::Right, [1022.0, 400.0]),
+            "narrow" | "text" | "open" | "here" | "name" | "narrowedit" => {
+                (Side::Right, [1022.0, 400.0])
+            }
             "medium" => (Side::Right, [972.0, 450.0]),
             "low" => (Side::Down, [532.0, 300.0]),
             _ => (Side::Right, [690.0, 732.0]),
@@ -505,15 +562,112 @@ pub(super) fn draw(
     let last: &[&str] = match scene {
         "asks" | "undo" => &["clipboard.delete"],
         "open" => &["clipboard.filters", "clipboard.more"],
+        "pinned" => &["clipboard.pin"],
+        "naming" => &["clipboard.name"],
+        "edit" | "narrowedit" => &["clipboard.edit"],
         _ => &[],
     };
     for id in last {
         app.clip_command(b, WINDOW, id)?;
     }
     show(b, app, theme)?;
+    let typed = match scene {
+        "naming" => "the imports",
+        "edit" | "narrowedit" => "// ",
+        _ => "",
+    };
+    for ch in typed.chars() {
+        app.key(b, WINDOW, KeyEvent::ch(ch));
+        app.sync_clipboard(b);
+    }
     show(b, app, theme)?;
+    show(b, app, theme)?;
+    done(b, app, theme, parses)
+}
+
+/// The last frame has the colours of PARSES.
+fn done(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+    parses: Option<mpsc::Receiver<()>>,
+) -> villa::Result<()> {
     if let Some(parses) = parses {
         coloured(b, app, theme, &parses)?;
     }
     Ok(())
+}
+
+/// The small list over the file, for the scene SCENE, up to the frame before the last one.
+fn small(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa::Result<()> {
+    let key = |n| KeyEvent::plain(KeyCode::Named(n));
+    let emacs = scene == "smallyank";
+    if emacs {
+        app.use_profile("emacs")?;
+    }
+    if emacs || scene == "smallreplace" {
+        // the newest piece was pasted just now
+        let row = app.pieces.rows().first().map(|p| Arc::clone(&p.text));
+        if let (Some(text), Some((_, view))) = (row, app.shown_view(WINDOW)) {
+            let docs = app.docs.documents();
+            let place = docs.paste_place(view)?;
+            docs.paste_parts(b, &mut app.engine, &place, (&text, None), &mut Vec::new())?;
+            app.note_paste(WINDOW, view, crate::clipboard::copies::hash(&text), None);
+        }
+    }
+    if scene == "smallfield" {
+        // the filter of the Explorer is the field with the keys
+        super::made::explorer(app, scene);
+        app.intent(WINDOW, |d, w| {
+            d.side(w, Region::Left, Vis::Show, smidja::Origin::User)
+        })
+        .map_err(refused)?;
+        show(b, app, theme)?;
+        app.run_id(b, WINDOW, "explorer.filter", serde_json::Value::Null);
+        show(b, app, theme)?;
+    }
+    if scene == "smallwait" {
+        app.copies.theirs = true;
+    }
+    if emacs {
+        app.yank_older(b, WINDOW)?;
+    } else {
+        app.paste_older(b, WINDOW)?;
+    }
+    show(b, app, theme)?;
+    let keys: Vec<KeyEvent> = match scene {
+        "smalllines" => vec![key(Named::Down)],
+        "smalldeleted" => vec![key(Named::Tab)],
+        "smallpinned" | "smallasks" => vec![key(Named::Tab); 2],
+        "smallnohit" => "ledgr".chars().map(KeyEvent::ch).collect(),
+        "smallsearch" => "ret".chars().map(KeyEvent::ch).collect(),
+        "smallwait" => vec![key(Named::Enter)],
+        _ => Vec::new(),
+    };
+    for key in keys {
+        app.key(b, WINDOW, key);
+        app.sync_clipboard(b);
+    }
+    if scene == "smallmarks" {
+        // three rows get a mark, and the next list starts at the first of them
+        for _ in 0..3 {
+            app.clip_command(b, WINDOW, "clipboard.mark")?;
+            app.key(b, WINDOW, key(Named::Down));
+            app.sync_clipboard(b);
+        }
+        app.close_small(WINDOW);
+        app.paste_older(b, WINDOW)?;
+        show(b, app, theme)?;
+    }
+    let last = match scene {
+        "smallasks" => "clipboard.delete",
+        "smallindent" => "clipboard.indent",
+        "smallnaming" => "clipboard.name",
+        _ => "",
+    };
+    if !last.is_empty() {
+        app.clip_command(b, WINDOW, last)?;
+    }
+    show(b, app, theme)?;
+    show(b, app, theme)
 }

@@ -473,6 +473,70 @@ fn a_composed_frame_counts_its_work() {
     })
     .unwrap();
 }
+
+/// A layer is painted where its position says. A frame that only moves it, or that takes it away, leaves nothing of it at
+/// the old place, in whichever buffer comes next.
+#[test]
+fn a_layer_is_painted_at_its_position_and_leaves_the_old_one() {
+    saman::entry(|b2| {
+        const BELOW: u32 = 0xff12_3456;
+        let quad = glitnir::frames::background(1, (4, 2), &mot::Theme::builtin()[0]);
+        let all = Rect::new(Px(0), Px(0), Px(64), Px(32));
+        let own = glitnir::committed::Committed::one(all, vec![quad]);
+        let none = glitnir::committed::Committed::one(all, Vec::new());
+        let part = vec![Rect::new(Px(0), Px(0), Px(4), Px(2))];
+        let float = |scene, damage, (x, y)| LayerCommit {
+            id: LayerId(2),
+            kind: LayerKind::Floating,
+            scene,
+            damage,
+            moves: Vec::new(),
+            props: LayerProps {
+                pos: (Px(x), Px(y)),
+                ..LayerProps::default()
+            },
+        };
+        let mut buffers = Buffers::default();
+        let mut scenes = Scenes::new(BELOW);
+        // the pixels of the layers in the picture after a frame with the layers LAYERS
+        let mut drawn = |layers: Vec<LayerCommit>| {
+            let frame = Frame {
+                window: W,
+                scale_gen: 0,
+                layers,
+            };
+            let mut leases = buffers.next(W, (64, 32));
+            let painted = scenes.compose(b2, &frame, &mut leases).unwrap();
+            let pixels = leases.pixels();
+            buffers.show(W, leases, &painted.damage);
+            let at = |i: usize| (i as i32 % 64, i as i32 / 64);
+            (0..pixels.len())
+                .filter(|i| pixels[*i] != BELOW)
+                .map(at)
+                .collect::<Vec<_>>()
+        };
+        let block = |x: i32, y: i32| {
+            let row = |dy| (0..4).map(move |dx| (x + dx, y + dy));
+            (0..2).flat_map(row).collect::<Vec<_>>()
+        };
+        let mut first = quads_frame(Vec::new()).layers;
+        first.push(float(Some(own), part.clone(), (10, 5)));
+        assert_eq!(drawn(first), block(10, 5));
+        assert_eq!(
+            drawn(vec![float(None, Vec::new(), (30, 20))]),
+            block(30, 20)
+        );
+        assert_eq!(
+            drawn(vec![float(None, Vec::new(), (32, 21))]),
+            block(32, 21)
+        );
+        // its block went: an empty scene at the window's corner
+        assert!(drawn(vec![float(Some(none), part, (0, 0))]).is_empty());
+        assert!(drawn(Vec::new()).is_empty());
+    })
+    .unwrap();
+}
+
 /// The raster thread's `Unit::Gpu` arm (lavapipe in the check image): with `render.gpu = always` and the device awake,
 /// a change is drawn on the GPU, and its pixels are the CPU's.
 #[test]

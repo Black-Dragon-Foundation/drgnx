@@ -261,6 +261,18 @@ impl Documents {
             .insert(window, Wanted::Field(group.to_owned()));
     }
 
+    /// The field of group GROUP takes window WINDOW's focus now, without the wait for a frame; false when it is not there.
+    pub fn focus_field_now(&mut self, window: u64, group: &str) -> bool {
+        let shown = self.instances.iter().flatten();
+        let shown = shown.filter(|x| x.at.window == window);
+        let field = shown.flat_map(|x| self.tree.subtree(x.root)).find(|b| {
+            self.tree.get(*b).is_some_and(|n| {
+                matches!(n.kind, Kind::Input { .. }) && n.mods.group.as_deref() == Some(group)
+            })
+        });
+        field.is_some_and(|b| self.set_focus(window, b))
+    }
+
     /// Window WINDOW's focus goes to the list of group GROUP, at the first frame in which that list is there (a dock
     /// that was hidden builds it then).
     pub fn want_list(&mut self, window: u64, group: &str) {
@@ -325,6 +337,12 @@ impl Documents {
             .is_none_or(|o| o.instance.0 as usize == i)
     }
 
+    /// Whether the keys of window WINDOW can go to block B ([`Documents::reaches`]).
+    pub(crate) fn is_reached(&self, window: u64, b: BlockId) -> bool {
+        let of = self.tree.get(b).map(|n| n.key.instance.0 as usize);
+        of.is_some_and(|i| self.reaches(window, i))
+    }
+
     /// Whether window WINDOW's focus is a text field: a typed character is its text, whatever else the character would do.
     pub fn text_focused(&self, window: u64) -> bool {
         self.focused(window)
@@ -370,7 +388,7 @@ impl Documents {
         match self.tree.get(b).and_then(|n| n.mods.control) {
             Some(Control::Part(_)) => return false,
             Some(Control::Choice) => return true,
-            Some(Control::Switch(_)) | None => {}
+            Some(Control::Switch(_) | Control::Mark(_) | Control::Check(_)) | None => {}
         }
         // the row of an item is its list's, and what stands in it too: Tab stops at the list, and Enter there runs what the
         // selected item does

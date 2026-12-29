@@ -17,6 +17,7 @@ use tafl::{List, Rd, State};
 
 use super::rows::Filter;
 use crate::models::Keep;
+use crate::parts::{ENTER, SIDE, foot_row, heading, out, rule};
 
 /// From here on the filters are not behind a button.
 const CHOICES: f32 = 420.0;
@@ -32,17 +33,10 @@ const LINES: f32 = 52.0;
 const ORIGIN: f32 = 176.0;
 const ORIGIN_MOST: f32 = 118.0;
 const TIME: f32 = 34.0;
-/// The room at the sides of the parts under the list, the height of a heading, of the foot, and the width of the switch's
-/// words.
-const SIDE: f32 = 14.0;
-const HEADING: f32 = 28.0;
-const FOOT: f32 = 46.0;
+/// The width of the switch's words.
 const SWITCH: f32 = 530.0;
 /// The room of a blank in a small text.
 const WORD_GAP: f32 = 3.0;
-
-/// The key that a button shows for Enter.
-pub(super) const ENTER: &str = "\u{21b5}";
 
 tafl::model! {
     /// A row as it is drawn.
@@ -64,6 +58,8 @@ tafl::model! {
         pub time: String,
         /// What a screen reader says for it.
         pub says: String,
+        /// The box of its mark: 0 is an empty one, else its number; or one of the two constants below.
+        pub mark: u64,
     }
 }
 
@@ -75,6 +71,8 @@ tafl::model! {
         /// Why the list has no row (empty: it has rows), and what the user can know about that.
         pub none: String,
         pub none_more: String,
+        /// The History may have what the search does not find.
+        pub look_in: bool,
         /// The place of the filter in [`Filter::ALL`], and whether only this project shows.
         pub filter: u64,
         pub here: bool,
@@ -94,13 +92,17 @@ tafl::model! {
         pub place: bool,
         /// What the user has to know about the piece before a paste.
         pub note: String,
+        /// The note says that a history has the text: it can be deleted there too.
+        pub everywhere: bool,
         /// The button that does the first thing: its words, its command, and whether it does nothing now.
         pub act: String,
         pub act_cmd: &'static str,
         pub act_off: bool,
-        pub delete_off: bool,
-        /// The question before a pinned piece goes (empty: there is none).
+        /// No piece is selected, or its text is not kept.
+        pub no_text: bool,
+        /// The question before a pinned piece goes, or before all pieces go (empty: there is none).
         pub asks: String,
+        pub asks_all: bool,
         /// The newest copy of other programs is taken when the user comes back.
         pub outside: bool,
         /// What the desktop lets drgnx see.
@@ -115,7 +117,31 @@ tafl::model! {
         pub place_key: String,
         pub delete_key: String,
         pub back_key: String,
+        /// The foot of the small list: the last paste can be replaced, the lines get the indent of the place, the list only
+        /// shows where the user is, and the keys.
+        pub replace: bool,
+        pub indent: bool,
+        pub passive: bool,
+        pub older_key: String,
+        pub indent_key: String,
+        pub replace_key: String,
+        /// The key of the first button, and the keys of the edit and the pin.
+        pub act_key: String,
+        pub edit_key: String,
+        pub pin_key: String,
+        /// The selected piece is pinned; some piece has a mark; the user edits the text; the user gives a name.
+        pub pinned: bool,
+        pub has_marks: bool,
+        pub editing: bool,
+        pub naming: bool,
     }
+}
+
+impl PieceRow {
+    /// The `mark` while no row has a mark.
+    pub(super) const NO_BOXES: u64 = u64::MAX;
+    /// The `mark` of a row that cannot have one, beside rows that have a box.
+    pub(super) const NO_BOX: u64 = u64::MAX - 1;
 }
 
 tafl::model! {
@@ -134,7 +160,7 @@ impl Ranged for Mark {
 
 impl mynd::Present for PieceRow {
     fn present(ui: &mut Ui, it: Obj<Self>) {
-        piece_row(ui, it, false);
+        piece_row(ui, it, Ends::Short);
     }
 
     fn commands(c: &mut mynd::Commands<Self>) {
@@ -151,6 +177,8 @@ pub(super) struct Core {
     pub marks: List<Mark>,
     /// The text of the search field.
     pub words: State<String>,
+    /// The text of the field for a name.
+    pub name: State<String>,
     /// The view of the text of the piece.
     pub text: Rc<Cell<Option<Obj<ViewModel>>>>,
 }
@@ -173,6 +201,11 @@ pub(super) fn alone(tab: u64) -> String {
 /// The tag of the buttons of the foot.
 pub(super) fn button(tab: u64) -> String {
     format!("clipboard:{tab}:button")
+}
+
+/// The tag and the group of the field for a name.
+pub(super) fn name(tab: u64) -> String {
+    format!("clipboard:{tab}:name")
 }
 
 /// The view of tab TAB, as the document NAME.
@@ -198,23 +231,30 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                             .role(Role::Status)
                             .width(Size::Fill(1.0))
                             .wrap();
+                        ui.when(
+                            move |r| p.everywhere(r),
+                            move |ui| {
+                                ui.label("Delete it everywhere\u{2026}")
+                                    .style(Style::LinkSmall)
+                                    .press("clipboard.delete-everywhere", None);
+                            },
+                        );
                     })
                     .pad(Pad::xy(SIDE, size::S1))
+                    .gap(Lp(size::S3))
+                    .centre()
                     .width(Size::Fill(1.0));
                 },
             );
+            let core = core.clone();
             ui.when(
                 move |r| !p.empty(r),
                 move |ui| {
                     rule(ui);
+                    let core = core.clone();
                     ui.switch(
-                        move |r| {
-                            let narrow = now.get(r).0 == 0;
-                            (narrow, p.more_open(r), p.asks(r), p.back_key(r))
-                        },
-                        move |ui, (narrow, more, asks, back)| {
-                            foot(ui, p, &button(tab), (*narrow, *more), (asks, back));
-                        },
+                        move |r| (Foot::of(p, r, now.get(r).0 == 0), p.back_key(r)),
+                        move |ui, (what, back)| foot(ui, &core, tab, what, back),
                     );
                 },
             );
@@ -228,13 +268,6 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
         .user_only();
         Ok(())
     });
-}
-
-fn rule(ui: &mut Ui) {
-    ui.row(|_| {})
-        .width(Size::Fill(1.0))
-        .height(Lp(1.0))
-        .fill(T::BorderSubtle);
 }
 
 /// The search, the filters and the projects. WIDE is how many steps of width the tile has; OPEN: the user opened the
@@ -295,23 +328,19 @@ fn head(ui: &mut Ui, p: Obj<Page>, words: State<String>, group: &str, (wide, ope
     .width(Size::Fill(1.0));
 }
 
-/// The word of FILTER on its part.
-fn word(filter: Filter) -> &'static str {
+/// The word of FILTER on its part, and the command that chooses it.
+pub(super) fn part(filter: Filter) -> (&'static str, &'static str) {
     match filter {
-        Filter::All => "All",
-        Filter::Copied => "Copied",
-        Filter::Deleted => "Deleted",
-        Filter::Outside => "From outside",
+        Filter::All => ("clipboard.filter-all", "All"),
+        Filter::Copied => ("clipboard.filter-copied", "Copied"),
+        Filter::Deleted => ("clipboard.filter-deleted", "Deleted"),
+        Filter::Outside => ("clipboard.filter-outside", "From outside"),
+        Filter::Pinned => ("clipboard.filter-pinned", "Pinned"),
     }
 }
 
 fn filters(ui: &mut Ui, p: Obj<Page>, tag: &str) {
-    let parts = [
-        ("clipboard.filter-all", word(Filter::All)),
-        ("clipboard.filter-copied", word(Filter::Copied)),
-        ("clipboard.filter-deleted", word(Filter::Deleted)),
-        ("clipboard.filter-outside", word(Filter::Outside)),
-    ];
+    let parts = Filter::ALL.map(part);
     ui.choice("Filter", &parts, move |r| p.filter(r) as usize)
         .tag(tag);
 }
@@ -331,7 +360,7 @@ fn filter_button(ui: &mut Ui, p: Obj<Page>, tag: &str) {
     ui.switch(
         move |r| (p.filter(r), p.here(r), p.filters_open(r)),
         move |ui, (at, here, open)| {
-            let on = word(Filter::ALL[*at as usize % Filter::ALL.len()]);
+            let on = part(Filter::ALL[*at as usize % Filter::ALL.len()]).1;
             let on = if *here {
                 format!("{on}, this project")
             } else {
@@ -459,7 +488,8 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
                 let (group, tag) = (tag(tab), if below { list(tab) } else { alone(tab) });
                 let rows = core.rows;
                 ui.column(move |ui| {
-                    ui.list(rows, move |ui, it| piece_row(ui, it, columns))
+                    let shows = if columns { Ends::Columns } else { Ends::Short };
+                    ui.list(rows, move |ui, it| piece_row(ui, it, shows))
                         .label("Pieces")
                         .group(&group)
                         .tag(&tag)
@@ -484,26 +514,37 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
 }
 
 /// The row IT, with the heading of its group over it when it is the first of one.
-fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+pub(super) fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, shows: Ends) {
     ui.column(move |ui| {
         ui.when(
             move |r| !it.heading(r).is_empty(),
-            move |ui| {
-                ui.row(move |ui| {
-                    ui.text(move |r| it.heading(r)).style(Style::Group);
-                })
-                .pad(Pad::xy(SIDE, 0.0))
-                .height(Lp(HEADING))
-                .centre();
-            },
+            move |ui| heading(ui, move |r| it.heading(r)),
         );
         ui.row(move |ui| {
             ui.item_row(
                 move |r| it.says(r),
                 move |ui| {
                     ui.switch(
-                        move |r| (it.icon(r), it.named(r), it.gone(r), it.marks(r).0),
-                        move |ui, (icon, named, gone, marks)| {
+                        move |r| {
+                            (
+                                it.icon(r),
+                                it.named(r),
+                                it.gone(r),
+                                it.marks(r).0,
+                                it.mark(r),
+                            )
+                        },
+                        move |ui, (icon, named, gone, marks, mark)| {
+                            match *mark {
+                                PieceRow::NO_BOXES => {}
+                                PieceRow::NO_BOX => {
+                                    ui.row(|_| {}).width(Lp(size::MARK));
+                                }
+                                n => {
+                                    let n = (n > 0).then_some(n as usize);
+                                    ui.mark_box(n, "clipboard.mark", Some(it.erase()));
+                                }
+                            }
                             let icon = *icon;
                             ui.icon(move |_| mynd::Icon(icon))
                                 .width(Lp(size::CHEVRON))
@@ -522,7 +563,7 @@ fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
                             }
                         },
                     );
-                    ui.when(move |r| !it.gone(r), move |ui| ends(ui, it, columns));
+                    ui.when(move |r| !it.gone(r), move |ui| ends(ui, it, shows));
                 },
             )
             .width(Size::Fill(1.0))
@@ -535,8 +576,18 @@ fn piece_row(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     .width(Size::Fill(1.0));
 }
 
-/// How many lines, from where and when. Without columns, what is empty takes no room.
-fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
+/// What stands at the right end of a row.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ends {
+    /// How many lines, from where and when, each in its column.
+    Columns,
+    /// The same with no columns: what is empty takes no room.
+    Lines,
+    /// From where and when.
+    Short,
+}
+
+fn ends(ui: &mut Ui, it: Obj<PieceRow>, shows: Ends) {
     let origin = move |ui: &mut Ui, width: Option<f32>| {
         let mut b = ui.text(move |r| it.origin(r));
         b.style(Style::Small).strong_selected().cut();
@@ -554,7 +605,7 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
         })
         .width(Lp(TIME));
     };
-    if columns {
+    if shows == Ends::Columns {
         ui.text(move |r| it.lines(r))
             .style(Style::Small)
             .strong_selected()
@@ -562,6 +613,14 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
         origin(ui, Some(ORIGIN));
         time(ui);
     } else {
+        ui.when(
+            move |r| shows == Ends::Lines && !it.lines(r).is_empty(),
+            move |ui| {
+                ui.text(move |r| it.lines(r))
+                    .style(Style::Small)
+                    .strong_selected();
+            },
+        );
         ui.switch(
             move |r| (!it.origin(r).is_empty(), it.long(r)),
             move |ui, (shows, long)| {
@@ -574,7 +633,8 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, columns: bool) {
     }
 }
 
-/// The text of the piece and where it is from. BELOW the list it is as high as its lines, else it takes what there is.
+/// The text of the piece and where it is from. BELOW the list it is as high as its lines, else it takes what there is. When
+/// the user edits it, a ring shows that it takes keys.
 fn text(ui: &mut Ui, core: &Core, below: bool) {
     let (p, marks, view) = (core.page, core.marks, core.text.clone());
     ui.switch(
@@ -584,9 +644,10 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
                 p.text_rows(r),
                 p.line_high(r),
                 p.first_line(r),
+                p.editing(r),
             )
         },
-        move |ui, (no, rows, line, first)| {
+        move |ui, (no, rows, line, first, editing)| {
             let view = view.get().filter(|_| *no != 0);
             if below && view.is_some() {
                 rule(ui);
@@ -596,32 +657,34 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
             } else {
                 Size::Fill(1.0)
             };
-            let first = *first as usize;
+            let (first, editing) = (*first as usize, *editing);
+            let ring = !below || editing;
             if let Some(v) = view {
                 let text = move |ui: &mut Ui| {
-                    ui.view(v)
-                        .read_only()
-                        .line_numbers_from(first)
-                        .decorate(marks, Deco::Match)
+                    let mut b = ui.view(v).line_numbers_from(first);
+                    if !editing {
+                        b = b.read_only();
+                    }
+                    b.decorate(marks, Deco::Match)
                         .label("Text of the piece")
                         .width(Size::Fill(1.0))
                         .height(high);
                 };
                 let mut b = ui.column(move |ui| {
-                    if below {
+                    if !ring {
                         text(ui);
                         return;
                     }
-                    // alone on the page, the text shows by its ring that it has the keys
+                    // the text shows by its ring that it has the keys
                     ui.column(text)
                         .pad(Pad::xy(2.0, 2.0))
                         .ring(T::BorderSubtle)
                         .round(T::RBtn)
                         .focus_within()
                         .width(Size::Fill(1.0))
-                        .height(Size::Fill(1.0));
+                        .height(if below { Size::Fit } else { Size::Fill(1.0) });
                 });
-                let side = if below { 0.0 } else { size::S2 };
+                let side = if ring { size::S2 } else { 0.0 };
                 b.pad(Pad {
                     left: side,
                     top: size::S2,
@@ -680,7 +743,7 @@ fn text(ui: &mut Ui, core: &Core, below: bool) {
 }
 
 /// The list has no row for what the user asked.
-fn none(ui: &mut Ui, p: Obj<Page>) {
+pub(super) fn none(ui: &mut Ui, p: Obj<Page>) {
     ui.column(move |ui| {
         ui.spacer();
         for more in [false, true] {
@@ -690,12 +753,26 @@ fn none(ui: &mut Ui, p: Obj<Page>) {
                     .style(Style::Label)
                     .colour(if more { T::Subtle } else { T::Muted })
                     .role(Role::Status)
-                    .cut();
+                    .wrap();
                 ui.spacer();
             })
             .pad(Pad::xy(SIDE, 0.0))
             .width(Size::Fill(1.0));
         }
+        ui.when(
+            move |r| p.look_in(r),
+            |ui| {
+                ui.row(|ui| {
+                    ui.spacer();
+                    ui.command_button("clipboard.look-in-history")
+                        .words("Look in History")
+                        .flat()
+                        .key_hint(ENTER);
+                    ui.spacer();
+                })
+                .width(Size::Fill(1.0));
+            },
+        );
         ui.spacer();
     })
     .gap(Lp(size::S1))
@@ -792,32 +869,89 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
     .gap(Lp(SIDE));
 }
 
-/// The buttons, or the question ASKS with its answers; BACK is the key that answers no.
-fn foot(
-    ui: &mut Ui,
-    p: Obj<Page>,
-    tag: &str,
-    (narrow, more): (bool, bool),
-    (asks, back): (&str, &str),
-) {
-    if !asks.is_empty() {
-        let (asks, back, tag) = (asks.to_owned(), back.to_owned(), tag.to_owned());
-        foot_row(ui, SIDE, move |ui| {
-            ui.label(&asks)
-                .role(Role::Alert)
-                .width(Size::Fill(1.0))
-                .cut();
-            let mut keep = ui.command_button("clipboard.delete-no");
-            keep.words("Keep it").tag(&tag).autofocus();
-            if !back.is_empty() {
-                keep.key_hint(&back);
-            }
-            ui.command_button("clipboard.delete-yes")
-                .words("Delete")
-                .tag(&tag);
-        });
-        return;
+/// What the foot has now.
+#[derive(Clone, PartialEq, Eq, Hash)]
+enum Foot {
+    /// The question before a pinned piece goes, or before all pieces go.
+    Question(String, bool),
+    /// The field for a name.
+    Name,
+    /// The text of the piece is edited.
+    Edit,
+    /// The acts on the piece: in a narrow tile, and with those that show only when the user asks.
+    Acts(bool, bool),
+}
+
+impl Foot {
+    fn of(p: Obj<Page>, r: &Rd, narrow: bool) -> Foot {
+        if !p.asks(r).is_empty() {
+            Foot::Question(p.asks(r), p.asks_all(r))
+        } else if p.naming(r) {
+            Foot::Name
+        } else if p.editing(r) {
+            Foot::Edit
+        } else {
+            Foot::Acts(narrow, p.more_open(r))
+        }
     }
+}
+
+/// The buttons with the TAG, or a question or a field; BACK is the key that goes out of these.
+fn foot(ui: &mut Ui, core: &Core, tab: u64, what: &Foot, back: &str) {
+    let (p, tag) = (core.page, button(tab));
+    match what {
+        Foot::Question(asks, all) => {
+            let (asks, back, all) = (asks.clone(), back.to_owned(), *all);
+            foot_row(ui, SIDE, move |ui| {
+                ui.label(&asks)
+                    .role(Role::Alert)
+                    .width(Size::Fill(1.0))
+                    .cut();
+                let keep = if all { "Keep them" } else { "Keep it" };
+                out(ui, "clipboard.delete-no", keep, &back, &tag).autofocus();
+                ui.command_button("clipboard.delete-yes")
+                    .words("Delete")
+                    .tag(&tag);
+            });
+        }
+        Foot::Name => {
+            let (words, group, back) = (core.name, name(tab), back.to_owned());
+            foot_row(ui, size::S2, move |ui| {
+                ui.field_box(move |ui| name_field(ui, words, &group))
+                    .width(Size::Fill(1.0));
+                out(ui, "clipboard.back", "Cancel", &back, &tag);
+                ui.command_button("clipboard.name-yes")
+                    .words("Save the name")
+                    .primary()
+                    .key_hint(ENTER)
+                    .tag(&tag);
+            });
+        }
+        Foot::Edit => {
+            let back = back.to_owned();
+            foot_row(ui, size::S2, move |ui| {
+                ui.spacer();
+                out(ui, "clipboard.back", "Cancel", &back, &tag);
+                main(ui, p, &tag);
+            });
+        }
+        Foot::Acts(narrow, more) => acts(ui, p, &tag, (*narrow, *more)),
+    }
+}
+
+/// The field with the name of the piece, WORDS.
+pub(super) fn name_field(ui: &mut Ui, words: State<String>, group: &str) {
+    ui.input(words)
+        .label("Name of the piece")
+        .hint("Name")
+        .group(group)
+        .tag(group)
+        .plain()
+        .width(Size::Fill(1.0));
+}
+
+/// The acts on the selected piece.
+fn acts(ui: &mut Ui, p: Obj<Page>, tag: &str, (narrow, more): (bool, bool)) {
     if narrow && more {
         let tag = tag.to_owned();
         foot_row(ui, size::S2, move |ui| {
@@ -832,9 +966,12 @@ fn foot(
                     ui.command_button("clipboard.show-place")
                         .words("Show the place")
                         .flat()
-                        .tag(&of);
+                        .tag(&of)
+                        .drop_order(2);
                 },
             );
+            edit(ui, p, &tag, false);
+            pin(ui, p, &tag, false);
             delete(ui, p, &tag, false);
             ui.spacer();
         });
@@ -849,50 +986,107 @@ fn foot(
                 b.fill(T::Sel).ring(T::Focus).round(T::RBtn).colour(T::Fg);
             }
         } else {
+            let of = tag.clone();
+            ui.switch(
+                move |r| (p.has_marks(r), p.no_text(r)),
+                move |ui, (marks, off)| {
+                    // with a mark, each row has its box
+                    if !marks {
+                        let mut b = ui.command_button("clipboard.mark");
+                        b.words("Mark").flat().key_hint("Space").tag(&of);
+                        b.drop_order(0);
+                        if *off {
+                            b.disabled();
+                        }
+                    }
+                },
+            );
+            edit(ui, p, &tag, true);
+            pin(ui, p, &tag, true);
             delete(ui, p, &tag, true);
             ui.spacer();
         }
-        ui.switch(
-            move |r| (p.act(r), p.act_cmd(r), p.act_off(r)),
-            move |ui, (words, cmd, off)| {
-                let mut b = ui.command_button(cmd);
-                b.words(words).primary().cut().key_hint(ENTER).tag(&tag);
-                if *off {
-                    b.disabled();
-                }
-            },
-        );
+        main(ui, p, &tag);
     });
 }
 
-/// The row of the foot. LEFT is its room at the left: a flat button there has room of its own.
-fn foot_row(ui: &mut Ui, left: f32, f: impl FnOnce(&mut Ui)) {
-    ui.row(f)
-        .pad(Pad {
-            left,
-            top: 0.0,
-            right: SIDE,
-            bottom: 0.0,
-        })
-        .gap(Lp(size::S2))
-        .height(Lp(FOOT))
-        .centre()
-        .width(Size::Fill(1.0));
+/// The button that does the first thing.
+fn main(ui: &mut Ui, p: Obj<Page>, tag: &str) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| (p.act(r), p.act_cmd(r), p.act_off(r), p.act_key(r)),
+        move |ui, (words, cmd, off, key)| {
+            let mut b = ui.command_button(cmd);
+            b.words(words).primary().cut().key_hint(key).tag(&tag);
+            if *off {
+                b.disabled();
+            }
+        },
+    );
+}
+
+/// The flat button CMD with the WORDS and its KEY, which goes at ORDER when there is no room.
+fn flat(
+    ui: &mut Ui,
+    (cmd, words): (&str, &str),
+    key: &str,
+    off: bool,
+    order: Option<u32>,
+    tag: &str,
+) {
+    let mut b = ui.command_button(cmd);
+    b.words(words).flat().tag(tag);
+    if !key.is_empty() {
+        b.key_hint(key);
+    }
+    if let Some(order) = order {
+        b.drop_order(order);
+    }
+    if off {
+        b.disabled();
+    }
+}
+
+fn edit(ui: &mut Ui, p: Obj<Page>, tag: &str, key: bool) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| {
+            (
+                p.no_text(r),
+                if key { p.edit_key(r) } else { String::new() },
+            )
+        },
+        move |ui, (off, key)| {
+            flat(ui, ("clipboard.edit", "Edit"), key, *off, Some(1), &tag);
+        },
+    );
+}
+
+fn pin(ui: &mut Ui, p: Obj<Page>, tag: &str, key: bool) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| {
+            let key = if key { p.pin_key(r) } else { String::new() };
+            (p.no_text(r), key, p.pinned(r))
+        },
+        move |ui, (off, key, pinned)| {
+            let words = if *pinned { "Unpin" } else { "Pin" };
+            flat(ui, ("clipboard.pin", words), key, *off, Some(2), &tag);
+        },
+    );
 }
 
 fn delete(ui: &mut Ui, p: Obj<Page>, tag: &str, key: bool) {
     let tag = tag.to_owned();
     ui.switch(
-        move |r| (p.delete_off(r), p.delete_key(r)),
-        move |ui, (off, keys)| {
-            let mut b = ui.command_button("clipboard.delete");
-            b.words("Delete").flat().tag(&tag);
-            if key && !keys.is_empty() {
-                b.key_hint(keys);
-            }
-            if *off {
-                b.disabled();
-            }
+        move |r| {
+            (
+                p.no_text(r),
+                if key { p.delete_key(r) } else { String::new() },
+            )
+        },
+        move |ui, (off, key)| {
+            flat(ui, ("clipboard.delete", "Delete"), key, *off, None, &tag);
         },
     );
 }

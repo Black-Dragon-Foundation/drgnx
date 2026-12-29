@@ -55,7 +55,7 @@ const SAVES_WITH_NO_TEXT: u32 = 32;
 /// Gives the bytes of a text, off the thread that asks for them.
 pub type TextOf = Box<dyn FnOnce() -> villa::Result<Vec<u8>> + Send>;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -158,6 +158,16 @@ pub enum Keep {
     Nothing,
     /// Nobody could say which: no text is written, and nothing is removed.
     NotKnown,
+}
+
+/// What becomes of the text of the user that a journal set aside ([`Unsaved::aside`]) when its history takes the rest
+/// ([`Journal::hand_over`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Aside {
+    /// It is nowhere else, so the journal stays as it is.
+    Stays,
+    /// It goes: the user said so.
+    Goes,
 }
 
 /// A document whose file has all of its text ([`Journal::settle`]).
@@ -265,6 +275,9 @@ pub fn doc_id_of(path: &Path) -> DocId {
     }
     DocId(h)
 }
+
+/// What the name of the folder of a journal that was moved out of the way has after the document's id.
+const DAMAGED: &str = ".damaged-";
 
 fn doc_dir(root: &Path, doc: DocId) -> PathBuf {
     root.join(format!("{:016x}", doc.0))
@@ -938,18 +951,37 @@ impl Journal {
         if self.is_settled() {
             return Ok(true);
         }
+        let history = crate::history::of_journals(self.root());
         if keep == Keep::Nothing {
-            return self.forget(b, s);
+            if let (Some(history), Some(path)) = (&history, &s.path) {
+                history.forget_file(b, path);
+            }
+            return self.forget(b, s, Aside::Stays);
         }
+        // before the next key can end this call: what the history must not keep of this save
+        if let (Some(history), Some(path), true) = (&history, &s.path, s.saved) {
+            history.saved(path);
+        }
+        let mut s = s;
+        let mut secret = false;
         {
             let _turn = self.step.enter(b);
             if !s.saved || self.went_on(&s) {
                 return Ok(false);
             }
+            if history.is_some() {
+                let text = (s.text)()?;
+                secret = stig::secret::content(&text);
+                s.text = Box::new(move || Ok(text));
+            }
             self.worth_its_bytes(s)?;
         }
-        self.retire(b, taken)?;
+        self.retire_as(b, taken, secret)?;
         Ok(true)
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
     }
 
     /// Whether the journal got another event since `s` was taken.
@@ -975,11 +1007,11 @@ impl Journal {
 
     /// The journal holds none of the document's text any more: a new segment that only names the file and its hash is on
     /// the disk first, and then the others go, so a crash between leaves more text and never less. False when an edit came
-    /// since, or when some text of the user was set aside: it is nowhere else. The turn is held only to queue the records,
-    /// so no key press waits for the disk.
-    fn forget(&self, b: &saman::Blocking, s: Settled) -> villa::Result<bool> {
+    /// since, or when some text of the user was set aside and `aside` keeps it: it is nowhere else. The turn is held only to
+    /// queue the records, so no key press waits for the disk.
+    fn forget(&self, b: &saman::Blocking, s: Settled, aside: Aside) -> villa::Result<bool> {
         self.sync(b)?;
-        if !Fold::read(b, &self.dir)?.out.aside.is_empty() {
+        if self.keeps_aside(b, aside)? {
             return Ok(false);
         }
         let (seg, num) = {
@@ -1037,6 +1069,29 @@ impl Journal {
         file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
         nothing: &dyn Fn(&Unsaved) -> bool,
     ) -> villa::Result<bool> {
+        Journal::left_bare(b, (root, doc), file_has, nothing, None)
+    }
+
+    /// [`Journal::hand_over`] for the journal of `doc` that nobody has open, as [`Journal::forget_left`]: the history
+    /// takes the saved changes first.
+    pub fn hand_over_left(
+        b: &saman::Blocking,
+        of: (&Path, DocId),
+        file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
+        nothing: &dyn Fn(&Unsaved) -> bool,
+        aside: Aside,
+    ) -> villa::Result<bool> {
+        Journal::left_bare(b, of, file_has, nothing, Some(aside))
+    }
+
+    /// `give`: the history takes the saved changes first.
+    fn left_bare(
+        b: &saman::Blocking,
+        (root, doc): (&Path, DocId),
+        file_has: &dyn Fn(&[u8; 32]) -> villa::Result<bool>,
+        nothing: &dyn Fn(&Unsaved) -> bool,
+        give: Option<Aside>,
+    ) -> villa::Result<bool> {
         let dir = doc_dir(root, doc);
         // what a writer of this process queued before it ended is on the disk, and none opens the journal meanwhile. The
         // syncer takes that turn too, so nothing here waits for it
@@ -1052,12 +1107,17 @@ impl Journal {
             Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
             Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
-        let found = Journal::read_unsaved(b, root, doc, file_has)?;
+        let mut found = Journal::read_unsaved(b, root, doc, file_has)?;
+        if give == Some(Aside::Goes) {
+            found.aside.clear();
+        }
         let last = segments_in(b, &dir)?.last().copied();
         let (Some(hash), Some(last)) = (found.base, last) else {
             return Ok(false);
         };
-        if !nothing(&found) {
+        if !nothing(&found)
+            || give.is_some() && !handed_over(b, &dir, found.path.clone(), |_| true)?
+        {
             return Ok(false);
         }
         let s = Settled {
@@ -1225,12 +1285,7 @@ impl Journal {
             Segment::reader(b, &dir, &seg_name(num), 0)
                 .tolerant()
                 .map_while(Result::ok)
-                .find_map(|(_, record)| match record {
-                    Record::Base { path, .. } | Record::Text { path, .. } => path,
-                    Record::Whole(w) => w.path,
-                    Record::Disk(d) => d.path,
-                    _ => None,
-                })
+                .find_map(|(_, record)| path_in(&record))
         })
     }
 
@@ -1247,7 +1302,7 @@ impl Journal {
         if lock.try_lock().is_err() {
             return Err(used());
         }
-        let name = |n: u32| root.join(format!("{:016x}.damaged-{n}", doc.0));
+        let name = |n: u32| root.join(format!("{:016x}{DAMAGED}{n}", doc.0));
         let to = (1..)
             .map(name)
             .find(|p| !eitri::fs::present(b, p))
@@ -1298,7 +1353,20 @@ impl Journal {
     /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those
     /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
     /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
+    ///
+    /// With a history owner for these journals ([`crate::history`]), a segment goes only when the owner says that its
+    /// records are on the disk.
     pub fn retire(&self, b: &saman::Blocking, taken: JournalPos) -> villa::Result<u32> {
+        self.retire_as(b, taken, false)
+    }
+
+    /// `secret`: the saved text holds a secret, so the history takes nothing of it.
+    fn retire_as(
+        &self,
+        b: &saman::Blocking,
+        taken: JournalPos,
+        secret: bool,
+    ) -> villa::Result<u32> {
         // the records are read from the files: what is queued must be on disk first, or the newest save point is missed
         self.sync(b)?;
         let current = saman::lock(&self.cur).num;
@@ -1350,10 +1418,160 @@ impl Journal {
                 }
             }
         }
-        remove_in(b, &self.dir, |num| {
-            num < taken.segment && num < floor.min(needed) && num < current
-        })
+        let goes = |num| num < taken.segment && num < floor.min(needed) && num < current;
+        if let Some(history) = crate::history::of_journals(self.root())
+            && !give(b, &self.dir, &history, fold.out.path.clone(), &goes, secret)?
+        {
+            return Ok(0);
+        }
+        remove_in(b, &self.dir, goes)
     }
+
+    /// The user deletes a text everywhere, and the file has all of the document's text: the history takes the saved
+    /// changes, and then the journal holds none of the document's text, as for a private file. False when an edit came
+    /// since `s`, when text of the user was set aside and `aside` keeps it, or when the history did not take the changes.
+    pub fn hand_over(&self, b: &saman::Blocking, s: Settled, aside: Aside) -> villa::Result<bool> {
+        self.sync(b)?;
+        Ok(handed_over(b, &self.dir, s.path.clone(), |_| true)? && self.forget(b, s, aside)?)
+    }
+
+    /// [`Journal::hand_over`] for a document with unsaved text, after [`Journal::start_again`]: only the segments
+    /// before the text that the journal started again with go.
+    pub fn hand_over_older(&self, b: &saman::Blocking, aside: Aside) -> villa::Result<bool> {
+        self.sync(b)?;
+        let (num, path) = {
+            let cur = saman::lock(&self.cur);
+            (cur.num, cur.path.clone())
+        };
+        let older = |n| n < num;
+        if self.keeps_aside(b, aside)? || !handed_over(b, &self.dir, path, older)? {
+            return Ok(false);
+        }
+        remove_in(b, &self.dir, older)?;
+        Ok(true)
+    }
+
+    /// Whether text of the user was set aside, and `aside` keeps it.
+    fn keeps_aside(&self, b: &saman::Blocking, aside: Aside) -> villa::Result<bool> {
+        Ok(aside == Aside::Stays && !Fold::read(b, &self.dir)?.out.aside.is_empty())
+    }
+
+    /// Removes the damaged journal in `folder`, one that [`Journal::set_aside`] moved out of the way. Only the user asks
+    /// for it. Another folder is refused.
+    pub fn remove_damaged(b: &saman::Blocking, root: &Path, folder: &Path) -> villa::Result<()> {
+        if !damaged(b, root).iter().any(|f| f == folder) {
+            return Err(villa::Error::invalid(format!(
+                "{} is no damaged journal",
+                folder.display()
+            )));
+        }
+        eitri::fs::remove_dir_all(b, folder)?;
+        eitri::sync::dir(b, root)?;
+        Ok(())
+    }
+}
+
+/// The history that takes from the journals beside `dir`, when there is one, has the saved changes of the segments that
+/// `goes` picks. False when it did not take them.
+fn handed_over(
+    b: &saman::Blocking,
+    dir: &Path,
+    path: Option<PathBuf>,
+    goes: impl Fn(u32) -> bool,
+) -> villa::Result<bool> {
+    match crate::history::of_journals(dir.parent().unwrap_or(dir)) {
+        Some(history) => give(b, dir, &history, path, &goes, false),
+        None => Ok(true),
+    }
+}
+
+/// Gives `history` the committed entries of the segments in `dir` that `goes` picks, as those of the file `path`. False
+/// when they are not on the disk there.
+fn give(
+    b: &saman::Blocking,
+    dir: &Path,
+    history: &crate::history::History,
+    path: Option<PathBuf>,
+    goes: &impl Fn(u32) -> bool,
+    secret: bool,
+) -> villa::Result<bool> {
+    let mut committed = crate::history::Committed::default();
+    let mut some = false;
+    for num in segments_in(b, dir)? {
+        // those that stay too: the save of a step can be there
+        for item in Segment::reader(b, dir, &seg_name(num), 0) {
+            some |= goes(num);
+            committed.take(item?.1, goes(num));
+        }
+    }
+    if !some {
+        return Ok(true);
+    }
+    let doc = dir.file_name().unwrap_or_default();
+    Ok(history.take(
+        b,
+        crate::history::Take {
+            doc: doc.to_string_lossy().into_owned(),
+            path,
+            entries: committed.done(),
+            secret,
+        },
+    ))
+}
+
+/// The records of the journal of `doc` under `root`, in order, of the segments that `which` picks.
+pub(crate) fn records_of(
+    b: &saman::Blocking,
+    root: &Path,
+    doc: DocId,
+    which: impl Fn(u32) -> bool,
+) -> villa::Result<Vec<Record>> {
+    let dir = doc_dir(root, doc);
+    let mut records = Vec::new();
+    for num in segments_in(b, &dir)?.into_iter().filter(|n| which(*n)) {
+        for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
+            records.push(item?.1);
+        }
+    }
+    Ok(records)
+}
+
+/// The folders under `root` of the journals that were moved out of the way ([`Journal::set_aside`]).
+pub(crate) fn damaged(b: &saman::Blocking, root: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = eitri::fs::read_dir(b, root)
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.to_string_lossy().contains(DAMAGED))
+        .collect();
+    out.sort();
+    out
+}
+
+/// The file that a record of a journal names.
+pub(crate) fn path_in(record: &Record) -> Option<PathBuf> {
+    match record {
+        Record::Base { path, .. } | Record::Text { path, .. } => path.clone(),
+        Record::Whole(w) => w.path.clone(),
+        Record::Disk(d) => d.path.clone(),
+        _ => None,
+    }
+}
+
+/// What is left of the journal in `dir`, which cannot be read to its end: its records as far as they can be read, and all
+/// of its bytes.
+pub(crate) fn left_of(b: &saman::Blocking, dir: &Path) -> (Vec<Record>, Vec<u8>) {
+    let (mut records, mut bytes) = (Vec::new(), Vec::new());
+    for num in segments_in(b, dir).unwrap_or_default() {
+        bytes.extend(eitri::fs::read(b, dir.join(seg_name(num))).unwrap_or_default());
+        records.extend(
+            Segment::reader(b, dir, &seg_name(num), 0)
+                .tolerant()
+                .map_while(Result::ok)
+                .map(|(_, record)| record),
+        );
+    }
+    (records, bytes)
 }
 
 /// What a checked read of a journal found: the events, the position after the last record read, and the records it skipped.

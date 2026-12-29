@@ -72,7 +72,7 @@ pub(super) fn taken_text(unsaved: &Unsaved, n: usize) -> villa::Result<Option<Fi
 }
 
 /// Whether the unsaved steps take each other back, also when the file got another text between them.
-fn nothing(unsaved: &Unsaved) -> bool {
+pub(super) fn nothing(unsaved: &Unsaved) -> bool {
     let mut history = History::default();
     each(unsaved, |step| match step {
         Ok(step) => take(&mut history, step, None),
@@ -185,7 +185,7 @@ pub fn unsaved_files(b: &saman::Blocking, root: &Path) -> villa::Result<Kept> {
 }
 
 /// Whether the file `path` has the text with the hash `hash`.
-fn has(b: &saman::Blocking, path: &Path, hash: &[u8; 32]) -> bool {
+pub(super) fn has(b: &saman::Blocking, path: &Path, hash: &[u8; 32]) -> bool {
     eitri::fs::read(b, path).is_ok_and(|now| skra::content_hash(&now) == *hash)
 }
 
@@ -273,6 +273,26 @@ impl Document {
     /// The cursors that the last unsaved step left, for the view that shows the document first after a restart.
     pub fn restored_carets(&self) -> &[Caret] {
         &self.carets
+    }
+
+    /// The undo steps of what was saved of `binding`, from its history: `text` is the hash of the text that they end
+    /// at, which the document has now. A history that cannot be read gives none, and the document opens all the same.
+    fn older(&mut self, b: &saman::Blocking, root: &Path, binding: Option<&Path>, text: [u8; 32]) {
+        let Some(read) = binding.and_then(|p| skra::history::read_for(b, root, p)) else {
+            return;
+        };
+        let Ok((entries, gone)) = read else {
+            return;
+        };
+        let head = self
+            .head
+            .as_ref()
+            .and_then(|h| h.branch.clone().or_else(|| h.commit.clone()));
+        let was_saved = self.saved_node.is_some();
+        self.history = History::older(&entries, gone, text, head.as_deref());
+        if was_saved {
+            self.saved_node = Some(self.history.node());
+        }
     }
 
     /// The document takes the unsaved steps, in order. The journal has them already.
@@ -428,6 +448,9 @@ fn restored(
     };
     if clean {
         let mut d = fresh(now.ok_or_else(gone)?, ro);
+        if let Some(hash) = loaded {
+            d.older(b, root, binding, hash);
+        }
         if !d.read_only() {
             // a folder that cannot be looked at now is looked at when the journal opens
             d.probe = Journal::probe(b, root, id).unwrap_or_default();
@@ -469,9 +492,11 @@ fn restored(
     if loaded.is_some() && d.disk == loaded {
         d.file = file;
     }
+    d.older(b, root, binding, base);
+    let start = d.history.node();
     d.replay(&unsaved)?;
     // every step was taken back, also when the file got another text meanwhile
-    let back = d.history.node() == 0 && taken.is_none()
+    let back = d.history.node() == start && taken.is_none()
         || taken.is_some_and(|file| skra::content_hash_of(d.buffer.rope().chunks()) == file);
     if back && unsaved.aside.is_empty() && !proved && unsaved.over.is_none() {
         // the text is the file's, whatever that is now

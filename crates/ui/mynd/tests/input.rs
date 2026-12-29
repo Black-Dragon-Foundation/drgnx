@@ -560,6 +560,47 @@ fn a_selection_survives_a_resync_by_id() {
     .unwrap();
 }
 
+// Proves: a row that is revealed before the first frame of its list moves the list only when it is out of view, and then it
+// shows whole at the bottom.
+#[test]
+fn a_row_that_is_revealed_before_the_first_frame_is_in_view_and_moves_no_more_than_it_must() {
+    saman::entry(|b2| {
+        for (row, first) in [(0, true), (3, true), (9, true), (30, false), (49, false)] {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let (l, objs) = files(&mut e, 50);
+            let mut docs = Documents::new();
+            docs.present::<File>();
+            let ids = lists(&mut docs, false);
+            let i = docs
+                .open(&mut e, "lists", Args::new().with_list(l), at(400.0, 800.0))
+                .expect("open");
+            let b = ids.borrow()[0];
+            docs.select(b, objs[row].key());
+            docs.reveal_selection(&mut e, 1, "files");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let list = docs.placed(b).expect("the list").rect;
+            let of = |n: usize| {
+                let row = docs.item_block(b, objs[n].key())?;
+                Some(docs.placed(row)?.rect)
+            };
+            let it = of(row).expect("the row");
+            let (top, end) = (it.y.0 - list.y.0, it.y.0 + it.h.0 - list.y.0 - list.h.0);
+            assert!(
+                top > -0.5 && end < 0.5,
+                "row {row} is cut: {it:?} in {list:?}"
+            );
+            if first {
+                let y = of(0).expect("the first row").y.0;
+                assert!((y - list.y.0).abs() < 0.5, "row {row} moved the list");
+            } else {
+                assert!(end.abs() < 0.5, "row {row} is not at the bottom: {end}");
+            }
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_group_shares_one_selection() {
     saman::entry(|b2| {

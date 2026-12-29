@@ -6275,9 +6275,11 @@ dependencies = [
  "eitri",
  "saman",
  "sha2 0.11.1",
+ "stig",
  "stund",
  "vefr",
  "villa",
+ "zstd",
 ]
 
 [[package]]

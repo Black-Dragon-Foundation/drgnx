@@ -8,6 +8,8 @@
 
 mod clipboard;
 mod disk;
+mod forget;
+mod history;
 mod kit;
 mod made;
 mod many;
@@ -23,7 +25,7 @@ use smidja::{FocusTarget, Origin, Region};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
 /// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
@@ -47,8 +49,11 @@ use std::sync::mpsc;
 /// `file-beside` the notice of a text that a save set aside. `file-lose` is a strip that asks once more before a private
 /// file's text goes (`file-lose-secret`: a text with a secret inside). `file-unkept-narrow` and `file-notsaved-narrow`
 /// are the same states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md
-/// names its states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 263] = [
+/// names its states). A `history` scene is the History of a file, or the page of its project (docs/develop/history.md names
+/// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
+/// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
+/// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 318] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -309,6 +314,61 @@ pub const SCENES: [(&str, &str); 263] = [
     ("clipboard-name-dark", "dark"),
     ("clipboard-rtl-dark", "dark"),
     ("clipboard-here-dark", "dark"),
+    ("clipboard-small-dark", "dark"),
+    ("clipboard-small-light", "light"),
+    ("clipboard-small-hc", "high-contrast"),
+    ("clipboard-smalllines-dark", "dark"),
+    ("clipboard-smallreplace-dark", "dark"),
+    ("clipboard-smallwait-dark", "dark"),
+    ("clipboard-smalldeleted-dark", "dark"),
+    ("clipboard-smallpinned-dark", "dark"),
+    ("clipboard-smallasks-dark", "dark"),
+    ("clipboard-smallnohit-dark", "dark"),
+    ("clipboard-smallsearch-light", "light"),
+    ("clipboard-smallindent-dark", "dark"),
+    ("clipboard-smalllow-dark", "dark"),
+    ("clipboard-smallfield-dark", "dark"),
+    ("clipboard-smallyank-dark", "dark"),
+    ("clipboard-marks-light", "light"),
+    ("clipboard-marks-dark", "dark"),
+    ("clipboard-marks-hc", "high-contrast"),
+    ("clipboard-unequal-dark", "dark"),
+    ("clipboard-pinned-dark", "dark"),
+    ("clipboard-naming-dark", "dark"),
+    ("clipboard-edit-dark", "dark"),
+    ("clipboard-narrowedit-dark", "dark"),
+    ("clipboard-smallmarks-dark", "dark"),
+    ("clipboard-smallnaming-dark", "dark"),
+    ("forget-light", "light"),
+    ("forget-dark", "dark"),
+    ("forget-hc", "high-contrast"),
+    ("forget-asks-dark", "dark"),
+    ("forget-looks-dark", "dark"),
+    ("forget-many-dark", "dark"),
+    ("forget-failed-dark", "dark"),
+    ("forget-done-dark", "dark"),
+    ("forget-set-dark", "dark"),
+    ("history-back-dark", "dark"),
+    ("history-back-light", "light"),
+    ("history-back-hc", "high-contrast"),
+    ("history-out-dark", "dark"),
+    ("history-out-light", "light"),
+    ("history-out-hc", "high-contrast"),
+    ("history-tile-dark", "dark"),
+    ("history-more-dark", "dark"),
+    ("history-compare-dark", "dark"),
+    ("history-selection-dark", "dark"),
+    ("history-gap-dark", "dark"),
+    ("history-gone-dark", "dark"),
+    ("history-search-dark", "dark"),
+    ("history-nohit-dark", "dark"),
+    ("history-empty-dark", "dark"),
+    ("history-project-dark", "dark"),
+    ("history-deleted-dark", "dark"),
+    ("history-asks-dark", "dark"),
+    ("history-again-dark", "dark"),
+    ("history-secret-dark", "dark"),
+    ("history-undone-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -336,10 +396,13 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
 
-/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar.
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
+/// that deletes a text is drawn in a small window.
 fn size_of(name: &str) -> (i32, i32) {
     if name.split('-').nth(2) == Some("narrow") {
         (640, SIZE.1)
+    } else if name.starts_with("forget") {
+        (900, 700)
     } else {
         SIZE
     }
@@ -425,9 +488,9 @@ fn theme_named(name: &str) -> villa::Result<Theme> {
         .find(|t| t.name() == full)
         .ok_or_else(|| villa::Error::invalid(format!("There is no theme {name}.")))
 }
-/// The placed blocks of the scene's window: a block's number is its place in the list, its parent is a number too.
-fn boxes(app: &mut App) -> Vec<Value> {
-    let boxes = app.window_boxes(WINDOW);
+
+/// The placed BOXES of a document: a block's number is its place in the list, its parent is a number too.
+fn boxes(boxes: &[mynd::BoxFact]) -> Vec<Value> {
     let number: std::collections::HashMap<mynd::BlockId, usize> =
         boxes.iter().enumerate().map(|(i, x)| (x.id, i)).collect();
     boxes
@@ -518,9 +581,18 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "file", "goto-line", "clipboard", "kit"]
-        .iter()
-        .any(|p| name.starts_with(p));
+    let made_up = [
+        "start",
+        "explorer",
+        "file",
+        "goto-line",
+        "clipboard",
+        "forget",
+        "history",
+        "kit",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p));
     let mut app = if made_up {
         // the state is set by hand: no hub, nothing read from disk
         App::new(b)?
@@ -554,6 +626,12 @@ pub fn render(
     }
     if name.starts_with("clipboard") {
         clipboard::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("history") {
+        history::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("forget") {
+        forget::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {
@@ -684,7 +762,11 @@ pub fn render(
             problems.join("; ")
         )));
     }
-    let layers: Vec<&Committed> = commits.iter().filter_map(|c| c.scene.as_deref()).collect();
+    let placed: Vec<Arc<Committed>> = commits
+        .iter()
+        .filter_map(|c| Some(c.scene.as_ref()?.moved(c.props.pos)))
+        .collect();
+    let layers: Vec<&Committed> = placed.iter().map(|c| &**c).collect();
     let mut backing = Backing::new(size.0, size.1);
     backing.compose_layers(&layers, theme.colour(Token::Gap).to_argb(), None);
     let px = backing.pixels().to_vec();
@@ -713,7 +795,9 @@ pub fn render(
         "palette": app.palette_text(WINDOW),
         // the rows of text that the views drew
         "rows": app.window_rows(WINDOW),
-        "boxes": boxes(&mut app),
+        "boxes": boxes(&app.window_boxes(WINDOW)),
+        // the small list of the clipboard: a document of its own too
+        "small": boxes(&app.small_boxes(WINDOW)),
     });
     Ok(Rendered { size, px, facts })
 }

@@ -248,6 +248,16 @@ command = "edit.paste"
 keys = "ctrl+v"
 when = "fileText"
 
+# the small list of the older pieces, also in a field
+[[bind]]
+command = "edit.paste-older"
+keys = "ctrl+shift+v"
+
+[[bind]]
+command = "edit.paste-indented"
+keys = "ctrl+k ctrl+v"
+when = "fileText"
+
 [[bind]]
 command = "edit.delete-word-backward"
 keys = "ctrl+backspace"
@@ -403,6 +413,16 @@ keys = "shift+enter"
 when = "clipboard"
 
 [[bind]]
+command = "clipboard.replace"
+keys = "alt+r"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.indent"
+keys = "alt+i"
+when = "clipboard"
+
+[[bind]]
 command = "clipboard.copy"
 keys = "ctrl+c"
 when = "clipboard"
@@ -418,6 +438,94 @@ keys = "shift+delete"
 when = "clipboard"
 
 [[bind]]
+command = "clipboard.mark"
+keys = "insert"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.name"
+keys = "f2"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.pin"
+keys = "alt+p"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.edit"
+keys = "ctrl+e"
+when = "clipboard"
+
+[[bind]]
 command = "clipboard.back"
 keys = "escape"
 when = "clipboard"
+
+# The text of a piece that is edited has the keys of a file, and these two.
+[[bind]]
+command = "clipboard.paste"
+keys = "ctrl+enter"
+when = "clipboardEdit"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboardEdit"
+
+# The page that deletes a text.
+[[bind]]
+command = "forget.yes"
+keys = "ctrl+enter"
+when = "forget"
+
+[[bind]]
+command = "forget.back"
+keys = "escape"
+when = "forget"
+
+# The older changes of a file, or of the selected lines. The same keys again go to the next older one.
+[[bind]]
+command = "history.open"
+keys = "ctrl+alt+z"
+
+# The keys in the History, also while its older text has them.
+[[bind]]
+command = "history.older"
+keys = "ctrl+z"
+when = "history"
+
+[[bind]]
+command = "history.newer"
+keys = "ctrl+shift+z"
+when = "history"
+
+[[bind]]
+command = "history.newer"
+keys = "ctrl+y"
+when = "history"
+
+[[bind]]
+command = "history.next-mark"
+keys = "alt+down"
+when = "history"
+
+[[bind]]
+command = "history.previous-mark"
+keys = "alt+up"
+when = "history"
+
+[[bind]]
+command = "history.next-place"
+keys = "f7"
+when = "history"
+
+[[bind]]
+command = "history.previous-place"
+keys = "shift+f7"
+when = "history"
+
+[[bind]]
+command = "history.back"
+keys = "escape"
+when = "history"

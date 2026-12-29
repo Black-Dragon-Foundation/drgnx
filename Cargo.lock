@@ -1614,6 +1614,7 @@ dependencies = [
  "erindi",
  "glitnir",
  "hlidskjalf",
+ "hulda",
  "kvardi",
  "laekr",
  "logi",
@@ -7428,6 +7429,7 @@ dependencies = [
 name = "skjal"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "draugr",
  "eitri",
  "hlidskjalf",
@@ -7463,6 +7465,7 @@ dependencies = [
  "vag",
  "vefr",
  "villa",
+ "zstd",
 ]
 
 [[package]]

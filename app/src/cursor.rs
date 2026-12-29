@@ -56,8 +56,13 @@ impl App {
         if let Some(look) = look {
             return self.look_for(os, view, look);
         }
+        if id == "edit.copy-append" {
+            return self.copy_append(os, view);
+        }
         if id == "edit.copy" {
-            if let Some(tab) = self.tab_of_piece(view) {
+            // while a piece is edited its text is as any other one
+            let piece = self.tab_of_piece(view);
+            if let Some(tab) = piece.filter(|_| self.docs.docs().editable(view).is_err()) {
                 return self.copy_piece(os, tab.0);
             }
             let taken = self.docs.documents().copy_selection(view)?;

@@ -1,7 +1,7 @@
 //! Kept texts: a text of the user that was not saved and that left its window, because the user chose the file's text or
-//! closed the tab of a file that is gone. Each one is a file of its own under `kept/` beside the journals, and drgnx
-//! never deletes one. A text that is back in its document ([`KeptText::came_back`]) has another ending, so no list shows
-//! it any more, and its file stays.
+//! closed the tab of a file that is gone. Each one is a file of its own under `kept/` beside the journals, and only the
+//! user deletes one ([`KeptText::delete`]). A text that is back in its document ([`KeptText::came_back`]) has another
+//! ending, so no list shows it any more, and its file stays.
 //!
 //! A file is two frames (`frame.rs`), so a list reads only the first one: the head (`version | path | git head | why |
 //! time | lines | waits`), then the texts (`base (0, or 1 and its hash and bytes) | text`).
@@ -94,6 +94,15 @@ pub struct KeptList {
     pub unread: Vec<PathBuf>,
 }
 
+/// What [`KeptText::with_text`] found.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct KeptWithText {
+    /// The newest first.
+    pub texts: Vec<(KeptId, KeptHead)>,
+    /// The files that could not be read, and why: they may have the text.
+    pub unread: Vec<(PathBuf, String)>,
+}
+
 fn folder(root: &Path) -> PathBuf {
     root.join("kept")
 }
@@ -178,25 +187,55 @@ impl KeptText {
         list.texts.retain(|(_, head)| head.path == path);
         Ok(list)
     }
+
     pub fn read(b: &saman::Blocking, root: &Path, id: &KeptId) -> villa::Result<KeptText> {
-        let path = file(root, id, KEPT);
-        let bytes = eitri::fs::read(b, &path)?;
-        let read = || {
-            let (head, n) = crate::unframe(&bytes)?;
-            let (texts, _) = crate::unframe(bytes.get(n..)?)?;
-            let what = KeptHead::read(head)?;
-            let mut r = Reader::new(texts);
-            let base = match r.u8()? {
-                0 => None,
-                _ => Some(KeptBase {
-                    hash: r.take(32)?.try_into().ok()?,
-                    text: r.bytes()?,
-                }),
-            };
-            let text = r.bytes()?;
-            Some(KeptText { what, base, text })
+        read_at(b, &file(root, id, KEPT))
+    }
+
+    /// The kept texts under `root` that have `text`, in them or in the text of the file that they were made on; those too
+    /// that are back in their document.
+    pub fn with_text(b: &saman::Blocking, root: &Path, text: &str) -> villa::Result<KeptWithText> {
+        let mut out = KeptWithText::default();
+        let rd = match eitri::fs::read_dir(b, folder(root)) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(out),
+            Err(e) => return Err(e.into()),
         };
-        read().ok_or_else(|| bad(&path))
+        for entry in rd {
+            let path = entry?.path();
+            let is_kept = path.extension().is_some_and(|e| e == KEPT || e == BACK);
+            let Some(name) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .filter(|_| is_kept)
+            else {
+                continue;
+            };
+            match read_at(b, &path) {
+                Ok(kept) => {
+                    let has = |bytes: &[u8]| crate::history::has(bytes, text);
+                    if has(&kept.text) || kept.base.is_some_and(|base| has(&base.text)) {
+                        out.texts.push((KeptId(name.into()), kept.what));
+                    }
+                }
+                Err(e) => out.unread.push((path, e.message().to_owned())),
+            }
+        }
+        out.texts
+            .sort_by(|a, z| (z.1.time_ms, &z.0).cmp(&(a.1.time_ms, &a.0)));
+        Ok(out)
+    }
+
+    /// The kept text `id` goes from the disk, also when it is back in its document. Only the user asks for it.
+    pub fn delete(b: &saman::Blocking, root: &Path, id: &KeptId) -> villa::Result<()> {
+        for ending in [KEPT, BACK] {
+            match eitri::fs::remove_file(b, file(root, id, ending)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        eitri::sync::dir(b, folder(root))?;
+        Ok(())
     }
 
     /// The text `id` is back in its document, whose journal has it on the disk: no list shows it any more.
@@ -237,6 +276,27 @@ fn listed(
         .sort_by(|a, z| (z.1.time_ms, &z.0).cmp(&(a.1.time_ms, &a.0)));
     Ok(out)
 }
+
+fn read_at(b: &saman::Blocking, path: &Path) -> villa::Result<KeptText> {
+    let bytes = eitri::fs::read(b, path)?;
+    let read = || {
+        let (head, n) = crate::unframe(&bytes)?;
+        let (texts, _) = crate::unframe(bytes.get(n..)?)?;
+        let what = KeptHead::read(head)?;
+        let mut r = Reader::new(texts);
+        let base = match r.u8()? {
+            0 => None,
+            _ => Some(KeptBase {
+                hash: r.take(32)?.try_into().ok()?,
+                text: r.bytes()?,
+            }),
+        };
+        let text = r.bytes()?;
+        Some(KeptText { what, base, text })
+    };
+    read().ok_or_else(|| bad(path))
+}
+
 /// The head of the kept text at `path`; none when it is no kept text.
 fn head_of(b: &saman::Blocking, path: &Path) -> villa::Result<Option<KeptHead>> {
     let mut start = Vec::new();

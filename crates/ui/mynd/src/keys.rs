@@ -228,13 +228,14 @@ impl Documents {
     /// Row I of list block B is one the user sees, whole: a row above the view comes to the top edge, a row below it
     /// to the bottom edge.
     pub(crate) fn reveal(&mut self, e: &mut Engine, b: BlockId, i: usize) {
-        let Some(Kind::Each { list, view, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
             return;
         };
-        let (list, view) = (*list, *view);
+        let list = *list;
         let Some(key) = list.key_now(e, i) else {
             return;
         };
+        self.lay.shows.remove(&b);
         let offset = match (self.placed(b), self.lay.heights.get(&b)) {
             (Some(placed), Some(heights)) => {
                 let est = heights.estimate().0.max(1.0);
@@ -263,13 +264,10 @@ impl Documents {
                     return;
                 }
             }
-            // not laid out yet: the rows it will build say what is in view
+            // not laid out yet: the layout knows where the row is when it has the rows
             _ => {
-                let (first, count) = e.peek(view);
-                if i >= first && i < first + count {
-                    return;
-                }
-                0.0
+                self.lay.shows.insert(b, key);
+                return;
             }
         };
         self.scroll_to(

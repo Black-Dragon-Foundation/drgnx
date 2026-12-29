@@ -3,10 +3,15 @@
 //! and no Luau type gives one.
 
 pub(crate) mod act;
+mod change;
+mod closed;
 pub(crate) mod copies;
+mod marks;
 pub mod owner;
 mod page;
 pub mod rows;
+mod small;
+mod small_page;
 mod target;
 pub(crate) mod view;
 

@@ -87,6 +87,37 @@ pub fn text_at(
     run(b, c, None).ok()
 }
 
+/// The blob id of REL at each of NAMES (commits or trees), none where it is no file. The answer must fit in a pipe: the
+/// caller gives some hundred names at most.
+pub fn ids_at(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    names: &[String],
+    rel: &str,
+) -> villa::Result<Vec<Option<String>>> {
+    let mut c = base(git_dir, work_tree);
+    c.args(["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+    let asked: String = names.iter().map(|n| format!("{n}:{rel}\n")).collect();
+    let out = run(b, c, Some(asked.as_bytes()))?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .map(|line| line.strip_suffix(" blob").map(str::to_owned))
+        .collect())
+}
+
+/// The bytes of the blob ID.
+pub fn read(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    id: &str,
+) -> villa::Result<Vec<u8>> {
+    let mut c = base(git_dir, work_tree);
+    c.args(["cat-file", "blob", id]);
+    run(b, c, None)
+}
+
 /// `git blame --porcelain` of REL, of CONTENTS when given (the text of an editor's buffer, read from stdin) in place
 /// of the file's.  An error is git's own message.
 pub fn blame_porcelain(
@@ -103,6 +134,29 @@ pub fn blame_porcelain(
     }
     c.args(["--", rel]);
     run(b, c, contents)
+}
+
+/// The commits of HEAD that changed REL, the newest first: name, time in seconds and subject.
+pub fn log_of(
+    b: &saman::Blocking,
+    git_dir: &Path,
+    work_tree: &Path,
+    rel: &str,
+    limit: u32,
+) -> villa::Result<Vec<(String, u64, String)>> {
+    let mut c = base(git_dir, work_tree);
+    let max = format!("--max-count={limit}");
+    c.args(["log", "--format=%H%x09%ct%x09%s", &max, "--", rel]);
+    let out = run(b, c, None)?;
+    Ok(String::from_utf8_lossy(&out)
+        .lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let sha = parts.next()?.to_owned();
+            let at = parts.next()?.parse().ok()?;
+            Some((sha, at, parts.next().unwrap_or_default().to_owned()))
+        })
+        .collect())
 }
 
 /// REL's content in the index (stage 0), or none when the index does not hold it, with the file's mode.

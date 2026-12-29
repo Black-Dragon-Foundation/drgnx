@@ -79,8 +79,11 @@ and `ui.keycap`.
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
-| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
+| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
+| `mark_box` | 14; a marked one 16 in the same place | The box of a row that can be marked: an empty ring, or the number of the mark on the accent. A click on it runs a command on the row |
+| `check_box` | 14 | The box of a row that is chosen or not: an empty ring, or a check on the accent |
+| `initial` | 16 | The sign of one of several writers: the first letter of its name in a round spot of its colour |
 | `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
@@ -89,7 +92,7 @@ group of rows), `tag` (10.5 px 600: the word on a tag in a text), `state` (14 px
 to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the code font, 11 px 600) and `list-code`
 (the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
 file). `small-code` is the code font at 12 px, and `compare` the code font at 12.5 px on 21 px lines, for a compare view.
-file). `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
+`digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
 code it has no setting of its own. `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on:
 the `button` roles in the accent.
 
@@ -194,7 +197,9 @@ top. Rows below the anchor go down from it, and rows above it go up from it, so 
 change height do not move it. Without an anchor, row 0 is at offset 0. Built rows are measured; the others take
 `Heights`' estimate (the first row measured). When the rows in view are not the ones built, the list writes its new
 window (`set_window`), and the frame syncs and lays out again (at most 4 passes). Only the rows in view and one screen of
-overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block.
+overscan each side are built. `scroll_to(b, anchor)` moves a list; `item_block(b, key)` is a row's block. A row that is
+revealed before the list has a layout (`Layout::shows`) comes into view at the first one, and a row that is in view
+there moves nothing.
 
 **Display items.** Each block's prims have stable ids, `BlockName::item(sub)`: the instance, the block's part number
 and a sub-part. A raised card is its shadow, its surface and its `sh-card-ring` ring; a text is one run; a button is its
@@ -207,7 +212,8 @@ surface and its label or icon; a field is its ring and its value or hint. A card
   the last. `split_scroll(b)` gives both offsets. Each side is clipped to its half.
 - `ui.stack(f)`: its blocks over each other at its top left. `ui.place(at, f)` in it puts F's blocks at the position
   AT computes, on a `Floating` layer of their own whose items are in the layer's own coordinates. A move is the layer's
-  `props.pos` only: no scene, no damage, nothing laid out.
+  `props.pos` only: no scene, no damage, nothing laid out. The raster keeps the layer's scene and paints it at its
+  position; the place that the layer left is painted again too.
 - `ui.canvas(label, draw)`: DRAW draws with a `Pen` (`line`, `rect`, `circle`; each shape takes `.style(token)` and
   `.present(obj)`). The label is required (an assistive technology's name; a canvas is a `Canvas` node). DRAW is a
   formula, so it runs again only when what it read changed. A rectangle and a circle are quads, a line is a
@@ -253,9 +259,11 @@ way. Code: `crates/ui/mynd/src/view/`.
   user's cursors, and changes nothing. Each frame draws it from a copy of the text with the change in it
   (`view/preview.rs`): the document, its journal, another view, a search and a screen reader never see it. The texts
   together take at most half of the view's rows; a longer one says how many lines are left out. The first row has the word
-  "Preview" at its right, and a longer text of that row ends in dots before it. A change of the text at
+  "Preview" at its right, and a longer text of that row ends in dots before it; `number_preview(v)` puts the number of
+  each text after the word, for several marked ones. A change of the text at
   another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
-  text goes in. `end_preview` ends it.
+  text goes in. `end_preview` ends it. `fitted(place, text, parts)` gives the text of each cursor with the indent of its
+  line, for the preview and for the paste.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
   each line split at 255 chars, with their character lengths and the text selection.
 - **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI

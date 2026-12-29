@@ -594,6 +594,13 @@ impl Place {
         std::fs::create_dir_all(&self.kept_dir)?;
         Ok(self.free_kept(&id(text)))
     }
+
+    /// Whether AT is a kept text of this file, by its name.
+    fn has_kept(&self, at: &Path) -> bool {
+        let named = at.file_name().map(OsStrExt::as_bytes);
+        at.parent() == Some(self.kept_dir.as_path())
+            && named.is_some_and(|n| n.starts_with(self.kept_prefix.as_bytes()))
+    }
 }
 
 /// Whether a program has the file at PATH open for writing now, so that a change of the name at PATH would send what it
@@ -606,6 +613,40 @@ pub fn has_writer(path: &Path) -> bool {
 pub fn kept_place(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     let place = Place::of(path, None).map_err(|_| io::Error::other("the path names no file"))?;
     place.keep_name(bytes)
+}
+
+/// The kept texts of the file at PATH that have TEXT, in the order of their names. They are files of the user: only the
+/// user deletes one ([`remove_kept`]).
+pub fn kept_with(path: &Path, text: &str) -> io::Result<Vec<PathBuf>> {
+    let place = Place::of(path, None).map_err(|_| io::Error::other("the path names no file"))?;
+    let entries = match std::fs::read_dir(&place.kept_dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let at = entry?.path();
+        if place.has_kept(&at) && !text.is_empty() {
+            let bytes = std::fs::read(&at)?;
+            if bytes.windows(text.len()).any(|w| w == text.as_bytes()) {
+                out.push(at);
+            }
+        }
+    }
+    out.sort();
+    Ok(out)
+}
+
+/// The kept text at KEPT of the file at PATH goes, as the user asked. A path that is none of its kept texts is refused,
+/// and so is one that a program has open: it would write the text again.
+pub fn remove_kept(b: &Blocking, path: &Path, kept: &Path) -> io::Result<()> {
+    let place = Place::of(path, None).map_err(|_| io::Error::other("the path names no file"))?;
+    if !place.has_kept(kept) {
+        return Err(io::Error::other("this is no kept text of the file"));
+    }
+    let mut open = |_: &[u8], _| Err(io::Error::other("another program can have it open"));
+    dispose(b, kept, &mut |_| true, &mut open).map(|_| ())
 }
 
 /// Whether PATH names a side file of a safe write that is beside its file: a write under way, never a file of the

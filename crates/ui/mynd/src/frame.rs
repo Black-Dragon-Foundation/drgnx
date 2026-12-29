@@ -115,8 +115,9 @@ impl Documents {
         // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
         // entry: it is nowhere until a click or a key moves it
         let over = self.inp.overlay.contains_key(&window);
-        // the view a command sent the keys to ([`Documents::focus_view`]), once its block is there; not under an overlay
-        if !over && let Some(wanted) = self.inp.wanted.get(&window) {
+        // the view, the field or the list a command sent the keys to ([`Documents::focus_view`]), once its block is there;
+        // under an overlay only one that is in it
+        if let Some(wanted) = self.inp.wanted.get(&window) {
             let is = |b: BlockId| {
                 let Some(n) = self.tree.get(b) else {
                     return false;
@@ -139,7 +140,7 @@ impl Documents {
             let built = mine
                 .iter()
                 .flat_map(|r| self.tree.subtree(r.block))
-                .find(|b| is(*b) && self.focusable(*b));
+                .find(|b| is(*b) && self.focusable(*b) && self.is_reached(window, *b));
             if let Some(b) = built {
                 self.choose_block(window, b);
             }
@@ -296,6 +297,7 @@ impl Documents {
         self.lay.runs.retain(|b, _| live(b));
         self.lay.heights.retain(|b, _| live(b));
         self.lay.anchors.retain(|b, _| live(b));
+        self.lay.shows.retain(|b, _| live(b));
         self.lay.placed.retain(|b, _| live(b));
         self.lay.splits.retain(|b, _| live(b));
         self.lay.places.retain(|b, _| live(b));
@@ -378,6 +380,7 @@ impl Documents {
 
     /// Scroll list block B so that A holds (the next frame places its rows from it).
     pub fn scroll_to(&mut self, b: BlockId, a: Anchor) {
+        self.lay.shows.remove(&b);
         self.lay.anchors.insert(b, a);
     }
 

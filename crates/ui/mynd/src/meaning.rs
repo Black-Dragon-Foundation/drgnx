@@ -142,6 +142,7 @@ impl Documents {
                 (Some(Control::Choice), _) => AkRole::RadioGroup,
                 (Some(Control::Part(_)), _) => AkRole::RadioButton,
                 (Some(Control::Switch(_)), _) => AkRole::Switch,
+                (Some(Control::Mark(_) | Control::Check(_)), _) => AkRole::CheckBox,
                 (None, Some(Role::Status)) => AkRole::Status,
                 (None, Some(Role::Heading)) => AkRole::Heading,
                 (None, Some(Role::Toolbar)) => AkRole::Toolbar,
@@ -160,7 +161,10 @@ impl Documents {
             Some(Role::Alert) => node.set_live(Live::Assertive),
             _ => {}
         }
-        if let Some(Control::Part(on) | Control::Switch(on)) = n.mods.control {
+        if let Some(
+            Control::Part(on) | Control::Switch(on) | Control::Mark(on) | Control::Check(on),
+        ) = n.mods.control
+        {
             node.set_toggled(if on { Toggled::True } else { Toggled::False });
         }
         if let Some(key) = &n.mods.keycap {

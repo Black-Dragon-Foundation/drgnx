@@ -26,6 +26,8 @@ pub enum Erase {
     WordForward,
     /// Up to the end of the line; at the end of it, the line ending.
     LineEnd,
+    /// The line of the cursor with its ending, also when a text is selected. The cursor is at the start of the next line.
+    Line,
 }
 
 /// The step that puts the text of PUT (by the cursor's place in the order of the text, and the selection) in place of its
@@ -85,10 +87,11 @@ pub(super) fn with_endings(buf: &Buffer, text: &str) -> String {
 }
 
 /// The step that takes away each of SELS in D, and at one with nothing selected what WHAT says; none when nothing goes.
+/// A whole line goes with a selection too.
 fn erased(d: &Document, sels: &[Sel], what: Erase, how: How) -> Option<Typed> {
     let body = Body::of(d);
     at_each(sels, how, |_, s| {
-        let range = if s.is_empty() {
+        let range = if s.is_empty() || what == Erase::Line {
             body.erased(s.head, what)
         } else {
             s.range()
@@ -96,6 +99,7 @@ fn erased(d: &Document, sels: &[Sel], what: Erase, how: How) -> Option<Typed> {
         (range, String::new())
     })
 }
+
 impl Documents {
     /// One step of the user in view V, as MAKE gives it; then the view shows the cursor.
     pub(super) fn step_view(
@@ -232,6 +236,12 @@ impl Documents {
         Ok(taken)
     }
 
+    /// When the step that the last undo in view V took back was made, when that was before this start.
+    pub fn undone_old(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<u64>> {
+        let n = self.pane(v)?.n;
+        self.text.store.undone_old(n)
+    }
+
     /// Takes back the user's last step in the text of view V, or with REDO brings back the last one that was taken back.
     pub fn undo_text(
         &mut self,
@@ -246,6 +256,30 @@ impl Documents {
             self.stepped(e, v);
         }
         Ok(undone)
+    }
+
+    /// EDITS, each at its place in the text of view V as its version VERSION has it, are one step of the user that is MADE.
+    /// The cursor goes to the start of the first one. False: the text is another one now, and nothing changes.
+    pub fn change_text(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        version: u64,
+        (edits, made): (Vec<Edit>, Made),
+    ) -> villa::Result<bool> {
+        let mut same = false;
+        self.step_view(b, e, v, |d, _| {
+            same = d.buffer().local_version() == version;
+            let at = edits.iter().map(|x| x.at).min().filter(|_| same)?;
+            Some(Typed {
+                edits,
+                after: vec![Sel::caret(at)],
+                how: How::Make,
+                made,
+            })
+        })?;
+        Ok(same)
     }
 
     /// `Refused`, with the reason in words, when the document of view V takes no edit.

@@ -38,6 +38,7 @@ impl Documents {
     pub fn forget_selection(&mut self, group: &str) {
         for b in self.lists_of(group) {
             self.lay.anchors.remove(&b);
+            self.lay.shows.remove(&b);
         }
         let of_group = format!("group {group}\0");
         self.inp
