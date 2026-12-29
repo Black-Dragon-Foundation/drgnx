@@ -8,11 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use forseti::ceiling::{self, Mode};
 use forseti::control::{
-    Action, Ctl, Event, Facts, KeyEstimate, Pressure, Push, Running, StateFrame, Targets, claim,
-    fits, step,
+    Action, Ctl, Event, Facts, KeyEstimate, Pressure, Push, Running, StateFrame, Targets,
+    WhenEmpty, claim, fits, step,
 };
 use forseti::model::{JobId, MachineRole, Priority};
-use forseti::room::{self, Change, Lacks, Offer, Room, Seat, Waiter};
+use forseti::room::{self, Ask, Change, Kept, Lacks, Offer, Room, Seat, Waiter};
 use forseti::sizing::SizingSettings;
 use proptest::prelude::*;
 use proptest::test_runner::{TestCaseError, TestRunner};
@@ -934,6 +934,164 @@ fn a_server_beside_a_passed_job_does_not_keep_it_out_and_an_in_place_job_does() 
         }
         Ok(())
     })());
+}
+
+// The rules one by one: what `step` and `may_start` answer to figures set by hand.
+
+/// The frame of a runner with no job: FREE MiB free now, EMPTY MiB with none of ours, and CEILING.
+fn frame_of(free: i64, empty: i64, ceiling: u64) -> StateFrame {
+    let mut w = World::new(1);
+    w.windows(2).expect("two quiet windows");
+    let mut frame = w.seats()["r0"].frame.clone();
+    frame.free_for_jobs_mib = free;
+    frame.ceiling_mib = ceiling;
+    frame.when_empty = Some(WhenEmpty {
+        free_mib: empty,
+        settled: true,
+    });
+    frame
+}
+
+fn est_of(p95: u64) -> KeyEstimate {
+    World::new(1).job(3, Some(p95), p95, 60, &[0]).est()
+}
+
+/// Whether a job of priority PRIO and 10,000 MiB may start where the room is kept for the job `kept` (priority 3,
+/// 10,000 MiB), beside which `x` of 20,000 MiB started; X_RUNS: it still runs.
+fn asks(frame: &StateFrame, prio: u8, x_runs: bool) -> bool {
+    let x = JobId("x".into());
+    let room = Room {
+        kept: Some(Kept {
+            job: JobId("kept".into()),
+            priority: Priority::P3,
+            claim: claim(&est_of(10_000), 0, frame),
+            since_s: 1,
+            beside: vec![(x.clone(), claim(&est_of(20_000), 0, frame))],
+        }),
+        passed: BTreeMap::new(),
+    };
+    let est = est_of(10_000);
+    let running = if x_runs { vec![x] } else { vec![] };
+    let ask = Ask {
+        job: &JobId("mine".into()),
+        priority: Priority::from_number(prio),
+        est: &est,
+        min_mib: 0,
+        frame,
+        free_mib: frame.free_for_jobs_mib,
+        running: &running,
+    };
+    room::may_start(Some(&room), ask).is_ok()
+}
+
+/// The claims of the kept job and of the asking one, added.
+fn two_claims(frame: &StateFrame) -> (u64, u64) {
+    let c = claim(&est_of(10_000), 0, frame);
+    (2 * c.need_mib, 2 * c.est_mib)
+}
+
+/// [D] Only a job of a strictly higher priority takes the room of a kept job that leaves it nothing.
+#[test]
+fn only_a_more_important_job_starts_into_the_kept_room() {
+    let frame = frame_of(1_000_000, 1, 1_000_000);
+    assert!(!asks(&frame, 3, false), "the same priority");
+    assert!(!asks(&frame, 4, false), "a lower priority");
+    assert!(asks(&frame, 2, false), "a higher priority");
+}
+
+/// [D] A job beside a kept one leaves the margin of both starts free.
+#[test]
+fn a_job_beside_a_kept_one_leaves_both_margins() {
+    let (need, est) = two_claims(&frame_of(1_000_000, 1, 1_000_000));
+    assert!(est < need, "a start asks for a margin");
+    let at = |empty: u64| asks(&frame_of(1_000_000, empty as i64, 1_000_000), 3, false);
+    assert!(!at(need), "nothing to spare is not enough");
+    assert!(at(need + 1));
+}
+
+/// [D] A job beside a kept one leaves both estimates under the ceiling.
+#[test]
+fn a_job_beside_a_kept_one_stays_under_the_ceiling() {
+    let (_, est) = two_claims(&frame_of(1_000_000, 1, 1_000_000));
+    let at = |ceiling: u64| asks(&frame_of(1_000_000, 1_000_000, ceiling), 3, false);
+    assert!(!at(est - 1));
+    assert!(at(est));
+}
+
+/// [D] The jobs that started beside the kept one count while they run.
+#[test]
+fn the_jobs_beside_a_kept_one_count_while_they_run() {
+    let (need, _) = two_claims(&frame_of(1_000_000, 1, 1_000_000));
+    let frame = frame_of(1_000_000, need as i64 + 1, 1_000_000);
+    assert!(asks(&frame, 3, false), "x has ended");
+    assert!(!asks(&frame, 3, true), "x takes the room");
+}
+
+/// The rooms after a look at NOW_S at runners r0.. with 5,000 MiB free of 30,000, and at JOBS in the queue's order.
+fn rooms_after(
+    before: &BTreeMap<String, Room>,
+    runners: usize,
+    waiters: &[Waiter],
+    now_s: u64,
+) -> BTreeMap<String, Room> {
+    let seats: BTreeMap<String, Seat> = (0..runners)
+        .map(|i| {
+            let seat = Seat {
+                frame: frame_of(5000, 30_000, 30_000),
+                pull_mib: None,
+                running: vec![],
+                in_place: false,
+            };
+            (name(i), seat)
+        })
+        .collect();
+    let event = room::Event::Look {
+        seats: &seats,
+        waiters,
+    };
+    room::step(before, event, now_s).0
+}
+
+fn kept_on<'a>(rooms: &'a BTreeMap<String, Room>, runner: &str) -> Option<&'a str> {
+    rooms[runner].kept.as_ref().map(|k| k.job.0.as_str())
+}
+
+/// Two jobs of 20,000 MiB: `j1` of priority 3 and `j2` of priority PRIO.
+fn two_large(prio: u8, on: &[usize]) -> (Waiter, Waiter) {
+    let mut w = World::new(1);
+    let a = w.job(3, Some(20_000), 20_000, 60, on);
+    let b = w.job(prio, Some(20_000), 20_000, 60, on);
+    (waiter_of(&a), waiter_of(&b))
+}
+
+/// [D] A job of the same priority does not take the room away, also when it is now ahead in the queue.
+#[test]
+fn the_kept_job_goes_before_the_others_of_its_priority() {
+    let (first, later) = two_large(3, &[0]);
+    let rooms = rooms_after(&BTreeMap::new(), 1, std::slice::from_ref(&first), 100);
+    assert_eq!(kept_on(&rooms, "r0"), Some("j1"));
+    let rooms = rooms_after(&rooms, 1, &[later, first], 102);
+    assert_eq!(kept_on(&rooms, "r0"), Some("j1"));
+}
+
+/// [D] A job of a higher priority takes the room at once.
+#[test]
+fn a_more_important_job_takes_the_room_at_once() {
+    let (first, urgent) = two_large(1, &[0]);
+    let rooms = rooms_after(&BTreeMap::new(), 1, std::slice::from_ref(&first), 100);
+    let rooms = rooms_after(&rooms, 1, &[first, urgent], 102);
+    assert_eq!(kept_on(&rooms, "r0"), Some("j2"));
+}
+
+/// [D] A job keeps the room of one runner only: of the one where it ends first.
+#[test]
+fn a_job_keeps_the_room_where_it_ends_first() {
+    let (mut job, _) = two_large(3, &[0, 1]);
+    job.offers[0].end_s = 500.0;
+    job.offers[1].end_s = 100.0;
+    let rooms = rooms_after(&BTreeMap::new(), 2, &[job], 100);
+    assert_eq!(kept_on(&rooms, "r0"), None);
+    assert_eq!(kept_on(&rooms, "r1"), Some("j1"));
 }
 
 /// [D] After a restart of the hub no lower job starts into the room before the first frame, and the job gets it again.
