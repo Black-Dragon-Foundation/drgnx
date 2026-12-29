@@ -29,13 +29,33 @@ One TOML file. Every key is known; a misspelt or unknown key is refused with its
 | `[files]` | `extensions` (no dot), `names`, `shebangs` (regexps on the interpreter's base name), `mode_regexp` |
 | `[[grammars]]` | units keyed by language `name`. Pinned: `repo` (https), `commit` (40 hex), `tree_sha256` (64 hex), `src`; or referenced: `from_pack`. `required = true` must load before the mode is remapped |
 | `[mode]` | `generic = true` (with `indent = [["NODE", N], …]`), or `ts = "MODE"` with `builtin = true` (and `classic = "MODE"`), or `ts = "MODE"` with `package = "PKG"` |
-| `[[servers]]` | `id`, `modes`, `command`, `find`, `install` |
+| `[[servers]]` | a language server: see "Language servers" below |
 | `[format]` | `formatter`, `command`, `standard`, `config_files` |
 | `[hrafn]` | `lang`, `tags`, `chunks`, `docs = { line, block, members, top }`, `sigil`, `helpers` (a closed set: `js-callback-body`, `c-declarator-name`) |
 | `[origin]` | `decls`, ast-grep templates |
 | `[[adapters]]` | debug adapters, the schema of `etc/debug-adapters.toml` |
 | `[inline]` | `functions`, `loops`, `names`, `query` |
 | `[requires]` | `packs`, `packages` |
+
+## Language servers
+
+One `[[servers]]` table for each server. The core names no server: what it must know is here.
+
+| Key | Meaning |
+|---|---|
+| `id` | the server's name; `servers.<id>.*` are the user's settings for it |
+| `languages` | the packs whose files the server answers for |
+| `command`, `find`, `install` | the program, as for an adapter |
+| `ready` | `{ rule = "initialized" }`, `{ rule = "progress" }`, or `{ rule = "notification", method, field, values, failed_field, failed_values }` |
+| `initialize` | `capabilities` (over the service's own) and `options_from`, the key of `settings` sent as `initializationOptions` |
+| `settings` | the server's settings while no code of the project runs; `{folder}` in a string is the server's own folder |
+| `settings_with_project_code` | the settings that go over them when the user allows the project's code |
+| `project_code` | what the server can run of the project, in words. A fetched pack's word is shown as not checked |
+| `needs_project_code` | the server cannot work without that: it starts only where the user allows it |
+| `memory` | the memory that the server is expected to need, in MiB |
+| `reload` | `{ method, files }`: the request that makes the server read the project again |
+
+There is no key for the network: a server never has one.
 
 ## Names
 

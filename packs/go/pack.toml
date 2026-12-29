@@ -58,3 +58,12 @@ type = "go"
 request = "launch"
 mode = "debug"
 program = "${fileDirname}"
+
+[[servers]]
+id = "gopls"
+languages = ["go"]
+command = ["gopls"]
+find = { path = "gopls" }
+ready = { rule = "progress" }
+project_code = "the go command on the project, with its cgo tools"
+memory = 1024

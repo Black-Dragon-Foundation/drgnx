@@ -41,3 +41,24 @@ names = ["identifier"]
 
 [origin]
 decls = ["let {t} = $V;", "let mut {t} = $V;", "let {t}: $TY = $V;"]
+
+[[servers]]
+id = "rust-analyzer"
+languages = ["rust"]
+command = ["rust-analyzer"]
+find = { path = "rust-analyzer" }
+ready = { rule = "notification", method = "experimental/serverStatus", field = "quiescent", values = [true], failed_field = "health", failed_values = ["error"] }
+initialize = { capabilities = { experimental = { serverStatusNotification = true } }, options_from = "rust-analyzer" }
+reload = { method = "rust-analyzer/reloadWorkspace", files = ["Cargo.toml", "Cargo.lock"] }
+project_code = "the build scripts and the procedural macros of the project and of its dependencies"
+memory = 4096
+
+[servers.settings.rust-analyzer]
+checkOnSave = false
+cachePriming = { enable = false }
+cargo = { autoreload = false, buildScripts = { enable = false }, targetDir = "{folder}/target" }
+procMacro = { enable = false, processes = 1 }
+
+[servers.settings_with_project_code.rust-analyzer]
+cargo = { buildScripts = { enable = true } }
+procMacro = { enable = true }

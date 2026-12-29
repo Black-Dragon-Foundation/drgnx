@@ -32,9 +32,13 @@ classic = "elixir-mode"
 
 [[servers]]
 id = "elixir-ls"
-modes = ["elixir-ts-mode", "elixir-mode"]
+languages = ["elixir"]
 command = ["elixir-ls"]
 find = { path = "elixir-ls" }
+ready = { rule = "initialized" }
+project_code = "the build of the project: its macros and its mix tasks"
+needs_project_code = true
+memory = 1024
 
 [format]
 formatter = "mix"

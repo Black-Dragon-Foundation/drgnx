@@ -24,6 +24,9 @@ generic = true
 
 [[servers]]
 id = "sqls"
-modes = ["drgnx-pack-ts-mode"]
+languages = ["sql"]
 command = ["sqls"]
 find = { path = "sqls" }
+ready = { rule = "initialized" }
+project_code = "nothing"
+memory = 256
