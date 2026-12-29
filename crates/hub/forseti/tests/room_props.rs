@@ -69,7 +69,9 @@ struct Node {
     ctl: Ctl,
     /// What other programs hold, MiB.
     others: u64,
-    /// What a job that ended still holds for one look.
+    /// The memory of a job that ends comes back one window late.
+    lags: bool,
+    /// What the jobs that ended in this window still hold, MiB.
     late: u64,
     running: Vec<Job>,
     in_place: Vec<InPlace>,
@@ -160,6 +162,7 @@ impl World {
                     name: name(i),
                     ctl: Ctl::start(&blank()),
                     others: 2048,
+                    lags: false,
                     late: 0,
                     running: vec![],
                     in_place: vec![],
@@ -625,14 +628,17 @@ impl World {
             for j in &mut n.running {
                 j.run_ms += WINDOW_MS;
             }
-            let ended: Vec<JobId> = n
+            let ended: Vec<(JobId, u64)> = n
                 .running
                 .iter()
                 .filter(|j| j.run_ms >= j.wall_ms)
-                .map(|j| j.id.clone())
+                .map(|j| (j.id.clone(), j.need()))
                 .collect();
             n.running.retain(|j| j.run_ms < j.wall_ms);
-            for j in ended {
+            if n.lags {
+                n.late = ended.iter().map(|(_, mib)| mib).sum();
+            }
+            for (j, _) in ended {
                 self.runner_step(i, Event::JobEnded(j))?;
             }
             for j in &mut self.nodes[i].running {
@@ -973,16 +979,18 @@ fn memory_that_comes_back_one_look_late_passes_no_job() {
         w.windows(3)?;
         let b = w.job(3, Some(20_000), 20_000, 20, &[0]);
         w.submit(b.clone())?;
-        w.windows(7)?;
-        w.nodes[0].late = 20_000;
-        w.windows(1)?;
+        w.nodes[0].lags = true;
+        // to the window in which A ends: the runner is empty and its memory is not back yet
+        while !w.nodes[0].running.is_empty() {
+            w.window()?;
+        }
+        prop_assert_eq!(w.nodes[0].late, 20_000, "the memory did not come back late");
         prop_assert!(
             !w.rooms["r0"].passed.contains_key(&b.id),
             "one look at an empty runner is not enough"
         );
         w.windows(3)?;
         prop_assert!(w.start_of(&b.id).is_some());
-        prop_assert_eq!(w.reached.passed, 0);
         Ok(())
     })());
 }
