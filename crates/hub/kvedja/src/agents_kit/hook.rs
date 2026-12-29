@@ -7,8 +7,9 @@
 //! - a markdown file's headings by grep: `outline`;
 //! - a served file read through a pipe, sed/awk/perl on one, a heredoc written into one: Read, Edit, Write;
 //! - exact strings and names stay allowed over docs, kb and plans: that is grep's job there;
-//! - a name or an exact string grepped over code (`deny-name`): `find_usages` or `search`; a count or a file list
-//!   (`-c`, `-l`) stays grep's;
+//! - a name or an exact string grepped over code (`deny-name`), also to count it or to list its files (`-c`, `-l`):
+//!   the one `search` call that answers the same question, its arguments filled in. `-L`, `-v` and a count of every
+//!   line stay grep's;
 //! - a wait by sleep loop and a build on a machine that lets none (`deny-wait`, `deny-build`, [`super::shell`]).
 //!
 //! The command is parsed once and every rule judges it; the refusal of the highest rank wins and the verdict names every
@@ -194,6 +195,19 @@ pub struct Verdict {
     pub why: String,
     /// Every rule that fired on the command, the winner first (refusals by rank, then the relaxed ones).
     pub fired: Vec<String>,
+    /// The options of a refused grep that the call in its place keeps.
+    pub ask: GrepAsk,
+}
+
+/// The options of a grep that the `search` call in its place keeps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GrepAsk {
+    /// `count` (`-c`) or `files` (`-l`); none: the lines.
+    pub answer: Option<&'static str>,
+    /// `-i`.
+    pub ignore_case: bool,
+    /// `-w`.
+    pub word: bool,
 }
 
 impl Verdict {
@@ -487,8 +501,9 @@ struct Grep {
     paths: Vec<String>,
     context: bool,
     from_file: bool,
-    /// The grep only counts or lists files (`-c`, `-l`, `-L`).
-    listing: bool,
+    ask: GrepAsk,
+    /// The grep asks what no `code` call answers: the files without a match (`-L`), the lines without one (`-v`).
+    no_call: bool,
 }
 
 /// The options of grep, rg and git grep that take the next word.
@@ -564,7 +579,8 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
         return None;
     }
     let (mut pats, mut rest) = (Vec::new(), Vec::new());
-    let (mut from_file, mut context, mut listing) = (false, false, false);
+    let (mut from_file, mut context, mut no_call) = (false, false, false);
+    let mut ask = GrepAsk::default();
     let mut i = 0;
     while i < a.len() {
         let t = a[i].as_str();
@@ -573,13 +589,21 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
             break;
         }
         if t.starts_with('-') && t != "-" {
-            if ["--count", "--files-with-matches", "--files-without-match"].contains(&t)
-                || (!t.starts_with("--")
-                    && !SHORT_COUNT.is_match(t)
-                    && t[1..].chars().any(|c| "clL".contains(c)))
-            {
-                listing = true;
+            let short = !t.starts_with("--") && !SHORT_COUNT.is_match(t);
+            let has = |c: char| short && t[1..].contains(c);
+            if t == "--count" || has('c') {
+                ask.answer = Some("count");
             }
+            if t == "--files-with-matches" || has('l') {
+                ask.answer = Some("files");
+            }
+            ask.ignore_case = ask.ignore_case || t == "--ignore-case" || has('i');
+            ask.word = ask.word || t == "--word-regexp" || has('w');
+            no_call = no_call
+                || t == "--files-without-match"
+                || t == "--invert-match"
+                || has('L')
+                || has('v');
             if (t == "-e" || t == "--regexp") && i + 1 < a.len() {
                 pats.push(a[i + 1].clone());
                 i += 2;
@@ -649,7 +673,8 @@ fn parse_grep(argv: &[String], d: &str, cx: &Context) -> Option<Grep> {
         paths,
         context,
         from_file,
-        listing,
+        ask,
+        no_call,
     })
 }
 
@@ -790,25 +815,38 @@ fn judge_grep(g: &Grep, cx: &Context) -> Verdict {
             .iter()
             .all(|alt| literal(alt, g.dialect))
     });
+    let code = |p: &String| {
+        cx.guarded(p) && !p.ends_with(".md") && cx.root_of(p).is_some_and(|s| cx.holds_code(s))
+    };
     if plain {
-        // over code a name or a string is Hrafn's job too (`find_usages`, `search`); only a count or a file list stays
-        // grep's. Docs, kb and plans keep the exact-string grep.
-        let code = |p: &String| {
-            cx.guarded(p) && !p.ends_with(".md") && cx.root_of(p).is_some_and(|s| cx.holds_code(s))
-        };
-        if !g.listing && g.paths.iter().any(code) {
+        // over code a name or a string, its count and its files are `code`'s job (`search`, `find_usages`); what it
+        // cannot answer stays grep's: the files or lines without a match, and a count of every line. Docs, kb and plans
+        // keep the exact-string grep.
+        let every_line = g.pats.iter().all(|p| p.chars().count() < 2);
+        if !g.no_call && !(every_line && g.ask.answer.is_some()) && g.paths.iter().any(code) {
             return Verdict {
                 names: g
                     .pats
                     .iter()
                     .flat_map(|p| alternatives(p, g.dialect))
                     .collect(),
+                ask: g.ask,
                 ..Verdict::about("deny-name", &g.paths)
             };
         }
         return Verdict::of("allow-literal");
     }
-    Verdict::about("deny-regex", &g.paths)
+    // a pattern over code that `search` takes as a regex
+    let names = match g.dialect {
+        _ if g.no_call || !g.paths.iter().any(code) => Vec::new(),
+        Dialect::Basic => g.pats.iter().map(|p| p.replace("\\|", "|")).collect(),
+        Dialect::Extended | Dialect::Fixed => g.pats.clone(),
+    };
+    Verdict {
+        names,
+        ask: g.ask,
+        ..Verdict::about("deny-regex", &g.paths)
+    }
 }
 
 // ---------------------------------------------------------------- the other rules
@@ -1179,7 +1217,11 @@ fn native_grep(input: &Value, cx: &Context) -> Grep {
     let ti = &input["tool_input"];
     let cwd = input["cwd"].as_str().unwrap_or("/");
     let path = ti["path"].as_str().filter(|p| !p.is_empty()).unwrap_or(cwd);
-    let mode = ti["output_mode"].as_str().unwrap_or("files_with_matches");
+    let answer = match ti["output_mode"].as_str() {
+        Some("content") => None,
+        Some("count") => Some("count"),
+        _ => Some("files"),
+    };
     let lines = |k: &str| ti[k].as_u64().unwrap_or(0) > 0;
     Grep {
         pats: ti["pattern"]
@@ -1190,7 +1232,12 @@ fn native_grep(input: &Value, cx: &Context) -> Grep {
         paths: vec![cx.norm(cwd, path)],
         context: lines("-A") || lines("-B") || lines("-C") || lines("context"),
         from_file: false,
-        listing: mode != "content",
+        ask: GrepAsk {
+            answer,
+            ignore_case: ti["-i"].as_bool().unwrap_or(false),
+            word: false,
+        },
+        no_call: false,
     }
 }
 
@@ -1218,8 +1265,7 @@ fn read_lines(input: &Value) -> Option<String> {
     }
 }
 
-/// The files a native Grep call INPUT searches in content mode (none for a list or a count), or the one a native Read call
-/// reads, as [`command_files`].
+/// The files a native Grep call INPUT searches, or the one a native Read call reads, as [`command_files`].
 pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
     if input["tool_name"].as_str() == Some("Read") {
         return native_read(input, cx)
@@ -1228,9 +1274,6 @@ pub fn grep_files(input: &Value, cx: &Context) -> Vec<String> {
             .collect();
     }
     let g = native_grep(input, cx);
-    if g.listing {
-        return Vec::new();
-    }
     g.paths
         .into_iter()
         .filter(|p| cx.guarded(p) && !unknown(p))
@@ -1316,6 +1359,82 @@ fn jstr(s: &str) -> String {
     json!(s).to_string()
 }
 
+/// PAT as the text that a `search` of mode `text` looks for: without the backslashes of an escaped punctuation mark;
+/// a shell variable, whose value the hook does not know, as `<word>`.
+fn as_text(pat: &str) -> String {
+    if pat.starts_with('$') && pat.len() > 1 {
+        return "<word>".to_owned();
+    }
+    let mut out = String::with_capacity(pat.len());
+    let mut chars = pat.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' || !chars.peek().is_some_and(char::is_ascii_punctuation) {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The one `search` call that answers the grep of the verdict V over its paths, in the checkout at ROOT: REGEX, or text
+/// when no word is anchored.
+fn search_call(
+    cx: &Context,
+    v: &Verdict,
+    regex: bool,
+    root: Option<&Path>,
+    wt: Option<&str>,
+) -> String {
+    let regex = regex
+        || v.names
+            .iter()
+            .any(|n| n.starts_with('^') || (n.ends_with('$') && !n.ends_with("\\$")));
+    let words: Vec<String> = v
+        .names
+        .iter()
+        .map(|n| if regex { n.clone() } else { as_text(n) })
+        .collect();
+    let mut pairs = vec![
+        ("any", json!(words).to_string()),
+        ("mode", jstr(if regex { "regex" } else { "text" })),
+    ];
+    if let Some(a) = v.ask.answer {
+        pairs.push(("answer", jstr(a)));
+    }
+    // grep's case: the search's own is any case for a pattern with no upper-case letter
+    if v.ask.ignore_case {
+        pairs.push(("case", jstr("insensitive")));
+    } else if !words.iter().any(|w| w.chars().any(char::is_uppercase)) {
+        pairs.push(("case", jstr("sensitive")));
+    }
+    if v.ask.word {
+        pairs.push(("word", "true".to_owned()));
+    }
+    let rel: Vec<String> = v
+        .paths
+        .iter()
+        .filter_map(|p| root.and_then(|r| p.strip_prefix(r).ok()))
+        .map(|p| p.display().to_string())
+        .collect();
+    // the root itself keeps to nothing
+    if !rel.iter().any(String::is_empty) {
+        match rel.as_slice() {
+            [] => {}
+            [one] => pairs.push(("path", jstr(one))),
+            several => {
+                // a name with no extension is a folder: everything below it
+                let globs: Vec<String> = several
+                    .iter()
+                    .map(|p| match Path::new(p).extension() {
+                        Some(_) => p.clone(),
+                        None => format!("{}/", p.trim_end_matches('/')),
+                    })
+                    .collect();
+                pairs.push(("include", json!(globs).to_string()));
+            }
+        }
+    }
+    code_call(cx, "search", &args(&pairs, wt))
+}
 /// The served root the verdict's files are about: a worktree first, then a repository, then the project's folder.
 fn target<'a>(v: &Verdict, cx: &'a Context) -> Option<&'a Served> {
     let roots: Vec<&Served> = v
@@ -1399,6 +1518,10 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             "Refused: a document's headings by grep. One call lists them with their line ranges: {}; {read}.",
             code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
         ),
+        "deny-regex" if !v.names.is_empty() => format!(
+            "Refused: a regex search over code. The same question, one call: {}.",
+            search_call(cx, v, true, t.map(|s| s.root.as_path()), wt),
+        ),
         "deny-regex" => format!(
             "Refused: a regex search over {}. Ask {}. grep stays allowed for exact strings and names: -F, plain \
              words, or several as a\\|b.",
@@ -1411,9 +1534,20 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         ),
         "deny-pipe" => format!(
             "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read it with \
-             offset and limit; for its sections use {}; to find something in it, grep the file itself for the \
-             exact string.",
+             offset and limit; for its sections use {}; to find something in it use {}.",
             code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
+            code_call(
+                cx,
+                "search",
+                &args(
+                    &[
+                        ("query", jstr("<the exact string>")),
+                        ("mode", jstr("text")),
+                        ("path", jstr(&rel))
+                    ],
+                    wt
+                )
+            ),
         ),
         "deny-read" => format!(
             "Refused: sed/awk/perl reading a project file. Read it (offset and limit). To change it: {}",
@@ -1442,47 +1576,30 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             format!("Refused: {path} is in your overlay: tx op=commit or tx op=discard first.")
         }
         "deny-name" => {
-            let names: Vec<&str> = v
+            let call = search_call(cx, v, false, t.map(|s| s.root.as_path()), wt);
+            let name = v
                 .names
-                .iter()
-                .map(|n| n.trim_matches(|c| c == '^' || c == '$'))
-                .collect();
-            let plain = !names.is_empty()
-                && names.iter().all(|n| {
-                    IDENT
-                        .find(n)
-                        .is_some_and(|m| m.start() == 0 && m.end() == n.len())
-                });
-            let more = "A count or a file list (grep -c, -l) stays allowed. If Hrafn misses it, report that as a \
-                        Hrafn bug and use grep -l to go on.";
-            if plain {
+                .first()
+                .map_or("", |n| n.trim_matches(|c| c == '^' || c == '$'));
+            let identifier = IDENT
+                .find(name)
+                .is_some_and(|m| m.start() == 0 && m.end() == name.len());
+            let definition = if identifier && v.ask.answer.is_none() {
                 format!(
-                    "Refused: grep over code for a name. Every use, with its line: {}{}; its definition: {}. {more}",
-                    code_call(cx, "usages", &args(&[("name", jstr(names[0]))], wt)),
-                    if names.len() > 1 {
-                        format!(" (one call per name: {})", names.join(", "))
-                    } else {
-                        String::new()
-                    },
+                    " Its definition: {}.",
                     code_call(
                         cx,
                         "symbols",
-                        &args(&[("name", jstr(names[0])), ("match", jstr("exact"))], wt)
-                    ),
+                        &args(&[("name", jstr(name)), ("match", jstr("exact"))], wt)
+                    )
                 )
             } else {
-                format!(
-                    "Refused: grep over code for a string. Ask {} (exact text ranks first). {more}",
-                    code_call(
-                        cx,
-                        "search",
-                        &args(
-                            &[("query", jstr(names.first().copied().unwrap_or_default()))],
-                            wt
-                        )
-                    ),
-                )
-            }
+                String::new()
+            };
+            format!(
+                "Refused: grep over code. The same question, one call: {call}.{definition} If Hrafn misses it, \
+                 report that as a Hrafn bug."
+            )
         }
         "deny-wait" => return wait_message(v, cx),
         "deny-build" => return build_message(v, cx),

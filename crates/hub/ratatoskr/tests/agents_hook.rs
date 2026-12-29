@@ -128,7 +128,7 @@ fn the_org_hooks_cases_judge_as_before() {
         ),
         ("deny-headings", "grep -n '^## ' drgnx/AGENTS.md".into()),
         ("deny-regex", "grep -n 'Test.*runs' drgnx/AGENTS.md".into()),
-        // literals over code: Hrafn's (find_usages for a name, search for a string); a count or a file list stays grep's
+        // literals over code are Hrafn's (`search`), also to count them or to list their files; `-L` stays grep's
         (
             "deny-name",
             format!("cd {W} && git grep -n '\"runners.image\"'"),
@@ -166,16 +166,20 @@ fn the_org_hooks_cases_judge_as_before() {
             format!("cd {W} && grep -n -F 'the hub' crates/hub/x.rs"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && git grep -l -F 'ProjectWatch' -- crates/hub/ratatoskr"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && grep -c -F '1700000000 +0000' test/conformance/search/history-commits.txt"),
         ),
         (
-            "allow-literal",
+            "deny-name",
             format!("cd {W} && grep -rl create_dir_all crates"),
+        ),
+        (
+            "allow-literal",
+            format!("cd {W} && grep -rL create_dir_all crates"),
         ),
         (
             "allow-literal",
@@ -415,7 +419,7 @@ fn the_hook_answers_a_refusal_as_a_deny_and_nothing_else() {
             .contains("symbols")
     );
     for input in [
-        json!({"tool_input": {"command": "grep -c alpha drgnx/x.rs"}, "cwd": ORG}),
+        json!({"tool_input": {"command": "grep -L alpha drgnx/x.rs"}, "cwd": ORG}),
         json!({"tool_input": {}, "cwd": ORG}),
         json!({"cwd": ORG}),
     ] {
@@ -766,41 +770,50 @@ fn the_hook_command_guards_a_repositorys_worktree() {
     .unwrap();
 }
 
-/// Hrafn answers a name or a string over code: the refusal names `find_usages` and `symbols` (a name), or `search` (a
-/// string), with the worktree; a count or a file list and the docs, kb and plans stay grep's.
+/// Hrafn answers a name or a string over code, and its count and its files: the refusal names the one `search` call with
+/// the words, the answer, the paths and the worktree filled in; `-L`, `-v`, a count of every line and the docs, kb and
+/// plans stay grep's.
 #[test]
-fn a_name_over_code_is_refused_with_find_usages_and_a_string_with_search() {
+fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
     let cx = org(&["runners-a3b"]);
     let ask = |cmd: &str| message(&judge(cmd, Path::new(ORG), &cx), &cx);
+    let call =
+        |args: &str| format!("mcp__drgnx__code op=search args={{{args},\"worktree\":\"{W}\"}}");
+    for (cmd, args) in [
+        (
+            "grep -rlF create_dir_all app crates",
+            r#""any":["create_dir_all"],"mode":"text","answer":"files","case":"sensitive","include":["app/","crates/"]"#,
+        ),
+        (
+            "grep -c Frame app/src/frame.rs",
+            r#""any":["Frame"],"mode":"text","answer":"count","path":"app/src/frame.rs""#,
+        ),
+        (
+            "grep -nwi 'alpha\\|beta' app/src/frame.rs",
+            r#""any":["alpha","beta"],"mode":"text","case":"insensitive","word":true,"path":"app/src/frame.rs""#,
+        ),
+        (
+            "grep -rl 'spawn.*timeout' crates",
+            r#""any":["spawn.*timeout"],"mode":"regex","answer":"files","case":"sensitive","path":"crates""#,
+        ),
+    ] {
+        let said = ask(&format!("cd {W} && {cmd}"));
+        assert!(said.contains(&call(args)), "{cmd}: {said}");
+    }
     let name = ask(&format!("cd {W} && grep -rn 'create_dir_all' crates"));
     assert!(
-        name.contains(&format!(
-            "mcp__drgnx__code op=usages args={{\"name\":\"create_dir_all\",\"worktree\":\"{W}\"}}"
-        )) && name.contains(
+        name.contains(
             "mcp__drgnx__code op=symbols args={\"name\":\"create_dir_all\",\"match\":\"exact\""
-        ) && name.contains("grep -c, -l"),
+        ),
         "{name}"
     );
-    let several = ask(&format!("cd {W} && grep -rn 'alpha\\|beta' crates"));
-    assert!(
-        several.contains("op=usages args={\"name\":\"alpha\"")
-            && several.contains("one call per name: alpha, beta"),
-        "{several}"
-    );
-    let text = ask(&format!("cd {W} && grep -rn -F 'not built (' crates"));
-    assert!(
-        text.contains(&format!(
-            "mcp__drgnx__code op=search args={{\"query\":\"not built (\",\"worktree\":\"{W}\"}}"
-        )),
-        "{text}"
-    );
-    for listing in [
-        format!("cd {W} && grep -c create_dir_all crates"),
-        format!("cd {W} && grep -rl create_dir_all crates"),
+    for cmd in [
         format!("cd {W} && grep -rL create_dir_all crates"),
+        format!("cd {W} && grep -v create_dir_all crates/x.rs"),
+        format!("cd {W} && grep -c '' crates/x.rs"),
         format!("cd {W} && grep -n create_dir_all kb/x.md"),
     ] {
-        assert_eq!(rule(&listing, &cx), "allow-literal", "{listing}");
+        assert_eq!(rule(&cmd, &cx), "allow-literal", "{cmd}");
     }
     assert_eq!(rule("grep -rn 'plain words' kb", &cx), "allow-literal");
 }
@@ -1347,27 +1360,34 @@ fn grep_call(tool_input: Value) -> Value {
 }
 
 /// B1, decision 5. The native Grep tool is judged by the rules of the shell's grep: a content search over code is refused
-/// with the call to make, a file list or a count is allowed, a docs search for an exact string is allowed, and a Glob is
+/// with the call to make (also a file list and a count), a docs search for an exact string is allowed, and a Glob is
 /// always allowed (and named in the log).
 #[test]
 fn the_native_grep_is_judged_as_the_shells_grep_and_a_glob_is_allowed() {
     let cx = org(&["runners-a3b"]);
     let crates = format!("{W}/crates");
     let judged = |ti: Value| decide_grep(&grep_call(ti), &cx);
-    // a name over code, in content mode (and in the default `files_with_matches`: a list, allowed)
+    // a name over code, in content mode
     let (v, out) =
         judged(json!({"pattern": "create_dir_all", "path": crates, "output_mode": "content"}));
     assert_eq!(v.rule, "deny-name", "{v:?}");
     let out = out.expect("a refusal prints a deny");
     assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
     assert!(
-        out.contains("mcp__drgnx__code op=usages") && out.contains(W),
+        out.contains("mcp__drgnx__code op=search") && out.contains(W),
         "{out}"
     );
-    for mode in [json!("files_with_matches"), json!("count"), Value::Null] {
+    // the default is a file list; the call asks for the same
+    for (mode, answer) in [
+        (json!("files_with_matches"), "files"),
+        (json!("count"), "count"),
+        (Value::Null, "files"),
+    ] {
         let (v, out) =
             judged(json!({"pattern": "create_dir_all", "path": crates, "output_mode": mode}));
-        assert_eq!((v.rule.as_str(), out), ("allow-literal", None), "{mode}");
+        assert_eq!(v.rule, "deny-name", "{mode}");
+        assert_eq!(v.ask.answer, Some(answer), "{mode}");
+        assert!(out.is_some(), "{mode}");
     }
     // a definition, a body through context lines, a regex
     let (v, _) = judged(json!({"pattern": "fn dial", "path": crates, "output_mode": "content"}));
@@ -1506,9 +1526,9 @@ fn a_file_hrafn_does_not_hold_is_not_refused_and_the_files_to_ask_are_named() {
     assert_eq!(grep_files(&call, &cx), std::slice::from_ref(&file));
     assert_eq!(decide_grep(&call, &cx).0.rule, "deny-name");
     assert_eq!(decide_grep(&call, &both).0.rule, "allow");
-    // a Glob, a listing and a path outside every root name nothing to ask
+    // a Glob and a path outside every root name nothing to ask; a list and a count are asked as a search of lines is
     let listing = grep_call(json!({"pattern": "needle", "path": file, "output_mode": "count"}));
-    assert!(grep_files(&listing, &cx).is_empty());
+    assert_eq!(grep_files(&listing, &cx), std::slice::from_ref(&file));
     assert!(command_files("grep -rn needle /etc", ORG, &cx).is_empty());
 }
 
@@ -1535,7 +1555,8 @@ fn a_grep_for_one_heading_is_allowed_and_a_listing_of_headings_is_refused() {
 }
 
 /// B1. The search skill says what the hook does: an exact string over code is `code op=search` (the hook refuses the shell
-/// grep and the native Grep for it), grep stays for docs, kb, plans, files Hrafn does not hold, counts and file lists.
+/// grep and the native Grep for it, also to count or to list files), grep stays for docs, kb, plans and files Hrafn does
+/// not hold.
 #[test]
 fn the_search_skill_and_the_hook_say_the_same() {
     use holl::agents_kit::texts::TEXTS;
@@ -1555,8 +1576,8 @@ fn the_search_skill_and_the_hook_say_the_same() {
         "Glob",
         "git-ignored",
         "does not hold",
-        "grep -c",
-        "grep -l",
+        "answer: \"files\"",
+        "-L",
     ] {
         assert!(kit.contains(word), "{word}: {kit}");
     }
@@ -1575,7 +1596,7 @@ fn the_search_skill_and_the_hook_say_the_same() {
     );
     assert_eq!(
         rule(&format!("cd {W} && grep -rc needle crates"), &cx),
-        "allow-literal"
+        "deny-name"
     );
 }
 
@@ -1864,11 +1885,7 @@ fn a_project_that_is_the_code_refuses_a_name_grep() {
     for (dir, cmd, want) in [
         ("/w/repo", "grep -rn push_numbered crates/", "deny-name"),
         ("/w/beside", "grep -n -F 'ctx:' src/lib.rs", "deny-name"),
-        (
-            "/w/repo",
-            "grep -rln push_numbered crates/",
-            "allow-literal",
-        ),
+        ("/w/repo", "grep -rln push_numbered crates/", "deny-name"),
         ("/w/repo", "grep -n -F 'Tests' README.md", "allow-literal"),
     ] {
         assert_eq!(judge(cmd, Path::new(dir), &repo).rule, want, "{cmd}");
