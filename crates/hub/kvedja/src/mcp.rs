@@ -221,8 +221,10 @@ pub struct SearchCtx {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
-    #[serde(default)]
     query: Option<String>,
+    /// The short form of `query` with `mode: text`.
+    #[serde(default)]
+    text: Option<String>,
     /// Several words at once, each answered under its own (instead of `query`).
     #[serde(default)]
     any: Option<Vec<String>>,
@@ -346,7 +348,7 @@ fn handles_schema() -> Value {
 }
 
 fn decode(args: &Value) -> Result<Args, ArgsError> {
-    let a: Args = serde_path_to_error::deserialize(args).map_err(|e| {
+    let mut a: Args = serde_path_to_error::deserialize(args).map_err(|e| {
         let path = e.path().to_string();
         ArgsError {
             path: if path == "." {
@@ -357,6 +359,18 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
             message: e.into_inner().to_string(),
         }
     })?;
+    if let Some(text) = a.text.take() {
+        if a.query.is_some()
+            || a.any.is_some()
+            || !matches!(a.mode, None | Some(w::QueryMode::Text))
+        {
+            return Err(arg_err(
+                "text",
+                "text is query with mode text: give no query, any or other mode",
+            ));
+        }
+        (a.query, a.mode) = (Some(text), Some(w::QueryMode::Text));
+    }
     let text_of_one = |q: &str| !q.trim().is_empty() && q.len() <= 2000;
     match (&a.query, &a.any) {
         (Some(q), None) if text_of_one(q) => {}
@@ -712,6 +726,7 @@ impl Tool<SearchCtx> for Search {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
+                "text": {"type": "string", "description": "every exact hit of this: instead of query with mode text"},
                 "any": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 200}, "minItems": 1, "maxItems": 20, "description": "instead of query: several words, each with its own exact matches (mode text, or regex)"},
                 "answer": {"type": "string", "enum": ["lines", "files", "count"], "description": "of the exact matches: the lines (default with any), file:count, or counts alone"},
                 "handles": {"type": "boolean", "description": "end each hit with its handle, and each exact line with the hash that change replace takes"},
@@ -2614,6 +2629,8 @@ impl Tool<SearchCtx> for Capped {
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
     path: Option<String>,
+    /// Several reads in one call, each a `path` or `path:A-B`.
+    paths: Option<Vec<String>>,
     lines: Option<String>,
     symbol: Option<String>,
     handle: Option<String>,
@@ -2623,9 +2640,64 @@ struct ReadArgs {
     worktree: Option<String>,
 }
 
+/// The most files and ranges of one `read`.
+const READS: usize = 10;
+
+/// S, `PATH` or `PATH:A-B`, as the path and the lines that it names.
+fn path_and_lines(s: &str) -> (&str, Option<&str>) {
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+    match s.rsplit_once(':') {
+        Some((path, lines))
+            if lines
+                .split_once('-')
+                .is_some_and(|(a, b)| digits(a) && digits(b)) =>
+        {
+            (path, Some(lines))
+        }
+        _ => (s, None),
+    }
+}
+
+fn read_path_ok(key: &str, path: &str) -> Result<(), ArgsError> {
+    match rel_ok(path) {
+        true => Ok(()),
+        false => Err(arg_err(
+            key,
+            "a file of this project, relative to its root (no leading /, no ..)",
+        )),
+    }
+}
+
+fn read_lines_ok(key: &str, lines: &str) -> Result<(), ArgsError> {
+    let range = lines
+        .split_once('-')
+        .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)));
+    match range.is_some_and(|(s, e)| s >= 1 && e >= s) {
+        true => Ok(()),
+        false => Err(arg_err(key, "A-B: line numbers from 1, A not after B")),
+    }
+}
+
 fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
-    let a: ReadArgs = decode_as(args)?;
+    let mut a: ReadArgs = decode_as(args)?;
     worktree_ok(&a.worktree)?;
+    if let Some(list) = &a.paths {
+        if a.path.is_some() || a.symbol.is_some() || a.lines.is_some() || a.handle.is_some() {
+            return Err(arg_err(
+                "paths",
+                "paths alone: no path, symbol, lines or handle",
+            ));
+        }
+        if !(1..=READS).contains(&list.len()) {
+            return Err(arg_err("paths", "1 to 10 of path or path:A-B"));
+        }
+        for item in list {
+            let (path, lines) = path_and_lines(item);
+            read_path_ok("paths", path)?;
+            lines.map_or(Ok(()), |l| read_lines_ok("paths", l))?;
+        }
+        return Ok(a);
+    }
     if let Some(h) = &a.handle {
         if a.path.is_some() || a.symbol.is_some() || a.lines.is_some() {
             return Err(arg_err(
@@ -2636,18 +2708,19 @@ fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
         if hefill::handle::Handle::parse(h).is_none() {
             return Err(arg_err(
                 "handle",
-                "a handle as an earlier answer gave it (H:path:A-B@hash or path@A-B hash)",
+                "a handle as an earlier answer gave it (H:path:A-B@hash or path@A-B proof)",
             ));
         }
         return Ok(a);
     }
-    if let Some(p) = &a.path
-        && !rel_ok(p)
+    if a.lines.is_none()
+        && let Some(path) = &a.path
+        && let (file, Some(lines)) = path_and_lines(path)
     {
-        return Err(arg_err(
-            "path",
-            "a file of this project, relative to its root (no leading /, no ..)",
-        ));
+        (a.path, a.lines) = (Some(file.to_owned()), Some(lines.to_owned()));
+    }
+    if let Some(p) = &a.path {
+        read_path_ok("path", p)?;
     }
     if let Some(s) = &a.symbol {
         if a.lines.is_some() {
@@ -2663,12 +2736,7 @@ fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
         return Err(arg_err("path", "give a path, a symbol or a handle"));
     }
     if let Some(l) = &a.lines {
-        let range = l
-            .split_once('-')
-            .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)));
-        if !range.is_some_and(|(s, e)| s >= 1 && e >= s) {
-            return Err(arg_err("lines", "A-B: line numbers from 1, A not after B"));
-        }
+        read_lines_ok("lines", l)?;
     }
     Ok(a)
 }
@@ -2682,16 +2750,18 @@ impl Tool<SearchCtx> for Read {
     }
 
     fn description(&self) -> &'static str {
-        "Read lines of a file, a symbol or a handle: the lines as the file has them (`numbers` puts a number on each), \
-         then `@A-B PROOF`, which change takes as `at: \"PATH@A-B PROOF\"`. A large range of several definitions \
-         answers folded (signatures, one line for each body, no proof); `full` sends every line."
+        "Read lines of a file (`path: \"src/x.rs:1-20\"`; `paths: [..]` for several), a symbol or a handle: the lines \
+         as the file has them (`numbers` puts a number on each), then `@A-B PROOF`, which change takes as `at: \
+         \"PATH@A-B PROOF\"`. A large range of several definitions answers folded (signatures, one line for each body, \
+         no proof); `full` sends every line."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "a file, relative to the project"},
+                "path": {"type": "string", "description": "a file, relative to the project, or file:A-B"},
+                "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": READS, "description": "instead of path: several of file or file:A-B"},
                 "lines": {"type": "string", "description": "A-B: the lines of the file (with `path`)"},
                 "symbol": {"type": "string", "description": "a definition's name (with `path` to name its file)"},
                 "handle": {"type": "string", "description": "a handle (H:…) of an earlier answer"},
@@ -2718,33 +2788,57 @@ impl Tool<SearchCtx> for Read {
                 Ok(r) => r,
                 Err(e) => return ToolResult::Err(e),
             };
-            let params = strip_nulls(json!({
-                "root": root,
-                "session": ctx.session,
-                "path": a.path,
-                "lines": a.lines,
-                "symbol": a.symbol,
-                "handle": a.handle,
-                "fresh": a.fresh,
-                // folded unless every line was asked for
-                "fold": (!a.full.unwrap_or(false)).then_some(true),
-                "numbers": a.numbers,
-            }));
-            match ctx.backend.call("search/read", params).await {
-                Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {
-                    Ok(answer) => ToolResult::Ok {
-                        // a line of its own, after the lines of the file
-                        text: match answer.notice.as_deref() {
-                            Some(n) => format!("{}\n\n{}", answer.text, notice_line(Some(n))),
-                            None => answer.text,
-                        },
-                        structured: None,
-                    },
-                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
-                },
-                Err(e) => ToolResult::Err(e),
+            let one = |path: Option<&str>, lines: Option<&str>| {
+                strip_nulls(json!({
+                    "root": root,
+                    "session": ctx.session,
+                    "path": path,
+                    "lines": lines,
+                    "symbol": a.symbol,
+                    "handle": a.handle,
+                    "fresh": a.fresh,
+                    // folded unless every line was asked for
+                    "fold": (!a.full.unwrap_or(false)).then_some(true),
+                    "numbers": a.numbers,
+                }))
+            };
+            let Some(list) = &a.paths else {
+                return read_one(ctx, one(a.path.as_deref(), a.lines.as_deref())).await;
+            };
+            // each under its own name; one that is refused says so there and the others are read
+            let mut out = Vec::with_capacity(list.len());
+            for item in list {
+                let (path, lines) = path_and_lines(item);
+                let text = match read_one(ctx, one(Some(path), lines)).await {
+                    ToolResult::Ok { text, .. } => text,
+                    ToolResult::Err(e) => e.to_string(),
+                    other => return other,
+                };
+                out.push(format!("== {item}\n{}", text.trim_end()));
+            }
+            ToolResult::Ok {
+                text: out.join("\n"),
+                structured: None,
             }
         })
+    }
+}
+
+/// The answer of `search/read` with PARAMS, its notice after it.
+async fn read_one(ctx: &SearchCtx, params: Value) -> ToolResult {
+    match ctx.backend.call("search/read", params).await {
+        Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {
+            Ok(answer) => ToolResult::Ok {
+                // a line of its own, after the lines of the file
+                text: match answer.notice.as_deref() {
+                    Some(n) => format!("{}\n\n{}", answer.text, notice_line(Some(n))),
+                    None => answer.text,
+                },
+                structured: None,
+            },
+            Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
+        },
+        Err(e) => ToolResult::Err(e),
     }
 }
 

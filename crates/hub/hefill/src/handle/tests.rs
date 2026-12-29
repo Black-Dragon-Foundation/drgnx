@@ -116,6 +116,54 @@ fn an_answer_of_a_linked_checkout_ends_a_handle_and_a_place_with_the_tag_after_t
     }
 }
 
+/// What a read of lines A to B of FILE ends with in the checkout AT, taken apart again by a call for the checkout BY.
+fn sent(file: &str, a: u32, b: u32, at: &Checkout, by: &Checkout) -> Handle {
+    let index = Index::new(file);
+    let handle = index.handle("src/a.rs", None, a, b);
+    let line = at.short_line(Some("src/a.rs"), &handle, index.short_key(a, b));
+    let code = line.rsplit(' ').next().unwrap_or_default();
+    assert_eq!(code.len(), SHORT_LEN, "{line}");
+    Handle::parse(&by.unsalt(&line).unwrap()).unwrap()
+}
+
+fn found(handle: &Handle, file: &str) -> Found {
+    Index::new(file).find(handle.start, handle.end, &handle.hash)
+}
+
+#[test]
+fn a_short_proof_names_its_lines_until_their_text_changes_or_stands_twice() {
+    let file = "one\ntwo\nthree\nfour\n";
+    let held = sent(file, 2, 3, &MAIN, &MAIN);
+    assert_eq!(found(&held, file), Found::At(2));
+    assert_eq!(found(&held, &format!("new\n{file}")), Found::At(3), "moved");
+    assert_eq!(found(&held, "one\nTWO\nthree\nfour\n"), Found::Gone);
+    let twice = format!("{file}{file}");
+    assert_eq!(found(&held, &twice), Found::Several);
+    assert_eq!(Index::new(&twice).short_places(2, &held.hash), vec![2, 6]);
+    // lines that stand twice get the long proof
+    assert_eq!(Index::new(&twice).short_key(2, 3), None);
+}
+
+#[test]
+fn a_short_proof_of_another_checkout_or_another_path_names_no_lines() {
+    let file = "one\ntwo\nthree\n";
+    let linked = Checkout::linked(checkout_tag("/work/p/.claude/worktrees/w"));
+    assert_eq!(
+        found(&sent(file, 2, 2, &linked, &linked), file),
+        Found::At(2)
+    );
+    assert_eq!(found(&sent(file, 2, 2, &linked, &MAIN), file), Found::Gone);
+    assert_eq!(found(&sent(file, 2, 2, &MAIN, &linked), file), Found::Gone);
+    let index = Index::new(file);
+    let handle = index.handle("src/a.rs", None, 2, 2);
+    let line = MAIN.short_line(Some("src/b.rs"), &handle, index.short_key(2, 2));
+    let other = Handle::parse(&MAIN.unsalt(&line).unwrap()).unwrap();
+    assert_eq!(found(&other, file), Found::Gone);
+    // the proof as it was written, with the checkout still in it, names none
+    let written = MAIN.short_line(Some("src/a.rs"), &handle, index.short_key(2, 2));
+    assert_eq!(found(&Handle::parse(&written).unwrap(), file), Found::Gone);
+}
+
 #[test]
 fn a_text_that_is_no_handle_or_place_has_no_tag_to_take() {
     for text in [

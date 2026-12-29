@@ -157,7 +157,10 @@ pub fn read(
         // the one line that says the range: with the path when the caller asked by a name and does not know it
         let path = t.symbol.as_ref().map(|_| sent.path.as_str());
         out.push(match at {
-            Some(at) => at.proof_line(path, &handle),
+            Some(at) => {
+                let key = Index::new(file).short_key(sent.start, sent.end);
+                at.short_line(path, &handle, key)
+            }
             None => format!("{}@{}-{}", path.unwrap_or_default(), sent.start, sent.end),
         });
         puts.push(Put {

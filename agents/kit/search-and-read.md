@@ -15,12 +15,12 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
 | You want | Use |
 |---|---|
 | a file's sections or definitions (a doc's headings too) | `code op=outline args={path}`; fields and variants are counted (`members: true`), `within: "NAME"` opens one definition |
-| part of a file | `code op=read args={path, lines: "A-B"}`, `args={symbol}` or `args={handle}`; a large range answers folded (`full: true` for every line) |
+| part of a file | `code op=read args={path: "src/x.rs:1-20"}`; several at once: `args={paths: ["a.rs:1-20", "b.rs"]}`; also `args={symbol}` or `args={handle}`; a large range answers folded (`full: true` for every line) |
 | a definition | `code op=symbols args={name, match: "exact"}`; several at once: `args={names: ["a","b"]}` |
 | where something lives, how it works | `code op=search args={query}` (a question or a name) |
 | who calls it | `code op=usages args={name}` |
-| an exact string or name in code (an error text, a setting key) | `code op=search args={query, mode: "text"}` lists every exact match with its line; `code op=usages args={name}` for a name |
-| several words, or only which files or how many (`grep -l`, `-c`) | `code op=search args={any: ["a","b"], mode: "text", answer: "files"}` (or `"count"`), with `path` to keep to one place |
+| an exact string or name in code (an error text, a setting key) | `code op=search args={text: "…"}` lists every exact match with its line; `code op=usages args={name}` for a name |
+| several words, or only which files or how many (`grep -l`, `-c`) | `code op=search args={any: ["a","b"], answer: "files"}` (or `"count"`), with `path` to keep to one place |
 | part of a file | your Read tool with an offset and a limit |
 
 - A `search` with no `scope` answers the code first, then up to 3 documents marked `[docs]`; `scope: code` or

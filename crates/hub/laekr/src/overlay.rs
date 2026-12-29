@@ -72,6 +72,8 @@ pub struct Touched {
     held: BTreeSet<String>,
     /// The text that the call left for each file that it touched.
     texts: BTreeMap<String, Option<String>>,
+    /// The one line that says what the call did, when that is all there is to say.
+    plain: Option<String>,
 }
 
 /// See [`Seat::made`].
@@ -663,6 +665,7 @@ fn edit_in<T>(
                 .iter()
                 .map(|(path, _)| (path.clone(), texts.get(path).cloned()))
                 .collect(),
+            plain: None,
         });
         st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
     }

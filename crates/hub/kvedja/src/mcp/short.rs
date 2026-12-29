@@ -93,6 +93,8 @@ fn says_kind(sig: &str, kind: &str) -> bool {
         "module" => &["mod", "module", "namespace"],
         "constant" => &["const", "static"],
         "macro" => &["macro_rules!", "macro"],
+        // a Markdown heading shows its `#`
+        "heading" if sig.starts_with('#') => return true,
         other => {
             return sig
                 .split(|c: char| !c.is_alphanumeric())
@@ -299,11 +301,14 @@ pub fn render_outline_view(
             true => String::new(),
             false => format!("{} ", e.kind),
         };
+        let end = match e.line_end > e.line_start {
+            true => format!("-{}", e.line_end),
+            false => String::new(),
+        };
         out.push_str(&format!(
-            "{}{}-{} {kind}{shown}{}{}{}\n",
+            "{}{}{end} {kind}{shown}{}{}{}\n",
             " ".repeat(e.depth as usize),
             e.line_start,
-            e.line_end,
             counts
                 .get(&Some(i))
                 .map_or(String::new(), |c| format!(" ({})", counted(c))),

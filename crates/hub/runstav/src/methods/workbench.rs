@@ -43,6 +43,9 @@ pub struct WorkbenchParams {
     /// `change/replace`: change the places that match when others do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<bool>,
+    /// `change/replace`: answer each changed line before and after, in place of the count of each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<bool>,
     /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE@HASH` or its handle; the editor
     /// also: `PATH:LINE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,7 +119,8 @@ pub const OP_ARGS: &[OpArgs] = &[
         "replace",
         &["handles"],
         &[
-            "old", "new", "word", "pattern", "rewrite", "partial", "commit", "message", "token",
+            "old", "new", "word", "pattern", "rewrite", "partial", "show", "commit", "message",
+            "token",
         ],
     ),
     takes(

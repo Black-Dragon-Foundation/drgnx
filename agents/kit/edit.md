@@ -20,7 +20,7 @@ files that they cover.
 |---|---|
 | edit lines that `code op=read` showed | `change op=edit args={changes: [{at: "PATH@A-B PROOF", from, to, new}]}`: `at` is the path with the last line of the read; `from` and `to` are the first and last line of the place, whole and with their spaces; also `{at, old, new}` (a part of a line), `{at, after: "line", new}`, `{at, lines: "A-B", new}` and `{at, new}` (all of it). `edits: [...]` makes several places of one `at` |
 | new lines at a place with no read | `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
-| one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:all` or `crates/**/*.rs:all` |
+| one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:all` or `crates/**/*.rs:all`; the answer counts each file, `show: true` lists the changed lines |
 | rename a Rust definition and its uses | `change op=rename args={def: "path:line@hash", to}` |
 | add, remove or move parameters, with every call | `change op=signature args={def, edits: [{add: {at, decl, value}}, {remove: {at}}, {move: {from, to}}]}` |
 | move an item to another file, with its imports and users | `change op=move args={def, to}` |

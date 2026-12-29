@@ -128,7 +128,7 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
     let done = match (tool, op) {
         ("change", "edit") => edit(f, &svc, &seat, &args, shared).await,
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
-        ("change", "replace") => replace(f, &svc, &seat, &args, shared).await,
+        ("change", "replace") => replace(f, by, &svc, &seat, &args, shared).await,
         ("change", "rename") => rename(f, &svc, &seat, &args, shared).await,
         ("change", "imports") => imports(f, &svc, &seat, &args).await,
         ("change", "signature") => signature(f, &svc, &seat, &args, shared).await,
@@ -227,11 +227,18 @@ async fn write_now(
             .push_str("\nnothing to write: the call changed no file");
         return answer;
     };
+    let plain = made.plain.clone();
     match write_made(f, by, svc, seat, made, allowed, message).await {
-        Ok(written) => {
-            answer.text.push('\n');
-            answer.text.push_str(&written);
-        }
+        Ok(written) => match plain {
+            // the call did what it asked and nothing else is to say: one line
+            Some(plain) if !written.contains('\n') && written.starts_with("written: ") => {
+                answer.text = format!("written: {plain}");
+            }
+            _ => {
+                answer.text.push('\n');
+                answer.text.push_str(&written);
+            }
+        },
         Err(why) => {
             answer.refused = true;
             answer.text.push_str(&format!(
@@ -376,7 +383,7 @@ pub async fn wire(
                     a[key] = serde_json::json!(v);
                 }
             }
-            for (key, value) in [("word", p.word), ("partial", p.partial)] {
+            for (key, value) in [("word", p.word), ("partial", p.partial), ("show", p.show)] {
                 if let Some(v) = value {
                     a[key] = serde_json::json!(v);
                 }
@@ -530,12 +537,17 @@ fn need_hash(lines: &mut Lines, shared: bool) {
 
 async fn replace(
     f: &dyn Host,
+    by: By,
     svc: &Service,
     seat: &Seat,
     args: &Value,
     shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let mut replace = super::replace::from_args(args)?;
+    // the user sees each changed line; an agent asks for them with `show`
+    let mut args = args.clone();
+    let asked = args.as_object_mut().and_then(|o| o.remove("show"));
+    let show = by == By::User || asked.and_then(|s| s.as_bool()) == Some(true);
+    let mut replace = super::replace::from_args(&args)?;
     for place in &mut replace.places {
         need_hash(&mut place.lines, shared);
     }
@@ -557,7 +569,22 @@ async fn replace(
     let done = svc
         .overlay_replace(seat, replace, f.parser_set(), seen)
         .await?;
-    Ok(ok(done.text() + &note))
+    if show {
+        return Ok(ok(done.text() + &note));
+    }
+    if done.moved.is_empty()
+        && let Some(made) = saman::lock(&seat.made).as_mut()
+    {
+        let mut plain = format!(
+            "{} matches replaced: {}\n",
+            done.files.values().sum::<usize>(),
+            done.counts()
+        );
+        done.notes(&mut plain);
+        plain.push_str(&note);
+        made.plain = Some(plain.trim_end().to_owned());
+    }
+    Ok(ok(done.counts_text() + &note))
 }
 
 /// What an op of an agent may look at in a worktree.
@@ -734,6 +761,9 @@ async fn patch(
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let (out, changes) = svc.overlay_patch(seat, patch).await?;
+    if let Some(made) = saman::lock(&seat.made).as_mut() {
+        made.plain = plain_of(&out, &seat.checkout);
+    }
     Ok(answer(&changes, out, &unsaved, &seat.checkout))
 }
 
@@ -753,7 +783,36 @@ async fn outcomes(
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let out = svc.overlay_edit(seat, changes.clone()).await?;
+    if let Some(made) = saman::lock(&seat.made).as_mut() {
+        made.plain = plain_of(&out, &seat.checkout);
+    }
     Ok(answer(&changes, out, &unsaved, &seat.checkout))
+}
+
+/// The one line of the changes OUT that went in as they were asked: the proof of each new range, `PATH@A-B PROOF`; none
+/// when one was refused, moved, or has lines that the agent must see.
+fn plain_of(out: &[Outcome], checkout: &Checkout) -> Option<String> {
+    let mut each: Vec<String> = Vec::new();
+    for o in out {
+        let Outcome::In {
+            handle,
+            moved: None,
+            replaced: None,
+            short,
+            ..
+        } = o
+        else {
+            return None;
+        };
+        let said = match handle.end >= handle.start {
+            true => checkout.short_line(Some(&handle.path), handle, *short),
+            false => handle.path.clone(),
+        };
+        if !each.contains(&said) {
+            each.push(said);
+        }
+    }
+    (!each.is_empty()).then(|| each.join(", "))
 }
 
 /// The answer to CHANGES with their outcomes OUT: all of them went in, or the call is refused and none did.
@@ -786,10 +845,11 @@ fn answer(
             if let Outcome::In {
                 handle,
                 places: Some(_),
+                short,
                 ..
             } = o
             {
-                let proof = checkout.proof_line(Some(&handle.path), handle);
+                let proof = checkout.short_line(Some(&handle.path), handle, *short);
                 if !proofs.contains(&proof) {
                     proofs.push(proof);
                 }

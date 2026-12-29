@@ -47,6 +47,12 @@ fn whole(path: &str, start: u32, end: u32) -> Target {
     }
 }
 
+/// The line that a read of HANDLE's lines of FILE ends with.
+fn proof_of(path: Option<&str>, handle: &crate::handle::Handle, file: &str) -> String {
+    let key = crate::handle::Index::new(file).short_key(handle.start, handle.end);
+    MAIN.short_line(path, handle, key)
+}
+
 fn ask(c: &urdr::Connection, t: &Target, file: &str, fresh: bool, limit: Option<u32>) -> String {
     let asked = Asked {
         at: Some(&MAIN),
@@ -117,7 +123,7 @@ fn a_read_answers_the_lines_and_one_proof_line() {
     assert_eq!(lines[39], "42: }");
     let handle = handle_of(&alpha(), &file);
     // asked by a name: the path stands in front, so that the line is what `change` takes as `at`
-    assert_eq!(lines[40], MAIN.proof_line(Some("src/a.rs"), &handle));
+    assert_eq!(lines[40], proof_of(Some("src/a.rs"), &handle, &file));
     assert!(lines[40].starts_with("src/a.rs@3-42 "), "{text}");
     // the numbers and the proof are the only extra bytes
     assert!(
@@ -145,7 +151,7 @@ fn a_read_with_no_numbers_sends_the_lines_as_the_file_has_them() {
             .map(|o| o.text)
             .unwrap_or_default()
     };
-    let proof = MAIN.proof_line(None, &handle_of(&t, file));
+    let proof = proof_of(None, &handle_of(&t, file), file);
     assert!(proof.starts_with("@2-3 "), "{proof}");
     assert_eq!(plain(Some(&main)), format!("  two\nthree\n{proof}"));
     assert_eq!(plain(None), "  two\nthree\n@2-3");
@@ -185,7 +191,7 @@ fn a_read_after_a_disk_change_answers_only_the_diff() {
     // the new proof is there, and the answer is far shorter than the text
     let handle = handle_of(&alpha(), &edited);
     assert!(
-        second.contains(&MAIN.proof_line(Some("src/a.rs"), &handle)),
+        second.contains(&proof_of(Some("src/a.rs"), &handle, &edited)),
         "{second}"
     );
     assert!(second.len() < 500, "{} bytes", second.len());
@@ -204,7 +210,7 @@ fn a_read_by_default_stops_at_100_lines() {
     assert!(text.lines().any(|l| l == "more: lines 101-300"), "{text}");
     // the proof is the proof of the lines that were sent
     let sent = handle_of(&whole("big.txt", 1, 100), &file);
-    assert!(text.contains(&MAIN.proof_line(None, &sent)), "{text}");
+    assert!(text.contains(&proof_of(None, &sent, &file)), "{text}");
     // a range the agent names is not cut
     let all = ask(&c, &whole("big.txt", 1, 300), &file, true, None);
     assert_eq!(all.lines().filter(|l| l.contains(": line ")).count(), 300);
@@ -258,7 +264,7 @@ fn a_read_of_lines_30_80_after_1_50_answers_30_50_unchanged_and_51_80_in_full() 
     assert_eq!(lines[30], "80: line 80", "{second}");
     assert_eq!(
         lines[31],
-        MAIN.proof_line(None, &handle_of(&whole("a.txt", 30, 80), &file))
+        proof_of(None, &handle_of(&whole("a.txt", 30, 80), &file), &file)
     );
     assert_eq!(lines.len(), 32);
 }

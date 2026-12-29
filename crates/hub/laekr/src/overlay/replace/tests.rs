@@ -42,6 +42,19 @@ fn refused(files: &[(&str, &str)], args: Value) -> String {
     run(files, args).unwrap_err().to_string()
 }
 
+/// The short answer counts each file and says where the word still stands; only the long one shows the lines.
+#[test]
+fn the_short_answer_counts_each_file_and_says_where_the_word_still_stands() {
+    let files = [("a.rs", "let old = 1;\nlet bold = old;\nold();\n")];
+    let args = json!({"handles": ["a.rs:1"], "old": "old", "new": "new", "word": true});
+    let (_, done) = run(&files, args).unwrap();
+    assert_eq!(
+        done.counts_text(),
+        "replaced 1 matches in 1 files (in your overlay): a.rs 1\nthe old text still stands, not changed: a.rs:2, a.rs:3\n"
+    );
+    assert!(done.text().contains("a.rs:1 -"), "{}", done.text());
+}
+
 /// A glob place is each file that it matches: a file with no match is no error, a file outside it is not touched, and a
 /// file that the list also names by its path keeps that entry alone.
 #[test]

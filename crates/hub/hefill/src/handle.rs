@@ -17,6 +17,11 @@
 //! texts, and find it when lines above it moved it; TAG says the checkout, so a handle of one worktree changes no other.
 //! An [`Index`] is one file as one call reads it: each pass over it is made once, so that the handles of many places cost
 //! the length of the file and not that length for each place.
+//!
+//! **A read ends with a short proof**, `@A-B CODE`: 8 base32 characters (40 bits) of the text of the lines, mixed with
+//! the checkout and the path ([`Checkout::short_line`]). Only a range whose text stands once in the file gets one; any
+//! other gets the long form. Who takes the call takes the checkout and the path out again ([`Checkout::unsalt`]), so
+//! that a proof of another checkout or another file names no lines.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -74,6 +79,37 @@ pub const MAX_K: usize = 64;
 /// The radix and the modulus (a Mersenne prime) of the rolling hash of the line digests.
 const RADIX: u64 = 0x1f3d_5b79_9ab7_c2e5;
 const MODULUS: u64 = (1 << 61) - 1;
+
+/// The characters of a short proof, Crockford's base32: no `i`, `l`, `o` or `u`.
+const ALPHABET: &[u8; 32] = b"0123456789abcdefghjkmnpqrstvwxyz";
+/// The characters of a short proof, of 5 bits each.
+pub const SHORT_LEN: usize = 8;
+const SHORT_BITS: u64 = (1 << (5 * SHORT_LEN)) - 1;
+/// The mark of a short proof that the checkout and the path are taken out of ([`Checkout::unsalt`]).
+const OPEN: char = '=';
+
+fn encode(mut n: u64) -> String {
+    let mut out = ['0'; SHORT_LEN];
+    for c in out.iter_mut().rev() {
+        *c = char::from(ALPHABET[(n & 31) as usize]);
+        n >>= 5;
+    }
+    out.iter().collect()
+}
+
+fn decode(s: &str) -> Option<u64> {
+    if s.len() != SHORT_LEN {
+        return None;
+    }
+    s.bytes().try_fold(0u64, |n, c| {
+        Some((n << 5) | ALPHABET.iter().position(|&a| a == c)? as u64)
+    })
+}
+
+/// Whether S is a short proof as an answer writes it.
+pub fn is_short(s: &str) -> bool {
+    decode(s).is_some()
+}
 
 /// What [`find`] says of a place in a file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -280,6 +316,33 @@ impl<'a> Index<'a> {
             .is_some_and(|p| p.len() == 1)
     }
 
+    /// The number of the text of the lines START to END for a short proof; none when they do not stand once.
+    pub fn short_key(&self, start: u32, end: u32) -> Option<u64> {
+        let (start, end) = (start as usize, end as usize);
+        if start == 0 || end < start || end > self.lines.len() {
+            return None;
+        }
+        let (at, len) = (start - 1, end - start + 1);
+        self.alone(at, len)
+            .then(|| mix(self.rolling().key(at, len, 0)) & SHORT_BITS)
+    }
+
+    /// The first lines (from 1) of the places of LEN lines that the short proof PROOF, with the checkout taken out,
+    /// names; none for a proof of another form.
+    pub fn short_places(&self, len: u32, proof: &str) -> Vec<u32> {
+        let Some(key) = proof.strip_prefix(OPEN).and_then(decode) else {
+            return Vec::new();
+        };
+        let mut at: Vec<u32> = self
+            .windows(len as usize, 0)
+            .iter()
+            .filter(|(number, _)| *number & SHORT_BITS == key)
+            .flat_map(|(_, places)| places.iter().map(|&p| p as u32 + 1))
+            .collect();
+        at.sort_unstable();
+        at
+    }
+
     /// BASE (the hash of the text of the lines START to END) with the window that makes them one place of the file: the
     /// smallest count of lines on each side, at least [`MOVE_K`]. `BASE.0` when [`MAX_K`] lines do not; BASE alone when
     /// the lines are not in the file.
@@ -341,6 +404,14 @@ impl<'a> Index<'a> {
     /// - a full window in more than one place names none;
     /// - with no full window, the text must stand at START and in no other place.
     pub fn find(&self, start: u32, end: u32, proof: &str) -> Found {
+        if proof.starts_with(OPEN) {
+            let len = (end + 1).saturating_sub(start);
+            return match self.short_places(len, proof).as_slice() {
+                [] => Found::Gone,
+                [at] => Found::At(*at),
+                _ => Found::Several,
+            };
+        }
         let mut parts = proof.split('.');
         let base = parts.next().unwrap_or_default();
         let k = parts.next();
@@ -477,6 +548,18 @@ impl Handle {
         self.hash.split('.').next().unwrap_or_default()
     }
 
+    /// Whether TEXT, whole lines, is the text that the proof is of.
+    pub fn holds(&self, text: &str) -> bool {
+        match self.hash.strip_prefix(OPEN) {
+            Some(code) => {
+                let index = Index::new(text);
+                let key = mix(index.rolling().key(0, index.line_count(), 0)) & SHORT_BITS;
+                decode(code) == Some(key)
+            }
+            None => hash_of(text) == self.text_hash(),
+        }
+    }
+
     /// The text form: `H:PATH:START-END@HASH`, or `H:PATH#SYMBOL:START-END@HASH` for a symbol; in an answer for a linked
     /// worktree it ends in `~TAG`.
     pub fn text(&self, at: &Checkout) -> String {
@@ -526,13 +609,15 @@ impl Handle {
         })
     }
 
-    /// `PATH@A-B HASH`: the form of a read's last line with its path.
+    /// `PATH@A-B PROOF`: the form of a read's last line with its path, with a long proof or a short one.
     fn parse_proof(s: &str) -> Option<Handle> {
         let (path, rest) = s.rsplit_once('@')?;
         let (range, hash) = rest.split_once(' ')?;
         let (start, end) = range.split_once('-')?;
         let (start, end) = (start.parse::<u32>().ok()?, end.parse::<u32>().ok()?);
-        if path.is_empty() || start == 0 || end < start || !is_proof(hash, 2 * HASH_BYTES) {
+        let proven =
+            is_proof(hash, 2 * HASH_BYTES) || is_short(hash.strip_prefix(OPEN).unwrap_or(hash));
+        if path.is_empty() || start == 0 || end < start || !proven {
             return None;
         }
         Some(Handle {
@@ -601,6 +686,39 @@ impl Checkout {
             Some(tag) => format!("{proof}~{tag}"),
             None => proof.to_owned(),
         }
+    }
+
+    /// [`Checkout::proof_line`] in the short form when KEY ([`Index::short_key`]) is of the lines of H: `@A-B CODE`,
+    /// which holds the checkout and the path too.
+    pub fn short_line(&self, path: Option<&str>, h: &Handle, key: Option<u64>) -> String {
+        match key {
+            Some(key) => format!(
+                "{}@{}-{} {}",
+                path.unwrap_or_default(),
+                h.start,
+                h.end,
+                encode(key ^ self.salt(&h.path))
+            ),
+            None => self.proof_line(path, h),
+        }
+    }
+
+    /// S, `PATH@A-B CODE` with a short proof that a caller sent for this checkout, with the checkout and the path taken
+    /// out of the proof; none for any other text.
+    pub fn unsalt(&self, s: &str) -> Option<String> {
+        let (head, code) = s.rsplit_once(' ')?;
+        let (path, _) = head.rsplit_once('@')?;
+        let code = decode(code)?;
+        Some(format!("{head} {OPEN}{}", encode(code ^ self.salt(path))))
+    }
+
+    /// What the checkout and PATH put into a short proof.
+    fn salt(&self, path: &str) -> u64 {
+        let path = path.strip_prefix("./").unwrap_or(path);
+        let digest = Sha256::digest(format!("{}\0{path}", self.tag().unwrap_or_default()));
+        let mut first = [0u8; 8];
+        first.copy_from_slice(&digest[..8]);
+        u64::from_be_bytes(first) & SHORT_BITS
     }
 }
 

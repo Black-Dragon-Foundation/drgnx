@@ -15,6 +15,9 @@ two paths). With `base: true` the answer comes from the base (the main
 checkout's files) even in a worktree; `search`, `symbols`, `outline`, `map` and `usages` take it. `status` and `why`
 take `worktree` too: they answer for that worktree's project.
 
+Short forms: `read` takes `path: "src/x.rs:1-20"` (or `paths: [..]` for up to 10 reads in one call, each under its
+own name), and `search` takes `text: "word"` for every exact hit (the same as `query` with `mode: text`).
+
 ### Every answer is exact, or says that it lags
 
 Before an answer, Hrafn reads the git state of the base and of your worktree as it is now (the commit HEAD names and

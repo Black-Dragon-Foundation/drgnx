@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::handle::{Checkout, Found as Place, Handle, Index, MAX_K, hash_of};
+use crate::handle::{Checkout, Found as Place, Handle, Index, MAX_K};
 use crate::ledger::{diff, numbered};
 
 /// What a change is about.
@@ -127,7 +127,7 @@ pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String,
         let lines = split(&String::from_utf8_lossy(typed));
         let range = (h.start as usize).checked_sub(1).map(|s| s..h.end as usize);
         if let Some(these) = range.and_then(|r| lines.get(r))
-            && hash_of(&these.concat()) == h.text_hash()
+            && h.holds(&these.concat())
         {
             *why = RefuseWhy::Unsaved;
         }
@@ -150,6 +150,8 @@ pub enum Outcome {
         /// Of a place that its text named: its lines before and after. HANDLE is then the range of the proof as the
         /// call leaves it.
         places: Option<Placed>,
+        /// The number of the text of HANDLE's lines for a short proof; none when they do not stand once.
+        short: Option<u64>,
     },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
@@ -432,7 +434,10 @@ fn held_by(
         }
         Place::Gone if h.end as usize > n => return Err(Box::new(refused(RefuseWhy::PastEnd))),
         Place::Gone => RefuseWhy::HashDiffers,
-        Place::Several => RefuseWhy::Several,
+        Place::Several => match file.short_places(h.end + 1 - h.start, &h.hash) {
+            at if at.is_empty() => RefuseWhy::Several,
+            at => RefuseWhy::Many("the proof", at),
+        },
         Place::Repeats => RefuseWhy::Repeats,
     };
     let last = (h.end as usize).min(n) as u32;
@@ -799,6 +804,7 @@ pub fn apply_as(
                     .map(|_| place_of(&index.text(first, last), first)),
                 replaced: edit.replaced.clone(),
                 places: None,
+                short: handles.then(|| index.short_key(first, last)).flatten(),
             });
         }
         // a part of a handle's range answers with the whole range, which the next change can name
@@ -822,6 +828,9 @@ pub fn apply_as(
                             now: (p.2 as u32 + 1, p.3 as u32),
                         })
                 }),
+                short: handles
+                    .then(|| index.short_key(from as u32 + 1, to as u32))
+                    .flatten(),
             });
         }
         made.push((path, whole));
@@ -840,6 +849,9 @@ pub fn apply_as(
             place: None,
             replaced: None,
             places: None,
+            short: handles
+                .then(|| Index::new(&text).short_key(1, last))
+                .flatten(),
         });
         made.push((path, text));
     }

@@ -44,7 +44,7 @@ const FORMS: &[(&str, &[&str], &str)] = &[
         "change",
         &["replace"],
         "handles: a handle of a code answer (H:src/a.rs:3-9@…), path:line@hash (src/a.rs:12@1a2b3c) or path:all (every \
-         match in the file).",
+         match in the file). The answer counts the matches of each file; show: true lists the changed lines.",
     ),
     (
         "change",

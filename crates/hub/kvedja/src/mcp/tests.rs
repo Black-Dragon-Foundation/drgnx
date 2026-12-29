@@ -523,6 +523,44 @@ fn read_names_one_target_and_refuses_the_rest() {
     }
 }
 
+/// `path:A-B` is the path and its lines, `paths` reads several under their own names, and `text` is every exact hit of
+/// a word.
+#[test]
+fn the_short_forms_of_a_call_ask_the_same_as_the_long_ones() {
+    let b = Rec::new(vec![("search/read", json!({"text": "x\n"}))]);
+    drop(run_code(
+        &b,
+        "read",
+        json!({"path": "src/a.rs:3-9"}),
+        true,
+        None,
+    ));
+    let (_, params) = only(&b);
+    assert_eq!(params["path"], json!("src/a.rs"), "{params}");
+    assert_eq!(params["lines"], json!("3-9"), "{params}");
+    let b = Rec::new(vec![("search/read", json!({"text": "x\n"}))]);
+    let both = run_code(
+        &b,
+        "read",
+        json!({"paths": ["a.rs:1-2", "b.rs"]}),
+        true,
+        None,
+    );
+    assert_eq!(text(both), "== a.rs:1-2\nx\n== b.rs\nx");
+    for args in [
+        json!({"paths": []}),
+        json!({"paths": ["../x"]}),
+        json!({"paths": ["a.rs:9-3"]}),
+        json!({"paths": ["a.rs"], "path": "b.rs"}),
+        json!({"path": "a.rs:9-3"}),
+    ] {
+        assert!(checks_code("read", args.clone()).is_err(), "{args}");
+    }
+    assert!(checks("search", json!({"text": "word"})).is_ok());
+    assert!(checks("search", json!({"text": "word", "query": "word"})).is_err());
+    assert!(checks("search", json!({"text": "word", "mode": "regex"})).is_err());
+}
+
 #[test]
 fn a_symbol_hit_ends_with_a_handle_that_read_accepts() {
     let answer = json!({
@@ -1487,7 +1525,7 @@ fn an_outline_counts_the_fields_in_the_row_of_their_type() {
     ]);
     assert_eq!(
         render_outline_at(&answer, None),
-        "src/a.rs (rust)\n3-3 pub struct Frame (2 fields)\n7-7 enum Kind (1 variant)\n\
+        "src/a.rs (rust)\n3 pub struct Frame (2 fields)\n7 enum Kind (1 variant)\n\
          and 1 use (`members: true` lists them)\n"
     );
     let all = OutlineView {
@@ -1495,8 +1533,8 @@ fn an_outline_counts_the_fields_in_the_row_of_their_type() {
         within: None,
     };
     let t = render_outline_view(&answer, None, all);
-    assert!(t.contains("\n 4-4 field a: u8\n"), "{t}");
-    assert!(t.contains("1-1 use std::fmt;\n"), "{t}");
+    assert!(t.contains("\n 4 field a: u8\n"), "{t}");
+    assert!(t.contains("\n1 use std::fmt;\n"), "{t}");
 }
 
 /// The doc line of a row is cut, and a long outline counts what is inside its impls; `within` opens one.
@@ -1510,7 +1548,7 @@ fn a_long_outline_closes_its_impls_and_within_opens_one() {
     );
     let answer = outline_of(entries);
     let t = render_outline_at(&answer, None);
-    assert!(t.contains("\n2-2 impl Frame (200 methods)\n"), "{t}");
+    assert!(t.contains("\n2 impl Frame (200 methods)\n"), "{t}");
     assert!(!t.contains("fn m7()"), "{t}");
     assert!(t.contains("`within: \"Frame\"` opens one"), "{t}");
     let doc = t.lines().nth(1).unwrap().split("  — ").nth(1).unwrap();
@@ -1545,7 +1583,7 @@ fn rows_have_no_handles_until_they_are_asked_for() {
         true,
         None,
     ));
-    assert_eq!(t, "src/a.rs (rust)\n2-2 fn f()\n");
+    assert_eq!(t, "src/a.rs (rust)\n2 fn f()\n");
     assert!(saman::lock(&b.asked).is_empty());
 }
 

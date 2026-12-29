@@ -165,11 +165,20 @@ async fn in_git(path: &Path) -> bool {
 pub(super) const PLACE_KEYS: [&str; 5] = ["handle", "handles", "def", "include", "skip"];
 
 /// HANDLE, which a call by BY for the checkout tagged CALL names, without its tag: refused when it is of another
-/// checkout, with the step that BY takes.
+/// checkout, with the step that BY takes. A short proof holds its checkout: it is taken out with CALL's, so that a proof
+/// of another checkout names no lines.
 fn take_handle(handle: &mut Value, call: Option<&str>, by: By) -> Result<(), String> {
     let Some(text) = handle.as_str() else {
         return Ok(());
     };
+    // the form that only this function writes
+    if text.contains(" =") {
+        return Err(format!("{text}: not a proof that an answer gave"));
+    }
+    if let Some(opened) = checkout_tagged(call).unsalt(text) {
+        *handle = Value::String(opened);
+        return Ok(());
+    }
     let (plain, tag) = hefill::handle::untagged(text);
     match (tag, call) {
         (Some(tag), Some(call)) if tag == call => {}
@@ -244,6 +253,24 @@ pub(crate) async fn code_args(
         let Some(handle) = args.get_mut(key) else {
             continue;
         };
+        if let Some(text) = handle.as_str()
+            && let Some(opened) = at.unsalt(text)
+        {
+            // of this checkout, else of the base checkout where this one has the same text
+            let base = Checkout::main().unsalt(text).unwrap_or_default();
+            let fitting = match crate::front::index::fits(f, session, asked, &opened).await {
+                true => opened,
+                false if crate::front::index::fits(f, session, asked, &base).await => base,
+                false => {
+                    return Err(format!(
+                        "{text}: this proof does not name the text of these lines in this checkout: pass the \
+                         `worktree` of the read that gave it, or read by `path` again"
+                    ));
+                }
+            };
+            *handle = Value::String(fitting);
+            continue;
+        }
         if let Err(why) = take_handle(handle, at.tag(), By::Agent) {
             let fits = match handle.as_str() {
                 Some(text) => crate::front::index::fits(f, session, asked, text).await,
@@ -454,6 +481,7 @@ pub(crate) async fn agent_call(
         Some(top) => top,
         None => real(&home).await,
     };
+    let main = context_of(f, home.clone()).await.root;
     let root = match worktree {
         None => agent.clone(),
         Some(Value::String(w)) => {
@@ -469,23 +497,105 @@ pub(crate) async fn agent_call(
         Ok(checkout) => checkout,
         Err(why) => return refused(why),
     };
+    let mut proofs = Vec::new();
     if tool == "change" {
         if let Err(why) = one_checkout(f, &root, &agent, &args).await {
             return refused(why);
         }
+        proofs = short_proofs(&args);
         if let Err(why) = take_handles(&mut args, checkout.tag(), By::Agent) {
             return refused(why);
         }
     }
     let call = Call {
-        root,
+        root: root.clone(),
         checkout,
         session,
         tool,
         op,
         args,
     };
-    laekr::overlay::serve::serve(&**f, By::Agent, call).await
+    let answer = laekr::overlay::serve::serve(&**f, By::Agent, call).await;
+    if !answer.refused || proofs.is_empty() {
+        return answer;
+    }
+    // the lines of this checkout are not what the caller saw: its other lines are not to be shown in their place
+    match of_another_checkout(main, root, proofs).await {
+        Some(why) => refused(why),
+        None => answer,
+    }
+}
+
+/// The checkout with the tag TAG; none is the main one.
+fn checkout_tagged(tag: Option<&str>) -> Checkout {
+    tag.map_or_else(Checkout::main, |t| Checkout::linked(t.to_owned()))
+}
+
+/// The places of the arguments ARGS of a `change` that have a short proof, as the caller wrote them.
+fn short_proofs(args: &Value) -> Vec<String> {
+    let changes = args["changes"].as_array().into_iter().flatten();
+    let held = changes.flat_map(|c| [c.get("at"), c.get("handle")]);
+    let listed = PLACE_KEYS.iter().flat_map(|key| match args.get(*key) {
+        Some(Value::Array(list)) => list.iter().map(Some).collect(),
+        one => vec![one],
+    });
+    held.chain(listed)
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|text| Checkout::main().unsalt(text).is_some())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Why a call for the checkout OWN of the repository at MAIN was refused, when one of its short PROOFS names the lines
+/// of another checkout: which one to pass as `worktree`. None when none does.
+async fn of_another_checkout(main: PathBuf, own: PathBuf, proofs: Vec<String>) -> Option<String> {
+    let at = main.clone();
+    let mut trees = crate::clock::blocking(move |b| kvedja::agents_kit::hook::worktrees_of(b, &at))
+        .await
+        .unwrap_or_default();
+    trees.insert(0, main.clone());
+    for tree in trees {
+        let tree = real(&tree).await;
+        if tree == own {
+            continue;
+        }
+        let Ok(checkout) = checkout_of(&tree).await else {
+            continue;
+        };
+        for text in &proofs {
+            let Some(held) = checkout
+                .unsalt(text)
+                .and_then(|opened| hefill::handle::Handle::parse(&opened))
+            else {
+                continue;
+            };
+            let file = tree.join(&held.path);
+            let text_there =
+                crate::clock::blocking(move |b| eitri::read_string(b, &file, 64 << 20).ok())
+                    .await
+                    .ok()
+                    .flatten();
+            let fits = text_there.is_some_and(|file| {
+                hefill::handle::Index::new(&file).find(held.start, held.end, &held.hash)
+                    == hefill::handle::Found::At(held.start)
+            });
+            if fits {
+                let way = match tree == main {
+                    true => "leave `worktree` out".to_owned(),
+                    false => format!(
+                        "pass `worktree`: \"{}\"",
+                        tree.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                };
+                return Some(format!(
+                    "{text}: a proof of the checkout {}: {way}. Nothing is changed",
+                    tree.display()
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// The checkout that PATHS (absolute) are all in, and each of them relative to it.

@@ -392,8 +392,8 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .map(String::as_str)
         .collect();
     // query, scope, k, worktree, the exact modes' mode, case, word, include_ignored and lang, and since Task 36 base,
-    // include, exclude, git_scope and git_base, since B1 path, then any, answer and handles
-    assert_eq!(keys.len(), 18, "{schema}");
+    // include, exclude, git_scope and git_base, since B1 path, then any, answer and handles, then text
+    assert_eq!(keys.len(), 19, "{schema}");
     assert!(
         !keys.contains(&"root") && keys.contains(&"path"),
         "{schema}"
