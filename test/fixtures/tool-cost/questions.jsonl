@@ -1,0 +1,72 @@
+{"id":"r01","op":"read","path":"src/fold.rs","lines":"1-20"}
+{"id":"r02","op":"read","path":"src/fold.rs","lines":"21-60"}
+{"id":"r03","op":"read","path":"src/fold.rs","lines":"62-146"}
+{"id":"r04","op":"read","path":"src/fold.rs","lines":"165-192"}
+{"id":"r05","op":"read","path":"src/fold.rs","lines":"195-242"}
+{"id":"r06","op":"read","path":"src/read.rs","lines":"19-57"}
+{"id":"r07","op":"read","path":"src/read.rs","lines":"62-176"}
+{"id":"r08","op":"read","path":"src/read.rs","lines":"180-222"}
+{"id":"r09","op":"read","path":"src/handle.rs","lines":"1-60"}
+{"id":"r10","op":"read","path":"src/handle.rs","lines":"200-260"}
+{"id":"r11","op":"read","path":"src/handle.rs","lines":"330-440"}
+{"id":"r12","op":"read","path":"src/short.rs","lines":"1-80"}
+{"id":"r13","op":"read","path":"src/short.rs","lines":"150-260"}
+{"id":"r14","op":"read","path":"src/worktree.rs","lines":"15-97"}
+{"id":"r15","op":"read","path":"src/worktree.rs","lines":"173-249"}
+{"id":"r16","op":"read","path":"src/check.rs","lines":"100-200"}
+{"id":"r17","op":"read","path":"src/check.rs","lines":"300-350"}
+{"id":"r18","op":"read","path":"src/hold.rs","lines":"1-60"}
+{"id":"r19","op":"read","path":"docs/search.md","lines":"1-60"}
+{"id":"r20","op":"read","path":"settings.toml","lines":"1-18"}
+{"id":"s01","op":"search","word":"FOLD_BYTES"}
+{"id":"s02","op":"search","word":"proof_line"}
+{"id":"s03","op":"search","word":"git worktree list"}
+{"id":"s04","op":"search","word":"fn push_lines"}
+{"id":"s05","op":"search","word":"Shape::"}
+{"id":"s06","op":"search","word":"HELD_FOR"}
+{"id":"s07","op":"search","word":"by_name"}
+{"id":"s08","op":"search","word":"VirtualClock"}
+{"id":"s09","op":"search","word":"parse error"}
+{"id":"s10","op":"search","word":"struct Hidden"}
+{"id":"s11","op":"search","word":"const SMALL"}
+{"id":"s12","op":"search","word":"impl Drop"}
+{"id":"s13","op":"search","word":"saman::lock"}
+{"id":"s14","op":"search","word":"villa::Result"}
+{"id":"s15","op":"search","word":"signature_end"}
+{"id":"d01","op":"symbols","name":"push_lines","must":["src/read.rs","212-222","fn push_lines"]}
+{"id":"d02","op":"symbols","name":"shape","must":["src/fold.rs","62-146","fn shape"]}
+{"id":"d03","op":"symbols","name":"signature_end","must":["src/fold.rs","233-242","fn signature_end"]}
+{"id":"d04","op":"symbols","name":"wait_for","must":["src/hold.rs","20-31","fn wait_for"]}
+{"id":"d05","op":"symbols","name":"view_root","must":["src/worktree.rs","131-157","fn view_root"]}
+{"id":"d06","op":"symbols","name":"one_of","must":["src/worktree.rs","217-249","fn one_of"]}
+{"id":"d07","op":"symbols","name":"distance","must":["src/worktree.rs","252-265","fn distance"]}
+{"id":"d08","op":"symbols","name":"handle_of","must":["src/read.rs","280-282","fn handle_of"]}
+{"id":"u01","op":"usages","name":"push_lines"}
+{"id":"u02","op":"usages","name":"signature_end"}
+{"id":"u03","op":"usages","name":"one_of"}
+{"id":"u04","op":"usages","name":"fitting"}
+{"id":"u05","op":"usages","name":"name_of"}
+{"id":"u06","op":"usages","name":"extra_doc_lines"}
+{"id":"o01","op":"outline","path":"src/fold.rs","must":["62-146","fn shape","165-170","fn size","173-182","fn fitting","185-192","fn cut","195-230","fn bodies","233-242","fn signature_end","245-273","fn extra_doc_lines","276-286","fn lead","289-302","fn headings","305-340","fn sections"]}
+{"id":"o02","op":"outline","path":"src/read.rs","must":["62-176","fn read","180-208","fn folded","212-222","fn push_lines","242-277","fn through","280-282","fn handle_of"]}
+{"id":"o03","op":"outline","path":"src/hold.rs","must":["20-31","fn wait_for","34-37","struct Hold","55-85","fn hold"]}
+{"id":"o04","op":"outline","path":"src/worktree.rs","must":["15-28","fn worktree_ok","35-55","fn listed_worktree","101-124","fn indexed","131-157","fn view_root","173-209","fn by_name","217-249","fn one_of","252-265","fn distance"]}
+{"id":"o05","op":"outline","path":"src/handle.rs","must":["fn proof_line","fn find"]}
+{"id":"o06","op":"outline","path":"docs/search.md","must":["#"]}
+{"id":"e01","op":"edit","change":{"changes":[{"path":"src/hold.rs","after":0,"new":"// held for the test\n"}]},"shell":"sed -i '1i// held for the test' src/hold.rs","files":["src/hold.rs"]}
+{"id":"e02","op":"edit","change":{"changes":[{"path":"src/new.rs","create":true,"new":"pub fn one() -> u32 {\n    1\n}\n"}]},"shell":"cat > src/new.rs <<'EOF'\npub fn one() -> u32 {\n    1\n}\nEOF","files":["src/new.rs"]}
+{"id":"e03","op":"edit","read":{"path":"src/read.rs","lines":"212-222"},"change":{"changes":[{"at":"{at}","old":"numbers: bool","new":"numbered: bool"}]},"shell":"sed -i '212,222s/numbers: bool/numbered: bool/' src/read.rs","files":["src/read.rs"]}
+{"id":"e04","op":"replace","change_op":"replace","change":{"handles":["src/worktree.rs:all"],"old":"NEAR","new":"MOST_NEAR","word":true},"shell":"sed -i 's/\\bNEAR\\b/MOST_NEAR/g' src/worktree.rs && grep -n MOST_NEAR src/worktree.rs","files":["src/worktree.rs"],"reason":"shown-change"}
+{"id":"e05","op":"edit","read":{"path":"src/fold.rs","lines":"5-20"},"change":{"changes":[{"at":"{at}","from":"const WORTH: u32 = 6;","to":"const WORTH: u32 = 6;","new":"const WORTH: u32 = 7;\n"}]},"shell":"sed -i 's/^const WORTH: u32 = 6;$/const WORTH: u32 = 7;/' src/fold.rs","files":["src/fold.rs"]}
+{"id":"t1-a","task":"find-and-change","op":"symbols","name":"SIG_LINES","must":["src/fold.rs","17","SIG_LINES"]}
+{"id":"t1-b","task":"find-and-change","op":"edit","read":{"path":"src/fold.rs","lines":"16-18"},"change":{"changes":[{"at":"{at}","old":"= 8;","new":"= 9;"}]},"shell":"sed -i '/const SIG_LINES/s/= 8;/= 9;/' src/fold.rs","files":["src/fold.rs"]}
+{"id":"t2-a","task":"follow-callers","op":"usages","name":"fitting"}
+{"id":"t2-b","task":"follow-callers","op":"read","path":"src/read.rs","lines":"150-176"}
+{"id":"t3-a","task":"read-design-and-module","op":"outline","path":"docs/search.md","must":["#"]}
+{"id":"t3-b","task":"read-design-and-module","op":"read","path":"docs/search.md","lines":"60-160"}
+{"id":"t3-c","task":"read-design-and-module","op":"outline","path":"src/sandbox.rs","must":["fn new","fn home","fn clock","fn advance"]}
+{"id":"t3-d","task":"read-design-and-module","op":"read","path":"src/sandbox.rs","lines":"20-75"}
+{"id":"t4-a","task":"change-in-many-files","op":"search","word":"CUT_BYTES"}
+{"id":"t4-b","task":"change-in-many-files","op":"replace","change_op":"replace","change":{"handles":["src/*.rs:all"],"old":"CUT_BYTES","new":"CUT_LIMIT","word":true},"shell":"grep -rlw CUT_BYTES src | xargs sed -i 's/\\bCUT_BYTES\\b/CUT_LIMIT/g' && grep -rnw CUT_LIMIT src","files":["src/fold.rs"],"reason":"shown-change"}
+{"id":"t5-a","task":"repair-compile-error","op":"read","path":"src/hold.rs","lines":"40-50"}
+{"id":"t5-b","task":"repair-compile-error","op":"edit","read":{"path":"src/hold.rs","lines":"40-50"},"change":{"changes":[{"at":"{at}","old":"pub fn release(self)","new":"pub fn release(mut self)"}]},"shell":"sed -i 's/pub fn release(self)/pub fn release(mut self)/' src/hold.rs","files":["src/hold.rs"]}

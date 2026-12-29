@@ -65,6 +65,7 @@ mod streams_real_path;
 mod support;
 mod surface_scan;
 mod timing;
+mod tool_cost;
 mod update;
 mod wheel;
 mod work_timing;
