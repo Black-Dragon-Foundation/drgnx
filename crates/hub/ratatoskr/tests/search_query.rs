@@ -292,7 +292,10 @@ fn mcp_search_answers_with_lag_line() {
                 "{last}"
             );
             assert!(!last.contains("results are current"), "{last}");
-            assert!(text.contains("; exact\n"), "the view line: {text}");
+            assert!(
+                !text.contains("; exact"),
+                "a normal answer has no view line: {text}"
+            );
             client.cancel().await.unwrap();
             hub.end(b);
         })
@@ -389,8 +392,8 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .map(String::as_str)
         .collect();
     // query, scope, k, worktree, the exact modes' mode, case, word, include_ignored and lang, and since Task 36 base,
-    // include, exclude, git_scope and git_base, and since B1 path
-    assert_eq!(keys.len(), 15, "{schema}");
+    // include, exclude, git_scope and git_base, since B1 path, then any, answer and handles
+    assert_eq!(keys.len(), 18, "{schema}");
     assert!(
         !keys.contains(&"root") && keys.contains(&"path"),
         "{schema}"
@@ -1036,11 +1039,8 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             );
             assert!(!failed, "{text}");
             assert!(text.starts_with("core/branch.el:"), "{text}");
-            // the view line names the worktree, its commit and the base's, and says "exact" (nothing lags)
-            assert!(
-                text.contains(": 2 files differ from the base at ") && text.contains("; exact"),
-                "{text}"
-            );
+            // nothing lags, so the answer has no view line; the file of the branch shows which checkout answered
+            assert!(!text.contains("differ from the base"), "{text}");
             let (failed, text) = tool!(
                 client,
                 "search",
@@ -1055,7 +1055,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
             );
             assert!(!failed, "{text}");
             assert!(text.contains("core/branch.el"), "{text}");
-            assert!(text.contains(": 2 files differ from the base"), "{text}");
+            assert!(!text.contains("differ from the base"), "{text}");
             let (failed, text) = tool!(
                 client,
                 "outline",
@@ -1069,10 +1069,10 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
                 json!({"name": "drgnx-branch-only", "worktree": wt})
             );
             assert!(!failed, "{text}");
-            assert!(text.contains(": 2 files differ from the base"), "{text}");
+            assert!(!text.contains("differ from the base"), "{text}");
             let (failed, text) = tool!(client, "repo_map", json!({"worktree": wt}));
             assert!(!failed, "{text}");
-            assert!(text.contains(": 2 files differ from the base"), "{text}");
+            assert!(!text.contains("differ from the base"), "{text}");
             client.cancel().await.unwrap();
             hub.end(b);
         })

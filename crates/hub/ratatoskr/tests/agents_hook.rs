@@ -782,11 +782,11 @@ fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
     for (cmd, args) in [
         (
             "grep -rlF create_dir_all app crates",
-            r#""any":["create_dir_all"],"mode":"text","answer":"files","case":"sensitive","include":["app/","crates/"]"#,
+            r#""query":"create_dir_all","mode":"text","answer":"files","case":"sensitive","include":["app/","crates/"]"#,
         ),
         (
             "grep -c Frame app/src/frame.rs",
-            r#""any":["Frame"],"mode":"text","answer":"count","path":"app/src/frame.rs""#,
+            r#""query":"Frame","mode":"text","answer":"count","path":"app/src/frame.rs""#,
         ),
         (
             "grep -nwi 'alpha\\|beta' app/src/frame.rs",
@@ -794,7 +794,7 @@ fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
         ),
         (
             "grep -rl 'spawn.*timeout' crates",
-            r#""any":["spawn.*timeout"],"mode":"regex","answer":"files","case":"sensitive","path":"crates""#,
+            r#""query":"spawn.*timeout","mode":"regex","answer":"files","case":"sensitive","path":"crates""#,
         ),
     ] {
         let said = ask(&format!("cd {W} && {cmd}"));

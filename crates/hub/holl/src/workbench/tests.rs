@@ -508,7 +508,9 @@ fn each_argument_of_the_workbench_is_known_to_hold_a_place_or_none() {
 /// Each argument of `code` too: the one that holds a handle loses its tag, and a new one is sorted when it is added.
 #[test]
 fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
-    const NO_PLACE: [&str; 35] = [
+    const NO_PLACE: [&str; 41] = [
+        "answer",
+        "any",
         "author",
         "base",
         "budget",
@@ -520,8 +522,10 @@ fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
         "file",
         "focus",
         "fresh",
+        "full",
         "git_base",
         "git_scope",
+        "handles",
         "include",
         "include_ignored",
         "items",
@@ -531,6 +535,7 @@ fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
         "line",
         "lines",
         "match",
+        "members",
         "mode",
         "name",
         "names",
@@ -542,6 +547,7 @@ fn each_argument_of_code_is_known_to_hold_a_place_or_none() {
         "since",
         "symbol",
         "until",
+        "within",
         "word",
         "worktree",
     ];

@@ -1045,9 +1045,9 @@ fn an_answer_in_place_of_a_worktree_begins_with_a_caution_and_has_no_handles() {
         let ask = |op: &str, args: Value| text(run_code(&b, op, args, true, None));
         let texts = [
             super::render(&serde_json::from_value(found).unwrap()),
-            ask("symbols", json!({"name": "f"})),
-            ask("outline", json!({"path": "a.rs"})),
-            ask("find_usages", json!({"name": "f"})),
+            ask("symbols", json!({"name": "f", "handles": true})),
+            ask("outline", json!({"path": "a.rs", "handles": true})),
+            ask("find_usages", json!({"name": "f", "handles": true})),
             ask("repo_map", json!({})),
         ];
         (texts, saman::lock(&b.asked).len())

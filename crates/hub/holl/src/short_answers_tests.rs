@@ -193,7 +193,7 @@ fn the_short_answers_of_the_code_tool() {
             source: None,
         };
         let new = kvedja::mcp::render_outline(&answer);
-        assert!(!new.contains("H:"), "{path}");
+        assert!(!new.contains(&format!("H:{path}")), "{new}");
         table.add("outline", &old_outline(path, entries), &new);
 
         // a read of the whole file, and of a large part of it
@@ -289,6 +289,7 @@ fn the_short_answers_of_the_code_tool() {
     }
     let said = table.text();
     annall::cli_out(&said).expect("stdout");
+    assert!(table.saved("search") >= 60, "{said}");
     assert!(table.saved("outline") >= 60, "{said}");
     assert!(table.saved("large read") >= 60, "{said}");
 }

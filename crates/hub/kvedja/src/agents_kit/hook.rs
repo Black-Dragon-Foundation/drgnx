@@ -1393,10 +1393,12 @@ fn search_call(
         .iter()
         .map(|n| if regex { n.clone() } else { as_text(n) })
         .collect();
-    let mut pairs = vec![
-        ("any", json!(words).to_string()),
-        ("mode", jstr(if regex { "regex" } else { "text" })),
-    ];
+    // one word needs no list: `query` says it in the fewest characters
+    let asked = match words.as_slice() {
+        [one] => ("query", jstr(one)),
+        many => ("any", json!(many).to_string()),
+    };
+    let mut pairs = vec![asked, ("mode", jstr(if regex { "regex" } else { "text" }))];
     if let Some(a) = v.ask.answer {
         pairs.push(("answer", jstr(a)));
     }
