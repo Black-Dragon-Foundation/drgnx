@@ -80,9 +80,10 @@ fn a_large_read_is_folded_to_signatures_and_one_line_for_each_body() {
         assert!(!text.contains(&format!("second doc line {f}")), "{text}");
     }
     assert!(!text.contains("let value_7"), "{text}");
-    // one line with the range and the size of each body
+    // one line with the range and the size of each body, and of the other doc lines
     assert!(text.contains("\u{2026} 7-47 folded: 41 lines, "), "{text}");
-    assert_eq!(text.matches(" folded: ").count(), 10, "{text}");
+    assert!(text.contains("\u{2026} 4-5 folded: 2 lines, "), "{text}");
+    assert_eq!(text.matches(" folded: ").count(), 20, "{text}");
     assert!(text.ends_with(FOLDED), "{text}");
 }
 
@@ -174,4 +175,131 @@ fn a_document_is_folded_to_its_headings_and_first_lines() {
         .count();
     assert_eq!(bodies, 20, "{pieces:?}");
     assert_eq!(pieces.first(), Some(&Piece::Lines(1, 3)));
+}
+
+/// A range inside one section is the section that was asked for: it is sent.
+#[test]
+fn a_range_inside_one_section_of_a_document_is_never_folded() {
+    let mut file = String::from("## One\n\n");
+    for i in 0..600 {
+        file.push_str(&format!("More words of the section, line {i}.\n"));
+    }
+    assert!(matches!(shape("a.md", &file, 1, 602, &[]), Shape::Cut(_)));
+    assert!(matches!(shape("a.md", &file, 300, 602, &[]), Shape::Full));
+}
+
+/// A function is the one thing asked for also with its doc comment above it and a function inside it.
+#[test]
+fn a_range_of_one_function_with_what_stands_above_it_is_never_folded() {
+    let mut file = String::from("/// Does it.\n#[inline]\nfn outer() {\n    fn inner() {}\n");
+    for i in 0..500 {
+        file.push_str(&format!("    let number_of_the_line = {i};\n"));
+    }
+    file.push_str("}\n");
+    let defs = [
+        Def {
+            kind: "function".into(),
+            start: 3,
+            end: 505,
+        },
+        Def {
+            kind: "function".into(),
+            start: 4,
+            end: 4,
+        },
+    ];
+    assert_eq!(shape("a.rs", &file, 1, 505, &defs), Shape::Full);
+}
+
+/// A range that starts inside a function folds what is left of its body, and names it.
+#[test]
+fn a_range_that_starts_inside_a_function_folds_the_rest_of_its_body() {
+    let (file, defs) = source();
+    let Shape::Folded { pieces, .. } = shape("src/a.rs", &file, 20, 453, &defs) else {
+        panic!("not folded");
+    };
+    assert!(
+        matches!(
+            pieces.first(),
+            Some(Piece::Body {
+                from: 20,
+                to: 47,
+                ..
+            })
+        ),
+        "{pieces:?}"
+    );
+}
+
+/// Past the bound of one answer the folded read names the rest.
+#[test]
+fn a_folded_read_past_the_bound_names_the_rest() {
+    let mut file = String::from("fn long() {\n");
+    for i in 0..400 {
+        file.push_str(&format!("    let number_of_the_line = {i};\n"));
+    }
+    file.push_str("}\n");
+    let mut defs = vec![Def {
+        kind: "function".into(),
+        start: 1,
+        end: 402,
+    }];
+    for i in 0..1500u32 {
+        file.push_str(&format!("fn small_function_{i}() {{}}\n"));
+        defs.push(Def {
+            kind: "function".into(),
+            start: 403 + i,
+            end: 403 + i,
+        });
+    }
+    let Shape::Folded {
+        more: Some(more), ..
+    } = shape("a.rs", &file, 1, 1902, &defs)
+    else {
+        panic!("no rest");
+    };
+    assert!(more > 403 && more < 1902, "{more}");
+}
+
+/// A container with functions folds its functions, a long table of a TOML file folds, and a file whose grammar gave no
+/// definition is cut.
+#[test]
+fn containers_tables_and_files_without_definitions() {
+    let (file, mut defs) = source();
+    defs.insert(
+        0,
+        Def {
+            kind: "impl".into(),
+            start: 1,
+            end: 453,
+        },
+    );
+    assert!(matches!(
+        shape("src/a.rs", &file, 4, 453, &defs),
+        Shape::Folded { .. }
+    ));
+    assert!(matches!(shape("src/a.rs", &file, 1, 453, &[]), Shape::Full));
+    let mut toml = String::from("[one]\n");
+    for i in 0..400 {
+        toml.push_str(&format!("key_number_{i} = \"a value of the table\"\n"));
+    }
+    toml.push_str("[two]\nkey = 1\n");
+    let tables = [
+        Def {
+            kind: "table".into(),
+            start: 1,
+            end: 401,
+        },
+        Def {
+            kind: "table".into(),
+            start: 402,
+            end: 403,
+        },
+    ];
+    assert!(matches!(
+        shape("a.toml", &toml, 1, 403, &tables),
+        Shape::Folded { .. }
+    ));
+    let long: String = (0..3000).map(|i| format!("let line_{i} = 0;\n")).collect();
+    assert!(matches!(shape("a.rs", &long, 1, 3000, &[]), Shape::Cut(_)));
 }

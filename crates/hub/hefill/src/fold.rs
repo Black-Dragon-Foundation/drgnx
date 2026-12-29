@@ -69,20 +69,31 @@ pub fn shape(path: &str, file: &str, start: u32, end: u32, defs: &[Def]) -> Shap
     let document = [".md", ".markdown", ".org"]
         .iter()
         .any(|x| path.ends_with(x));
-    let within_one = !document
-        && defs.iter().any(|d| {
-            d.start <= start
-                && d.end >= end
-                // a definition with functions in it is a container, not the one thing that was asked for
-                && !defs
-                    .iter()
-                    .any(|f| f.function() && f != d && f.start >= d.start && f.end <= d.end)
-        });
+    let marked = if document {
+        headings(path, &lines)
+    } else {
+        Vec::new()
+    };
+    // what the agent asked for is one thing: a section of a document, or one definition with what stands above it. It
+    // is sent, never folded, so that the range that a fold names leads to its text.
+    let within_one = if document {
+        !(start + 1..=end).any(|n| marked.get(n as usize - 1) == Some(&true))
+    } else {
+        defs.iter().any(|d| {
+            d.end >= end
+                && (d.start <= start || lead(&lines, start, d.start))
+                // a definition with functions in it is a container, unless it is a function itself
+                && (d.function()
+                    || !defs
+                        .iter()
+                        .any(|f| f.function() && f != d && f.start >= d.start && f.end <= d.end))
+        })
+    };
     if within_one {
         return cut(&lines, start, end);
     }
     let mut hidden = if document {
-        sections(path, &lines, start, end)
+        sections(&marked, &lines, start, end)
     } else {
         bodies(&lines, start, end, defs)
     };
@@ -107,11 +118,13 @@ pub fn shape(path: &str, file: &str, start: u32, end: u32, defs: &[Def]) -> Shap
             let last = h.from - 1;
             let bytes = size(&lines, at, last);
             if sent + bytes > CUT_BYTES {
-                let fit = fitting(&lines, at, last, CUT_BYTES.saturating_sub(sent));
+                // an answer sends a line at least
+                let least = if pieces.is_empty() { at } else { at - 1 };
+                let fit = fitting(&lines, at, last, CUT_BYTES.saturating_sub(sent)).max(least);
                 if fit >= at {
                     pieces.push(Piece::Lines(at, fit));
                 }
-                more = Some(fit.max(at - 1) + 1);
+                more = Some(fit + 1);
                 break;
             }
             sent += bytes;
@@ -132,7 +145,7 @@ pub fn shape(path: &str, file: &str, start: u32, end: u32, defs: &[Def]) -> Shap
     Shape::Folded { pieces, more }
 }
 
-/// Lines that are left out; `named`: one line stands in their place (else the gap in the numbers says it).
+/// Lines that are left out; `named`: one line stands in their place (else it is the answer's end).
 struct Hidden {
     from: u32,
     to: u32,
@@ -228,7 +241,7 @@ fn signature_end(lines: &[&str], d: &Def) -> u32 {
         .unwrap_or(d.start)
 }
 
-/// The doc comment lines after the first of each run, left out without a line of their own.
+/// The doc comment lines after the first of each run of three or more.
 fn extra_doc_lines(lines: &[&str], start: u32, end: u32, hidden: &mut Vec<Hidden>) {
     let doc = |n: u32| {
         lines.get(n as usize - 1).is_some_and(|l| {
@@ -245,22 +258,38 @@ fn extra_doc_lines(lines: &[&str], start: u32, end: u32, hidden: &mut Vec<Hidden
             while n < end && doc(n + 1) && !covered(n + 1, hidden) {
                 n += 1;
             }
-            extra.push(Hidden {
-                from,
-                to: n,
-                named: false,
-            });
+            // one line costs less than the line that would name it
+            if n > from {
+                extra.push(Hidden {
+                    from,
+                    to: n,
+                    named: true,
+                });
+            }
         }
         n += 1;
     }
     hidden.extend(extra);
 }
 
-/// A document folded: each heading and the first line of text under it; the rest of the section is one line.
-fn sections(path: &str, lines: &[&str], start: u32, end: u32) -> Vec<Hidden> {
+/// Whether the lines FROM to the one before TO are only what stands above a definition: its doc comment, its attributes.
+fn lead(lines: &[&str], from: u32, to: u32) -> bool {
+    (from..to).all(|n| {
+        lines.get(n as usize - 1).is_some_and(|l| {
+            let l = l.trim_start();
+            l.trim_end().is_empty()
+                || ["//", "#[", "#![", "/*", "*", "@"]
+                    .iter()
+                    .any(|m| l.starts_with(m))
+        })
+    })
+}
+
+/// Which lines of a document are headings; a `#` in a fenced block is none.
+fn headings(path: &str, lines: &[&str]) -> Vec<bool> {
     let mark = if path.ends_with(".org") { '*' } else { '#' };
     let mut fence = false;
-    let headings: Vec<bool> = lines
+    lines
         .iter()
         .map(|l| {
             if l.trim_start().starts_with("```") {
@@ -269,7 +298,11 @@ fn sections(path: &str, lines: &[&str], start: u32, end: u32) -> Vec<Hidden> {
             let rest = l.trim_start_matches(mark);
             !fence && rest.len() < l.len() && rest.starts_with(' ')
         })
-        .collect();
+        .collect()
+}
+
+/// A document folded: each heading and the first line of text under it; the rest of the section is one line.
+fn sections(headings: &[bool], lines: &[&str], start: u32, end: u32) -> Vec<Hidden> {
     let heading = |n: u32| headings.get(n as usize - 1) == Some(&true);
     let mut out = Vec::new();
     let mut n = start;

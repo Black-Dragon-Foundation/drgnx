@@ -121,7 +121,8 @@ pub fn read(
                 .all(|p| matches!(p.kind, Kind::Unchanged { .. }));
         if !unchanged {
             let mut outcome = folded(&t.path, file, &pieces);
-            if let Some(from) = more {
+            // past the fold's bound, or past the bound of the lines of one read
+            if let Some(from) = more.or((end < wanted_end).then_some(end + 1)) {
                 outcome
                     .text
                     .push_str(&format!("\nmore: lines {from}-{wanted_end}"));

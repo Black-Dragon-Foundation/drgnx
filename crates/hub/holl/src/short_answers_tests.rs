@@ -140,18 +140,29 @@ fn words(table: &mut Table, path: &str, text: &str, word: &str, wanted: kvedja::
         "lag_line": VECTORS_LINE, "view": {"differing_files": 0, "state": "base"}, "epoch": 1, "complete": true
     }))
     .expect("an answer");
+    // the same question as before: a list of the lines, cut at 200; a count was asked as the same list
     let mut old = String::new();
-    for e in &answer.exact {
+    for e in answer.exact.iter().take(200) {
         old.push_str(&format!(
             "{}:{}@7692c3.3.7bb4f1cc7bb4f1cc~9d902ca33be1: {}\n",
             e.path, e.line, e.text
         ));
     }
+    if answer.exact.len() > 200 {
+        old.push_str(&format!(
+            "\u{2026} {} more exact matches\n",
+            answer.exact.len() - 200
+        ));
+    }
     old.push_str(&format!("\n{VIEW_LINE}\n"));
+    let kind = match wanted {
+        kvedja::mcp::Wanted::Lines => "search lines",
+        _ => "search count",
+    };
     let new = kvedja::mcp::render_words(&[(word.to_owned(), answer)], wanted, |e| {
         format!("{}:{}", e.path, e.line)
     });
-    table.add("search", &old, &new);
+    table.add(kind, &old, &new);
 }
 
 #[test]
@@ -192,7 +203,7 @@ fn the_short_answers_of_the_code_tool() {
             notice: None,
             source: None,
         };
-        let new = kvedja::mcp::render_outline(&answer);
+        let new = kvedja::mcp::render_outline_at(&answer, None);
         assert!(!new.contains(&format!("H:{path}")), "{new}");
         table.add("outline", &old_outline(path, entries), &new);
 
@@ -236,7 +247,7 @@ fn the_short_answers_of_the_code_tool() {
             "fresh": {"files_pending": 0, "view": {"differing_files": 0, "state": "base"}}
         }))
         .expect("an answer");
-        let new = kvedja::mcp::render_symbols(&symbols);
+        let new = kvedja::mcp::render_symbols_at(&symbols, None);
         let old: String = named
             .iter()
             .map(|e| {
@@ -276,7 +287,7 @@ fn the_short_answers_of_the_code_tool() {
             "fresh": {"files_pending": 0, "view": {"differing_files": 0, "state": "base"}}
         }))
         .expect("an answer");
-        let new = kvedja::mcp::render_usages(name, &usages);
+        let new = kvedja::mcp::render_usages_at(name, &usages, None);
         // the old answer is the new one with a handle on each row and the view line
         let handles: String = lines
             .iter()
@@ -289,7 +300,74 @@ fn the_short_answers_of_the_code_tool() {
     }
     let said = table.text();
     annall::cli_out(&said).expect("stdout");
-    assert!(table.saved("search") >= 60, "{said}");
+    // the list of lines only loses the handles; a count was the whole list before
+    assert!(table.saved("search lines") >= 25, "{said}");
+    assert!(table.saved("search count") >= 90, "{said}");
     assert!(table.saved("outline") >= 60, "{said}");
     assert!(table.saved("large read") >= 60, "{said}");
+    assert!(said.is_empty(), "TABLE\n{said}");
+}
+
+/// The lines that FIND names in a read answer, as `from-to`.
+fn named(line: &str) -> Option<(u32, u32)> {
+    let range = match line.strip_prefix("more: lines ") {
+        Some(r) => r,
+        None => line.strip_prefix("\u{2026} ")?.split_once(" folded: ")?.0,
+    };
+    let (from, to) = range.split_once('-')?;
+    Some((from.parse().ok()?, to.parse().ok()?))
+}
+
+/// A folded read and the reads that its lines name give each line of the file, each one time.
+#[test]
+fn the_ranges_that_a_folded_read_names_give_each_line_once() {
+    let hub_doc = include_str!("../../../../docs/develop/hub.md");
+    let entries = saman::Executor::new(1).unwrap().block_on(async {
+        crate::clock::blocking(|b| {
+            let set = crate::parse_worker::test_set(b);
+            hrafn::symbols::outline_text(b, &set, FILES[0].0, FILES[0].1)
+                .expect("an outline")
+                .1
+        })
+        .await
+        .expect("the parse")
+    });
+    let code: Vec<hefill::fold::Def> = entries
+        .into_iter()
+        .map(|e| hefill::fold::Def {
+            kind: e.kind,
+            start: e.line_start,
+            end: e.line_end,
+        })
+        .collect();
+    for (path, text, defs) in [
+        (FILES[0].0, FILES[0].1, code),
+        ("docs/develop/hub.md", hub_doc, Vec::new()),
+    ] {
+        let total = text.lines().count() as u32;
+        let mut sent = vec![0u32; total as usize];
+        let mut queue = vec![(1, total)];
+        let mut reads = 0;
+        while let Some((from, to)) = queue.pop() {
+            reads += 1;
+            assert!(reads < 2000, "{path}: the ranges do not end at {from}-{to}");
+            for line in read(path, text, from, to, Some(&defs)).lines() {
+                if let Some(range) = named(line) {
+                    assert_ne!(range, (from, to), "{path}: {line}");
+                    queue.push(range);
+                } else if let Some(n) = line
+                    .split_once(": ")
+                    .and_then(|(n, _)| n.parse::<usize>().ok())
+                {
+                    sent[n - 1] += 1;
+                }
+            }
+        }
+        let wrong: Vec<(usize, u32)> = (1..)
+            .zip(&sent)
+            .filter(|(_, n)| **n != 1)
+            .map(|(line, n)| (line, *n))
+            .collect();
+        assert!(wrong.is_empty(), "{path}: (line, times) {wrong:?}");
+    }
 }
