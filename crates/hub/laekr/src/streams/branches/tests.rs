@@ -447,7 +447,20 @@ fn a_fork_leaves_a_saved_private_file_out() {
                 .await
                 .unwrap();
             match unsaved {
-                false => assert_eq!(got.ok(), Some(1), "b.txt alone"),
+                false => {
+                    assert_eq!(got.ok(), Some(1), "b.txt alone");
+                    let told = f.svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+                    let told: Vec<String> = told
+                        .into_iter()
+                        .filter(|e| e.kind == "notice")
+                        .map(|e| e.payload)
+                        .collect();
+                    assert!(
+                        told.iter()
+                            .any(|t| t.contains("a.txt") && t.contains("keeps no copy")),
+                        "{told:?}"
+                    );
+                }
                 true => {
                     let why = got.err().map(|e| e.to_string()).unwrap_or_default();
                     assert!(why.contains("does not know"), "{why}");

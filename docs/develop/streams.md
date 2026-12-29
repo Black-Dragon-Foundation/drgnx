@@ -121,7 +121,7 @@ the store drops the events it has by id. A job that panics on the store's thread
   after it; of those rows it keeps the newest one only, so typing does not make them grow.
   After a change of `.gitignore` or of the deny list the stream's text does not come back by itself: open the file,
   save it, or let an agent's take of the disk bring it. Until then it is "not known", and a new branch from the history
-  does not get the file.
+  does not get the file: its stream gets a notice that names the file.
   While the disk has the full truth, a read of the stream's history says that drgnx keeps no history of the file, and
   `streams/text` of a trunk answers from the file on the disk, unless the file, or the file that its links lead to, is
   denied or secret. It keeps no copy.

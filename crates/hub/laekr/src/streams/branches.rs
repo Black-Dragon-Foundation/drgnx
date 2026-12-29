@@ -183,9 +183,16 @@ pub(crate) fn compare(
         remaining: None,
     })
 }
+/// What the user is told when a new branch does not take the text of the private file at PATH.
+fn left_out(path: &Path) -> String {
+    format!(
+        "drgnx keeps no copy of {}, because it is or may be a private file, so the new branch does not get its text. \
+         Copy the file yourself if the new branch needs it.",
+        path.display()
+    )
+}
 
 /// The trunk of `new_branch` started from the texts of `source_branch`'s stream as they were at the cut of session `sid`'s
-/// step `seq`: the files seeded.
 pub(crate) fn seed_fork(
     b: &saman::Blocking,
     st: &mut Store,
@@ -219,9 +226,11 @@ pub(crate) fn seed_fork(
     let mut seeded = 0;
     for (path, doc) in st.paths(b, s)? {
         if st.not_known(doc)? {
-            // a saved private file has all of its text on the disk: the branch starts, and the file is left out
+            // a saved private file has all of its text on the disk: the branch starts, the file is left out, and the
+            // user is told which one
             if !st.not_known_for_disk(doc)? {
-                tracing::info!(path = %path.display(), "streams: a new branch does not take a private file");
+                let told = left_out(&path);
+                st.notice(dst, &format!("left-out:{}", path.display()), &told)?;
                 continue;
             }
             // the user asked for this: a refusal that says what to do, not a fault
