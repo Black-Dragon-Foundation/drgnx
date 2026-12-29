@@ -9,7 +9,7 @@
 use crate::cleared::Out;
 use hattr::host::{Base, Boxed};
 use runstav::methods::agents::{
-    ById, DoParams, Entry, MoveParams, SessionStatus, Snapshot, Started, Transcript,
+    ById, DoParams, Entry, MoveParams, SessionStatus, Slice, Snapshot, Started, Transcript,
 };
 use runstav::methods::exec::{ExecDone, ExecRow};
 use runstav::methods::matrix::Role;
@@ -315,6 +315,8 @@ pub trait AgentSession: Send + Sync {
     fn observe(&self) -> crate::supervisor::Obs;
     fn snapshot(&self) -> Snapshot;
     fn entries_for(&self, mids: &HashSet<String>, cap: usize) -> Vec<NumberedEntry>;
+    /// SLICE of this session as a manager agent is told it: no text of a private file, no secret and no private path.
+    fn for_an_agent(&self, slice: Slice) -> Boxed<'_, Slice>;
     fn prompt(&self, text: Out, origin: Origin) -> Result<(), Error>;
     fn prompt_keyed(&self, text: Out, origin: Origin, key: Option<String>) -> Result<(), Error>;
     fn steer_in(&self, text: Out);

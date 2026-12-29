@@ -70,13 +70,20 @@ impl Draft {
     }
 }
 
-/// Whether the list in force now keeps one of the facts that a queue KEPT with its prompt: held when they cannot be
-/// read.
-pub async fn held_kept(front: &dyn Host, kept: &Value) -> bool {
+/// Whether the list in force now lets the facts that a queue KEPT with its prompt go to an agent: no when they cannot
+/// be read. [`Asked::NotNow`] while the list cannot be asked: that is no refusal, and whoever sends waits for a word of
+/// [`deny_words`].
+pub async fn asked_kept(front: &dyn Host, kept: &Value) -> Asked<()> {
     match serde_json::from_value::<Facts>(kept.clone()) {
-        Ok(facts) => held_now(front, &facts).await,
-        Err(_) => true,
+        Ok(facts) => facts_now(front, &facts).await,
+        Err(e) => Asked::No(format!("its facts cannot be read: {e}")),
     }
+}
+
+/// The words of the deny list ([`norn::deny::SharedDeny::words`]): one comes when another list is in force, or when a
+/// look has an answer again after one had none. None where the hub has no list.
+pub fn deny_words(front: &dyn Host) -> Option<tokio::sync::watch::Receiver<u64>> {
+    front.tools().graph().map(|g| g.deny.words())
 }
 
 /// TEXT, which comes from FACTS, as a session may be given it; none when the deny list keeps one of them from agents, or

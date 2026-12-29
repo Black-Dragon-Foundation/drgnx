@@ -1160,7 +1160,11 @@ async fn run_op(f: &dyn Host, o: &Owner, op: &'static str, args: Value) -> villa
                 .await
                 .map_err(|e| e.message)
                 .map_err(|e| villa::Error::invalid(e.to_string()))?;
-            Ok(json!(r).to_string())
+            let s = f
+                .agents()
+                .find(a.id.as_str())
+                .map_err(|e| villa::Error::invalid(e.message))?;
+            Ok(json!(s.for_an_agent(r).await).to_string())
         }
         "trial_merge" => {
             let a: verk::manager::TrialMergeArgs = serde_json::from_value(args)

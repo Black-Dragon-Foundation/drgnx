@@ -868,6 +868,14 @@ proposal).
   runner's next step (`runner::waits::Steps`). The task shows `starting` meanwhile. A stop of the job, a block, or the end
   of the worker ends the wait. A task's reviewer and a manager's worker start in the same way. Tests:
   `a_start_that_cannot_be_judged_now_waits_and_its_worker_lives`, `a_question_that_cannot_be_asked_is_no_word_of_the_list`.
+- **A prompt that waits for the list.** A queued text of the hub is judged again as it leaves the queue. While the list
+  cannot be asked (a look gave no answer, or the store cannot be read), the turn waits: nothing is sent, no card is
+  made and no session ends, and the conversation says why. One question is asked again at once; after that the turn
+  waits for a word of the list (`SharedDeny::words`: another list, or a look that has an answer again). A Stop takes the
+  prompt back. The looks run on the hub's own pool, so no look ends with a short runtime of whoever asked first. Tests:
+  `a_look_that_fails_once_at_the_turn_holds_nothing_back`,
+  `a_prompt_waits_while_the_list_cannot_be_asked_and_goes_at_its_word`,
+  `a_look_outlives_the_short_runtime_of_its_first_question`.
 - **Order, block:** `job/order` moves a task among the open tasks; `job/block` keeps a task from getting an agent
   (reason: one line, control and bidi characters replaced, 500 characters); `job/unblock` lets it run again.
 - **Hooks:** `Runs::set_hooks` takes the `Hooks` (`runner::review::PlanHooks`, set by the server), called after each
@@ -1120,8 +1128,13 @@ and the UI says "stops after its current step", never "pauses".
 3. **Give** (`agents/wheel/give {id}`): refused until held ("it stops after its current step"). A session in a
    worktree of its own (a worker, a manager) first sends `wheel-save {req, id, worktree}`; the editor saves its
    buffers there, never asking, and answers `agents/wheel/saved {req, unsaved: [path]}`. A file left unsaved refuses
-   the give with its name, and the wheel stays held; no editor connected, or none answering within 5 s, is nothing
-   unsaved. A chat gets no `wheel-save`: its worktree is the user's checkout, so the give saves nothing there.
+   the give with its name, and the wheel stays held. No editor connected is nothing unsaved. A connected editor is
+   waited for with no limit: the give stays open until it answers or its connection ends (then the give is refused:
+   nobody knows whether the files are saved). Silence never counts as saved. To stop waiting for an editor that hangs,
+   take the wheel again (`agents/wheel/take`): the open give is refused and the wheel stays held; a second give also
+   replaces the first one. Every event subscriber is asked, so a client that follows events and never answers holds the
+   give open the same way. A chat gets no `wheel-save`: its worktree is the user's checkout, so the give saves nothing
+   there.
 4. **What the agent is sent:** for each file the editor tracks in the worktree (a registered buffer: its document holds
    the user's unsaved typing), the edit history's diff since the boundary (`history::Hub::changes_since`), so an agent
    change made before it is never in it; a file whose text has a secret inside (`stig::secret::content`, over the whole

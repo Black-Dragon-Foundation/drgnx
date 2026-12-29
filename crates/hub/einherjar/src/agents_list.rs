@@ -134,7 +134,7 @@ fn project_in(listed: &store::Listed) -> String {
         .map_or_else(|| listed.rec.4.clone(), str::to_owned)
 }
 
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     transcript::redact(text)
 }
 
@@ -298,7 +298,7 @@ fn row_holds<'a>(holds: impl IntoIterator<Item = &'a Hold>) -> Vec<RowHold> {
     rows
 }
 
-fn row_option(option: &Value) -> Option<RowOption> {
+pub(crate) fn row_option(option: &Value) -> Option<RowOption> {
     let word = |key: &str| option.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(RowOption {
         id: word("optionId")?,
@@ -582,16 +582,17 @@ pub(crate) async fn label_unlabelled(front: &dyn Host) {
 }
 
 /// The transcripts of this hub.
-fn transcripts(front: &dyn Host) -> Result<transcript::Store, Error> {
+pub(crate) fn transcripts(front: &dyn Host) -> Result<transcript::Store, Error> {
+    let writes = front.agent_hub().transcript_writes.clone();
     front
         .dirs()
         .get()
-        .map(|d| transcript::Store::new(&d.hub))
+        .map(|d| transcript::Store::new(&d.hub, writes))
         .ok_or_else(|| internal("the hub has no state folder"))
 }
 
 /// Every saved conversation, the newest first: each transcript file, with its row when it has one.
-async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> {
+pub(crate) async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> {
     let hub = front.agent_hub();
     let store_of = transcripts(front)?;
     let listed = store::listed(db(hub)?, false).await.map_err(internal)?;

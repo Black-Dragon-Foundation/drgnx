@@ -44,6 +44,9 @@ fn kinds(bs: &[Block]) -> Vec<&'static str> {
             Block::Notice { .. } => "notice",
             Block::Live { .. } => "live",
             Block::Queued { .. } => "queued",
+            Block::Answered { .. } => "answered",
+            Block::Cut { .. } => "cut",
+            Block::Lost => "lost",
         })
         .collect()
 }

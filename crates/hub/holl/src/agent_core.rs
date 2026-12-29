@@ -138,6 +138,14 @@ pub async fn serve(
         Params::AgentsConversationDelete(p) => {
             arm!(answer(agents::agents_list::delete(f, p).await))
         }
+        Params::AgentsConversationClean(p) => {
+            arm!(answer(agents::transcript_clean::clean(f, p).await))
+        }
+        Params::AgentsTalkOpen(p) => arm!(answer(agents::session::talk_open(f, c, p).await)),
+        Params::AgentsTalkPage(p) => arm!(answer(agents::session::talk_page(f, c, p).await)),
+        Params::AgentsTalkBlock(p) => arm!(answer(agents::session::talk_block(f, c, p).await)),
+        Params::AgentsTalkClose(p) => answer(agents::session::talk_close(f, c, p)),
+        Params::AgentsTalkFocus(p) => answer(agents::session::talk_focus(f, c, p)),
         Params::AgentsStart(p) => arm!(answer(agents::session::start(f, c, p).await)),
         Params::AgentsGet(p) => arm!(answer(agents::session::get(f, c, p).await)),
         Params::AgentsSend(p) => arm!(answer(agents::session::send(f, c, p).await)),

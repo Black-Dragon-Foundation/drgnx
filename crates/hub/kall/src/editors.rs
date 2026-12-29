@@ -3,7 +3,7 @@
 //! `settings/proposed` and `settings/explain` events to them, and the answers a tool waits for (`settings/confirm`,
 //! `settings/explained`). No subscriber: no editor.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -26,8 +26,29 @@ pub enum UiAnswer {
     NoEditor,
     /// The editor had the call and did not answer in time.
     TimedOut,
+    /// The editor that the session used is gone, or the call names a pane of it: the agent lists the panes again.
+    EditorGone,
     /// The editor's result, or its error text.
     Answered(Result<Value, String>),
+}
+
+/// What a `wheel-save` came to ([`Editors::wheel_save`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Saved {
+    /// The files left unsaved (none: all are saved), or no editor is connected that could hold one.
+    Unsaved(Vec<String>),
+    /// Each connection that was asked ended with no answer: nobody knows whether the files are saved.
+    EditorGone,
+    /// This give was taken back: the user took the wheel again, or gave it once more.
+    Cancelled,
+}
+
+/// A give that waits for the editor's `agents/wheel/saved`.
+struct Save {
+    sid: String,
+    /// The connections that were asked and are still there.
+    asked: BTreeSet<u64>,
+    answer: oneshot::Sender<Saved>,
 }
 
 /// A UI call waiting for its answer: the connection it went to, and where the answer goes.
@@ -43,13 +64,15 @@ pub struct Editors {
     pacers: Mutex<HashMap<u64, Pacer>>,
     confirms: Mutex<HashMap<i64, oneshot::Sender<EditorAnswer>>>,
     explains: Mutex<HashMap<u64, oneshot::Sender<Vec<Value>>>>,
-    /// The gives waiting for the editor's `agents/wheel/saved`, by request.
-    saves: Mutex<HashMap<u64, oneshot::Sender<Vec<String>>>>,
+    /// The gives that wait for the editor, by request.
+    saves: Mutex<HashMap<u64, Save>>,
     /// The agents' UI calls waiting for the editor's `ui/answered`, by request.
     ui_calls: Mutex<HashMap<u64, UiWaiter>>,
     next: AtomicU64,
     /// What waits on the user across the sessions, derived from their snapshots (`agents-attention`).
     attention: Mutex<Attention>,
+    /// The views of the sessions' conversations, and each session's editor for UI calls.
+    holders: crate::holders::Holders,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -80,6 +103,21 @@ impl Editors {
             set.remove(&conn);
             !set.is_empty()
         });
+        self.holders.gone(conn);
+        // its calls end now: the waiter goes, and the call says so
+        lock(&self.ui_calls).retain(|_, (to, _)| *to != conn);
+        // a give that nobody is left to answer ends: after the subscribers, so that no give asks this one any more
+        let mut saves = lock(&self.saves);
+        let left: Vec<u64> = saves
+            .iter_mut()
+            .filter_map(|(req, save)| {
+                save.asked.remove(&conn);
+                save.asked.is_empty().then_some(*req)
+            })
+            .collect();
+        for save in left.iter().filter_map(|req| saves.remove(req)) {
+            saman::delivered(save.answer.send(Saved::EditorGone), "wheel-save");
+        }
     }
 
     /// EVENT with DATA to every subscriber: queued for each before any is written (a queue never waits), so a newer
@@ -230,6 +268,11 @@ impl Editors {
         }
     }
 
+    /// A number no other fold of this run of the hub has had (from 1; 0 is a saved conversation's).
+    pub fn next_epoch(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
     /// Connection CONN no longer gets session SID's `agent-entries`.
     pub fn unsubscribe_entries(&self, sid: &str, conn: u64) {
         let mut subs = lock(&self.entry_subs);
@@ -340,15 +383,27 @@ impl Editors {
     }
 
     /// `wheel-save` to the editors (the user gives back session SID's wheel; it works in WORKTREE), and the first
-    /// `agents/wheel/saved` waited for at most WAIT: the files left unsaved.  No editor, or none that answers in time
-    /// (an editor that does not know the event), has nothing unsaved to say: empty.
-    pub async fn wheel_save(&self, sid: &str, worktree: &str, wait: Duration) -> Vec<String> {
-        if !self.present() {
-            return Vec::new();
-        }
+    /// `agents/wheel/saved`. No clock ends this wait: it ends with the answer, with the end of each connection that was
+    /// asked, or with [`Editors::cancel_wheel_save`]. No answer never counts as "nothing is unsaved".
+    pub async fn wheel_save(&self, sid: &str, worktree: &str) -> Saved {
+        // one give of a session waits at a time
+        self.cancel_wheel_save(sid);
         let req = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (s, rx) = oneshot::channel();
-        lock(&self.saves).insert(req, s);
+        {
+            // under the lock of the saves: a connection that ends from here on is taken out of `asked`
+            let mut saves = lock(&self.saves);
+            let asked: BTreeSet<u64> = lock(&self.subscribers).keys().copied().collect();
+            if asked.is_empty() {
+                return Saved::Unsaved(Vec::new());
+            }
+            let save = Save {
+                sid: sid.to_owned(),
+                asked,
+                answer: s,
+            };
+            saves.insert(req, save);
+        }
         self.broadcast(
             "wheel-save",
             json!(runstav::methods::agents::WheelSave {
@@ -357,24 +412,64 @@ impl Editors {
                 worktree: worktree.to_string(),
             }),
         );
-        let got = crate::clock::timeout(wait, rx).await;
-        lock(&self.saves).remove(&req);
-        got.ok().and_then(Result::ok).unwrap_or_default()
+        rx.await.unwrap_or(Saved::EditorGone)
     }
 
-    /// `ui-call` CALL to the editor that session SID is attached to (the connection that shows its entries, which the
-    /// editor asked for with `agents/entries/subscribe`; the first of them that is connected), and its `ui/answered`
-    /// waited for at most WAIT. Never another connection: a session no editor shows has no editor.
+    /// The give of session SID that waits for its editor ends, as [`Saved::Cancelled`]; false when none waits.
+    pub fn cancel_wheel_save(&self, sid: &str) -> bool {
+        let mut saves = lock(&self.saves);
+        let of_session: Vec<u64> = saves
+            .iter()
+            .filter(|(_, save)| save.sid == sid)
+            .map(|(req, _)| *req)
+            .collect();
+        let mut cancelled = false;
+        for save in of_session.iter().filter_map(|req| saves.remove(req)) {
+            cancelled |= save.answer.send(Saved::Cancelled).is_ok();
+        }
+        cancelled
+    }
+
+    /// A view of CONN holds session SID's conversation (`agents/talk/open`).
+    pub fn hold(&self, conn: u64, holder: &str, sid: &str) {
+        self.holders.hold(conn, holder, sid);
+    }
+
+    /// The view HOLDER of CONN holds nothing now; false when it held nothing.
+    pub fn close_view(&self, conn: u64, holder: &str) -> bool {
+        self.holders.close(conn, holder)
+    }
+
+    /// The user's last key or click was in the view HOLDER of CONN.
+    pub fn focus_view(&self, conn: u64, holder: &str) -> bool {
+        self.holders.focus(conn, holder)
+    }
+
+    /// The connections with a view of session SID.
+    pub fn holding(&self, sid: &str) -> Vec<u64> {
+        self.holders.conns(sid)
+    }
+
+    /// `ui-call` CALL to the editor that session SID is bound to (one with a view of it, or one that asked for its
+    /// entries with `agents/entries/subscribe`), and its `ui/answered` waited for at most WAIT. The session keeps that
+    /// editor for its later calls. Never another connection: a session no editor shows has no editor.
     pub async fn ui_call(&self, sid: &str, call: UiCall, wait: Duration) -> UiAnswer {
-        let conn = {
+        let lists = call.command == "ui.panes";
+        let names = call.args.get("pane").is_some()
+            || matches!(call.command.as_str(), "ui.poll" | "ui.unsubscribe");
+        let showing = self.entry_subscribers(sid);
+        let chosen = {
             let subs = lock(&self.subscribers);
-            self.entry_subscribers(sid)
-                .into_iter()
-                .find(|c| subs.contains_key(c))
+            self.holders
+                .choose(sid, &showing, |c| subs.contains_key(&c), lists, names)
         };
-        let Some(conn) = conn else {
+        let Some(chosen) = chosen else {
             return UiAnswer::NoEditor;
         };
+        if chosen.stale {
+            return UiAnswer::EditorGone;
+        }
+        let conn = chosen.conn;
         let req = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (s, rx) = oneshot::channel();
         // waited for before it is sent, so an answer never comes before its waiter
@@ -387,8 +482,17 @@ impl Editors {
         let got = crate::clock::timeout(wait, rx).await;
         lock(&self.ui_calls).remove(&req);
         match got {
-            Ok(Ok(a)) => UiAnswer::Answered(a),
-            _ => UiAnswer::TimedOut,
+            Ok(Ok(Ok(mut v))) => {
+                // the answer says whose pane ids these are
+                if let Some(o) = v.as_object_mut() {
+                    o.insert("editor".into(), json!(conn));
+                }
+                UiAnswer::Answered(Ok(v))
+            }
+            Ok(Ok(Err(why))) => UiAnswer::Answered(Err(why)),
+            // the connection ended and its waiter went with it: the command may have run
+            Ok(Err(_)) => UiAnswer::EditorGone,
+            Err(_) => UiAnswer::TimedOut,
         }
     }
 
@@ -409,7 +513,7 @@ impl Editors {
     /// The editor's `agents/wheel/saved` for REQ: true when a give was waiting for it.
     pub fn wheel_saved(&self, req: u64, unsaved: Vec<String>) -> bool {
         match lock(&self.saves).remove(&req) {
-            Some(s) => s.send(unsaved).is_ok(),
+            Some(save) => save.answer.send(Saved::Unsaved(unsaved)).is_ok(),
             None => false,
         }
     }
@@ -481,6 +585,45 @@ mod tests {
                 None
             );
             assert!(!e.explained(1, vec![]));
+        })
+    }
+
+    /// Catches: a give that goes on as if all were saved, because the editor did not answer within some seconds.
+    #[test]
+    fn a_give_waits_for_the_editor_and_never_reads_silence_as_saved() {
+        crate::clock::on_virtual(async {
+            let e = Arc::new(Editors::default());
+            let nothing = Saved::Unsaved(Vec::new());
+            assert_eq!(e.wheel_save("s1", "/w").await, nothing, "no editor");
+            let out = Arc::new(Outbox::new(7));
+            e.subscribe(7, out.clone());
+            let give = || {
+                let e = e.clone();
+                saman::spawn("test:give", async move { e.wheel_save("s1", "/w").await })
+            };
+            let asked = async || loop {
+                if let Some(l) = lines(&out).first() {
+                    return l["data"]["req"].as_u64().unwrap();
+                }
+                tokio::task::yield_now().await;
+            };
+            let waiting = give();
+            let req = asked().await;
+            crate::clock::advance(Duration::from_secs(3600)).await;
+            assert!(e.wheel_saved(req, vec!["a.rs".into()]), "it still waits");
+            let unsaved = Saved::Unsaved(vec!["a.rs".into()]);
+            assert_eq!(waiting.await.unwrap(), unsaved);
+
+            let waiting = give();
+            asked().await;
+            assert!(!e.cancel_wheel_save("s2"));
+            assert!(e.cancel_wheel_save("s1"));
+            assert_eq!(waiting.await.unwrap(), Saved::Cancelled);
+
+            let waiting = give();
+            asked().await;
+            e.gone(7);
+            assert_eq!(waiting.await.unwrap(), Saved::EditorGone);
         })
     }
 
@@ -588,9 +731,10 @@ mod tests {
                 "an editor that did not get the call cannot answer it"
             );
             assert!(e.ui_answered(2, req, Ok(json!({ "panes": [] }))));
+            // the answer names the editor whose pane ids it holds
             assert_eq!(
                 waiting.await.unwrap(),
-                UiAnswer::Answered(Ok(json!({ "panes": [] })))
+                UiAnswer::Answered(Ok(json!({ "panes": [], "editor": 2 })))
             );
             // the editor's refusal is the answer
             let refused = {

@@ -103,6 +103,18 @@ pub enum Block {
     Queued {
         text: String,
     },
+    /// A question that was answered.
+    Answered {
+        title: String,
+        answer: String,
+        by: String,
+    },
+    /// The user went back to an earlier step here (seconds since the epoch).
+    Cut {
+        at: f64,
+    },
+    /// An entry that could not be read.
+    Lost,
 }
 
 /// What the blocks read beside the entries: each subagent step's parent `Task` call (tool call id → parent id), and
@@ -251,6 +263,16 @@ impl Folder {
         }
     }
 
+    /// The first entry of each block: its id on the wire, the same while its entries keep their numbers.
+    pub fn starts(&self) -> &[usize] {
+        &self.starts
+    }
+
+    /// How many entries are folded.
+    pub fn folded(&self) -> usize {
+        self.next
+    }
+
     fn push(&mut self, i: usize, b: Block) -> usize {
         self.open = matches!(b, Block::Explored { .. });
         self.blocks.push(b);
@@ -266,6 +288,21 @@ impl Folder {
                 self.open = false;
                 None
             }
+            EntryType::Answered => Some(self.push(
+                i,
+                Block::Answered {
+                    title: str_of(e, "title").unwrap_or("").to_owned(),
+                    answer: str_of(e, "answer").unwrap_or("").to_owned(),
+                    by: str_of(e, "by").unwrap_or("").to_owned(),
+                },
+            )),
+            EntryType::Cut => Some(self.push(
+                i,
+                Block::Cut {
+                    at: e.rest.get("at").and_then(Value::as_f64).unwrap_or(0.0),
+                },
+            )),
+            EntryType::Lost => Some(self.push(i, Block::Lost)),
             EntryType::User => Some(self.push(
                 i,
                 Block::You {

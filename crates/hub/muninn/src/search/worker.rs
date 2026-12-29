@@ -441,10 +441,12 @@ impl Work<'_> {
                 }
             }
             let lens: Vec<usize> = lists[at..].iter().map(Vec::len).collect();
-            let n = if r.query {
-                lens.len()
-            } else {
-                self.pacer.take(&lens)
+            // On the CPU path one text is a batch of its own: a pass takes long there, and a waiting question is served
+            // before the next text. On the GPU path the pacer sizes the batch by the stall limit.
+            let n = match (r.query, self.on_gpu) {
+                (true, _) => lens.len(),
+                (false, true) => self.pacer.take(&lens),
+                (false, false) => 1,
             };
             let batch = &lists[at..at + n];
             let e = self.embedder.as_mut().expect("checked above");

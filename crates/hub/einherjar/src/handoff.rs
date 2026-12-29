@@ -296,7 +296,7 @@ pub async fn gather(
 }
 
 /// The summary a session that replaces SID is prompted with, and the records that it comes from; with UP_TO, of SID as
-/// it was at that step.
+/// it was at that step. Redacted, and with no private path ([`crate::private_entry::told_text`]).
 pub async fn summary(
     front: &dyn Host,
     sid: &str,
@@ -305,7 +305,9 @@ pub async fn summary(
     up_to: Option<i64>,
 ) -> (String, Vec<String>) {
     let (facts, records) = gather(front, sid, cwd, task, up_to).await;
-    (compose(&facts), records)
+    let text =
+        crate::private_entry::told_text(Some(front), cwd.to_path_buf(), compose(&facts)).await;
+    (text, records)
 }
 
 #[cfg(test)]

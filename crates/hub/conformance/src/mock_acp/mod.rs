@@ -1043,6 +1043,20 @@ impl Agent {
                     &body,
                 );
             }
+            // `tool:search PATH`: a search whose one hit is the first line of PATH
+            "tool:search" => {
+                let body = eitri::fs::read_to_string(b2, cwd.join(rest))
+                    .unwrap_or_else(|e| format!("cannot read: {e}"));
+                let line = body.lines().next().unwrap_or_default();
+                self.tool(
+                    sid,
+                    turn,
+                    "search",
+                    "Search for a word",
+                    json!({"pattern": "a word"}),
+                    &format!("{rest}:1:{line}\n"),
+                );
+            }
             // `tool:edit PATH N`: an edit that adds N lines (its diff, as a real agent's tool call carries it)
             "tool:edit"
                 if rest

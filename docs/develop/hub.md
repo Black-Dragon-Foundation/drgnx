@@ -2425,7 +2425,7 @@ result is (`event(NAME).check`):
 | `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`work op=setting_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`work op=setting`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
-| `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the editor connection that shows the session's entries (none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
+| `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the session's editor ([the list of agents](agents-panel.md), "An agent's call to the editor"; none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
@@ -4039,7 +4039,8 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 - `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
-- `normal`: neither. A file in no repository is judged by the deny list and its name alone.
+- `normal`: neither. A file in no repository is judged by the deny list and its name alone. A file whose folder is gone
+  is never `normal`.
 - `not-known`: the deny list or git gave no answer (a broken deny file, a repository that git cannot read, the limit of
   10 s), and nothing else says that the file is private. It never reads as `normal`.
 
@@ -4048,6 +4049,26 @@ that they did: the list of the deny file has a generation inside the hub that is
 again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
 keeps any text ([the streams](streams.md), "Files that the hub keeps no text of"). Equal questions to git that run at the
 same moment (one repository, the same names) are one question (`holl::private::Questions`).
+
+#### Saved conversations of agents
+
+The transcript of a session (`<state>/hub/transcripts/<id>.jsonl`, mode 0600) holds no text of a private file. The
+hub's one writer of the file asks `files/private`'s function for each tool step and each answered question
+(`einherjar::private_entry`): about the places of the step, its comparison, its input, the words of its command and the
+names that its output says. Only `normal` lets the text through. A name that no folder can judge is private.
+
+- A private step keeps its kind, the name of the file, its state and its time, and `private: true`. When a step is seen
+  as private after a part of it was written, the hub writes the whole file again, with only the newest line of each
+  entry, so no older line keeps the text.
+- A search keeps its words and the number of its hits (`hits`), never its output.
+- Other output, and the words of the agent and of the user, are written after the redaction of secrets. **A private
+  text that a command prints without the name of its file can still be saved.**
+- A manager agent (`transcript_slice`) and a hand-over get no secret, and "a private file" in the place of each
+  private path.
+- A file starts with `{"judged":1}`. A file from before has no such line: `agents/conversation/clean` writes it again
+  once ([the Agents panel](agents-panel.md)). No file is deleted.
+
+While the agent runs, the user sees the full text: the entries in the memory of the hub are not changed.
 
 Two other keepers of text ask before they take it:
 

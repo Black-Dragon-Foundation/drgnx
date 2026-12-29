@@ -276,6 +276,24 @@ connected. The panel that shows it is not built yet.
 - An ended agent stays in the list for 7 days (`agents.ended-days`). You can take it away earlier.
 - Its saved conversation stays until you delete it. drgnx deletes none by itself.
 
+### Private files in saved conversations
+
+A saved conversation holds no text of a private file (a secret file, a file of your deny list, a file that git ignores,
+or a file that drgnx cannot judge). It keeps the name of the file. A search keeps its words and the number of its hits.
+While the agent runs you still see all of it.
+
+The limit: a private text that a command prints without the name of its file can still be saved, and so can a private
+text that an agent repeats in its own words.
+
+Conversations that drgnx saved before this can be cleaned once. First look, then decide:
+
+```sh
+drgnx transcripts clean                      # counts and names; changes nothing
+drgnx transcripts clean --apply --count N    # N: the number that the first run gave
+```
+
+The text that is taken out cannot come back. No conversation is deleted.
+
 ## Running a scripted session
 
 `drgnx agents run --script TURNS.toml [--profile P] [--root DIR] [--keys-fd N] [--json]` plays a turns file through

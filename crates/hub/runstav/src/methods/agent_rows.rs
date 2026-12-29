@@ -331,6 +331,43 @@ pub struct Deleted {
     pub deleted: u32,
 }
 
+/// `agents/conversation/clean`: without APPLY nothing is written. With it, COUNT is the number of files that the
+/// answer without it gave; with another number nothing is written.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct CleanParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub apply: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+}
+
+/// One saved conversation that is written again.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
+pub struct CleanFile {
+    pub session: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The steps whose text changes.
+    pub steps: u32,
+    /// The names of the private files that its steps name.
+    pub private: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
+pub struct Cleaned {
+    /// At most 1000 of them.
+    pub files: Vec<CleanFile>,
+    /// The files that are written again.
+    pub count: u32,
+    /// The conversations that could not be read or written: each is left as it is.
+    pub unreadable: Vec<String>,
+    pub applied: bool,
+}
+
 /// The `data` of a refused `agents/conversation/delete` whose count was another.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -407,6 +444,12 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: true,
             doc: "conversations deleted for good (sessions, a project's or all); refused when their number is not count",
             check: check_delete,
+        ),
+        method!(
+            "agents/conversation/clean", AgentsConversationClean(CleanParams) -> Cleaned,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "the text of private files taken out of the conversations saved before the hub did this; without apply only counted and named; no file is deleted; refused when the number of files is not count",
         ),
     ]
 }

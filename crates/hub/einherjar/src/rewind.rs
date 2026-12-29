@@ -392,6 +392,9 @@ pub async fn rewind_conversation(
         Some(epoch) => cell.run_launch(front, epoch).await?,
         None => None,
     };
+    if let Ok(s) = hub.find_process(&t.sid) {
+        s.note_cut();
+    }
     Ok(landed.unwrap_or(RestoreLevel::Summary))
 }
 

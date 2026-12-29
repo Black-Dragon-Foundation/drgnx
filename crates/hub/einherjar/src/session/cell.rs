@@ -457,6 +457,11 @@ impl SessionCell {
             _hub: hub,
             _cell: cell,
         });
+        if leaving.is_some()
+            && let Some(f) = self.front()
+        {
+            super::talk::ended(f.editors(), &self.id);
+        }
         (true, leaving)
     }
 

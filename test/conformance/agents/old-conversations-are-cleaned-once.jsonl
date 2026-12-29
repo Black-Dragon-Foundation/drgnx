@@ -1,0 +1,21 @@
+{"scenario": "agents/old-conversations-are-cleaned-once", "requires": ["v1"], "doc": "agents/conversation/clean (docs/develop/agents-panel.md): a conversation saved before the hub asked about each file, here with no row and a relative path, is only counted and named without apply; another count than that writes nothing; with the count the private text leaves the file, the file stays, and a second run finds nothing."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $STATE/hub/transcripts"], "expect_code": 0}
+{"do": "write_file", "path": "$STATE/hub/transcripts/old1.jsonl", "mode": "600", "text": "{\"n\":0,\"entry\":{\"type\":\"user\",\"text\":\"hello\"}}\n{\"n\":1,\"entry\":{\"type\":\"tool\",\"id\":\"t1\",\"kind\":\"read\",\"title\":\"Read .env\",\"locations\":[{\"path\":\".env\"}],\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"OLDSECRET\"}}]}}\n"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/conversation/clean", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"count": 1, "applied": false, "files": [{"session": "old1", "steps": 1, "private": [".env"]}], "unreadable": []}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/conversation/clean", "params": {"apply": true, "count": 2}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "data": {"kind": "count-changed", "count": 1}}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q OLDSECRET $STATE/hub/transcripts/old1.jsonl"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/conversation/clean", "params": {"apply": true, "count": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"count": 1, "applied": true, "unreadable": []}}}
+{"do": "file_grep", "paths": ["$STATE/hub/transcripts/*.jsonl"], "absent": "OLDSECRET"}
+{"do": "file", "path": "$STATE/hub/transcripts/old1.jsonl", "exists": true, "mode": "0600"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q hello $STATE/hub/transcripts/old1.jsonl"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/conversation/clean", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"count": 0, "files": [], "applied": false}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/conversation/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"count": 1}}}

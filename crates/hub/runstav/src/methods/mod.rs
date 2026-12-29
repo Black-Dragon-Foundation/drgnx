@@ -6,6 +6,7 @@
 //! time, budgets and the supervisor ([`timeline`]); the Extensions view's catalog ([`extensions`]).  [`crate::registry`] puts them in one sorted table.
 
 pub mod agent_rows;
+pub mod agent_talk;
 pub mod agents;
 pub mod bus;
 pub mod comments;
@@ -236,6 +237,12 @@ params! {
     AgentsForget(agent_rows::ForgetParams),
     AgentsConversationList(agent_rows::ConversationsParams),
     AgentsConversationDelete(agent_rows::DeleteParams),
+    AgentsConversationClean(agent_rows::CleanParams),
+    AgentsTalkOpen(agent_talk::OpenParams),
+    AgentsTalkPage(agent_talk::PageParams),
+    AgentsTalkBlock(agent_talk::BlockParams),
+    AgentsTalkClose(agent_talk::HolderParams),
+    AgentsTalkFocus(agent_talk::HolderParams),
     PastSearch(past::PastSearch),
     PastOpen(past::PastRef),
     PastResume(past::PastResume),
@@ -627,6 +634,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(gateway::methods());
     v.extend(agents::methods());
     v.extend(agent_rows::methods());
+    v.extend(agent_talk::methods());
     v.extend(jobs::methods());
     v.extend(exec::methods());
     v.extend(orch::methods());
