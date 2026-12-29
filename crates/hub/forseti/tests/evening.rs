@@ -3,27 +3,31 @@
 //! the rules of that evening and once with the rules of now. No real time: the model's clock is a number of ms.
 //!
 //! It compares two models, and it is no measure of what the machine did or will do:
-//! - The hub's part (the order, the pull, the drain) is a small copy of `leidangr::runners::queue::place`, not its code.
+//! - The hub's order and pull are a small copy of `leidangr::runners::queue::place`, not its code; the room that the hub
+//!   keeps for a job that waits is its code (`forseti::room`).
 //! - The disk's pressure, its limit and the time that memory takes to go to swap and back are not in it.
 //! - A job grows in a line to its peak, and three of the eleven builds have the figures of another one.
 //! - Until the build of 28,487 MiB ended, the builds had the warm figures, which are the same for both rules.
 //! - Jobs stall for memory only beside each other. A job that is alone takes its own cold pages to swap with no stall, so the
 //!   model does not show what the controller does with a job that stalls alone (it would end it).
 
+use std::collections::BTreeMap;
+
 use forseti::ceiling::Mode;
 use forseti::control::{
-    Action, Ctl, Event, Facts, Head, KeyEstimate, Next, Pressure, Push, RoomHead, Running, Signal,
-    State, StateFrame, Targets, admit_room, cache_margin, free_for_jobs, holds_for, pause_swap_mib,
+    Action, Ctl, Event, Facts, KeyEstimate, Next, Pressure, Push, Running, Signal, State,
+    StateFrame, Targets, admit_room, cache_margin, claim, free_for_jobs, holds_for, pause_swap_mib,
     step,
 };
 use forseti::estimate::{RunMode, usual_beside};
 use forseti::history::{HistRow, MEM_BASIS, Reuse, RowSizing};
 use forseti::model::{JobId, MachineRole, Priority};
+use forseti::room::{self, Offer, Room, Seat, Waiter};
 use forseti::sizing::SizingSettings;
 use forseti::{Grant, Verdict};
 
 const WINDOW_MS: u64 = 2000;
-const HEAD_WAIT_MS: u64 = 6000;
+const RUNNER: &str = "desktop";
 const CORES: f64 = 24.0;
 /// What the machine has free for jobs with none there, and its ceiling for all its jobs, MiB.
 const FREE: u64 = 28_250;
@@ -199,7 +203,6 @@ struct Job {
     ended_ms: Option<u64>,
     run_ms: f64,
     frozen_since: Option<u64>,
-    frozen_for: Option<Priority>,
     signal: Option<Signal>,
     freezes: u32,
     cool_until: u64,
@@ -273,10 +276,8 @@ struct World {
     ctl: Ctl,
     /// The build of the large run ended: its key's estimate reads the cold runs.
     large: bool,
-    /// What the runner has as the head, what the hub told it, and the head with its time.
-    head: Option<usize>,
-    told: Option<usize>,
-    since: Option<(usize, u64)>,
+    /// What the hub keeps for the runner.
+    rooms: BTreeMap<String, Room>,
     out: Told,
 }
 
@@ -289,8 +290,7 @@ impl World {
             jobs: jobs.collect(),
             ctl: Ctl::start(&empty()),
             large: false,
-            told: None,
-            since: None,
+            rooms: BTreeMap::new(),
             out: Told::default(),
         };
         w.learn();
@@ -328,7 +328,6 @@ impl World {
                     acted: 0,
                     slowed: false,
                     frozen_since_ms: j.frozen_since,
-                    frozen_for: j.frozen_for,
                     tokens: 1,
                     freezes: j.freezes,
                     cool_until_ms: j.cool_until,
@@ -338,7 +337,8 @@ impl World {
                     may_swap: true,
                     test_job: j.row.0 == "nextest",
                     shares_lock: false,
-                    read_mib: 0,
+                    // the runner measures each job: its memory counts for the empty machine
+                    read_mib: j.grown() - j.swapped,
                     held: false,
                 })
                 .collect(),
@@ -346,11 +346,6 @@ impl World {
                 job: self.jobs[i].id.clone(),
                 est: self.jobs[i].est,
                 min_mib: 0,
-            }),
-            head: self.head.map(|i| Head {
-                job: self.jobs[i].id.clone(),
-                est: self.jobs[i].est,
-                drain_here: true,
             }),
             waiting: !self.waiting().is_empty(),
             ..empty()
@@ -431,14 +426,11 @@ impl World {
             let push = |j: &mut Job, mib: u64| j.swapped = (j.swapped + mib).min(j.grown());
             match a {
                 Action::Freeze {
-                    job,
-                    reclaim_mib,
-                    for_prio,
-                    ..
+                    job, reclaim_mib, ..
                 } => {
                     self.out.pauses += 1;
                     of(job, &mut self.jobs, &|j| {
-                        (j.frozen_since, j.frozen_for) = (Some(now), *for_prio);
+                        j.frozen_since = Some(now);
                         j.signal = signal;
                         j.freezes += 1;
                         push(j, *reclaim_mib);
@@ -446,7 +438,7 @@ impl World {
                 }
                 Action::Reclaim { job, mib } => of(job, &mut self.jobs, &|j| push(j, *mib)),
                 Action::Thaw { job } => of(job, &mut self.jobs, &|j| {
-                    (j.frozen_since, j.frozen_for, j.swapped) = (None, None, 0);
+                    (j.frozen_since, j.swapped) = (None, 0);
                 }),
                 Action::Cool { job, until_ms } => {
                     of(job, &mut self.jobs, &|j| j.cool_until = *until_ms);
@@ -485,10 +477,25 @@ impl World {
             if !frame.takes_pulls() || self.ctl.settle_until_ms.is_some() {
                 return;
             }
+            let running = self.running();
+            let now = match running.is_empty() {
+                true => frame.clone(),
+                false => frame.beside_a_job(),
+            };
             let goes = |i: &usize| {
                 let j = &self.jobs[*i];
+                let ask = room::Ask {
+                    job: &j.id,
+                    priority: j.prio(),
+                    est: &j.est,
+                    min_mib: 0,
+                    frame: &now,
+                    free_mib: now.free_for_jobs_mib,
+                    running: &running,
+                };
                 holds_for(&frame, &j.id, j.prio(), &j.est, j.row.2).is_none()
                     && admit_room(&j.est, 0, &frame).is_ok()
+                    && room::may_start(self.rooms.get(RUNNER), ask).is_ok()
             };
             let Some(i) = self.waiting().into_iter().find(goes) else {
                 return;
@@ -500,37 +507,57 @@ impl World {
                 self.out.cold.push((need, f.avail_mib));
             }
             self.jobs[i].started_ms = Some(self.now_ms);
-            // a job takes the head from the runner, whichever job it is
-            self.head = None;
+            let started = room::Event::Started {
+                runner: RUNNER,
+                job: &self.jobs[i].id,
+                claim: claim(&est, 0, &frame),
+            };
+            self.rooms = room::step(&self.rooms, started, self.now_ms / 1000).0;
             self.feed(Event::JobWaiting, Some(i));
+            self.look();
         }
     }
 
-    /// The hub's look after the placing: the head, and the runner drains for it when it waited `head-wait`.
-    fn tell(&mut self) {
-        let list = self.waiting();
-        let prio = |i: usize| self.jobs[i].prio();
-        let head = list
-            .iter()
-            .copied()
-            .reduce(|a, b| if prio(b) > prio(a) { b } else { a });
-        if self.since.map(|(h, _)| h) != head {
-            self.since = head.map(|h| (h, self.now_ms));
-        }
-        let waited = |at: u64| self.now_ms >= at + HEAD_WAIT_MS;
-        let told = self.since.filter(|(_, at)| waited(*at)).map(|(h, _)| h);
-        if self.told != told {
-            (self.told, self.head) = (told, told);
-            self.feed(Event::JobWaiting, None);
-        }
-        let swap = pause_swap_mib(&self.facts(None));
-        let room = head.map(|h| RoomHead {
-            prio: self.jobs[h].prio(),
-            need_mib: self.jobs[h].est.counted_mib(swap).unwrap_or(0),
-        });
-        if self.ctl.room_head != room {
-            self.feed(Event::Head(room), None);
-        }
+    /// The hub's look: which job keeps the room of the one runner, and which jobs do not fit there even alone.
+    fn look(&mut self) {
+        let now_s = self.now_ms / 1000;
+        let waiters: Vec<Waiter> = self
+            .waiting()
+            .into_iter()
+            .map(|i| {
+                let j = &self.jobs[i];
+                Waiter {
+                    job: j.id.clone(),
+                    priority: j.prio(),
+                    offers: vec![Offer {
+                        runner: RUNNER.into(),
+                        est: j.est,
+                        min_mib: 0,
+                        disk_short: None,
+                        end_s: (now_s + j.row.5) as f64,
+                    }],
+                }
+            })
+            .collect();
+        let frame = self.frame();
+        let asks = frame.takes_pulls() && self.ctl.settle_until_ms.is_none();
+        let seat = Seat {
+            pull_mib: asks.then_some(frame.free_for_jobs_mib),
+            frame,
+            running: self.running(),
+            in_place: false,
+        };
+        let seats = [(RUNNER.to_string(), seat)].into_iter().collect();
+        let event = room::Event::Look {
+            seats: &seats,
+            waiters: &waiters,
+        };
+        self.rooms = room::step(&self.rooms, event, now_s).0;
+    }
+
+    fn running(&self) -> Vec<JobId> {
+        let live = self.jobs.iter().filter(|j| j.live());
+        live.map(|j| j.id.clone()).collect()
     }
 
     /// One pressure window.
@@ -562,8 +589,7 @@ impl World {
             self.feed(Event::SettleDone, None);
         }
         self.feed(Event::Window, None);
-        self.pulls();
-        self.tell();
+        self.look();
         self.pulls();
     }
 
@@ -641,6 +667,20 @@ fn the_builds_of_the_evening_no_longer_wait_for_the_whole_machine() {
         !is.out.cold.is_empty() && !was.out.cold.is_empty(),
         "{words}"
     );
+    // the figures of the evening with the kept room (the design of the kept room, 2.3): the last end, and the waits of
+    // the jobs of priority 2, of priority 3 and of those over 10 GB, from the submit to the start
+    let waited = |take: &dyn Fn(&Row) -> bool| -> u64 {
+        let of = is.jobs.iter().filter(|j| take(&j.row));
+        of.map(|j| (j.started_ms.unwrap_or(0) / 1000).saturating_sub(j.row.3))
+            .sum()
+    };
+    let figures = (
+        is.now_ms / 1000,
+        waited(&|r| r.1 == 2),
+        waited(&|r| r.1 == 3),
+        waited(&|r| r.1 > 1 && r.9 > 10_000),
+    );
+    assert_eq!(figures, (6664, 7353, 87_566, 6260), "{words}");
     assert!(was.out.cold.iter().all(|(need, _)| *need > FREE), "{words}");
     assert!(is.out.cold.iter().all(|(need, _)| *need < FREE), "{words}");
     let beside = |w: &World| w.out.cold.iter().any(|(_, free)| *free < FREE);
