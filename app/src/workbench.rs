@@ -611,7 +611,7 @@ impl App {
                 } else {
                     String::new()
                 },
-                said: self.said.get(&os).copied().unwrap_or_default().to_owned(),
+                said: self.said.get(&os).cloned().unwrap_or_default(),
                 hold,
                 empty,
                 ..StatusBar::default()

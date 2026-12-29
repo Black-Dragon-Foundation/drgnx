@@ -90,8 +90,12 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
 - An undo takes back your own changes only. What an agent or a different program changed in the file stays.
 - After an undo, a redo brings the change back, until you type again. When there is no step to take back, the status bar says
   "Nothing to undo" until your next key or click.
-- Undo works after a restart too, for the text that is not saved.
-- When the undo steps of a file take more than 64 MB of memory, the oldest ones go. Your text stays.
+- Undo works after a save, a close and a restart too. The status bar says when an older change is from another day.
+- An undo stops where the history has a hole, and the status bar says why: a change of the file that another program
+  made while it was closed, a pause, a change that was too large, a secret text, another branch of git, or the limit.
+- When the undo steps of a file take more than 64 MB of memory, the oldest ones go from memory. Your text stays.
+- drgnx keeps the changes of your files for 90 days and at most 256 MB (settings `history.days`, `history.limit-mib`).
+  `history.keep` off keeps nothing new. Private, denied and ignored files, and secret texts, are not kept.
 
 ## Input methods
 

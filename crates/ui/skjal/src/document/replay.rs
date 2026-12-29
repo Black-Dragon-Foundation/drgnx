@@ -275,6 +275,26 @@ impl Document {
         &self.carets
     }
 
+    /// The undo steps of what was saved of `binding`, from its history: `text` is the hash of the text that they end
+    /// at, which the document has now. A history that cannot be read gives none, and the document opens all the same.
+    fn older(&mut self, b: &saman::Blocking, root: &Path, binding: Option<&Path>, text: [u8; 32]) {
+        let Some(read) = binding.and_then(|p| skra::history::read_for(b, root, p)) else {
+            return;
+        };
+        let Ok((entries, gone)) = read else {
+            return;
+        };
+        let head = self
+            .head
+            .as_ref()
+            .and_then(|h| h.branch.clone().or_else(|| h.commit.clone()));
+        let was_saved = self.saved_node.is_some();
+        self.history = History::older(&entries, gone, text, head.as_deref());
+        if was_saved {
+            self.saved_node = Some(self.history.node());
+        }
+    }
+
     /// The document takes the unsaved steps, in order. The journal has them already.
     fn replay(&mut self, unsaved: &Unsaved) -> villa::Result<()> {
         let mut done = Ok(());
@@ -428,6 +448,9 @@ fn restored(
     };
     if clean {
         let mut d = fresh(now.ok_or_else(gone)?, ro);
+        if let Some(hash) = loaded {
+            d.older(b, root, binding, hash);
+        }
         if !d.read_only() {
             // a folder that cannot be looked at now is looked at when the journal opens
             d.probe = Journal::probe(b, root, id).unwrap_or_default();
@@ -469,9 +492,11 @@ fn restored(
     if loaded.is_some() && d.disk == loaded {
         d.file = file;
     }
+    d.older(b, root, binding, base);
+    let start = d.history.node();
     d.replay(&unsaved)?;
     // every step was taken back, also when the file got another text meanwhile
-    let back = d.history.node() == 0 && taken.is_none()
+    let back = d.history.node() == start && taken.is_none()
         || taken.is_some_and(|file| skra::content_hash_of(d.buffer.rope().chunks()) == file);
     if back && unsaved.aside.is_empty() && !proved && unsaved.over.is_none() {
         // the text is the file's, whatever that is now

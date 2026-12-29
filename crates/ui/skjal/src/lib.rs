@@ -17,7 +17,7 @@ mod document;
 mod excerpt;
 mod features;
 pub mod head;
-mod history;
+pub mod history;
 mod port;
 mod projection;
 pub mod restore;
@@ -25,6 +25,7 @@ mod scope;
 mod seq;
 mod state;
 pub mod surface;
+mod timeline;
 mod view;
 
 pub use context::{ViewKind, context_of};

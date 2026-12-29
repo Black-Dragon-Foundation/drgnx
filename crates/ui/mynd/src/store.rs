@@ -512,6 +512,13 @@ impl DocStore {
         self.transition(doc, DocEvent::Close(why))
     }
 
+    /// [`skjal::Document::undone_old`] of the document of view N.
+    pub fn undone_old(&self, n: u64) -> villa::Result<Option<u64>> {
+        let s = self.state();
+        let v = s.view(n)?;
+        Ok(s.docs.get(v.doc)?.undone_old())
+    }
+
     /// Takes back the user's last step in the document of view N, or with REDO brings back the last one that was taken
     /// back: one step, one version, and the view's cursors go where they were (they stay with their text when nobody knows
     /// that). No hub is asked. With nothing to take back, or when others removed what the step did, there is no version, and

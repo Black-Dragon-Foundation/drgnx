@@ -13,6 +13,50 @@ use tidindi::{DedupTag, Level, Notice};
 
 use crate::frame::{App, Changed};
 
+fn now_ms() -> u64 {
+    let since = stund::wall().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+fn clock(ms: u64) -> (i64, String) {
+    let at = stund::local(ms / 1000);
+    (
+        at.day,
+        format!("{:02}:{:02}", at.minute / 60, at.minute % 60),
+    )
+}
+
+/// What the status bar says of an undo (or a REDO) of a change that was MADE before this start.
+fn old_words(made: u64, redo: bool, now: u64) -> String {
+    let ((day, time), (today, _)) = (clock(made), clock(now));
+    let when = match today - day {
+        0 => "today".to_owned(),
+        1 => "yesterday".to_owned(),
+        _ => stund::day(made / 1000),
+    };
+    let did = if redo { "Redone" } else { "Undone" };
+    format!("{did}: your change of {when}, {time}")
+}
+
+/// Why an undo goes no further back.
+fn end_words(end: &skjal::history::End) -> String {
+    use skjal::history::End;
+    match end {
+        End::Branch(branch) => {
+            let branch = branch.strip_prefix("refs/heads/").unwrap_or(branch);
+            format!("Older changes are from branch {branch}. They are in History.")
+        }
+        End::Gap { from, to } => {
+            let ((_, from), (_, to)) = (clock(*from), clock(*to));
+            format!("Nothing was kept from {from} to {to}.")
+        }
+        End::Secret => "This change has a secret text that is not kept.".to_owned(),
+        End::TooLarge => "A change there was too large to keep.".to_owned(),
+        End::Aged(days) => format!("Older changes are gone: {days} days."),
+        End::MoreOnDisk => "Older changes are in History.".to_owned(),
+    }
+}
+
 impl App {
     /// The view that an edit in window OS is for: the one that has the keys, also before a frame shows it.
     pub(crate) fn edited_view(&mut self, os: u64) -> villa::Result<Obj<ViewModel>> {
@@ -99,9 +143,16 @@ impl App {
             "edit.undo" | "edit.redo" => {
                 let redo = id == "edit.redo";
                 match docs.undo_text(b, e, view, redo)? {
-                    skjal::Undone::Done(_) => {}
+                    skjal::Undone::Done(_) => {
+                        if let Some(made) = docs.undone_old(view)? {
+                            self.said.insert(os, old_words(made, redo, now_ms()));
+                        }
+                    }
                     skjal::Undone::Nothing => self.say_nothing(os, redo),
                     skjal::Undone::Gone => self.say_undo_gone(redo),
+                    skjal::Undone::End(end) => {
+                        self.said.insert(os, end_words(&end));
+                    }
                 }
             }
             _ => {
@@ -120,7 +171,7 @@ impl App {
         } else {
             "Nothing to undo"
         };
-        self.said.insert(os, words);
+        self.said.insert(os, words.to_owned());
     }
 
     /// A key or a command comes in window OS: what the status bar said of the last one goes. Whether it said something.

@@ -55,7 +55,7 @@ const SAVES_WITH_NO_TEXT: u32 = 32;
 /// Gives the bytes of a text, off the thread that asks for them.
 pub type TextOf = Box<dyn FnOnce() -> villa::Result<Vec<u8>> + Send>;
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     stund::wall()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -938,18 +938,33 @@ impl Journal {
         if self.is_settled() {
             return Ok(true);
         }
+        let history = crate::history::of_journals(self.root());
         if keep == Keep::Nothing {
+            if let (Some(history), Some(path)) = (&history, &s.path) {
+                history.forget_file(b, path);
+            }
             return self.forget(b, s);
         }
+        let mut s = s;
+        let mut secret = false;
         {
             let _turn = self.step.enter(b);
             if !s.saved || self.went_on(&s) {
                 return Ok(false);
             }
+            if history.is_some() {
+                let text = (s.text)()?;
+                secret = stig::secret::content(&text);
+                s.text = Box::new(move || Ok(text));
+            }
             self.worth_its_bytes(s)?;
         }
-        self.retire(b, taken)?;
+        self.retire_as(b, taken, secret)?;
         Ok(true)
+    }
+
+    fn root(&self) -> &Path {
+        self.dir.parent().unwrap_or(&self.dir)
     }
 
     /// Whether the journal got another event since `s` was taken.
@@ -1298,7 +1313,20 @@ impl Journal {
     /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those
     /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
     /// written is never removed. Returns how many were removed. The editor is the journal's one remover.
+    ///
+    /// With a history owner for these journals ([`crate::history`]), a segment goes only when the owner says that its
+    /// records are on the disk.
     pub fn retire(&self, b: &saman::Blocking, taken: JournalPos) -> villa::Result<u32> {
+        self.retire_as(b, taken, false)
+    }
+
+    /// `secret`: the saved text holds a secret, so the history takes nothing of it.
+    fn retire_as(
+        &self,
+        b: &saman::Blocking,
+        taken: JournalPos,
+        secret: bool,
+    ) -> villa::Result<u32> {
         // the records are read from the files: what is queued must be on disk first, or the newest save point is missed
         self.sync(b)?;
         let current = saman::lock(&self.cur).num;
@@ -1350,10 +1378,77 @@ impl Journal {
                 }
             }
         }
-        remove_in(b, &self.dir, |num| {
-            num < taken.segment && num < floor.min(needed) && num < current
-        })
+        let goes = |num| num < taken.segment && num < floor.min(needed) && num < current;
+        if let Some(history) = crate::history::of_journals(self.root())
+            && !self.give(b, &history, &goes, secret)?
+        {
+            return Ok(0);
+        }
+        remove_in(b, &self.dir, goes)
     }
+
+    /// Gives `history` the records of the segments that `goes` picks. False when they are not on the disk there.
+    fn give(
+        &self,
+        b: &saman::Blocking,
+        history: &crate::history::History,
+        goes: &impl Fn(u32) -> bool,
+        secret: bool,
+    ) -> villa::Result<bool> {
+        let mut committed = crate::history::Committed::default();
+        let mut path = None;
+        let mut some = false;
+        for num in segments_in(b, &self.dir)? {
+            if !goes(num) {
+                continue;
+            }
+            for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
+                some = true;
+                committed.take(item?.1);
+            }
+        }
+        if !some {
+            return Ok(true);
+        }
+        // the name of the file is in a segment that stays, or in one that goes
+        for num in segments_in(b, &self.dir)? {
+            for item in Segment::reader(b, &self.dir, &seg_name(num), 0) {
+                if let Record::Base { path: Some(p), .. } = item?.1 {
+                    path = Some(p);
+                }
+            }
+            if path.is_some() {
+                break;
+            }
+        }
+        let doc = self.dir.file_name().unwrap_or_default();
+        Ok(history.take(
+            b,
+            crate::history::Take {
+                doc: doc.to_string_lossy().into_owned(),
+                path,
+                entries: committed.done(),
+                secret,
+            },
+        ))
+    }
+}
+
+/// The records of the journal of `doc` under `root`, in order, of the segments that `which` picks.
+pub(crate) fn records_of(
+    b: &saman::Blocking,
+    root: &Path,
+    doc: DocId,
+    which: impl Fn(u32) -> bool,
+) -> villa::Result<Vec<Record>> {
+    let dir = doc_dir(root, doc);
+    let mut records = Vec::new();
+    for num in segments_in(b, &dir)?.into_iter().filter(|n| which(*n)) {
+        for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
+            records.push(item?.1);
+        }
+    }
+    Ok(records)
 }
 
 /// What a checked read of a journal found: the events, the position after the last record read, and the records it skipped.
