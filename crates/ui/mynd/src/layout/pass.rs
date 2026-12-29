@@ -404,12 +404,9 @@ impl<'a> Pass<'a> {
         self.fonts.metrics(b, role, self.scale).line_height.0 as f32 / self.scale.effective()
     }
 
-    /// TEXT's width in ROLE, logical px (shaped through the one line cache: a new text or scale is a measure).
+    /// The room of TEXT in ROLE, logical px (shaped through the one line cache: a new text or scale is a measure).
     fn measure(&mut self, b: &saman::Blocking, role: TextRole, text: &str) -> f32 {
-        self.cache
-            .get(b, self.fonts, role, text, None, self.scale)
-            .width() as f32
-            / self.scale.effective()
+        self.cache.room(b, self.fonts, role, text, self.scale) as f32 / self.scale.effective()
     }
 
     /// Block B's size for C: its entry when C is what it was laid out for and nothing in it changed.
