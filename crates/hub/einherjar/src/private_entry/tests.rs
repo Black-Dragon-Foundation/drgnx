@@ -10,7 +10,7 @@ impl Judge for Table {
             .iter()
             .map(|p| {
                 if p.ends_with(".env") {
-                    Privacy::Secret
+                    Privacy::Denied
                 } else {
                     Privacy::Normal
                 }
