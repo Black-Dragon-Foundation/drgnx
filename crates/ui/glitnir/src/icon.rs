@@ -524,8 +524,8 @@ mod tests {
             "ellipsis",
             "file",
             "file-plus",
-            "filter",
             "list",
+            "list-filter",
         ] {
             let m = mask(name, 16).unwrap_or_else(|| panic!("{name} has no mask"));
             assert!(total(&m) > 8.0, "{name}: ink {}", total(&m));

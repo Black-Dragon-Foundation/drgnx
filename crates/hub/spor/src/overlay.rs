@@ -773,7 +773,8 @@ impl Store {
     ) -> villa::Result<OverlayState> {
         let mut now = BTreeMap::new();
         for path in written.keys() {
-            let hash = match self.text(b, s, std::path::Path::new(path))? {
+            // hashes to compare, not a read: a text that is not known does not stop the end of the commit
+            let hash = match self.text_held(b, s, std::path::Path::new(path))? {
                 Some(bytes) => hash_text(&String::from_utf8_lossy(&bytes)),
                 None => ABSENT.to_owned(),
             };

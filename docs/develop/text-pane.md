@@ -1,7 +1,7 @@
 # The text pane
 
-A file's tab shows the file's text with line numbers and syntax colour. The user can only read it: open a file, scroll it,
-go to a line, and see why a file has no text ([read a file](../guide/reading-files.md)). Typing and saving come later.
+A file's tab shows the file's text with line numbers and syntax colour ([read a file](../guide/reading-files.md)), and
+the user types in it ([type in a file](../guide/typing.md)).
 
 ## Who owns what
 
@@ -11,6 +11,9 @@ go to a line, and see why a file has no text ([read a file](../guide/reading-fil
 | a file's text, its views, their scroll and cursors | `mynd::DocStore` | `DocStore` |
 | a file's colours | one `skuggsja::Highlighter` for each document, in `mynd` | the draw of a view |
 | the grammars | loaded once, on a thread (`App::load_grammars`) | nothing: read only |
+| the text that is not saved, and its undo steps | the document's journal and `skjal::History` | `DocStore` |
+| the text that an input method composes | the view's `Editing` (`crates/ui/mynd/src/view/edit.rs`) | the UI thread |
+| the files whose text came back and that no tab shows yet | `Unsaved` (`app/src/unsaved.rs`) | the UI thread |
 
 `App::sync_panes` makes the table match the tabs after each change of the workbench. A tab's place is the document
 `source:<tab>`; `app/chrome/window.luau` embeds the place of the group's active tab.
@@ -28,8 +31,9 @@ is read into memory (`skjal::Document::view_bytes`), so no file stays open for i
 
 ## Keys and the pointer
 
-`app/src/nav.rs` holds the view commands, `app/src/cursor.rs` the cursor, selection and copy commands. They act on the
-view that has the focus, else on the file that shows in the focused group.
+`app/src/nav.rs` holds the view commands, `app/src/cursor.rs` the cursor, selection and copy commands, and
+`app/src/edit.rs` the commands that change the text. They act on the view that has the focus, else on the file that shows
+in the focused group.
 
 | Command | VS Code | Emacs |
 |---|---|---|
@@ -47,12 +51,19 @@ view that has the focus, else on the file that shows in the focused group.
 | `view.page-up`, `view.page-down`, `view.top`, `view.bottom` | no key | no key |
 | `view.goto-line` | `ctrl+g` | `M-g g` |
 | `view.keep` | `ctrl+k enter` | no key |
+| `edit.newline` | `enter`, `shift+enter` | `RET` |
+| `edit.delete-backward`, `edit.delete-forward` | `backspace`, `delete` | `backspace`; `delete`, `C-d` |
+| `edit.cut`, `edit.paste` | `ctrl+x`, `ctrl+v` | `C-w`, `C-y` |
+| `edit.undo`, `edit.redo` | `ctrl+z`; `ctrl+y`, `ctrl+shift+z` | `C-/`, `C-x u`; `C-?` |
+| `file.save` | `ctrl+s` | `C-x C-s` |
 
-The editor takes one key at a time now, so a chord of two keys does not work yet: use the palette.
+A chord of two keys waits for its second key in `App::chord` (a `lykill::Session` for the window that has the keys). The
+next key looks at the time: after 2 seconds the first key counts for nothing. No timer runs.
 
 The editor uses the `vscode` profile; nothing in it chooses the other one yet.
 
-The key rows have `when = "fileView"`: they work when no field takes the keys. A focused list takes its own keys first.
+The rows of the view and the cursor have `when = "fileView"`: they work when no field takes the keys. The rows that change
+text have `when = "fileText"`: the focus is in the text. A focused list takes its own keys first.
 
 `view.goto-line` with no number opens quick open with `:` typed; `:42` shows one row, "Go to line 42"
 (`app/src/quick.rs`, `quick_sync`).
@@ -60,12 +71,12 @@ The key rows have `when = "fileView"`: they work when no field takes the keys. A
 The caret of a view that only reads does not blink, so it takes no timer. The UI thread has no runtime: the engine's
 clock sleeps on the engine's pool (`app/src/displays.rs`, `UiClock`).
 
-A file that fits its view has no scroll bar. A key that would change the text says that the file is read only, one
-time for each tab.
+A file that fits its view has no scroll bar. A key that would change a text that takes no edit says why, one time for each
+tab (`App::refuse_edit`).
 
 ## The cursor and the selection
 
-Each view has its own cursor and selection (the view's in the document store), so two panes on one file keep two. The
+Each view has its own cursors and selections (the view's in the document store), so two panes on one file keep two sets. The
 moves are in `crates/ui/mynd/src/view/motion.rs`:
 
 - A step is one grapheme. A line ends before its `\r`. A move never goes past the last line that is drawn.
@@ -86,6 +97,94 @@ The pointer acts at the press, not at the release. A press puts the cursor, a se
 edge scrolls one line for each frame callback (`App::drag_tick`), so it takes no timer, and it stops at the ends of the
 text; beyond a side edge the view follows the selection along a long line. The release, a leave of the pointer and the
 close of the window or view end the drag. A move changes its own window only.
+
+## Several cursors
+
+A view has a list of cursors (`skjal::Sel`), and the first of the list is the main one: the newest. The view, the status
+bar and an input method follow the main one only. `crates/ui/mynd/src/view/many.rs` makes them.
+
+- Every move, selection, delete and insert acts at each cursor. The edits of one command are one step of the journal and one
+  undo, and the undo gives all the cursors back.
+- Cursors that meet, and selections that overlap, become one (`skjal::join`).
+- A view has at most 10,000 cursors (`skjal::CURSORS_MOST`): `Documents::set_cursors` refuses more, whoever asks.
+- Each cursor keeps the column that it wants for Up and Down.
+- `cursor.next-match` with nothing selected selects the word, and then looks for whole words only. With a selection it looks
+  for that text as it is. In a file above 256 KiB the look runs on a thread of its own (`app/src/matches.rs`). What it found
+  counts only while the text and the cursors are the same; the same keys that come meanwhile wait for it.
+- `alt` and a click on a cursor removes it. The last one stays.
+- A drag with `alt+shift` selects a column: one selection for each row that reaches the column.
+- `cursor.undo` takes back the last change of the cursors, 50 of them. An edit ends that.
+- A copy keeps one part for each cursor. A paste gives one part to each cursor when the counts are the same (parts of our
+  own copy, or the lines of a text of another program), else each cursor gets all of it.
+- `skjal::CURSORS_MOST` (10,000) is the limit. A command that would go over it changes nothing, and a notice says so
+  (`App::too_many`).
+- An edit in a closed fold opens the fold.
+
+The cost of a key grows with the number of cursors, not with the length of the file. `vefr::reads` counts the pieces of text
+that a thread reads, and `app/tests/many.rs` compares that count for files and cursors of two sizes.
+
+## Lines
+
+`crates/ui/mynd/src/view/lines.rs` has the edits that know lines: the indent, Enter, and the commands that delete, move, copy,
+join and open lines. A line that two cursors are in is changed once.
+
+- The indent of a file is what the status bar says (`indent_of`: the first 200 lines). A file with none gets 4 spaces
+  (`Indent::NEW`), and the status bar says so; a file with none that takes no edit says nothing.
+- Tab goes to the next level at a cursor. With a selection over more than one line it indents these lines, but not the empty
+  ones.
+- Enter starts the new line with the blanks of the line before. After an opening bracket with nothing after it, it adds one
+  level; between the bracket and its closing one it makes a line of its own for that. A line that has only blanks loses them.
+  It knows no other rule of a language.
+- `tab` is an indent in a text, so `focus.next` and `focus.previous` (`f6`, `shift+f6`) move the focus out of it.
+
+## Typing
+
+The path of a key: `App::key` gives a typed character to `App::view_input`, which calls `Documents::type_text`. That makes
+one `skjal::NewStep`, and `DocStore` writes it to the journal and then changes the text. The hub is not asked. The next
+frame draws the rows that changed.
+
+- One press is one step, and one step is one record of the journal: after a crash it is there whole or not at all.
+- A run of typing is one undo step for each word (`skjal::Grow`): a new step starts at the first letter after a blank. Deletes
+  to one side have the same limit. No clock ends a step. `Documents::end_step` ends it too; `App::run_id` calls that for each
+  command that is not a delete.
+- An undo writes the inverse as a new step ([documents](documents.md), "Undo").
+- The first edit of a file copies the text that was opened to the journal's folder, so that a restart has the text that the
+  steps stand on.
+- The composed text of an input method is an inlay of the view (`set_inlay`) at the main cursor. It is in no document, no
+  journal and no other pane. A press ends it.
+- An edit in a preview tab keeps the tab.
+
+**A paste never waits on the UI thread** (`app/src/paste.rs`). The place of the paste is taken at the key
+(`mynd::PastePlace`: an anchor for each cursor). Text that the editor itself copied goes in at once. Another program gives its
+text when it likes: a thread reads it (`skel`'s `selection_ask`), and a message brings it to the app.
+
+- What the user typed at the place since the key stays after the text of the paste. Two pastes stay in the order of their
+  keys, whichever text comes first.
+- The paste is one undo step. The cursors stay where the user has them, unless nothing happened since the key.
+- What is typed at an end of a selection that a paste is to replace is not part of it.
+- The wait ends when the text is there, when the offer is replaced or its program goes away (a notice says so), when the file
+  is read again (a notice says so), when the tab closes, with Esc (`cursor.single`), or with an undo when nothing was typed
+  since. No timer is used. The status bar says that a paste waits from the first of these events to the last
+  (`StatusBar.pasting`).
+- One paste takes at most 64 MiB.
+
+**The keys keep their order** (`app/src/held.rs`). A command that changes the text, or saves it, acts on the text with the
+paste in it. While a paste waits in the document, such a command is held, and after it every key of that document. A held key
+remembers the cursors only when the mouse put them somewhere since the key before it. The keys go on when the last paste before
+them has its text or is given up. An undo takes back the last held key. When the tab or the window closes, the pastes are given
+up and the held keys are done first, in the same turn: no typed text is lost. Held keys are in no journal, so a crash loses
+them.
+
+What is not saved is told by the document's state. `App::mark_file_tabs` reads it for the tabs, the Explorer and the status
+bar. A text that is not saved outlives its tab and its window: `App::release` keeps such a document. At a start
+`skjal::unsaved_files` finds them in the journals, on a thread of the pool (`App::scan_unsaved`). A journal that cannot be read
+is named to the user and kept.
+
+A journal that cannot be written (a full disk) stops neither typing nor a save. The status bar says "Your unsaved text is not
+protected" until it can be written again ([streams](streams.md), "When the journal cannot be written").
+
+`ctrl+s` during a save is remembered: the file is saved again when the first save ends. The end of the program waits for the
+text to be on the disk (`App::keep_unsaved`).
 
 ## The scroll bar
 
@@ -140,10 +239,16 @@ cursor and the pointer use it. A column that a row's text does not reach is one 
 frame keeps the edges of the rows that show and of one more on each side. A move to the side for the cursor is first
 told by these, and the next frame sets it right from the shaped row.
 
+Text that runs from right to left (Hebrew, Arabic) stands on the screen in the other order. A cursor is at the edge where
+the next character starts, so before a Hebrew letter it is at the right of it. A selection is the characters between its
+two ends in the order of the text: `Row::parts` gives the parts of the row that they take, which can be more than one.
+The glyphs tell the order: the bytes of their clusters fall in such a stretch.
+
 ## Rows
 
-A view shows one row for each line of the text. The empty place after a last newline is not a line, so it has no row
-and no number. An empty file has one row, number 1.
+A view shows one row for each line of the text. The empty place after a last newline is not a line in a file that takes no
+text, so it has no row and no number there. In a file that takes text it is a row, so that the cursor can stand there
+(`drawn_lines` in `view/mod.rs`). An empty file has one row, number 1.
 
 A scroll by less than the view's height paints only the new rows: the picture of the others moves (render-plan.md, "A
 scroll moves the picture"). Each item of a row has the row's number in its name, so an item keeps its name when the text
@@ -170,17 +275,52 @@ lines until the next change that differs there.
 
 | What happens | What the user sees |
 |---|---|
-| The file changes | the new text |
+| The file changes and nothing is unsaved | the new text |
+| The file changes on other lines than the unsaved text | the new lines come in, with marks |
+| The file changes on the same lines, on another branch, or cannot be compared | the unsaved text stays, and the strip asks |
 | The file is cut short | the new text and one notice |
-| The file is deleted | the last text stays, one warning, and the tab's name crossed out; it is read again when the file comes back |
+| The file is deleted | the last text stays, and its name is crossed out in the tab and in the Explorer, which keeps its row (`Explorer::lost_in`) while a tab has the text; with nothing unsaved one warning, else the strip; it is read again when the file comes back |
 | A first read finds no text to show (no permission, not text, links in a circle) | an empty state with the reason |
-| A later read of a file that shows fails | the last text stays, and one notice says why |
+| A later read of a file that shows fails, with nothing unsaved | the last text stays, and one notice says why |
+
+What a document does with a new text of its file is in [documents](documents.md), "The file changed". The view draws the
+blocks that came in (`Document::came_lines`, `crates/ui/mynd/src/view/rows.rs`): a ground for the lines, a bar where lines
+went away, and marks on the scroll bar. A block has no marks any more when the user's main cursor comes to it.
 
 The end of a watch or of a file's mapping can wait for a folder that does not answer, so a closed file is let go on a
 thread of its own. A tab that closes stops its read.
 
-`App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark. A notice is dismissed by its close
-button (`notices.dismiss`).
+`App::mark_file_tabs` is the one writer of a file tab's icon and of its `deleted` mark; `Explorer::set_marks` gives the Explorer
+the same truth. A notice is dismissed by its close button (`notices.dismiss`). A notice that names a path has the path as its
+last line and the action `notices.copy-path`: the card gives the path one row, whose folder is cut and whose last name is
+whole, and the button copies it. A save that set another text aside has one such notice for each file that it kept.
+
+## The strip
+
+`app/src/strip.rs` says what happened to the file of a text that is not saved. The document's state is the only truth:
+`ask_of` gives the question from it, and the strip, the words of the status bar and the notice are made from that. The part is
+`app/chrome/strip.luau`, between the tabs and the breadcrumb of each group. Its model (`Strip`) is written by
+`Chrome::sync_groups`. So each pane of the file has the strip, and one choice ends all of them.
+
+- **A choice** is a job (`App::choose_text`): it asks for the state first, so a second press does nothing. A text that leaves
+  the window is in a file of its own (`skra::KeptText`) before the document lets go of it.
+- **"Keep mine"** is a merge with the user's side at each conflict ([documents](documents.md), "The file changed"). When the two
+  texts cannot be joined (`Document::keeps_whole`), the strip has the word `whole` and other words, as the whole text stays then.
+- **A save** while the strip asks writes nothing: `App::save_asks` gives the keys to the strip's first button, and the status
+  bar says why (`Told::refused`, for as long as that question stands). A save that failed is another question: there a save
+  tries again.
+- **The keys.** `strip.focus` goes to the first button. Enter in the text types a new line, always. Esc in the strip goes back
+  to the text (`App::leave_strip`). A character that is typed in the strip goes into the text, and the keys with it
+  (`App::field_input`).
+- **A narrow pane.** `ui.strip` gives way in a fixed order: the buttons go to a second row, the second sentence goes, then the
+  names end in an ellipsis. A button is never cut. The warning that a choice replaces the whole file (`Strip::warns`, for
+  `whole` and `text`) is never cut and never goes: it has a row of its own when it does not fit beside the first sentence.
+- **The compare view** (`app/src/pane/compare.rs`) takes the place of the text in one tab. Its rows are made off the UI thread
+  and are of the texts of now: `App::sync_compares` asks again when a text is another one. A change shows one line before it
+  and two after it. A line shows 2,000 characters at most, and a view 5,000 rows.
+- **Files that no pane shows** have one notice (`App::say_changed`), again for each new question. `file.open-changed` opens the
+  file, or a list when there are more. The list takes the notice away; the status bar goes on saying how many there are.
+- **Kept texts** (`app/src/kept.rs`) is a list in the palette's card. The folder is read each time the list opens.
 
 ## Huge files
 

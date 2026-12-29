@@ -1,7 +1,7 @@
 # Read a file
 
-The editor shows the text of a file with line numbers and syntax colours. In this version you can read a file. You cannot
-change it.
+The editor shows the text of a file with line numbers and syntax colours. To change the text, see
+[type in a file](typing.md).
 
 ## Open a file
 
@@ -41,7 +41,7 @@ These are the keys of the VS Code profile. The Emacs profile has its own keys ([
 | an empty row with the number 1 | the file is empty |
 | "Waiting for PATH", with "Try again" and "Cancel" | the editor still reads the file. "Try again" starts a new read; "Cancel" closes the tab |
 | a line that stops a little before the right edge | the line is longer than the pane is wide |
-| "This file is read only" | you pressed a key that changes text |
+| "This file is read only" | you pressed a key that changes text, and the file takes none ([why](typing.md)) |
 
 A very large file shows its first lines before the editor has read all of it ([large files](large-files.md)).
 
@@ -56,7 +56,4 @@ line goes away when the file is there again.
 
 ## Not built yet
 
-These come in later versions:
-
-- typing and saving;
-- find in a file.
+A later version can find text in a file.

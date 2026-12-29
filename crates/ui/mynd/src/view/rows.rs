@@ -20,15 +20,19 @@ use skuggsja::{
 };
 use stafr::{Fonts, LineCache, Role};
 use tafl::AnyObj;
+use unicode_segmentation::UnicodeSegmentation;
 use vefr::Buffer;
 
 use super::columns::{self, CARET_WIDE, Rows};
 use super::deco::Range;
+use super::many::cursors_word;
 use super::nav;
-use super::{Deco, Drawn, Pane, Seen, Source, Texts};
+use super::preview;
+use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
+use crate::layout::text::{ELLIPSIS, ellipsize};
 
 /// The other writers' tag anchors, and each anchor's name and colour by its sprite key.
 struct TagSet<'a> {
@@ -45,7 +49,7 @@ pub(crate) struct ViewIn {
 }
 
 /// The tab width of a view.
-const TAB: u32 = 4;
+pub(super) const TAB: u32 = 4;
 
 /// The agent colours, by a writer's place among the view's other writers.
 const WRITERS: [Token; 6] = [
@@ -64,7 +68,7 @@ pub(crate) fn row_id(name: BlockName, row: u64, sub: u64) -> u64 {
 
 /// [`row_id`] for piece PIECE of a row: a row's text is drawn as one item for each colour, and its number is the piece
 /// [`NUMBER`]. A row's number is kept modulo 2^21, far more than the rows of one window.
-fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
+pub(super) fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
     (1 << 63)
         | ((u64::from(name.instance.0) & 0xffff) << 47)
         | ((u64::from(name.part) & 0xffff) << 31)
@@ -73,12 +77,37 @@ fn piece_id(name: BlockName, row: u64, piece: u64, sub: u64) -> u64 {
         | (sub & 3)
 }
 
-/// The piece of a row that is its line number, and the piece that is the surface of the caret's line.
+/// The piece of a row that is its line number, and the pieces that are the surface of the caret's line, the underline of a
+/// composed text, the right end of a selection that goes on in the next row (each with SUB 0: a row's text has none), and
+/// the mark of a closed fold with what stands beside it.
 const NUMBER: u64 = 0xff;
 const CURRENT: u64 = 0xfe;
+const COMPOSED: u64 = 0xfd;
+const GOES_ON: u64 = 0xfc;
+const FOLD: u64 = 0xfb;
+const FOLD_COUNT: u64 = 0xfa;
+const FOLD_CHEVRON: u64 = 0xf9;
+/// The tint and the bar of a preview, and the word on it.
+pub(super) const PREVIEW: u64 = 0xf8;
+pub(super) const PREVIEW_CHIP: u64 = 0xf7;
+/// The hairline round what a search found, and the corner of its tint, logical px.
+const MATCH: u64 = 0xf6;
+const MATCH_RADIUS: f32 = 2.0;
+/// The edges of the row of a preview that is in the round corner of its card.
+pub(super) const PREVIEW_CORNER: u64 = 0xf5;
+/// The surface of the lines that came in from the disk (its sides in high contrast), and the bar where lines went away.
+const CAME: u64 = 0xf4;
+const WENT: u64 = 0xf3;
 
-/// The row that the scroll bar's thumb is filed under: no text has this many rows.
+/// The bar where lines went away on the disk, logical px (`typing.css`, `.ln.out3`): its width, and its height over the
+/// border of two rows.
+const WENT_BAR: (f32, f32) = (46.0, 2.0);
+
+/// The row that the scroll bar's thumb is filed under: no text has this many rows. The marks of the cursors are its
+/// piece 1, those of the lines from the disk its piece 2.
 const BAR_ROW: u64 = 0x1f_ffff;
+/// The mark of lines from the disk in the bar (`.mk.chg`): its width, its height and the room at its right.
+const CAME_MARK: (f32, f32, f32) = (3.0, 4.0, 1.0);
 
 /// The scroll bar, logical px (the look's `.sbar`): its width, the room beside the thumb, its corner and the thumb's
 /// least height; and the thumb's share of the text colour's opacity (20 %).
@@ -88,6 +117,11 @@ const THUMB_RADIUS: f32 = 3.0;
 const THUMB_LEAST: f32 = 24.0;
 const THUMB_ALPHA: u8 = 51;
 const THUMB_ALPHA_HC: u8 = 115;
+/// A cursor's mark in the bar (the look's `.mk.cur`): its height, its corner, and its share of the text colour's
+/// opacity (60 %, and all of it in high contrast).
+const MARK_HIGH: f32 = 2.0;
+const MARK_RADIUS: f32 = 1.0;
+const MARK_ALPHA: u8 = 153;
 /// The caret, logical px (the look's `.caret`): how far under the top of its line, and how high.
 const CARET_TOP: f32 = 1.0;
 const CARET_HIGH: f32 = 17.0;
@@ -97,6 +131,22 @@ const CARET_HIGH: f32 = 17.0;
 const GUTTER_BAR: f32 = 5.0;
 const NUMBER_WIDTH: f32 = 48.0;
 const NUMBER_GAP: f32 = 18.0;
+/// The gutter of a view with closed folds (the look's `.fold-ed`): the column of the chevrons, and the number's.
+const CHEVRON_WIDTH: f32 = 18.0;
+const CHEVRON: f32 = 14.0;
+const FOLDS_NUMBER_WIDTH: f32 = 40.0;
+const FOLDS_NUMBER_GAP: f32 = 14.0;
+
+/// The mark of a closed fold, logical px (the look's `.fsum`): its height, the room at its ends, before it and after it
+/// (a blank follows there), the room between the lines and the cursors, the bar that stands for the cursors, and the room
+/// after that bar.
+const FOLD_HIGH: f32 = 19.0;
+const FOLD_PAD: f32 = 7.0;
+const FOLD_BEFORE: f32 = 8.0;
+const FOLD_AFTER: f32 = 2.0;
+const FOLD_GAP: f32 = 6.0;
+const FOLD_CURSOR: (f32, f32) = (2.0, 12.0);
+const FOLD_CURSOR_GAP: f32 = 5.0;
 
 /// One background range of a view: what it is drawn as, its chars, its colour, and its object (a presented item's).
 struct Back {
@@ -112,25 +162,75 @@ struct Back {
 struct Shaped {
     pieces: Vec<(Arc<TextRun>, i32, Token)>,
     columns: columns::Row,
+    /// It has the letters of the code in a list.
+    small: bool,
 }
 
-/// The role of text in the colour COLOUR: the look writes a comment in italic.
-fn role_of(colour: Token) -> Role {
-    if colour == Token::Comment {
-        Role::CodeItalic
-    } else {
-        Role::Code
+/// The mark of a closed fold as it is drawn: its left and right edge and where the text that closes the fold starts and
+/// ends, all from the left edge of the view's text.
+struct FoldMark {
+    left: i32,
+    right: i32,
+    lines: Arc<TextRun>,
+    /// How many cursors are in the fold, when there are any.
+    cursors: Option<Arc<TextRun>>,
+    tail: Shaped,
+    tail_x: i32,
+    end: i32,
+    /// A selection goes over the whole fold.
+    picked: bool,
+}
+
+/// The colour of text of the colour COLOUR on a selection: the text's own in the high contrast theme (STRONG), where no
+/// colour of the code is clear enough there, and a stronger one for a comment in the others.
+fn on_selection(colour: Token, strong: bool) -> Token {
+    match colour {
+        _ if strong => Token::Fg,
+        Token::Comment => Token::Faded,
+        other => other,
     }
 }
 
-/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it. The pieces go
-/// as far as a view WIDTH px wide with column LEFT at its edge can show. A row has at most [`NUMBER`] pieces; the rest
-/// of a longer one is one piece in the text's colour.
+/// The role of text in the colour COLOUR: the look writes a comment in italic, also in a preview, where its colour is the
+/// stronger one. SMALL: the letters of the code in a list.
+fn role_of(colour: Token, small: bool) -> Role {
+    match (matches!(colour, Token::Comment | Token::Faded), small) {
+        (false, false) => Role::Code,
+        (true, false) => Role::CodeItalic,
+        (false, true) => Role::ListCode,
+        (true, true) => Role::ListCodeItalic,
+    }
+}
+
+/// Where TEXT, which starts at column FROM, has the room of GAPS (at which column, how much): before which of its chars.
+fn gaps_in(text: &str, from: u32, gaps: &[(u32, i32)]) -> Vec<(usize, i32)> {
+    let mut out = Vec::with_capacity(gaps.len());
+    if gaps.is_empty() {
+        return out;
+    }
+    let (mut col, mut at) = (from, 0);
+    for g in text.graphemes(true) {
+        let room: i32 = gaps.iter().filter(|x| x.0 == col).map(|x| x.1).sum();
+        if room > 0 {
+            out.push((at, room));
+        }
+        col += skuggsja::tabs::width(g);
+        at += g.chars().count();
+    }
+    out
+}
+
+/// Row LINE shaped, its text from column FROM, a column CELL px wide: each piece after the one before it, with the room of
+/// GAPS (at which column, how many px) between them. The pieces go as far as a view WIDTH px wide with column LEFT at its
+/// edge can show. A row has at most [`NUMBER`] pieces; the rest of a longer one is one piece in the text's colour. SMALL: it
+/// has the letters of the code in a list. CUT: a row that does not fit ends in dots.
 fn shape_row(
     b: &saman::Blocking,
     (fonts, cache, scale): (&Fonts, &mut LineCache, &Scale),
     (line, from, cell): (&skuggsja::DisplayLine, u32, f32),
+    gaps: &[(u32, i32)],
     (left, width): (u32, i32),
+    (small, cut): (bool, bool),
 ) -> Shaped {
     let text = line.text.as_str();
     let chars: Vec<usize> = text
@@ -139,6 +239,17 @@ fn shape_row(
         .chain([text.len()])
         .collect();
     let mut pieces = segments(&line.spans, chars.len() - 1);
+    let gaps = gaps_in(text, from, gaps);
+    for (at, _) in &gaps {
+        if let Some(i) = pieces
+            .iter()
+            .position(|(r, _)| r.start < *at && *at < r.end)
+        {
+            let (r, token) = pieces[i].clone();
+            pieces[i].0.end = *at;
+            pieces.insert(i + 1, (*at..r.end, token));
+        }
+    }
     let last = NUMBER as usize - 1;
     if pieces.len() > last + 1 {
         let end = chars.len() - 1;
@@ -146,9 +257,16 @@ fn shape_row(
         let from = pieces.last().map_or(0, |p| p.0.end);
         pieces.push((from..end, None));
     }
+    let dots = role_of(Token::Fg, small);
+    let dots = if cut {
+        cache.get(b, fonts, dots, ELLIPSIS, None, scale).width()
+    } else {
+        0
+    };
     let mut shaped = Shaped {
         pieces: Vec::with_capacity(pieces.len()),
         columns: columns::Row::new(from, cell),
+        small,
     };
     for (r, token) in pieces {
         let piece = &text[chars[r.start]..chars[r.end]];
@@ -156,12 +274,32 @@ fn shape_row(
             continue;
         }
         let token = token.unwrap_or(Token::Fg);
-        let run = cache.get(b, fonts, role_of(token), piece, None, scale);
-        let x = shaped.columns.end().1;
+        let role = role_of(token, small);
+        let run = cache.get(b, fonts, role, piece, None, scale);
+        let room = gaps.iter().find(|g| g.0 == r.start).map_or(0, |g| g.1);
+        let x = shaped.columns.end().1 + room;
+        if cut {
+            let mut with = shaped.columns.clone();
+            with.piece(piece, x, &run);
+            let room = width.saturating_sub(x.saturating_sub(with.edge_of(left)));
+            // the last one can have the room of the dots
+            let rest = &text[chars[r.start]..];
+            if run.width() > room - dots
+                && cache.get(b, fonts, role, rest, None, scale).width() > room
+            {
+                let words = ellipsize(b, fonts, role, rest, room, scale);
+                if !words.is_empty() {
+                    let run = cache.get(b, fonts, role, &words, None, scale);
+                    shaped.columns.piece(&words, x, &run);
+                    shaped.pieces.push((run, x, token));
+                }
+                break;
+            }
+        }
         shaped.columns.piece(piece, x, &run);
         shaped.pieces.push((run, x, token));
         let (col, end) = shaped.columns.end();
-        if col >= left && end.saturating_sub(shaped.columns.x_of(left)) >= width {
+        if col >= left && end.saturating_sub(shaped.columns.edge_of(left)) >= width {
             break;
         }
     }
@@ -184,7 +322,7 @@ impl Emit<'_> {
         let Kind::View(vk) = &n.kind else {
             return Ok(());
         };
-        let (name, src, numbers) = (n.key, vk.src, vk.numbers);
+        let (name, src, gutter) = (n.key, vk.src, vk.gutter);
         let empty = ViewIn::default();
         let views = self.views;
         let vin = views.get(&b).unwrap_or(&empty);
@@ -196,10 +334,16 @@ impl Emit<'_> {
                 self.floats.len() - 1
             }
         };
+        // the card that the view is in, for its corners
+        let up = |x: &BlockId| tree.get(*x).and_then(|n| n.parent);
+        let is_card = |x: &BlockId| matches!(tree.get(*x).map(|n| &n.kind), Some(Kind::Card(_)));
+        let card = std::iter::successors(n.parent, up).find(is_card);
+        let card = card.and_then(|x| self.lay.placed.get(&x));
+        let card = card.map(|p| p.rect.to_px(self.scale));
         let drawn = match src {
             Source::View(v) => {
                 let at = Placed { r, clip };
-                self.view_rows(b2, (name, numbers), v.key(), at, vin, float)?
+                self.view_rows(b2, (name, gutter, card), v.key(), at, vin, float)?
             }
             Source::Excerpts(x) => self.excerpt_rows(b2, name, x.key(), r, clip)?,
         };
@@ -216,12 +360,13 @@ impl Emit<'_> {
             .max(1)
     }
 
-    /// Row text TEXT as item ID in its row ROW_R (device px), clipped to CLIP, in the colour COLOUR; the x after it.
+    /// Row text TEXT (SMALL: in the letters of the code in a list) as item ID in its row ROW_R (device px), clipped to CLIP,
+    /// in the colour COLOUR; the x after it.
     fn row_text(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        text: &str,
+        (text, small): (&str, bool),
         row_r: Rect,
         clip: Rect,
         colour: Token,
@@ -229,24 +374,39 @@ impl Emit<'_> {
         if text.is_empty() {
             return Ok(row_r.x);
         }
-        let run = self
-            .cache
-            .get(b, self.fonts, role_of(colour), text, None, self.scale);
-        self.place_run(b, id, &run, row_r, clip, colour)?;
+        let role = role_of(colour, small);
+        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        self.place_run(b, id, (&run, small), row_r, clip, colour)?;
         Ok(row_r.x + run.width())
     }
 
-    /// The shaped text RUN as item ID from the start of ROW_R, clipped to it and to CLIP, in the colour COLOUR.
+    /// The shaped text RUN (SMALL: in the letters of the code in a list) as item ID from the start of ROW_R, clipped to it
+    /// and to CLIP, in the colour COLOUR.
     fn place_run(
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        run: &TextRun,
+        (run, small): (&TextRun, bool),
         row_r: Rect,
         clip: Rect,
         colour: Token,
     ) -> villa::Result<()> {
-        let m = self.fonts.metrics(b, Role::Code, self.scale);
+        // one base line for the letters of a row, also where some of them are italic
+        let role = role_of(Token::Fg, small);
+        self.place_role(b, id, (run, role), row_r, clip, colour)
+    }
+
+    /// [`Emit::place_run`] for a RUN of the role ROLE: it stands in the middle of ROW_R by the height of its own letters.
+    pub(super) fn place_role(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        (run, role): (&TextRun, Role),
+        row_r: Rect,
+        clip: Rect,
+        colour: Token,
+    ) -> villa::Result<()> {
+        let m = self.fonts.metrics(b, role, self.scale);
         let mut run = run.clone();
         run.x = row_r.x;
         run.baseline = row_r.y + (row_r.h + m.ascent.0 - m.descent.0) / 2;
@@ -259,35 +419,44 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// The shaped row ROW, column 0 of it at ORIGIN, in the band ROW_R and inside CLIP. What is between the two x of
-    /// SELECTED is drawn in the text's colour (high contrast: a colour of the code is not clear enough on a selection);
-    /// the runs stay where they are, so a selection moves no glyph.
+    /// The shaped row ROW, column 0 of it at ORIGIN, in the band ROW_R and inside CLIP. What is between the two x of one
+    /// of SELECTED (in their order, none over another) is drawn in the colour that is clear enough on a selection
+    /// ([`on_selection`]); the runs stay where they are, so a selection moves no glyph.
     fn draw_row(
         &mut self,
         b: &saman::Blocking,
         name: BlockName,
         (row, shaped): (u64, &Shaped),
         (origin, row_r, clip): (i32, Rect, Rect),
-        selected: Option<(i32, i32)>,
+        selected: &[(i32, i32)],
     ) -> villa::Result<()> {
         let right = row_r.x + row_r.w;
+        let strong = self.theme.current_rings();
         for (i, (run, x, token)) in shaped.pieces.iter().enumerate() {
             let x = origin.saturating_add(*x);
             if x >= clip.x + clip.w {
                 break;
             }
             let at = Rect::new(Px(x), Px(row_r.y), Px(right - x), Px(row_r.h));
-            let Some((from, to)) = selected else {
+            let end = x.saturating_add(run.width());
+            let run = (&**run, shaped.small);
+            let ink = on_selection(*token, strong);
+            let over = &selected[selected.partition_point(|s| s.1 <= x)..];
+            let over = &over[..over.partition_point(|s| s.0 < end)];
+            if over.is_empty() || !(strong || ink != *token) {
                 self.place_run(b, piece_id(name, row, i as u64, 1), run, at, clip, *token)?;
                 continue;
-            };
-            let parts = [
-                (i32::MIN / 2, from, 1, *token),
-                (from, to, 3, Token::Fg),
-                (to, i32::MAX / 2, 2, *token),
-            ];
+            }
+            let mut from = i32::MIN / 2;
+            let mut parts = Vec::with_capacity(2 * over.len() + 1);
+            for s in over {
+                parts.push((from, s.0, 1, *token));
+                parts.push((s.0, s.1, 3, ink));
+                from = s.1;
+            }
+            parts.push((from, i32::MAX / 2, 2, *token));
             for (a, z, sub, colour) in parts {
-                if x >= z || x.saturating_add(run.width()) <= a {
+                if a >= z || x >= z || end <= a {
                     continue;
                 }
                 let part = Rect::new(Px(a), Px(row_r.y), Px(z - a), Px(row_r.h));
@@ -298,8 +467,84 @@ impl Emit<'_> {
         Ok(())
     }
 
+    /// The mark of the closed fold in row ROW, whose text starts at the left edge of ROW_R, inside CLIP, and the text that
+    /// closes the fold after it.
+    fn draw_fold(
+        &mut self,
+        b: &saman::Blocking,
+        name: BlockName,
+        (row, mark): (u64, &FoldMark),
+        (row_r, clip): (Rect, Rect),
+        selected: &[(i32, i32)],
+    ) -> villa::Result<()> {
+        let s = self.scale;
+        let px = |lp: f32| Lp(lp).to_px(s).0;
+        let high = px(FOLD_HIGH).min(row_r.h);
+        let rect = Rect::new(
+            Px(row_r.x + mark.left),
+            Px(row_r.y + (row_r.h - high) / 2),
+            Px(mark.right - mark.left),
+            Px(high),
+        );
+        if rect.x < clip.x + clip.w && rect.x + rect.w > clip.x {
+            let radius = self.theme.metric(Token::RChip).to_px_f32(s);
+            let ring = if mark.picked {
+                Some(Token::BorderStrong)
+            } else {
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, row, FOLD, 0),
+                    rect: rect.intersect(&clip),
+                    radius,
+                    fill: self.theme.colour(Token::Control).to_argb(),
+                });
+                self.theme.current_rings().then_some(Token::Border)
+            };
+            if let Some(ring) = ring {
+                self.push_content(Prim::Ring {
+                    id: piece_id(name, row, FOLD, 1),
+                    rect: rect.intersect(&clip),
+                    radius,
+                    width: u32::try_from(HAIRLINE.to_px(s).0.max(1)).unwrap_or(1),
+                    argb: self.theme.colour(ring).to_argb(),
+                });
+            }
+            let from = rect.x + px(FOLD_PAD);
+            let ink = if mark.picked { Token::Fg } else { Token::Muted };
+            // the look sets the code letters of the mark a px lower than its middle
+            let lines = Rect::new(
+                Px(from),
+                Px(rect.y + px(1.0)),
+                Px(mark.lines.width()),
+                Px(rect.h),
+            );
+            let id = piece_id(name, row, FOLD, 2);
+            self.place_role(b, id, (&mark.lines, Role::SmallCode), lines, clip, ink)?;
+            if let Some(run) = &mark.cursors {
+                let x = lines.x + lines.w + px(FOLD_GAP);
+                let (w, h) = (px(FOLD_CURSOR.0).max(1), px(FOLD_CURSOR.1));
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, row, FOLD_COUNT, 0),
+                    rect: Rect::new(Px(x), Px(rect.y + (rect.h - h) / 2), Px(w), Px(h))
+                        .intersect(&clip),
+                    radius: 0.0,
+                    fill: self.theme.colour(Token::Fg).to_argb(),
+                });
+                let at = Rect::new(
+                    Px(x + w + px(FOLD_CURSOR_GAP)),
+                    Px(rect.y),
+                    Px(run.width()),
+                    Px(rect.h),
+                );
+                let id = piece_id(name, row, FOLD_COUNT, 1);
+                self.place_role(b, id, (run, Role::Small), at, clip, Token::Fg)?;
+            }
+        }
+        let at = (row_r.x + mark.tail_x, row_r, clip);
+        self.draw_row(b, name, (row, &mark.tail), at, selected)
+    }
+
     /// Item P into the layer the walk is in (the view's rows are in its parent's layer).
-    fn push_content(&mut self, p: Prim) {
+    pub(super) fn push_content(&mut self, p: Prim) {
         match self.into.and_then(|i| self.floats.get_mut(i)) {
             Some((_, f, (ox, oy))) => {
                 let (ox, oy) = (*ox, *oy);
@@ -317,11 +562,12 @@ impl Emit<'_> {
         }
     }
 
-    /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT.
+    /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT. CARD is where the card
+    /// that it is in stands.
     fn view_rows(
         &mut self,
         b: &saman::Blocking,
-        (name, numbers): (BlockName, bool),
+        (name, gutter_of, card): (BlockName, Gutter, Option<Rect>),
         pane: tafl::Key,
         Placed { r, clip }: Placed,
         vin: &ViewIn,
@@ -330,8 +576,11 @@ impl Emit<'_> {
         let s = self.scale;
         let eff = s.effective();
         let lh = self.code_lh(b);
+        // a part of a file has the letters of the code in a list, on the lines of a file
+        let small = matches!(gutter_of, Gutter::Part { .. });
+        let letters = role_of(Token::Fg, small);
         // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
-        let cell_px = stafr::advance(b, self.fonts, Role::Code, "0", None, s);
+        let cell_px = stafr::advance(b, self.fonts, letters, "0", None, s);
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
         let store = self.text.store.clone();
         let st = store.state();
@@ -349,18 +598,26 @@ impl Emit<'_> {
         let view = st.view(p.n)?;
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
-        // the gutter is as wide as the look's, or as the last line's number needs
+        let numbers = gutter_of != Gutter::None;
+        // the gutter is as wide as the look's, or as the last line's number needs; with a closed fold it has a chevron
+        let folds = numbers && !view.folds.ranges(buf)?.is_empty();
+        let (number_gap, number_least, chevrons) = if folds {
+            (FOLDS_NUMBER_GAP, FOLDS_NUMBER_WIDTH, CHEVRON_WIDTH)
+        } else {
+            (NUMBER_GAP, NUMBER_WIDTH, 0.0)
+        };
         let gutter = if numbers {
-            let digits = buf.lines().to_string().len() as f32;
-            let number = (digits * cell_px).ceil() as i32 + Lp(NUMBER_GAP).to_px(s).0;
-            (Lp(GUTTER_BAR).to_px(s).0 + number.max(Lp(NUMBER_WIDTH).to_px(s).0)).min(r.w)
+            let last = buf.lines() + gutter_of.first() - 1;
+            let digits = last.to_string().len() as f32;
+            let number = (digits * cell_px).ceil() as i32 + Lp(number_gap).to_px(s).0;
+            let before = Lp(GUTTER_BAR + chevrons).to_px(s).0;
+            (before + number.max(Lp(number_least).to_px(s).0)).min(r.w)
         } else {
             0
         };
         let whole = r;
         // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
         // the text of a file ends before it, bar or not (the current line's surface goes on to the edge)
-        let total = (buf.lines() - usize::from(skuggsja::ends_with_newline(buf))).max(1) as u64;
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
         let bar = if numbers {
             Lp(BAR).to_px(s).0.min(r.w - gutter)
@@ -372,8 +629,9 @@ impl Emit<'_> {
             tab_width: TAB,
             width: Lp(r.w as f32 / eff),
             cell: Lp(cell_px / eff),
+            last_empty: super::last_empty(doc),
         };
-        // this version's colours: a parse of another version colours nothing (`Highlighter::sync` decides here)
+        // the colours of the text, or of the last text that was parsed, moved through the edits since
         let hl: &dyn Highlights = match colour {
             Some(c) if doc.language.0 != "text" => {
                 let h = highlights.entry(view.doc).or_insert_with(|| {
@@ -391,12 +649,12 @@ impl Emit<'_> {
             }
             _ => &NoHighlights,
         };
-        let caret = view
-            .cursors
-            .get(me, buf)
-            .ok()
-            .and_then(|v| v.first().map(|s| s.head));
+        // the user's own, the main one first
+        let own = view.cursors.get(me, buf).unwrap_or_default();
+        let caret = own.first().map(|s| s.head);
         sync_map(p, buf, view, cfg, caret)?;
+        // the one scale of the scroll bar and of the marks on it: the rows of the display, where a fold is one
+        let total = p.map.as_ref().map_or(1, DisplayMap::display_lines).max(1);
         let top_line = view.scroll.top_line;
         if let Some(lines) = nav::lines_from(buf, top_line) {
             let cursor = caret.map(|c| {
@@ -431,6 +689,33 @@ impl Emit<'_> {
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
+        // what the view shows before it is in the text: from here on it is drawn from a copy that has it
+        let through = match &mut p.preview {
+            Some(preview) => preview.through(buf, (map, view), fit),
+            None => None,
+        };
+        let text = buf;
+        let colours = match (&through, &p.preview) {
+            (Some(t), Some(preview)) => Some(preview.colours(t, hl)),
+            _ => None,
+        };
+        let hl: &dyn Highlights = match &colours {
+            Some(c) => c,
+            None => hl,
+        };
+        let (buf, map, own) = match &through {
+            Some(t) => {
+                let own = view.cursors.get(me, &t.buf).unwrap_or_default();
+                (&t.buf, &t.map, t.cursors(own))
+            }
+            None => (buf, map, own),
+        };
+        let caret = own.first().map(|s| s.head);
+        let gaps_of = |row: u64| -> Vec<(u32, i32)> {
+            let gaps = through.as_ref().map(|t| t.room_in(row));
+            let gaps = gaps.unwrap_or_default().into_iter();
+            gaps.map(|(col, room)| (col, Lp(room).to_px(s).0)).collect()
+        };
         let win = Window {
             scroll: &view.scroll,
             height: Lp(r.h as f32 / eff),
@@ -454,6 +739,16 @@ impl Emit<'_> {
             let y = y_of(row);
             y + lh > r.y && y < r.y + r.h
         };
+        // the rows that show, and the chars in them: a cursor or a selection beyond those is not drawn, however many are
+        let last_row = top + u64::try_from((r.h.max(1) - 1) / lh).unwrap_or(0);
+        let in_view = {
+            let mut lines = vis.lines.iter().map(|l| &l.0).filter(|l| shown(l.row));
+            let first = lines.next();
+            let last = lines.next_back().or(first);
+            let from = first.map_or(0, |l| l.chars.start);
+            from..last.map_or(0, |l| l.fold.as_ref().map_or(l.chars.end, |f| f.to))
+        };
+        let touches = |a: usize, z: usize| a <= in_view.end && z >= in_view.start;
         // the backgrounds: the decorations, then every writer's selections
         let mut backs: Vec<Back> = Vec::new();
         for (deco, ranges) in &vin.decos {
@@ -473,9 +768,18 @@ impl Emit<'_> {
         let writers = view.cursors.writers();
         let mut carets: Vec<(WriterId, usize)> = Vec::new();
         for w in &writers {
-            for sel in view.cursors.get(*w, buf).unwrap_or_default() {
+            let theirs = if *w == me {
+                Vec::new()
+            } else {
+                view.cursors.get(*w, buf).unwrap_or_default()
+            };
+            for sel in if *w == me { &own } else { &theirs } {
+                let at = sel.range();
+                if !touches(at.start, at.end) {
+                    continue;
+                }
                 carets.push((*w, sel.head));
-                if sel.anchor != sel.head {
+                if !sel.is_empty() {
                     let colour = if *w == me && vin.focused {
                         Token::Sel
                     } else {
@@ -483,19 +787,22 @@ impl Emit<'_> {
                     };
                     backs.push(Back {
                         deco: Deco::Selection,
-                        from: sel.anchor.min(sel.head),
-                        to: sel.anchor.max(sel.head),
+                        from: at.start,
+                        to: at.end,
                         colour,
                         obj: None,
                     });
                 }
             }
         }
-        // the line of the user's caret has a surface, across the gutter too
-        let current = carets
-            .iter()
-            .find(|(w, _)| numbers && *w == me)
-            .map(|(_, head)| map.to_display(buf, *head).row)
+        // the line of the user's main caret has a surface, across the gutter too
+        let current = caret
+            .filter(|_| match gutter_of {
+                Gutter::None => false,
+                Gutter::File => true,
+                Gutter::Part { .. } => vin.focused,
+            })
+            .map(|head| map.to_display(buf, head).row)
             .filter(|row| shown(*row));
         let at_left = view.scroll.left_col;
         // a very long line's text is a part of it: it starts at that part's column
@@ -519,35 +826,149 @@ impl Emit<'_> {
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
+                    &gaps_of(line.row),
                     (at.col, r.w),
+                    (small, false),
                 );
                 let was = u32::try_from(was).unwrap_or(u32::MAX);
                 left = shaped.columns.side(at.col, was, r.w, measure.caret());
             }
         }
+        // the first row of a preview ends in dots before the word on it
+        let first_row = through.as_ref().map(|t| {
+            let fonts = (self.fonts, &mut *self.cache, s);
+            let end = preview::first_row_end(b, fonts, whole) - r.x;
+            (t, end.clamp(0, r.w.max(0)))
+        });
+        // the lines that came in from the disk and that the user has not been to: those that show. A preview moves those
+        // after it down
+        let rows_now = |rows: std::ops::Range<usize>| match &through {
+            Some(t) => t.lines_now(text, &rows),
+            None => rows,
+        };
+        let came = {
+            let mut lines = vis.lines.iter().map(|l| &l.0).filter(|l| shown(l.row));
+            let first = lines.next().map(|l| l.chars.start);
+            let last = lines.next_back().map(|l| l.chars.start).or(first);
+            let line = |c: usize| {
+                let c = through.as_ref().map_or(c, |t| t.base_of(c));
+                text.line_of_char(c.min(text.len_chars()))
+            };
+            let mut came = match (first.filter(|_| numbers), last) {
+                (Some(first), Some(last)) => doc.came_at(line(first)..line(last) + 1),
+                _ => Vec::new(),
+            };
+            for c in &mut came {
+                c.rows = rows_now(c.rows.clone());
+            }
+            came
+        };
+        let is_from_disk = |line: usize| {
+            let next = came.partition_point(|c| c.rows.end <= line);
+            came[next..].iter().any(|c| c.rows.contains(&line))
+        };
         let mut columns = measure;
         let mut shapes: HashMap<u64, Shaped> = HashMap::new();
         for (line, _) in &vis.lines {
             // the rows that show, and one more on each side: a drag beyond the view goes there next
             let near = [line.row.saturating_sub(1), line.row, line.row + 1];
             if near.into_iter().any(shown) {
-                let shaped = shape_row(
+                let end = first_row.filter(|(t, _)| t.starts_in(line.row));
+                let end = end.map(|(_, end)| end);
+                let mut shaped = shape_row(
                     b,
                     (self.fonts, &mut *self.cache, s),
                     (line, from_of(line), cell_px),
-                    (left, r.w),
+                    &gaps_of(line.row),
+                    (left, end.unwrap_or(r.w)),
+                    (small, small || end.is_some()),
                 );
+                // a comment is too weak on the ground of these lines
+                if !self.theme.current_rings() && is_from_disk(line.buffer_line) {
+                    let comments = shaped.pieces.iter_mut();
+                    for piece in comments.filter(|p| p.2 == Token::Comment) {
+                        piece.2 = Token::Faded;
+                    }
+                }
                 columns.insert(line.row, shaped.columns.clone());
                 shapes.insert(line.row, shaped);
             }
         }
-        // where a column of a row is, from the left edge of the text
+        // where a cursor at a column of a row is, from the left edge of the text
         let x_of = |row: u64, col: u32| {
             let edges = columns.row(row);
-            edges.x_of(col).saturating_sub(edges.x_of(left))
+            edges.x_of(col).saturating_sub(edges.edge_of(left))
         };
-        // high contrast: what is selected in each row
-        let mut picked: HashMap<u64, (i32, i32)> = HashMap::new();
+        // where the characters between two columns of a row are, from the left edge of the text
+        let parts_of = |row: u64, from: u32, to: u32| {
+            let edges = columns.row(row);
+            let cut = edges.edge_of(left);
+            let parts = edges.parts(from, to).into_iter();
+            parts
+                .map(|(a, z)| ((a - cut).max(0), z - cut))
+                .filter(|(a, z)| a < z)
+                .collect::<Vec<_>>()
+        };
+        // the marks of the closed folds: what each hides, and how many of the user's cursors are in it
+        let mut heads: Vec<usize> = own.iter().map(|s| s.head).collect();
+        heads.sort_unstable();
+        let mut folded: HashMap<u64, FoldMark> = HashMap::new();
+        for (line, _) in vis.lines.iter().filter(|l| shown(l.0.row)) {
+            let (Some(f), Some(shaped)) = (&line.fold, shapes.get(&line.row)) else {
+                continue;
+            };
+            let px = |lp: f32| Lp(lp).to_px(s).0;
+            let mut shape =
+                |role: Role, text: &str| self.cache.get(b, self.fonts, role, text, None, s);
+            let lines = shape(Role::SmallCode, &f.words());
+            let inside = heads.partition_point(|c| *c <= f.to)
+                - heads.partition_point(|c| *c <= line.chars.end);
+            let cursors = (inside > 0).then(|| shape(Role::Small, &cursors_word(inside)));
+            let text_end = shaped
+                .columns
+                .end()
+                .1
+                .saturating_sub(shaped.columns.edge_of(left));
+            let at = text_end.saturating_add(px(FOLD_BEFORE));
+            let count = cursors.as_ref().map_or(0, |c| {
+                px(FOLD_GAP) + px(FOLD_CURSOR.0).max(1) + px(FOLD_CURSOR_GAP) + c.width()
+            });
+            let right = at.saturating_add(2 * px(FOLD_PAD) + lines.width() + count);
+            let tail_x = right.saturating_add(px(FOLD_AFTER) + columns::cells(1, cell_px));
+            let closing = skuggsja::DisplayLine {
+                row: line.row,
+                buffer_line: line.buffer_line,
+                chars: f.tail_from..f.tail_from + f.tail.chars().count(),
+                text: f.tail.clone(),
+                fold: None,
+                spans: Vec::new(),
+            };
+            let closing = skuggsja::coloured(map, buf, closing, hl);
+            let fonts = (self.fonts, &mut *self.cache, s);
+            let tail = shape_row(
+                b,
+                fonts,
+                (&closing, 0, cell_px),
+                &[],
+                (0, r.w),
+                (small, false),
+            );
+            let over =
+                |k: &Back| k.deco == Deco::Selection && k.from <= line.chars.end && k.to >= f.to;
+            let mark = FoldMark {
+                left: at,
+                right,
+                lines,
+                cursors,
+                end: tail_x.saturating_add(tail.columns.end().1),
+                tail,
+                tail_x,
+                picked: backs.iter().any(over),
+            };
+            folded.insert(line.row, mark);
+        }
+        // what is selected in each row: some colours of the code are too weak on it
+        let mut picked: HashMap<u64, Vec<(i32, i32)>> = HashMap::new();
         let inset = Lp(1.0).to_px(s).0;
         let radius = self.theme.metric(Token::RChip).to_px_f32(s);
         let mut drawn = Drawn::default();
@@ -571,72 +992,223 @@ impl Emit<'_> {
                 });
             }
         }
+        let line_px = Lp(1.0).to_px(s).0.max(1);
+        for c in &came {
+            let info = self.theme.colour(Token::Info).to_argb();
+            if c.rows.is_empty() {
+                // over the border of the row before and the row after
+                let y = if c.rows.start < buf.lines() {
+                    y_of(map.row_of_line(c.rows.start))
+                } else {
+                    y_of(map.display_lines())
+                };
+                let high = Lp(WENT_BAR.1).to_px(s).0.max(1);
+                let at = Rect::new(
+                    Px(whole.x),
+                    Px((y - high / 2).max(whole.y)),
+                    Px(Lp(WENT_BAR.0).to_px(s).0.min(whole.w)),
+                    Px(high),
+                );
+                let row = u64::try_from(c.rows.start).unwrap_or(0);
+                let rect = at.intersect(&whole).intersect(&clip);
+                if rect.w > 0 && rect.h > 0 {
+                    quads.push(Prim::Quad {
+                        id: piece_id(name, row, WENT, 0),
+                        rect,
+                        radius: 0.0,
+                        fill: info,
+                    });
+                    drawn.came.push(self_lp(rect, eff));
+                }
+                continue;
+            }
+            let mine = vis.lines.iter().map(|l| &l.0);
+            let mut mine = mine.filter(|l| shown(l.row) && c.rows.contains(&l.buffer_line));
+            let Some(first) = mine.next() else {
+                continue;
+            };
+            let last = mine.next_back().unwrap_or(first);
+            // a block that goes on over the edge of the view has no side there
+            let starts = map.row_of_line(c.rows.start) == first.row;
+            let mut after = vis.lines.iter().map(|l| &l.0);
+            let goes_on = after
+                .find(|l| l.row == last.row + 1)
+                .is_some_and(|l| c.rows.contains(&l.buffer_line));
+            let top = y_of(first.row) - if starts { 0 } else { lh };
+            let end = y_of(last.row) + if goes_on { 2 * lh } else { lh };
+            let block = Rect::new(Px(whole.x), Px(top), Px(whole.w), Px(end - top));
+            let area = whole.intersect(&clip);
+            drawn.came.push(self_lp(block.intersect(&area), eff));
+            if self.theme.current_rings() {
+                let (x, y, w, h) = (block.x, block.y, block.w, block.h);
+                let sides = [
+                    (x, y, w, line_px),
+                    (x, y + h - line_px, w, line_px),
+                    (x, y, line_px, h),
+                    (x + w - line_px, y, line_px, h),
+                ];
+                for (i, (x, y, w, h)) in (0..).zip(sides) {
+                    quads.push(Prim::Quad {
+                        id: piece_id(name, first.row, CAME, i),
+                        rect: Rect::new(Px(x), Px(y), Px(w), Px(h)).intersect(&area),
+                        radius: 0.0,
+                        fill: info,
+                    });
+                }
+            } else {
+                quads.push(Prim::Quad {
+                    id: piece_id(name, first.row, CAME, 0),
+                    rect: block.intersect(&area),
+                    radius: 0.0,
+                    fill: self.theme.colour(Token::InfoTint).to_argb(),
+                });
+            }
+        }
         for bk in &backs {
             let (a, z) = (map.to_display(buf, bk.from), map.to_display(buf, bk.to));
-            for row in a.row..=z.row {
+            // a selection up to the end of a closed fold goes to the end of the text that closes it
+            let closed = folded
+                .get(&z.row)
+                .filter(|f| f.picked && bk.deco == Deco::Selection)
+                .filter(|_| map.row_of_char(buf, bk.to).is_none());
+            for row in a.row.max(top)..=z.row.min(last_row) {
                 if !shown(row) {
                     continue;
                 }
-                let x0 = if row == a.row {
-                    x_of(row, a.col).max(0)
-                } else {
-                    0
-                };
-                let x1 = if row == z.row {
-                    x_of(row, z.col).max(0)
-                } else {
-                    r.w
-                };
-                if x1 <= x0 && bk.deco != Deco::CurrentLine && bk.deco != Deco::Link {
-                    continue;
-                }
                 // a surface of a whole line goes on under the strip of the bar, the text's ranges do not
-                let (x0, x1) = if bk.deco == Deco::CurrentLine
-                    || bk.deco == Deco::Link
-                    || bk.deco == Deco::Added
-                    || bk.deco == Deco::Removed
-                {
-                    (0, r.w + bar)
+                let whole_line = matches!(
+                    bk.deco,
+                    Deco::CurrentLine | Deco::Link | Deco::Added | Deco::Removed
+                );
+                let parts = if whole_line {
+                    vec![(0, r.w + bar)]
                 } else {
-                    (x0.min(r.w), x1.min(r.w))
+                    let from = if row == a.row { a.col } else { 0 };
+                    // past the end of the text: to the end of what closes a fold, or to the edge when it goes on
+                    let beyond = if row < z.row {
+                        Some(r.w)
+                    } else {
+                        closed.map(|f| f.end)
+                    };
+                    let to = if beyond.is_some() {
+                        columns.row(row).end().0.max(from)
+                    } else {
+                        z.col
+                    };
+                    let mut parts = parts_of(row, from, to);
+                    if let Some(end) = beyond {
+                        let text_end = x_of(row, to).max(0);
+                        match parts.last_mut() {
+                            Some(last) if last.1 >= text_end => last.1 = last.1.max(end),
+                            _ => parts.push((text_end, end)),
+                        }
+                    }
+                    parts
+                        .into_iter()
+                        .map(|(x0, x1)| (x0.min(r.w), x1.min(r.w)))
+                        .filter(|(x0, x1)| x0 < x1)
+                        .collect()
                 };
-                if bk.deco == Deco::Selection && self.theme.current_rings() {
-                    let hull = picked.entry(row).or_insert((r.x + x0, r.x + x1));
-                    *hull = (hull.0.min(r.x + x0), hull.1.max(r.x + x1));
+                let last = parts.last().copied();
+                for (x0, x1) in parts {
+                    if bk.deco == Deco::Selection {
+                        picked.entry(row).or_default().push((r.x + x0, r.x + x1));
+                    }
+                    let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
+                    drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
+                    let fill = self.theme.colour(bk.colour).to_argb();
+                    // the corners of a match are those of a match in a text of the kit
+                    let radius = if bk.deco == Deco::Match {
+                        Lp(MATCH_RADIUS).to_px_f32(s)
+                    } else {
+                        radius
+                    };
+                    let q = if bk.deco == Deco::Presented {
+                        let line = Lp(1.0).to_px(s).0.max(1);
+                        Prim::Quad {
+                            id: row_id(name, row, 0),
+                            rect: Rect::new(
+                                Px(row_r.x),
+                                Px(row_r.y + row_r.h - line),
+                                Px(row_r.w),
+                                Px(line),
+                            )
+                            .intersect(&clip),
+                            radius: 0.0,
+                            fill,
+                        }
+                    } else {
+                        Prim::Quad {
+                            id: row_id(name, row, 0),
+                            rect: Rect::new(
+                                Px(row_r.x),
+                                Px(row_r.y + inset),
+                                Px(row_r.w),
+                                Px(row_r.h - 2 * inset),
+                            )
+                            .intersect(&clip),
+                            radius,
+                            fill,
+                        }
+                    };
+                    // a selection that goes on in the next row has square corners at the right
+                    let goes_on =
+                        bk.deco == Deco::Selection && row < z.row && last == Some((x0, x1));
+                    let on = goes_on.then(|| match &q {
+                        Prim::Quad { rect, .. } => {
+                            let w = (radius.ceil() as i32).min(rect.w);
+                            Rect::new(Px(rect.x + rect.w - w), Px(rect.y), Px(w), Px(rect.h))
+                        }
+                        _ => row_r,
+                    });
+                    quads.push(q);
+                    // what a search found has a hairline round its tint; high contrast has a line under the letters, as
+                    // in a text of the kit
+                    if bk.deco == Deco::Match {
+                        let line = HAIRLINE.to_px(s).0.max(1);
+                        let id = piece_id(name, row, MATCH, 0);
+                        quads.push(if self.theme.current_rings() {
+                            Prim::Quad {
+                                id,
+                                rect: Rect::new(
+                                    Px(row_r.x),
+                                    Px(row_r.y + row_r.h - inset - 2 * line),
+                                    Px(row_r.w),
+                                    Px(2 * line),
+                                )
+                                .intersect(&clip),
+                                radius: 0.0,
+                                fill: self.theme.colour(Token::Fg).to_argb(),
+                            }
+                        } else {
+                            Prim::Ring {
+                                id,
+                                rect: Rect::new(
+                                    Px(row_r.x - line),
+                                    Px(row_r.y + inset - line),
+                                    Px(row_r.w + 2 * line),
+                                    Px(row_r.h - 2 * inset + 2 * line),
+                                )
+                                .intersect(&clip),
+                                radius: radius + line as f32,
+                                width: u32::try_from(line).unwrap_or(1),
+                                argb: self.theme.colour(Token::Accent).to_argb(),
+                            }
+                        });
+                    }
+                    if let Some(rect) = on {
+                        quads.push(Prim::Quad {
+                            id: piece_id(name, row, GOES_ON, 0),
+                            rect,
+                            radius: 0.0,
+                            fill,
+                        });
+                    }
                 }
-                let row_r = Rect::new(Px(r.x + x0), Px(y_of(row)), Px(x1 - x0), Px(lh));
-                drawn.decos.push((bk.deco, self_lp(row_r, eff), bk.obj));
-                let fill = self.theme.colour(bk.colour).to_argb();
-                let q = if bk.deco == Deco::Presented {
-                    let line = Lp(1.0).to_px(s).0.max(1);
-                    Prim::Quad {
-                        id: row_id(name, row, 0),
-                        rect: Rect::new(
-                            Px(row_r.x),
-                            Px(row_r.y + row_r.h - line),
-                            Px(row_r.w),
-                            Px(line),
-                        )
-                        .intersect(&clip),
-                        radius: 0.0,
-                        fill,
-                    }
-                } else {
-                    Prim::Quad {
-                        id: row_id(name, row, 0),
-                        rect: Rect::new(
-                            Px(row_r.x),
-                            Px(row_r.y + inset),
-                            Px(row_r.w),
-                            Px(row_r.h - 2 * inset),
-                        )
-                        .intersect(&clip),
-                        radius,
-                        fill,
-                    }
-                };
-                quads.push(q);
             }
+        }
+        for spans in picked.values_mut() {
+            apart(spans);
         }
         // the caret and the others' bars, with their tags (layer-local anchors over the view's rectangle)
         let mut overlay: Vec<Prim> = Vec::new();
@@ -644,17 +1216,36 @@ impl Emit<'_> {
         let mut tag_of: HashMap<u64, (String, Token)> = HashMap::new();
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
         let bar_w = Lp(CARET_WIDE).to_px(s).0.max(1);
+        // they blink together; in a file without the focus they stay, so that its place is seen
+        let lit = if vin.focused {
+            vin.blink
+        } else {
+            gutter_of == Gutter::File
+        };
         for (w, head) in &carets {
+            if *w == me && map.row_of_char(buf, *head).is_none() {
+                // the mark of the fold says that it is there
+                continue;
+            }
             let at = map.to_display(buf, *head);
-            let across = x_of(at.row, at.col);
+            let edges = columns.row(at.row);
+            let across = edges
+                .caret_x(at.col, bar_w)
+                .saturating_sub(edges.edge_of(left));
             if !shown(at.row) || across < 0 || across > r.w {
                 continue;
             }
             let bar = Rect::new(Px(r.x + across), Px(y_of(at.row)), Px(bar_w), Px(lh));
             if *w == me {
-                if vin.focused && vin.blink {
-                    // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour
-                    let own = Rect::new(
+                if lit {
+                    // the look's `.caret`: 17 px, a px under the top of its line, in the text's colour; a quiet one while
+                    // the keys are not here
+                    let ink = if vin.focused {
+                        Token::Fg
+                    } else {
+                        Token::Subtle
+                    };
+                    let one = Rect::new(
                         Px(bar.x),
                         Px(bar.y + Lp(CARET_TOP).to_px(s).0),
                         Px(bar.w),
@@ -662,11 +1253,14 @@ impl Emit<'_> {
                     );
                     overlay.push(Prim::Quad {
                         id: row_id(name, at.row, 2),
-                        rect: own.intersect(&clip),
+                        rect: one.intersect(&clip),
                         radius: 0.0,
-                        fill: self.theme.colour(Token::Fg).to_argb(),
+                        fill: self.theme.colour(ink).to_argb(),
                     });
-                    drawn.caret = Some(self_lp(own, eff));
+                    drawn.carets.push(self_lp(one, eff));
+                    if vin.focused && caret == Some(*head) {
+                        drawn.caret = Some(self_lp(one, eff));
+                    }
                 }
                 continue;
             }
@@ -691,6 +1285,29 @@ impl Emit<'_> {
                 }
             }
         }
+        // the text of an input method, at the caret: a thin underline, 3 px under the base line (the look's `.pre`)
+        if let (Some(text), Some(head)) = (&p.preedit, caret) {
+            let end = map.to_display(buf, head);
+            let from = end.col.saturating_sub(skuggsja::tabs::cols(text, TAB));
+            if shown(end.row) {
+                let m = self.fonts.metrics(b, letters, s);
+                let base = y_of(end.row) + (lh + m.ascent.0 - m.descent.0) / 2;
+                for (i, (x0, x1)) in (0..).zip(parts_of(end.row, from, end.col)) {
+                    overlay.push(Prim::Quad {
+                        id: piece_id(name, end.row, COMPOSED, i),
+                        rect: Rect::new(
+                            Px(r.x + x0),
+                            Px(base + Lp(3.0).to_px(s).0),
+                            Px((x1.min(r.w) - x0).max(0)),
+                            Px(Lp(1.0).to_px(s).0.max(1)),
+                        )
+                        .intersect(&clip),
+                        radius: 0.0,
+                        fill: self.theme.colour(Token::Fg).to_argb(),
+                    });
+                }
+            }
+        }
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
         let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>)> = Vec::new();
         for (line, _) in &vis.lines {
@@ -698,41 +1315,112 @@ impl Emit<'_> {
                 continue;
             }
             let row_r = Rect::new(Px(r.x), Px(y_of(line.row)), Px(r.w), Px(lh));
-            let number = (numbers && map.row_of_line(line.buffer_line) == line.row)
-                .then(|| (line.buffer_line + 1).to_string());
+            let number = match &through {
+                _ if !numbers || map.row_of_line(line.buffer_line) != line.row => None,
+                Some(t) => t.number(text, line.buffer_line),
+                None => Some(line.buffer_line + gutter_of.first()),
+            };
+            let number = number.map(|n| n.to_string());
             texts.push((line, row_r, number));
+        }
+        // where the display row ROW is on the bar, for a mark HIGH px high
+        let in_all = map.display_lines().max(1) as f64;
+        let on_bar = |row: u64, high: i32| {
+            let middle = ((row as f64 + 0.5) / in_all * f64::from(r.h)) as i32;
+            (middle - high / 2).clamp(0, (r.h - high).max(0))
+        };
+        // where the cursors are in the whole text, on the scroll bar: one line for those that would be on one another
+        let mut marks: Vec<i32> = Vec::new();
+        if bar > 0 && total > fit && own.len() > 1 {
+            let high = Lp(MARK_HIGH).to_px(s).0.max(1);
+            for head in &heads {
+                let row = map
+                    .row_of_char(buf, *head)
+                    .unwrap_or_else(|| map.row_of_line(buf.line_of_char(*head)));
+                marks.push(on_bar(row, high));
+            }
+            marks.sort_unstable();
+            marks.dedup();
+        }
+        let end_of = |row: u64| x_of(row, columns.row(row).end().0);
+        let bands = through
+            .as_ref()
+            .map(|t| t.bands(&shown, &x_of, &end_of))
+            .unwrap_or_default();
+        let at_rows = preview::Rows {
+            x: r.x,
+            whole,
+            clip: whole.intersect(&clip),
+            high: lh,
+            y_of: &y_of,
+            card,
+        };
+        // one mark for each block of lines from the disk
+        let mut came_marks: Vec<i32> = Vec::new();
+        if bar > 0 && total > fit {
+            let high = Lp(CAME_MARK.1).to_px(s).0.max(1);
+            for c in doc.came_some(usize::try_from(r.h / high).unwrap_or(0)) {
+                let rows = rows_now(c.rows);
+                let line = rows.start + rows.len() / 2;
+                let row = map.row_of_line(line.min(buf.lines().saturating_sub(1)));
+                came_marks.push(on_bar(row, high));
+            }
+            came_marks.dedup();
         }
         p.rows = columns;
         for q in quads {
             self.push_content(q);
         }
+        self.preview_tint(name, &bands, &at_rows, &mut drawn);
         for (line, row_r, number) in &texts {
             if let Some(number) = number {
                 let w = self
                     .cache
-                    .get(b, self.fonts, Role::Code, number, None, s)
+                    .get(b, self.fonts, letters, number, None, s)
                     .width();
-                let right = whole.x + gutter - Lp(NUMBER_GAP).to_px(s).0;
+                let right = whole.x + gutter - Lp(number_gap).to_px(s).0;
                 let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
                 let id = piece_id(name, line.row, NUMBER, 1);
                 // the number of the caret's line is the strong one
                 let ink = if current == Some(line.row) {
                     Token::Fg
+                } else if is_from_disk(line.buffer_line) {
+                    Token::Muted
                 } else {
                     Token::Subtle
                 };
-                self.row_text(b, id, number, at, whole.intersect(&clip), ink)?;
+                let words = (number.as_str(), small);
+                self.row_text(b, id, words, at, whole.intersect(&clip), ink)?;
             }
+            let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
+            let inside = r.intersect(&clip);
             if let Some(shaped) = shapes.get(&line.row) {
-                let origin = r.x.saturating_sub(shaped.columns.x_of(left));
-                let selected = picked.get(&line.row).copied();
-                let at = (origin, *row_r, r.intersect(&clip));
+                let origin = r.x.saturating_sub(shaped.columns.edge_of(left));
+                let at = (origin, *row_r, inside);
                 self.draw_row(b, name, (line.row, shaped), at, selected)?;
+            }
+            if let Some(mark) = folded.get(&line.row) {
+                self.draw_fold(b, name, (line.row, mark), (*row_r, inside), selected)?;
+                let at = Rect::new(
+                    Px(whole.x + Lp(GUTTER_BAR).to_px(s).0),
+                    Px(row_r.y),
+                    Px(Lp(CHEVRON_WIDTH).to_px(s).0),
+                    Px(lh),
+                );
+                // a picture has no clip of its own: it shows with its whole row
+                if folds && at.intersect(&whole.intersect(&clip)) == at {
+                    let id = piece_id(name, line.row, FOLD_CHEVRON, 0);
+                    self.icon(id, "chevron-right", CHEVRON, at, Token::Muted);
+                }
             }
             drawn
                 .rows
-                .push((line.row, line.text.clone(), self_lp(*row_r, eff)));
+                .push((line.row, line.words(), self_lp(*row_r, eff)));
+            drawn.tail = line.buffer_line > 0
+                && line.chars.is_empty()
+                && line.chars.start == buf.len_chars();
         }
+        self.preview_word(b, name, &bands, &at_rows)?;
         if bar > 0 && total > fit {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let high = thumb_high(track.h, Lp(THUMB_LEAST).to_px(s).0, fit, total);
@@ -755,6 +1443,36 @@ impl Emit<'_> {
                 radius: Lp(THUMB_RADIUS).to_px_f32(s),
                 fill: ink.to_argb(),
             });
+            let (wide, high) = (
+                Lp(CAME_MARK.0).to_px(s).0.max(1),
+                Lp(CAME_MARK.1).to_px(s).0,
+            );
+            let x = track.x + track.w - Lp(CAME_MARK.2).to_px(s).0 - wide;
+            for y in came_marks {
+                let rect = Rect::new(Px(x), Px(track.y + y), Px(wide), Px(high.max(1)));
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, BAR_ROW, 2, 0),
+                    rect: rect.intersect(&clip),
+                    radius: Lp(MARK_RADIUS).to_px_f32(s),
+                    fill: self.theme.colour(Token::Info).to_argb(),
+                });
+                drawn.came_marks.push(self_lp(rect, eff));
+            }
+            let mut ink = self.theme.colour(Token::Fg);
+            if !self.theme.current_rings() {
+                ink.a = MARK_ALPHA;
+            }
+            let high = Lp(MARK_HIGH).to_px(s).0.max(1);
+            for y in marks {
+                let rect = Rect::new(Px(track.x), Px(track.y + y), Px(track.w), Px(high));
+                self.push_content(Prim::Quad {
+                    id: piece_id(name, BAR_ROW, 1, 0),
+                    rect: rect.intersect(&clip),
+                    radius: Lp(MARK_RADIUS).to_px_f32(s),
+                    fill: ink.to_argb(),
+                });
+                drawn.marks.push(self_lp(rect, eff));
+            }
         }
         for p in overlay {
             self.push_float(float, p);
@@ -764,6 +1482,9 @@ impl Emit<'_> {
             tag_of: &tag_of,
         };
         self.tags(b, name, r, tags, float, &mut drawn)?;
+        if let Some(p) = self.text.panes.get_mut(&pane) {
+            p.through = through;
+        }
         // the move to the side that shows the cursor: written when nothing reads the store any more
         if usize::try_from(left).unwrap_or(usize::MAX) != at_left {
             drop(st);
@@ -937,7 +1658,7 @@ impl Emit<'_> {
             self.row_text(
                 b,
                 row_id(name, row as u64, 1),
-                &text,
+                (&text, false),
                 row_r,
                 r.intersect(&clip),
                 Token::Fg,
@@ -962,7 +1683,8 @@ pub(crate) fn excerpt_lines(x: &skjal::Excerpts, docs: &Docs) -> Vec<String> {
 }
 
 /// Pane P's display map of VIEW for CFG, caught up with BUF: made again when the width or the cell changed, synced
-/// when it is older than its buffer; the preedit is its inlay at the user's caret.
+/// when it is older than its buffer; the preedit is its inlay at the user's caret. The view may go as far as the rows of
+/// the map go, also before a frame draws them.
 pub(super) fn sync_map(
     p: &mut Pane,
     buf: &Buffer,
@@ -984,11 +1706,14 @@ pub(super) fn sync_map(
         (Some(t), Some(at)) => map.set_inlay(at, t),
         _ => map.clear_inlay(),
     }
+    if let Some(seen) = &mut p.seen {
+        seen.total = map.display_lines().max(1);
+    }
     Ok(())
 }
 
 /// R (device px) in logical px at EFF.
-fn self_lp(r: Rect, eff: f32) -> LpRect {
+pub(super) fn self_lp(r: Rect, eff: f32) -> LpRect {
     LpRect::new(
         Lp(r.x as f32 / eff),
         Lp(r.y as f32 / eff),
@@ -1007,6 +1732,18 @@ fn colour_of(d: Deco) -> Token {
         Deco::Removed => Token::DelBg,
         Deco::Cursor | Deco::Presented => Token::Accent,
     }
+}
+
+/// SPANS in their order, those that lie over one another as one: two that only touch stay two.
+fn apart(spans: &mut Vec<(i32, i32)>) {
+    spans.sort_unstable();
+    spans.dedup_by(|next, last| {
+        let over = next.0 < last.1;
+        if over {
+            last.1 = last.1.max(next.1);
+        }
+        over
+    });
 }
 
 /// How far under the track's top the thumb is, in px, with ROOM px to move in and the view's first row TOP of LAST. The
@@ -1032,7 +1769,14 @@ fn row_y(y: i32, row: u64, top: u64, lh: i32) -> i32 {
 
 #[cfg(test)]
 mod tests {
-    use super::row_y;
+    use super::{apart, row_y};
+
+    #[test]
+    fn selections_over_one_another_are_one_and_those_that_touch_are_two() {
+        let mut spans = vec![(40, 50), (0, 10), (10, 20), (15, 30)];
+        apart(&mut spans);
+        assert_eq!(spans, [(0, 10), (10, 30), (40, 50)]);
+    }
 
     #[test]
     fn a_row_very_far_from_the_top_stays_far_on_its_side() {

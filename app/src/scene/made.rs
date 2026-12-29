@@ -13,7 +13,7 @@ use std::path::PathBuf;
 pub(super) const ROOT: &str = "/projects/aurora";
 
 /// A hub that answers, with no detail a scene shows.
-fn ready() -> villa::Result<erindi::State> {
+pub(super) fn ready() -> villa::Result<erindi::State> {
     let hello = serde_json::from_value(serde_json::json!({"proto": 1, "proto_min": 1}))
         .map_err(|e| villa::Error::internal("The scene's hello is not one.").with_source(e))?;
     Ok(erindi::State::Ready {
@@ -22,7 +22,7 @@ fn ready() -> villa::Result<erindi::State> {
 }
 
 /// Put the state of the scene NAME into APP.
-pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
+pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Result<()> {
     let hub = ready()?;
     app.hub_state.set(&mut app.engine, hub);
     if name.starts_with("start") {
@@ -33,16 +33,22 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     if name == "explorer-tab" {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
     }
-    if name.starts_with("file") || name.starts_with("goto-line") {
+    if let Some(scene) = super::many::scene(name) {
+        super::many::state(b, app, scene)?;
+    } else if let Some(scene) = super::disk::scene(name) {
+        super::disk::state(b, app, scene, name.starts_with("file-whole-long"))?;
+    } else if let Some(scene) = typing(name) {
+        typed(b, app, scene)?;
+    } else if name.starts_with("file") || name.starts_with("goto-line") {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
         open(app, "README.md", "# aurora\n", smidja::How::Preview)?;
         open(app, "src/main.rs", SOURCE, smidja::How::Pin)?;
-    }
-    if name.starts_with("file-select") {
-        open(app, "docs/notes.txt", NOTES, smidja::How::Pin)?;
-    }
-    if let Some(state) = file_state(name) {
-        show_state(app, state)?;
+        if name.starts_with("file-select") {
+            open(app, "docs/notes.txt", NOTES, smidja::How::Pin)?;
+        }
+        if let Some(state) = file_state(name) {
+            show_state(app, state)?;
+        }
     }
     if let Some(path) = opening(name) {
         app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
@@ -53,6 +59,122 @@ pub(super) fn state(app: &mut App, name: &str) -> villa::Result<()> {
     }
     if name.starts_with("file-counts") {
         app.made_counts(3, 12);
+    }
+    app.sync_chrome();
+    Ok(())
+}
+
+/// The states of a text that the user types in (the look's `typing-index.html`): `unsaved` has files that are not saved
+/// and a closed folder that holds one, `window` is what another window says when one with such files closed, `next` the
+/// start after it, `composing` a text that an input method still composes, with the file in two panes.
+fn typing(name: &str) -> Option<&str> {
+    let scene = name.strip_prefix("file-")?.split('-').next()?;
+    ["unsaved", "window", "next", "composing"]
+        .contains(&scene)
+        .then_some(scene)
+}
+
+pub(super) const COMPANION: &str = "src/companion-window-header-and-toolbar.rs";
+pub(super) const MAIN: &str = "// One reply for each request, oldest first.\nuse aurora::Gateway;\n\nfn main() {\n    \
+let mut gateway = Gateway::default()\n    gateway.run(30);\n}";
+
+/// The tabs and the texts of the typing scene SCENE. What is not saved was typed.
+fn typed(b: &saman::Blocking, app: &mut App, scene: &str) -> villa::Result<()> {
+    let main = MAIN;
+    let companion = "//! The header of a companion window\n";
+    match scene {
+        "unsaved" => {
+            open(
+                app,
+                "src/gateway.rs",
+                "//! The gateway.\n",
+                smidja::How::Pin,
+            )?;
+            open_typed(b, app, COMPANION, companion, (0, 36, "."))?;
+            open_typed(b, app, "Cargo.toml", MANIFEST, (2, 17, " # next"))?;
+            open_typed(b, app, "src/main.rs", main, (4, 40, ";"))?;
+            open_typed(b, app, "docs/notes.md", "# Notes\n", (0, 7, " to keep"))?;
+            app.pin_file_tab(
+                super::WINDOW,
+                &std::path::Path::new(ROOT).join("src/main.rs"),
+            )?;
+        }
+        "window" => {
+            open_typed(b, app, COMPANION, companion, (0, 36, "."))?;
+            open_typed(b, app, "src/main.rs", main, (4, 40, ";"))?;
+            // the window that showed them is closed: their text stays
+            let files = [COMPANION, "src/main.rs"].map(|n| std::path::Path::new(ROOT).join(n));
+            for file in &files {
+                app.close_file_tab(super::WINDOW, file)?;
+            }
+            open(app, "README.md", "# aurora\n", smidja::How::Pin)?;
+            let manifest = "[package]\nname = \"aurora\"\nversion = \"0.3.0\"\n";
+            open_typed(b, app, "Cargo.toml", manifest, (0, 0, ""))?;
+            if let Some((_, view)) = app.shown_view(super::WINDOW) {
+                let docs = app.docs.documents();
+                docs.goto_line(&mut app.engine, view, 0, 9);
+            }
+            app.say_window_unsaved(2, files.to_vec());
+            // another window is still open, so the title says the number of this one
+            app.add_window(3, super::SIZE, 120);
+        }
+        "next" => {
+            open_typed(b, app, COMPANION, companion, (0, 36, "."))?;
+            open_typed(b, app, "src/main.rs", main, (4, 40, ";"))?;
+            app.say_text_is_back(2);
+        }
+        _ => {
+            open_typed(b, app, "src/names.rs", NAMES, (0, 0, ""))?;
+            let file = std::path::Path::new(ROOT).join("src/names.rs");
+            app.split_file_tab(super::WINDOW, &file)?;
+            // the other pane keeps its own cursor
+            if let Some((_, view)) = app.shown_view(super::WINDOW) {
+                let docs = app.docs.documents();
+                docs.goto_line(&mut app.engine, view, 0, 25);
+            }
+            to_first_group(app)?;
+        }
+    }
+    Ok(())
+}
+
+/// The first group of the window is the one worked in last.
+pub(super) fn to_first_group(app: &mut App) -> villa::Result<()> {
+    let first = app.group_ids(super::WINDOW).first().copied();
+    let first = first.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
+    app.intent(super::WINDOW, |d, w| {
+        d.focus(w, smidja::FocusTarget::Group(first), smidja::Origin::User)
+    })
+    .map_err(|r| villa::Error::refused(r.to_string()))?;
+    Ok(())
+}
+
+/// The text of the `file-composing` and `file-composed` scenes.
+pub(super) const NAMES: &str = "// Names of the settings.\nconst TITLE: &str = \"\";\nconst SHORT: &str = \"\";\n\
+const LONG: &str = \"The  page\";\n\nconst NEXT: &str = \"\u{5E9}\u{5DC}\u{5D5}\u{5DD} \";\n";
+
+/// The file NAME of the project (or the whole path of a file of another one), which takes edits, in a tab of its own: TEXT
+/// was read, and then the user typed at the line and the column (from 0) of TYPED.
+pub(super) fn open_typed(
+    b: &saman::Blocking,
+    app: &mut App,
+    name: &str,
+    text: &str,
+    (line, col, typed): (usize, usize, &str),
+) -> villa::Result<()> {
+    let file = std::path::Path::new(ROOT).join(name);
+    app.hold_made(
+        file.clone(),
+        skjal::Document::open_bytes(&file, text.as_bytes(), None),
+    );
+    app.open_tab(super::WINDOW, &file, smidja::How::Pin)?;
+    let (_, view) = app
+        .shown_view(super::WINDOW)
+        .ok_or_else(|| villa::Error::internal("The scene has no text to type in."))?;
+    let docs = app.docs.documents();
+    docs.goto_line(&mut app.engine, view, line, col);
+    if !typed.is_empty() {
+        docs.type_text(b, &mut app.engine, view, typed, false)?;
     }
     app.sync_chrome();
     Ok(())
@@ -179,7 +301,7 @@ fn show_state(app: &mut App, state: &str) -> villa::Result<()> {
 }
 
 /// The file NAME of the project, with the text TEXT, in a tab (HOW).
-fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> villa::Result<()> {
+pub(super) fn open(app: &mut App, name: &str, text: &str, how: smidja::How) -> villa::Result<()> {
     let file = std::path::Path::new(ROOT).join(name);
     app.hold_made(file.clone(), skjal::Document::made(&file, text));
     app.open_tab(super::WINDOW, &file, how)?;
@@ -318,7 +440,61 @@ fn item(name: &str, folder: bool, git: &str) -> Item {
     }
 }
 
-/// A project with its Explorer, and its index in the state of NAME.
+/// What the project's root and its `src` hold in the typing scene SCENE; its other folders are closed.
+fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
+    let root = PathBuf::from(ROOT);
+    let companion = COMPANION.trim_start_matches("src/");
+    let (src_git, src) = match scene {
+        "unsaved" => (
+            "modified",
+            vec![
+                item(companion, false, "untracked"),
+                item("gateway.rs", false, "modified"),
+                item("main.rs", false, "modified"),
+            ],
+        ),
+        "cursors" | "folds" | "disk" => (
+            "modified",
+            vec![
+                item(companion, false, ""),
+                item("gateway.rs", false, "modified"),
+                item("main.rs", false, ""),
+            ],
+        ),
+        "columns" | "replaced" => (
+            "",
+            vec![item("main.rs", false, ""), item("rates.rs", false, "")],
+        ),
+        "composing" | "composed" => (
+            "",
+            vec![
+                item(companion, false, ""),
+                item("gateway.rs", false, ""),
+                item("names.rs", false, ""),
+            ],
+        ),
+        _ => (
+            "modified",
+            vec![
+                item(companion, false, "modified"),
+                item("main.rs", false, "modified"),
+            ],
+        ),
+    };
+    let mut top = vec![item("docs", true, ""), item("src", true, src_git)];
+    match scene {
+        "unsaved" => top.push(item("tests", true, "modified")),
+        "composing" | "composed" | "cursors" => top.push(item("tests", true, "")),
+        "limit" => top.insert(1, item("logs", true, "")),
+        _ => {}
+    }
+    top.push(item("Cargo.toml", false, ""));
+    if scene == "unsaved" {
+        top.push(item("README.md", false, ""));
+    }
+    vec![(root.clone(), top), (root.join("src"), src)]
+}
+
 /// A project with its Explorer, and its index in the state of NAME. `explorer-empty` and `explorer-focus` have an empty
 /// folder, `explorer-listing` waits for its first listing, `explorer-filter` filters by `rs`, `explorer-away` has a hub
 /// that gave up, `explorer-more` has a root with more entries than its window, `explorer-changed` shows the changed
@@ -335,7 +511,7 @@ fn explorer(app: &mut App, name: &str) {
     }
     app.open_explorer();
     let empty = matches!(name, "explorer-empty" | "explorer-focus");
-    let folders = [
+    let folders = vec![
         (
             root.clone(),
             vec![
@@ -375,6 +551,10 @@ fn explorer(app: &mut App, name: &str) {
                 .collect(),
         ),
     ];
+    let made = super::many::scene(name)
+        .or_else(|| super::disk::scene(name).map(|_| "disk"))
+        .or_else(|| typing(name));
+    let folders = made.map_or(folders, typing_folders);
     if let Some(x) = app.explorer.as_mut() {
         if empty {
             x.listed(root.clone(), Ok((Vec::new(), 0)));

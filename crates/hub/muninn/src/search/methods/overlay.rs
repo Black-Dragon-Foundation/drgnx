@@ -238,13 +238,15 @@ impl Hub {
     }
 
     /// The texts that are not on disk for a query of SESSION (none: the user) in OF's view, made anew for each query. What
-    /// cannot be known of the editor's texts goes into OF, which the answer tells.
+    /// cannot be known of the editor's texts goes into OF, which the answer tells: with IGNORED, also of the files that git
+    /// ignores, which the query then includes.
     pub(super) async fn asides_for(
         &self,
         host: &dyn Host,
         p: &Arc<Project>,
         of: &mut ViewOf,
         session: Option<&str>,
+        ignored: bool,
     ) -> Result<Asides, Error> {
         // not the view's root: that is the main checkout while the tree is seeding
         let root = &of.checkout;
@@ -271,11 +273,26 @@ impl Hub {
             unknown,
         } = editor.unwrap_or_default();
         if !unknown.is_empty() {
-            let files = unknown.into_iter().map(|(path, _)| path).collect();
-            of.fresh.lags.push(hrafn::Lagging::with_files(
-                hrafn::LagWhy::TextNotKnown,
-                files,
-            ));
+            // a file that the search keeps out, by a list or by its name, is out with no word: its name is part of what
+            // is kept out
+            let allow = p.allow_under(root);
+            let agent = hrafn::files::Caller::Agent;
+            let files: Vec<String> = crate::clock::blocking(move |b| {
+                unknown
+                    .into_iter()
+                    .filter(|(_, why)| ignored || !why.ignored)
+                    .map(|(path, _)| path)
+                    .filter(|path| hrafn::files::visible_name(path, true, agent) && allow(b, path))
+                    .collect()
+            })
+            .await
+            .map_err(internal)?;
+            if !files.is_empty() {
+                of.fresh.lags.push(hrafn::Lagging::with_files(
+                    hrafn::LagWhy::TextNotKnown,
+                    files,
+                ));
+            }
         }
         of.fresh.unplaced = u32::try_from(unplaced.len()).unwrap_or(u32::MAX);
         if overlay.is_empty() && unsaved.is_empty() {
@@ -300,7 +317,8 @@ impl Hub {
         of: &mut ViewOf,
         session: Option<&str>,
     ) -> Result<hrafn::live::Live, Error> {
-        let asides = self.asides_for(host, p, of, session).await?;
+        // an answer of definitions has no file that git ignores
+        let asides = self.asides_for(host, p, of, session, false).await?;
         p.live_of_asides(of, Some(&asides))
             .await
             .map_err(project_error)

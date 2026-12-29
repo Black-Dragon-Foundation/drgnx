@@ -338,7 +338,7 @@ A known layout gives its install root, matched on whole path components:
 - Each `PATH` dir inside the home, links resolved, gives its layout's root, else the dir itself.
 - Each link inside it gives the root of the layout it leads into. A link into no layout gives its **target file
   alone**, when that is an executable regular file, not directly in `~`, outside the config areas, with a name that
-  is not a `SECRET_FILES` entry. A link to a directory in no layout gives nothing.
+  is not a secret file's (`stig::secret::named`). A link to a directory in no layout gives nothing.
 - A link (or a `PATH` dir) into `exclude` gives nothing.
 - Never a root: the home or a parent of it, `~/.local` itself, anything inside `SECRET_DIRS`; a plain dir that is
   or lies in `~/.config`, `~/.local/share`, `~/.local/state` or `~/.cache` (only a layout root may).
@@ -347,8 +347,10 @@ A known layout gives its install root, matched on whole path components:
 Bin dirs rather than whole tool homes keep the credentials beside them out (`~/.cargo/credentials.toml` is not in
 `~/.cargo/bin`). `hide_list(&roots)` is the `hide` list for the ones inside a root, as true names:
 
-- each existing `root/<name>` for `SECRET_FILES` (`.npmrc`, `etc/npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`,
-  `.netrc`, `.git-credentials`, `.env`, `credentials`, `credentials.toml`, `credentials.json`, `auth.json`);
+- each existing `root/<name>` for the fixed names and places of the one list, `stig::secret::NAMES` and `PLACES`
+  (`.npmrc`, `etc/npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.git-credentials`, `.env`, `credentials`,
+  `credentials.toml`, `credentials.json`, `auth.json`). The list's patterns (`*.pem`, …) do not count here: the
+  certificates of a toolchain are such files;
 - every file or link named like one of the dot-names among them (`.npmrc`, `.yarnrc`, `.yarnrc.yml`, `.pypirc`,
   `.netrc`, `.git-credentials`, `.env`) down to `SCAN_DEPTH` = 3 below the root (`root/x`, `root/a/x`,
   `root/a/b/x`), walking no link (GL-T3-3). The scan reads each directory down to `root/a/b` once: measured on a

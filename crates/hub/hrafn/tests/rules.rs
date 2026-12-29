@@ -362,6 +362,33 @@ fn why_says_what_the_index_holds() {
     .unwrap();
 }
 
+/// A file that the search keeps out by its name says which list and which pattern of it did that.
+#[test]
+fn why_names_the_list_and_the_pattern_of_a_secret_name() {
+    saman::entry(|b| {
+        let d = repo(b, &[("src/credentials.rs", "fn a() {}\n")]);
+        let why =
+            |p: &str| files::why(b, d.path(), &GitCli, &Config::default(), &allow_all, p).unwrap();
+        for (path, pattern) in [
+            ("k/server.pem", "*.pem"),
+            ("auth.json", "auth.json"),
+            ("app/.env.local", ".env.*"),
+            ("home/id_rsa", "id_rsa*"),
+            ("h/.ssh/config", ".ssh/"),
+            ("_netrc", "netrc"),
+            ("n/etc/npmrc", "etc/npmrc"),
+        ] {
+            let d = why(path);
+            assert_eq!(d.verdict, Verdict::Ignored, "{path}");
+            let rule = d.rule.unwrap_or_default();
+            assert!(rule.contains("names of secret files"), "{path}: {rule}");
+            assert!(rule.contains(&format!("`{pattern}`")), "{path}: {rule}");
+        }
+        assert_eq!(why("src/credentials.rs").verdict, Verdict::Index);
+    })
+    .unwrap();
+}
+
 async fn store_of(d: &Path) -> CodeStore {
     crate::open_store_on(&d.join(".git/code.db")).await.unwrap()
 }

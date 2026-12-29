@@ -3986,6 +3986,28 @@ row: the editor owns the open folders, the order it shows and its compact folder
   run (the repository's status and watch go with its last watched folder), and the answer is `{entries: [], total: 0}`. That `total` does not say that the folder is empty. A client that
   wants the entries and no watch leaves `watch` out.
 
+### Private files (`files/private`)
+
+The editor's journal keeps nothing of the text of a private file once it is saved ([the streams](streams.md)), so the
+editor asks which files are private. `files/private {paths}` (at most 1000 absolute paths, as path text) answers
+`{files}`: a word for each path, in the order of the call (`crates/hub/holl/src/private.rs`).
+
+- `denied`: the user's deny list keeps the file out, or its name is one of a secret file: the one list, `stig::secret`,
+  that the search, the step snapshots, the chat's file gate and the sandbox read too. A link also has the name of the
+  file, or of the folder, that it leads to. `auth.json` and `credentials.json` are secret at the top of the file's
+  checkout and below a folder whose name begins with a dot (the place where tools keep their settings; the checkout's
+  own folder counts); outside any checkout the name alone counts.
+- `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
+  asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
+  pattern names it.
+- `normal`: neither. A file in no repository is judged by the deny list and its name alone.
+- `not-known`: the deny list or git gave no answer (a broken deny file, a repository that git cannot read, the limit of
+  10 s), and nothing else says that the file is private. It never reads as `normal`.
+
+No file is read, and a file does not have to exist. Nothing is kept between two calls: both lists change. No event says
+that they did: the list of the deny file has a generation inside the hub that is not on the bus, and git's status is read
+again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
+keeps any text ([the streams](streams.md), "Files that the hub keeps no text of").
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
@@ -6987,10 +7009,10 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   a merge of a stream that is not there, are `invalid-params`. `merge`, `undo`, `resolve`, `settings-set`, `journal` and
   `open` are the user's alone (the registry's classes). Each stream has a record `stream:<id>` in the graph (`norn::write::streams`,
   written only by the hub; a link `stream_of` to its task): a pointer, never a second copy of the stream.
-- **Journal intake.** The editor is the one writer of its journal under `streams/journals/<key>/<doc>/`, where `<key>` is a
-  hash of the project folder (`streams/journal` answers the folder). The folder is a pure function, `runstav::paths::journal_dir(env,
-  root)` (`<state>/hub/streams/journals/<key>`, the key the first 8 bytes of the root's SHA-256 in hex), so the editor
-  names it with no hub call and the hub names it with the same function (`journal_dir_in`). The hub follows the folder with the OS (`eitri::watch`, no
+- **Journal intake.** The editor is the one writer of its journals, one for each file it edits, under
+  `<state>/hub/streams/journals/files/<doc>/` (`runstav::paths::file_journals_in`): the editor names the folder with no
+  hub call and the hub names it with the same function. Each journal names its file, and the hub takes it for the open
+  project that the file is in. The hub follows the folder with the OS (`eitri::watch`, no
   timer), reads each document's journal from the position in the store (`journal_pos`), groups the events by task, takes each
   group into its stream, and records the new position in the same commit as the events. A hub that ended between two groups
   reads the earlier group again, and the store drops what it has. The hub never writes a journal.
@@ -7034,10 +7056,11 @@ worktree).
     at `commit` the permissions matrix through `stjorn::manager::gate_in` (`code.edit`, `code.ci-config`, `commit`). A new
     tool that writes files goes through it.
   - **Unsaved editor text** comes from one reader, `laekr::streams::Service::unsaved_texts(root)`, which search and `tx`
-    share: the editors' journals of that checkout, taken into the branch's trunk. It answers `muninn::host::EditorTexts`:
-    the texts by path, and `unplaced`, the journal ids of the documents that the trunk gives no path (`tx commit` refuses
-    a file whose `skra::doc_id_of` is one of them). A journal of a placed file that cannot be taken in full is an error
-    that names the file: `tx` then refuses, and a search answers from the saved text and says so
+    share. It reads the editors' journals of that checkout and nothing else: no stream, no intake. It answers
+    `muninn::host::EditorTexts`: `texts`, the whole text of each file as the editor shows it, by path; `unknown`, the files
+    whose journal cannot be read or does not say the text, each with why (`tx commit` refuses such a file, and a search
+    answers for it from the saved text and says so); and `unplaced`, the ids of the journals that cannot be read and name
+    no file (`tx commit` refuses a file whose `skra::doc_id_of` is one of them)
     ([hrafn-index.md](hrafn-index.md), "The editor's unsaved text and the answer"). `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
     each yes while another card waits.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
@@ -7268,7 +7291,7 @@ session has its own persistent index file in the shadow repository, so a snapsho
 shadow repository is made by `git init` in a folder of its own beside it, then renamed into place: a session's first
 two snapshots (its turn's and its base's) are taken at once, and two inits in one folder failed on each other's
 template files, which left the turn without its checkpoint (a revert to its first step then went back to a later
-tree). The sandbox's secret file names (`.env`, `.npmrc`, `credentials*`, keys, …) are never in a tree. Over
+tree). The secret files (the one list of names, `stig::secret`, and the settings' secret paths) are never in a tree. Over
 `agents.checkpoint-cap` (summed over the shadow repositories), the refs of finished sessions go oldest first and
 the repositories are collected (`git gc --prune=now`); with nothing finished left, snapshots stop and the editors get
 one `notice` (a running task's refs are never removed). Restore and fork are part 4's.

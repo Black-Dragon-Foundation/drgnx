@@ -87,11 +87,12 @@ commands of the title-row document.
 
 ## Scenes
 
-`drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]` draws a scene off screen at 1440 by 900 lp and writes
+`drgnx scene NAME --out DIR [--scale 1|1.25|1.5|1.75|2] [--theme dark|light|hc]` draws a scene off screen at 1440 by 900 lp and writes
 `NAME.png` and `NAME-facts.json` (the scene's size, the gap and the radius in pixels, and each card's rectangle). The scenes
 are `window-dark`, `window-light` and `window-hc`: the frames and the title text of a window with no project (`drgnx`),
 drawn by the live window's own `draw::window_scene`. The `palette-dark`, `palette-light` and `palette-hc` scenes are the
 same window with the palette open over it and `open` typed in its field.
+A scene whose name ends with a theme can be drawn in the other two by the name alone (`clipboard-nohit-light`).
 
 The `start-ready`, `start-waiting` and `start-no-gpu` scenes are the start page of a hub that answers, with recent
 projects and what indexing runs on. The `explorer-ready`, `explorer-at-work` and `explorer-paused` scenes are a project

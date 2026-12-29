@@ -5,7 +5,7 @@ use crate::discover::{ChainKey, Discovery};
 use crate::fallback::{Faces, is_emoji, pick};
 use crate::settings::RoleFont;
 use glitnir::atlas::AtlasKind;
-use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont, Tag};
+use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont};
 use unicode_segmentation::UnicodeSegmentation;
 
 /// One shaped glyph.
@@ -41,7 +41,7 @@ impl Inner {
         self.faces.reset();
     }
 
-    /// TEXT in font RF at SIZE device px: the glyphs and the total advance.
+    /// TEXT in font RF at SIZE device px, with the FEATURES of the font: the glyphs and the total advance.
     pub fn line(
         &mut self,
         b2: &saman::Blocking,
@@ -49,13 +49,8 @@ impl Inner {
         text: &str,
         lang: Option<&str>,
         size: f32,
-        ligatures: bool,
+        features: &[Feature],
     ) -> (Vec<G>, f32) {
-        let off = [
-            Feature::new(Tag::new(b"liga"), 0, ..),
-            Feature::new(Tag::new(b"calt"), 0, ..),
-        ];
-        let features: &[Feature] = if ligatures { &[] } else { &off };
         let key = ChainKey {
             family: rf.family.clone(),
             weight: rf.weight,
@@ -84,7 +79,9 @@ impl Inner {
             let Some((cand, weight)) = cand else {
                 continue;
             };
-            let Some(face) = self.faces.open(b2, &cand.file, cand.index, weight) else {
+            // a font with no italic letters of its own is slanted; an emoji stays as it is
+            let slant = rf.italic && cand.upright && !is_emoji(cluster);
+            let Some(face) = self.faces.open(b2, cand, (weight, slant)) else {
                 continue;
             };
             match runs.last_mut() {

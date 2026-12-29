@@ -240,9 +240,13 @@ fn a_view_command_acts_on_the_file_of_its_own_window(b) {
     use smidja::{FocusTarget, Origin, Region};
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let lines = |word: &str| (0..200).map(|i| format!("{word} {i}\n")).collect::<String>();
-    let (stub, mut app, file) =
-        started(b, &rt, dir.path(), ("one.txt", lines("one").as_bytes(), false));
+    // a file that is not UTF-8 is read only
+    let lines = |word: &str| {
+        let mut text: Vec<u8> = (0..200).flat_map(|i| format!("{word} {i}\n").into_bytes()).collect();
+        text.extend(b"\xe9\n");
+        text
+    };
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("one.txt", &lines("one"), false));
     read_done(b, &rt, &mut app, &file);
     let two = file.with_file_name("two.txt");
     eitri::fs::write(b, &two, lines("two")).unwrap();
@@ -583,7 +587,8 @@ fn the_emacs_top_and_bottom_keys_work_as_the_shell_gives_them(b) {
 fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n", false));
+    let (stub, mut app, file) =
+        started(b, &rt, dir.path(), ("a.rs", b"fn a() {}\n// \xe9\n", false));
     read_done(b, &rt, &mut app, &file);
     common::click(&mut app, b, 1, (700.0, 300.0));
     common::draw(&mut app, b, 1);
@@ -596,7 +601,7 @@ fn an_edit_key_in_a_view_says_that_the_file_is_read_only_once(b) {
         .filter(|e| e.notice.title == "This file is read only")
         .count();
     assert_eq!(read_only, 1, "{said:?}");
-    assert_eq!(app.window_rows(1), ["fn a() {}"]);
+    assert_eq!(app.window_rows(1)[0], "fn a() {}");
     (stub, app, rt)
 }
 
@@ -625,13 +630,13 @@ fn ctrl_g_asks_for_a_line_and_enter_goes_to_it(b) {
     common::key(&mut app, b, 1, enter);
     common::draw(&mut app, b, 1);
     assert!(app.window_text(1).contains("Ln 150, Col 1"), "{}", app.window_text(1));
-    // past the end it is the last line
+    // past the end it is the last line, the empty one after the last newline
     ask(&mut app);
     common::type_keys(&mut app, b, 1, "9999");
     common::draw(&mut app, b, 1);
     common::key(&mut app, b, 1, enter);
     common::draw(&mut app, b, 1);
-    assert!(app.window_text(1).contains("Ln 200, Col 1"), "{}", app.window_text(1));
+    assert!(app.window_text(1).contains("Ln 201, Col 1"), "{}", app.window_text(1));
     // no number, no row
     ask(&mut app);
     common::type_keys(&mut app, b, 1, "0");
@@ -695,7 +700,7 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
     assert!((right - (editor.x.0 + editor.w.0 - 16.0)).abs() <= 1.0, "right edge {right}, editor {editor:?}");
     // above the status bar (24 px)
     assert!((bottom - (900.0 - 24.0 - 16.0)).abs() <= 1.0, "lower edge {bottom}");
-    assert!((card.w.0 - 360.0).abs() <= 1.0, "width {}", card.w.0);
+    assert!((card.w.0 - 340.0).abs() <= 1.0, "width {}", card.w.0);
     // an icon button's box says its label; the icon is its mark
     let close = boxes
         .iter()
@@ -724,6 +729,29 @@ fn a_notices_second_line_has_the_size_of_the_approved_picture(b) {
         .expect("the notice's text")
         .rect;
     assert_eq!(line.h.0 % 16.0, 0.0, "{line:?}");
+    (stub, app, rt)
+}
+
+// Proves: a notice whose words need many lines shows all of them, and its card still ends above the status bar.
+fn a_notice_with_a_long_path_shows_all_of_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n", false));
+    read_done(b, &rt, &mut app, &file);
+    let text = format!("It is kept in {}", "/a-folder-with-a-long-name".repeat(8));
+    app.notices().post(tidindi::Notice {
+        source: "editor".into(),
+        title: "A text is kept".into(),
+        text: text.clone(),
+        ..tidindi::Notice::default()
+    });
+    common::draw(&mut app, b, 1);
+    let boxes = app.notice_boxes(1);
+    let words = boxes.iter().find(|x| x.kind == "text" && x.text == text).expect("the words").rect;
+    assert!(words.h.0 >= 5.0 * 16.0, "{words:?}");
+    let card = boxes.iter().find(|x| x.kind == "card").expect("the notice's card").rect;
+    let bottom = card.y.0 + card.h.0;
+    assert!((bottom - (900.0 - 24.0 - 16.0)).abs() <= 1.0, "lower edge {bottom}");
     (stub, app, rt)
 }
 
@@ -1334,7 +1362,7 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     enter(&mut app, b, 1);
     assert_eq!(app.keys_in(1), Some((sea.clone(), true)), "after a split");
 
-    // the focused tab closes: nothing has the focus, and Enter does nothing
+    // the focused tab closes: the text that shows then has the keys, so Enter makes a line in it
     app.pin_file_tab(2, &bee).unwrap();
     app.pin_file_tab(2, &sea).unwrap();
     app.pin_file_tab(2, &a).unwrap();
@@ -1343,7 +1371,8 @@ fn the_focus_stays_on_its_tab_when_the_strip_is_built_again(b) {
     app.close_file_tab(2, &sea).unwrap();
     common::draw(&mut app, b, 2);
     assert!(app.keys_in(2).is_some_and(|(_, text)| text), "no text has the keys");
-    let shown = app.window_rows(2);
+    let mut shown = app.window_rows(2);
+    shown.insert(0, String::new());
     assert_eq!(enter(&mut app, b, 2), shown, "Enter went to another tab");
     (stub, app, rt)
 }
@@ -1648,7 +1677,7 @@ fn a_drop_over_the_text_with_the_keys_gives_them_to_the_tab_that_covers_it(b) {
 }
 
 /// The notices on the list, newest first: each one's title and text.
-fn notices(app: &App) -> Vec<(String, String)> {
+pub(crate) fn notices(app: &App) -> Vec<(String, String)> {
     app.notices()
         .window(0, 50)
         .entries
@@ -1706,7 +1735,7 @@ fn said(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
 
 /// Turn the app at each of its wakes until DONE says so, ten seconds for each wake at most. It draws as the run loop
 /// does: on a thread that is in no runtime.
-fn until_app(
+pub(crate) fn until_app(
     b: &saman::Blocking,
     rt: &saman::Executor,
     app: &mut App,
@@ -1714,16 +1743,15 @@ fn until_app(
 ) {
     let begun = stund::Instant::now();
     while !done(app) {
+        let limit = std::time::Duration::from_secs(10);
+        let woke = begun.elapsed() < limit && rt.drive(stund::timeout(limit, woken(app))).is_ok();
         assert!(
-            begun.elapsed() < std::time::Duration::from_secs(10),
-            "the change never showed: {}",
-            app.window_text(1)
+            woke,
+            "the change never showed: {}\nrows {:?}\nnotices {:?}",
+            app.window_text(1),
+            app.window_rows(1).iter().take(20).collect::<Vec<_>>(),
+            notices(app)
         );
-        rt.drive(stund::timeout(
-            std::time::Duration::from_secs(10),
-            woken(app),
-        ))
-        .expect("no wake came");
         let (changed, _) = app.poll_hub_told(b).unwrap();
         if changed != Changed::Nothing {
             assert!(

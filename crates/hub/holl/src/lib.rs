@@ -154,6 +154,8 @@ pub mod packs;
 pub use einherjar::pair;
 pub use kvedja::outside_cli;
 pub use kvedja::packs_cli;
+/// Whether a file is private (`files/private`).
+mod private;
 pub use kvedja::plugins_cli;
 pub use kvedja::recording_cli;
 pub use muninn::parse_worker;

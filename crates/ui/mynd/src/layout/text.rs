@@ -95,8 +95,33 @@ pub fn ellipsize_middle(
     }
 }
 
-/// TEXT in lines no wider than ROOM device px, broken at spaces. A word wider than ROOM is a line of its own (and is
-/// cut when it is drawn).
+/// The path TEXT as it fits ROOM device px: itself when it fits, else as much of the start of its folder as fits before
+/// the ellipsis and its whole last name. A last name that has no room of its own is cut in the middle with the rest.
+pub fn ellipsize_folder(
+    b: &saman::Blocking,
+    fonts: &Fonts,
+    role: Role,
+    text: &str,
+    room: i32,
+    scale: &Scale,
+) -> String {
+    let width = |t: &str| stafr::advance(b, fonts, role, t, None, scale);
+    if width(text) <= room as f32 {
+        return text.to_string();
+    }
+    let (folder, name) = text.split_at(text.rfind('/').unwrap_or(0));
+    let cut = |end: usize| format!("{}{ELLIPSIS}{name}", &folder[..end]);
+    // where the clusters of the folder start: the widths grow with what is kept
+    let ends: Vec<usize> = folder.grapheme_indices(true).map(|(i, _)| i).collect();
+    let fits = ends.partition_point(|end| width(&cut(*end)) <= room as f32);
+    match fits.checked_sub(1) {
+        Some(last) => cut(ends[last]),
+        None => ellipsize_middle(b, fonts, role, text, room, scale),
+    }
+}
+
+/// TEXT in lines no wider than ROOM device px, broken at spaces. A word wider than ROOM (a long path) goes on in the next
+/// line: after a slash when one is in the second half of what fits, else between two grapheme clusters.
 pub fn wrap_lines(
     b: &saman::Blocking,
     fonts: &Fonts,
@@ -106,18 +131,41 @@ pub fn wrap_lines(
     scale: &Scale,
 ) -> Vec<String> {
     let room = room as f32;
+    let fits = |t: &str| stafr::advance(b, fonts, role, t, None, scale) <= room;
     let mut lines: Vec<String> = Vec::new();
     for word in text.split_whitespace() {
-        match lines.last_mut() {
-            Some(line)
-                if stafr::advance(b, fonts, role, &format!("{line} {word}"), None, scale)
-                    <= room =>
-            {
-                line.push(' ');
-                line.push_str(word);
-            }
-            _ => lines.push(word.to_owned()),
+        if let Some(line) = lines.last_mut()
+            && fits(&format!("{line} {word}"))
+        {
+            line.push(' ');
+            line.push_str(word);
+            continue;
         }
+        let mut rest = word;
+        while !fits(rest) {
+            let at = part(rest, &fits);
+            if at == 0 {
+                break;
+            }
+            lines.push(rest[..at].to_owned());
+            rest = &rest[at..];
+        }
+        lines.push(rest.to_owned());
     }
     lines
+}
+
+/// Where WORD, which does not fit, is broken; 0 when not one cluster of it FITS.
+fn part(word: &str, fits: &impl Fn(&str) -> bool) -> usize {
+    let ends: Vec<usize> = word
+        .grapheme_indices(true)
+        .map(|(i, g)| i + g.len())
+        .collect();
+    // the widths grow with the prefix
+    let n = ends.partition_point(|end| fits(&word[..*end]));
+    let most = n.checked_sub(1).map_or(0, |last| ends[last]);
+    match word[..most].rfind('/') {
+        Some(slash) if slash >= most / 2 => slash + 1,
+        _ => most,
+    }
 }

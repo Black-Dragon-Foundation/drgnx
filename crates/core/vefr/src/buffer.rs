@@ -13,7 +13,7 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub(crate) fn from_rope(rope: Rope) -> Buffer {
+    pub fn from_rope(rope: Rope) -> Buffer {
         Buffer {
             rope,
             version: 0,
@@ -28,6 +28,21 @@ impl Buffer {
 
     pub fn rope(&self) -> &Rope {
         &self.rope
+    }
+
+    /// The text as it is now, for another thread to read. It shares the text and knows no anchor of this buffer.
+    pub fn view(&self) -> Buffer {
+        Buffer::from_rope(self.rope.clone())
+    }
+
+    /// A copy that goes on from this one: it shares the text, it knows the anchors of this buffer, and an edit of it is
+    /// none of this one. For a change that is only shown.
+    pub fn fork(&self) -> Buffer {
+        Buffer {
+            rope: self.rope.clone(),
+            version: self.version,
+            window: self.window.clone(),
+        }
     }
 
     pub(crate) fn window(&self) -> &Window {

@@ -140,12 +140,17 @@ pub struct Store {
     pub(crate) bus: Bus,
     pub(crate) signer: Signer,
     pub(crate) instance: String,
+    /// Whom this hub's writers act for.
+    acts: writers::ActsFor,
     pub(crate) hub: WriterId,
     pub(crate) seg_max: u32,
     pub(crate) logs: HashMap<StreamId, Log>,
     pub(crate) prefixes: HashMap<StreamId, Arc<Prefix>>,
     pub(crate) engines: HashMap<(StreamId, DocId), DocEngine>,
     pub(crate) pathidx: HashMap<StreamId, PathIndex>,
+    /// The hash of the bytes that the hub put in a worktree at a file that a walk leaves out. In memory only: a hash on
+    /// the disk would be a lasting mark of a private file.
+    pub(crate) kept: HashMap<(StreamId, std::path::PathBuf), [u8; 32]>,
     pub(crate) settings: Option<Arc<skipan::SettingsSnapshot>>,
     pub(crate) budget: MergeBudget,
     /// The `(actor, req)` of the command that [`Store::request`] found new: the next change is done under it.
@@ -412,7 +417,8 @@ impl Store {
         )
         .map_err(db)?;
         let signer = Signer::new(key.expose())?;
-        let hub = writers::register(owned.conn(), &hub_spec())?;
+        let acts = writers::ActsFor::of_key(signer.public());
+        let hub = writers::register(owned.conn(), &acts, &hub_spec())?;
         let instance = urdr::version::instance(owned.conn()).map_err(db)?;
         let before = urdr::version::current(owned.conn(), STORE).map_err(db)?;
         bus.register(StoreId::from(STORE), &instance, before);
@@ -422,12 +428,14 @@ impl Store {
             bus,
             signer,
             instance,
+            acts,
             hub,
             seg_max: SEGMENT_EVENTS,
             logs: HashMap::new(),
             prefixes: HashMap::new(),
             engines: HashMap::new(),
             pathidx: HashMap::new(),
+            kept: HashMap::new(),
             settings: None,
             budget: MergeBudget::default(),
             armed: None,
@@ -543,9 +551,10 @@ impl Store {
 
     // ---- the registry ----
 
-    /// The writer of this spec (made when new): the same spec is always the same id.
+    /// The writer of this spec for the person of this hub (made when new): the same spec is always the same id here, and
+    /// another one at another person's hub.
     pub fn writer(&mut self, spec: WriterSpec) -> villa::Result<WriterId> {
-        writers::register(self.owned.conn(), &spec)
+        writers::register(self.owned.conn(), &self.acts, &spec)
     }
 
     /// The spec of a registered writer.
@@ -1045,8 +1054,12 @@ impl Store {
             } => (Some((root.to_string_lossy().into_owned(), doc, upto)), bad),
             _ => (None, Vec::new()),
         };
-        // one notice for the document, however many records: the user's text that did not land
-        let lost = bad.iter().filter(|b| b.why != BadWhy::Diverged).count();
+        // one notice for the document, however many records: the user's text that did not land. The typing that the hub
+        // keeps no text of on purpose is no loss
+        let lost = bad
+            .iter()
+            .filter(|b| !matches!(b.why, BadWhy::Diverged | BadWhy::Private { .. }))
+            .count();
         let mut notices: Vec<(String, String)> = Vec::new();
         if let Some((root, doc, _)) = &journal {
             if lost > 0 {
@@ -1058,7 +1071,7 @@ impl Store {
                     ),
                 ));
             }
-            if lost < bad.len() {
+            if bad.iter().any(|b| b.why == BadWhy::Diverged) {
                 notices.push((
                     format!("diverged:{root}:{}", doc.0),
                     format!(

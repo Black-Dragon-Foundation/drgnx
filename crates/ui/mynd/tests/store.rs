@@ -390,19 +390,6 @@ proptest! {
 
 // ---- the document's state (`skjal::DocState`), moved only by `DocStore::transition` ----
 
-/// A port with no stream: `undo` is never asked of it.
-struct NoPort;
-
-impl skjal::StreamPort for NoPort {
-    fn undo(&self, _s: skra::StreamId, _w: WriterId, _scope: skjal::UndoScope, _r: skjal::ReqId) {}
-    fn journal_root(&self) -> PathBuf {
-        PathBuf::new()
-    }
-    fn taken(&self, _doc: DocId) -> Option<skra::JournalPos> {
-        None
-    }
-}
-
 #[test]
 fn every_state_change_is_one_docs_version() {
     saman::entry(|b| {
@@ -489,14 +476,22 @@ fn restore_gives_dirty_with_unsaved_events_and_clean_without() {
 }
 
 #[test]
-fn undo_with_no_stream_says_why() {
-    saman::entry(|_b| {
-        let store = DocStore::new();
-        let doc = store.open(Document::untitled(DocId(5)));
-        let e = store
-            .undo(doc, ME, &NoPort)
-            .expect_err("a document with no stream cannot ask the hub");
-        assert_eq!(e.kind(), villa::Kind::Unavailable);
+fn an_undo_with_nothing_to_take_back_is_no_version() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut docs = Documents::new();
+        let doc = docs.open_text(Document::untitled(DocId(5)));
+        let v = docs.open_view(&mut e, doc).expect("the view");
+        let store = docs.store();
+        // what a program writes is not the user's to take back
+        store.edit(b, doc, EXT, ins(0, "x")).expect("the edit");
+        let before = store.version();
+        let got = store.undo(b, docs.view_number(v), false).expect("the undo");
+        assert_eq!(got, skjal::Undone::Nothing);
+        assert_eq!(
+            (store.version(), text_of(&store, doc)),
+            (before, "x".into())
+        );
     })
     .unwrap();
 }
@@ -568,7 +563,8 @@ proptest! {
                                         "a good save settles clean, not {:?}", store.doc_state(id)
                                     );
                                 } else {
-                                    store.transition(id, DocEvent::SaveFailed { kind: villa::Kind::Io }).expect("a failure ends the save");
+                                    let failed = DocEvent::SaveFailed { kind: villa::Kind::Io, why: "no".into() };
+                                    store.transition(id, failed).expect("a failure ends the save");
                                     prop_assert!(
                                         matches!(store.doc_state(id).unwrap(), DocState::Conflicted { why: skjal::Conflict::SaveFailed { .. }, .. }),
                                         "a failed save is conflicted"
@@ -581,7 +577,8 @@ proptest! {
                     Op::DiskChange => {
                         // as the watcher tells it: with the hash of what the file holds
                         let hash = skra::content_hash(&eitri::fs::read(b, &p).expect("the file"));
-                        if let Err(e) = store.transition(id, DocEvent::DiskChanged { hash: Some(hash) }) {
+                        let why = skjal::Conflict::DiskChanged { hash };
+                        if let Err(e) = store.transition(id, DocEvent::Outside { why }) {
                             prop_assert_eq!(e.kind(), villa::Kind::Refused);
                         }
                     }

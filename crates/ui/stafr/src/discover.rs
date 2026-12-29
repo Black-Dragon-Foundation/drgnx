@@ -13,6 +13,8 @@ use std::rc::Rc;
 pub(crate) struct Cand {
     pub file: String,
     pub index: i32,
+    /// Its letters are upright, as fontconfig says it.
+    pub upright: bool,
     cs: *mut fc::FcCharSet,
 }
 
@@ -272,10 +274,14 @@ fn sort(key: &ChainKey) -> Vec<Cand> {
                     continue;
                 }
                 fc::FcPatternGetInteger(p, c"index".as_ptr(), 0, &mut index);
+                // a pattern that names no slant leaves the upright one
+                let mut slant: c_int = 0;
+                fc::FcPatternGetInteger(p, c"slant".as_ptr(), 0, &mut slant);
                 let file = CStr::from_ptr(file.cast()).to_string_lossy().into_owned();
                 out.push(Cand {
                     file,
                     index,
+                    upright: slant == 0,
                     cs: fc::FcCharSetCopy(cs),
                 });
             }
@@ -335,6 +341,27 @@ mod tests {
         assert!(xml.contains(&format!(">{file}</include>")), "{xml}");
     }
 
+    /// A role's weight chooses the font: the code font at 600 is another file than at 400.
+    #[test]
+    fn a_weight_of_the_code_font_has_a_file_of_its_own() {
+        let first = |weight| {
+            let key = ChainKey {
+                family: "JetBrains Mono".into(),
+                weight,
+                italic: false,
+                lang: None,
+            };
+            let list = sort(&key);
+            list.iter()
+                .take(4)
+                .map(|c| format!("{} {}", c.file, c.index))
+                .collect::<Vec<_>>()
+        };
+        let (regular, strong) = (first(400), first(600));
+        assert!(regular[0].contains("JetBrains"), "{regular:?}");
+        assert!(strong[0].contains("JetBrains"), "{strong:?}");
+        assert_ne!(regular[0], strong[0], "{regular:?} {strong:?}");
+    }
     /// [D] The configuration fontconfig reads from it lists drgnx's cache folder first, whatever the system's file says:
     /// the first folder fontconfig can write a cache in is under stig's cache folder.
     #[test]

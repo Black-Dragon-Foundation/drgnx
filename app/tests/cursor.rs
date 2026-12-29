@@ -35,7 +35,7 @@ fn click(app: &mut App, b: &saman::Blocking, at: (f32, f32)) {
 }
 
 /// An editor with TEXT, the view focused, the cursor at its start.
-fn in_file(
+pub(crate) fn in_file(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &std::path::Path,
@@ -47,7 +47,7 @@ fn in_file(
     (stub, app, file)
 }
 
-fn keys(app: &mut App, b: &saman::Blocking, chords: &[&str]) {
+pub(crate) fn keys(app: &mut App, b: &saman::Blocking, chords: &[&str]) {
     for chord in chords {
         let ev = lykill::parse_chord(chord).expect("a chord")[0];
         common::key(app, b, 1, ev);
@@ -55,7 +55,7 @@ fn keys(app: &mut App, b: &saman::Blocking, chords: &[&str]) {
 }
 
 #[track_caller]
-fn at(app: &mut App, line: usize, col: usize) {
+pub(crate) fn at(app: &mut App, line: usize, col: usize) {
     let want = format!("Ln {line}, Col {col}");
     let text = app.window_text(1);
     let got = text
@@ -77,7 +77,7 @@ fn copied(app: &mut App, b: &saman::Blocking, chord: &str) -> Vec<String> {
     common::acts()
         .into_iter()
         .filter_map(|(_, act)| match act {
-            WindowAct::CopyText(text) => Some(text),
+            WindowAct::CopyText { text, .. } => Some(text.to_string()),
             _ => None,
         })
         .collect()

@@ -18,6 +18,7 @@ serde.workspace = true
 toml.workspace = true
 eitri.workspace = true
 lykill = { path = "../../std/lykill", version = "0.1.0" }
+hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
 

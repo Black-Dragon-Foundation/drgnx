@@ -1,12 +1,16 @@
-//! `drgnx scene NAME --out DIR [--scale 1|2] [--theme dark|light|hc]`: a named look scene drawn off screen at 1440 by
-//! 900 logical px, written as `NAME.png` and `NAME-facts.json` (the geometry the rows assert).
+//! `drgnx scene NAME --out DIR [--scale 1|1.25|1.5|1.75|2] [--theme dark|light|hc]`: a named look scene drawn off screen
+//! at 1440 by 900 logical px (a `narrow` one at 640 by 900), written as `NAME.png` and `NAME-facts.json` (the geometry that the rows
+//! assert).
 //!
 //! A scene is the live window's picture: the same function draws it ([`App::scene_frame`], the documents' own frame, with
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. [`SCENES`] names them.
 
+mod clipboard;
+mod disk;
 mod kit;
 mod made;
+mod many;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -19,6 +23,7 @@ use smidja::{FocusTarget, Origin, Region};
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::mpsc;
 
 /// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
 /// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
@@ -28,8 +33,21 @@ use std::process::ExitCode;
 /// `goto-line` is that window with quick open asking for a line, and `file-dock-focus` has a split centre and the focus in
 /// the Explorer's list; `file-held` is an open that waits for a place, with the notice that says so;
 /// `file-select` has a selection over several lines, `file-code-select` one over coloured code, and `file-side` a view
-/// that is moved to the side for its cursor. A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 88] = [
+/// that is moved to the side for its cursor; `file-unsaved` has files that are not saved, `file-window-closed` and
+/// `file-next-start` say that the text of some is kept and that it is back, and `file-composing` has a text that an input
+/// method still composes, with four cursors. `file-cursors`, `file-folds` (with cursors in a fold), `file-columns` (a
+/// column selection), `file-replaced` (after a typed character), `file-limit` and `file-composed` have several cursors.
+/// `file-one`, `file-unkept`, `file-closing`, `file-damaged` and `file-refused` each show a notice of typing and saving,
+/// `file-undone` the words after an undo with no step, and `file-pasting` a paste that waits for its text. A file that
+/// changed on the disk (`scene/disk.rs`): `file-came` and `file-seen` have the lines that came in, `file-branch`,
+/// `file-absent`, `file-names`, `file-changed`, `file-gone`, `file-nottext`, `file-noread`, `file-nosave`, `file-stripkeys`,
+/// `file-notsaved` (after a save that wrote nothing), `file-whole` (the two texts cannot be joined; `file-whole-long`: with
+/// a long name) and `file-narrow` (that in two panes) a strip, `file-compare` and `file-yours` the compare view, `file-told`
+/// and `file-several` the notice of files that do not show, `file-asks` their list, `file-kept` the list of kept texts, and
+/// `file-beside` the notice of a text that a save set aside. `file-unkept-narrow` and `file-notsaved-narrow` are the same
+/// states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md names its
+/// states). A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 254] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -114,7 +132,173 @@ pub const SCENES: [(&str, &str); 88] = [
     ("file-side-dark", "dark"),
     ("file-side-light", "light"),
     ("file-side-hc", "high-contrast"),
+    ("file-unsaved-dark", "dark"),
+    ("file-unsaved-light", "light"),
+    ("file-unsaved-hc", "high-contrast"),
+    ("file-window-closed-dark", "dark"),
+    ("file-window-closed-light", "light"),
+    ("file-window-closed-hc", "high-contrast"),
+    ("file-next-start-dark", "dark"),
+    ("file-next-start-light", "light"),
+    ("file-next-start-hc", "high-contrast"),
+    ("file-composing-dark", "dark"),
+    ("file-composing-light", "light"),
+    ("file-composing-hc", "high-contrast"),
+    ("file-cursors-dark", "dark"),
+    ("file-cursors-light", "light"),
+    ("file-cursors-hc", "high-contrast"),
+    ("file-folds-dark", "dark"),
+    ("file-folds-light", "light"),
+    ("file-folds-hc", "high-contrast"),
+    ("file-columns-dark", "dark"),
+    ("file-columns-light", "light"),
+    ("file-columns-hc", "high-contrast"),
+    ("file-replaced-dark", "dark"),
+    ("file-replaced-light", "light"),
+    ("file-replaced-hc", "high-contrast"),
+    ("file-limit-dark", "dark"),
+    ("file-limit-light", "light"),
+    ("file-limit-hc", "high-contrast"),
+    ("file-composed-dark", "dark"),
+    ("file-composed-light", "light"),
+    ("file-composed-hc", "high-contrast"),
+    ("file-one-dark", "dark"),
+    ("file-one-light", "light"),
+    ("file-one-hc", "high-contrast"),
+    ("file-unkept-dark", "dark"),
+    ("file-unkept-light", "light"),
+    ("file-unkept-hc", "high-contrast"),
+    ("file-unkept-narrow-dark", "dark"),
+    ("file-unkept-narrow-light", "light"),
+    ("file-unkept-narrow-hc", "high-contrast"),
+    ("file-closing-dark", "dark"),
+    ("file-closing-light", "light"),
+    ("file-closing-hc", "high-contrast"),
+    ("file-damaged-dark", "dark"),
+    ("file-damaged-light", "light"),
+    ("file-damaged-hc", "high-contrast"),
+    ("file-undone-dark", "dark"),
+    ("file-undone-light", "light"),
+    ("file-undone-hc", "high-contrast"),
+    ("file-refused-dark", "dark"),
+    ("file-refused-light", "light"),
+    ("file-refused-hc", "high-contrast"),
+    ("file-pasting-dark", "dark"),
+    ("file-pasting-light", "light"),
+    ("file-pasting-hc", "high-contrast"),
+    ("file-came-dark", "dark"),
+    ("file-came-light", "light"),
+    ("file-came-hc", "high-contrast"),
+    ("file-seen-dark", "dark"),
+    ("file-seen-light", "light"),
+    ("file-seen-hc", "high-contrast"),
+    ("file-branch-dark", "dark"),
+    ("file-branch-light", "light"),
+    ("file-branch-hc", "high-contrast"),
+    ("file-compare-dark", "dark"),
+    ("file-compare-light", "light"),
+    ("file-compare-hc", "high-contrast"),
+    ("file-absent-dark", "dark"),
+    ("file-absent-light", "light"),
+    ("file-absent-hc", "high-contrast"),
+    ("file-names-dark", "dark"),
+    ("file-names-light", "light"),
+    ("file-names-hc", "high-contrast"),
+    ("file-changed-dark", "dark"),
+    ("file-changed-light", "light"),
+    ("file-changed-hc", "high-contrast"),
+    ("file-yours-dark", "dark"),
+    ("file-yours-light", "light"),
+    ("file-yours-hc", "high-contrast"),
+    ("file-gone-dark", "dark"),
+    ("file-gone-light", "light"),
+    ("file-gone-hc", "high-contrast"),
+    ("file-nottext-dark", "dark"),
+    ("file-nottext-light", "light"),
+    ("file-nottext-hc", "high-contrast"),
+    ("file-noread-dark", "dark"),
+    ("file-noread-light", "light"),
+    ("file-noread-hc", "high-contrast"),
+    ("file-nosave-dark", "dark"),
+    ("file-nosave-light", "light"),
+    ("file-nosave-hc", "high-contrast"),
+    ("file-stripkeys-dark", "dark"),
+    ("file-stripkeys-light", "light"),
+    ("file-stripkeys-hc", "high-contrast"),
+    ("file-notsaved-dark", "dark"),
+    ("file-notsaved-light", "light"),
+    ("file-notsaved-hc", "high-contrast"),
+    ("file-notsaved-narrow-dark", "dark"),
+    ("file-notsaved-narrow-light", "light"),
+    ("file-notsaved-narrow-hc", "high-contrast"),
+    ("file-whole-dark", "dark"),
+    ("file-whole-light", "light"),
+    ("file-whole-hc", "high-contrast"),
+    ("file-whole-long-dark", "dark"),
+    ("file-whole-long-light", "light"),
+    ("file-whole-long-hc", "high-contrast"),
+    ("file-narrow-dark", "dark"),
+    ("file-narrow-light", "light"),
+    ("file-narrow-hc", "high-contrast"),
+    ("file-told-dark", "dark"),
+    ("file-told-light", "light"),
+    ("file-told-hc", "high-contrast"),
+    ("file-several-dark", "dark"),
+    ("file-several-light", "light"),
+    ("file-several-hc", "high-contrast"),
+    ("file-asks-dark", "dark"),
+    ("file-asks-light", "light"),
+    ("file-asks-hc", "high-contrast"),
+    ("file-kept-dark", "dark"),
+    ("file-kept-light", "light"),
+    ("file-kept-hc", "high-contrast"),
+    ("file-beside-dark", "dark"),
+    ("file-beside-light", "light"),
+    ("file-beside-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
+    ("clipboard-dark", "dark"),
+    ("clipboard-light", "light"),
+    ("clipboard-hc", "high-contrast"),
+    ("clipboard-narrow-dark", "dark"),
+    ("clipboard-narrow-light", "light"),
+    ("clipboard-narrow-hc", "high-contrast"),
+    ("clipboard-empty-dark", "dark"),
+    ("clipboard-empty-light", "light"),
+    ("clipboard-empty-hc", "high-contrast"),
+    ("clipboard-deleted-dark", "dark"),
+    ("clipboard-deleted-light", "light"),
+    ("clipboard-deleted-hc", "high-contrast"),
+    ("clipboard-search-light", "light"),
+    ("clipboard-text-dark", "dark"),
+    ("clipboard-nohit-dark", "dark"),
+    ("clipboard-secret-dark", "dark"),
+    ("clipboard-large-dark", "dark"),
+    ("clipboard-asked-dark", "dark"),
+    ("clipboard-failed-dark", "dark"),
+    ("clipboard-asks-dark", "dark"),
+    ("clipboard-full-dark", "dark"),
+    ("clipboard-other-dark", "dark"),
+    ("clipboard-alone-dark", "dark"),
+    ("clipboard-many-dark", "dark"),
+    ("clipboard-on-dark", "dark"),
+    ("clipboard-nodeleted-dark", "dark"),
+    ("clipboard-newer-dark", "dark"),
+    ("clipboard-ignored-dark", "dark"),
+    ("clipboard-open-dark", "dark"),
+    ("clipboard-medium-dark", "dark"),
+    ("clipboard-bottom-dark", "dark"),
+    ("clipboard-low-dark", "dark"),
+    ("clipboard-deletednohit-dark", "dark"),
+    ("clipboard-nocopied-dark", "dark"),
+    ("clipboard-nooutside-dark", "dark"),
+    ("clipboard-nohere-dark", "dark"),
+    ("clipboard-heredeleted-dark", "dark"),
+    ("clipboard-undo-dark", "dark"),
+    ("clipboard-long-dark", "dark"),
+    ("clipboard-readonly-dark", "dark"),
+    ("clipboard-name-dark", "dark"),
+    ("clipboard-rtl-dark", "dark"),
+    ("clipboard-here-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -132,6 +316,8 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
             "\u{928}\u{94b}\u{91f} ",
             "\u{939}\u{93f}\u{928}\u{94d}\u{926}\u{940}",
         ))
+    } else if name.starts_with("file-composing") {
+        Some(("", "\u{306b}\u{307b}\u{3093}\u{3054}"))
     } else {
         None
     }
@@ -140,16 +326,28 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
 
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar.
+fn size_of(name: &str) -> (i32, i32) {
+    if name.split('-').nth(2) == Some("narrow") {
+        (640, SIZE.1)
+    } else {
+        SIZE
+    }
+}
+
 /// The scene's one window.
 const WINDOW: u64 = 1;
+
+/// The scales that a scene is drawn at: the ones that a desktop offers.
+pub const SCALES: [&str; 5] = ["1", "1.25", "1.5", "1.75", "2"];
 
 /// What `drgnx scene` was asked for.
 #[derive(Debug, PartialEq, Eq)]
 pub struct SceneArgs {
     pub name: String,
     pub out: PathBuf,
-    /// 1 or 2.
-    pub scale: u32,
+    /// One of [`SCALES`].
+    pub scale: &'static str,
     /// `dark`, `light` or `hc`: instead of the scene's own.
     pub theme: Option<String>,
 }
@@ -157,7 +355,7 @@ pub struct SceneArgs {
 impl SceneArgs {
     /// The arguments after `scene`.
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<SceneArgs> {
-        let (mut name, mut out, mut scale, mut theme) = (None, None, 1, None);
+        let (mut name, mut out, mut scale, mut theme) = (None, None, SCALES[0], None);
         let mut it = args.into_iter();
         let value = |it: &mut dyn Iterator<Item = OsString>, opt: &str| {
             it.next()
@@ -168,15 +366,14 @@ impl SceneArgs {
             match a.to_str() {
                 Some("--out") => out = Some(PathBuf::from(value(&mut it, "--out")?)),
                 Some("--scale") => {
-                    scale = match value(&mut it, "--scale")?.as_str() {
-                        "1" => 1,
-                        "2" => 2,
-                        other => {
-                            return Err(villa::Error::invalid(format!(
-                                "--scale is 1 or 2, not {other}."
-                            )));
-                        }
-                    }
+                    let asked = value(&mut it, "--scale")?;
+                    let known = SCALES.into_iter().find(|s| *s == asked);
+                    scale = known.ok_or_else(|| {
+                        villa::Error::invalid(format!(
+                            "--scale is one of {}, not {asked}.",
+                            SCALES.join(", ")
+                        ))
+                    })?;
                 }
                 Some("--theme") => theme = Some(value(&mut it, "--theme")?),
                 Some(s) if s.starts_with("--") => {
@@ -237,6 +434,23 @@ fn boxes(app: &mut App) -> Vec<Value> {
         .collect()
 }
 
+/// The scene of NAME and the theme, when it ends with one.
+fn state_and_theme(name: &str) -> Option<(&str, &str)> {
+    let (state, theme) = name.rsplit_once('-')?;
+    matches!(theme, "dark" | "light" | "hc").then_some((state, theme))
+}
+
+/// The theme that the scene NAME shows; none when there is no such scene. A scene whose name ends with a theme is there in
+/// the other themes too: `clipboard-nohit-light` is `clipboard-nohit-dark` in the light theme.
+fn theme_of(name: &str) -> Option<&str> {
+    if let Some(scene) = SCENES.iter().find(|s| s.0 == name) {
+        return Some(scene.1);
+    }
+    let (state, theme) = state_and_theme(name)?;
+    let mut all = SCENES.iter().filter_map(|s| state_and_theme(s.0));
+    all.any(|s| s.0 == state).then_some(theme)
+}
+
 /// How long the first dial of a scene's link may take. It ends at once by itself: the bound only ends a scene that would hang.
 const FIRST_DIAL: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -266,14 +480,15 @@ pub(crate) fn first_dial(
     }
 }
 
-/// Draw scene NAME at SCALE (1 or 2) in THEME (the scene's own when none).
+/// Draw scene NAME at SCALE (1 to 2) in THEME (the scene's own when none).
 pub fn render(
     b: &saman::Blocking,
     name: &str,
-    scale: u32,
+    scale: impl Into<f64>,
     theme: Option<&str>,
 ) -> villa::Result<Rendered> {
-    let Some((_, own)) = SCENES.iter().find(|(n, _)| *n == name) else {
+    let scale: f64 = scale.into();
+    let Some(own) = theme_of(name) else {
         let names: Vec<&str> = SCENES.iter().map(|(n, _)| *n).collect();
         return Err(villa::Error::invalid(format!(
             "There is no scene {name}: the scenes are {}.",
@@ -285,11 +500,15 @@ pub fn render(
         output: scale as f32,
         ..Scale::default()
     };
-    let size = (Lp(SIZE.0 as f32).to_px(&s).0, Lp(SIZE.1 as f32).to_px(&s).0);
+    let window = size_of(name);
+    let size = (
+        Lp(window.0 as f32).to_px(&s).0,
+        Lp(window.1 as f32).to_px(&s).0,
+    );
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "file", "goto-line", "kit"]
+    let made_up = ["start", "explorer", "file", "goto-line", "clipboard", "kit"]
         .iter()
         .any(|p| name.starts_with(p));
     let mut app = if made_up {
@@ -308,12 +527,12 @@ pub fn render(
         first_dial(b, &mut app, FIRST_DIAL)?;
         app
     };
-    app.add_window(WINDOW, SIZE, kvardi::snap::scale_120ths(f64::from(scale)));
+    app.add_window(WINDOW, window, kvardi::snap::scale_120ths(scale));
     if ["start", "explorer", "file", "goto-line"]
         .iter()
         .any(|p| name.starts_with(p))
     {
-        made::state(&mut app, name)?;
+        made::state(b, &mut app, name)?;
     }
     // the states with no text have nothing to colour
     let no_text = matches!(
@@ -322,6 +541,9 @@ pub fn render(
     );
     if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
+    }
+    if name.starts_with("clipboard") {
+        clipboard::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {
@@ -356,6 +578,10 @@ pub fn render(
     }
     for id in made::moves(name) {
         app.cursor_command(WINDOW, id)?;
+    }
+    many::done(b, &mut app, name)?;
+    if disk::scene(name).is_some() {
+        disk::done(b, &mut app, name)?;
     }
     if name.starts_with("goto-line") {
         app.scene_frame(b, WINDOW, &theme)?;
@@ -482,22 +708,44 @@ pub fn render(
     Ok(Rendered { size, px, facts })
 }
 
-/// The colours of a `file` scene: the grammars are loaded, a frame starts the parse of the text, and the parse is
-/// waited for (5 s at most). With no grammars the text stays plain.
-fn colour(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+/// The colours of a `file` or `clipboard` scene: the grammars are loaded, and the frames are drawn until the colours of
+/// each text are there. The next parses are told there. With no grammars the text stays plain.
+fn colour(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+) -> villa::Result<Option<mpsc::Receiver<()>>> {
     let env = stig::Env::process().with_profile(stig::profile());
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = mpsc::channel();
     let wake = std::sync::Arc::new(move || {
         saman::delivered(tx.send(()), "the parse of a scene");
     });
-    if app.load_grammars_now(b, &env, wake)? {
+    if !app.load_grammars_now(b, &env, wake)? {
+        return Ok(None);
+    }
+    coloured(b, app, theme, &rx)?;
+    Ok(Some(rx))
+}
+
+/// Draws frames until no text and no preview waits for its colours; PARSES says that one came (5 s at most).
+fn coloured(
+    b: &saman::Blocking,
+    app: &mut App,
+    theme: &Theme,
+    parses: &mpsc::Receiver<()>,
+) -> villa::Result<()> {
+    let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        // a frame takes what came, also when nothing else changed
+        app.docs.documents().repaint(WINDOW);
         app.scene_frame(b, WINDOW, theme)?;
-        let deadline = stund::Instant::now() + std::time::Duration::from_secs(5);
-        while rx.try_recv().is_err() && stund::Instant::now() < deadline {
+        if !app.docs.docs().colours_wait() || stund::Instant::now() >= deadline {
+            return Ok(());
+        }
+        while parses.try_recv().is_err() && stund::Instant::now() < deadline {
             stund::sleep_blocking(std::time::Duration::from_millis(10));
         }
     }
-    Ok(())
 }
 
 /// The scene as a PNG.
@@ -523,7 +771,11 @@ pub fn png(r: &Rendered) -> villa::Result<Vec<u8>> {
 
 /// Draw the scene A asks for and write its two files.
 pub fn run(b: &saman::Blocking, a: &SceneArgs) -> villa::Result<ExitCode> {
-    let r = render(b, &a.name, a.scale, a.theme.as_deref())?;
+    let scale: f64 = a
+        .scale
+        .parse()
+        .map_err(|e| villa::Error::invalid(format!("{} is no scale.", a.scale)).with_source(e))?;
+    let r = render(b, &a.name, scale, a.theme.as_deref())?;
     let out = std::path::absolute(&a.out).map_err(|e| {
         villa::Error::invalid(format!("{} is no path.", a.out.display())).with_source(e)
     })?;

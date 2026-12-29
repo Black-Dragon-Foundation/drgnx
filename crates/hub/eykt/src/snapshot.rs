@@ -4,11 +4,7 @@
 //! tree.  A checkpoint is restored into a tree ([`restore_into`]) by mode, through `eitri` (no link followed), never
 //! over a protected path, a `.git` or a secret file (`history::tree::restorable`).
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-
-/// Names that never enter a snapshot, besides the sandbox's secret files ([`gleipnir::toolchain::SECRET_FILES`]).
-pub const ALSO_SECRET: &[&str] = &["secrets.env", "*.pem", "*.key", "id_rsa", "id_ed25519"];
 
 /// What [`prune`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -167,20 +163,12 @@ pub fn held(b: &saman::Blocking, root: &Path, worktree: &Path, tree: &str, path:
         Ok(_) => {}
         Err(_) => return Held::NotTold,
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let secret = gleipnir::toolchain::SECRET_FILES
-        .iter()
-        .chain(ALSO_SECRET)
-        .any(|n| match n.strip_prefix('*') {
-            Some(end) => name.ends_with(end),
-            None => path == *n || path.ends_with(&format!("/{n}")),
-        });
     let nested = Path::new(path)
         .ancestors()
         .skip(1)
         .filter(|a| !a.as_os_str().is_empty())
         .any(|a| eitri::fs::present(b, worktree.join(a).join(".git")));
-    if secret || nested {
+    if stig::secret::named(path) || nested {
         return Held::NotTold;
     }
     // exit 1: no rule ignores the path
@@ -221,17 +209,12 @@ pub fn patch(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The pathspecs that leave the secret files out: the fixed names, EXTRA (the secrets table's paths, relative to
-/// the worktree) and the usual key files, anywhere in the tree.
+/// The pathspecs that leave the secret files out: the names of secrets ([`stig::secret::globs`]) in the tree, and EXTRA
+/// (the secrets table's paths, relative to the worktree).
 pub fn excludes(extra: &[String]) -> Vec<String> {
-    let mut names: BTreeSet<String> = gleipnir::toolchain::SECRET_FILES
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
-    names.extend(ALSO_SECRET.iter().map(|s| (*s).to_string()));
-    let mut out: Vec<String> = names
+    let mut out: Vec<String> = stig::secret::globs()
         .into_iter()
-        .map(|n| format!(":(exclude,glob)**/{n}"))
+        .map(|g| format!(":(exclude,icase,glob){g}"))
         .collect();
     out.extend(extra.iter().map(|p| {
         format!(
@@ -1125,6 +1108,84 @@ mod tests {
             }
             let t = take(b, &root, &wt, "s1", 1, &["keep/own-secret.txt".into()]).unwrap();
             assert_eq!(listing(b, &repo_of(&root, &wt), &t), ["a.txt"]);
+        })
+        .unwrap();
+    }
+
+    /// The snapshot leaves out by git's globs just what the one list names, also at the edges of its two exceptions.
+    #[test]
+    fn the_snapshot_and_the_one_list_of_secret_names_agree() {
+        let mut names: Vec<String> = [
+            "a.txt",
+            "A.PEM",
+            "x.Env",
+            ".env.x",
+            "envx",
+            "credentials",
+            "auth.json",
+            "credentials.json",
+            // a project's own data of such a name, and the settings of a tool
+            "locales/en/auth.json",
+            "app/credentials.json",
+            ".config/composer/auth.json",
+            "a/.tool/b/credentials.json",
+            ".env.example",
+            "app/.env.sample",
+            ".env.template",
+            ".env.dist",
+            ".env.dis",
+            ".env.distx",
+            ".env.examples",
+            ".env.local.example",
+            // a folder of such a name, and the source and the example beside it
+            "src/credentials/mod.rs",
+            "web/auth.json/a.ts",
+            "lib/credentials.json/one",
+            "src/credentials.rs",
+            "auth.json.example",
+            "dist/a.tar.gz.asc",
+            "n/etc/npmrc",
+            "myetc/npmrc",
+            ".ssh/known",
+            "ssh/known",
+            "id_rsa",
+            "id_rsa.pub",
+            "id_rsa_b",
+            "id_rsa.pu",
+            "id_rsa.puc",
+            "id_rsa.xub",
+            "id_dsa-cert.pub",
+            "id_ecdsa.old",
+        ]
+        .map(str::to_string)
+        .to_vec();
+        for stem in ["netrc", "a.authinfo", "_netrc", "xnetrc", "netrc_netrc"] {
+            for end in [
+                "", "~", "~1", ".", ".e", ".el", ".elc", ".elx", ".elcx", ".py", ".pyc", ".p",
+                ".js", ".ts", ".rb", ".rs", ".r", ".go", ".g", ".c", ".h", ".md", ".mdx", ".m",
+                ".org", ".or", ".bak", ".py.bak", "x", "-1",
+            ] {
+                names.push(format!("d/{stem}{end}"));
+            }
+        }
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (d.path().join("cp"), d.path().join("wt"));
+            for f in &names {
+                let p = wt.join(f);
+                eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+                eitri::fs::write(b, p, "x").unwrap();
+            }
+            let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            let mut kept: Vec<&str> = names
+                .iter()
+                .map(String::as_str)
+                .filter(|n| !stig::secret::named(n))
+                .collect();
+            kept.sort_unstable();
+            let mut listed = listing(b, &repo_of(&root, &wt), &t);
+            listed.sort_unstable();
+            assert_eq!(listed, kept);
         })
         .unwrap();
     }

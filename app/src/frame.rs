@@ -4,6 +4,7 @@
 
 use crate::background::Background;
 use crate::chrome::{ChromeDocs, Mode};
+use crate::clipboard::owner::{Act, Pieces};
 use crate::displays::{Displays, ScaleChange};
 use crate::fonts;
 use crate::inbox::{self, Inbox, Post};
@@ -214,6 +215,8 @@ pub struct App {
     pub(crate) quick: crate::quick::Quick,
     /// Where the pointer is, per window: a wheel step says no place of its own.
     pub(crate) pointer: BTreeMap<u64, kvardi::WindowPos>,
+    /// The modifier keys that are held, as the shell said last: a press of the pointer says none of its own.
+    pub(crate) mods: u32,
     /// The block the primary button went down on, and its window: a release elsewhere is no click.
     pub(crate) pressed: Option<(u64, Option<mynd::BlockId>)>,
     /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
@@ -223,6 +226,8 @@ pub struct App {
     pub(crate) keymap: lykill::Keymap,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
+    /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
+    pub(crate) chord: (u64, lykill::Session),
     /// Per window where an input method may compose: the field, and what the desktop was last told about it
     /// ([`App::sync_text_input`]).
     pub(crate) text_inputs: BTreeMap<u64, Composing>,
@@ -232,6 +237,30 @@ pub struct App {
     pub(crate) lines: stafr::LineCache,
     /// The files the tabs show, and each tab's place (`app::pane`).
     pub(crate) panes: crate::pane::Panes,
+    /// What the editor knows of texts that are not saved, beside the ones that are open (`app::unsaved`).
+    pub(crate) unsaved: crate::unsaved::Unsaved,
+    /// What the user was told of files that changed on disk (`app::strip`).
+    pub(crate) changed: crate::strip::Told,
+    /// Per window what its last key or command could not do; the next one takes it away ([`App::hush`]).
+    pub(crate) said: BTreeMap<u64, &'static str>,
+    /// The texts that the open list of kept texts shows (`app::kept`).
+    pub(crate) kept: crate::kept::Kept,
+    /// The files whose journals wait for the hub's word what they may keep (`app::private`).
+    pub(crate) private: crate::private::Private,
+    /// The window and the view whose paste is asked of the desktop in this turn, before the keys after it ([`App::turn`]).
+    pub(crate) paste: Option<(u64, tafl::Obj<mynd::view::ViewModel>)>,
+    /// The pastes whose text another program has not given yet (`app::paste`).
+    pub(crate) pastes: crate::paste::Pastes,
+    /// The keys that wait for a paste before them (`app::held`).
+    pub(crate) later: crate::held::Held,
+    /// The look through a large file that runs (`app::matches`).
+    pub(crate) matches: crate::matches::Matches,
+    /// The clipboard's pieces (`app::clipboard`).
+    pub(crate) pieces: Pieces,
+    /// The Clipboard views, and the text that each window works in (`app::clipboard::view`).
+    pub(crate) clip: crate::clipboard::view::Views,
+    /// How copies and kills reach the pieces, and what the next paste takes (`app::clipboard::copies`).
+    pub(crate) copies: crate::clipboard::copies::Copies,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -243,8 +272,14 @@ pub enum WindowAct {
     Maximise(bool),
     /// Put this text, a path, on the clipboard.
     Copy(String),
-    /// Put the text that the user selected in a file's view on the clipboard. A failure has the name of `edit.copy`.
-    CopyText(String),
+    /// Put the text that the user selected in a file's view, or a piece, on the clipboard; a `secret` one with the mark that
+    /// tells other programs not to keep it. A failure has the name of `edit.copy`.
+    CopyText {
+        text: Arc<str>,
+        secret: bool,
+    },
+    /// The clipboard has nothing, if it has what this editor put there.
+    Uncopy,
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -277,6 +312,7 @@ impl App {
             (inbox, post),
             Recent::none(),
             None,
+            None,
         )
     }
 
@@ -297,6 +333,7 @@ impl App {
             (inbox, post),
             Recent::none(),
             Some(link),
+            None,
         )
     }
 
@@ -316,14 +353,17 @@ impl App {
         let (inbox, post) = inbox::inbox()?;
         let notices = waking_notices(&post);
         let link = Link::new(hub, pool, post.clone());
-        App::with(
+        let mut app = App::with(
             b,
             Settings::open(b, files, link.clone(), notices.clone())?,
             notices,
             (inbox, post),
             Recent::at(files.recent.clone()),
             Some(link),
-        )
+            files.pieces.clone(),
+        )?;
+        app.keep_texts_in(&files.streams);
+        Ok(app)
     }
 
     fn with(
@@ -333,6 +373,7 @@ impl App {
         (inbox, post): (Inbox<Msg>, Post<Msg>),
         recent: Recent,
         link: Option<Link>,
+        pieces: Option<PathBuf>,
     ) -> villa::Result<App> {
         // the watch comes before the first read, so that no change falls between them
         let changes = settings.skipan().watch();
@@ -387,6 +428,8 @@ impl App {
         // this run's own writer: its edits' numbers are no other process's
         docs.documents()
             .set_user_writer(skra::WriterId::new_run(b)?);
+        docs.documents()
+            .set_disk_writer(skra::WriterId::new_run(b)?);
         // a save that finished wakes the loop, so the next frame lands it without other input
         let saved = post.clone();
         docs.documents()
@@ -408,6 +451,12 @@ impl App {
         if let Some(l) = link.as_ref().filter(|_| ready) {
             crate::embedder::read(l);
         }
+        let pieces = Pieces::start(
+            b,
+            pieces,
+            crate::clipboard::owner::limits(settings.skipan())?,
+            post.clone(),
+        )?;
         let mut app = App {
             engine,
             held,
@@ -434,10 +483,12 @@ impl App {
             palette,
             quick: Default::default(),
             pointer: BTreeMap::new(),
+            mods: 0,
             pressed: None,
             embedder: None,
             keymap: crate::keys::default_keymap(),
             keys_in: Vec::new(),
+            chord: (0, lykill::Session::new(crate::keys::CHORD_WAIT)),
             text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
@@ -465,6 +516,18 @@ impl App {
             theme,
             lines: stafr::LineCache::new(LINES),
             panes: crate::pane::Panes::new(),
+            unsaved: Default::default(),
+            said: Default::default(),
+            changed: Default::default(),
+            kept: Default::default(),
+            private: Default::default(),
+            paste: None,
+            pastes: Default::default(),
+            later: Default::default(),
+            matches: Default::default(),
+            pieces,
+            clip: Default::default(),
+            copies: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -571,6 +634,7 @@ impl App {
             .remember(project.root(), crate::project::MAX_RECENT);
         self.check_recent();
         self.project = Some(project);
+        self.scan_unsaved();
         self.open_explorer();
         self.sync_chrome();
         self.all_dirty()
@@ -704,8 +768,8 @@ impl App {
         docs.open_view(&mut self.engine, id)
     }
 
-    /// Run `file.save` for view V: the file is written on the work pool and its receipt lands at a later frame
-    /// ([`App::frame_layers`] calls `land_saves`, so a failed write is a notice then); a refusal is a notice at once.
+    /// Run `file.save` for view V: the file is written on the work pool and its receipt lands when the loop hears of it
+    /// ([`App::poll_hub`]), so a failed write is a notice then; a refusal is a notice at once.
     pub fn save_view(&mut self, v: tafl::Obj<mynd::view::ViewModel>) -> villa::Result<()> {
         mynd::save::run(
             &self.registry,
@@ -719,6 +783,12 @@ impl App {
     /// How many saves are on the pool, their receipts not landed.
     pub fn saves_pending(&mut self) -> usize {
         self.docs.documents().saves_pending()
+    }
+
+    /// The state of the text DOC, for a test.
+    #[doc(hidden)]
+    pub fn state_of(&self, doc: skra::DocId) -> villa::Result<skjal::DocState> {
+        self.docs.docs().store().doc_state(doc)
     }
 
     /// Turns readable while an override of a chrome part changed on disk (none: nothing is watched).
@@ -758,8 +828,22 @@ impl App {
             match m {
                 // the settings' own watch says what changed, and `App::due` looks at the notices
                 Msg::Settings | Msg::Notice => {}
-                // the next frame lands the finished save (`frame_layers`), so a frame is due
-                Msg::Saved => shown = true,
+                Msg::Saved => {
+                    self.save_ended();
+                    shown = true;
+                }
+                // the chrome says it (`App::say_trouble`)
+                Msg::Trouble => shown = true,
+                Msg::Unsaved { root, found } => shown |= self.unsaved_found(root, found),
+                Msg::Private(told) => self.private_told(told),
+                Msg::Copied(told) => self.copies_told(told),
+                Msg::Offered(number) => self.offer_came(*number),
+                Msg::Closed(path) => self.journals_left([path.clone()]),
+                Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
+                Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
+                Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
+                Msg::Pieces => self.pieces.answers(),
+                Msg::Clipboard => shown |= self.take_clip_finds(),
                 Msg::LookEnded(look) => {
                     shown |= self.look_ended(*look);
                 }
@@ -785,6 +869,7 @@ impl App {
                 },
                 Msg::Pane => {
                     self.take_read();
+                    self.ask_for_read_files();
                     shown = true;
                 }
                 Msg::Gone(root, gone) => {
@@ -813,6 +898,8 @@ impl App {
                     shown |= self.explorer_away();
                     shown |= self.explorer_hub();
                     self.quick_hub();
+                    self.ask_private();
+                    self.ask_copies();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -903,23 +990,38 @@ impl App {
         if a.level == Level::App {
             let cur: f64 = self.settings.skipan().get(SETTING)?;
             let new = f64::from(a.next(cur as f32));
-            return match self.settings.change(b, SETTING, serde_json::json!(new))? {
-                // the hub writes it and announces it: it shows when the bus says so
-                Applied::Sent => Ok(Changed::Nothing),
-                Applied::InMemory => self.poll_settings(),
-            };
+            return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
         Ok(self.scaled(&changes))
     }
 
+    /// The setting KEY gets VALUE.
+    pub(crate) fn change_setting(
+        &mut self,
+        b: &saman::Blocking,
+        key: &str,
+        value: serde_json::Value,
+    ) -> villa::Result<Changed> {
+        match self.settings.change(b, key, value)? {
+            // the hub writes it and announces it: it shows when the bus says so
+            Applied::Sent => Ok(Changed::Nothing),
+            Applied::InMemory => self.poll_settings(),
+        }
+    }
+
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
-        let (mut zoomed, mut font_changed) = (false, false);
+        let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
+        }
+        if limited {
+            let limits = crate::clipboard::owner::limits(self.settings.skipan())?;
+            self.pieces.take(Act::Limits(limits));
         }
         let mut out = Changed::Nothing;
         if zoomed {
@@ -975,6 +1077,11 @@ impl App {
         if let Err(e) = self.open_window_docs(id, size) {
             tracing::error!("window {id} has no chrome: {e}");
         }
+        // the title rows of the others have a number now
+        for (_, w) in self.windows.iter_mut().filter(|(other, _)| **other != id) {
+            w.dirty = true;
+        }
+        self.show_unsaved();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {
@@ -986,14 +1093,17 @@ impl App {
         self.windows.keys().copied().collect()
     }
 
-    /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one.
+    /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one. Nothing asks the user: text
+    /// that is not saved is kept, and another window says so.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        let unsaved = self.unsaved_only_in(id);
         if self.pick_window() == Some(id) {
             self.end_pick();
         }
         self.end_chooser(id);
         self.end_open(id);
         self.end_composition(id);
+        self.close_clipboards(id);
         self.end_view_drag(id);
         self.presses.remove(&id);
         if self.palette.at == Some(id) {
@@ -1001,13 +1111,17 @@ impl App {
         }
         self.windows.remove(&id);
         self.status_words.remove(&id);
+        self.said.remove(&id);
         self.close_window_docs(id);
         self.abandon_closed_reads();
         self.say_held();
         if self.windows.is_empty() {
             Changed::Quit
         } else {
-            Changed::Nothing
+            // the title row of the window that is left says no number
+            self.sync_chrome();
+            self.say_window_unsaved(id, unsaved);
+            self.all_dirty()
         }
     }
 
@@ -1015,6 +1129,19 @@ impl App {
     pub fn step(&mut self, ev: Record) -> villa::Result<Changed> {
         if matches!(ev.event, ShellEvent::Disconnected) {
             return Ok(Changed::Quit);
+        }
+        // the keys that wait for a paste go in first: the turn closes the window after them
+        if matches!(ev.event, ShellEvent::Close) && self.holds_in(ev.window) {
+            self.shell_acts.push((ev.window, WindowAct::Close));
+            return Ok(self.all_dirty());
+        }
+        // the desktop asks for the close; a window that stays keeps its scale
+        if matches!(ev.event, ShellEvent::Close) && self.stays_open(ev.window) {
+            return Ok(self.all_dirty());
+        }
+        // the keys that are held are the keyboard's, whichever window has it
+        if let ShellEvent::Modifiers { mods } = ev.event {
+            self.mods = mods;
         }
         // windows made again on a new connection: the old compositor's frame callbacks never come, and its configures
         // are no longer to be acked (the editor does not get here today: `Disconnected` ends it)
@@ -1026,6 +1153,12 @@ impl App {
                 w.ack = None;
                 w.drawn_ack = None;
             }
+        }
+        // the clipboard is no window's: the turn asks the desktop what it has now
+        if let ShellEvent::Selection(s) = ev.event
+            && s.kind == skel::api::NHSHELL_SEL_CLIPBOARD
+        {
+            self.copies.moved = true;
         }
         // outputs are no window's: the displays hear every record
         let changes = self.displays.on_event(&ev);
@@ -1067,11 +1200,19 @@ impl App {
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer.insert(ev.window, at);
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends what the status bar said of the last key
+                    let scaled = if self.hush(ev.window) {
+                        self.dirty(ev.window)
+                    } else {
+                        scaled
+                    };
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
                     self.pointer_press(ev.window, at);
-                    if let Some(got) = self.view_press(ev.window, at, ev.time_ns) {
-                        return Ok(if got == Changed::Nothing { scaled } else { got });
-                    }
+                    let got = self.view_press(ev.window, at, ev.time_ns);
+                    return Ok(match got {
+                        Some(got) if got != Changed::Nothing => got,
+                        _ => scaled,
+                    });
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
@@ -1175,8 +1316,8 @@ impl App {
             }
             ShellEvent::Close => {
                 return Ok(match self.window_closed(ev.window) {
-                    Changed::Quit => Changed::Quit,
-                    _ => scaled,
+                    Changed::Nothing => scaled,
+                    got => got,
                 });
             }
             _ => false,
@@ -1317,6 +1458,7 @@ impl App {
                 return Err(e);
             }
         };
+        self.count_again(id);
         // the frame callback comes only for a frame with damage, and Enter waits for the frame that shows a given focus on
         // its new block
         if (waited || self.docs.docs().focus_unseen(id))
@@ -1350,6 +1492,22 @@ impl App {
         }))
     }
 
+    /// The frame of window ID was made, so its text may show other rows (a wheel, another size): the status bar's count of
+    /// the cursors outside the view is made again, for the next frame.
+    fn count_again(&mut self, id: u64) {
+        let Some(said) = self.status_words.get(&id).filter(|w| !w.cursors.is_empty()) else {
+            return;
+        };
+        let said = said.outside.clone();
+        let Some((_, view)) = self.shown_view(id) else {
+            return;
+        };
+        if crate::nav::cursor_words(self.docs.documents().count_cursors(view)).1 != said {
+            self.sync_chrome();
+            self.dirty(id);
+        }
+    }
+
     /// Window ID's layer commits at SIZE (device px) and SCALE: the engine's own frame first (landed jobs, the clock),
     /// then the documents'. The finished saves land after it, once per frame, with the app's one list of notices.
     fn frame_layers(
@@ -1362,7 +1520,8 @@ impl App {
     ) -> villa::Result<Vec<LayerCommit>> {
         self.engine.frame(&[], FRAME_BUDGET);
         let eff = scale.effective();
-        let toasts = self.rows.toast_rows(&mut self.engine).len();
+        let rows = self.rows.toast_rows(&mut self.engine);
+        let toasts = crate::chrome::toasts_height(b, &self.fonts, &scale, &rows);
         let right = self.views.right_of_editor(id);
         self.docs.place(
             id,
@@ -1377,7 +1536,6 @@ impl App {
             fonts,
             lines,
             theme,
-            notices,
             ..
         } = self;
         let theme = theme_over.unwrap_or_else(|| theme.current());
@@ -1397,7 +1555,6 @@ impl App {
                 &roots,
             )
         })?;
-        docs.land_saves(notices);
         #[cfg(test)]
         if std::mem::take(&mut self.fail_next) {
             return Err(villa::Error::internal("The test's frame failed."));

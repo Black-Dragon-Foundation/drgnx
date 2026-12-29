@@ -97,7 +97,7 @@ fn the_store_moves_to_its_number_and_the_journals_and_worktrees_do_not() {
             let root = journal_root(&svc, d.path());
             assert_eq!(
                 root,
-                runstav::paths::journal_dir_in(&stores.streams_home(), d.path()),
+                runstav::paths::file_journals_in(&stores.streams_home()),
                 "the editor finds its journals with no number"
             );
             let w = editor_writer(&svc).await;

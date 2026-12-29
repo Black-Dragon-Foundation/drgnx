@@ -1,11 +1,18 @@
-//! The cursor, the selection and copy in a file's view (docs/develop/text-pane.md). The moves themselves are the view's
+//! The cursors, the selections and copy in a file's view (docs/develop/text-pane.md). The moves themselves are the view's
 //! (`mynd`); a command acts on the view that has the focus of its window, else on the file that shows there, and only
-//! that window gets a new frame.
+//! that window gets a new frame. A command that asks for more cursors than a view has changes nothing, and a notice says
+//! so ([`App::too_many`]).
 
-use mynd::Motion;
+use mynd::view::ViewModel;
+use mynd::{Look, Motion, Obj, TooMany, thousands};
 use serde_json::json;
+use skra::pieces::How;
+use tidindi::{DedupTag, Level, Notice};
 
-use crate::frame::{App, Changed, WindowAct};
+use crate::frame::{App, Changed};
+
+/// How many characters of the text that a command looked for the notice quotes.
+const QUOTED: usize = 40;
 
 /// The name of each motion in the commands `cursor.NAME` and `select.NAME`.
 const MOTIONS: [(&str, Motion); 12] = [
@@ -26,36 +33,91 @@ const MOTIONS: [(&str, Motion); 12] = [
 impl App {
     /// Run the cursor, selection or copy command ID in window OS.
     pub(crate) fn cursor_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
-        let focused = self.docs.documents().focused_view(os);
-        let view = focused
-            .or_else(|| self.shown_view(os).map(|(_, v)| v))
-            .ok_or_else(|| villa::Error::invalid("No file is open."))?;
+        let view = self.edited_view(os)?;
+        match self.hold_command(os, view, id)? {
+            Some(done) => Ok(done),
+            None => self.cursor_in(os, view, id),
+        }
+    }
+
+    /// [`App::cursor_command`] in view VIEW, at once.
+    pub(crate) fn cursor_in(
+        &mut self,
+        os: u64,
+        view: Obj<ViewModel>,
+        id: &str,
+    ) -> villa::Result<Changed> {
+        let look = match id {
+            "cursor.next-match" => Some(Look::Next),
+            "cursor.skip-match" => Some(Look::Skip),
+            "cursor.all-matches" => Some(Look::All),
+            _ => None,
+        };
+        if let Some(look) = look {
+            return self.look_for(os, view, look);
+        }
+        if id == "edit.copy" {
+            if let Some(tab) = self.tab_of_piece(view) {
+                return self.copy_piece(os, tab.0);
+            }
+            let taken = self.docs.documents().copy_selection(view)?;
+            return Ok(taken.map_or(Changed::Nothing, |t| self.copied(os, view, How::Copied, &t)));
+        }
         let docs = self.docs.documents();
+        let e = &mut self.engine;
         let unknown = || villa::Error::unavailable("The editor cannot do this yet.");
-        match id.split_once('.') {
-            Some(("edit", "copy")) => {
-                return Ok(match docs.copy_selection(view)? {
-                    Some(text) => self.shell_act(os, WindowAct::CopyText(text)),
-                    None => Changed::Nothing,
-                });
-            }
-            Some(("select", "all")) => {
-                docs.select_all(&mut self.engine, view);
-            }
-            Some(("select", "set-mark")) => {
-                docs.set_mark(&mut self.engine, view);
-            }
+        let done = match id.split_once('.') {
+            Some(("select", "all")) => Ok(docs.select_all(e, view)),
+            Some(("select", "set-mark")) => Ok(docs.set_mark(e, view)),
+            Some(("cursor", "add-above")) => docs.add_beside(e, view, true),
+            Some(("cursor", "add-below")) => docs.add_beside(e, view, false),
+            Some(("cursor", "each-line")) => docs.each_line(e, view),
+            Some(("cursor", "undo")) => Ok(docs.undo_cursors(e, view)),
+            Some(("cursor", "single")) => Ok(docs.one_cursor(e, view)),
             Some((kind, name)) => {
                 let (_, motion) = MOTIONS
                     .iter()
                     .find(|(n, _)| *n == name)
                     .ok_or_else(unknown)?;
-                docs.move_cursor(&mut self.engine, view, *motion, kind == "select");
+                Ok(docs.move_cursor(e, view, *motion, kind == "select"))
             }
             None => return Err(unknown()),
+        };
+        if let Err(asked) = done {
+            return Ok(self.too_many(&asked));
         }
         self.sync_chrome();
         Ok(self.dirty(os))
+    }
+
+    /// A command or a drag ASKED for more cursors than a view has: the ones that were there stayed, and a notice says so.
+    pub(crate) fn too_many(&mut self, asked: &TooMany) -> Changed {
+        let count = thousands(asked.places);
+        let what = match &asked.text {
+            Some(text) => {
+                let line = text.lines().next().unwrap_or_default();
+                let cut: String = line.chars().take(QUOTED).collect();
+                let more = if cut.len() < text.len() {
+                    "\u{2026}"
+                } else {
+                    ""
+                };
+                format!("\u{201c}{cut}{more}\u{201d} is in this file {count} times.")
+            }
+            None => format!("This asks for {count} cursors."),
+        };
+        self.notices.post(Notice {
+            source: "editor".into(),
+            level: Level::Warning,
+            title: "No cursors were added".to_owned(),
+            text: format!(
+                "{what} The limit is {} cursors.",
+                thousands(skjal::CURSORS_MOST)
+            ),
+            key: Some(DedupTag("cursor:limit".to_owned())),
+            ..Notice::default()
+        });
+        self.all_dirty()
     }
 }
 
@@ -131,6 +193,46 @@ cursor_command!(
     "cursor.page-down",
     "Cursor down a page",
     "Move the cursor and the text down by one view of lines, less one line."
+);
+cursor_command!(
+    "cursor.add-above",
+    "Add a cursor above",
+    "Add a cursor in the row above each cursor, in the same column."
+);
+cursor_command!(
+    "cursor.add-below",
+    "Add a cursor below",
+    "Add a cursor in the row below each cursor, in the same column."
+);
+cursor_command!(
+    "cursor.next-match",
+    "Select the next place of the selection",
+    "Select the word at the cursor; then, each time, one more place of the selected text."
+);
+cursor_command!(
+    "cursor.skip-match",
+    "Skip to the next place of the selection",
+    "Let the newest selection go, and select the next place of its text."
+);
+cursor_command!(
+    "cursor.all-matches",
+    "Select all places of the selection",
+    "Select every place of the selected text in the file, or of the word at the cursor."
+);
+cursor_command!(
+    "cursor.each-line",
+    "Add a cursor to each selected line",
+    "Put a cursor at the end of each line that is selected."
+);
+cursor_command!(
+    "cursor.undo",
+    "Undo the last cursor change",
+    "Put the cursors back where they were before their last change. A change of the text ends that."
+);
+cursor_command!(
+    "cursor.single",
+    "Back to one cursor",
+    "Keep only the newest cursor; with one cursor, let its selection go."
 );
 cursor_command!("select.up", "Select up", "Select up to the line above.");
 cursor_command!("select.down", "Select down", "Select up to the line below.");

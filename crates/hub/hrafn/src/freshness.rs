@@ -134,8 +134,8 @@ pub struct Freshness {
     /// The base's commit its rows were built from.
     pub base: Option<String>,
     pub lags: Vec<Lagging>,
-    /// How many documents of the user's editor have unsaved text and no file that the hub knows: a new file, or the old
-    /// journal of one that is gone. It is no lag: nobody can say that the answer misses anything.
+    /// How many journals of the user's editor cannot be read and name no file, so that the text they may hold cannot be
+    /// shown. It is no lag: nobody can say that the answer misses anything.
     pub unplaced: u32,
 }
 

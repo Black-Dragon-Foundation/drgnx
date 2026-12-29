@@ -192,3 +192,232 @@ when = "fileView"
 command = "view.goto-line"
 keys = "ctrl+g"
 when = "fileView"
+
+[[bind]]
+command = "edit.undo"
+keys = "ctrl+z"
+when = "fileView"
+
+[[bind]]
+command = "edit.redo"
+keys = "ctrl+shift+z"
+when = "fileView"
+
+[[bind]]
+command = "edit.redo"
+keys = "ctrl+y"
+when = "fileView"
+
+[[bind]]
+command = "file.save"
+keys = "ctrl+s"
+
+# The keys that change the text. They work when the text of a file has the focus (`fileText`).
+[[bind]]
+command = "edit.newline"
+keys = "enter"
+when = "fileText"
+
+[[bind]]
+command = "edit.newline"
+keys = "shift+enter"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-backward"
+keys = "backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-backward"
+keys = "shift+backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-forward"
+keys = "delete"
+when = "fileText"
+
+[[bind]]
+command = "edit.cut"
+keys = "ctrl+x"
+when = "fileText"
+
+[[bind]]
+command = "edit.paste"
+keys = "ctrl+v"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-word-backward"
+keys = "ctrl+backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-word-forward"
+keys = "ctrl+delete"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-to-line-end"
+keys = "ctrl+k ctrl+k"
+when = "fileText"
+
+[[bind]]
+command = "edit.tab"
+keys = "tab"
+when = "fileText"
+
+[[bind]]
+command = "edit.outdent"
+keys = "shift+tab"
+when = "fileText"
+
+[[bind]]
+command = "edit.indent"
+keys = "ctrl+]"
+when = "fileText"
+
+[[bind]]
+command = "edit.outdent"
+keys = "ctrl+["
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-line"
+keys = "ctrl+shift+k"
+when = "fileText"
+
+[[bind]]
+command = "edit.move-line-up"
+keys = "alt+up"
+when = "fileText"
+
+[[bind]]
+command = "edit.move-line-down"
+keys = "alt+down"
+when = "fileText"
+
+[[bind]]
+command = "edit.copy-line-up"
+keys = "ctrl+shift+alt+up"
+when = "fileText"
+
+[[bind]]
+command = "edit.copy-line-down"
+keys = "ctrl+shift+alt+down"
+when = "fileText"
+
+[[bind]]
+command = "edit.join-lines"
+keys = "ctrl+k j"
+when = "fileText"
+
+[[bind]]
+command = "edit.join-line-above"
+keys = "ctrl+k shift+j"
+when = "fileText"
+[[bind]]
+command = "edit.insert-line-below"
+keys = "ctrl+enter"
+when = "fileText"
+
+[[bind]]
+command = "edit.insert-line-above"
+keys = "ctrl+shift+enter"
+when = "fileText"
+
+# Tab is an indent in the text of a file: these keys move the focus out of it.
+[[bind]]
+command = "focus.next"
+keys = "f6"
+
+[[bind]]
+command = "focus.previous"
+keys = "shift+f6"
+
+# The strip over a text, that says what happened to its file.
+[[bind]]
+command = "strip.focus"
+keys = "ctrl+f6"
+
+# Several cursors.
+[[bind]]
+command = "cursor.add-above"
+keys = "ctrl+alt+up"
+when = "fileText"
+
+[[bind]]
+command = "cursor.add-above"
+keys = "alt+shift+up"
+when = "fileText"
+
+[[bind]]
+command = "cursor.add-below"
+keys = "ctrl+alt+down"
+when = "fileText"
+
+[[bind]]
+command = "cursor.add-below"
+keys = "alt+shift+down"
+when = "fileText"
+
+[[bind]]
+command = "cursor.next-match"
+keys = "ctrl+d"
+when = "fileText"
+
+[[bind]]
+command = "cursor.skip-match"
+keys = "ctrl+k ctrl+d"
+when = "fileText"
+
+[[bind]]
+command = "cursor.all-matches"
+keys = "alt+f3"
+when = "fileText"
+
+[[bind]]
+command = "cursor.each-line"
+keys = "ctrl+shift+l"
+when = "fileText"
+
+[[bind]]
+command = "cursor.undo"
+keys = "ctrl+u"
+when = "fileText"
+
+[[bind]]
+command = "cursor.single"
+keys = "escape"
+when = "fileText"
+
+# The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
+[[bind]]
+command = "clipboard.open"
+keys = "ctrl+alt+v"
+
+[[bind]]
+command = "clipboard.paste-stay"
+keys = "shift+enter"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.copy"
+keys = "ctrl+c"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.show-place"
+keys = "f12"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.delete"
+keys = "shift+delete"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboard"

@@ -9,6 +9,7 @@
 mod agent;
 mod block;
 mod commands;
+mod control;
 mod damage;
 mod drag;
 mod field;
@@ -53,9 +54,12 @@ pub use menu::Menu;
 pub use present::{Commands, Present};
 pub use scroll::Wheel;
 pub use skuggsja::highlight::{HighlightOff, Told};
-pub use store::DocStore;
+pub use store::{DiskLook, DocStore};
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
 pub use value::Icon;
-pub use view::{Grip, Highlighting, Motion, ScrollBy};
+pub use view::{
+    Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,
+    PastePlace, Press, Scan, Scanned, ScrollBy, Taken, TooMany, cursors_word, indent_of, thousands,
+};
 pub use why::{Why, WhyLine};

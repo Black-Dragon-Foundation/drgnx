@@ -658,13 +658,15 @@ impl Documents {
         parts.join(" ")
     }
 
-    /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there.
+    /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there. The empty line
+    /// after a view's last newline is left out.
     pub fn rows_under(&self, b: BlockId) -> Vec<String> {
         self.tree
             .subtree(b)
             .into_iter()
-            .flat_map(|x| self.view_rows(x))
-            .map(|row| row.1)
+            .filter_map(|x| self.text.drawn.get(&x))
+            .flat_map(|d| &d.rows[..d.rows.len() - usize::from(d.tail)])
+            .map(|row| row.1.clone())
             .collect()
     }
 
@@ -720,6 +722,13 @@ impl Documents {
         if let Some(Kind::Each { view, .. }) = self.tree.get(b).map(|n| &n.kind) {
             let view = *view;
             e.write(Origin::User, |w| view.set(w, (first, count)));
+        }
+    }
+
+    /// Column B has the room NOW ([`crate::Ui::room`]; the layout writes it).
+    pub(crate) fn set_room(&mut self, e: &mut Engine, b: BlockId, now: (usize, usize)) {
+        if let Some(room) = self.tree.get(b).and_then(|n| n.mods.room.clone()) {
+            e.write(Origin::User, |w| room.now.set(w, now));
         }
     }
 }

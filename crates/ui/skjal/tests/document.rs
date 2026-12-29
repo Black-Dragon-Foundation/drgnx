@@ -1,25 +1,22 @@
 //! Documents and views: independent views on one document, cursors that follow anchors through remote edits, follow,
-//! an edit that never calls the hub, an undo that is sent and returns, a read-only mapped open, and the crate's
-//! dependency boundary.
+//! an edit that never calls the hub, a read-only mapped open, and the crate's dependency boundary.
 //!
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME; the port is a stub.
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use skjal::{Document, ReqId, Sel, StreamPort, UndoScope, View};
-use skra::{DocId, Event, EventId, Op, StreamId, Version, WriterId};
+use skjal::{Document, Sel, StreamPort, View};
+use skra::{DocId, Event, EventId, Op, Version, WriterId};
 use vefr::Edit;
 
 const ME: WriterId = WriterId([1; 16]);
 const YOU: WriterId = WriterId([2; 16]);
 
-/// A port that counts its calls and records the undo requests; its hub never answers.
+/// A port that counts its calls; its hub never answers.
 struct Stub {
     calls: AtomicUsize,
-    undos: Mutex<Vec<(StreamId, WriterId, UndoScope, ReqId)>>,
     root: PathBuf,
 }
 
@@ -27,18 +24,12 @@ impl Stub {
     fn new(root: PathBuf) -> Stub {
         Stub {
             calls: AtomicUsize::new(0),
-            undos: Mutex::new(Vec::new()),
             root,
         }
     }
 }
 
 impl StreamPort for Stub {
-    fn undo(&self, stream: StreamId, writer: WriterId, scope: UndoScope, req: ReqId) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        skjal_lock(&self.undos).push((stream, writer, scope, req));
-    }
-
     fn journal_root(&self) -> PathBuf {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.root.clone()
@@ -47,10 +38,6 @@ impl StreamPort for Stub {
     fn taken(&self, _doc: skra::DocId) -> Option<skra::JournalPos> {
         None
     }
-}
-
-fn skjal_lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    saman::lock(m)
 }
 
 fn file(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> PathBuf {
@@ -332,51 +319,6 @@ fn edit_never_calls_the_hub() {
             202,
             "200 inserts, then a delete and an insert"
         );
-    })
-    .unwrap();
-}
-
-#[test]
-fn undo_sends_and_returns_without_waiting() {
-    saman::entry(|b| {
-        let sb = raun::Sandbox::new();
-        let port = Stub::new(sb.home().join("journals"));
-        let mut d = Document::open_file(b, &file(b, &sb, "a.txt", "hello"), false).expect("open");
-        d.stream = Some(StreamId(7));
-        d.edit(b, ME, ins(5, " world")).expect("mine");
-        d.apply_remote(
-            b,
-            &[remote(d.id, YOU, 0, |doc| Op::Insert {
-                doc,
-                pos: 0,
-                text: "!!".into(),
-            })],
-        )
-        .expect("yours");
-        assert_eq!(text(&d), "!!hello world");
-        let req = d.undo(ME, &port).expect("the document has a stream");
-        {
-            let sent = skjal_lock(&port.undos);
-            assert_eq!(sent.len(), 1, "the request was sent");
-            assert_eq!((sent[0].0, sent[0].1, sent[0].3), (StreamId(7), ME, req));
-        }
-        assert_eq!(
-            text(&d),
-            "!!hello world",
-            "nothing changed until the hub answers"
-        );
-        // the hub's answer, later: the inverse of my change only
-        d.apply_remote(
-            b,
-            &[remote(d.id, ME, 1, |doc| Op::Delete {
-                doc,
-                pos: 7,
-                len: 6,
-                text: " world".into(),
-            })],
-        )
-        .expect("the inverse");
-        assert_eq!(text(&d), "!!hello", "only my chars went");
     })
     .unwrap();
 }

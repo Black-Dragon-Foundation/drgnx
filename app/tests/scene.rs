@@ -76,13 +76,16 @@ fn renders_at_s1_and_s2(n: usize) {
                 .unwrap();
                 let _code = drgnx::scene::run(b, &a).unwrap();
                 let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
-                assert_eq!(png_size(&png), (1440 * m, 900 * m), "{name} at {m}");
+                // a narrow window has no room for the docks: the pictures say what its status bar shows
+                let narrow = name.contains("-unkept-narrow") || name.contains("-notsaved-narrow");
+                let wide = if narrow { 640 } else { 1440 };
+                assert_eq!(png_size(&png), (wide * m, 900 * m), "{name} at {m}");
                 let facts: serde_json::Value = serde_json::from_slice(
                     &eitri::fs::read(b, out.join(format!("{name}-facts.json"))).unwrap(),
                 )
                 .unwrap();
                 assert_eq!(facts["scene"], name);
-                assert_eq!(facts["scale"], m);
+                assert_eq!(facts["scale"], f64::from(m));
                 assert_eq!(facts["gap"], 6 * m);
                 assert_eq!(facts["radius"], 10 * m);
                 let cards = facts["cards"].as_array().unwrap();
@@ -91,15 +94,39 @@ fn renders_at_s1_and_s2(n: usize) {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
+                if narrow {
+                    continue;
+                }
                 // with no project there is no Explorer card and no Agent card (the views spec)
                 // a split centre has one card more
-                let shown = if name.starts_with("file-dock-focus") {
+                let shown = if [
+                    "file-dock-focus",
+                    "file-composing",
+                    "file-cursors",
+                    "file-changed",
+                    "file-names",
+                    "file-narrow",
+                ]
+                .iter()
+                .any(|p| name.starts_with(p))
+                {
                     4
                 } else if ["explorer", "file", "goto-line"]
                     .iter()
                     .any(|p| name.starts_with(p))
                 {
                     3
+                } else if name.starts_with("clipboard")
+                    && ![
+                        "clipboard-empty",
+                        "clipboard-on",
+                        "clipboard-alone",
+                        "clipboard-low",
+                    ]
+                    .iter()
+                    .any(|p| name.starts_with(p))
+                {
+                    2
                 } else {
                     1
                 };
@@ -108,7 +135,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 let g = 6 * m;
                 let at = |i: usize, k: &str| cards[i][k].as_i64().unwrap();
                 assert_eq!(at(0, "x"), g);
-                if shown > 1 {
+                if shown > 2 {
                     assert_eq!(at(0, "w"), 248 * m);
                 }
                 for i in 1..shown {
@@ -116,7 +143,9 @@ fn renders_at_s1_and_s2(n: usize) {
                 }
                 assert_eq!(at(shown - 1, "x") + at(shown - 1, "w") + g, 1440 * m);
                 assert_eq!(at(0, "y"), 38 * m, "below the title row");
-                assert_eq!(at(0, "y") + at(0, "h"), (900 - 24) * m);
+                // the low Clipboard is below the file
+                let low = usize::from(name.starts_with("clipboard-low"));
+                assert_eq!(at(low, "y") + at(low, "h"), (900 - 24) * m);
             }
         }
     })
@@ -200,6 +229,31 @@ fn the_scenes_of_a_files_states_show_them() {
                 "You do not have permission to read this file.",
             ),
             ("file-deleted-hc", "lib.rs was deleted"),
+            ("file-unsaved-dark", "Not saved"),
+            ("file-window-closed-dark", "Open them"),
+            (
+                "file-next-start-dark",
+                "Your text from the last time is back.",
+            ),
+            (
+                "file-notsaved-light",
+                "Not saved: the file changed. Choose in the strip above.",
+            ),
+            (
+                "file-notsaved-narrow-light",
+                "Not saved: the file changed. Choose in the strip above.",
+            ),
+            (
+                "file-unkept-narrow-light",
+                "Your unsaved text is not protected",
+            ),
+            ("file-whole-dark", "The two texts cannot be joined."),
+            ("file-whole-long-dark", "would replace the whole file"),
+            ("file-narrow-dark", "would replace the whole file"),
+            ("file-nottext-dark", "would replace the whole file"),
+            ("file-whole-dark", "removes the red lines from the file"),
+            ("file-undone-dark", "Nothing to undo"),
+            ("file-damaged-dark", "Copy the path"),
         ] {
             let facts = render(b, name, 1, None).unwrap().facts;
             // a notice is a document of its own, over the window's
@@ -286,7 +340,7 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
         let s = a.scene.unwrap();
         assert_eq!(
             (s.name.as_str(), s.scale, s.theme),
-            ("window-dark", 2, None)
+            ("window-dark", "2", None)
         );
         assert!(
             Args::parse(os(&["scene", "--out", "x"])).is_err(),
@@ -298,12 +352,16 @@ fn the_command_line_knows_scene_and_refuses_the_rest() {
         );
         assert!(Args::parse(os(&["scene", "a", "--out", "x", "--scale", "3"])).is_err());
         assert!(render(b, "no-such-scene", 1, None).is_err());
+        assert!(render(b, "no-such-dark", 1, None).is_err());
+        // a scene is there in the other themes too
+        let other = render(b, "clipboard-nohit-hc", 1, None).unwrap();
+        assert_eq!(other.facts["theme"], "high-contrast");
     })
     .unwrap();
 }
 
 /// The made-up scenes: what they show is set by hand.
-const MADE: [&str; 19] = [
+const MADE: [&str; 24] = [
     "start-ready",
     "start-light",
     "start-hc",
@@ -323,6 +381,11 @@ const MADE: [&str; 19] = [
     "explorer-paused",
     "explorer-more",
     "explorer-changed",
+    "clipboard-dark",
+    "clipboard-narrow-dark",
+    "clipboard-empty-light",
+    "clipboard-deleted-hc",
+    "clipboard-many-dark",
 ];
 
 /// A placed block of a scene's facts.
@@ -514,6 +577,177 @@ fn card(b: &saman::Blocking, name: &str, n: usize) -> (f64, f64, f64, f64) {
     let c = &facts["cards"][n];
     let v = |k: &str| c[k].as_f64().expect(k);
     (v("x"), v("y"), v("w"), v("h"))
+}
+
+/// The Clipboard beside a file: each part where the approved picture (`p1b`) has it, in a window of 1440 by 900.
+#[test]
+fn the_clipboard_has_its_parts_where_the_picture_has_them() {
+    saman::entry(|b| {
+        let name = "clipboard-dark";
+        let (x, _, w, _) = card(b, name, 1);
+        near("the tile's left edge", x, 702.0);
+        near("the tile's width", w, 732.0);
+        let all = boxes(b, name);
+        // the words, or the button that has them
+        let of = |words: &str| {
+            let found = all.iter().find(|x| x.text == words);
+            found.unwrap_or_else(|| panic!("no {words}"))
+        };
+        // the middle of a line of text
+        for (words, middle) in [
+            ("All projects", 129.5),
+            ("Pinned", 166.0),
+            ("licence header", 193.0),
+            ("Today", 272.0),
+            ("store_path", 325.0),
+            ("cargo nextest run -p skjal --no-fail-fast", 403.0),
+            ("Yesterday", 508.0),
+            ("Show the place", 810.0),
+            ("Paste into gateway.rs", 853.0),
+        ] {
+            let line = of(words);
+            near(words, line.y + line.h / 2.0, middle);
+        }
+        for (words, left) in [
+            ("licence header", 738.0),
+            ("2 lines", 1142.0),
+            ("Firefox", 1202.0),
+            ("Today", 716.0),
+        ] {
+            near(words, of(words).x, left);
+        }
+        // the height of a line of a heading, as its size of 12 px has it
+        assert_eq!((of("Pinned").h, of("Today").h), (16.0, 16.0));
+        let time = of("14:36");
+        near("the time's right edge", time.x + time.w, 1420.0);
+    })
+    .unwrap();
+}
+
+/// Each state of the Clipboard has its scene, and the scene shows the state.
+#[test]
+fn the_scenes_of_the_clipboard_show_their_states() {
+    saman::entry(|b| {
+        for (name, said) in [
+            ("clipboard-dark", "Deleted from gateway.rs, line 120"),
+            ("clipboard-narrow-dark", "Bring back"),
+            ("clipboard-narrow-dark", "Nothing new is kept now."),
+            ("clipboard-empty-light", "Nothing here yet"),
+            ("clipboard-empty-light", "On this desktop (GNOME)"),
+            ("clipboard-deleted-hc", "config.rs:88"),
+            ("clipboard-search-light", "retry_after(&headers)"),
+            ("clipboard-text-dark", "Deleted from gateway.rs, line 120"),
+            (
+                "clipboard-nohit-dark",
+                "No piece has \u{201c}ledgr\u{201d}.",
+            ),
+            ("clipboard-secret-dark", "Secret text \u{b7} not kept"),
+            ("clipboard-large-dark", "40 MB \u{b7} too large to keep"),
+            ("clipboard-asked-dark", "Not on the disk yet"),
+            ("clipboard-failed-dark", "Could not delete: "),
+            (
+                "clipboard-asks-dark",
+                "Delete \u{201c}licence header\u{201d}?",
+            ),
+            ("clipboard-full-dark", "the disk is full."),
+            (
+                "clipboard-other-dark",
+                "another drgnx has it. New pieces stay only until drgnx closes.",
+            ),
+            ("clipboard-alone-dark", "Copy"),
+            ("clipboard-many-dark", "let slot_999"),
+            ("clipboard-on-dark", "Nothing here yet"),
+            ("clipboard-nodeleted-dark", "Nothing deleted yet."),
+            (
+                "clipboard-newer-dark",
+                "a newer drgnx wrote it. New pieces stay only until drgnx closes.",
+            ),
+            ("clipboard-ignored-dark", "git ignores this file"),
+            ("clipboard-open-dark", "From outside"),
+            ("clipboard-open-dark", "Show the place"),
+            ("clipboard-medium-dark", "This project"),
+            (
+                "clipboard-deletednohit-dark",
+                "Deletions below 20 characters are not in this list.",
+            ),
+            ("clipboard-nocopied-dark", "Nothing copied yet."),
+            ("clipboard-nooutside-dark", "Nothing from outside yet."),
+            ("clipboard-nohere-dark", "Nothing from this project yet."),
+            (
+                "clipboard-undo-dark",
+                "Not deleted: this text is still in the undo steps of gateway.rs.",
+            ),
+            // the time of the picture, not of now
+            ("clipboard-undo-dark", "today 14:40"),
+            ("clipboard-long-dark", "24 lines"),
+            (
+                "clipboard-readonly-dark",
+                "You do not have the permission to write this file.",
+            ),
+            ("clipboard-name-dark", "Paste into reconnect-after-the"),
+            ("clipboard-rtl-dark", "\u{645}\u{631}\u{62d}\u{628}\u{627}"),
+            ("clipboard-here-dark", "All, this project"),
+            (
+                "clipboard-heredeleted-dark",
+                "Nothing deleted in this project yet.",
+            ),
+        ] {
+            let facts = render(b, name, 1, None).unwrap().facts;
+            let text = facts["text"].as_str().expect("the text");
+            assert!(text.contains(said), "{name}: {text}");
+        }
+        // the time of a piece is a text of its own, which is not cut
+        let all = boxes(b, "clipboard-text-dark");
+        let time = &all[text(&all, "\u{b7} today 14:31")];
+        let (x, _, w, _) = card(b, "clipboard-text-dark", 1);
+        assert!(time.w > 60.0 && time.x + time.w < x + w, "{time:?}");
+        let rows = |name: &str| render(b, name, 1, None).unwrap().facts["rows"].to_string();
+        let (first, last) = ("fn retry_after(", "Some(Duration::from_secs(");
+        let normal = rows("clipboard-dark");
+        assert_eq!(normal.matches(first).count(), 2, "{normal}");
+        assert_eq!(normal.matches(last).count(), 2, "{normal}");
+        // at the bottom of the pane the preview has only its first lines
+        let bottom = rows("clipboard-bottom-dark");
+        assert_eq!(bottom.matches(first).count(), 2, "{bottom}");
+        assert_eq!(bottom.matches(last).count(), 1, "{bottom}");
+        // a low tile has no text of the piece below its list
+        let low = rows("clipboard-low-dark");
+        assert_eq!(low.matches(first).count(), 1, "{low}");
+        // the text below the list has the colours of its language in each state, not only the file beside it
+        let dark = mot::Theme::builtin()
+            .into_iter()
+            .find(|t| t.name() == "dark")
+            .expect("the dark theme");
+        let keyword = dark.colour(mot::Token::Kw).to_argb();
+        // the pixels of the last card, row by row
+        let last_card = |name: &str| -> Vec<Vec<u32>> {
+            let r = render(b, name, 1, None).unwrap();
+            let cards = r.facts["cards"].as_array().expect("the cards");
+            let at = |k: &str| cards.last().expect("a card")[k].as_u64().expect(k) as usize;
+            let (x, y, w, h) = (at("x"), at("y"), at("w"), at("h"));
+            let wide = usize::try_from(r.size.0).expect("a width");
+            (y..y + h)
+                .map(|y| r.px[y * wide + x..][..w].to_vec())
+                .collect()
+        };
+        for name in [
+            "clipboard-dark",
+            "clipboard-full-dark",
+            "clipboard-alone-dark",
+        ] {
+            let found = last_card(name).iter().any(|row| row.contains(&keyword));
+            assert!(found, "{name}: the text has no colours");
+        }
+        // the text that has the keys shows its cursor, before the first key too: an upright line of 17 px
+        let ink = dark.colour(mot::Token::Fg).to_argb();
+        let card = last_card("clipboard-text-dark");
+        let line = |x: usize| {
+            card.windows(17)
+                .any(|rows| rows.iter().all(|row| row[x] == ink))
+        };
+        assert!((0..card[0].len()).any(line), "no cursor");
+    })
+    .unwrap();
 }
 
 /// The tab strip is 34 px high and its tabs, 30 px high, stand on its lower edge (the look's `.tabs`).

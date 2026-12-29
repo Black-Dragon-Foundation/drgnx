@@ -531,6 +531,14 @@ pub async fn present_async(path: impl AsRef<Path>) -> bool {
     exists_async(path).await.unwrap_or(false)
 }
 
+/// Whether this process may write the file at PATH, a link followed: the system's word, which knows the owner, the groups
+/// and a disk that is mounted read only.
+pub fn may_write(_b: &Blocking, path: impl AsRef<Path>) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    disk::gate(path.as_ref());
+    rustix::fs::access(path.as_ref(), rustix::fs::Access::WRITE_OK).is_ok()
+}
+
 /// Whether PATH is a folder, a link followed (`Path::is_dir`'s answer).
 pub fn is_dir(b: &Blocking, path: impl AsRef<Path>) -> bool {
     metadata(b, path).is_ok_and(|m| m.is_dir())

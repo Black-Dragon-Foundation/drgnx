@@ -32,7 +32,7 @@ impl Documents {
     ) -> Handled {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         if plain && ev.key == KeyCode::Named(Named::Tab) {
-            return if self.tab(window, ev.shift) {
+            return if self.walk_focus(window, ev.shift) {
                 Handled::Yes
             } else {
                 Handled::No
@@ -43,6 +43,18 @@ impl Documents {
             self.choose(window);
         }
         let focus = self.focused(window);
+        // Backspace in a list that gives its letters takes the last one off, and goes on in the field
+        if plain
+            && ev.key == KeyCode::Named(Named::Backspace)
+            && let Some(field) = focus.and_then(|b| self.field_of_list(b))
+            && self
+                .focused_field(e, window)
+                .is_some_and(|(_, text)| !text.is_empty())
+        {
+            self.choose_block(window, field);
+            self.field_key(b2, e, field, Named::Backspace);
+            return Handled::Yes;
+        }
         if let (Some(b), true, KeyCode::Named(k)) = (focus, plain, ev.key) {
             if self.list_key(e, b, k) || self.field_key(b2, e, b, k) {
                 return Handled::Yes;

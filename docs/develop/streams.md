@@ -57,7 +57,14 @@ number) and `End`. `End` is the last record of a segment: a rotation queues it b
 `End` is the live tail. `retire(taken)` works from the journal's newest `Saved` record: it keeps the segment that holds the
 save point's event and every later one, removes only segments before both the hub's position and that save point, and never
 the segment being written. With no save point it removes nothing. A reader that holds the file open and reads nothing never
-slows the writer. The hub's position comes from `StreamPort::taken(doc)`, asked on a save job's worker.
+slows the writer. The hub's position comes from its `streams/journal` answer.
+
+**What a record says beside the text.** A step says how it was made (`Made`: one byte with a fixed number, and the name of
+a command; a number that is not known is read as `Other`), the group of the steps that one command made in several files,
+the line of its main change, and for each of its texts whether that is a secret (`StepEdit::secret`). `Base`, `Saving` and
+`Whole` say the time and the git head (`Head`: the branch and the commit; none without git). A text that the disk brought is a
+`Disk` record (kind 12): only the changed parts, the hash of the file that it brings, and no person as its maker. A restart
+does not show it as not saved.
 
 **Compaction and redaction** write their new segment files under a temporary name (`events.NNNN.seg.new`), commit the
 store transaction (new seals, index, folded numbers), and only then rename and remove files. `Log::load` finishes a crash anywhere
@@ -65,8 +72,8 @@ in between: it keeps the new files if the committed seals check over their event
 processes the target's own stream last, so a repeat of the call finishes what a crash left, and it refuses a text shorter
 than 8 chars.
 
-`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journal folder, how far each
-document is taken and, for each
+`streams/journal {root, paths}` is the editor's door to what it cannot know alone: the journals' folder, how far each
+document of the project is taken and, for each
 path asked, **its document**: the trunk's own document when a tool made the file (with the ids of its text events now, the
 parents of the editor's next text event), else the editor's id `skra::doc_id_of(path)` (FNV-1a of the path bytes; `skjal` and
 the hub share it) with no parents, so the editor's first event is a create. The conformance step `journal` types as the
@@ -79,6 +86,13 @@ in the transaction of the first take that has a whole event of it; a damaged or 
 names a writer of another kind (an agent, a tool, the hub) is not taken: it keeps its file and place, and one notice
 tells the user. A run that only reads leaves nothing in the store.
 
+**Two persons' agents are two writers.** The id of any other writer is a hash of five things: the person, the hub, the
+kind, the name and the folder. Two persons can each have an agent with the same name in the same folder; with one id for
+both, a hub that has the text of one refuses the text of the other. The caller of `Store::writer` gives the last three; the
+store adds the person and the hub, so an agent cannot say whom it acts for. Both ids come from the public half of the key
+that signs the hub's seals: a hub has one key for its whole life, and it belongs to one person. They stand in the registry
+in `writers.machine`, behind the folder and the character U+001F, and `Store::writer_of` leaves them out. A row of an older
+version has only the folder: it still says who wrote its events, and no new event gets its id.
 **Intake skips what it cannot take, and says so.** A record that is whole but does not decode (`Journal::read_checked`)
 is skipped with a typed reason (`BadWhy::Undecodable`). An event whose parent the stream lacks waits (the parent can come
 later from another writer) while the other events are taken; the position stays before it, so the next pass reads it
@@ -91,6 +105,41 @@ commit puts one notice for the document in the outbox (`quarantine:<folder>:<doc
 on the bus. `Store::quarantined(root, doc)` reads the rows, and `Hooks::quarantined` is called once for each new row. A
 position that is past the end of its segment, or inside a frame (a power cut cut the file), restarts that segment at 0, and
 the store drops the events it has by id. A job that panics on the store's thread fails its own caller; the thread goes on.
+
+**Files that the hub keeps no text of.** Before the intake takes anything of a journal, it asks what the file is
+(`Hooks::private`, the same function as `files/private`, [hub.md](hub.md), "Private files"), anew at each pass.
+
+- `denied` and `ignored`: it moves the position past the events and puts no event into a stream: the typing is in the
+  editor's journal until the save, and then in the file. One quarantine row (`BadWhy::Private`) says why, with no text;
+  it is no loss and raises no notice. A `journal_base` row with the same reason (`spor::WITHHELD`) stands for the text.
+  The stream's text of the file is then never known (`Store::why_not_known`, the one place that decides it) until a
+  version of the file stands after the row: a `Base` or a take of the disk, from a time when the file was normal. The
+  row's `unsaved` says only if the file on the disk is the full truth. While it is, a take of the disk is that version
+  (`Store::not_known_for_disk`). While it is not, the take is refused too, and a save brings the file's text in. Typing
+  that stands on such a row has no version and stays out, and it sets `unsaved`. A file that becomes private later
+  keeps what the stream had; nothing of it is removed. The store never prunes such a row while no version stands
+  after it; of those rows it keeps the newest one only, so typing does not make them grow.
+  After a change of `.gitignore` or of the deny list the stream's text does not come back by itself: open the file,
+  save it, or let an agent's take of the disk bring it. Until then it is "not known", and a new branch from the history
+  does not get the file.
+  While the disk has the full truth, a read of the stream's history says that drgnx keeps no history of the file, and
+  `streams/text` of a trunk answers from the file on the disk, unless the file, or the file that its links lead to, is
+  denied or secret. It keeps no copy.
+  A walk over all the files of a stream (`Store::walk`, the one place) leaves such a file out and does not fail. To
+  leave a file out is not to delete it or to empty it: a snapshot keeps the entry that the parent commit has, a
+  restore and a take of a commit do not change the file, a worktree keeps the file that it has, its check takes
+  nothing from it and does not put it back, and a materialise names it in `unknown`. The other walks write one log
+  line.
+- `not-known`, or nobody to ask: it takes nothing and does not move the position. A `journal_base` row
+  (`spor::UNASKED`) makes the unsaved text "not known", with the reason. The next typing, save or agent claim
+  asks again and drops the row, and so does a change of the deny list or a look at it that has an answer
+  again. There is no timer. An answer from git that comes again gives no event, so a view that only reads does not ask.
+  The row has segment `u32::MAX`, which no record has, so it never replaces the row of a record and it is the newest row
+  while it stands. It is no place in the journal: the readers of a row's place look only below the position of the store
+  (the `Base` that the events stand on) or at a record's own place, and the pass that has an answer drops the row before
+  it does either.
+The warning for a skipped record names the reason, the event and its length, never the text
+(`BadWhy::without_text`): a log is a copy that nobody removes. The typing of agents' tools does not ask this yet.
 
 **One event for each id.** The store drops an event that it has already, so a journal or a request can send it again. It
 first compares the content. Another event under an id that the stream holds is an error that names the writer and the
@@ -112,6 +161,44 @@ keeps an old floor as a run that is not exact.
 
 **One writer per journal.** `Journal::open` holds `flock` on `<doc dir>/lock`: a second process that opens the same
 journal gets `Conflict`.
+
+**When the journal cannot be written** (`skra::Trouble`: the disk is full, or another error). The segment that failed is left
+as it is, and it takes no more records. The next step or save tries to start a new segment, and no timer does. The first
+record of the new segment is `Whole` (kind 11): the text of the document as it is now, so that a restart does not need the
+records that were lost. Until then typing goes on in memory, a save writes the file as always, and `Document::trouble` says
+that the text is not protected.
+
+**What stays after a save.** The file has the text, so the journal needs its old segments no more. What it may keep depends
+on the file (`Journal::settle`, `Keep`):
+
+- `Text`, a normal file: the segments that the hub has not read stay, the segment that holds the event of the newest save
+  point, the segment that is written, and typed text that was set aside. The text of a small file is written again at each
+  save. That of a large one is not: up to 32 small segments stay then (`SAVES_WITH_NO_TEXT`), and the next save drops them.
+- `Nothing`, a private file: the journal holds none of the file's text. The next segment names the file and the hash of
+  its text (`Base`) and the event numbers. That goes to the disk first, then all older segments go, also those that the
+  hub has not read. A crash between the two leaves more text, never less. The first step after it writes the text of the
+  base again, on the journal's own thread, and the next save removes it. So the hub's stream has none of the typing in such
+  a file that it did not read before the save. Typed text that was set aside stays: it is nowhere else.
+- `NotKnown`: nothing is removed.
+
+`Journal::forget_left` does the same for a journal that nobody has open. Each file that was edited once keeps one small
+folder with its lock. Who knows which file is private is in [the documents](documents.md).
+
+**One place for a file.** The journal of a file is in one folder for each user, whichever project opened the file
+(`runstav::paths::file_journals_in`). So two projects, or two programs, cannot have two journals of one file.
+
+**Whose text a journal is.** Each journal names its file (`Journal::file_of`: the first `Base`, `Text` or `Whole` that has a
+path). The hub takes a journal for an open project when the file is in that project's checkout and not in another
+checkout below it (`laekr::streams::journals::is_of`). A journal that names no file is of no project, and nobody gets its
+text. `Service::unsaved_texts` reads the same folder, so an agent's search and commit see what the editor has not saved. It
+reads the journals only, never a stream: what it gives is the whole text that the editor shows (`skra::Unsaved::draft`).
+It asks at each call what the files are (`Hooks::private`), after it has read the journals. A file that is denied, ignored
+or not known gives no text, only its name and the reason.
+
+**Kept texts.** A text that the user did not save and that left its window is a file of its own, `kept/<id>.text` beside the
+journals (`skra::KeptText`): the file's path, the git head, why and when, how many lines are different, the text that it was
+made on, and the text. It is on the disk before its document lets go of it. A list reads only the first frame of each file. A
+text that is back in its document gets the ending `.back` and is in no list. Nothing deletes a kept text.
 
 ## Checkpoints and the open path
 

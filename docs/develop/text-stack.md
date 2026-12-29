@@ -25,13 +25,15 @@ no settings store, no hub wire and no view crate: the layer rows in `standards.t
    (Noto Color Emoji's CBDT) is scaled once to the run's size by `glitnir::atlas::scale_strike`. A COLRv1 glyph is painted
    by `colr`: skrifa walks the paint graph and a small scanline rasteriser paints transforms, clips, solid, linear, radial
    and sweep fills, and layers (the Porter-Duff modes, multiply and screen; other blend modes composite as source-over).
+   In an italic role, a font that has no italic letters (most Chinese and Hebrew ones) is drawn slanted by 12 degrees.
 
 ## Fonts are a value, and a change is a generation
 
 `FontSettings` holds a `RoleFont` (family, size in logical px, weight, italic, line height) for each `Role`: `Ui`,
-`UiStrong`, `UiItalic`, `Code`, `SmallCode`, `Heading`, `Caption`, `Title`. The editor maps its settings into it
-(`font.<role>.family` and the rest, read by `app/src/fonts.rs`, the one place that does) and calls `Fonts::apply` when a
-setting changes.
+`UiStrong`, `UiItalic`, `Code`, `SmallCode`, `ListCode`, `Compare`, `Heading`, `Caption`, `Title` and the rest of
+`Role::ALL`. The editor maps its settings into it (`font.<role>.family` and the rest, read by `app/src/fonts.rs`, the one
+place that does) and calls `Fonts::apply` when a setting changes. `CodeItalic` and `ListCodeItalic` have no settings: they
+are `Code` and `ListCode` in italic.
 
 `apply` with other settings gives generation + 1 and drops every list and open face. Every face gets a new id when it
 opens, from a process-wide counter, so a glyph key of an old generation finds no face and no atlas entry of the new one:

@@ -3,6 +3,7 @@
 
 use drgnx::chooser::Request;
 use drgnx::frame::{App, Changed, WindowAct};
+use drgnx::paste::{Clip, Pasted};
 use drgnx::run::Targets;
 use drgnx::turn::Desktop;
 use glitnir::geom::Rect;
@@ -11,9 +12,11 @@ use lykill::KeyEvent;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Weak, mpsc};
 
 use skel::event::{
-    ConfigureEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent, TextEv,
+    ConfigureEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, SelectionEv, ShellEvent,
+    TextEv,
 };
 use skel::ime::Cause;
 
@@ -135,6 +138,12 @@ struct Asked {
     acts: Vec<(u64, WindowAct)>,
     asked: Vec<Request>,
     copy_fails: bool,
+    /// The text on the clipboard, whether it has the mark of a secret, and whether the app put it there.
+    clip: Option<String>,
+    secret: bool,
+    ours: bool,
+    /// The next pastes ask a program that has not given its text yet.
+    slow: std::collections::VecDeque<(mpsc::Receiver<villa::Result<String>>, Arc<()>)>,
     /// The input method's texts the app has not taken, by their ids; the last id given out.
     composed: Vec<(u32, String)>,
     named: u32,
@@ -153,12 +162,50 @@ struct Recording;
 impl Desktop for Recording {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
         ASKED.with_borrow_mut(|r| r.acts.push((window, act.clone())));
-        if matches!(act, WindowAct::Copy(_) | WindowAct::CopyText(_))
+        if matches!(act, WindowAct::Copy(_) | WindowAct::CopyText { .. })
             && ASKED.with_borrow(|r| r.copy_fails)
         {
             return Err(villa::Error::refused("the clipboard is taken"));
         }
+        match act {
+            WindowAct::Copy(text) => put_on_clipboard(text, false, true),
+            WindowAct::CopyText { text, secret } => put_on_clipboard(text, *secret, true),
+            WindowAct::Uncopy if self.owns_clipboard() => {
+                ASKED.with_borrow_mut(|r| (r.clip, r.ours) = (None, false));
+            }
+            _ => {}
+        }
         Ok(())
+    }
+
+    fn paste(&mut self) -> villa::Result<Option<Pasted>> {
+        ASKED.with_borrow_mut(|r| {
+            if r.copy_fails {
+                return Err(villa::Error::refused("the clipboard is taken"));
+            }
+            if let Some((text, stop)) = r.slow.pop_front() {
+                return Ok(Some(Pasted {
+                    clip: Clip::Later {
+                        read: Box::new(move |b| {
+                            let gone = || Err(villa::Error::unavailable("its program closed"));
+                            saman::recv(b, &text).unwrap_or_else(|_| gone())
+                        }),
+                        stop: Box::new(stop),
+                    },
+                    secret: false,
+                    ours: false,
+                }));
+            }
+            Ok(r.clip.clone().map(|text| Pasted {
+                clip: Clip::Now(text),
+                secret: r.secret,
+                ours: r.ours,
+            }))
+        })
+    }
+
+    fn owns_clipboard(&mut self) -> bool {
+        ASKED.with_borrow(|r| r.ours)
     }
 
     fn choose(&mut self, request: Request) {
@@ -275,6 +322,64 @@ pub fn break_clipboard() {
     ASKED.with_borrow_mut(|r| r.copy_fails = true);
 }
 
+/// Another program puts TEXT on the clipboard.
+pub fn set_clipboard(text: &str) {
+    put_on_clipboard(text, false, false);
+}
+
+/// Another program puts TEXT on the clipboard, with the mark of a secret.
+pub fn set_secret_clipboard(text: &str) {
+    put_on_clipboard(text, true, false);
+}
+
+fn put_on_clipboard(text: &str, secret: bool, ours: bool) {
+    ASKED.with_borrow_mut(|r| {
+        r.clip = Some(text.to_owned());
+        (r.secret, r.ours) = (secret, ours);
+    });
+}
+
+/// A program that the next paste asks, and that gives its text when the test sends it.
+pub struct SlowClip {
+    pub give: mpsc::Sender<villa::Result<String>>,
+    asked: Weak<()>,
+}
+
+impl SlowClip {
+    /// Whether a paste still waits for the text.
+    pub fn wanted(&self) -> bool {
+        self.asked.strong_count() > 0
+    }
+}
+
+/// The clipboard has another offer, which does not say what it is: a new copy, or the old one again because a window got
+/// the keyboard. Then the turn of window ID.
+pub fn offer(app: &mut App, b: &saman::Blocking, id: u64) {
+    let ev = SelectionEv {
+        kind: skel::api::NHSHELL_SEL_CLIPBOARD,
+    };
+    app.step(Record::new(ShellEvent::Selection(ev), 0, 0))
+        .expect("the offer");
+    turn(app, b, id);
+}
+
+/// What is on the clipboard, and whether it has the mark of a secret.
+pub fn clipboard() -> Option<(String, bool)> {
+    ASKED.with_borrow(|r| r.clip.clone().map(|text| (text, r.secret)))
+}
+
+/// The next paste (after the ones that were made slow before) waits for its text.
+pub fn slow_clipboard() -> SlowClip {
+    let (give, text) = mpsc::channel();
+    let stop = Arc::new(());
+    let asked = Arc::downgrade(&stop);
+    ASKED.with_borrow_mut(|r| {
+        r.slow.push_back((text, stop));
+        r.ours = false;
+    });
+    SlowClip { give, asked }
+}
+
 /// The oldest file chooser request the desktop got and no test took.
 pub fn chooser() -> Option<Request> {
     ASKED.with_borrow_mut(|r| (!r.asked.is_empty()).then(|| r.asked.remove(0)))
@@ -314,6 +419,12 @@ pub fn key(app: &mut App, b: &saman::Blocking, id: u64, ev: KeyEvent) -> Changed
     }
     app.queue_key(id, ev);
     turn(app, b, id)
+}
+
+/// The compositor says that window ID is closed.
+pub fn step_close(app: &mut App, id: u64) -> Changed {
+    app.step(Record::new(ShellEvent::Close, id, 0))
+        .expect("the close")
 }
 
 /// The user types TEXT, one key at a time.

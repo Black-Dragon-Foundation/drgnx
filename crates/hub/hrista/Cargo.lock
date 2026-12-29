@@ -621,6 +621,7 @@ dependencies = [
  "spor",
  "stig",
  "stund",
+ "tracing",
  "villa",
 ]
 
@@ -1658,7 +1659,6 @@ dependencies = [
  "annall",
  "backtrace",
  "eitri",
- "gleipnir",
  "libc",
  "rustix",
  "saman",
@@ -6579,7 +6579,6 @@ dependencies = [
  "kall",
  "kanna",
  "las",
- "libc",
  "mimir",
  "norn",
  "regex",
@@ -6681,6 +6680,7 @@ dependencies = [
 name = "stund"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "rustix",
  "tokio",
 ]

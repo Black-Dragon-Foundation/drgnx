@@ -38,6 +38,40 @@ pub fn day(secs: u64) -> String {
     format!("{y:04}-{m:02}-{d:02}")
 }
 
+/// A time on the clock of this machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Local {
+    /// The civil day, as days since 1970-01-01 ([`civil_from_days`]).
+    pub day: i64,
+    /// The minute of that day, from 0.
+    pub minute: u32,
+}
+
+/// SECS since the Unix epoch in the time zone of this machine; in UTC when the system cannot say.
+pub fn local(secs: u64) -> Local {
+    let utc = Local {
+        day: (secs / 86_400) as i64,
+        minute: (secs % 86_400 / 60) as u32,
+    };
+    let Ok(t) = libc::time_t::try_from(secs) else {
+        return utc;
+    };
+    // SAFETY: `tm` is plain data, for which zeroed is a valid value; localtime_r writes only into it.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    // SAFETY: both pointers are to values of this frame, which live through the call.
+    if unsafe { libc::localtime_r(&t, &mut tm).is_null() } {
+        return utc;
+    }
+    Local {
+        day: days_from_civil(
+            i64::from(tm.tm_year) + 1900,
+            i64::from(tm.tm_mon) + 1,
+            i64::from(tm.tm_mday),
+        ),
+        minute: (tm.tm_hour * 60 + tm.tm_min) as u32,
+    }
+}
+
 /// SECS since the Unix epoch as `2026-11-06T00:00:00Z` (UTC, whole seconds).
 pub fn rfc3339(secs: u64) -> String {
     let rem = secs % 86_400;

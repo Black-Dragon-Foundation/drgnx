@@ -26,6 +26,8 @@ pub struct DisplayCfg {
     pub tab_width: u32,
     pub width: Lp,
     pub cell: Lp,
+    /// The empty place after a last newline is a line: text can be typed there. In a text that takes no typing it is none.
+    pub last_empty: bool,
 }
 
 /// A position in the display: a row, and a column counted in cells (a wide char is two, a tab up to its stop).
@@ -42,6 +44,18 @@ pub struct FoldSummary {
     pub hidden: u32,
     /// The char where the fold ends (the end of its last hidden line).
     pub to: usize,
+    /// The text of the last hidden line when it closes the block (`}`), with no blanks before it: it shows after the mark.
+    pub tail: String,
+    /// The char where the tail starts.
+    pub tail_from: usize,
+}
+
+impl FoldSummary {
+    /// The words of the fold's mark.
+    pub fn words(&self) -> String {
+        let lines = if self.hidden == 1 { "line" } else { "lines" };
+        format!("⋯ {} {lines}", self.hidden)
+    }
 }
 
 /// One row of the display.
@@ -52,11 +66,22 @@ pub struct DisplayLine {
     pub buffer_line: usize,
     /// The buffer chars the row shows (its slice, for a line cut to the window).
     pub chars: Range<usize>,
-    /// What is drawn: tabs expanded, the inlay in, the fold's summary at the end.
+    /// The text that is drawn: tabs expanded, the inlay in. A fold's mark is no part of it.
     pub text: String,
     pub fold: Option<FoldSummary>,
     /// The highlight spans of the text, as char indices into `text` (set by the layout).
     pub spans: Vec<(Range<usize>, mot::Token)>,
+}
+
+impl DisplayLine {
+    /// What the row says: its text, and after it the mark of its fold.
+    pub fn words(&self) -> String {
+        match &self.fold {
+            Some(f) if f.tail.is_empty() => format!("{} {}", self.text, f.words()),
+            Some(f) => format!("{} {} {}", self.text, f.words(), f.tail),
+            None => self.text.clone(),
+        }
+    }
 }
 
 /// The display of one buffer in one view.
@@ -64,8 +89,9 @@ pub struct DisplayMap {
     cfg: DisplayCfg,
     version: u64,
     wrap: bool,
-    /// The lines of the text: the empty one after a last newline is not a line.
+    /// The lines of the text, as [`DisplayCfg::last_empty`] says.
     nlines: usize,
+    /// The text ends with a newline, and the place after it is no line.
     ends_nl: bool,
     hides: Vec<Hid>,
     inlay: Option<(usize, String)>,
@@ -129,15 +155,20 @@ fn cut(text: &str, a: usize, b: usize) -> &str {
     &text[byte(a)..byte(b)]
 }
 
-/// Whether the text of BUF ends with a newline: the empty place after it is not a line.
-pub fn ends_with_newline(buf: &Buffer) -> bool {
+/// Whether the text of BUF ends with a newline.
+fn ends_with_newline(buf: &Buffer) -> bool {
     let len = buf.len_chars();
     len > 0 && buf.slice(len - 1..len) == "\n"
 }
 
-/// The lines of BUF, and whether its text ends with a newline.
-fn text_lines(buf: &Buffer) -> (usize, bool) {
-    let ends_nl = ends_with_newline(buf);
+/// How many lines BUF shows. With LAST_EMPTY the empty place after a last newline is one of them.
+pub fn shown_lines(buf: &Buffer, last_empty: bool) -> usize {
+    text_lines(buf, last_empty).0
+}
+
+/// The lines of BUF, and whether its text ends with a newline after which there is no line.
+fn text_lines(buf: &Buffer, last_empty: bool) -> (usize, bool) {
+    let ends_nl = !last_empty && ends_with_newline(buf);
     (buf.lines() - usize::from(ends_nl), ends_nl)
 }
 
@@ -160,6 +191,23 @@ impl DisplayMap {
         Ok(m)
     }
 
+    /// A copy that goes on from this one, for a copy of the text ([`Buffer::fork`]). It has no inlay.
+    pub fn fork(&self) -> DisplayMap {
+        DisplayMap {
+            cfg: self.cfg,
+            version: self.version,
+            wrap: self.wrap,
+            nlines: self.nlines,
+            ends_nl: self.ends_nl,
+            hides: self.hides.clone(),
+            inlay: None,
+            rows: self.rows.clone(),
+            prefix: self.prefix.clone(),
+            measured: self.measured,
+            copied: AtomicU64::new(self.copied()),
+        }
+    }
+
     /// Catches up with BUF and VIEW, changing only what their edits touched: with wrap off the lines the edits touched
     /// are the only ones measured, with wrap on one edit measures its lines and several measure them all.
     pub fn sync(&mut self, buf: &Buffer, view: &View) -> villa::Result<()> {
@@ -172,7 +220,7 @@ impl DisplayMap {
         let Some(edits) = edits else {
             return self.full(buf, view);
         };
-        let (n, ends_nl) = text_lines(buf);
+        let (n, ends_nl) = text_lines(buf, self.cfg.last_empty);
         let last = n - 1;
         if !wrap {
             for m in &edits {
@@ -210,7 +258,7 @@ impl DisplayMap {
     /// Everything again, from the text and the view.
     fn full(&mut self, buf: &Buffer, view: &View) -> villa::Result<()> {
         self.wrap = view.wrap == Wrap::Soft;
-        (self.nlines, self.ends_nl) = text_lines(buf);
+        (self.nlines, self.ends_nl) = text_lines(buf, self.cfg.last_empty);
         self.hides = folds::merge(buf, &view.folds.ranges(buf)?, self.nlines);
         self.rows = if self.wrap {
             let rows: Vec<u32> = (0..self.nlines).map(|l| self.measure(buf, l)).collect();
@@ -323,8 +371,36 @@ impl DisplayMap {
         }
     }
 
+    /// The row that shows the char CHAR; none when it is in the hidden lines of a fold.
+    pub fn row_of_char(&self, buf: &Buffer, char: usize) -> Option<u64> {
+        let line = buf
+            .line_of_char(char.min(buf.len_chars()))
+            .min(self.nlines - 1);
+        if self.visible_line(line) != line {
+            return None;
+        }
+        // with no wrap a line is a row, and its text need not be read
+        Some(if self.wrap {
+            self.to_display(buf, char).row
+        } else {
+            self.row_of_line(line)
+        })
+    }
+
+    /// The start of the text of line LINE with no blanks before it, when it closes a block; and the char it starts at.
+    fn closing(&self, buf: &Buffer, line: usize) -> (usize, String) {
+        let r = buf.line_chars(line).unwrap_or(0..0);
+        let text = buf.slice(r.start..r.end.min(r.start + 2 * SLICE_MARGIN));
+        let body = text.trim_start();
+        let from = r.start + text.chars().count() - body.chars().count();
+        let closes = body.starts_with(['}', ')', ']']);
+        // a tab in it is one blank: a char of the tail is a char of the text
+        let tail = if closes { body.trim_end() } else { "" };
+        (from, tail.replace('\t', " "))
+    }
+
     /// The buffer line of row ROW, and which of the line's rows it is.
-    fn line_of_row(&self, row: u64) -> (usize, usize) {
+    pub fn line_of_row(&self, row: u64) -> (usize, usize) {
         let row = row.min(self.display_lines().saturating_sub(1));
         if self.wrap {
             let l = self
@@ -389,7 +465,7 @@ impl DisplayMap {
         folds::cover(&self.hides, line).is_some_and(|h| h.head == line)
     }
 
-    /// Row ROW, whole: its text with the tabs expanded, and a folded line with its summary.
+    /// Row ROW, whole: its text with the tabs expanded, and what a folded line says of its fold.
     pub fn line(&self, buf: &Buffer, row: u64) -> DisplayLine {
         let (line, sub) = self.line_of_row(row);
         self.build(buf, row, line, sub)
@@ -399,13 +475,14 @@ impl DisplayMap {
         let head = folds::cover(&self.hides, line).filter(|h| h.head == line);
         let sh = self.shown(buf, line, head.is_some());
         let (a, b) = sh.seg(sub);
-        let mut text = tabs::expand(cut(&sh.text, a, b), self.cfg.tab_width);
+        let text = tabs::expand(cut(&sh.text, a, b), self.cfg.tab_width);
         let fold = head.map(|h| {
-            let n = h.hidden();
-            text.push_str(&format!(" ⋯ {n} {}", if n == 1 { "line" } else { "lines" }));
+            let (tail_from, tail) = self.closing(buf, h.last);
             FoldSummary {
-                hidden: u32::try_from(n).unwrap_or(u32::MAX),
+                hidden: u32::try_from(h.hidden()).unwrap_or(u32::MAX),
                 to: h.to,
+                tail,
+                tail_from,
             }
         });
         DisplayLine {
@@ -538,6 +615,51 @@ impl DisplayMap {
             d += g.chars().count();
         }
         (None, acc)
+    }
+
+    /// The chars of row ROW in the columns LO..HI, counted in cells in the order of the text: a character is in when half
+    /// of it or more is. None when the text of the row ends before LO, or at it. With no width it is the place at LO, and
+    /// a row whose text comes to LO has it.
+    pub fn chars_in(&self, buf: &Buffer, row: u64, lo: u32, hi: u32) -> Option<Range<usize>> {
+        let (line, sub) = self.line_of_row(row);
+        let r = buf.line_chars(line)?;
+        let (a, b) = if self.wrap && !self.is_head(line) {
+            let sh = self.shown(buf, line, false);
+            let (a, b) = sh.seg(sub);
+            (sh.to_line(a), sh.to_line(b))
+        } else {
+            (0, r.len().min(hi as usize + SLICE_MARGIN))
+        };
+        let text = self.copy(buf, r.start + a..r.start + b);
+        let text = text.strip_suffix('\r').unwrap_or(&text);
+        let (mut acc, mut at) = (0u32, r.start + a);
+        let mut found: Option<Range<usize>> = None;
+        for g in text.graphemes(true) {
+            let w = if g == "\t" {
+                tabs::tab_cells(acc, self.cfg.tab_width)
+            } else {
+                tabs::width(g)
+            };
+            let end = at + g.chars().count();
+            if lo == hi {
+                if 2 * lo.saturating_sub(acc) < w {
+                    return Some(at..at);
+                }
+            } else {
+                if acc >= hi {
+                    break;
+                }
+                if 2 * hi.min(acc + w).saturating_sub(lo.max(acc)) >= w {
+                    found = Some(found.map_or(at, |f| f.start)..end);
+                }
+            }
+            acc += w;
+            at = end;
+        }
+        if lo == hi {
+            return (acc >= lo).then_some(at..at);
+        }
+        found
     }
 
     /// Shows TEXT before the char AT, in its line: the preedit of an input method. It maps no buffer char, and it does

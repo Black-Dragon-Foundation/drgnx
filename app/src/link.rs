@@ -18,8 +18,33 @@ pub enum Msg {
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.
     Index(Box<crate::index::View>),
-    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the next frame lands its result.
+    /// A save on the work pool finished (`mynd::Documents::on_save_done`): the UI thread lands its result.
     Saved,
+    /// A journal cannot be written, or can be again (`skjal::SeqSpace::on_trouble`): the texts say which.
+    Trouble,
+    /// The journals were read when the project at ROOT opened (`app::unsaved`): what they keep of its files.
+    Unsaved {
+        root: std::path::PathBuf,
+        found: skjal::Kept,
+    },
+    /// The hub said which files are private (`app::private`): their journals keep nothing of what is saved.
+    Private(Box<crate::private::Answered>),
+    /// The file PATH is closed, and its journal, which has more than it needs, is let go.
+    Closed(std::path::PathBuf),
+    /// The journal of an open text was cleaned (`app::private`), and this is what its folder has now.
+    Probed(skra::DocId, Option<skra::Probe>),
+    /// The hub said which files are private whose text was copied (`app::clipboard::copies`).
+    Copied(Box<crate::private::Answered>),
+    /// The read of this number of what another program has on the clipboard ended (`app::clipboard::copies`).
+    Offered(u64),
+    /// The read of the clipboard for the paste of this number ended (`app::paste`): the paste has the text, or why not.
+    Pasted(u64),
+    /// The look of this number through a large file ended (`app::matches`).
+    Matched(u64),
+    /// The log of the clipboard's pieces answered (`app::clipboard`): the list has what it says now.
+    Pieces,
+    /// A thread of a Clipboard view has its rows or its text (`app::clipboard::view`).
+    Clipboard,
     /// The list of notices changed, on any thread (`tidindi::Notices::waking`): the run loop wakes, and `App::due` says which
     /// windows draw.
     Notice,

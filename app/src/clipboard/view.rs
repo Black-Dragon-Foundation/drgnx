@@ -1,0 +1,1155 @@
+//! The Clipboard views: one for each window that has it open. [`Views`] keeps what the user chose in each (the search, the
+//! filter, the selected row), and [`App::sync_clipboard`] brings what it draws to the pieces, the deletions and the target
+//! of now. It runs at the end of each turn, so it needs no timer and no event of its own, and with no view open it does
+//! nothing.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
+
+use mynd::Obj;
+use mynd::view::{TextPos, ViewModel};
+use saman::Cancel;
+use skjal::{Document, LanguageId};
+use skra::DocId;
+use skra::pieces::{NoDisk, Origin};
+use smidja::TabId;
+use tafl::{AnyObj, Engine, SlabId, Splice};
+use vefr::Bias;
+
+use super::owner::{Act, now_ms};
+use super::page::{self, Core, Mark, Page, PieceRow};
+use super::rows::{self, Filter, Here, Kind, Question, Row, RowId};
+use super::target::Target;
+use crate::frame::App;
+use crate::link::Msg;
+use crate::models::Keep;
+
+/// A search through more bytes than this runs on a thread of its own.
+const SEARCH_HERE: usize = 256 << 10;
+/// A text of more bytes than this is read into its view on a thread of its own, and only its first part is marked.
+const TEXT_HERE: usize = 1 << 20;
+/// So many places of the words are marked in the text of the piece, and in a row.
+const MARKS: usize = 1000;
+const ROW_MARKS: usize = 100;
+/// So many lines of the text show below the list.
+const LINES: usize = 10;
+/// An origin of more characters is cut where there are no columns.
+const LONG: usize = 18;
+
+/// What a thread of a view found.
+enum Came {
+    Rows(Vec<Row>),
+    Text(Box<Document>),
+}
+
+/// The tab, the number of the search or the text, and what came.
+type Find = (u64, u64, Came);
+
+/// A search that runs.
+struct Waits {
+    number: u64,
+    cancel: Cancel,
+    /// The user asked it, so its first row is selected.
+    first: bool,
+}
+
+impl Drop for Waits {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// What a button or a row asks: its command, its object, and which press in a row it was.
+pub(super) struct Press {
+    pub os: u64,
+    pub id: String,
+    pub arg: Option<AnyObj>,
+    pub count: u32,
+}
+
+/// The deletions of an open text, as they were at its version.
+struct Texts {
+    version: u64,
+    /// The project and the file.
+    place: (PathBuf, PathBuf),
+    rows: Vec<Row>,
+}
+
+pub(crate) struct Views {
+    /// By the tab.
+    pub(super) open: BTreeMap<u64, View>,
+    /// The models of the closed views, and of the rows and the marks that no view shows.
+    spare: Vec<Core>,
+    spare_rows: Vec<Obj<PieceRow>>,
+    spare_marks: Vec<Obj<Mark>>,
+    slab: Option<SlabId>,
+    texts: BTreeMap<DocId, Texts>,
+    /// Another number after each change of `texts`.
+    deletions: u64,
+    /// The texts of each window that had the keys, the last one last ([`super::target`]).
+    pub(super) targets: BTreeMap<u64, Vec<TabId>>,
+    pub(super) presses: VecDeque<Press>,
+    came: (mpsc::Sender<Find>, mpsc::Receiver<Find>),
+    /// The last number that a search or a text has.
+    last: u64,
+    /// The tab whose text shows a place once it is read, the line, and the text that was there.
+    pub(super) place: Option<(TabId, usize, Option<Arc<str>>)>,
+    /// The name of the desktop; empty when it says none.
+    pub(crate) desktop: String,
+}
+
+impl Default for Views {
+    fn default() -> Views {
+        Views {
+            open: BTreeMap::new(),
+            spare: Vec::new(),
+            spare_rows: Vec::new(),
+            spare_marks: Vec::new(),
+            slab: None,
+            texts: BTreeMap::new(),
+            deletions: 0,
+            targets: BTreeMap::new(),
+            presses: VecDeque::new(),
+            came: mpsc::channel(),
+            last: 0,
+            place: None,
+            desktop: stig::var(stig::DESKTOP_VAR)
+                .and_then(|names| names.rsplit(':').next().map(str::to_owned))
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// One view.
+pub(super) struct View {
+    pub os: u64,
+    pub core: Core,
+    pub filter: Filter,
+    /// Only the project of the window.
+    pub here: bool,
+    /// The user did nothing in it yet, and the text of another program is perhaps still read: the newest row is selected.
+    pub opened: bool,
+    /// Its tab is the one that the window works in.
+    front: bool,
+    pub filters_open: bool,
+    pub text_open: bool,
+    pub more_open: bool,
+    /// The pinned row that the user is asked about before it goes.
+    pub asks: Option<RowId>,
+    /// The user pressed Enter while a search ran; true when the keys stay.
+    pub enter: Option<bool>,
+    /// What the user has to know now; the next key ends it.
+    pub line: String,
+    /// The selected row, and where it was: when it goes, the row that comes to its place is selected.
+    pub picked: Option<RowId>,
+    at: usize,
+    /// The list has to show the selection of `picked`.
+    pub select: bool,
+    /// All rows, and those that the question has.
+    all: Vec<Row>,
+    listed: Vec<Row>,
+    /// What `all` was made from.
+    seen: Option<(u64, u64, Here)>,
+    /// What `listed` answers; with `waits`, what it will answer.
+    asked: Option<Question>,
+    waits: Option<Waits>,
+    /// `listed` is not drawn yet.
+    stale: bool,
+    /// The objects of `listed`, each with the number of its row.
+    own: Vec<(u64, Obj<PieceRow>)>,
+    /// The text of the piece that shows or is on its way, its document, and the number it waits for.
+    shown: Option<(RowId, Arc<str>)>,
+    doc: Option<DocId>,
+    text_no: u64,
+    text_waits: Option<u64>,
+    /// The words that are marked in the text, and the marks.
+    marked: Vec<String>,
+    marks: Vec<Obj<Mark>>,
+    /// The text that shows in the target as a preview.
+    preview: Option<(Obj<ViewModel>, Arc<str>)>,
+    said: String,
+    /// An act said something in this turn, which the preview after it does not talk over.
+    spoke: bool,
+    drawn: Page,
+}
+
+fn blank_row() -> PieceRow {
+    PieceRow {
+        heading: String::new(),
+        icon: "copy",
+        named: false,
+        gone: false,
+        text: String::new(),
+        marks: Keep(Vec::new()),
+        lines: String::new(),
+        origin: String::new(),
+        long: false,
+        time: String::new(),
+        says: String::new(),
+    }
+}
+
+fn blank_page() -> Page {
+    Page {
+        empty: true,
+        none: String::new(),
+        none_more: String::new(),
+        filter: 0,
+        here: false,
+        strip: String::new(),
+        paused: false,
+        text_no: 0,
+        text_rows: 0,
+        line_high: 0,
+        first_line: 1,
+        from: String::new(),
+        place: false,
+        note: String::new(),
+        act: "Paste".to_owned(),
+        act_cmd: "clipboard.paste",
+        act_off: true,
+        delete_off: true,
+        asks: String::new(),
+        outside: false,
+        desktop: String::new(),
+        filters_open: false,
+        text_open: false,
+        more_open: false,
+        said: String::new(),
+        place_key: String::new(),
+        delete_key: String::new(),
+        back_key: String::new(),
+        when: String::new(),
+    }
+}
+
+impl View {
+    fn new(os: u64, core: Core) -> View {
+        View {
+            os,
+            core,
+            filter: Filter::All,
+            here: false,
+            opened: true,
+            front: false,
+            filters_open: false,
+            text_open: false,
+            more_open: false,
+            asks: None,
+            enter: None,
+            line: String::new(),
+            picked: None,
+            at: 0,
+            select: true,
+            all: Vec::new(),
+            listed: Vec::new(),
+            seen: None,
+            asked: None,
+            waits: None,
+            stale: true,
+            own: Vec::new(),
+            shown: None,
+            doc: None,
+            text_no: 0,
+            text_waits: None,
+            marked: Vec::new(),
+            marks: Vec::new(),
+            preview: None,
+            said: String::new(),
+            spoke: false,
+            drawn: blank_page(),
+        }
+    }
+
+    /// The selected row.
+    pub fn row(&self) -> Option<&Row> {
+        self.listed.get(self.at)
+    }
+
+    pub fn has_rows(&self) -> bool {
+        !self.listed.is_empty()
+    }
+
+    /// Whether the rows of the question are still looked for.
+    pub fn waits(&self) -> bool {
+        self.waits.is_some()
+    }
+
+    /// The row of the object IT.
+    pub fn row_of(&self, it: AnyObj) -> Option<RowId> {
+        self.listed.get(self.place_of(it)?).map(|r| r.id)
+    }
+
+    /// Where the row of the object IT is now: the rows can be other ones than those that are drawn.
+    fn place_of(&self, it: AnyObj) -> Option<usize> {
+        let it = it.downcast::<PieceRow>()?;
+        let at = self.own.iter().position(|(_, o)| *o == it)?;
+        let n = self.own[at].0;
+        if self.listed.get(at).is_some_and(|r| number(r.id) == n) {
+            return Some(at);
+        }
+        self.listed.iter().position(|r| number(r.id) == n)
+    }
+
+    /// A screen reader says WHAT, also when it is what it said last.
+    pub fn say(&mut self, what: String) {
+        let again = self.said == what;
+        self.said = if again { format!("{what} ") } else { what };
+        self.spoke = true;
+    }
+
+    /// The preview shows again at the next sync, at the cursors of then.
+    pub fn preview_again(&mut self) {
+        self.preview = None;
+    }
+
+    /// ID is the selected row.
+    fn pick(&mut self, id: Option<RowId>) {
+        if self.picked != id {
+            self.picked = id;
+            self.asks = None;
+            self.line.clear();
+        }
+    }
+
+    /// The list has ROWS now. The selected row stays the selected one, wherever it is now; FIRST: the first one is.
+    fn list(&mut self, rows: Vec<Row>, first: bool) {
+        self.listed = rows;
+        self.stale = true;
+        let picked = self.picked.filter(|_| !first);
+        let at = picked.and_then(|id| self.listed.iter().position(|r| r.id == id));
+        if let Some(at) = at {
+            self.at = at;
+            return;
+        }
+        let last = self.listed.len().saturating_sub(1);
+        self.at = if first { 0 } else { self.at.min(last) };
+        self.pick(self.row().map(|r| r.id));
+        self.select = true;
+    }
+}
+
+/// A stable number for a row: it keeps its object while it is in the list.
+fn number(id: RowId) -> u64 {
+    let mut h = DefaultHasher::new();
+    id.hash(&mut h);
+    h.finish()
+}
+
+/// The name of the file or the folder PATH.
+pub(super) fn name_of(path: &Path) -> String {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    name.to_string_lossy().into_owned()
+}
+
+/// The language that the name of the file PATH says.
+fn language(path: Option<&Path>) -> Option<&'static str> {
+    path.and_then(skald::builtin::language_of)
+}
+
+/// TEXT, a piece from the file PATH, as a document that no other one is: it has the number NO.
+fn made(no: u64, path: Option<&Path>, text: &str) -> Document {
+    let name = path.map_or_else(|| "text".to_owned(), name_of);
+    let place = Path::new("clipboard").join(no.to_string()).join(name);
+    let mut doc = Document::made(&place, text);
+    if let Some(l) = language(path) {
+        doc.language = LanguageId(l.to_owned());
+    }
+    doc
+}
+
+/// The places FOUND (bytes, in order) of TEXT in characters.
+fn in_chars(text: &str, found: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let (mut byte, mut chars) = (0, 0);
+    let mut to = |at: usize| {
+        chars += text[byte..at].chars().count();
+        byte = at;
+        chars
+    };
+    found.iter().map(|(a, z)| (to(*a), to(*z))).collect()
+}
+
+fn plural(n: usize, what: &str) -> String {
+    if n == 1 {
+        format!("1 {what}")
+    } else {
+        format!("{n} {what}s")
+    }
+}
+
+/// How many lines ROW has, in words.
+pub(super) fn lines_of(row: &Row) -> String {
+    plural(row.lines().unwrap_or(1), "line")
+}
+
+impl Views {
+    /// Models for a view: those of a closed one, or new ones.
+    fn core(&mut self, e: &mut Engine) -> Core {
+        if let Some(core) = self.spare.pop() {
+            return core;
+        }
+        let slab = *self.slab.get_or_insert_with(|| {
+            e.slab(tafl::InstanceKey {
+                doc: "clipboard".into(),
+                path: Arc::from(&[][..]),
+            })
+        });
+        let (rows, marks) = (e.list::<PieceRow>(), e.list::<Mark>());
+        Core {
+            page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
+            rows,
+            marks,
+            words: e.state(slab, String::new()),
+            text: Rc::new(Cell::new(None)),
+        }
+    }
+
+    /// The deletions of the open texts are from TIME_MS, for a picture that is the same at each time of the day.
+    pub(crate) fn hold_deletions_at(&mut self, time_ms: u64) {
+        for text in self.texts.values_mut() {
+            for row in &mut text.rows {
+                row.time_ms = time_ms;
+            }
+        }
+        self.deletions += 1;
+    }
+}
+
+impl App {
+    /// Tab TAB of window OS has the Clipboard view, in the document NAME.
+    pub(crate) fn bind_clipboard(&mut self, tab: u64, os: u64, name: &str) {
+        if let Some(v) = self.clip.open.get_mut(&tab) {
+            let from = std::mem::replace(&mut v.os, os);
+            if from != os {
+                v.seen = None;
+                self.pieces.take(Act::ViewClosed(from));
+            }
+            return;
+        }
+        let core = self.clip.core(&mut self.engine);
+        page::install(self.docs.documents(), name, tab, &core);
+        self.clip.open.insert(tab, View::new(os, core));
+    }
+
+    /// Tab TAB is gone, and its Clipboard view with it. What was deleted there cannot come back.
+    pub(crate) fn unbind_clipboard(&mut self, tab: u64) {
+        let Some(mut v) = self.clip.open.remove(&tab) else {
+            return;
+        };
+        self.end_clip_preview(&mut v);
+        self.close_piece(&mut v);
+        self.mark_text(&mut v, &[]);
+        v.listed.clear();
+        self.write_rows(&mut v, &Here::default(), &[]);
+        let (core, words) = (v.core.clone(), v.core.words);
+        self.engine.write(tafl::Origin::Model, |w| {
+            core.page.update(w, |m| *m = blank_page());
+            words.set(w, String::new());
+        });
+        self.pieces.take(Act::ViewClosed(v.os));
+        self.clip.spare.push(core);
+    }
+
+    /// Window OS closes: its Clipboard goes, and its targets.
+    pub(crate) fn close_clipboards(&mut self, os: u64) {
+        let open = self.clip.open.iter().filter(|(_, v)| v.os == os);
+        for tab in open.map(|(tab, _)| *tab).collect::<Vec<_>>() {
+            self.unbind_clipboard(tab);
+        }
+        self.clip.targets.remove(&os);
+    }
+
+    /// The tabs that have a Clipboard view.
+    pub(crate) fn clipboards(&self) -> Vec<u64> {
+        self.clip.open.keys().copied().collect()
+    }
+
+    /// The documents were made again: each view is installed in the new ones, and its text gets a view there.
+    pub(crate) fn clipboard_again(&mut self, name: impl Fn(u64) -> String) {
+        for (tab, v) in &mut self.clip.open {
+            v.core.text.set(None);
+            (v.shown, v.preview, v.select) = (None, None, true);
+            if let Some(doc) = v.doc.take() {
+                drop(self.docs.documents().close_text(doc));
+            }
+            page::install(self.docs.documents(), &name(*tab), *tab, &v.core);
+        }
+    }
+
+    /// Whether tab TAB has a Clipboard view.
+    pub(crate) fn is_clipboard(&self, tab: TabId) -> bool {
+        self.clip.open.contains_key(&tab.0)
+    }
+
+    /// The tab whose Clipboard view shows the text of its piece in view VIEW.
+    pub(crate) fn tab_of_piece(&self, view: Obj<ViewModel>) -> Option<TabId> {
+        let mut open = self.clip.open.iter();
+        open.find(|(_, v)| v.core.text.get() == Some(view))
+            .map(|(tab, _)| TabId(*tab))
+    }
+
+    /// The view of the text of the piece in tab TAB.
+    pub(crate) fn piece_view(&self, tab: TabId) -> Option<Obj<ViewModel>> {
+        self.clip.open.get(&tab.0)?.core.text.get()
+    }
+
+    /// The tab of the Clipboard view of window OS that takes the keys: the one that has the focus, or the one that the
+    /// window works in while the focus is nowhere.
+    pub(crate) fn clip_at(&self, os: u64) -> Option<u64> {
+        let mine = |(_, v): &(&u64, &View)| v.os == os;
+        let mut open = self.clip.open.iter().filter(mine);
+        let docs = self.docs.docs();
+        let nowhere = docs.focused(os).is_none() && docs.wanted_view(os).is_none();
+        let tab = if nowhere {
+            open.find(|(_, v)| v.front)
+        } else {
+            open.find(|(tab, v)| self.has_clip_keys(**tab, v))
+        };
+        tab.map(|(tab, _)| *tab)
+    }
+
+    /// Whether the keys of the view's window are in the view V of tab TAB.
+    pub(super) fn has_clip_keys(&self, tab: u64, v: &View) -> bool {
+        let docs = self.docs.docs();
+        let view = docs.keys_view(v.os);
+        if view.is_some() && view == v.core.text.get() {
+            return true;
+        }
+        let Some(b) = docs.focused(v.os) else {
+            return false;
+        };
+        let mine = [page::tag, page::list, page::alone, page::button];
+        docs.tag(b)
+            .is_some_and(|t| mine.iter().any(|f| f(tab) == t))
+            || docs
+                .focus_press(v.os)
+                .is_some_and(|(cmd, _)| cmd.0.starts_with("clipboard."))
+    }
+
+    /// The project of the window, and the day now.
+    fn clip_here(&self) -> Here {
+        Here {
+            project: self.project.as_ref().map(|p| p.root().to_path_buf()),
+            day: stund::local(now_ms() / 1000).day,
+        }
+    }
+
+    /// The project that a piece of the file PATH is from: a file outside the open project is of its folder.
+    pub(super) fn project_of(&self, path: &Path) -> PathBuf {
+        let root = self.project.as_ref().map(|p| p.root());
+        let root = root.filter(|r| path.starts_with(r));
+        root.or(path.parent()).unwrap_or(path).to_path_buf()
+    }
+
+    /// The deletions of the open texts, read again for each text that changed.
+    fn read_deletions(&mut self) {
+        let open = self.open_texts();
+        let before = self.clip.texts.len();
+        self.clip
+            .texts
+            .retain(|doc, _| open.iter().any(|(_, d)| d == doc));
+        let mut changed = self.clip.texts.len() != before;
+        for (path, id) in open {
+            let place = (self.project_of(&path), path);
+            let old = self.clip.texts.get(&id).filter(|o| o.place == place);
+            let read = self.docs.docs().text_doc(id, |d| {
+                let version = d.buffer().local_version();
+                if old.is_some_and(|o| o.version == version) {
+                    return None;
+                }
+                // the texts of a deletion that is known are not joined again
+                let same = |x: &skjal::Deletion<'_>| {
+                    let long = x.parts.iter().map(|p| p.len() + 1).sum::<usize>();
+                    let mut rows = old?.rows.iter();
+                    rows.find(|r| {
+                        r.id == RowId::Deletion(id, x.id)
+                            && r.time_ms == x.time_ms
+                            && r.text.len() + 1 == long
+                    })
+                };
+                let rows = d
+                    .deletions()
+                    .map(|x| match same(&x) {
+                        Some(row) => row.clone(),
+                        None => Row::deletion(id, &x, &place.0, &place.1),
+                    })
+                    .collect();
+                Some((version, rows))
+            });
+            if let Ok(Some((version, rows))) = read {
+                let texts = Texts {
+                    version,
+                    place,
+                    rows,
+                };
+                self.clip.texts.insert(id, texts);
+                changed = true;
+            }
+        }
+        self.clip.deletions += u64::from(changed);
+    }
+
+    /// Each Clipboard view shows what is so now; whether one of them changed.
+    pub(crate) fn sync_clipboard(&mut self, b: &saman::Blocking) -> bool {
+        let shown = self.show_place();
+        if self.clip.open.is_empty() {
+            // the texts can be large, and nobody reads them now
+            self.clip.texts.clear();
+            return shown;
+        }
+        self.read_deletions();
+        let mut changed = shown;
+        let tabs: Vec<u64> = self.clip.open.keys().copied().collect();
+        for tab in tabs {
+            let Some(mut v) = self.clip.open.remove(&tab) else {
+                continue;
+            };
+            changed |= self.sync_view(b, tab, &mut v);
+            let (os, keys) = (v.os, self.has_clip_keys(tab, &v));
+            v.front = self.current_tab(os) == Some(TabId(tab));
+            // the tab with the keys is the one that its window works in
+            let moves = keys && !v.front && self.docs.docs().wanted_view(os).is_none();
+            v.front |= moves;
+            self.clip.open.insert(tab, v);
+            if moves {
+                self.work_in_tab(os, TabId(tab));
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// The threads of the views have something: whether a row or a text came. An Enter that waited for the rows is a
+    /// press now.
+    pub(crate) fn take_clip_finds(&mut self) -> bool {
+        let mut some = false;
+        while let Ok((tab, number, came)) = self.clip.came.1.try_recv() {
+            let Some(v) = self.clip.open.get_mut(&tab) else {
+                continue;
+            };
+            match came {
+                Came::Rows(rows) => {
+                    let Some(w) = v.waits.take_if(|w| w.number == number) else {
+                        continue;
+                    };
+                    v.list(rows, w.first);
+                    if let Some(stay) = v.enter.take() {
+                        let id = if stay {
+                            "clipboard.paste-stay"
+                        } else {
+                            "clipboard.paste"
+                        };
+                        self.clip.presses.push_back(Press {
+                            os: v.os,
+                            id: id.to_owned(),
+                            arg: None,
+                            count: 1,
+                        });
+                    }
+                }
+                Came::Text(doc) => {
+                    if v.text_waits.take_if(|n| *n == number).is_none() {
+                        continue;
+                    }
+                    let Some(mut v) = self.clip.open.remove(&tab) else {
+                        continue;
+                    };
+                    self.show_piece(&mut v, *doc);
+                    self.clip.open.insert(tab, v);
+                }
+            }
+            some = true;
+        }
+        some
+    }
+
+    fn sync_view(&mut self, b: &saman::Blocking, tab: u64, v: &mut View) -> bool {
+        let group = page::tag(tab);
+        if !v.select {
+            let docs = self.docs.docs();
+            let on = docs.selected_item(&mut self.engine, v.os, &group);
+            if let Some(at) = on.and_then(|o| v.place_of(o)) {
+                v.at = at;
+                v.pick(v.row().map(|r| r.id));
+            }
+        }
+        let here = self.clip_here();
+        let seen = (self.pieces.revision(), self.clip.deletions, here.clone());
+        let fresh = v.seen.as_ref() != Some(&seen);
+        if fresh {
+            let deleted = self.clip.texts.values().flat_map(|t| t.rows.iter());
+            let deleted: Vec<Row> = deleted.cloned().collect();
+            v.all = rows::gather(&self.pieces, v.os, &deleted, &v.all);
+            v.seen = Some(seen);
+        }
+        let question = Question {
+            words: self.engine.peek(v.core.words),
+            filter: v.filter,
+            project: v.here.then(|| here.project.clone().unwrap_or_default()),
+        };
+        let new = v.asked.as_ref() != Some(&question);
+        if new || fresh {
+            self.look_through(tab, v, question, new);
+        }
+        v.opened &= self.copies.looks();
+        let words = v.asked.as_ref().map(Question::found_words);
+        let words = words.unwrap_or_default();
+        let mut changed = v.stale;
+        if v.stale {
+            // the list goes with its last row: what is typed next is a search
+            let docs = self.docs.documents();
+            let on = docs.focused(v.os).and_then(|b| docs.tag(b));
+            let listed = on.is_some_and(|t| t == page::list(tab) || t == page::alone(tab));
+            if v.listed.is_empty() && listed {
+                docs.focus_field(v.os, &group);
+            }
+            self.write_rows(v, &here, &words);
+        }
+        if std::mem::take(&mut v.select)
+            && let Some((_, o)) = v.own.get(v.at)
+        {
+            let docs = self.docs.documents();
+            docs.select_in_group(v.os, &group, o.key());
+            docs.reveal_selection(&mut self.engine, v.os, &group);
+            changed = true;
+        }
+        changed |= self.sync_piece(tab, v, &words);
+        let target = self.clip_target(v.os);
+        let keys = self.has_clip_keys(tab, v);
+        changed |= self.sync_preview(v, target.as_ref().filter(|_| keys));
+        v.spoke = false;
+        let page = self.page_of(b, v, &here, target.as_ref());
+        if page != v.drawn {
+            v.drawn = page.clone();
+            let obj = v.core.page;
+            self.engine
+                .write(tafl::Origin::Model, |w| obj.update(w, |m| *m = page));
+            changed = true;
+        }
+        changed
+    }
+
+    /// The rows that QUESTION has come into the list, at once or from a thread; NEW: the user asked it just now.
+    fn look_through(&mut self, tab: u64, v: &mut View, question: Question, new: bool) {
+        let first = new || v.opened || v.waits.as_ref().is_some_and(|w| w.first);
+        v.waits = None;
+        v.asked = Some(question.clone());
+        let bytes: usize = v.all.iter().map(|r| r.text.len()).sum();
+        if question.searches() && bytes > SEARCH_HERE {
+            self.clip.last += 1;
+            let (number, cancel) = (self.clip.last, Cancel::new());
+            let (tx, post) = (self.clip.came.0.clone(), self.post.clone());
+            let (all, asked, stop) = (v.all.clone(), question.clone(), cancel.clone());
+            let started = saman::spawn_thread("app:clipboard-search", move |_| {
+                if let Some(found) = asked.pick(&all, &stop)
+                    && tx.send((tab, number, Came::Rows(found))).is_ok()
+                {
+                    post.send(Msg::Clipboard);
+                }
+            });
+            match started {
+                Ok(_) => {
+                    v.waits = Some(Waits {
+                        number,
+                        cancel,
+                        first,
+                    });
+                    return;
+                }
+                Err(e) => tracing::error!("the search of the clipboard has no thread: {e}"),
+            }
+        }
+        if let Some(found) = question.pick(&v.all, &Cancel::new()) {
+            v.list(found, first);
+        }
+    }
+
+    /// The list draws the rows of V.
+    fn write_rows(&mut self, v: &mut View, here: &Here, words: &[String]) {
+        v.stale = false;
+        let mut over = String::new();
+        let mut drawn = Vec::with_capacity(v.listed.len());
+        for row in &v.listed {
+            let heading = here.heading(row);
+            let first = heading != over;
+            if first {
+                over.clone_from(&heading);
+            }
+            let text = here.words(row);
+            let origin = here.origin(row);
+            let model = PieceRow {
+                heading: if first { heading } else { String::new() },
+                icon: match row.kind {
+                    _ if row.pinned => "pin",
+                    Kind::Copied => "copy",
+                    Kind::Cut => "scissors",
+                    Kind::Deleted => "delete",
+                    Kind::Gone => "trash-2",
+                    Kind::NotKept(_) => "info",
+                },
+                named: row.name.is_some() || !row.has_text(),
+                gone: row.kind == Kind::Gone,
+                marks: Keep(if row.has_text() {
+                    rows::hits(&text, words, ROW_MARKS)
+                } else {
+                    Vec::new()
+                }),
+                text,
+                lines: row.lines().map_or_else(String::new, |n| plural(n, "line")),
+                // a pinned row says its name, not where it is from
+                origin: if row.pinned {
+                    String::new()
+                } else {
+                    origin.clone()
+                },
+                long: !row.pinned && origin.chars().count() > LONG,
+                time: if row.pinned {
+                    String::new()
+                } else {
+                    rows::time(row)
+                },
+                says: here.says(row),
+            };
+            drawn.push((number(row.id), model));
+        }
+        let held: HashMap<u64, Obj<PieceRow>> = v.own.iter().copied().collect();
+        let (spare, list) = (&mut self.clip.spare_rows, v.core.rows);
+        let own = self.engine.write(tafl::Origin::Model, |w| {
+            let mut own = Vec::with_capacity(drawn.len());
+            for (n, model) in drawn {
+                let o = match held.get(&n).copied().or_else(|| spare.pop()) {
+                    Some(o) => {
+                        o.update(w, |m| *m = model);
+                        o
+                    }
+                    None => w.insert(model),
+                };
+                own.push((n, o));
+            }
+            crate::models::order(w, list, &v.own, &own);
+            // a text that is gone is in no model
+            let kept: HashSet<u64> = own.iter().map(|(n, _)| *n).collect();
+            for (_, o) in v.own.iter().filter(|(n, _)| !kept.contains(n)) {
+                o.update(w, |m| *m = blank_row());
+                spare.push(*o);
+            }
+            own
+        });
+        v.own = own;
+    }
+
+    /// The view of the text shows the text of the selected row, with the WORDS marked.
+    fn sync_piece(&mut self, tab: u64, v: &mut View, words: &[String]) -> bool {
+        let row = v.row().filter(|r| r.has_text());
+        let want = row.map(|r| (r.id, Arc::clone(&r.text)));
+        let path = row.and_then(|r| r.place().1.map(Path::to_path_buf));
+        let same = match (&v.shown, &want) {
+            (Some(a), Some(b)) => a.0 == b.0 && Arc::ptr_eq(&a.1, &b.1),
+            (None, None) => true,
+            _ => false,
+        };
+        if same {
+            let again = v.marked != words && v.doc.is_some();
+            if again {
+                self.mark_text(v, words);
+            }
+            return again;
+        }
+        self.close_piece(v);
+        v.marked = words.to_vec();
+        v.shown = want;
+        let Some((_, text)) = v.shown.clone() else {
+            return true;
+        };
+        self.clip.last += 1;
+        let no = self.clip.last;
+        if text.len() <= TEXT_HERE {
+            self.show_piece(v, made(no, path.as_deref(), &text));
+            return true;
+        }
+        let (tx, post) = (self.clip.came.0.clone(), self.post.clone());
+        let started = saman::spawn_thread("app:clipboard-text", move |_| {
+            let doc = Box::new(made(no, path.as_deref(), &text));
+            if tx.send((tab, no, Came::Text(doc))).is_ok() {
+                post.send(Msg::Clipboard);
+            }
+        });
+        match started {
+            Ok(_) => v.text_waits = Some(no),
+            Err(e) => tracing::error!("a text of the clipboard has no thread: {e}"),
+        }
+        true
+    }
+
+    /// DOC is the text that the view V shows.
+    fn show_piece(&mut self, v: &mut View, doc: Document) {
+        let docs = self.docs.documents();
+        let id = docs.open_text(doc);
+        match docs.open_view(&mut self.engine, id) {
+            Ok(view) => {
+                // its cursor is at the first character: it shows when the text gets the keys
+                let me = docs.user_writer();
+                let start = skjal::Sel { anchor: 0, head: 0 };
+                if let Err(e) = docs.set_cursors(&mut self.engine, view, me, &[start]) {
+                    tracing::warn!("the cursor of a text of the clipboard was not set: {e}");
+                }
+                self.clip.last += 1;
+                v.core.text.set(Some(view));
+                (v.doc, v.text_no) = (Some(id), self.clip.last);
+                let words = v.marked.clone();
+                self.mark_text(v, &words);
+            }
+            Err(e) => {
+                tracing::error!("a text of the clipboard has no view: {e}");
+                drop(docs.close_text(id));
+            }
+        }
+    }
+
+    /// The view V shows no text.
+    fn close_piece(&mut self, v: &mut View) {
+        (v.shown, v.text_waits, v.text_no) = (None, None, 0);
+        let docs = self.docs.documents();
+        if let Some(view) = v.core.text.take() {
+            docs.close_view(view);
+        }
+        let doc = v.doc.take().and_then(|doc| docs.close_text(doc));
+        if let Some(doc) = doc {
+            self.drop_later(Box::new(doc));
+        }
+    }
+
+    /// The places of WORDS in the text of V are marked, and the first one shows.
+    fn mark_text(&mut self, v: &mut View, words: &[String]) {
+        v.marked = words.to_vec();
+        let mut places = Vec::new();
+        let mut first = None;
+        if let (Some(doc), Some((_, text))) = (v.doc, &v.shown) {
+            let mut end = text.len().min(TEXT_HERE);
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            let part = &text[..end];
+            let found = rows::hits(part, words, MARKS);
+            first = found
+                .first()
+                .map(|(at, _)| part[..*at].matches('\n').count());
+            let found = in_chars(part, &found);
+            let read = self.docs.docs().text_doc(doc, |d| {
+                let b = d.buffer();
+                let mark = |(from, to): &(usize, usize)| Mark {
+                    from: TextPos(b.anchor(*from, Bias::Right)),
+                    to: TextPos(b.anchor(*to, Bias::Left)),
+                };
+                found.iter().map(mark).collect::<Vec<_>>()
+            });
+            places = read.unwrap_or_default();
+        }
+        let (spare, list) = (&mut self.clip.spare_marks, v.core.marks);
+        let own = &mut v.marks;
+        self.engine.write(tafl::Origin::Model, |w| {
+            let gone = own.split_off(own.len().min(places.len()));
+            if !gone.is_empty() {
+                let keys = gone.iter().map(|o| o.key()).collect();
+                list.splice(w, Splice::Remove { keys });
+                spare.extend(gone);
+            }
+            let mut places = places.into_iter();
+            for (o, place) in own.iter().zip(places.by_ref()) {
+                o.update(w, |m| *m = place);
+            }
+            let after = own.last().map(|o| o.key());
+            let more: Vec<Obj<Mark>> = places
+                .map(|place| match spare.pop() {
+                    Some(o) => {
+                        o.update(w, |m| *m = place);
+                        o
+                    }
+                    None => w.insert(place),
+                })
+                .collect();
+            if !more.is_empty() {
+                let items = more.iter().map(|o| o.model_ref()).collect();
+                list.splice(w, Splice::Insert { after, items });
+                own.extend(more);
+            }
+        });
+        if let (Some(line), Some(view)) = (first, v.core.text.get()) {
+            let docs = self.docs.documents();
+            docs.goto_line(&mut self.engine, view, line, 0);
+        }
+    }
+
+    /// The TARGET (none: the keys are not in the view) shows the text of the selected row as a paste would put it there.
+    fn sync_preview(&mut self, v: &mut View, target: Option<&Target>) -> bool {
+        let target = target.filter(|t| t.shows && t.off.is_none());
+        let row = v.row().filter(|r| r.has_text()).cloned();
+        let Some((t, row)) = target.zip(row) else {
+            return self.end_clip_preview(v);
+        };
+        let same = |(view, text): &(Obj<ViewModel>, Arc<str>)| {
+            *view == t.view && Arc::ptr_eq(text, &row.text)
+        };
+        if v.preview.as_ref().is_some_and(same) {
+            return false;
+        }
+        if v.preview.as_ref().is_some_and(|(view, _)| *view != t.view) {
+            self.end_clip_preview(v);
+        }
+        let parts = row.part_texts();
+        let language = language(row.place().1).unwrap_or("text");
+        let docs = self.docs.documents();
+        let text = (&*row.text, parts.as_deref());
+        let done = docs.show_preview(&mut self.engine, t.view, text, language);
+        // one that failed is not tried again at each turn
+        v.preview = Some((t.view, Arc::clone(&row.text)));
+        match done {
+            Ok(()) if !v.spoke => {
+                let line = docs.view_cursor(t.view).map_or(1, |(line, _)| line + 1);
+                v.say(format!("Shown in {}, line {line}, not pasted yet.", t.name));
+            }
+            Ok(()) => {}
+            Err(e) => tracing::debug!("a piece has no preview: {e}"),
+        }
+        true
+    }
+
+    /// The preview of V ends; whether there was one.
+    pub(super) fn end_clip_preview(&mut self, v: &mut View) -> bool {
+        let Some((view, _)) = v.preview.take() else {
+            return false;
+        };
+        self.docs.documents().end_preview(&mut self.engine, view);
+        true
+    }
+
+    /// [`App::end_clip_preview`] of the view of tab TAB.
+    pub(super) fn end_preview_of(&mut self, tab: u64) {
+        let v = self.clip.open.get_mut(&tab);
+        if let Some((view, _)) = v.and_then(|v| v.preview.take()) {
+            self.docs.documents().end_preview(&mut self.engine, view);
+        }
+    }
+
+    /// What the view V shows beside its rows.
+    fn page_of(&self, b: &saman::Blocking, v: &View, here: &Here, target: Option<&Target>) -> Page {
+        let scale = self.scale_of(v.os);
+        let line = self.fonts.metrics(b, stafr::Role::Code, &scale).line_height;
+        let row = v.row();
+        let kind = row.map(|r| r.kind);
+        let text = row.filter(|r| r.has_text());
+        let paste = |t: &Target| format!("Paste into {}", t.name);
+        let (act, act_cmd, act_off) = match (kind, target) {
+            (Some(Kind::Gone), _) => ("Bring back".to_owned(), "clipboard.bring-back", false),
+            (Some(_), Some(t)) => (paste(t), "clipboard.paste", t.off.is_some()),
+            (Some(Kind::NotKept(_)), None) => ("Copy".to_owned(), "clipboard.copy", true),
+            (Some(_), None) => ("Copy".to_owned(), "clipboard.copy", false),
+            (None, t) => (
+                t.map_or_else(|| "Paste".to_owned(), paste),
+                "clipboard.paste",
+                true,
+            ),
+        };
+        let off = target.and_then(|t| t.off.clone());
+        let note = Some(v.line.clone()).filter(|l| !l.is_empty());
+        let note = note
+            .or_else(|| row.and_then(rows::note))
+            .or_else(|| off.filter(|_| text.is_some()));
+        let asks = row.filter(|r| v.asks == Some(r.id));
+        let (none, none_more) = self.why_none(v);
+        let (from, when) = text.map(|r| here.from_line(r)).unwrap_or_default();
+        let desktop = match self.clip.desktop.as_str() {
+            "" => String::new(),
+            name => format!(" ({name})"),
+        };
+        Page {
+            empty: v.all.is_empty()
+                && !v.waits()
+                && !v.asked.as_ref().is_some_and(|q| q.searches()),
+            none,
+            none_more,
+            filter: Filter::ALL.iter().position(|f| *f == v.filter).unwrap_or(0) as u64,
+            here: v.here,
+            strip: self.not_kept_words(),
+            paused: self.pieces.paused(),
+            text_no: v.text_no,
+            text_rows: text.map_or(0, |r| r.lines().unwrap_or(1).min(LINES)) as u64,
+            line_high: (line.0 as f32 / scale.effective() * 100.0).ceil() as u64,
+            first_line: row.map_or(1, Row::first_line),
+            from,
+            when,
+            place: text.is_some_and(|r| matches!(r.origin, Some(Origin::File { .. }))),
+            note: note.unwrap_or_default(),
+            act,
+            act_cmd,
+            act_off,
+            delete_off: text.is_none(),
+            asks: asks.map_or_else(String::new, |r| {
+                format!("Delete \u{201c}{}\u{201d}?", here.words(r))
+            }),
+            outside: self.settings().get(OUTSIDE).unwrap_or_default(),
+            desktop: format!("On this desktop{desktop}, drgnx cannot see their older copies."),
+            filters_open: v.filters_open,
+            text_open: v.text_open && text.is_some(),
+            more_open: v.more_open,
+            said: v.said.clone(),
+            place_key: self.chord_of("clipboard.show-place"),
+            // the short names of the keys, as on the keyboard
+            delete_key: self.chord_of("clipboard.delete").replace("Delete", "Del"),
+            back_key: self.chord_of("clipboard.back").replace("Escape", "Esc"),
+        }
+    }
+
+    /// Why the list of V has no row, and what more the user can know.
+    fn why_none(&self, v: &View) -> (String, String) {
+        let none = |a: &str, b: &str| (a.to_owned(), b.to_owned());
+        if !v.listed.is_empty() || v.waits() {
+            return none("", "");
+        }
+        let asked = v.asked.as_ref().filter(|q| q.searches());
+        if let Some(q) = asked {
+            let words = format!("No piece has \u{201c}{}\u{201d}.", q.words.trim());
+            let more = if v.filter == Filter::Deleted {
+                "Deletions below 20 characters are not in this list."
+            } else {
+                ""
+            };
+            return (words, more.to_owned());
+        }
+        const STAYS: &str = "Deleted text stays here until drgnx closes.";
+        match (v.filter, v.here) {
+            (Filter::All, false) => none("", ""),
+            (Filter::All, true) => none("Nothing from this project yet.", ""),
+            (Filter::Copied, false) => none("Nothing copied yet.", ""),
+            (Filter::Copied, true) => none("Nothing copied in this project yet.", ""),
+            (Filter::Deleted, false) => none("Nothing deleted yet.", STAYS),
+            (Filter::Deleted, true) => none("Nothing deleted in this project yet.", STAYS),
+            (Filter::Outside, false) => none("Nothing from outside yet.", ""),
+            (Filter::Outside, true) => none("Nothing from outside in this project yet.", ""),
+        }
+    }
+
+    /// Why the pieces are not kept now; empty when they are.
+    fn not_kept_words(&self) -> String {
+        if self.pieces.paused() {
+            return "Nothing new is kept now.".to_owned();
+        }
+        let who = match self.pieces.no_disk() {
+            // the live editor always has a folder: only a test or a scene has none
+            None | Some(NoDisk::NoFolder) => return String::new(),
+            Some(NoDisk::OtherProgram) => "another drgnx has it",
+            Some(NoDisk::Newer { .. }) => "a newer drgnx wrote it",
+            Some(NoDisk::Trouble(why)) => {
+                return format!("New pieces stay only until drgnx closes: {why}.");
+            }
+        };
+        format!("History is not kept here: {who}. New pieces stay only until drgnx closes.")
+    }
+}
+
+/// The setting of the switch for the copies of other programs.
+pub(super) const OUTSIDE: &str = "clipboard.outside";

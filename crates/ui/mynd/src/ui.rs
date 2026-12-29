@@ -14,7 +14,9 @@ use tafl::{
     Value,
 };
 
-use crate::block::{Axis, BlockId, BuildArm, BuildItem, InstanceId, Kind, Role, Size, Style, Tree};
+use crate::block::{
+    Axis, BlockId, BuildArm, BuildItem, Cut, InstanceId, Kind, Role, Size, Style, Tree,
+};
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
 
@@ -132,6 +134,48 @@ impl BlockRef<'_> {
         self.mods(|m| m.primary = true)
     }
 
+    /// The small button of a notice or a strip.
+    pub fn small(&mut self) -> &mut Self {
+        self.mods(|m| m.small = true)
+    }
+
+    /// The key that runs a button too, as a cap after its words. Where the button is cut, the key stays whole.
+    pub fn key_hint(&mut self, key: &str) -> &mut Self {
+        let key = key.to_owned();
+        self.mods(|m| m.keycap = Some(key))
+    }
+
+    /// What is typed while the list has the keys goes to the field of its group, and the keys go there too. A blank does
+    /// nothing.
+    pub fn letters_to_field(&mut self) -> &mut Self {
+        self.mods(|m| m.letters_to_field = true)
+    }
+
+    pub(crate) fn control(&mut self, control: crate::control::Control) -> &mut Self {
+        self.mods(|m| m.control = Some(control))
+    }
+
+    /// A button beside the first one: no surface and no ring until the pointer is on it, and muted words.
+    pub fn quiet(&mut self) -> &mut Self {
+        self.mods(|m| m.quiet = true)
+    }
+
+    /// A button that says WORDS in place of its command's title.
+    pub fn words(&mut self, words: &str) -> &mut Self {
+        if let Some(n) = self.tree.get_mut(self.id)
+            && let Kind::Button { label, .. } = &mut n.kind
+        {
+            *label = words.to_owned();
+        }
+        self
+    }
+
+    /// An icon button that is a dot until the pointer is on it or on what holds it, or the keys are on it (the close
+    /// button of a tab whose file is not saved).
+    pub fn rest_dot(&mut self) -> &mut Self {
+        self.mods(|m| m.rest_dot = true)
+    }
+
     /// The block does nothing now: what it holds is drawn disabled and a click runs nothing.
     pub fn disabled(&mut self) -> &mut Self {
         self.mods(|m| m.disabled = true)
@@ -163,12 +207,35 @@ impl BlockRef<'_> {
     pub fn cut(&mut self) -> &mut Self {
         self.mods(|m| m.cut = true)
     }
-    /// As [`Self::cut`], but the middle of the text goes and its end stays (a path).
+    /// As [`Self::cut`], but the middle of the text goes and its end stays.
     pub fn cut_middle(&mut self) -> &mut Self {
         self.mods(|m| {
             m.cut = true;
-            m.cut_middle = true;
+            m.cut_at = Cut::Middle;
         })
+    }
+    /// As [`Self::cut`], for a path: the end of its folder goes, and its last name stays whole.
+    pub fn cut_folder(&mut self) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.cut_at = Cut::Folder;
+        })
+    }
+    /// As [`Self::cut`]; in a row that is too narrow the text has at most SHARE (0 to 1) of the row, before a block goes
+    /// and before another text is cut.
+    pub fn share(&mut self, share: f32) -> &mut Self {
+        self.mods(|m| {
+            m.cut = true;
+            m.share = Some(share);
+        })
+    }
+    /// A block with no width of its own that is in a row is at most MOST wide.
+    pub fn at_most(&mut self, most: Lp) -> &mut Self {
+        self.mods(|m| m.at_most = Some(most))
+    }
+    /// The row is a strip ([`Ui::strip`]).
+    pub(crate) fn as_strip(&mut self) -> &mut Self {
+        self.mods(|m| m.strip = true)
     }
     /// What it holds may be out of date: its marks are drawn weaker (the `stale` token).
     pub fn stale(&mut self) -> &mut Self {
@@ -186,6 +253,10 @@ impl BlockRef<'_> {
     pub fn ring(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.ring = Some(colour))
     }
+    /// The ring is LP wide, not a hairline.
+    pub fn ring_width(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.ring_width = Some(lp))
+    }
     /// The field draws no ring of its own.
     pub fn plain(&mut self) -> &mut Self {
         self.mods(|m| m.plain = true)
@@ -198,8 +269,8 @@ impl BlockRef<'_> {
     pub fn unseen(&mut self) -> &mut Self {
         self.mods(|m| m.unseen = true)
     }
-    /// The block's ring takes the focus colour while the focus is in it.
-    pub(crate) fn focus_within(&mut self) -> &mut Self {
+    /// The block's ring takes the focus colour while the focus is in it, with a soft line outside it.
+    pub fn focus_within(&mut self) -> &mut Self {
         self.mods(|m| m.focus_within = true)
     }
     /// The block takes the window's focus at the first frame where the window has none: the first action of a page.
@@ -209,6 +280,10 @@ impl BlockRef<'_> {
     /// A ring in the block's own colour, only where the theme has rings of that kind (`rings = "current"`).
     pub fn ring_current(&mut self) -> &mut Self {
         self.mods(|m| m.ring_current = true)
+    }
+    /// The block's surface where the theme has rings of that kind: there a tint is no colour.
+    pub fn fill_current(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.fill_current = Some(colour))
     }
     /// The corner radius of the block's surface and ring: a metric token.
     pub fn round(&mut self, radius: mot::Token) -> &mut Self {
@@ -235,9 +310,23 @@ impl BlockRef<'_> {
     pub fn struck(&mut self) -> &mut Self {
         self.mods(|m| m.struck = true)
     }
+    /// Only the user can read the block and what it holds: the agent API leaves it out.
+    pub fn user_only(&mut self) -> &mut Self {
+        self.mods(|m| m.user_only = true)
+    }
+    /// The parts of a text that a search found, as bytes from and to. The text must be on one line; one whose words
+    /// change is in a [`Ui::switch`] on them.
+    pub fn marks(&mut self, marks: &[(usize, usize)]) -> &mut Self {
+        let marks = marks.to_vec();
+        self.mods(|m| m.marks = marks)
+    }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))
+    }
+    /// On a selection's surface the text or the icon has the colour of the text, not its own.
+    pub fn strong_selected(&mut self) -> &mut Self {
+        self.mods(|m| m.strong_selected = true)
     }
     /// A button with no surface of its own.
     pub fn flat(&mut self) -> &mut Self {
@@ -357,8 +446,8 @@ impl<'a> Ui<'a> {
         })
     }
 
-    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, a hairline in `border-strong` around
-    /// it, the chip radius, 5 and 2 logical px of room).
+    /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, one line in `border-strong` around it
+    /// that is two px thick below, the chip radius, 5 logical px of room inside the line).
     pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
         let key = key.to_string();
         self.keycap_of(move |_| key.clone())
@@ -452,6 +541,26 @@ impl<'a> Ui<'a> {
 
     pub fn column(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
         self.track(Kind::Track(Axis::Column), f)
+    }
+
+    /// A column whose blocks can be other ones in a narrow or a low place: F gets a state with how many of WIDTHS and of
+    /// HEIGHTS (logical px) the column has reached. The layout writes it before the frame is drawn, so no frame shows the
+    /// blocks of another size.
+    pub fn room(
+        &mut self,
+        widths: &[f32],
+        heights: &[f32],
+        f: impl FnOnce(&mut Ui, State<(usize, usize)>),
+    ) -> BlockRef<'_> {
+        let now = self.e.state(self.slab, (widths.len(), heights.len()));
+        let steps = crate::block::RoomSteps {
+            widths: widths.to_vec(),
+            heights: heights.to_vec(),
+            now,
+        };
+        let mut b = self.column(|ui| f(ui, now));
+        b.mods(|m| m.room = Some(Rc::new(steps)));
+        b
     }
 
     pub fn card(&mut self, level: Level, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
@@ -585,6 +694,20 @@ impl<'a> Ui<'a> {
         f: impl Fn(&mut Ui, Obj<T>) + 'static,
     ) -> BlockRef<'_> {
         self.each_of(l, true, f)
+    }
+
+    /// The row of a list's item that has more than its row (a heading over the first of a group): a kit's `list_row` that
+    /// the list's selection is drawn on. A click beside it selects nothing, and Tab stops at the list, never at the row. An
+    /// assistive technology calls the item what SAYS computes.
+    pub fn item_row(
+        &mut self,
+        says: impl Fn(&Rd) -> String + 'static,
+        f: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let says = self.formula(says);
+        let mut b = self.list_row(f);
+        b.mods(|m| m.item_row = Some(says));
+        b
     }
 
     /// IT in its type's presentation.

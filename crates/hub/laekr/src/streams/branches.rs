@@ -43,15 +43,14 @@ type Texts = (BTreeMap<PathBuf, String>, BTreeSet<PathBuf>);
 
 /// The text of every file of stream `s`.
 fn texts_of(b2: &saman::Blocking, st: &mut Store, s: StreamId) -> villa::Result<Texts> {
-    let (mut out, mut unknown) = (BTreeMap::new(), BTreeSet::new());
-    for (path, doc) in st.paths(b2, s)? {
-        if st.not_known(doc)? {
-            unknown.insert(path);
-        } else if let Some(b) = st.text(b2, s, &path)? {
+    let mut out = BTreeMap::new();
+    let walk = st.walk(b2, s)?;
+    for path in walk.files.into_keys() {
+        if let Some(b) = st.text(b2, s, &path)? {
             out.insert(path, String::from_utf8_lossy(&b).into_owned());
         }
     }
-    Ok((out, unknown))
+    Ok((out, walk.left_out.into_keys().collect()))
 }
 
 /// Where each line of `text` starts, in characters, and the end: `lines + 1` offsets.
@@ -219,8 +218,13 @@ pub(crate) fn seed_fork(
     let disk = bru::outside_writer(st, DISK_BASE)?;
     let mut seeded = 0;
     for (path, doc) in st.paths(b, s)? {
-        // the user asked for this: a refusal that says what to do, not a fault
         if st.not_known(doc)? {
+            // a saved private file has all of its text on the disk: the branch starts, and the file is left out
+            if !st.not_known_for_disk(doc)? {
+                tracing::info!(path = %path.display(), "streams: a new branch does not take a private file");
+                continue;
+            }
+            // the user asked for this: a refusal that says what to do, not a fault
             return Err(villa::Error::refused(format!(
                 "{}: the hub does not know the editor's text of this file, so no branch starts from it yet. Save the \
                  file in the editor, or choose in the strip above it, then start again.",
@@ -286,15 +290,28 @@ pub(crate) fn take(
         )));
     };
     let ((ours, ua), (theirs, ub)) = (texts_of(b2, st, st_to)?, texts_of(b2, st, sf)?);
-    if let Some(h) = hunks
-        .iter()
-        .find(|h| ua.contains(Path::new(&h.path)) || ub.contains(Path::new(&h.path)))
-    {
-        return Err(villa::Error::refused(format!(
-            "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the strip \
-             above it, then take again.",
-            h.path
-        )));
+    for h in hunks {
+        let path = Path::new(&h.path);
+        let sides = [(&ua, st_to), (&ub, sf)];
+        let not_known = sides.into_iter().filter(|(of, _)| of.contains(path));
+        let sides: Vec<StreamId> = not_known.map(|(_, s)| s).collect();
+        for s in &sides {
+            // a save brings no text of such a file into the history
+            if st.kept_out_of_history(b2, *s, path)? {
+                return Err(villa::Error::refused(format!(
+                    "{}: drgnx keeps no history of this file, because it is private or ignored, so there is no change \
+                     of it to take. Copy the lines in the editor instead.",
+                    h.path
+                )));
+            }
+        }
+        if !sides.is_empty() {
+            return Err(villa::Error::refused(format!(
+                "{}: the hub does not know the editor's text of this file. Save it in the editor, or choose in the \
+                 strip above it, then take again.",
+                h.path
+            )));
+        }
     }
     // the replacements of each file, by the offsets in the target's text
     let mut by: BTreeMap<PathBuf, Vec<(usize, usize, String)>> = BTreeMap::new();

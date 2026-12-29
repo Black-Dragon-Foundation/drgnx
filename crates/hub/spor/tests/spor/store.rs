@@ -2,7 +2,7 @@
 
 use super::common::{Author, bus, editor, on, open, seg_path, take, text_of, writer};
 use skra::{DocId, JournalPos, TaskId, Version};
-use spor::{Cause, Crash, Keep, Step, TakeFrom, WriterKind, WriterSpec};
+use spor::{Cause, Crash, Keep, Step, Store, TakeFrom, WriterKind, WriterSpec};
 
 #[test]
 fn writer_registry_survives_restart() {
@@ -30,6 +30,79 @@ fn writer_registry_survives_restart() {
     .unwrap();
 }
 
+/// The spec of one agent session: what two persons can both have.
+fn claude() -> WriterSpec {
+    WriterSpec {
+        kind: WriterKind::Agent,
+        name: "claude".into(),
+        machine: "/checkouts/proj".into(),
+    }
+}
+
+#[test]
+fn the_same_agent_name_under_two_persons_is_two_writers() {
+    saman::entry(|b| {
+        let (anna, ben) = (
+            tempfile::tempdir().expect("a folder"),
+            tempfile::tempdir().expect("a folder"),
+        );
+        let mut hers = open(b, anna.path(), &bus());
+        let key = hulda::Secret::new([8; 32]);
+        let mut his = Store::open(b, ben.path(), key, bus()).expect("another person's hub");
+        let one = hers.writer(claude()).expect("her agent");
+        let two = his.writer(claude()).expect("his agent");
+        assert_ne!(one, two);
+        assert_eq!(hers.writer_of(one), Some(claude()));
+        assert_eq!(his.writer_of(two), Some(claude()));
+        // both number from 0, and one stream takes the text of both
+        let s = hers.trunk(&on("main")).expect("a trunk");
+        let (_, of_a) = Author::new(one).create("a.txt", "for anna");
+        let (_, of_z) = Author::new(two).create("z.txt", "for ben");
+        for evs in [&of_a, &of_z] {
+            let taken = take(b, &mut hers, s, evs);
+            assert_eq!((taken.added, taken.duplicates), (2, 0));
+        }
+        assert_eq!(text_of(b, &mut hers, s, "a.txt"), "for anna");
+        assert_eq!(text_of(b, &mut hers, s, "z.txt"), "for ben");
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_writer_of_an_older_version_is_still_read_and_gets_no_new_event() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().expect("a folder");
+        drop(open(b, d.path(), &bus()));
+        let old = skra::WriterId([5; 16]);
+        {
+            let c = urdr::open_fixture(&d.path().join("streams.db")).expect("the file");
+            let spec = claude();
+            c.execute(
+                "insert into writers(id, kind, name, machine) values (?1, ?2, ?3, ?4)",
+                (&old.0[..], spec.kind.word(), &spec.name, &spec.machine),
+            )
+            .expect("a row with no person");
+        }
+        let mut st = open(b, d.path(), &bus());
+        assert_eq!(st.writer_of(old), Some(claude()));
+        let new = st.writer(claude()).expect("the same agent now");
+        assert_ne!(new, old);
+        assert_eq!(st.writer_of(new), Some(claude()), "its own row is there");
+        let mut all = st
+            .writers_of(WriterKind::Agent, &claude().machine)
+            .expect("both");
+        all.sort();
+        let mut want = [new, old];
+        want.sort();
+        assert_eq!(all, want);
+        assert!(
+            st.writers_of(WriterKind::Agent, "/home/dev")
+                .expect("none")
+                .is_empty()
+        );
+    })
+    .unwrap();
+}
 #[test]
 fn the_same_event_taken_twice_is_one_event() {
     saman::entry(|b| {

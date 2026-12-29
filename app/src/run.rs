@@ -11,6 +11,7 @@ use crate::args::Args;
 use crate::chooser::Request;
 use crate::chrome::Mode;
 use crate::frame::{App, Changed, WindowAct};
+use crate::paste::{Clip, Pasted};
 use crate::raster::{Composed, Raster, Scenes};
 use crate::settings::Files;
 use crate::trace::{Trace, start_step, trace};
@@ -18,8 +19,8 @@ use crate::turn::Desktop;
 use glitnir::layer::LayerKind;
 use glitnir::pool::Leases;
 use skel::api::{
-    NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend, ShellResult,
-    WindowDesc,
+    Asked, NHSHELL_ACK_CONTENT, NHSHELL_READY_CONTENT, NHSHELL_READY_OWED, ShellBackend,
+    ShellError, ShellResult, WindowDesc,
 };
 use skel::event::ShellEvent;
 use skel::shell::{Native, Shell};
@@ -209,8 +210,19 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
             saman::ui::wait_readable(&fds)?;
         }
     })();
+    // what was typed is on the disk before the editor ends
+    if let Err(e) = app.keep_unsaved(b) {
+        annall::log_error(&e);
+    }
+    app.end_pieces(b);
     raster.end();
     shell.backend().close();
+    if app.saves_pending() > 0 {
+        // the disk of a file does not answer. The end of the pool would wait for it, and the process ends without that:
+        // the file is whole, old or new, and the text is in the journal
+        tracing::warn!("the editor ends while a file is written");
+        std::mem::forget(app);
+    }
     outcome
 }
 
@@ -345,6 +357,25 @@ fn start_chooser(shell: &mut Native, pool: &saman::Executor, request: Request) -
     None
 }
 
+/// The text of the clipboard's BYTES.
+fn clip_text(bytes: Vec<u8>) -> villa::Result<String> {
+    String::from_utf8(bytes)
+        .map_err(|_| villa::Error::invalid("The text on the clipboard is not UTF-8."))
+}
+
+/// Why another program's text did not come.
+fn no_text(e: ShellError) -> villa::Error {
+    match e {
+        ShellError::State => villa::Error::unavailable(
+            "The clipboard changed before its program gave the text. Copy it again, then paste.",
+        ),
+        ShellError::NoMem => villa::Error::refused(format!(
+            "The text on the clipboard is larger than {} MiB.",
+            mynd::PASTE_MAX >> 20
+        )),
+        e => skel::shell::error(e, "read the clipboard"),
+    }
+}
 /// The desktop of the run loop: the shell, and the place where a request of the file chooser waits to be asked.
 struct ShellDesk<'a> {
     shell: &'a mut Native,
@@ -353,28 +384,65 @@ struct ShellDesk<'a> {
 
 impl Desktop for ShellDesk<'_> {
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()> {
+        let clipboard = skel::api::NHSHELL_SEL_CLIPBOARD;
+        let ours = self.owns_clipboard();
         let backend = self.shell.backend();
         let done = match act {
             WindowAct::Close => backend.window_destroy(window),
             WindowAct::Minimise => backend.minimize(window),
             WindowAct::Maximise(on) => backend.set_maximized(window, *on),
-            WindowAct::Copy(text) | WindowAct::CopyText(text) => {
-                let bytes = text.as_bytes();
-                backend.selection_own(
-                    skel::api::NHSHELL_SEL_CLIPBOARD,
-                    &[
-                        ("text/plain;charset=utf-8", bytes),
-                        ("text/plain", bytes),
-                        ("UTF8_STRING", bytes),
-                    ],
-                )
+            WindowAct::Copy(text) => {
+                backend.selection_own(clipboard, &skel::pasteboard::text_items(text, false))
             }
+            WindowAct::CopyText { text, secret } => {
+                backend.selection_own(clipboard, &skel::pasteboard::text_items(text, *secret))
+            }
+            WindowAct::Uncopy if ours => backend.selection_disown(clipboard),
+            WindowAct::Uncopy => Ok(()),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }
 
     fn choose(&mut self, request: Request) {
         self.dialog.insert(request.window, request);
+    }
+
+    fn paste(&mut self) -> villa::Result<Option<Pasted>> {
+        const TEXT: &str = "text/plain;charset=utf-8";
+        let clipboard = skel::api::NHSHELL_SEL_CLIPBOARD;
+        let ours = self.owns_clipboard();
+        let backend = self.shell.backend();
+        let read = |e| skel::shell::error(e, "read the clipboard");
+        let types = backend.selection_types(clipboard).map_err(read)?;
+        let Some(mime) = [TEXT, "UTF8_STRING", "text/plain"]
+            .into_iter()
+            .find(|m| types.iter().any(|t| t == m))
+        else {
+            return Ok(None);
+        };
+        let clip = match backend.selection_ask(clipboard, mime).map_err(read)? {
+            Asked::Now(bytes) => Clip::Now(clip_text(bytes)?),
+            Asked::Later { read, stop } => Clip::Later {
+                read: Box::new(move |b| {
+                    read(b, mynd::PASTE_MAX)
+                        .map_err(no_text)
+                        .and_then(clip_text)
+                }),
+                stop,
+            },
+        };
+        Ok(Some(Pasted {
+            clip,
+            secret: skel::pasteboard::is_secret(&types),
+            ours,
+        }))
+    }
+
+    fn owns_clipboard(&mut self) -> bool {
+        let backend = self.shell.backend();
+        backend
+            .selection_owned(skel::api::NHSHELL_SEL_CLIPBOARD)
+            .unwrap_or(false)
     }
 
     fn text(&mut self, id: u32) -> Option<String> {

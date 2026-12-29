@@ -53,7 +53,8 @@ impl WriterKind {
     }
 }
 
-/// A writer as the registry names it: the same spec is always the same [`WriterId`].
+/// A writer as the registry of one hub names it: there the same spec is always the same [`WriterId`]. The id is also of the
+/// person and the hub that the writer acts for, which nobody gives here: the store knows its own.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WriterSpec {
     pub kind: WriterKind,

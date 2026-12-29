@@ -73,6 +73,23 @@ impl ShellError {
 
 pub type ShellResult<T = ()> = Result<T, ShellError>;
 
+/// Reads the rest of an answer, on a thread of its own: it waits as long as the other program may still give its bytes, with
+/// no time limit. `NoMem` past so many bytes; `State` when the selection is another one before the bytes came, or when the
+/// `stop` of [`Asked::Later`] is dropped.
+pub type ReadLater = Box<dyn FnOnce(&saman::Blocking, usize) -> ShellResult<Vec<u8>> + Send>;
+
+/// What [`ShellBackend::selection_ask`] gives.
+pub enum Asked {
+    /// The bytes, with no wait.
+    Now(Vec<u8>),
+    /// Another program was asked for them.
+    Later {
+        read: ReadLater,
+        /// The read ends when this is dropped.
+        stop: Box<dyn std::any::Any>,
+    },
+}
+
 /// The connection's state (`ShellBackend::connection_state`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConnectionState {
@@ -412,6 +429,11 @@ pub trait ShellBackend {
     /// The selection's bytes as `mime`: our own without a round trip, another client's within `timeout_ms` or
     /// `Timeout`.  `State` when there is no selection or it has no such type.
     fn selection_read(&mut self, kind: u32, mime: &str, timeout_ms: u32) -> ShellResult<Vec<u8>>;
+    /// The selection's bytes as `mime` with no wait on this thread: our own at once, another client's through a read that
+    /// a thread of the host does ([`Asked::Later`]).  `State` as for `selection_read`.
+    fn selection_ask(&mut self, kind: u32, mime: &str) -> ShellResult<Asked> {
+        self.selection_read(kind, mime, 0).map(Asked::Now)
+    }
 
     /// Answer the drag over our window: accept `mime` (None: nothing) with the actions we take (`NHSHELL_DND_*`) and
     /// the one we prefer (0 or one of them).  None with 0 actions rejects the drop.  `State` without a drag over us;

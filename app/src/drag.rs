@@ -8,9 +8,8 @@
 use kvardi::WindowPos;
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
-use smidja::{
-    Card, CardId, Cards, Drag, DropCommand, FocusTarget, GroupId, Origin, Over, Region, TabId, Zone,
-};
+use skel::event::{NHSHELL_MOD_ALT, NHSHELL_MOD_META, NHSHELL_MOD_SHIFT};
+use smidja::{Card, CardId, Cards, Drag, DropCommand, GroupId, Origin, Over, Region, TabId, Zone};
 
 use crate::frame::{App, Changed};
 use crate::models::workbench::{Group, Tab};
@@ -36,7 +35,7 @@ enum Held {
         grab: f32,
     },
     /// The text of a file's view: the selection goes from what the press selected (`grip`) to the pointer, last seen
-    /// at `at` (window px).
+    /// at `at` (window px); a drag of columns has a selection in each row.
     Select {
         view: Obj<ViewModel>,
         n: u64,
@@ -45,11 +44,18 @@ enum Held {
     },
 }
 
-/// The last press on a file's text in a window: what tells a double or a triple press.
+/// The last press on a file's text or on a piece in a window: what tells a double or a triple press.
 pub(crate) struct Press {
     time_ns: u64,
     at: WindowPos,
     count: u32,
+}
+
+impl Press {
+    /// 1, 2 or 3.
+    pub(crate) fn count(&self) -> u32 {
+        self.count
+    }
 }
 
 /// Two presses this close in time and place (the window's logical px) are one gesture.
@@ -196,13 +202,24 @@ impl App {
                 Held::Thumb { view, n, grab }
             }
             // a control that lies in the text takes its own click
-            None if self.docs.docs().press_at(os, lp).is_some() => return None,
+            None if self.docs.docs().press_at(os, lp).is_some() => {
+                let press = self.docs.docs().press_at(os, lp);
+                // a double click on a piece pastes it
+                if press.is_some_and(|(cmd, _)| cmd.0 == "clipboard.choose") {
+                    self.press_count(os, at, time_ns);
+                }
+                return None;
+            }
             None => {
                 let count = self.press_count(os, at, time_ns);
+                let press = (count, press_of(self.mods));
                 let docs = self.docs.documents();
-                let (view, grip) = docs.press_text(&mut self.engine, os, lp, count)?;
+                let (view, held) = docs.press_text(&mut self.engine, os, lp, press)?;
                 let n = docs.view_number(view);
-                Held::Select { view, n, grip, at }
+                match held {
+                    Ok(grip) => Held::Select { view, n, grip, at },
+                    Err(asked) => return Some(self.too_many(&asked)),
+                }
             }
         };
         let view = match held {
@@ -238,10 +255,7 @@ impl App {
         let Some(tab) = self.tab_of_view(view) else {
             return;
         };
-        let to = FocusTarget::Tab(tab);
-        if let Err(r) = self.intent(os, |d, w| d.focus(w, to, Origin::User).map(|_| ())) {
-            tracing::debug!("the group of a view was not chosen: {r}");
-        }
+        self.work_in_tab(os, tab);
     }
 
     /// What window OS holds of a file's view is let go: the pointer left (the release never comes then), or the window
@@ -310,9 +324,13 @@ impl App {
                 }
                 let changed = docs.drag_text(&mut self.engine, view, grip, (x, y));
                 self.active_drag = Some(a);
-                if changed {
-                    self.sync_chrome();
-                    return self.dirty(os);
+                match changed {
+                    Ok(true) => {
+                        self.sync_chrome();
+                        return self.dirty(os);
+                    }
+                    Ok(false) => {}
+                    Err(asked) => return self.too_many(&asked),
                 }
                 // with no frame on its way, the first step beyond an edge is made here
                 if self.idle(os) {
@@ -339,8 +357,13 @@ impl App {
         };
         let lp = self.lp_at(os, at);
         let docs = self.docs.documents();
-        if docs.view_number(view) != n || !docs.scroll_beyond(&mut self.engine, view, grip, lp) {
+        if docs.view_number(view) != n {
             return Changed::Nothing;
+        }
+        match docs.scroll_beyond(&mut self.engine, view, grip, lp) {
+            Ok(true) => {}
+            Ok(false) => return Changed::Nothing,
+            Err(asked) => return self.too_many(&asked),
         }
         self.sync_chrome();
         self.dirty(os)
@@ -392,5 +415,17 @@ impl App {
                 Changed::Nothing
             }
         }
+    }
+}
+
+/// What a press on a text does with the shell's modifiers MODS held.
+fn press_of(mods: u32) -> mynd::Press {
+    let shift = mods & NHSHELL_MOD_SHIFT != 0;
+    let alt = mods & (NHSHELL_MOD_ALT | NHSHELL_MOD_META) != 0;
+    match (shift, alt) {
+        (false, false) => mynd::Press::One,
+        (false, true) => mynd::Press::Add,
+        (true, false) => mynd::Press::Extend,
+        (true, true) => mynd::Press::Columns,
     }
 }

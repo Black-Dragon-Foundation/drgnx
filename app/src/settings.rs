@@ -28,21 +28,30 @@ pub struct Files {
     pub machine: PathBuf,
     /// The list of recent projects (`recent.toml`): the editor's own, in its state folder.
     pub recent: PathBuf,
+    /// The folder of the journals of the text that is typed (`<state>/hub/streams`), which the hub's streams service reads.
+    pub streams: PathBuf,
+    /// The folder of the clipboard's pieces, which only the editor reads; none: only the memory has them.
+    pub pieces: Option<PathBuf>,
 }
 
 impl Files {
-    /// The files in CONFIG, the hub's config folder; the recent list is in CONFIG too (a run uses [`Files::recent_in`]).
+    /// The files in CONFIG, the hub's config folder; the recent list and the journals are in CONFIG too (a run uses
+    /// [`Files::recent_in`]).
     pub fn in_dir(config: &Path) -> Files {
         Files {
             user: config.join(USER_FILE),
             machine: config.join(MACHINE_FILE),
             recent: config.join(RECENT_FILE),
+            streams: runstav::stores::streams_under(config),
+            pieces: None,
         }
     }
 
-    /// The same files, with the recent list in STATE, the editor's state folder.
+    /// The same files, with the recent list, the journals and the pieces in STATE, the editor's state folder.
     pub fn recent_in(mut self, state: &Path) -> Files {
         self.recent = state.join(RECENT_FILE);
+        self.streams = runstav::stores::streams_under(&state.join("hub"));
+        self.pieces = Some(state.join("text-history").join("pieces"));
         self
     }
 }

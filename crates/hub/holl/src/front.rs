@@ -1230,6 +1230,10 @@ impl Front {
                     .await
                     .map(|r| json!(r))
             ),
+            // whether files are private, asked fresh of the deny list and of git (crate::private)
+            Params::FilesPrivate(p) => {
+                arm!(crate::private::private(self, p).await.map(|r| json!(r)))
+            }
             // the pair door: the editor's answers to pair-apply, pair-reconcile and pair-read (crate::pair::door)
             Params::PairAnswer(p) => Ok(json!(self.pair.answer(s.conn, p))),
             Params::PairReadAnswer(p) => Ok(json!(self.pair.read_answer(s.conn, p))),

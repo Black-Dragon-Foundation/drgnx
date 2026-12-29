@@ -1,13 +1,21 @@
-//! The app's key dispatch (docs/guide/keys.md): the shell's key events reach the documents first, then the keymap, then Enter.
+//! The app's key dispatch (docs/develop/ui.md, "Key dispatch"): a file's view that has the focus takes a key first; else the documents do,
+//! then the keymap, then Enter.
 //!
 //! One key goes this way ([`App::key`]):
-//! 1. Esc closes the palette when it is open.
-//! 2. The documents take it ([`mynd::Documents::key`]): Tab walks the focus, a list's keys move its selection, a field's
+//! 1. A key after the first keys of a chord ends the chord, or goes on with it; a key that no chord has there, and Esc,
+//!    drop them.
+//! 2. Esc closes the palette when it is open.
+//! 3. A Clipboard view that has the keys takes its own ones (`App::clip_key`): Enter, the ways between its search, its
+//!    list and its buttons, and the commands of the keymap.
+//! 4. A file's view that has the focus takes every key: the keymap says a command, else a character is typed. Only in a file
+//!    that takes no edit Tab goes on to the next step.
+//! 5. Left and Right choose in a choice that has the focus.
+//! 6. The documents take it ([`mynd::Documents::key`]): Tab walks the focus, a list's keys move its selection, a field's
 //!    Backspace and Up and Down of a field in a group of a list, Enter on a field in such a group.
-//! 3. The keymap ([`lykill::Keymap`], the profile `vscode`) says a command: it runs ([`App::run_id`]).
-//! 4. Enter runs what has the focus (a row with a `press`, a button).
-//! 5. `1` to `9` open the start page's recent projects while the page shows and no field has the focus.
-//! 6. A character with no control key is text for the field that has the focus.
+//! 7. The keymap ([`lykill::Keymap`], the profile `vscode`) says a command: it runs ([`App::run_id`]).
+//! 8. Enter runs what has the focus (a row with a `press`, a button).
+//! 9. `1` to `9` open the start page's recent projects while the page shows and no field has the focus.
+//! 10. A character with no control key is text for the field that has the focus.
 //!
 //! The step only queues a key ([`App::queue_key`]), as it does no I/O; the run loop does the work ([`App::run_keys`]) with the
 //! blocking token, as it does the start page's opens. An input method's preedit and commit wait in the same queue, so
@@ -15,7 +23,7 @@
 //! the field that has the focus, as a typed character does. What an input method sends for a field that no longer has
 //! the focus is dropped, so a composition never ends in another field.
 
-use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution};
+use lykill::{KeyCode, KeyContext, KeyEvent, Keymap, Named, Profile, Resolution, Session};
 use mynd::{BlockId, Handled, TextEv};
 use serde_json::Value;
 use skel::ime::Cause;
@@ -24,6 +32,11 @@ use tidindi::{DedupTag, Level, Notice};
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
 use crate::turn::Desktop;
+
+/// How long the first keys of a chord wait for the next one: a key after that is a key of its own, so a character that
+/// the user types is not taken for the end of a chord that is long forgotten. The next key looks at the time; nothing
+/// wakes for it.
+pub(crate) const CHORD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// The keymap the app starts with: the rows of the profile `vscode`.
 pub fn default_keymap() -> Keymap {
@@ -117,7 +130,7 @@ impl App {
     pub(crate) fn sync_text_input(&mut self, desk: &mut dyn Desktop) {
         let windows: Vec<u64> = self.windows.keys().copied().collect();
         for os in windows {
-            let field = self.docs.documents().focused_field(&self.engine, os);
+            let field = self.typed_in(os);
             let held = self.text_inputs.get(&os).map(|c| c.field);
             if held != field.as_ref().map(|f| f.0) && self.end_composition(os) {
                 desk.text_input(os, false);
@@ -126,13 +139,16 @@ impl App {
                 continue;
             };
             // the surface's pixels are the device's over the compositor's scale
-            let scale = self.displays.scale(os).map_or(1.0, |s| s.output);
-            let px = |v: i32| (v as f32 / scale).round() as i32;
-            let caret = self
-                .docs
-                .documents()
-                .field_caret(os, field)
-                .map(|r| [px(r.x), px(r.y), px(r.w).max(1), px(r.h)]);
+            let scale = self.displays.scale(os).unwrap_or_default();
+            let docs = self.docs.documents();
+            let caret = match docs.field_caret(os, field) {
+                Some(r) => Some([r.x, r.y, r.w, r.h].map(|v| v as f32)),
+                None => docs
+                    .caret(field)
+                    .map(|r| [r.x, r.y, r.w, r.h].map(|v| v.0 * scale.effective())),
+            }
+            .map(|r| r.map(|v| (v / scale.output).round() as i32))
+            .map(|[x, y, w, h]| [x, y, w.max(1), h]);
             let new = !self.text_inputs.contains_key(&os);
             let told = self.text_inputs.entry(os).or_insert_with(|| Composing {
                 field,
@@ -153,9 +169,26 @@ impl App {
                 told.caret = Some(caret);
             }
             if new {
+                // a composition that the text had before its place was built again is over
+                let docs = self.docs.documents();
+                if let Some(view) = docs.focused_view(os) {
+                    docs.drop_composing(view);
+                }
                 told.enable = desk.text_input(os, true);
             }
         }
+    }
+
+    /// Where an input method types in window OS, and the text before the cursor there: the field that has the focus, or the
+    /// view of a file that takes edits (the part of its line, at most 4,000 bytes).
+    fn typed_in(&mut self, os: u64) -> Option<(BlockId, String)> {
+        let docs = self.docs.docs();
+        if let Some(field) = docs.focused_field(&self.engine, os) {
+            return Some(field);
+        }
+        let view = docs.focused_view(os)?;
+        docs.editable(view).ok()?;
+        Some((docs.focused(os)?, docs.text_before(view, 4000)?))
     }
 
     /// Window OS's input method has no field any more: the field's preedit goes. Whether it had one.
@@ -176,18 +209,18 @@ impl App {
         }
     }
 
-    /// Whether what window OS's input method posted under field number ENABLE is for the field that has the focus.
+    /// Whether what window OS's input method posted under field number ENABLE is for the field that gets what is typed.
     fn composes_in_focus(&mut self, os: u64, enable: u32) -> bool {
-        let focused = self.docs.docs().focused(os);
+        let typed = self.docs.docs().text_target(os);
         self.text_inputs
             .get(&os)
-            .is_some_and(|c| Some(c.field) == focused && c.enable == enable)
+            .is_some_and(|c| Some(c.field) == typed && c.enable == enable)
     }
 
-    /// The input method of window OS deletes BEFORE bytes before the cursor. It may name bytes after the cursor too; a
-    /// field's cursor is at its end, so there are none. A character that the bytes cut stays.
+    /// The input method of window OS deletes BEFORE bytes before the cursor. It may name bytes after the cursor too; it is
+    /// told of none after it, so there are none. A character that the bytes cut stays.
     fn delete_around(&mut self, b: &saman::Blocking, os: u64, before: u32) -> Changed {
-        let Some((_, text)) = self.docs.documents().focused_field(&self.engine, os) else {
+        let Some((_, text)) = self.typed_in(os) else {
             return Changed::Nothing;
         };
         let bytes = before as usize;
@@ -204,10 +237,16 @@ impl App {
         self.docs.documents().preedits()
     }
 
-    /// The keys and the texts that came since the last call are done, in order.
+    /// The keys and the texts that came since the last call are done, in order. A paste stops them until the turn has asked
+    /// the desktop for the clipboard ([`App::turn`]), which never waits: the ones after it go on in the same turn.
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
-        for (os, input) in std::mem::take(&mut self.keys_in) {
+        // a paste that a held key asked for comes first
+        if self.paste.is_some() {
+            return Ok(out);
+        }
+        let mut waiting = std::mem::take(&mut self.keys_in).into_iter();
+        while let Some((os, input)) = waiting.next() {
             match &input {
                 Input::Key(_) => self.changed_by(os, Cause::Other),
                 Input::Text {
@@ -233,42 +272,134 @@ impl App {
                 // the turn reads them before this ([`App::read_composed`])
                 Input::Composed { .. } => Changed::Nothing,
             };
-            if did.redraws() {
-                out = did;
+            // what the key pressed in the Clipboard is done before the next key
+            for did in [did, self.run_clipboard(b)] {
+                if did.redraws() {
+                    out = did;
+                }
+            }
+            if self.paste.is_some() {
+                let mut rest: Vec<_> = waiting.collect();
+                rest.append(&mut self.keys_in);
+                self.keys_in = rest;
+                break;
             }
         }
         Ok(out)
     }
 
+    /// What the keymap's conditions read in window OS: `fileView`, no field and no list of the Clipboard takes the keys;
+    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them.
+    fn key_context(&self, os: u64) -> KeyContext {
+        let docs = self.docs.docs();
+        let free = self.palette.at.is_none();
+        let text = docs.keys_view(os).is_some();
+        let clipboard = self.clip_at(os).is_some();
+        KeyContext::new()
+            .with_flag(
+                "fileView",
+                free && !docs.text_focused(os) && (text || !clipboard),
+            )
+            .with_flag("fileText", free && text)
+            .with_flag("clipboard", free && clipboard)
+    }
+
+    /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none
+    /// when it is part of no chord.
+    pub(crate) fn run_chord(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        ev: KeyEvent,
+    ) -> Option<Changed> {
+        let cx = self.key_context(os);
+        match self.chord.1.feed(&self.keymap, ev, &cx) {
+            Resolution::Command(id) => Some(self.run_id(b, os, &id, Value::Null)),
+            Resolution::Prefix => {
+                self.chord.0 = os;
+                Some(Changed::Nothing)
+            }
+            Resolution::None => None,
+        }
+    }
+
+    /// Whether the first keys of a chord wait in window OS. The ones of another window, and the ones that waited too long,
+    /// are dropped.
+    fn chord_waits(&mut self, os: u64) -> bool {
+        let (at, session) = &mut self.chord;
+        session.expire();
+        if *at != os {
+            *session = Session::new(CHORD_WAIT);
+        }
+        !session.pending().is_empty()
+    }
+
+    /// EV is the one key of `edit.copy`, as it is over the text of a file.
+    fn copies(&self, ev: KeyEvent) -> bool {
+        let cx = KeyContext::new().with_flag("fileView", true);
+        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        matches!(at, Resolution::Command(id) if id == "edit.copy")
+    }
+
     /// One key press in window OS.
     pub fn key(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
+        let said = self.hush(os);
+        match self.key_in(b, os, ev) {
+            did if said && !did.redraws() => self.all_dirty(),
+            did => did,
+        }
+    }
+
+    fn key_in(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
-        // 1. Esc ends a pick, else closes the palette
-        if plain && ev.key == KeyCode::Named(Named::Escape) {
+        let escape = plain && ev.key == KeyCode::Named(Named::Escape);
+        // 1. the key after the first keys of a chord; Esc drops them
+        if self.chord_waits(os) {
+            if escape {
+                self.chord.1 = Session::new(CHORD_WAIT);
+                return Changed::Nothing;
+            }
+            return self.run_chord(b, os, ev).unwrap_or(Changed::Nothing);
+        }
+        // 2. Esc ends a pick, else closes the palette
+        if escape {
             if self.end_pick() {
                 return self.all_dirty();
             }
             if self.palette_mode(os).is_some() {
                 return self.palette_close(os);
             }
-            if self.explorer_end_filter(os) {
+            if self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
+            }
+        }
+        // the list of kept texts: the key of a copy takes the selected one
+        if self.palette_mode(os) == Some(Mode::Kept) && self.copies(ev) {
+            return self.copy_kept(os);
+        }
+        // 3. a Clipboard view that has the keys: its own keys and commands
+        if let Some(did) = self.clip_key(b, os, ev) {
+            return did;
+        }
+        // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
+        // the focus, as there is nothing to indent
+        let tab = plain && ev.key == KeyCode::Named(Named::Tab);
+        let docs = self.docs.docs();
+        if self.palette.at.is_none()
+            && let Some(view) = docs.keys_view(os)
+            && !(tab && docs.editable(view).is_err())
+        {
+            self.quick.enter = false;
+            if let Some(did) = self.run_chord(b, os, ev) {
+                return did;
+            }
+            if let Some(t) = typed(&ev) {
+                return self.field_input(b, os, TextEv::Commit(t));
             }
         }
         // Enter acts only on what was on the screen: not on a given focus that no shown frame has where it is now
         if plain && ev.key == KeyCode::Named(Named::Enter) && self.docs.docs().focus_unseen(os) {
             return Changed::Nothing;
-        }
-        // a key that would change the text of a view only says why it does not
-        if (typed(&ev).is_some()
-            || plain
-                && matches!(
-                    ev.key,
-                    KeyCode::Named(Named::Backspace | Named::Delete | Named::Enter)
-                ))
-            && let Some(changed) = self.refuse_edit(os)
-        {
-            return changed;
         }
         // quick open: Enter on a text with no answer yet waits for it, and any other key ends that wait
         self.quick.enter = false;
@@ -286,7 +417,14 @@ impl App {
             self.keys_to(os, Some(tab));
             return self.all_dirty();
         }
-        // 2. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
+        // 5. Left and Right choose in a choice that has the focus
+        if plain
+            && let KeyCode::Named(k @ (Named::Left | Named::Right)) = ev.key
+            && let Some((cmd, arg)) = self.docs.docs().choice_step(os, k == Named::Left)
+        {
+            return self.press(os, &cmd.to_string(), arg);
+        }
+        // 6. the documents: Tab, a list's keys, a field's keys, Enter on a field of a list's group
         let typed_before = self.explorer_query();
         let palette_before = self.palette_query();
         let handled = self.docs.documents().key(b, &mut self.engine, os, ev);
@@ -303,14 +441,11 @@ impl App {
                 c => c,
             };
         }
-        // 3. the keymap
-        // the keys of a file's view work when no field takes the keys
-        let view = !self.docs.docs().text_focused(os) && self.palette.at.is_none();
-        let cx = KeyContext::new().with_flag("fileView", view);
-        if let Resolution::Command(id) = self.keymap.resolve(&[ev], &cx) {
-            return self.run_id(b, os, &id, Value::Null);
+        // 7. the keymap
+        if let Some(did) = self.run_chord(b, os, ev) {
+            return did;
         }
-        // 4. Enter runs what has the focus
+        // 8. Enter runs what has the focus
         if plain
             && ev.key == KeyCode::Named(Named::Enter)
             && let Some((cmd, arg)) = self.docs.docs().focus_press(os)
@@ -318,7 +453,7 @@ impl App {
             return self.press(os, &cmd.to_string(), arg);
         }
         let text_focus = self.docs.docs().text_focused(os);
-        // 5. `1` to `9` open the start page's recent projects: no field has the focus, and the palette is not open
+        // 9. `1` to `9` open the start page's recent projects: no field has the focus, and the palette is not open
         if let Some(i) = digit_row(&ev)
             && !text_focus
             && self.palette.at.is_none()
@@ -332,17 +467,25 @@ impl App {
             }
             return Changed::Nothing;
         }
-        // 6. a character is the text of the field that has the focus
+        // 10. a character is the text of the field that has the focus, or of the one that its list gives it to
         match typed(&ev) {
             Some(t) => self.field_input(b, os, TextEv::Commit(t)),
             None => Changed::Nothing,
         }
     }
 
-    /// TEXT (a typed character, or an input method's preedit or commit) for the field that has the focus in window OS.
-    /// A preedit shows nowhere in the field's value.
+    /// TEXT (a typed character, or an input method's preedit or commit) for the field or the file's view that has the focus
+    /// in window OS, or for the field of the list that has it. A preedit shows nowhere in the field's value. What is typed while
+    /// a strip has the keys goes to the text under it, and the keys with it: only Enter, Tab and Esc are the strip's.
     pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
-        if !self.docs.docs().text_focused(os) {
+        if matches!(text, TextEv::Commit(_)) && self.in_strip(os) {
+            self.leave_strip(os);
+        }
+        if let Some(view) = self.docs.docs().keys_view(os) {
+            self.hush(os);
+            return self.view_input(b, os, view, text);
+        }
+        if self.docs.docs().text_target(os).is_none() {
             return Changed::Nothing;
         }
         // quick open's wait for an answer ends when the text changes
@@ -359,11 +502,21 @@ impl App {
     }
 
     /// The one door of a user's command (the palette's choice, a chord, a click), run in window OS with ARGS. A command
-    /// that fails is one notice for the user and never an error of the run loop.
+    /// that fails is one notice for the user and never an error of the run loop. It ends the run of typing ([`ends_step`])
+    /// and a composition.
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
         // a new command ends the pick that waited for a file
         self.end_pick();
+        let said = self.hush(os);
+        let docs = self.docs.documents();
+        if let Some(view) = docs.keys_view(os) {
+            docs.drop_composing(view);
+            if ends_step(id) {
+                docs.end_step(view);
+            }
+        }
         match self.run_command(b, os, id, args) {
+            Ok(changed) if said && !changed.redraws() => self.all_dirty(),
             Ok(changed) => changed,
             Err(e) => self.command_failed(id, &e),
         }
@@ -431,6 +584,20 @@ impl App {
             i if i.starts_with("cursor.") || i.starts_with("select.") || i == "edit.copy" => {
                 self.cursor_command(os, i)
             }
+            "file.save" => self.save_command(os),
+            "file.open-unsaved" => self.open_unsaved(os),
+            "file.open-changed" => self.open_changed(os),
+            "file.show-kept" => self.show_kept(os),
+            "notices.copy-path" => self.copy_notice_path(os, None),
+            "strip.focus" | "file.compare" | "file.keep-mine" | "file.keep-disk"
+            | "file.close-changed" | "file.look-again" => self.strip_command(os, id, None),
+            "focus.next" | "focus.previous" => {
+                let docs = self.docs.documents();
+                docs.walk_focus(os, id == "focus.previous");
+                Ok(self.all_dirty())
+            }
+            i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
+            i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
             "explorer.focus" => self.explorer_focus(os),
@@ -457,6 +624,28 @@ pub(crate) fn digit_row(ev: &KeyEvent) -> Option<usize> {
     }
 }
 
+bod::command! {
+    id: "focus.next",
+    title: "Move the focus to the next part",
+    doc: "Move the keys to the next part of the window that takes them, also out of the text of a file, where Tab is an indent.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "focus": "next" })),
+}
+
+bod::command! {
+    id: "focus.previous",
+    title: "Move the focus to the part before",
+    doc: "Move the keys to the part of the window before this one, also out of the text of a file.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "focus": "previous" })),
+}
+
+/// Whether the command ID ends the run of typing: a delete goes on with the run of deletes, and a tab with the typing.
+pub(crate) fn ends_step(id: &str) -> bool {
+    !id.starts_with("edit.delete-") && id != "edit.tab"
+}
 /// The text a key types: a character with no control key.
 pub(crate) fn typed(ev: &KeyEvent) -> Option<String> {
     match ev.key {

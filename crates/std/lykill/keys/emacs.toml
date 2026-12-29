@@ -245,3 +245,258 @@ when = "fileView"
 command = "view.goto-line"
 keys = "M-g g"
 when = "fileView"
+
+[[bind]]
+command = "edit.undo"
+keys = "C-/"
+when = "fileView"
+
+[[bind]]
+command = "edit.undo"
+keys = "C-x u"
+when = "fileView"
+
+[[bind]]
+command = "edit.redo"
+keys = "C-?"
+when = "fileView"
+
+[[bind]]
+command = "file.save"
+keys = "C-x C-s"
+
+# The keys that change the text. They work when the text of a file has the focus (`fileText`).
+[[bind]]
+command = "edit.newline"
+keys = "RET"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-backward"
+keys = "backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-forward"
+keys = "delete"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-forward"
+keys = "C-d"
+when = "fileText"
+
+[[bind]]
+command = "edit.cut"
+keys = "C-w"
+when = "fileText"
+
+[[bind]]
+command = "edit.paste"
+keys = "C-y"
+when = "fileText"
+
+# these kill: `C-y` puts the text in again, and the clipboard of the desktop does not change
+[[bind]]
+command = "edit.kill-word-backward"
+keys = "M-backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.kill-word-backward"
+keys = "C-backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.kill-word-forward"
+keys = "M-d"
+when = "fileText"
+
+[[bind]]
+command = "edit.kill-word-forward"
+keys = "C-delete"
+when = "fileText"
+
+[[bind]]
+command = "edit.kill-to-line-end"
+keys = "C-k"
+when = "fileText"
+
+[[bind]]
+command = "edit.tab"
+keys = "TAB"
+when = "fileText"
+
+[[bind]]
+command = "edit.outdent"
+keys = "S-TAB"
+when = "fileText"
+
+[[bind]]
+command = "edit.indent"
+keys = "C-x TAB"
+when = "fileText"
+
+[[bind]]
+command = "edit.delete-line"
+keys = "C-S-backspace"
+when = "fileText"
+
+[[bind]]
+command = "edit.move-line-up"
+keys = "M-up"
+when = "fileText"
+
+[[bind]]
+command = "edit.move-line-down"
+keys = "M-down"
+when = "fileText"
+
+[[bind]]
+command = "edit.copy-line-up"
+keys = "M-S-up"
+when = "fileText"
+
+[[bind]]
+command = "edit.copy-line-down"
+keys = "M-S-down"
+when = "fileText"
+
+[[bind]]
+command = "edit.join-lines"
+keys = "C-c j"
+when = "fileText"
+
+[[bind]]
+command = "edit.join-line-above"
+keys = "M-^"
+when = "fileText"
+
+[[bind]]
+command = "edit.insert-line-below"
+keys = "C-RET"
+when = "fileText"
+
+[[bind]]
+command = "edit.insert-line-above"
+keys = "C-S-RET"
+when = "fileText"
+
+# Tab is an indent in the text of a file: these keys move the focus out of it.
+[[bind]]
+command = "focus.next"
+keys = "f6"
+
+[[bind]]
+command = "focus.previous"
+keys = "S-f6"
+
+# The strip over a text, that says what happened to its file.
+[[bind]]
+command = "strip.focus"
+keys = "C-f6"
+
+# Several cursors.
+[[bind]]
+command = "cursor.add-above"
+keys = "C-M-up"
+when = "fileText"
+
+[[bind]]
+command = "cursor.add-below"
+keys = "C-M-down"
+when = "fileText"
+
+[[bind]]
+command = "cursor.next-match"
+keys = "C->"
+when = "fileText"
+
+[[bind]]
+command = "cursor.skip-match"
+keys = "C-c C->"
+when = "fileText"
+
+[[bind]]
+command = "cursor.all-matches"
+keys = "C-c C-<"
+when = "fileText"
+
+[[bind]]
+command = "cursor.each-line"
+keys = "C-c l"
+when = "fileText"
+
+[[bind]]
+command = "cursor.undo"
+keys = "C-c u"
+when = "fileText"
+
+[[bind]]
+command = "cursor.single"
+keys = "C-g"
+when = "fileText"
+
+[[bind]]
+command = "cursor.single"
+keys = "escape"
+when = "fileText"
+
+# The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
+[[bind]]
+command = "clipboard.open"
+keys = "C-c v"
+
+[[bind]]
+command = "clipboard.open"
+keys = "C-M-v"
+
+[[bind]]
+command = "clipboard.paste-stay"
+keys = "S-RET"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.copy"
+keys = "M-w"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.show-place"
+keys = "M-."
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.delete"
+keys = "S-delete"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.back"
+keys = "C-g"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.back"
+keys = "escape"
+when = "clipboard"
+
+[[bind]]
+command = "clipboard.next"
+keys = "C-n"
+when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.next"
+keys = "M-n"
+when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.previous"
+keys = "C-p"
+when = "clipboard && !fileText"
+
+[[bind]]
+command = "clipboard.previous"
+keys = "M-p"
+when = "clipboard && !fileText"

@@ -20,6 +20,8 @@ let log_dir = stig::state().join("log");
   `stig::system_runtime_dir()` (a relative `XDG_RUNTIME_DIR` is ignored), and `stig::SYSTEM_RUNTIME_VAR` names the
   variable for a child that is pointed at another one. `stig::SYSTEM_DATA_DIRS_VAR` and `stig::SYSTEM_CONFIG_DIRS_VAR`
   name the system's search paths for a tool (a Jupyter kernel) that finds what other programs installed.
+- `stig::DESKTOP_VAR` names the variable that has the name of the desktop. Read it with `stig::var`, and only for words
+  that the user sees: it decides nothing.
 - `stig::profile()` is the profile in use, and `Profile::name()` its name. `--profile` sets no variable of the process, so
   code that hands an environment to another part (the hub link) calls `Env::with_profile(stig::profile())` on it: the
   folders that part reads are then the profile's, as `stig::config()` and the others are.

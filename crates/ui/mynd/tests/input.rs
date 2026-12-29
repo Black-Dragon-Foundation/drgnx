@@ -640,6 +640,64 @@ fn the_selected_row_of_a_list_has_a_surface_and_the_focus_ring_only_while_the_li
 }
 
 #[test]
+fn an_item_with_a_heading_has_its_selection_on_its_row_and_a_click_on_the_heading_selects_nothing()
+{
+    saman::entry(|b2| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, objs) = files(&mut e, 3);
+        let mut docs = Documents::new();
+        let blocks = Rc::new(RefCell::new(Vec::<BlockId>::new()));
+        let out = blocks.clone();
+        docs.register("list", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            let parts = out.clone();
+            let rows = ui.list(l, move |ui, f| {
+                parts.borrow_mut().push(ui.label("Today").id());
+                let mut row = ui.item_row(
+                    move |r| f.name(r).to_string(),
+                    move |ui| {
+                        ui.label("Rename").press("file.rename", Some(f.erase()));
+                    },
+                );
+                let row = row.width(mynd::Size::Fill(1.0));
+                let row = row.press("file.open", Some(f.erase())).id();
+                parts.borrow_mut().push(row);
+            });
+            out.borrow_mut().push(rows.id());
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "list", Args::new().with_list(l), at(400.0, 400.0))
+            .expect("open");
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        // the list, then the heading and the row of each item
+        let ids = blocks.borrow().clone();
+        let (list, heading, row) = (ids[0], ids[3], ids[4]);
+        let on_heading = centre(&docs, heading);
+        docs.click_focus(&mut e, 1, on_heading);
+        let now = docs.selection(&mut e, list);
+        assert_eq!(now, None, "a heading was selected");
+        let on_row = centre(&docs, row);
+        assert!(docs.click_focus(&mut e, 1, on_row));
+        assert_eq!(docs.selection(&mut e, list), Some(objs[1].key()));
+        let sel = w.theme.colour(mot::Token::Sel).to_argb();
+        let focus = w.theme.colour(mot::Token::Focus).to_argb();
+        let c = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let (q, _) = marks(&c, sel, focus);
+        let at = docs.placed(row).expect("placed").rect;
+        assert_eq!(
+            q,
+            vec![at.to_px(&common::scale(1.0))],
+            "the selection is not on the row"
+        );
+        docs.walk_focus(1, false);
+        assert_eq!(docs.focused(1), Some(list), "Tab stops at a row or in one");
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_input_in_a_group_drives_the_groups_list_and_enter_runs_the_selected_rows_default() {
     saman::entry(|b2| {
         let (_sb, mut e) = engine();

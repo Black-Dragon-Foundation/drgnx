@@ -89,7 +89,7 @@ pub struct Request<'a> {
     /// The journal ids of the editor's unsaved documents that have no path.
     pub unplaced: &'a [u64],
     /// The files whose text in the editor the hub does not know, with why.
-    pub unknown: &'a [(String, String)],
+    pub unknown: &'a [(String, muninn::host::WhyNotKnown)],
 }
 
 /// Why a commit wrote nothing, or not all.
@@ -235,7 +235,7 @@ pub fn verify(b: &saman::Blocking, files: &dyn Files, req: &Request<'_>) -> Resu
         .unknown
         .iter()
         .filter(|(path, _)| req.texts.contains_key(path))
-        .map(|(path, why)| format!("{path}: {why}"))
+        .map(|(path, why)| format!("{path}: {}", why.words))
         .collect();
     if !unknown.is_empty() {
         return Err(Refusal::NotKnown { files: unknown });

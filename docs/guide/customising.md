@@ -8,9 +8,10 @@ The window's chrome is made of parts. Each part is a small Luau file that drgnx 
 | `title_row` | the project, the branch, the search box, the chips, the window buttons |
 | `tabs` | the tabs of a group |
 | `breadcrumb` | the path above a document |
+| `strip` | the line above a text that asks what to do when its file changed ([type in a file](typing.md)) |
 | `status_bar` | the segments at the bottom |
 | `dock_header` | the header of the left and right docks |
-| `notices` | the toasts at the top right |
+| `notices` | the notices at the lower right |
 | `index` | the open project's index: its state, why it waits, and the pause, resume, stop and delete buttons |
 | `welcome` | the start page: the recent projects and the actions that get you into a project |
 | `palette` | the palette and quick open: the field and the list over the window ([the palette](palette.md)) |

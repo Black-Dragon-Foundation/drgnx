@@ -28,9 +28,12 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - Controls: `icon_button(icon, label, cmd)`, `button(cmd, obj)`, `input(state)`. Tracks and cards: `row`, `column`,
   `card(level, …)`, `spacer`.
 - Modifiers on the returned `BlockRef`: `width`, `height` (`Size::Fixed`, `Fit`, `Fill`, `Percent`), `style`, `role`,
-  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `wrap`.
+  `drop_order`, `hint`, `label`, `gap`, `focused`, `max_rows`, `group`, `pad`, `centre`, `cut`, `share`, `at_most`, `wrap`.
 - Text in too little room: in a row, a `cut` text gives up width when the row does not hold its blocks. A text that is
-  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height.
+  narrower than its words ends in an ellipsis. A `wrap` text breaks into lines at spaces and grows in height; the layout
+  keeps the lines that it set, and the drawing draws these and never breaks the text itself. A block of a
+  row with `share` has at most that part of the row while the row is too narrow, and one with `at_most` (`most` in Luau) is
+  never wider than that: the tabs of a strip have both.
 - `when`, `switch` and `each` have no box of their own: their blocks are blocks of the track that holds them, with its
   axis, gap, alignment and room. A `when` or an `each` with a width, height, gap, padding, surface, press, role or
   `drop_order` is a box. A box of blocks in a row (also a `show`) lays them along that row.
@@ -41,6 +44,18 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   builds the rows in view and one screen of overscan above and below (`Documents::set_window`, which the layout
   writes). Each item has its own slab, and its key path names the object, so an item keeps its blocks while its object
   stays in the rows.
+- `room(widths, heights, f)` is a column that can hold other blocks in a narrow or a low place. F gets a state: how many
+  of the widths and of the heights the column has reached. The layout writes it before the frame is drawn, as it writes a
+  list's window. A field or a list outside the `when` that reads the state stays the same block at each size.
+- `view(v).line_numbers()` is the gutter of a file. `line_numbers_from(n)` is the gutter of a text that was taken out of
+  a file: its first line has the number N, and its cursor shows only while the view has the focus.
+- `item_row(says, f)` is for a list whose item has more than its row (a heading over the first of a group): the selection is
+  drawn on this row and not on the whole item, a click on the heading selects nothing, and SAYS computes what an assistive
+  technology calls the item. The row can have a `press` for a click; Tab stops at the list and not at the row.
+- `.strong_selected()` on a text or an icon gives it the colour of the text while it is on a selection's surface.
+- `marks(&[(from, to)])` on a text of one line tints the parts that a search found. They are bytes of the text.
+- `decorate(list, Deco::Match)` on a view tints what a search found, with a hairline in the accent round it. High contrast
+  has a line under the letters in place of both, as it has for `marks`.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
 
 ## The kit
@@ -57,15 +72,26 @@ and `ui.keycap`.
 | `menu_row` | 32 | A row of the palette or a menu |
 | `pane_head` | 34 | A pane's title and its buttons |
 | `section_title` | 24 | The title over a section, in the section role |
-| `keycap` | 18 | A key hint, with a second line under its ring |
+| `keycap` | 18 | A key hint: one line round the key's name, two px thick below |
 | `chip` | 20 | A short word on a tint, with an optional icon |
-| `field_box` | 28 | A field inside a card (a filter, a query) |
+| `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
-| `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view |
+| `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
+| `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
+| `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command |
+| `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
+| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
-(12.5 px 500), `small` (12 px), `section` (11.5 px 600) and `mark` (the code font, 11 px 600).
+(12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `group` (12 px 600: the heading of a
+group of rows), `tag` (10.5 px 600: the word on a tag in a text), `state` (14 px 600: the title of a page that has nothing
+to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the code font, 11 px 600) and `list-code`
+(the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
+file). `small-code` is the code font at 12 px, and `compare` the code font at 12.5 px on 21 px lines, for a compare view.
+file). `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
+code it has no setting of its own. `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on:
+the `button` roles in the accent.
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
@@ -77,7 +103,7 @@ theme's `faded` colour (on a selection, high contrast keeps the selection's ink)
 button has no surface until the pointer is over it. A row's ring lies over its state surface. `.shows(State::..)`
 draws a state for a picture of the kit. The scenes `kit-dark`, `kit-light` and `kit-hc` show each part in each state.
 The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `unreadable`, `deleted`, `empty`,
-`loading`).
+`loading`), and those of a file that changed under its text (`app/src/scene/disk.rs`).
 A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
 below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card. `.mark_top`
 draws a line 2 px high on the upper edge of a block, 10 px in from each side.
@@ -95,7 +121,8 @@ A window with no project shows only the hub there. While a tab's file is read, t
 indent, encoding, line ending, language) keep their room and are not drawn (`unseen`), so no other part moves. An
 `input` that is the head of its card (`head`) has no ring of its own, in any theme: the caret and the line under it
 show where the keys are. A `text` with `cut` ends in an ellipsis where it does not fit; with `cut_middle` its middle
-goes and its end stays (a path). A block with `stale` draws its marks as strong as the `stale` token says.
+goes and its end stays, and with `cut_folder` (a path) the end of its folder goes and its last name stays whole. A block
+with `stale` draws its marks as strong as the `stale` token says.
 The `file-closed-<theme>` scenes show the soft mark of a closed folder that holds the active file.
 The scenes `file-dark`, `file-light` and `file-hc` show a source file open in a tab; its text has colours when the grammars
 are there. `goto-line-dark` is that window with quick open asking for a line. `file-dock-focus-dark`, `-light` and
@@ -222,6 +249,13 @@ way. Code: `crates/ui/mynd/src/view/`.
   rasterises no text. A tag goes below its cursor on the first row and moves past a neighbour's tag.
 - **IME.** A preedit is display-only (an inlay at the caret); a commit is one edit at the caret, and the caret moves
   after it. A read-only view (`.read_only()`) takes no edit.
+- **A preview.** `Documents::show_preview(e, v, (text, parts), language)` shows what a paste of the text would give at the
+  user's cursors, and changes nothing. Each frame draws it from a copy of the text with the change in it
+  (`view/preview.rs`): the document, its journal, another view, a search and a screen reader never see it. The texts
+  together take at most half of the view's rows; a longer one says how many lines are left out. The first row has the word
+  "Preview" at its right, and a longer text of that row ends in dots before it. A change of the text at
+  another place moves it. After a change at its place `preview_touched` says so one time: the user looks again before the
+  text goes in. `end_preview` ends it.
 - **Meaning.** A view is a `MultilineTextInput` node. Its children are `TextRun` nodes for 500 lines around the caret,
   each line split at 255 chars, with their character lengths and the text selection.
 - **Saving.** `file.save` (a `bod` command) saves the focused view's document with no file IO on the UI thread: the UI
@@ -245,7 +279,7 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   `shared { field = first value }` (one state for every instance of the document), `split(f)`, `stack(f)`, `view(v)`
   (with `read_only` and `decorate = { kind, set }` options), `excerpts(x)` and `minimap(v)`. A function where a value is expected is a formula; a string or a number is a
   static value; a table is the options (`hint`, `label`, `role`, `style`, `width`, `height`, `gap`, `focused`,
-  `max_rows`, `drop`, `group`, a card's `level`). Each build has its own `ui`: the outer one used inside a nested build
+  `max_rows`, `drop`, `group`, a card's `level`; a button's `small`, `words` and `rest_dot`; a ring's `ring_width`). Each build has its own `ui`: the outer one used inside a nested build
   raises.
 - **Proxies.** An object, a collection and a state table are empty tables with a locked metatable. A read (`f.name`,
   `#list`, `s.q`) goes through the reader of the formula being run, so the engine records it per field; a read outside
@@ -343,12 +377,21 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   selection in the event, with no frame) or field (Backspace), then the keymap. `context_terms` gives the keymap's
   `when` the terms `focus` (the focus's object type) and `doc` (the document's name). A typed command runs with the
   focus's object.
+- **The row of an item** (`ui.item_row`) and what stands in it take no focus: Tab stops at the list, and a press in the row
+  is for the pointer. What it does needs a key at the list too.
 - **Selection** (`select`, `selection`). A list's selection is an item key, so a resync keeps it. Lists of one
   `.group()` share one. An item that left the list is selected no more.
 - **Fields** (`text_input`). A preedit is kept aside (`preedit(b)`), drawn underlined after the value with the input
   method's caret in it (byte offsets; none shows when it hides it, and a range that is not between two characters puts it
   at the end). A composed text longer than the field moves to the left so that the caret shows. It is never written to the state; a commit appends to
   the state; a surrounding delete removes chars before the cursor (at the field's end).
+- **A list that gives its letters** (`letters_to_field`). What is typed or composed while the list has the focus goes to
+  the end of the field of its group, and the focus goes there too; Backspace takes the last character off in the same
+  way. A blank does nothing in the list. `text_target(window)` is the block that gets what is typed: the input method
+  is told of that field already while the list has the focus, so the first composed letter is not lost.
+- **A choice** (`Ui::choice`) is one stop of Tab. Its parts take no focus: a click on one runs its command and gives the
+  focus to the choice. `choice_step(window, back)` gives the command of the part beside the one that is on; it stops at
+  the ends. The model says which part is on, so the choice changes when the command did its work.
 - **Meaning** (`meaning(e, tree)`). See [the accessibility standard](standards/accessibility.md).
 
 **Hits.** `hit(window, at)` walks the last frame's places from the last instance opened down. At each level it takes
@@ -408,6 +451,9 @@ An agent sees the UI as the user does: typed objects and their commands, never p
   collection in the pane (inserted, removed, moved, or a restart with the length), the focus coming and going, the
   objects shown and gone, and the commands that ran. Never the rows: only data crosses, and an agent asks for the rows it
   wants with `read`.
+- **What only the user may read.** `user_only()` on a block takes it and all that it holds out of `read` and out of the
+  subscriptions: an agent gets one line that says so. `Commands::user_only()` does the same for a type: no key names an
+  object of it, so no command runs on one. The Clipboard view has both.
 
 The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll` and
 `ui.unsubscribe`, all with the `Agent` exposure (`App::agent_ui`). Over the wire, the hub's tool `work op=ui_call`
@@ -472,11 +518,14 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
 ### Key dispatch
 
 `ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
-does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: Esc (closes the palette), the documents
+does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: the second key of a chord that waits; Esc
+(closes the palette); a Clipboard view that has the keys (`App::clip_key`, [clipboard.md](clipboard.md)); a file's view that
+has the focus (its keys of the keymap, then a typed character); Left and Right in a choice that has the focus
+(`Documents::choice_step`); the documents
 (`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
 (`keys::default_keymap`, the profile `vscode`; `App::run_id` is the one place that knows which handler a command id has),
 Enter on the focused block's `press` (`Documents::focus_press`), `1` to `9` on the start page, and last a character as the
-text of a focused field. A list key, Enter and the wheel first bring a
+text of a focused field, or of the field of a list with `letters_to_field`. A list key, Enter and the wheel first bring a
 filtered or sorted list up to date (`AnyList::pull`): they act on the rows of the text as it is now, also when no frame
 ran since it changed. The focus state is mynd's: a selected row of a list has a surface, and the focus ring when its list
 (or a field of its group) has the focus; a focused block with a `press` has the ring. A block with `autofocus` takes the
@@ -615,7 +664,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   field's records: a record posted under the old field and read after the focus moved reaches no field. `skel` enables again by itself at each keyboard enter. It applies an answer
   of the input method that crossed a newer request, and drops one from before the field's `enable`. The text goes with
   its change cause: `InputMethod` when only the input method changed it. A delete counts bytes of
-  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value.
+  UTF-8; a field's cursor is at its end. A field keeps the preedit out of its value. A file's view that has the focus takes the
+  same three through `App::view_input`; the text that the input method gets is a part around its cursor.
 - **No file work on the frame thread.** An open (`App::open_path`, a command, a recent row, the chooser's folder) is a
   look of its own (above). `app::open` owns the requests: a window waits for one at most, a newer request ends the
   older one, and the answer of a look that nobody waits for changes nothing and tells nothing. `project.forget-recent` and the write of the recent list are jobs of `App::io`, one at a time, and each tells
@@ -629,7 +679,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   file's words and the maximise button are that window's. The file that a window shows is the one of the centre group
   worked in last, also with the focus in a dock; when that group has no tab, of its first group
   (`app::nav::shown_tab`); never a file of another window. Each centre group has a breadcrumb of its own active tab,
-  whatever has the focus (`Chrome::sync_crumbs`, by the group's id), so the text of two groups starts at one height; the
+  whatever has the focus (`Chrome::sync_groups`, by the group's id), and a strip over its text when the file changed, so the text of two groups starts at one height; the
   ring of a split is where the focus is. The
   selection that lists of one group share (`Documents::select_in_group`) is one for each window. The rows of the
   Explorer are one list for the project, so a closed folder is marked for the file of any window.

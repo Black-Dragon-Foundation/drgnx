@@ -130,7 +130,7 @@ pub fn after(roots: &[PathBuf], root: &Path, max: usize) -> Vec<PathBuf> {
 }
 
 /// The folder ROOT as a row shows it: HOME in it is `~`.
-fn shown_path(root: &Path, home: Option<&Path>) -> String {
+pub(crate) fn shown_path(root: &Path, home: Option<&Path>) -> String {
     match home.and_then(|home| root.strip_prefix(home).ok()) {
         Some(rest) if rest.as_os_str().is_empty() => "~".to_owned(),
         Some(rest) => format!("~/{}", rest.to_string_lossy()),

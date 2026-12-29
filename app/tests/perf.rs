@@ -637,6 +637,40 @@ fn ui_thread_work_per_scroll_frame_under_2ms() {
     .unwrap();
 }
 
+/// One key that types at a thousand cursors in a file of 100,000 lines: from the key to the commit of its picture.
+#[test]
+#[ignore = "timing: a quiet desktop"]
+fn a_key_at_a_thousand_cursors_p99_under_8_3ms_at_4k() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, mut screen) = long_file(b, &rt, dir.path(), (3840, 2160));
+        let id = screen.id;
+        for _ in 1..1000 {
+            keys(&mut app, b, id, "ctrl+alt+down");
+        }
+        while screen.next(b, &mut app).is_some() {}
+        assert!(app.window_text(id).contains("1,000 cursors"));
+        let times: Vec<Took> = (0..300)
+            .map(|_| {
+                let start = stund::Instant::now();
+                keys(&mut app, b, id, "x");
+                let (took, _) = screen.picture(b, &mut app, start).expect("a picture");
+                took
+            })
+            .collect();
+        let (middle, p99) = middle_and_p99(&times, Took::whole);
+        let (ui, _) = middle_and_p99(&times, Took::ui);
+        annall::cli_out(&format!(
+            "a key at 1,000 cursors: middle {middle:?}, p99 {p99:?}, the UI thread {ui:?}"
+        ))
+        .unwrap();
+        assert!(p99 < Duration::from_micros(8_300), "{p99:?}");
+        screen.close();
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
 /// The raster's time by the count of threads, for a scroll of one line and for a jump of the scroll bar: the numbers are
 /// said. Each picture has that many threads, also when its work is worth fewer. More threads are never slower than one.
 #[test]

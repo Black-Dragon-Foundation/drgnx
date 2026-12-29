@@ -1,0 +1,380 @@
+//! The commands that change the text of a file (docs/develop/text-pane.md): what the keys do beside a typed character. The
+//! edits themselves are the view's (`mynd`); a command acts on the view that has the focus of its window, else on the
+//! file that shows there. A text that takes no edit says why, once for its tab.
+
+use std::path::Path;
+
+use mynd::view::ViewModel;
+use mynd::{Erase, LineOp, Obj, TextEv};
+use serde_json::json;
+use skra::pieces::How;
+use smidja::Origin;
+use tidindi::{DedupTag, Level, Notice};
+
+use crate::frame::{App, Changed};
+
+impl App {
+    /// The view that an edit in window OS is for: the one that has the keys, also before a frame shows it.
+    pub(crate) fn edited_view(&mut self, os: u64) -> villa::Result<Obj<ViewModel>> {
+        self.docs
+            .docs()
+            .keys_view(os)
+            .or_else(|| self.shown_view(os).map(|(_, v)| v))
+            .ok_or_else(|| villa::Error::invalid("No file is open."))
+    }
+
+    /// The text of view VIEW in window OS changed: every window that shows it, or a mark of it, draws again. A preview tab
+    /// with a text that is not saved is a tab of its own from now on: the next preview does not take its place.
+    pub(crate) fn edited(&mut self, os: u64, view: Obj<ViewModel>) -> Changed {
+        let doc = self.docs.docs().view_doc(view);
+        let docs = self.docs.documents();
+        let unsaved = |doc| docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state()));
+        if doc.and_then(unsaved).unwrap_or(false) {
+            self.keep_tab(os, view);
+        }
+        self.sync_chrome();
+        self.all_dirty()
+    }
+
+    /// The tab of view VIEW in window OS is no preview from now on.
+    pub(crate) fn keep_tab(&mut self, os: u64, view: Obj<ViewModel>) {
+        let Some(tab) = self.tab_of_view(view) else {
+            return;
+        };
+        let snap = self.workbench.snapshot(&mut self.engine);
+        if snap.parts().tabs.get(&tab).is_some_and(|t| t.preview)
+            && let Err(why) = self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
+        {
+            tracing::warn!("the edited tab stays a preview: {why}");
+        }
+    }
+
+    /// Run the edit command ID in window OS. One that changes the text waits for the pastes before it.
+    pub(crate) fn edit_command(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        id: &str,
+    ) -> villa::Result<Changed> {
+        let view = self.edited_view(os)?;
+        if let Some(said) = self.refuse_edit(view) {
+            return Ok(said);
+        }
+        if let Some(done) = self.hold_command(os, view, id)? {
+            return Ok(done);
+        }
+        if id == "edit.undo" && self.give_up_paste(view) {
+            self.sync_chrome();
+            return Ok(self.all_dirty());
+        }
+        self.edit_in(b, os, view, id)
+    }
+
+    /// [`App::edit_command`] in view VIEW, at once.
+    pub(crate) fn edit_in(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        id: &str,
+    ) -> villa::Result<Changed> {
+        let (docs, e) = (self.docs.documents(), &mut self.engine);
+        match id {
+            "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
+            "edit.delete-forward" => docs.erase(b, e, view, Erase::Forward)?,
+            "edit.delete-word-backward" => docs.erase(b, e, view, Erase::WordBack)?,
+            "edit.delete-word-forward" => docs.erase(b, e, view, Erase::WordForward)?,
+            "edit.delete-to-line-end" => docs.erase(b, e, view, Erase::LineEnd)?,
+            "edit.kill-word-backward" => self.kill_in(b, os, view, Erase::WordBack)?,
+            "edit.kill-word-forward" => self.kill_in(b, os, view, Erase::WordForward)?,
+            "edit.kill-to-line-end" => self.kill_in(b, os, view, Erase::LineEnd)?,
+            "edit.newline" => docs.new_line(b, e, view)?,
+            "edit.cut" => {
+                if let Some(taken) = docs.cut_selection(b, e, view)? {
+                    self.copied(os, view, How::Cut, &taken);
+                }
+            }
+            // the turn asks the desktop for the text ([`App::turn`])
+            "edit.paste" => self.paste = Some((os, view)),
+            "edit.undo" | "edit.redo" => {
+                let redo = id == "edit.redo";
+                match docs.undo_text(b, e, view, redo)? {
+                    skjal::Undone::Done(_) => {}
+                    skjal::Undone::Nothing => self.say_nothing(os, redo),
+                    skjal::Undone::Gone => self.say_undo_gone(redo),
+                }
+            }
+            _ => {
+                let op = LineOp::of_command(id)
+                    .ok_or_else(|| villa::Error::unavailable("The editor cannot do this yet."))?;
+                docs.edit_lines(b, e, view, op)?;
+            }
+        }
+        Ok(self.edited(os, view))
+    }
+
+    /// There is no step for an undo (or a REDO) in window OS: a word of the status bar, until the next key or command.
+    pub(crate) fn say_nothing(&mut self, os: u64, redo: bool) {
+        let words = if redo {
+            "Nothing to redo"
+        } else {
+            "Nothing to undo"
+        };
+        self.said.insert(os, words);
+    }
+
+    /// A key or a command comes in window OS: what the status bar said of the last one goes. Whether it said something.
+    pub(crate) fn hush(&mut self, os: u64) -> bool {
+        let said = self.said.remove(&os).is_some();
+        if said {
+            self.sync_chrome();
+        }
+        said
+    }
+
+    /// An undo (or a REDO) changed nothing, as others removed the text of its step.
+    fn say_undo_gone(&mut self, redo: bool) {
+        let verb = if redo { "redo" } else { "undo" };
+        self.notices.post(Notice {
+            source: "editor".into(),
+            level: Level::Info,
+            title: format!("The {verb} changed nothing"),
+            text: "Others removed the text of your last step.".to_owned(),
+            key: Some(DedupTag(format!("edit:{verb}"))),
+            ..Notice::default()
+        });
+    }
+
+    /// `file.save` in window OS: a refusal and a failure are notices of the save itself. It waits for the pastes before it.
+    pub(crate) fn save_command(&mut self, os: u64) -> villa::Result<Changed> {
+        let view = self.edited_view(os)?;
+        if self.is_piece(view) {
+            return Ok(Changed::Nothing);
+        }
+        match self.hold_command(os, view, "file.save")? {
+            Some(done) => Ok(done),
+            None => self.save_in(os, view),
+        }
+    }
+
+    /// [`App::save_command`] in view VIEW, at once. While the strip asks what to do with the file, nothing is written.
+    pub(crate) fn save_in(&mut self, os: u64, view: Obj<ViewModel>) -> villa::Result<Changed> {
+        if let Some(tab) = self.tab_of_view(view)
+            && self.save_asks(os, tab)
+        {
+            return Ok(self.all_dirty());
+        }
+        self.save_view(view)?;
+        Ok(self.edited(os, view))
+    }
+
+    /// TEXT (a typed character, or what an input method sends) for view VIEW, which has the focus of window OS.
+    pub(crate) fn view_input(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        text: TextEv,
+    ) -> Changed {
+        let docs = self.docs.documents();
+        // a composition is no edit: it shows in this view only, and a text that takes no edit shows none
+        if matches!(text, TextEv::Preedit { .. }) {
+            docs.text_input(b, &mut self.engine, os, text);
+            return self.dirty(os);
+        }
+        if let Some(said) = self.refuse_edit(view) {
+            return said;
+        }
+        let docs = self.docs.documents();
+        let composed = docs.composing(view).is_some();
+        docs.drop_composing(view);
+        match self.hold_text(os, view, text, composed) {
+            None => self.dirty(os),
+            Some(text) => self.text_in(b, os, view, text, composed),
+        }
+    }
+
+    /// [`App::view_input`] in view VIEW, at once; COMPOSED: an input method made the text.
+    pub(crate) fn text_in(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+        text: TextEv,
+        composed: bool,
+    ) -> Changed {
+        let (docs, e) = (self.docs.documents(), &mut self.engine);
+        let done = match &text {
+            TextEv::Commit(t) => docs.type_text(b, e, view, t, composed),
+            TextEv::DeleteSurrounding { before, after } => {
+                docs.erase_around(b, e, view, (*before, *after))
+            }
+            TextEv::Preedit { .. } => Ok(()),
+        };
+        if let Err(e) = done {
+            let path = self.file_of_view(view).unwrap_or_default();
+            self.say_not_typed(&path, &e);
+        }
+        self.edited(os, view)
+    }
+
+    /// A text that the user typed in the file PATH did not go in, because of WHY: it is never lost without a word.
+    pub(crate) fn say_not_typed(&mut self, path: &Path, why: &villa::Error) {
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        let name = name.to_string_lossy();
+        self.notices.post(Notice {
+            source: "editor".into(),
+            level: Level::Error,
+            title: "Your text was not typed".to_owned(),
+            text: match why.kind() {
+                // the text of before is in the journal, and a tab that opens the file reads it from there
+                villa::Kind::NotFound => format!(
+                    "drgnx could not open {name} for changes. The text you typed before is kept: close the tab and \
+                     open it again."
+                ),
+                _ => format!("drgnx could not change {name}: {why}"),
+            },
+            key: Some(DedupTag("edit:type".to_owned())),
+            ..Notice::default()
+        });
+    }
+}
+
+macro_rules! edit_command {
+    ($id:literal, $title:literal, $doc:literal) => {
+        bod::command! {
+            id: $id,
+            title: $title,
+            doc: $doc,
+            args: bod::ArgSpec::NONE,
+            exposure: bod::Exposure::Palette,
+            handler: |_cx, _args| Ok(json!({ "edit": $id })),
+        }
+    };
+}
+
+edit_command!(
+    "edit.delete-backward",
+    "Delete the character before the cursor",
+    "Delete the selection; with nothing selected, the character before the cursor, or the end of the line before."
+);
+edit_command!(
+    "edit.delete-forward",
+    "Delete the character after the cursor",
+    "Delete the selection; with nothing selected, the character after the cursor, or the end of its line."
+);
+edit_command!(
+    "edit.newline",
+    "New line",
+    "Start a new line at the cursor, with the line ending of the file and the indent of the line. After an opening bracket the new line has one level more."
+);
+edit_command!(
+    "edit.delete-word-backward",
+    "Delete the word before the cursor",
+    "Delete the selection; with nothing selected, up to the start of the word before the cursor, or the end of the line before."
+);
+edit_command!(
+    "edit.delete-word-forward",
+    "Delete the word after the cursor",
+    "Delete the selection; with nothing selected, up to the end of the word after the cursor, or the end of its line."
+);
+edit_command!(
+    "edit.delete-to-line-end",
+    "Delete to the end of the line",
+    "Delete the selection; with nothing selected, the rest of the line, or at its end the end of the line."
+);
+edit_command!(
+    "edit.kill-word-backward",
+    "Kill the word before the cursor",
+    "Delete as `edit.delete-word-backward` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.kill-word-forward",
+    "Kill the word after the cursor",
+    "Delete as `edit.delete-word-forward` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.kill-to-line-end",
+    "Kill to the end of the line",
+    "Delete as `edit.delete-to-line-end` does, and let the next paste put the text in again. The clipboard of the desktop does not change. Kills one after the other are one text."
+);
+edit_command!(
+    "edit.tab",
+    "Tab",
+    "Go to the next level of the indent at the cursor. With a selection over lines, indent those lines."
+);
+edit_command!(
+    "edit.indent",
+    "Indent the line",
+    "Move the lines of the cursors one level to the right."
+);
+edit_command!(
+    "edit.outdent",
+    "Outdent the line",
+    "Move the lines of the cursors one level to the left."
+);
+edit_command!(
+    "edit.delete-line",
+    "Delete the line",
+    "Delete the lines of the cursors."
+);
+edit_command!(
+    "edit.move-line-up",
+    "Move the line up",
+    "The lines of the cursors change places with the line before them."
+);
+edit_command!(
+    "edit.move-line-down",
+    "Move the line down",
+    "The lines of the cursors change places with the line after them."
+);
+edit_command!(
+    "edit.copy-line-up",
+    "Copy the line up",
+    "Put the lines of the cursors in a second time; the cursors are in the upper ones."
+);
+edit_command!(
+    "edit.copy-line-down",
+    "Copy the line down",
+    "Put the lines of the cursors in a second time; the cursors are in the lower ones."
+);
+edit_command!(
+    "edit.join-lines",
+    "Join the lines",
+    "Put the next line at the end of the line, or make the selected lines one line, with one blank between two texts."
+);
+edit_command!(
+    "edit.join-line-above",
+    "Join the line with the one above",
+    "Put the line at the end of the line before it, with one blank between the two texts."
+);
+edit_command!(
+    "edit.insert-line-below",
+    "Insert a line below",
+    "Start a new line below the line of the cursor, with its indent."
+);
+edit_command!(
+    "edit.insert-line-above",
+    "Insert a line above",
+    "Start a new line above the line of the cursor, with its indent."
+);
+edit_command!(
+    "edit.undo",
+    "Undo",
+    "Take back your last step in the file. What others changed since stays."
+);
+edit_command!(
+    "edit.redo",
+    "Redo",
+    "Bring back the step that the last undo took back. A new edit ends it."
+);
+edit_command!(
+    "edit.cut",
+    "Cut",
+    "Put the selected text on the clipboard and delete it. With nothing selected it does nothing."
+);
+edit_command!(
+    "edit.paste",
+    "Paste",
+    "Put the text of the clipboard in the place of the selection, or at the cursor, as one step."
+);

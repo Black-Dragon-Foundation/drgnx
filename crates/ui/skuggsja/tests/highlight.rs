@@ -55,6 +55,7 @@ fn cfg() -> DisplayCfg {
         tab_width: 4,
         width: Lp(640.0),
         cell: Lp(8.0),
+        last_empty: false,
     }
 }
 
@@ -231,6 +232,34 @@ async fn a_parse_of_an_old_version_is_dropped(tok) {
     settle(&mut h, &b, "the parse of the new version").await;
     assert_eq!(h.stats().dropped, 1);
     assert_eq!(h.stats().parses, 1, "only the new version was installed");
+}
+
+async fn the_colours_go_with_their_text_while_it_is_parsed(tok) {
+    let mut b = Buffer::from_bytes(SRC.as_bytes());
+    let mut h = Highlighter::start(&b, "rust", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the first parse").await;
+    let words = |h: &Highlighter, b: &Buffer, part: std::ops::Range<usize>| -> Vec<String> {
+        h.spans(part)
+            .into_iter()
+            .filter(|(_, t)| *t == Token::Kw)
+            .map(|(r, _)| b.slice(r))
+            .collect()
+    };
+    assert_eq!(words(&h, &b, 0..b.len_chars()), ["fn", "let"]);
+    // an edit left of each word, one at the end of a word, and one that takes a part of a word
+    edit(&mut b, 1, 0, "/**/");
+    edit(&mut b, 2, 6, "x");
+    let at = b.slice(0..b.len_chars()).find("let").expect("the word");
+    b.apply(
+        Edit { at: at + 1, del: 1, ins: String::new() },
+        Stamp { writer: WriterKey([1; 16]), seq: 3 },
+    )
+    .expect("a delete");
+    h.sync(&b);
+    assert!(!h.ready(&b), "no parse ran");
+    assert_eq!(words(&h, &b, 0..b.len_chars()), ["fnx", "lt"]);
+    let line = b.line_chars(1).expect("the second line");
+    assert_eq!(words(&h, &b, line), ["lt"], "a part of the text");
 }
 
 async fn the_installed_grammars_highlight_a_real_file(tok) {

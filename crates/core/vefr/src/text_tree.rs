@@ -63,12 +63,23 @@ pub(crate) enum Entry {
     Page(Arc<[u8]>),
 }
 
+thread_local! {
+    /// How many entries this thread has read (the tests' measure of the work that a key press does).
+    static READS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many pieces of a text (a page, or a part of a mapped file) this thread has read so far.
+pub fn reads() -> u64 {
+    READS.with(std::cell::Cell::get)
+}
+
 impl Entry {
     /// The `len` bytes of the entry.
     ///
     /// # Panics
     /// A mapped entry without its original.
     pub(crate) fn bytes<'a>(&'a self, len: usize, orig: Option<&'a Original>) -> &'a [u8] {
+        READS.with(|n| n.set(n.get() + 1));
         match self {
             Entry::Mapped(off) => orig
                 .expect("a mapped entry needs its original")

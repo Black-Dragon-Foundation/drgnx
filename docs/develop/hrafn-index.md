@@ -203,8 +203,8 @@ not end in a second (`EDITOR_WAIT`), never fails the query. The texts are always
 (`ViewOf::checkout`), and so is a session's overlay: while the index of a worktree is made, the main checkout's files answer
 for it, but never the unsaved text of the main checkout. After a failed read, the saved text answers, and the lag `editor-unread`
 (`LagWhy::EditorUnread`) says so. The answer does not repeat the error, because the error names a file, which the deny-list
-can keep out; the hub's log has it. A document that has unsaved text and no file that the hub knows cannot be shown:
-`view.unplaced` is the number of them. It is no lag, because the journal of a file that is gone stays, and each answer of
+can keep out; the hub's log has it. An editor's journal that cannot be read and that names no file cannot be shown:
+`view.unplaced` is the number of them. It is no lag, because nothing removes such a journal, and each answer of
 that checkout would else never be exact again.
 
 ## The read lane and one version per query

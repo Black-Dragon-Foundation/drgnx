@@ -17,6 +17,7 @@ use spor::{Store, WriterKind, WriterSpec};
 use stofn::caller::Caller;
 
 use super::Service;
+use super::journals::files_in;
 use crate::host::Host;
 
 /// Whether what the call of C gets is asked of the deny list: all but the user's own editor.
@@ -32,8 +33,8 @@ pub(super) const EDITOR: &str = "editor";
 enum Source {
     /// This one: the worktree of an overlay's own event, or the one that the writer names ([`folder_of`]).
     Folder(PathBuf),
-    /// The project whose editor writes this folder of journals ([`Service::journal_dir`]).
-    Journals(PathBuf),
+    /// An editor, in this file: its journal says so ([`skra::Journal::file_of`]).
+    File(PathBuf),
     /// Nobody knows.
     Unknown,
 }
@@ -65,7 +66,7 @@ pub(super) fn folder_of(spec: &WriterSpec) -> Option<PathBuf> {
     Some(PathBuf::from(&spec.machine)).filter(|at| names && at.is_absolute())
 }
 
-/// Whether SPEC is the user's editor. It is one writer for all projects, so its folders are read from the journals.
+/// Whether SPEC is the user's editor. It is one writer for all projects, so its files are read from the journals.
 fn is_editor(spec: Option<&WriterSpec>) -> bool {
     spec.is_some_and(|w| w.kind == WriterKind::Person && w.machine == EDITOR)
 }
@@ -89,7 +90,7 @@ pub(super) struct Names {
 }
 
 impl Names {
-    /// The names of the documents of S. JOURNALS has a folder of the editor's journals for each project.
+    /// The names of the documents of S. JOURNALS is the folder of the editor's journals.
     pub(super) fn read(
         b: &saman::Blocking,
         st: &mut Store,
@@ -122,13 +123,11 @@ impl Names {
             let of = ev.id.writer;
             specs.entry(of).or_insert_with(|| st.writer_of(of));
         }
-        let folders = if specs.values().any(|spec| is_editor(spec.as_ref())) {
-            journal_folders(b, journals)?
+        let typed = if specs.values().any(|spec| is_editor(spec.as_ref())) {
+            typed_files(b, st, journals)?
         } else {
-            Vec::new()
+            BTreeMap::new()
         };
-        let mut editors: BTreeMap<DocId, Vec<Source>> = BTreeMap::new();
-        let mut failed = None;
         let (docs, of) = named(&events, live, |ev, doc| {
             if !worktrees.is_empty() && !inherited.contains(&ev.id) {
                 return worktrees.iter().cloned().map(Source::Folder).collect();
@@ -137,26 +136,11 @@ impl Names {
             if !is_editor(spec.as_ref()) {
                 return from_spec(spec).into_iter().collect();
             }
-            if let Some(from) = editors.get(&doc) {
-                return from.clone();
+            match typed.get(&doc) {
+                Some(files) => files.iter().cloned().map(Source::File).collect(),
+                None => vec![Source::Unknown],
             }
-            let mut from = Vec::new();
-            for folder in &folders {
-                match st.journal_pos(folder, doc) {
-                    Ok(None) => {}
-                    Ok(Some(_)) => from.push(Source::Journals(folder.clone())),
-                    Err(e) => failed = Some(e),
-                }
-            }
-            if from.is_empty() {
-                from.push(Source::Unknown);
-            }
-            editors.insert(doc, from.clone());
-            from
         });
-        if let Some(e) = failed {
-            return Err(e);
-        }
         Ok(Names {
             branch: trunk.branch,
             worktrees,
@@ -171,16 +155,22 @@ impl Names {
     }
 }
 
-/// The folders in JOURNALS: one for each project that an editor ever opened.
-fn journal_folders(b: &saman::Blocking, journals: &Path) -> villa::Result<Vec<PathBuf>> {
-    let entries = match eitri::fs::read_dir(b, journals) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e.into()),
-    };
-    let mut out = Vec::new();
-    for entry in entries {
-        out.push(entry?.path());
+/// The files that an editor typed in, each at the document of the stream that its typing went to, by the journals in the
+/// folder JOURNALS that the intake has read.
+fn typed_files(
+    b: &saman::Blocking,
+    st: &Store,
+    journals: &Path,
+) -> villa::Result<BTreeMap<DocId, BTreeSet<PathBuf>>> {
+    let mut out: BTreeMap<DocId, BTreeSet<PathBuf>> = BTreeMap::new();
+    for (doc, file) in files_in(b, journals)? {
+        if st.journal_pos(journals, doc)?.is_none() {
+            continue;
+        }
+        let bases = st.journal_bases(journals, doc)?;
+        for of in bases.iter().map(|row| row.stream_doc).chain([doc]) {
+            out.entry(of).or_default().insert(file.clone());
+        }
     }
     Ok(out)
 }
@@ -303,15 +293,15 @@ pub(super) async fn judge(
     path: Option<&str>,
 ) -> Result<Kept, Error> {
     let roots = roots_of(f, svc, c, names).await;
-    let folders = folders_of(svc, names, &roots);
     let mut kept = Kept::default();
     let mut asked: Vec<(Option<DocId>, PathBuf)> = Vec::new();
     for (id, doc) in &names.docs {
         // a document that nobody wrote text in has no folder either
-        let known: Option<BTreeSet<&PathBuf>> = doc.from.iter().map(|w| folders.get(w)).collect();
+        let known: Option<BTreeSet<PathBuf>> =
+            doc.from.iter().map(|w| folder_from(svc, w, doc)).collect();
         match known.filter(|folders| !folders.is_empty()) {
             Some(folders) => {
-                let at = |root: &&PathBuf| {
+                let at = |root: &PathBuf| {
                     doc.paths
                         .iter()
                         .map(|p| (Some(*id), root.join(p)))
@@ -350,30 +340,21 @@ pub(super) async fn judge(
 const UNEXPLAINED: &str = "the hub does not know which project each part of this file of the stream came from, so it cannot \
                            ask the deny-list about it: its text is not shown to an agent. Read the file in the checkout";
 
-/// The folder of each writer of NAMES that is known now. ROOTS are folders of the stream that are known already.
-fn folders_of(
-    svc: &Service,
-    names: &Names,
-    roots: &BTreeSet<PathBuf>,
-) -> BTreeMap<Source, PathBuf> {
-    let mut out = BTreeMap::new();
-    let writers: BTreeSet<&Source> = names.docs.values().flat_map(|d| &d.from).collect();
-    for from in writers {
-        let folder = match from {
-            // the text that a stream's own worktree got from the stream says nothing of the file that it is of
-            Source::Folder(folder) => {
-                Some(folder.clone()).filter(|root| !svc.is_stream_worktree(root))
-            }
-            Source::Journals(journals) => svc
-                .opened()
-                .into_iter()
-                .chain(roots.iter().cloned())
-                .find(|root| svc.journal_dir(root) == *journals),
-            Source::Unknown => None,
-        };
-        out.extend(folder.map(|folder| (from.clone(), folder)));
-    }
-    out
+/// The folder that the paths of DOC are from, for a writer FROM of its text, when it is known. The text that a stream's own
+/// worktree got from the stream says nothing of the file that it is of.
+fn folder_from(svc: &Service, from: &Source, doc: &Doc) -> Option<PathBuf> {
+    let folder = match from {
+        Source::Folder(folder) => Some(folder.clone()),
+        Source::File(file) => doc.paths.iter().find_map(|path| above(file, path)),
+        Source::Unknown => None,
+    };
+    folder.filter(|root| !svc.is_stream_worktree(root))
+}
+
+/// The folder in which PATH is FILE.
+fn above(file: &Path, path: &Path) -> Option<PathBuf> {
+    let folder = file.ancestors().nth(path.components().count())?;
+    file.ends_with(path).then(|| folder.to_path_buf())
 }
 
 /// The top folder of the checkout that session SID works in.

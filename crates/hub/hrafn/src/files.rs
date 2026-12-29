@@ -712,7 +712,7 @@ pub(crate) const NAME_DOT: u8 = 2;
 
 /// The bits of PATH's name that [`visible_name`] reads (a snapshot keeps them per file, so a scan does not look at names).
 pub(crate) fn name_flags(path: &str) -> u8 {
-    u8::from(sensitive_name(path)) * NAME_SENSITIVE + u8::from(dot_path(path)) * NAME_DOT
+    u8::from(stig::secret::named(path)) * NAME_SENSITIVE + u8::from(dot_path(path)) * NAME_DOT
 }
 
 /// [`visible_name`] from a name's [`name_flags`].
@@ -721,55 +721,6 @@ pub(crate) fn visible_flags(flags: u8, include_ignored: bool, caller: Caller) ->
         return include_ignored && caller == Caller::User;
     }
     include_ignored || flags & NAME_DOT == 0
-}
-
-const CREDENTIAL_CODE_EXTS: [&str; 12] = [
-    ".el", ".elc", ".py", ".js", ".ts", ".rb", ".rs", ".go", ".c", ".h", ".md", ".org",
-];
-
-/// The name of a file that is a secret by what it is, never indexed whatever the configuration says: the user's own deny
-/// list (`.env` in every form, `*.env`, `*.pem`, `*.key`, a private key's name, `.ssh/`, `.aws/credentials`) and the
-/// key-store types. The word "secret" or "credential" in a name hides nothing: `secrets.rs` is code ([`secret_content`]
-/// hides a file by what it holds).
-pub(crate) fn sensitive_name(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-    const SUFFIXES: [&str; 10] = [
-        ".pem",
-        ".key",
-        ".p12",
-        ".pfx",
-        ".kdbx",
-        ".keystore",
-        ".jks",
-        ".asc",
-        ".gpg",
-        ".env",
-    ];
-    let lower = path.to_lowercase();
-    if SUFFIXES.iter().any(|s| name.ends_with(s))
-        || name.starts_with(".env.")
-        // a private key's own name; the public half (`.pub`) is no secret
-        || (["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
-            .iter()
-            .any(|p| name.starts_with(p))
-            && !name.ends_with(".pub"))
-        || lower.split('/').any(|c| c == ".ssh")
-        || lower == ".aws/credentials"
-        || lower.ends_with("/.aws/credentials")
-    {
-        return true;
-    }
-    for word in ["netrc", "authinfo"] {
-        for (p, _) in name.match_indices(word) {
-            let before_ok = p == 0 || matches!(name.as_bytes()[p - 1], b'.' | b'_' | b'-');
-            let rest = &name[p + word.len()..];
-            let rest_ok = rest.is_empty() || rest.starts_with('.') || rest.starts_with('~');
-            if before_ok && rest_ok && !CREDENTIAL_CODE_EXTS.contains(&rest) {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// What a secret looks like inside a file: a private key block with the start of its body (a header alone, in prose, is

@@ -9,6 +9,7 @@
 
 mod anchor;
 mod buffer;
+mod find;
 mod mapped;
 mod original;
 mod rope;
@@ -16,9 +17,10 @@ mod stamp;
 mod summary;
 mod text_tree;
 
-pub use anchor::{ANCHOR_WINDOW, Anchor, Bias, Moved};
+pub use anchor::{ANCHOR_WINDOW, Anchor, Bias, Moved, carries};
 pub use buffer::Buffer;
 pub use original::Original;
 pub use rope::Rope;
 pub use stamp::{Applied, Edit, Stamp, WriterKey};
 pub use summary::{Point, TextSummary};
+pub use text_tree::reads;

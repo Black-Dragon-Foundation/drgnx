@@ -46,8 +46,9 @@ pub const NEVER_RESTORED: [&str; 6] = PROTECTED_RO;
 
 /// Whether the hub may write REL into an agent's tree: never a path of [`NEVER_RESTORED`] (the list a runner's
 /// returned patch is refused by too) at any depth, never anything with a `.git` component (`config` and
-/// `config.worktree` are pinned by the sandbox but are not in the lock's list), never a secret file the snapshots
-/// leave out (`eykt::snapshot::excludes`, with EXTRA, the settings' secret paths).  Compared component by component;
+/// `config.worktree` are pinned by the sandbox but are not in the lock's list), never a secret file
+/// ([`stig::secret`]) or a path of EXTRA, the settings' secret paths: the snapshots leave both out
+/// (`eykt::snapshot::excludes`).  Compared component by component;
 /// on macOS case-folded too, as its default volume is.  Every restore into a tree passes it to
 /// `eykt::snapshot::restore_into` (the hub's history and the debugger's forks and bisects).
 pub fn restorable(rel: &Path, extra: &[String]) -> bool {
@@ -75,10 +76,11 @@ pub fn restorable(rel: &Path, extra: &[String]) -> bool {
         }
     }
     let path = parts.join("/");
-    !eykt::snapshot::excludes(extra)
-        .iter()
-        .filter_map(|x| x.strip_prefix(":(exclude,glob)"))
-        .any(|g| forseti::artifact::glob_ok(&fold(g), &path))
+    !stig::secret::named(&path)
+        && !eykt::snapshot::excludes(extra)
+            .iter()
+            .filter_map(|x| x.strip_prefix(":(exclude,glob)"))
+            .any(|g| forseti::artifact::glob_ok(&fold(g), &path))
 }
 
 /// The entries of [`PROTECTED_RO`] that are files (the others are folders): a missing one is created empty to be pinned.

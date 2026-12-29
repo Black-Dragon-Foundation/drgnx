@@ -162,7 +162,11 @@ pub fn branch_edits(
     // a fork of a task that holds the file has the newer text: the later stream wins
     let mut now: BTreeMap<String, String> = BTreeMap::new();
     for s in streams_of(st, branch)? {
-        for path in st.paths(b2, s)?.into_keys() {
+        let walk = st.walk(b2, s)?;
+        for (path, why) in &walk.left_out {
+            tracing::info!(path = %path.display(), "streams: the edits of a branch leave a file out: {why}");
+        }
+        for path in walk.files.into_keys() {
             if let Some(b) = st.text(b2, s, &path)? {
                 now.insert(
                     path.to_string_lossy().into_owned(),

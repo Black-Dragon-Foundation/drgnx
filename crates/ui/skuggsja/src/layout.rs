@@ -70,8 +70,8 @@ pub fn layout_visible(
     let end = (top + visible + u64::from(OVERSCAN)).min(m.display_lines());
     let mut lines = Vec::with_capacity(end.saturating_sub(first) as usize);
     for row in first..end {
-        let mut line = m.window_line(buf, row, win.scroll.left_col, m.cols() as usize);
-        line.spans = text_spans(m, buf, &line, hl);
+        let line = m.window_line(buf, row, win.scroll.left_col, m.cols() as usize);
+        let line = coloured(m, buf, line, hl);
         let run = cache.get(b, f, Role::Code, &line.text, None, win.scale);
         lines.push((line, run));
     }
@@ -80,6 +80,17 @@ pub fn layout_visible(
         lines,
         overscan: OVERSCAN,
     })
+}
+
+/// LINE with the highlight spans of its chars.
+pub fn coloured(
+    m: &DisplayMap,
+    buf: &Buffer,
+    line: DisplayLine,
+    hl: &dyn Highlights,
+) -> DisplayLine {
+    let spans = text_spans(m, buf, &line, hl);
+    DisplayLine { spans, ..line }
 }
 
 /// The highlight spans of LINE, moved from buffer chars to chars of its drawn text (tabs became blanks, the inlay is in).

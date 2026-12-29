@@ -16,6 +16,7 @@ use glitnir::layer::LayerKind;
 use glitnir::prim::Prim;
 use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
+use mot::Token;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
@@ -32,7 +33,12 @@ const BOB: WriterId = WriterId([3; 16]);
 const CAROL: WriterId = WriterId([4; 16]);
 
 /// A document over a file NAME of TEXT in the sandbox's HOME.
-fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> Document {
+pub(crate) fn document(
+    b: &saman::Blocking,
+    sb: &raun::Sandbox,
+    name: &str,
+    text: &str,
+) -> Document {
     let p = sb.home().join(name);
     eitri::replace_file(b, &p, text.as_bytes()).expect("write the file");
     let mut d = Document::open_file(b, &p, false).expect("open the file");
@@ -44,12 +50,12 @@ fn document(b: &saman::Blocking, sb: &raun::Sandbox, name: &str, text: &str) -> 
 }
 
 /// N lines, `line 0` …
-fn lines(n: usize) -> String {
+pub(crate) fn lines(n: usize) -> String {
     (0..n).map(|i| format!("line {i}\n")).collect()
 }
 
 /// Document DOC opened in a view, shown by a document `editor` that fills a W×H pane; the instance and the view.
-fn editor(
+pub(crate) fn editor(
     docs: &mut Documents,
     e: &mut Engine,
     doc: DocId,
@@ -83,7 +89,7 @@ fn view_block(docs: &Documents, i: InstanceId) -> BlockId {
 }
 
 /// The code role's line height at scale 1, device px.
-fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
+pub(crate) fn line_h(b: &saman::Blocking, w: &common::Win) -> i32 {
     w.fonts
         .metrics(b, stafr::Role::Code, &scale(1.0))
         .line_height
@@ -98,7 +104,7 @@ fn line_start(docs: &Documents, doc: DocId, n: usize) -> usize {
         .start
 }
 
-fn text_of(docs: &Documents, doc: DocId) -> String {
+pub(crate) fn text_of(docs: &Documents, doc: DocId) -> String {
     docs.text_doc(doc, |d| d.buffer().slice(0..d.buffer().len_chars()))
         .expect("the document")
 }
@@ -208,6 +214,39 @@ fn a_cursor_blink_rasters_no_text() {
     .unwrap();
 }
 
+/// While other keys have the window (the strip over the text, another pane) the cursor stays, and is a quiet one.
+#[test]
+fn a_cursor_without_the_keys_is_there_in_a_quiet_colour() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "quiet.txt", &lines(50)));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        docs.set_user_writer(ME);
+        docs.set_cursors(&mut e, v, ME, &[Sel { anchor: 3, head: 3 }])
+            .expect("the cursor");
+        // the colours of what is as large as the cursor (2 by 17) on the layer over the text
+        let inks = |commits: &[glitnir::layer::LayerCommit]| -> Vec<u32> {
+            let over = commits.iter().filter(|c| c.kind == LayerKind::Floating);
+            over.filter_map(|c| c.scene.as_ref())
+                .flat_map(|s| s.layers.iter().flat_map(|l| l.prims.iter()))
+                .filter_map(|p| match p {
+                    Prim::Quad { rect, fill, .. } if (rect.w, rect.h) == (2, 17) => Some(*fill),
+                    _ => None,
+                })
+                .collect()
+        };
+        let first = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(inks(&first), [w.theme.colour(mot::Token::Subtle).to_argb()]);
+        assert!(docs.set_focus(1, view_block(&docs, i)));
+        let then = frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(inks(&then), [w.theme.colour(mot::Token::Fg).to_argb()]);
+    })
+    .unwrap();
+}
 #[test]
 fn a_selection_change_damages_only_its_rows() {
     saman::entry(|b| {
@@ -332,6 +371,51 @@ fn an_edit_above_moves_decorations_by_anchor() {
     .unwrap();
 }
 
+// Proves: a match has the accent's hairline round it, and in high contrast a line under its letters and no hairline.
+#[test]
+fn a_match_has_a_hairline_or_in_high_contrast_a_line_under_it() {
+    for theme in ["dark", "high-contrast"] {
+        saman::entry(|b2| {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "deco.txt", &lines(9)));
+            let s = line_start(&docs, doc, 2);
+            let marks = list_of(&mut e, vec![mark(&docs, doc, s, s + 4)]);
+            let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+                ui.view(v)
+                    .width(Lp(800.0))
+                    .height(Lp(600.0))
+                    .decorate(marks, Deco::Match);
+            });
+            let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            let c = |t: Token| w.theme.colour(t).to_argb();
+            let wide = docs.view_decorations(view_block(&docs, i))[0].1.w.0 as i32;
+            // the corners of a match in a text of the kit: 2 px, and the hairline outside of it
+            for p in &prims {
+                match p {
+                    Prim::Quad { radius, fill, .. } if *fill == c(Token::AccentTint) => {
+                        assert_eq!(*radius, 2.0, "{theme}");
+                    }
+                    Prim::Ring { radius, argb, .. } if *argb == c(Token::Accent) => {
+                        assert_eq!(*radius, 3.0, "{theme}");
+                    }
+                    _ => {}
+                }
+            }
+            let ring = prims
+                .iter()
+                .any(|p| matches!(p, Prim::Ring { argb, .. } if *argb == c(Token::Accent)));
+            let line = prims.iter().any(|p| {
+                matches!(p, Prim::Quad { rect, fill, .. }
+                    if *fill == c(Token::Fg) && (rect.w, rect.h) == (wide, 2))
+            });
+            let hc = theme == "high-contrast";
+            assert_eq!((ring, line), (!hc, hc), "{theme}");
+        })
+        .unwrap();
+    }
+}
 #[test]
 fn preedit_is_display_only_and_commits_one_edit() {
     saman::entry(|b2| {
@@ -703,7 +787,7 @@ fn a_selection_highlight_is_inset_and_rounded() {
 }
 
 /// The text items of COMMITS: (colour, x, width).
-fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
+pub(crate) fn text_runs(commits: &[glitnir::layer::LayerCommit]) -> Vec<(u32, i32, i32)> {
     content_prims(commits)
         .into_iter()
         .filter_map(|p| match p {
@@ -734,15 +818,111 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
             .filter(|r| r.0 == subtle)
             .map(|r| r.1 + r.2)
             .collect();
-        assert_eq!(numbers, [35, 35], "{runs:?}");
+        // the text can be typed in, so the empty line after the last newline is a line
+        assert_eq!(numbers, [35, 35, 35], "{runs:?}");
         let text: Vec<i32> = runs.iter().filter(|r| r.0 == fg).map(|r| r.1).collect();
         assert_eq!(text, [53, 53], "{runs:?}");
+        let rows = docs.view_rows(view_block(&docs, i));
+        let rows: Vec<&str> = rows.iter().map(|(_, text, _)| text.as_str()).collect();
+        assert_eq!(rows, ["ab", "cd", ""]);
+    })
+    .unwrap();
+}
+
+// Proves: the text of a part of a file has the file's numbers, and no cursor and no strong number while its view has not
+// the focus.
+#[test]
+fn a_part_of_a_file_has_the_numbers_of_the_file() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd"));
+        let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v)
+                .line_numbers_from(99_998)
+                .read_only()
+                .width(Lp(800.0))
+                .height(Lp(600.0));
+        });
+        let runs = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let (fg, subtle) = (
+            w.theme.colour(mot::Token::Fg).to_argb(),
+            w.theme.colour(mot::Token::Subtle).to_argb(),
+        );
+        let wide =
+            |ink: u32| -> Vec<i32> { runs.iter().filter(|r| r.0 == ink).map(|r| r.2).collect() };
+        let (numbers, text) = (wide(subtle), wide(fg));
+        assert_eq!((numbers.len(), text.len()), (2, 2), "{runs:?}");
+        // a number of five digits, and a text of two characters
+        assert!(numbers.iter().all(|w| *w * 2 > text[0] * 4), "{runs:?}");
+        let at_text = runs.iter().find(|r| r.0 == fg).map(|r| r.1);
+        assert!(at_text > Some(53), "the gutter did not grow: {runs:?}");
+    })
+    .unwrap();
+}
+
+// Proves: the text of a part of a file has the smaller letters of the code in a list on the lines of a file, and a line
+// that does not fit ends in three dots with no letter cut and its beginning there, also one from right to left. The text
+// of a file has neither.
+#[test]
+fn a_part_of_a_file_has_smaller_letters_and_ends_a_long_line_in_dots() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let arabic = "\u{645}\u{631}\u{62d}\u{628}\u{627} ".repeat(40);
+        let text = format!("xx\n{}\n{arabic}", "x".repeat(200));
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &text));
+        let mut drawn = |part: bool| {
+            let (i, _) = editor(&mut docs, &mut e, doc, 300.0, 600.0, move |ui, v| {
+                let view = ui.view(v).width(Lp(300.0)).height(Lp(600.0));
+                if part {
+                    view.line_numbers_from(1).read_only();
+                } else {
+                    view.line_numbers();
+                }
+            });
+            let fg = w.theme.colour(Token::Fg).to_argb();
+            let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+            let runs = prims.into_iter().filter_map(|p| match p {
+                Prim::Text { run, .. } if run.color == fg => Some(run),
+                _ => None,
+            });
+            runs.collect::<Vec<_>>()
+        };
+        let (file, part) = (drawn(false), drawn(true));
+        assert_eq!((file.len(), part.len()), (3, 3));
+        // the text goes from 53 to the strip of the scroll bar
+        let edge = 300 - 12;
+        let end = |r: &glitnir::text::TextRun| r.x + r.width();
+        assert!(end(&file[1]) > edge, "the line of a file is not cut");
+        let sizes = |r: &glitnir::text::TextRun| r.glyphs[0].key.size_px;
+        assert!(sizes(&part[0]) < sizes(&file[0]), "the letters");
+        assert_eq!(
+            part[1].baseline - part[0].baseline,
+            file[1].baseline - file[0].baseline,
+            "the height of a line"
+        );
+        for r in &part[1..] {
+            assert!(end(r) <= edge, "a letter is cut at {}", end(r));
+            assert!(end(r) > edge - 20, "it is too short: {}", end(r));
+            assert!(r.glyphs.iter().any(|g| g.cluster == 0), "no beginning");
+        }
+        // the last sign of the text is no letter of its words, which are there again and again; the dots of an Arabic text
+        // can have another font, so the glyph's number alone says nothing
+        for r in &part[1..] {
+            let glyph = |g: &glitnir::text::PlacedGlyph| stafr::glyph_of(&g.key);
+            let last = r.glyphs.iter().max_by_key(|g| g.cluster).expect("a glyph");
+            let same = r.glyphs.iter().filter(|g| glyph(g) == glyph(last)).count();
+            assert_eq!(same, 1, "no dots at the end");
+        }
     })
     .unwrap();
 }
 
 /// One turn of the current runtime: a task that waits runs before this returns.
-async fn a_turn() {
+pub(crate) async fn a_turn() {
     let mut turned = false;
     std::future::poll_fn(|cx| {
         if turned {
@@ -756,7 +936,7 @@ async fn a_turn() {
 }
 
 #[test]
-fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_parse_old() {
+fn a_highlighted_view_keeps_a_keyword_in_its_colour_while_the_text_after_an_edit_is_parsed() {
     saman::entry(|b2| {
         let (sb, mut e) = engine();
         let mut w = win("dark");
@@ -801,8 +981,17 @@ fn a_highlighted_view_draws_a_keyword_in_its_colour_until_an_edit_makes_the_pars
                 },
             )
             .expect("the edit");
+            // the parse is of the text before the edit: its colours stay on their words until the next one ends
+            let word = |runs: &[(u32, i32, i32)]| {
+                let run = runs.iter().find(|r| r.0 == kw);
+                run.map(|r| (r.1, r.2))
+            };
             let old = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
-            assert!(!old.is_empty() && old.iter().all(|r| r.0 != kw), "{old:?}");
+            let (was, is) = (word(&coloured), word(&old));
+            assert!(
+                was.zip(is).is_some_and(|(a, b)| b.0 > a.0 && b.1 == a.1),
+                "the keyword is not where it moved to: {coloured:?} {old:?}"
+            );
         });
     })
     .unwrap();
@@ -898,7 +1087,8 @@ fn a_view_scrolls_by_lines_pages_and_the_wheel_and_stops_at_its_ends() {
         assert!(docs.scroll_view(v, ScrollBy::Pages(1)));
         assert_eq!(docs.top_line(v), Some(rows - 1));
         assert!(docs.scroll_view(v, ScrollBy::Bottom));
-        assert_eq!(docs.top_line(v), Some(100 - rows));
+        // the empty line after the last newline is one more, because this file takes text
+        assert_eq!(docs.top_line(v), Some(101 - rows));
         assert!(!docs.scroll_view(v, ScrollBy::Lines(1)), "below the end");
         assert!(docs.scroll_view(v, ScrollBy::Top));
         assert!(docs.wheel(&mut e, 1, (Lp(100.0), Lp(100.0)), Wheel::Rows(3.0)));
@@ -921,7 +1111,8 @@ fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
         assert_eq!(docs.focused_view(1).map(|f| f.erase()), Some(v.erase()));
         docs.click_focus(&mut e, 1, (Lp(794.0), Lp(598.0)));
         let rows = usize::try_from(600 / line_h(b2, &w)).expect("rows");
-        assert_eq!(docs.top_line(v), Some(100 - rows));
+        // the empty line after the last newline is one more, because this file takes text
+        assert_eq!(docs.top_line(v), Some(101 - rows));
         assert_eq!(
             docs.view_cursor(v),
             Some((3, 0)),
@@ -929,6 +1120,79 @@ fn a_press_puts_the_cursor_under_the_pointer_and_the_scroll_bar_jumps() {
         );
         docs.goto_line(&mut e, v, 0, 0);
         assert_eq!(docs.top_line(v), Some(0), "the line did not come into view");
+    })
+    .unwrap();
+}
+
+#[test]
+fn an_edit_in_a_closed_fold_opens_it() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        // the lines 3 to 9 are hidden, one cursor in them; each of these lines has 7 chars
+        docs.fold_text(&mut e, v, 2 * 7 + 6, 9 * 7 + 6);
+        docs.place_cursors(&mut e, v, &[[(0, 0); 2], [(5, 0); 2]]);
+        assert_eq!(docs.count_cursors(v), (2, 1), "the fold hides one");
+        docs.type_text(b2, &mut e, v, "x", false).expect("typing");
+        assert_eq!(docs.count_cursors(v), (2, 0));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_scroll_bar_and_its_marks_count_the_rows_that_a_fold_leaves() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (i, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        let fit = 600 / line_h(b2, &w);
+        // the lines 3 to 60 are hidden: 43 rows of the 101 lines stay
+        docs.fold_text(&mut e, v, 2 * 7 + 6, 10 * 7 + 50 * 8 + 7);
+        docs.place_cursors(&mut e, v, &[[(99, 0); 2], [(0, 0); 2]]);
+        assert!(docs.scroll_view(v, ScrollBy::Top));
+        assert!(docs.scroll_view(v, ScrollBy::Lines(3)));
+        assert_eq!(docs.top_line(v), Some(61), "the first row after the fold");
+        assert!(docs.scroll_view(v, ScrollBy::Lines(-1)));
+        assert_eq!(docs.top_line(v), Some(2), "the row of the fold");
+        assert!(docs.scroll_view(v, ScrollBy::Bottom));
+        let last = usize::try_from(43 - fit).expect("rows");
+        assert_eq!(docs.top_line(v), Some(last + 58));
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let thumb = prims.iter().find_map(|p| match p {
+            Prim::Quad { rect, .. } if rect.w == 6 => Some(*rect),
+            _ => None,
+        });
+        let thumb = thumb.expect("a thumb");
+        assert_eq!((thumb.h, thumb.y + thumb.h), (600 * fit / 43, 600));
+        // the cursor in line 99 is in the view, so its mark is on the thumb; the one in line 0 is not
+        let on_thumb = |y: f32| y >= thumb.y as f32 && y <= 600.0;
+        let marks = docs.cursor_marks(view_block(&docs, i));
+        let marks: Vec<bool> = marks.iter().map(|m| on_thumb(m.y.0)).collect();
+        assert_eq!(marks, [false, true]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn more_cursors_than_the_limit_are_refused_and_the_ones_there_stay() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let (_, v, _) = numbered(b2, &sb, (&mut docs, &mut e, &mut w), 100);
+        docs.set_user_writer(ME);
+        let one = [Sel { anchor: 3, head: 3 }];
+        docs.set_cursors(&mut e, v, ME, &one).expect("one cursor");
+        let many = vec![one[0]; skjal::CURSORS_MOST + 1];
+        let refused = docs
+            .set_cursors(&mut e, v, ME, &many)
+            .expect_err("too many");
+        assert_eq!(refused.kind(), villa::Kind::Refused);
+        assert!(refused.message().contains("10,000"), "{refused}");
+        assert_eq!(docs.count_cursors(v), (1, 0));
     })
     .unwrap();
 }
@@ -1331,6 +1595,58 @@ fn both_ends_of_a_selection_stand_at_the_edges_of_the_drawn_text() {
                     "scale {s}, chars {from}..{to}"
                 );
             }
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn lines_from_the_disk_are_marked_until_the_main_cursor_comes_to_them() {
+    saman::entry(|b2| {
+        for theme in ["dark", "high-contrast"] {
+            let (sb, mut e) = engine();
+            let mut w = win(theme);
+            let mut docs = Documents::new();
+            let doc = docs.open_text(document(b2, &sb, "came.txt", &lines(100)));
+            let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+                ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+            });
+            docs.set_user_writer(ME);
+            let mine = Edit {
+                at: 0,
+                del: 0,
+                ins: "my ".into(),
+            };
+            docs.edit(b2, &mut e, v, ME, mine).expect("typing");
+            // two lines that touch, one that goes, and one below the view
+            let now = lines(100)
+                .replace("line 3\nline 4\n", "LINE 3\nLINE 4\n")
+                .replace("line 10\n", "")
+                .replace("line 80\n", "LINE 80\n");
+            let began = docs.text_doc(doc, |d| d.disk()).expect("the document");
+            let found = skjal::OnDisk::of(skjal::Found::of(now.as_bytes()));
+            docs.store().look(b2, doc, began, &found).expect("the look");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let block = view_block(&docs, i);
+            let lh = line_h(b2, &w) as f32;
+            let (came, marks) = docs.from_disk(block);
+            let places: Vec<(f32, f32)> = came.iter().map(|r| (r.y.0, r.h.0)).collect();
+            assert_eq!(places, [(3.0 * lh, 2.0 * lh), (10.0 * lh - 1.0, 2.0)]);
+            assert_eq!(came[0].w.0, 800.0, "the whole row");
+            assert_eq!(marks.len(), 3, "one for each block, also below the view");
+            // another writer's cursor is not the user
+            let at4 = line_start(&docs, doc, 4);
+            let there = [Sel {
+                anchor: at4,
+                head: at4,
+            }];
+            docs.set_cursors(&mut e, v, ALICE, &there)
+                .expect("a cursor");
+            assert_eq!(docs.text_doc(doc, |d| d.came_count()).ok(), Some(4));
+            docs.set_cursors(&mut e, v, ME, &there).expect("a cursor");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let (came, marks) = docs.from_disk(block);
+            assert_eq!((came.len(), marks.len()), (1, 2), "{theme}");
         }
     })
     .unwrap();

@@ -11,12 +11,12 @@ use tidindi::{DedupTag, Level, Notice};
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
 
-/// How many lines from the top are looked at to tell the indent.
-const LOOK: usize = 200;
-
 /// What the status bar says of the file that shows.
 #[derive(Default, Clone)]
 pub(crate) struct FileStatus {
+    /// How many cursors there are, and how many of them are outside the view: nothing with one.
+    pub cursors: String,
+    pub outside: String,
     pub cursor: String,
     pub indent: String,
     pub encoding: String,
@@ -28,6 +28,8 @@ impl FileStatus {
     /// The words that hold the room of a file at PATH that no window has shown words of yet.
     pub(crate) fn unread(path: &std::path::Path) -> FileStatus {
         FileStatus {
+            cursors: String::new(),
+            outside: String::new(),
             cursor: "Ln 1, Col 1".to_owned(),
             indent: String::new(),
             encoding: "UTF-8".to_owned(),
@@ -37,29 +39,24 @@ impl FileStatus {
     }
 }
 
+/// The words for the cursors of a view, by their number and how many of them are outside of it.
+pub(crate) fn cursor_words((all, outside): (usize, usize)) -> (String, String) {
+    if all < 2 {
+        return Default::default();
+    }
+    let outside = match outside {
+        0 => String::new(),
+        n => format!(", {} outside the view", mynd::thousands(n)),
+    };
+    (mynd::cursors_word(all), outside)
+}
+
 /// The name the user reads for the language ID.
 fn language_name(id: &str) -> &str {
     match id {
         "text" => "Plain text",
         other => skald::builtin::language_name(other).unwrap_or(other),
     }
-}
-
-/// How the lines of BUF are indented: with tabs, or with the smallest number of spaces (2 or more) a line starts with.
-/// Empty when no line of the first [`LOOK`] is indented.
-fn indent_of(buf: &vefr::Buffer) -> String {
-    let mut spaces: Option<usize> = None;
-    for line in (0..buf.lines().min(LOOK)).filter_map(|n| buf.line_chars(n)) {
-        let start = buf.slice(line.start..line.end.min(line.start + 16));
-        if start.starts_with('\t') {
-            return "Tabs".to_owned();
-        }
-        let n = start.len() - start.trim_start_matches(' ').len();
-        if n >= 2 {
-            spaces = Some(spaces.map_or(n, |s| s.min(n)));
-        }
-    }
-    spaces.map_or_else(String::new, |n| format!("Spaces {n}"))
 }
 
 /// The line ending of BUF, as its first line ends.
@@ -86,12 +83,13 @@ impl App {
         self.docs.documents().focused_view(os).is_some()
     }
 
-    /// The view of the file that shows in window OS.
+    /// The view of the file that shows in window OS, or of the text of the piece in its Clipboard.
     pub(crate) fn shown_view(&mut self, os: u64) -> Option<(TabId, Obj<ViewModel>)> {
         let win = *self.wins.get(&os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let tab = shown_tab(snap.parts(), win)?;
-        Some((tab, self.view_of_tab(tab)?))
+        let view = self.view_of_tab(tab).or_else(|| self.piece_view(tab))?;
+        Some((tab, view))
     }
 
     /// What the status bar says of the file of tab TAB; nothing for a tab with no view.
@@ -101,15 +99,31 @@ impl App {
         };
         let docs = self.docs.documents();
         let (line, col) = docs.view_cursor(view).unwrap_or((0, 0));
+        let (cursors, outside) = cursor_words(docs.count_cursors(view));
         let Some(doc) = self.doc_of_tab(tab) else {
             return FileStatus::default();
         };
         self.docs
             .documents()
             .text_doc(doc, |d| FileStatus {
+                cursors,
+                outside,
                 cursor: format!("Ln {}, Col {}", line + 1, col + 1),
-                indent: indent_of(d.buffer()),
-                encoding: "UTF-8".to_owned(),
+                // what Tab puts in: a text with no indent gets the editor's own, and one that takes no edit has none
+                indent: match (mynd::indent_of(d.buffer()), d.state()) {
+                    (None, skjal::DocState::ReadOnly { .. }) => String::new(),
+                    (found, _) => match found.unwrap_or(mynd::Indent::NEW) {
+                        mynd::Indent::Tabs => "Tabs".to_owned(),
+                        mynd::Indent::Spaces(n) => format!("Spaces {n}"),
+                    },
+                },
+                // the bytes of a file that is not UTF-8 have a coding that the editor does not know
+                encoding: match d.state() {
+                    skjal::DocState::ReadOnly {
+                        why: skjal::ReadOnlyWhy::NotText,
+                    } => String::new(),
+                    _ => "UTF-8".to_owned(),
+                },
                 eol: eol_of(d.buffer()).to_owned(),
                 language: language_name(&d.language.0).to_owned(),
             })
@@ -157,17 +171,21 @@ impl App {
         Ok(self.all_dirty())
     }
 
-    /// A key that would change the text of the focused view of window OS says that the file is read only, once for each
-    /// tab; none when no view has the focus.
-    pub(crate) fn refuse_edit(&mut self, os: u64) -> Option<Changed> {
-        self.docs.documents().focused_view(os)?;
-        let (tab, _) = self.shown_view(os)?;
+    /// What an edit of view VIEW says when its text takes none: that the file is read only, and why, once for each tab;
+    /// none when it takes one.
+    pub(crate) fn refuse_edit(&mut self, view: Obj<ViewModel>) -> Option<Changed> {
+        let why = self.docs.docs().editable(view).err()?;
+        // the text of a piece in the Clipboard: nobody takes it for a file
+        if self.is_piece(view) {
+            return Some(Changed::Nothing);
+        }
+        let tab = self.tab_of_view(view).map_or(0, |t| t.0);
         self.notices.post(Notice {
             source: "view".into(),
             level: Level::Info,
             title: "This file is read only".to_owned(),
-            text: "The editor does not change files yet.".to_owned(),
-            key: Some(DedupTag(format!("read-only:{}", tab.0))),
+            text: why.to_string(),
+            key: Some(DedupTag(format!("read-only:{tab}"))),
             ..Notice::default()
         });
         Some(self.all_dirty())

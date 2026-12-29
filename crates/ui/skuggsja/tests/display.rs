@@ -28,6 +28,7 @@ fn cfg() -> DisplayCfg {
         tab_width: 4,
         width: Lp(640.0),
         cell: Lp(8.0),
+        last_empty: false,
     }
 }
 
@@ -65,6 +66,30 @@ fn edit(b: &mut Buffer, seq: u64, at: usize, ins: &str) {
 
 fn view() -> View {
     View::new(DocId(1))
+}
+
+/// In a text that takes typing, the place after a last newline is a line of its own.
+#[test]
+fn the_place_after_a_last_newline_is_a_line_when_text_can_go_there() {
+    let open = DisplayCfg {
+        last_empty: true,
+        ..cfg()
+    };
+    let mut b = Buffer::from_bytes(b"ab\n");
+    let v = view();
+    assert_eq!(
+        DisplayMap::new(&b, &v, cfg()).expect("map").display_lines(),
+        1
+    );
+    let mut m = DisplayMap::new(&b, &v, open).expect("map");
+    assert_eq!(m.display_lines(), 2);
+    let end = DisplayPoint { row: 1, col: 0 };
+    assert_eq!(m.to_display(&b, 3), end);
+    assert_eq!(m.to_buffer(&b, end), 3);
+    edit(&mut b, 0, 3, "c\n");
+    m.sync(&b, &v).expect("sync");
+    assert_eq!(m.display_lines(), 3);
+    assert_eq!(m.to_display(&b, 5), DisplayPoint { row: 2, col: 0 });
 }
 
 #[test]
@@ -112,13 +137,31 @@ fn a_fold_hides_its_lines_and_shows_the_summary() {
     assert_eq!(m.display_lines(), 7);
     let head = m.line(&b, 2);
     assert_eq!(head.buffer_line, 2);
-    assert_eq!(head.text, "line 2 ⋯ 3 lines");
+    assert_eq!(head.text, "line 2", "the mark is no text of the line");
+    assert_eq!(head.words(), "line 2 ⋯ 3 lines");
     assert_eq!(head.fold.as_ref().map(|f| f.hidden), Some(3));
     assert_eq!(
         m.line(&b, 3).buffer_line,
         6,
         "the row after the fold is line 6"
     );
+}
+
+/// The end of a block that is folded shows after the mark; a cursor in the hidden lines has no row.
+#[test]
+fn a_fold_shows_what_closes_it_and_hides_the_places_in_it() {
+    let b = Buffer::from_bytes(b"fn a() {\n    b();\n    }\nend\n");
+    let mut v = view();
+    let (from, to) = (8, b.line_chars(2).expect("line").end);
+    v.folds.fold(&b, from, to);
+    let m = DisplayMap::new(&b, &v, cfg()).expect("map");
+    let head = m.line(&b, 0);
+    assert_eq!(head.words(), "fn a() { ⋯ 2 lines }");
+    let fold = head.fold.expect("a fold");
+    assert_eq!(b.slice(fold.tail_from..fold.to), "}");
+    assert_eq!(m.row_of_char(&b, 3), Some(0));
+    assert_eq!(m.row_of_char(&b, 12), None);
+    assert_eq!(m.row_of_char(&b, to + 1), Some(1));
 }
 
 #[test]
@@ -264,6 +307,30 @@ fn a_map_older_than_its_buffer_refuses_to_lay_out() {
         assert_eq!(cache.misses(), 0, "nothing was shaped");
     })
     .unwrap();
+}
+
+/// The rows of a column selection: the short row has none, half a wide character is in, and no width is a place.
+#[test]
+fn the_columns_of_a_row_are_cells_in_the_order_of_the_text() {
+    let b = Buffer::from_bytes("abcdef\nab\n\na日本b\n\tx\r\n".as_bytes());
+    let m = DisplayMap::new(&b, &view(), cfg()).expect("map");
+    let of = |row: u64, lo: u32, hi: u32| {
+        let start = b.line_chars(row as usize).expect("a line").start;
+        m.chars_in(&b, row, lo, hi)
+            .map(|r| (r.start - start, r.end - start))
+    };
+    assert_eq!(of(0, 2, 4), Some((2, 4)));
+    assert_eq!(of(0, 4, 40), Some((4, 6)));
+    assert_eq!(of(1, 2, 4), None, "the text ends at the left column");
+    assert_eq!(of(2, 0, 4), None);
+    // a, then two characters of two cells: 1..3 and 3..5
+    assert_eq!(of(3, 2, 4), Some((1, 3)), "half of each is in");
+    assert_eq!(of(3, 3, 4), Some((2, 3)));
+    assert_eq!(of(4, 3, 5), Some((1, 2)), "a quarter of the tab is not in");
+    assert_eq!(of(4, 4, 9), Some((1, 2)), "the line ending is never in");
+    assert_eq!(of(1, 2, 2), Some((2, 2)), "the text comes to the column");
+    assert_eq!(of(1, 3, 3), None);
+    assert_eq!(of(3, 2, 2), Some((2, 2)), "the nearer side of a wide one");
 }
 
 /// A place in a very long line is found with a copy of the part that shows, not of the line.

@@ -1,0 +1,16 @@
+{"scenario": "editor/files-private-names-four-states", "requires": ["v1"], "doc": "files/private says of each path, in the order asked, whether the file is private: `denied` for a file of the user's deny list and for the name of a secret (`.env`), `ignored` for a file that git ignores (also one that does not exist yet), `normal` for a file that git has, one that it has in the index although a pattern names it, and one in no repository, and `not-known` where git gives an error. Nothing is kept between two questions: a new line of .gitignore counts at once, and while the deny file is broken a normal file is `not-known`, an ignored one stays `ignored`."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/w/mine.txt"}]}, "mode": "0600"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w/sub $ROOT/plain $ROOT/bad && cd $ROOT/w && git init -q -b main && echo '*.log' > .gitignore && echo x > a.txt && echo x > sub/kept.log && echo x > sub/b.log && echo x > mine.txt && echo x > .env && git add a.txt && git add -f sub/kept.log && echo x > $ROOT/plain/c.txt && echo 'gitdir: /none/such' > $ROOT/bad/.git && echo x > $ROOT/bad/d.txt"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "files/private", "params": {"paths": ["$ROOT/w/mine.txt", "$ROOT/w/.env", "$ROOT/w/sub/b.log", "$ROOT/w/new.log", "$ROOT/w/a.txt", "$ROOT/w/sub/kept.log", "$ROOT/plain/c.txt", "$ROOT/bad/d.txt"]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"files": ["denied", "denied", "ignored", "ignored", "normal", "normal", "normal", "not-known"]}}}
+{"do": "write_file", "path": "$ROOT/w/.gitignore", "text": "*.log\n/new.txt\n"}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "files/private", "params": {"paths": ["$ROOT/w/new.txt", "$ROOT/w/a.txt"]}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"files": ["ignored", "normal"]}}}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "text": "{not json", "mode": "0600"}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "files/private", "params": {"paths": ["$ROOT/w/a.txt", "$ROOT/w/new.txt", "$ROOT/w/.env"]}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": {"files": ["not-known", "ignored", "denied"]}}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "files/private", "params": {"paths": ["a.txt"]}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "error": {"code": "invalid-params", "message": "$string", "path": "$string"}}}

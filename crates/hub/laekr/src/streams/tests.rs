@@ -33,16 +33,40 @@ async fn service(dir: &Path) -> Service {
         .unwrap()
 }
 
-/// The editor's journal folder of the project, which must be inside the service's folder (a pure function of the project).
+/// The folder of the editor's journals, which must be inside the service's folder. A journal that these tests make with a
+/// path is of a file of the test's own project ([`name_journal`]).
 fn journal_root(svc: &Service, project: &Path) -> PathBuf {
-    let dir = svc.journal_dir(project);
+    let dir = svc.journals();
     assert!(
         dir.starts_with(svc.dir()) && dir != svc.dir(),
-        "the journal folder {} is under the service folder {}",
+        "the journal folder {} of {} is under the service folder {}",
         dir.display(),
+        project.display(),
         svc.dir().display()
     );
     dir
+}
+
+/// The project of the journals' folder ROOT: the folder that [`service`] was made in.
+fn project_of(root: &Path) -> &Path {
+    root.ancestors().nth(3).unwrap()
+}
+
+/// The journal of `doc` in ROOT names its file, FILE, when nothing of it does yet.
+fn name_journal(b: &saman::Blocking, root: &Path, doc: DocId, file: &Path) {
+    if Journal::file_of(b, root, doc).is_some() {
+        return;
+    }
+    let dir = root.join(format!("{:016x}", doc.0));
+    eitri::fs::create_dir_all(b, &dir).unwrap();
+    let seg = skra::Segment::open(b, &dir, "0000.seg").unwrap();
+    seg.append(&skra::Record::Text {
+        doc,
+        path: Some(file.to_path_buf()),
+        text: Vec::new(),
+    })
+    .unwrap();
+    seg.sync(b).unwrap();
 }
 
 async fn person(svc: &Service, name: &str) -> WriterId {
@@ -77,6 +101,7 @@ impl Editor {
         path: &str,
         task: Option<TaskId>,
     ) -> Editor {
+        name_journal(b, root, DocId(doc), &project_of(root).join(path));
         let mut e = Editor {
             journal: Journal::open(b, root, DocId(doc)).unwrap(),
             w,
@@ -268,6 +293,12 @@ fn create(doc: u64, path: &str) -> Op {
 
 /// Appends `evs` to the journal of `doc` under `root` and waits until they are on disk.
 fn journal_events(b: &saman::Blocking, root: &Path, doc: u64, evs: &[Event]) {
+    let made = evs.iter().find_map(|e| match &e.op {
+        Op::Create { path, .. } => Some(path.clone()),
+        _ => None,
+    });
+    let file = made.unwrap_or_else(|| format!("doc-{doc}").into());
+    name_journal(b, root, DocId(doc), &project_of(root).join(file));
     let j = Journal::open(b, root, DocId(doc)).unwrap();
     for e in evs {
         j.append(b, e).unwrap();
@@ -953,6 +984,135 @@ fn write_outside_declared_paths_is_reverted_and_reported() {
     })
 }
 
+/// The row that the intake writes for a file that the hub keeps no text of: by its document, or by its path.
+async fn keep_out(svc: &Service, s: StreamId, doc: DocId, rel: Option<&'static str>) {
+    let root = svc.dir().to_path_buf();
+    svc.call(move |_b, st| {
+        let row = spor::JournalBase {
+            segment: 0,
+            offset: 0,
+            hash: [0; 32],
+            stream: s,
+            stream_doc: doc,
+            anchor: None,
+            why: Some(spor::WITHHELD.to_owned()),
+            unsaved: false,
+            rel: rel.map(PathBuf::from),
+            replaces: None,
+        };
+        st.put_journal_base(&root, doc, &row)
+    })
+    .await
+    .unwrap()
+    .unwrap();
+}
+
+/// A worktree of a stream with a private file is made, checked and counted, and the file in it keeps its bytes.
+#[test]
+fn a_worktree_leaves_a_private_file_as_it_is() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, src, s) = source(d.path()).await;
+        svc.edit_as(&ext(), edit_new(s, "src/key.rs", "held\n"))
+            .await
+            .unwrap();
+        let doc = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap()[Path::new("src/key.rs")];
+        keep_out(&svc, s, doc, None).await;
+        // a private file that the stream never had, outside the paths of the task
+        keep_out(&svc, s, DocId(9), Some("docs/key.md")).await;
+        let events = events_of(&svc, s).await.len();
+        // the folder is there already, with the file in it
+        let dir = svc.worktree_path(s);
+        eitri::fs::create_dir_all_async(dir.join("src"))
+            .await
+            .unwrap();
+        eitri::fs::write_async(dir.join("src/key.rs"), "on disk\n")
+            .await
+            .unwrap();
+        let wt = svc.worktree(s, Need::Agent).await.unwrap();
+        assert_eq!(wt, dir);
+        // the check of the hub's own write of the kept file says nothing
+        let kept = [PathBuf::from("src/key.rs")];
+        svc.check_worktree(s, &ext(), &kept).await.unwrap();
+        let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+        assert!(told.iter().all(|e| e.kind != "notice"), "{told:?}");
+        eitri::fs::create_dir_all_async(wt.join("docs"))
+            .await
+            .unwrap();
+        eitri::fs::write_async(wt.join("docs/key.md"), "mine\n")
+            .await
+            .unwrap();
+        let changed = [PathBuf::from("src/key.rs"), PathBuf::from("docs/key.md")];
+        let v = svc.check_worktree(s, &ext(), &changed).await.unwrap();
+        assert!(v.is_empty(), "{v:?}");
+        for (path, text) in [("src/key.rs", "on disk\n"), ("docs/key.md", "mine\n")] {
+            let got = eitri::fs::read_to_string_async(wt.join(path)).await;
+            assert_eq!(got.unwrap(), text, "{path}");
+        }
+        assert_eq!(events_of(&svc, s).await.len(), events, "no text is taken");
+        // an agent's change of the kept file is told
+        eitri::fs::write_async(wt.join("src/key.rs"), "agent\n")
+            .await
+            .unwrap();
+        svc.check_worktree(s, &ext(), &kept).await.unwrap();
+        // a private file that is not in the folder is not a deleted one
+        for file in ["src/key.rs", "docs/key.md"] {
+            eitri::fs::remove_file_async(wt.join(file)).await.unwrap();
+        }
+        items_of(&src, forseti::disk::ItemKind::StreamWorktree).await;
+        let state = svc
+            .call(move |_b, st| st.worktree_state(s))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(state, spor::WorktreeState::Materialised { .. }),
+            "{state:?}"
+        );
+        // the user is told that the change was not taken
+        let told = svc.call(|_b, st| st.effects()).await.unwrap().unwrap();
+        let not_taken = told
+            .iter()
+            .any(|e| e.kind == "notice" && e.payload.contains("not-taken:src/key.rs"));
+        assert!(not_taken, "{told:?}");
+    })
+}
+
+/// A link in the worktree at a private file is not followed into the folder that takes its place.
+#[test]
+fn a_worktree_does_not_copy_what_a_link_at_a_private_file_leads_to() {
+    run(async {
+        let d = tempfile::tempdir().unwrap();
+        let (svc, _, s) = source(d.path()).await;
+        svc.edit_as(&ext(), edit_new(s, "src/key.rs", "held\n"))
+            .await
+            .unwrap();
+        let doc = svc
+            .call(move |b, st| st.paths(b, s))
+            .await
+            .unwrap()
+            .unwrap()[Path::new("src/key.rs")];
+        keep_out(&svc, s, doc, None).await;
+        let at = svc.worktree_path(s).join("src");
+        eitri::fs::create_dir_all_async(&at).await.unwrap();
+        let other = d.path().join("other");
+        eitri::fs::write_async(&other, "other\n").await.unwrap();
+        eitri::fs::symlink_async(&other, at.join("key.rs"))
+            .await
+            .unwrap();
+        let got = svc.worktree(s, Need::Agent).await;
+        assert!(got.is_err(), "{got:?}");
+        let md = eitri::fs::symlink_metadata_async(at.join("key.rs"))
+            .await
+            .unwrap();
+        assert!(md.file_type().is_symlink(), "the folder stays as it is");
+    })
+}
+
 /// The store's thread answers while a worktree of many files is made: the files are written off it.
 #[test]
 fn the_store_answers_while_a_worktree_is_made() {
@@ -1269,10 +1429,10 @@ fn the_seal_key_is_made_only_when_there_is_none() {
     .unwrap();
 }
 
-/// The unsaved texts of a checkout come from the editors' journals. A document that the intake cannot take in full is an
-/// error that names it, never a list without it: its file would else count as saved.
+/// A journal that cannot be read costs its own file, by name, and no other one. A journal that names no file either is told
+/// by its id: its file would else count as saved.
 #[test]
-fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
+fn a_journal_that_cannot_be_read_names_its_file_and_the_others_answer() {
     saman::entry(|b2| {
         run(async {
             let d = tempfile::tempdir().unwrap();
@@ -1289,44 +1449,208 @@ fn a_journal_that_is_not_taken_in_full_is_an_error_that_names_the_file() {
             let names: Vec<&str> = texts.iter().map(|(p, _)| p.as_str()).collect();
             assert_eq!(names, ["a.txt", "b.txt"]);
             drop(bad);
+            drop(Journal::open(b2, &root, DocId(3)).unwrap());
             let mut bytes = Vec::new();
             skra::frame(&[1, 99, 0], &mut bytes);
-            let segment = root.join(format!("{:016x}", 2)).join("0000.seg");
-            let mut f = eitri::open_append_async(&segment, None).await.unwrap();
-            std::io::Write::write_all(&mut f, &bytes).unwrap();
-            drop(f);
-            let e = svc.unsaved_texts(d.path()).await.unwrap_err().to_string();
-            assert!(e.contains("b.txt"), "{e}");
+            for doc in [2, 3] {
+                let segment = root.join(format!("{doc:016x}")).join("0000.seg");
+                let mut f = eitri::open_append_async(&segment, None).await.unwrap();
+                std::io::Write::write_all(&mut f, &bytes).unwrap();
+            }
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["a.txt"]);
+            let unknown: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(unknown, ["b.txt"]);
+            assert_eq!(got.unplaced, [3]);
         })
     })
     .unwrap();
 }
 
-/// An editor's journal whose document has no path in the trunk (it has edits and no `Create`) is not left out without a
-/// word: the answer holds its journal id, which is the one of its file.
+/// The unsaved text of a private file goes to nobody, and each file has its own word: a file beside it is given as always.
+/// The lists are asked at each call, with no intake between.
 #[test]
-fn unsaved_text_of_a_document_without_a_path_is_told_by_its_id() {
-    saman::entry(|b2| {
+fn the_unsaved_text_of_a_private_file_goes_to_no_reader() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            trunk_of(&svc, d.path()).await;
+            let root = journal_root(&svc, d.path());
+            let journals = [(1, "a.txt"), (2, "b.key"), (3, "c.log"), (4, "d.txt")];
+            for (n, name) in journals {
+                let w = WriterId([n as u8; 16]);
+                Editor::new(b, &root, w, n, name, None).type_text(b, "SECRETWORD");
+            }
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            assert_eq!(got.texts.len(), 4, "all are normal: {:?}", got.unknown);
+            svc.set_hooks(Hooks {
+                private: Arc::new(|paths: Vec<PathBuf>| {
+                    let word = |p: &PathBuf| match p.extension().and_then(|e| e.to_str()) {
+                        Some("key") => Privacy::Denied,
+                        Some("log") => Privacy::Ignored,
+                        _ => Privacy::Normal,
+                    };
+                    Ok(paths.iter().map(word).collect())
+                }),
+                ..Hooks::default()
+            });
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            let names: Vec<&str> = got.texts.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(names, ["a.txt", "d.txt"]);
+            let unknown: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
+            assert_eq!(unknown, ["b.key", "c.log"]);
+            assert!(!format!("{:?}", got.unknown).contains("SECRET"));
+            // an answer that is too short says nothing of the files after it
+            svc.set_hooks(Hooks {
+                private: Arc::new(|_: Vec<PathBuf>| Ok(vec![Privacy::Normal])),
+                ..Hooks::default()
+            });
+            let got = svc.unsaved_texts(d.path()).await.unwrap();
+            assert_eq!((got.texts.len(), got.unknown.len()), (1, 3));
+        })
+    })
+    .unwrap();
+}
+
+/// A reader gets the file, or the whole text that the editor shows: not the stream's text, which the trunk may not have,
+/// and not the draft mixed with what another program wrote into the file.
+#[test]
+fn a_reader_gets_the_file_or_a_draft_with_its_base() {
+    saman::entry(|b| {
         run(async {
             let d = tempfile::tempdir().unwrap();
             let svc = service(d.path()).await;
             trunk_of(&svc, d.path()).await;
             let root = journal_root(&svc, d.path());
             let w = editor_writer(&svc).await;
-            let doc = skra::doc_id_of(&d.path().join("new.rs"));
+            let file = d.path().join("new.rs");
+            let hash = |t: &str| skra::content_hash(t.as_bytes());
+            eitri::fs::write(b, &file, "one\n").unwrap();
+            let doc = skra::doc_id_of(&file);
             let mut e = Editor {
-                journal: Journal::open(b2, &root, doc).unwrap(),
+                journal: Journal::open(b, &root, doc).unwrap(),
                 w,
                 doc,
                 seq: 0,
                 last: None,
-                chars: 0,
+                chars: 4,
                 task: None,
             };
-            e.type_text(b2, "typed\n");
-            let got = svc.unsaved_texts(d.path()).await.unwrap();
-            assert!(got.texts.is_empty(), "{:?}", got.texts);
-            assert_eq!(got.unplaced, [doc.0]);
+            let (at, one) = (Some(file.as_path()), hash("one\n"));
+            e.journal
+                .base_text(b, doc, one, at, Box::new(|| Ok(b"one\n".to_vec())))
+                .unwrap();
+            let texts = || async {
+                let got = svc.unsaved_texts(d.path()).await.unwrap();
+                assert!(got.unknown.is_empty() && got.unplaced.is_empty(), "{got:?}");
+                let text = |t: &[u8]| String::from_utf8(t.to_vec()).unwrap();
+                let all = got.texts.iter().map(|(p, t)| (p.clone(), text(t)));
+                all.collect::<Vec<_>>()
+            };
+            let draft = |t: &str| vec![("new.rs".to_owned(), t.to_owned())];
+            assert!(texts().await.is_empty(), "nothing is typed");
+            e.type_text(b, "two\n");
+            assert_eq!(texts().await, draft("one\ntwo\n"));
+            // another program writes the file, the hub takes it in, and the editor did not look at it yet
+            eitri::fs::write(b, &file, "ONE\n").unwrap();
+            svc.intake_once().await.unwrap();
+            assert_eq!(texts().await, draft("one\ntwo\n"));
+            // the editor took the other line in
+            let step = skra::Step {
+                doc,
+                first: EventId {
+                    writer: WriterId([9; 16]),
+                    seq: 0,
+                },
+                parents: Version::of(e.last.into_iter().collect()),
+                time_ms: 1,
+                kind: skra::StepKind::Typed { continues: false },
+                user: false,
+                made: skra::Made::Disk,
+                group: None,
+                line: 0,
+                edits: vec![skra::StepEdit {
+                    at: 0,
+                    del: "one\n".into(),
+                    ins: "ONE\n".into(),
+                    ..skra::StepEdit::default()
+                }],
+                before: Vec::new(),
+                after: Vec::new(),
+            };
+            let taken = skra::Disk {
+                doc,
+                path: Some(file.clone()),
+                edits: step.edits.clone(),
+                step: Some(step),
+                file: hash("ONE\n"),
+                clean: false,
+                head: None,
+                time_ms: 1,
+            };
+            e.journal
+                .append_disk(b, taken, Box::new(|| Ok(b"ONE\n".to_vec())))
+                .unwrap();
+            e.journal.sync(b).unwrap();
+            assert_eq!(texts().await, draft("ONE\ntwo\n"));
+            // the last typing is taken back: the file has the text again
+            e.push(
+                b,
+                Op::Delete {
+                    doc,
+                    pos: 4,
+                    len: 4,
+                    text: "two\n".into(),
+                },
+            );
+            e.journal.sync(b).unwrap();
+            assert!(texts().await.is_empty(), "a reader gets the file");
+        })
+    })
+    .unwrap();
+}
+
+/// The journals of all files are in one folder. Each project gets the text of its own files: not that of another project,
+/// of a checkout inside it, of a folder beside it whose name starts with its own, or of a journal that names no file.
+#[test]
+fn a_journal_is_of_the_project_whose_file_it_names() {
+    saman::entry(|b| {
+        run(async {
+            let d = tempfile::tempdir().unwrap();
+            let svc = service(d.path()).await;
+            let at = |path: &str| d.path().join(path);
+            for project in ["one", "one/inner", "one-more"] {
+                eitri::fs::create_dir_all(b, at(project).join(".git")).unwrap();
+                let head = at(project).join(".git/HEAD");
+                eitri::fs::write(b, head, "ref: refs/heads/main\n").unwrap();
+            }
+            let (one, inner) = (at("one"), at("one/inner"));
+            trunk_of(&svc, &one).await;
+            trunk_of(&svc, &inner).await;
+            let root = svc.journals();
+            for (n, path) in ["one/a.rs", "one/inner/a.rs", "one-more/a.rs"]
+                .into_iter()
+                .enumerate()
+            {
+                let doc = skra::doc_id_of(&at(path));
+                name_journal(b, &root, doc, &at(path));
+                let w = WriterId([n as u8 + 1; 16]);
+                Editor::new(b, &root, w, doc.0, "a.rs", None).type_text(b, path);
+            }
+            let nameless = Journal::open(b, &root, DocId(9)).unwrap();
+            nameless
+                .append(b, &event(WriterId([9; 16]), 0, &[], create(9, "b.rs")))
+                .unwrap();
+            nameless.sync(b).unwrap();
+            for (project, want) in [(&one, "one/a.rs"), (&inner, "one/inner/a.rs")] {
+                let got = svc.unsaved_texts(project).await.unwrap();
+                let texts: Vec<(&str, &[u8])> =
+                    got.texts.iter().map(|(p, t)| (p.as_str(), &**t)).collect();
+                assert_eq!(texts, [("a.rs", want.as_bytes())]);
+                assert!(got.unplaced.is_empty(), "{:?}", got.unplaced);
+            }
         })
     })
     .unwrap();
@@ -1872,7 +2196,9 @@ fn a_text_that_the_editors_journal_contradicts_is_not_given_to_a_reader() {
             let marked: Vec<&str> = got.unknown.iter().map(|(p, _)| p.as_str()).collect();
             assert_eq!(marked, ["a.txt", "b.txt"]);
             assert!(
-                got.unknown.iter().all(|(_, why)| why.contains("changed")),
+                got.unknown
+                    .iter()
+                    .all(|(_, why)| why.words.contains("changed")),
                 "{:?}",
                 got.unknown
             );

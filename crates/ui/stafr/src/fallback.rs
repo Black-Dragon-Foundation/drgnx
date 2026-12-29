@@ -62,6 +62,8 @@ pub(crate) struct Face {
     /// A bitmap-only face (a colour strike such as Noto Color Emoji): the strike's ppem.
     pub strike: Option<f32>,
     pub has_colr: bool,
+    /// Its letters are drawn slanted: the role is italic, and the font has no italic letters.
+    pub slant: bool,
 }
 
 impl Face {
@@ -81,7 +83,7 @@ impl Face {
 pub(crate) struct Faces {
     lib: Library,
     faces: Vec<Face>,
-    by_file: HashMap<(String, i32, u16), usize>,
+    by_file: HashMap<(String, i32, (u16, bool)), usize>,
     by_id: HashMap<u32, usize>,
 }
 
@@ -112,15 +114,15 @@ impl Faces {
         self.by_id.get(&id).map(|&i| &self.faces[i])
     }
 
-    /// The face of FILE and INDEX at WEIGHT, opened on first use.
+    /// The face of CAND at WEIGHT, its letters slanted when SLANT says so, opened on first use.
     pub fn open(
         &mut self,
         b: &saman::Blocking,
-        file: &str,
-        index: i32,
-        weight: u16,
+        cand: &Cand,
+        (weight, slant): (u16, bool),
     ) -> Option<usize> {
-        let key = (file.to_string(), index, weight);
+        let (file, index) = (cand.file.as_str(), cand.index);
+        let key = (file.to_string(), index, (weight, slant));
         if let Some(&i) = self.by_file.get(&key) {
             return Some(i);
         }
@@ -152,6 +154,7 @@ impl Faces {
             upem,
             strike,
             has_colr,
+            slant,
         });
         let i = self.faces.len() - 1;
         self.by_file.insert(key, i);

@@ -15,6 +15,7 @@ fn cfg() -> DisplayCfg {
         tab_width: 4,
         width: Lp(640.0),
         cell: Lp(8.0),
+        last_empty: false,
     }
 }
 

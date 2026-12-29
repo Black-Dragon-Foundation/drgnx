@@ -143,6 +143,87 @@ fn commands_are_filtered_by_the_agents_grants() {
     assert!(calls.borrow().is_empty());
 }
 
+tafl::model! {
+    /// An object that only the user may see.
+    pub struct Secret {
+        pub words: String,
+    }
+}
+
+impl Present for Secret {
+    fn present(ui: &mut Ui, it: Obj<Self>) {
+        ui.text(move |r| it.words(r));
+    }
+    fn commands(c: &mut Commands<Self>) {
+        c.default("secret.open").user_only();
+    }
+}
+
+#[test]
+fn an_agent_cannot_read_follow_or_run_what_only_the_user_may_see() {
+    let (_sb, mut e) = engine();
+    let mut docs = Documents::new();
+    docs.present::<Secret>();
+    let ran = Rc::new(RefCell::new(0));
+    let count = ran.clone();
+    docs.command::<Secret>("secret.open", move |_, _| {
+        *count.borrow_mut() += 1;
+        Ok(())
+    });
+    let list = e.list::<Secret>();
+    let one = e.write(Origin::Model, |w| {
+        let words = "open sesame".to_owned();
+        let one = w.insert(Secret { words });
+        let items = vec![one.model_ref()];
+        list.splice(w, Splice::Insert { after: None, items });
+        one
+    });
+    docs.register("page", |ui, a| {
+        let l = a.list::<Secret>(0)?;
+        ui.label("A title");
+        ui.column(|ui| {
+            ui.label("open sesame");
+            ui.each(l, |ui, s| {
+                ui.show(s);
+            });
+        })
+        .user_only();
+        Ok(())
+    });
+    docs.open(
+        &mut e,
+        "page",
+        Args::new().with_list(list),
+        at(400.0, 300.0),
+    )
+    .expect("open");
+    docs.sync(&mut e);
+    let pane = docs.panes()[0].id;
+    let read = docs.read(&mut e, pane, None).expect("read");
+    assert_eq!(
+        read.lines,
+        ["A title", "[Only the user can read this part.]"]
+    );
+    assert!(read.marks.is_empty());
+    let sub = docs.subscribe(&e, pane).expect("subscribe");
+    e.write(Origin::Model, |w| {
+        let words = "another".to_owned();
+        let items = vec![w.insert(Secret { words }).model_ref()];
+        list.splice(w, Splice::Insert { after: None, items });
+    });
+    docs.sync(&mut e);
+    assert!(docs.poll(&e, sub).expect("poll").is_empty());
+    let object = mynd::ObjRef {
+        ty: "Secret".into(),
+        id: one.key().0,
+    };
+    let all = Grants::of(&["*"]);
+    assert!(docs.commands_of(&e, &object, &all).is_err());
+    let run = docs.agent_run(&mut e, 7, &all, "secret.open", &[object]);
+    assert!(run.is_err());
+    assert_eq!(*ran.borrow(), 0);
+}
+
 #[test]
 fn subscribe_sends_splice_summaries_not_rows() {
     let (_sb, mut e) = engine();

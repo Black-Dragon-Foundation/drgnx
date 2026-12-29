@@ -4,7 +4,10 @@
 //! - `event`: the records (events, snapshots, seals) and their encoding, format 1; `frame`: the framing with a CRC.
 //! - `segment`: one file of framed records; `append` never waits on the disk (one syncer thread per process batches the
 //!   writes). `journal`: the editor's per-document journal, the editor its one writer; the hub only reads it.
+//! - `step`: what one key press does at every cursor, as one record of the journal.
+//! - `kept`: the texts that left their window, one file for each, beside the journals.
 //! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
+//! - [`pieces`]: what was copied, cut and killed, with a log of its own (`docs/develop/clipboard.md`).
 //!
 //! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
 
@@ -12,23 +15,28 @@ mod checkpoint;
 mod event;
 mod frame;
 mod journal;
+mod kept;
 mod open;
+pub mod pieces;
 mod segment;
+mod step;
 mod syncer;
 
 pub use checkpoint::{
     CHECKPOINT_EVERY, Checkpoint, DocIndex, IndexSource, file_stamp, write_checkpoint,
 };
 pub use event::{
-    DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Op, REDACTED, Record, Seal, Snapshot,
-    StreamId, TaskId, Version, WriterId, content_hash, content_hash_of, decode, encode,
-    redact_payload, text_span,
+    Disk, DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Head, Op, REDACTED, Record, Seal,
+    Snapshot, StreamId, TaskId, Version, Whole, WriterId, content_hash, content_hash_of, decode,
+    encode, redact_payload, text_span,
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{
-    BadRecord, BadWhy, Intake, Journal, JournalPos, Mark, MarkWhat, SEGMENT_BYTES, Unsaved,
-    doc_id_of,
+    BadRecord, BadWhy, Begin, Draft, Intake, Journal, JournalPos, Keep, Mark, MarkWhat, Over,
+    Probe, SEGMENT_BYTES, Settled, Start, Taken, TextOf, Unsaved, doc_id_of,
 };
+pub use kept::{KeptBase, KeptHead, KeptId, KeptList, KeptText, WhyKept};
 pub use open::{Opened, open_document};
-pub use segment::{Records, Segment};
+pub use segment::{Records, Segment, Told, Trouble, refuse_writes_under};
+pub use step::{Caret, Made, Step, StepEdit, StepKind};
 pub use syncer::{BATCH, BATCH_WAIT};

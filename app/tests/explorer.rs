@@ -48,7 +48,7 @@ pub(crate) fn tree(dirs: &[&str], files: &[&str]) -> Value {
 }
 
 /// The middle of the row that says NAME; a click on it.
-fn click_row(b: &saman::Blocking, app: &mut App, name: &str) {
+pub(crate) fn click_row(b: &saman::Blocking, app: &mut App, name: &str) {
     let at = common::middle(app, 1, name);
     common::click(app, b, 1, at);
 }
@@ -179,7 +179,8 @@ pub(crate) fn app_at(
     app
 }
 
-/// An app over the hub at SOCKET with its settings in DIR: the test adds its window.
+/// An app over the hub at SOCKET with its settings in DIR, started as the program starts it (`drgnx::run`): the test adds
+/// its window.
 pub(crate) fn app_without_window(
     b: &saman::Blocking,
     rt: &saman::Executor,
@@ -188,7 +189,10 @@ pub(crate) fn app_without_window(
 ) -> App {
     let pool = rt.handle();
     let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
-    App::open(b, &Files::in_dir(dir), hub, pool).unwrap()
+    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    app.start_chrome(b, drgnx::chrome::Mode::Overrides(dir.join("chrome")))
+        .unwrap();
+    app
 }
 
 pub(crate) async fn woken(app: &App) {

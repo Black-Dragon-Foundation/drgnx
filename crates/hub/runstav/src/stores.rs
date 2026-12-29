@@ -399,7 +399,8 @@ pub fn hub_dir(env: &Env) -> PathBuf {
     state_dir(env).join("hub")
 }
 
-fn streams_under(hub: &Path) -> PathBuf {
+/// [`Stores::streams_home`] under the hub's folder HUB, for an editor that is given its folders.
+pub fn streams_under(hub: &Path) -> PathBuf {
     hub.join(Kind::Streams.name())
 }
 

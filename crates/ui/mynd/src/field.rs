@@ -16,9 +16,9 @@ impl Documents {
         self.inp.preedit.get(&b).map(|(text, _)| text.as_str())
     }
 
-    /// Window WINDOW's focused field and its value; none while the focus is on no field.
+    /// The field that gets what is typed in window WINDOW, and its value; none while what is typed goes to no field.
     pub fn focused_field(&self, e: &Engine, window: u64) -> Option<(BlockId, String)> {
-        let b = self.focused(window)?;
+        let b = self.text_target(window)?;
         let state = self.field_state(b)?;
         Some((b, e.peek(state)))
     }
@@ -32,9 +32,12 @@ impl Documents {
             .map(|(_, r)| *r)
     }
 
-    /// Field B's composition is over: nothing of it stays.
+    /// The composition in B, a field or a view, is over: nothing of it stays.
     pub fn drop_preedit(&mut self, b: BlockId) {
         self.inp.preedit.remove(&b);
+        if let Some(v) = self.view_at_block(b) {
+            self.drop_composing(v);
+        }
     }
 
     /// How many fields hold a composition (a test reads it).
@@ -59,11 +62,22 @@ impl Documents {
         window: u64,
         ev: TextEv,
     ) -> Handled {
-        let Some(b) = self.focused(window) else {
+        let Some(mut b) = self.focused(window) else {
             return Handled::No;
         };
         // what the user types is for the block that has the focus: the focus stays with it
         self.choose(window);
+        if let Some(field) = self.field_of_list(b) {
+            let blank = match &ev {
+                TextEv::Preedit { text, .. } | TextEv::Commit(text) => text.trim().is_empty(),
+                TextEv::DeleteSurrounding { .. } => false,
+            };
+            if blank {
+                return Handled::No;
+            }
+            self.choose_block(window, field);
+            b = field;
+        }
         let Some(state) = self.field_state(b) else {
             return self.view_text_input(b2, e, b, ev);
         };

@@ -6,10 +6,12 @@
 //! (absolute) name the config and data folder themselves, as they are. A test calls [`init_for_test`] (raun's
 //! sandbox does) and every directory is under its temp root, with the `test` profile.
 //!
-//! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable.
+//! This crate owns the `paths` standard: nothing else reads `HOME` or an `XDG_` variable. It also holds the one list of
+//! the names of secret files ([`secret`]).
 
 mod env;
 pub mod places;
+pub mod secret;
 
 pub use env::{Env, Xdg, var, var_os, vars};
 
@@ -168,6 +170,9 @@ pub const DIR_VARS: &[&str] = &[
     "XDG_DATA_HOME",
     SYSTEM_RUNTIME_VAR,
 ];
+/// The name of the variable that names the desktop of this login (`XDG_CURRENT_DESKTOP`): one or more names with `:`
+/// between them, the general one last (`ubuntu:GNOME`).
+pub const DESKTOP_VAR: &str = "XDG_CURRENT_DESKTOP";
 
 /// The system's runtime directory (see [`SYSTEM_RUNTIME_VAR`]), when the environment gives an absolute one.
 pub fn system_runtime_dir() -> Option<PathBuf> {

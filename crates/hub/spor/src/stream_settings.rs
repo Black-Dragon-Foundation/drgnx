@@ -1,11 +1,9 @@
 //! A stream's own settings: rows of `stream_setting`, written by the one `transition`. The store reads its own row first, so
 //! a merge needs no copy of the hub's settings (the editor's `skipan` level is a write-through copy of these rows).
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-
 use serde_json::Value;
 use skra::{DocId, StreamId};
+use std::collections::BTreeSet;
 
 use crate::coarse::{CoarseWhy, MergeMode, merge_mode};
 use crate::db;
@@ -71,10 +69,10 @@ impl Store {
         b2: &saman::Blocking,
         s: StreamId,
     ) -> villa::Result<Vec<(DocId, CoarseWhy)>> {
-        let paths: Vec<(PathBuf, DocId)> = self.paths(b2, s)?.into_iter().collect();
+        let walk = self.walk(b2, s)?;
         let above = self.coarse_above(s);
         let mut out = Vec::new();
-        for (path, doc) in paths {
+        for (path, doc) in walk.files {
             let bytes = self.text(b2, s, &path)?.map_or(0, |b| b.len() as u64);
             if let MergeMode::Lines(why) = merge_mode(bytes, above, &self.budget) {
                 out.push((doc, why));

@@ -181,6 +181,32 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
     .unwrap();
 }
 
+/// The tab strip is below the title row. Names that are too long are cut: no word of a tab leaves the window.
+#[test]
+fn long_tab_names_are_cut_in_a_narrow_window() {
+    saman::entry(|b| {
+        const WIDE: i32 = 420;
+        let mut app = shown(b, (WIDE, 700));
+        let _dir = open_project(b, &mut app);
+        for n in 0..3 {
+            let name = format!("{n}_a_name_far_too_long_for_its_tab_in_a_narrow_window.rs");
+            open(&mut app, &name, How::Pin);
+        }
+        let f = next_frame(b, &mut app);
+        let words: Vec<Rect> = prims(&f)
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { .. } => Some(p.bounds()),
+                _ => None,
+            })
+            .filter(|r| r.y >= 40 && r.y + r.h <= 76)
+            .collect();
+        assert!(words.len() >= 3, "each tab has its name: {words:?}");
+        assert!(words.iter().all(|r| r.x + r.w <= WIDE), "{words:?}");
+    })
+    .unwrap();
+}
+
 /// The status bar is the window's last 24 px: nothing it draws leaves the window, however narrow the window is (the
 /// segments at the right go first).
 #[test]
@@ -615,21 +641,25 @@ fn resizing_a_split_over_and_over_leaves_no_cells_behind() {
     .unwrap();
 }
 
-/// A save runs on the work pool and its receipt lands at a frame: a finished save wakes the loop, and the frame it brings
-/// posts the save's failure on the app's own notices, once. (The write fails because its folder is gone.)
+/// A save runs on the work pool: a finished save wakes the loop, and the loop takes its result. A file that is gone is no
+/// notice of the save: its document says it, and the strip above the text asks what to do.
 #[test]
-fn land_saves_runs_once_per_frame_with_the_apps_notices() {
+fn a_finished_save_wakes_the_loop_and_its_document_says_what_failed() {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         eitri::replace_file(b, &path, b"hello\n").unwrap();
         let mut app = shown(b, (1440, 900));
         let doc = skjal::Document::open_file(b, &path, false).unwrap();
+        let id = doc.id;
         let view = app.open_text_view(doc).unwrap();
         drop(dir);
         app.save_view(view).unwrap();
         assert_eq!(app.saves_pending(), 1, "the save did not go to the pool");
-        assert!(app.notices().is_empty(), "nothing is posted before a frame");
+        assert!(
+            app.notices().is_empty(),
+            "nothing is posted before the wake"
+        );
         // the one wait: the finished save wakes the loop (one bound for the whole wait)
         let wake = app.inbox_fd().as_fd().try_clone_to_owned().unwrap();
         saman::block_on_current(async {
@@ -646,17 +676,12 @@ fn land_saves_runs_once_per_frame_with_the_apps_notices() {
         let (changed, told) = app.poll_hub_told(b).unwrap();
         assert_eq!(told, vec![Msg::Saved]);
         assert!(changed.redraws(), "the wake asks for a frame");
-        assert_eq!(app.saves_pending(), 1, "nothing lands before the frame");
-        assert!(app.notices().is_empty(), "nothing is posted before a frame");
-        // the save lands after this frame is drawn, and nothing that it draws changed: no frame goes out
-        assert!(app.commit(b).is_none());
-        assert_eq!(app.saves_pending(), 0, "the frame did not land the save");
-        assert_eq!(app.notices().len(), 1, "the failed write is one notice");
-        next_frame(b, &mut app);
-        assert_eq!(
-            app.notices().len(),
-            1,
-            "a later frame landed the save again"
+        assert_eq!(app.saves_pending(), 0, "the wake did not take the save");
+        assert!(app.notices().is_empty(), "the strip says it");
+        let state = app.state_of(id).unwrap();
+        assert!(
+            matches!(&state, skjal::DocState::Conflicted { why, .. } if why.is_gone()),
+            "{state:?}"
         );
     })
     .unwrap();

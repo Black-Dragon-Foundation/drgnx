@@ -96,7 +96,15 @@ fn a_save_that_sets_a_text_aside_says_where_it_is() {
             .expect("write the side file");
         mynd::save::run(&registry, &mut docs, &mut e, v, &notices).expect("the save");
         docs.settle_saves(&notices);
-        assert_eq!(notices.len(), 1, "the text set aside is not told");
+        let said = notices.window(0, 2).entries;
+        assert_eq!(said.len(), 1, "the text set aside is not told");
+        // the path is the last line, and a button copies it
+        let (said, folder) = (&said[0].notice, sb.home().display());
+        let path = said.text.rsplit_once('\n').expect("a last line").1;
+        assert!(path.starts_with(&format!("{folder}/")), "{said:?}");
+        let kept = eitri::read_string(b, std::path::Path::new(path), 1 << 20);
+        assert_eq!(kept.expect("the text set aside"), "unseen\n");
+        assert_eq!(said.actions[0].id, "notices.copy-path");
     })
     .unwrap();
 }
@@ -160,7 +168,7 @@ fn a_save_runs_saving_then_clean() {
 }
 
 #[test]
-fn a_failed_save_is_conflicted_and_posts_one_notice() {
+fn a_failed_save_is_conflicted_and_the_state_says_why() {
     saman::entry(|b| {
         let (sb, mut e) = engine();
         let registry = bod::Registry::linked().expect("the registry");
@@ -194,17 +202,17 @@ fn a_failed_save_is_conflicted_and_posts_one_notice() {
         docs.settle_saves(&notices);
         eitri::fs::set_permissions(b, &dir, std::fs::Permissions::from_mode(0o700))
             .expect("the folder opens again");
-        assert_eq!(notices.len(), 1, "a failed save posts one notice");
+        assert!(notices.is_empty(), "the state says it, and no notice");
         let state = docs.store().doc_state(doc).expect("the state");
         assert!(
             matches!(
-                state,
+                &state,
                 DocState::Conflicted {
-                    why: Conflict::SaveFailed { .. },
+                    why: Conflict::SaveFailed { why, .. },
                     since: Some(_)
-                }
+                } if !why.is_empty()
             ),
-            "a failed save is conflicted with its kind: {state:?}"
+            "a failed save is conflicted with its kind and its words: {state:?}"
         );
     })
     .unwrap();

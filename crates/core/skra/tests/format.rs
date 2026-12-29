@@ -7,8 +7,9 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use skra::{
-    DocId, Event, EventId, Op, Record, Seal, Snapshot, TaskId, Version, WriterId, decode, encode,
-    frame, redact_payload, unframe,
+    Caret, Disk, DocId, Event, EventId, Head, Made, Op, Record, Seal, Snapshot, Step, StepEdit,
+    StepKind, TaskId, Version, Whole, WriterId, content_hash, decode, encode, frame,
+    redact_payload, unframe,
 };
 
 fn writer() -> impl Strategy<Value = WriterId> {
@@ -94,6 +95,106 @@ fn event() -> impl Strategy<Value = Event> {
         })
 }
 
+/// A step of one to five changes, from the last place of the text to the first. A few texts stand at more than one of
+/// them, as they do when many cursors type the same.
+fn step() -> impl Strategy<Value = Step> {
+    let caret =
+        (0usize..1 << 30, 0usize..1 << 30).prop_map(|(anchor, head)| Caret { anchor, head });
+    let carets = proptest::collection::vec(caret, 0..5);
+    let word = prop_oneof![2 => Just(String::new()), 2 => Just("é".to_string()), 3 => text()];
+    let kind = prop_oneof![
+        any::<bool>().prop_map(|continues| StepKind::Typed { continues }),
+        event_id().prop_map(|of| StepKind::Undo { of }),
+        event_id().prop_map(|of| StepKind::Redo { of }),
+    ];
+    let made = prop_oneof![
+        Just(Made::Other),
+        Just(Made::Typed),
+        Just(Made::Deleted),
+        Just(Made::Cut),
+        Just(Made::Pasted),
+        Just(Made::Killed),
+        text().prop_map(Made::Command),
+        Just(Made::GoneBack),
+        Just(Made::TakenOut),
+        Just(Made::Disk),
+    ];
+    let change = (0usize..50, word.clone(), word, any::<(bool, bool)>());
+    (
+        (event_id(), ids(), any::<u64>(), any::<u64>()),
+        kind,
+        any::<bool>(),
+        (made, proptest::option::of(any::<[u8; 16]>()), any::<u64>()),
+        proptest::collection::vec(change, 1..6),
+        carets.clone(),
+        carets,
+    )
+        .prop_map(
+            |((first, parents, time_ms, doc), kind, user, how, changes, before, after)| {
+                let (made, group, line) = how;
+                let (mut at, mut edits) = (0, Vec::new());
+                for (gap, del, ins, secret) in changes {
+                    at += gap;
+                    let ins = if del.is_empty() && ins.is_empty() {
+                        "x".into()
+                    } else {
+                        ins
+                    };
+                    let len = del.chars().count();
+                    edits.push(StepEdit {
+                        at,
+                        del,
+                        ins,
+                        secret,
+                    });
+                    at += len + 1;
+                }
+                edits.reverse();
+                Step {
+                    doc: DocId(doc),
+                    first,
+                    parents: Version::of(parents),
+                    time_ms,
+                    kind,
+                    user,
+                    made,
+                    group,
+                    line,
+                    edits,
+                    before,
+                    after,
+                }
+            },
+        )
+}
+
+fn head() -> impl Strategy<Value = Option<Head>> {
+    let name = || proptest::option::of("[a-z/]{0,12}");
+    proptest::option::of((name(), name()).prop_map(|(branch, commit)| Head { branch, commit }))
+}
+
+fn disk() -> impl Strategy<Value = Disk> {
+    (
+        any::<u64>(),
+        proptest::option::of(path()),
+        proptest::option::of(step()),
+        any::<[u8; 32]>(),
+        proptest::option::of(step()),
+        head(),
+        any::<u64>(),
+    )
+        .prop_map(|(doc, path, step, file, changes, head, time_ms)| Disk {
+            doc: DocId(doc),
+            path,
+            step,
+            file,
+            clean: changes.is_none(),
+            edits: changes.map(|s| s.edits).unwrap_or_default(),
+            head,
+            time_ms,
+        })
+}
+
 fn record() -> impl Strategy<Value = Record> {
     prop_oneof![
         8 => event().prop_map(Record::Event),
@@ -109,8 +210,47 @@ fn record() -> impl Strategy<Value = Record> {
                 sig[32..].copy_from_slice(&s2);
                 Record::Seal(Seal { first, count, hash, sig })
             }),
-        1 => (any::<u64>(), any::<[u8; 32]>(), proptest::option::of("[a-z/]{0,12}"))
-            .prop_map(|(d, hash, p)| Record::Base { doc: DocId(d), hash, path: p.map(Into::into) }),
+        1 => (any::<u64>(), any::<[u8; 32]>(), proptest::option::of("[a-z/]{0,12}"), head(), any::<u64>())
+            .prop_map(|(d, hash, p, head, time_ms)| Record::Base {
+                doc: DocId(d),
+                hash,
+                path: p.map(Into::into),
+                head,
+                time_ms,
+            }),
+        1 => (any::<u64>(), proptest::option::of(event_id()), any::<[u8; 32]>(), head(), any::<u64>())
+            .prop_map(|(d, upto, hash, head, time_ms)| Record::Saving {
+                doc: DocId(d),
+                seqs: upto.iter().map(|id| (id.writer, id.seq)).collect(),
+                upto,
+                hash,
+                head,
+                time_ms,
+            }),
+        1 => disk().prop_map(|d| Record::Disk(Box::new(d))),
+        2 => step().prop_map(Record::Step),
+        1 => (any::<u64>(), proptest::option::of(path()), proptest::collection::vec(any::<u8>(), 0..60))
+            .prop_map(|(d, path, text)| Record::Text { doc: DocId(d), path, text }),
+        1 => (
+            any::<u64>(),
+            proptest::option::of(path()),
+            proptest::option::of(any::<[u8; 32]>()),
+            proptest::option::of(event_id()),
+            proptest::collection::vec(any::<u8>(), 0..60),
+            head(),
+            any::<u64>(),
+        )
+            .prop_map(|(d, path, file, upto, text, head, time_ms)| Record::Whole(Whole {
+                doc: DocId(d),
+                path,
+                file,
+                seqs: upto.iter().map(|id| (id.writer, id.seq)).collect(),
+                upto,
+                hash: content_hash(&text),
+                text,
+                head,
+                time_ms,
+            })),
     ]
 }
 
@@ -192,7 +332,7 @@ proptest! {
 }
 
 #[test]
-fn a_newer_format_version_is_invalid() {
+fn a_newer_format_version_is_not_called_damaged() {
     let r = Record::Event(Event {
         id: EventId {
             writer: WriterId([1; 16]),
@@ -208,7 +348,7 @@ fn a_newer_format_version_is_invalid() {
     assert_eq!(payload[0], skra::FORMAT_VERSION as u8, "the version leads");
     payload[0] = skra::FORMAT_VERSION as u8 + 1;
     let e = decode(&payload).expect_err("a newer version is refused");
-    assert_eq!(e.kind(), villa::Kind::Invalid);
+    assert_eq!(e.kind(), villa::Kind::Unavailable);
 }
 
 #[test]

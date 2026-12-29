@@ -135,11 +135,12 @@ impl Machine {
     }
 
     fn journals(&self) -> PathBuf {
-        paths::journal_dir_in(&self.streams(), &self.proj)
+        paths::file_journals_in(&self.streams())
     }
 
     /// The events SEQS typed in the editor: they are in its journal when this returns.
     fn typed(&self, b: &saman::Blocking, seqs: std::ops::Range<u64>) {
+        crate::support::name_journal(b, &self.journals(), DOC, &self.proj.join("a.rs"));
         let j = EditorJournal::open(b, &self.journals(), DOC).unwrap();
         for seq in seqs {
             j.append(b, &event(seq)).unwrap();

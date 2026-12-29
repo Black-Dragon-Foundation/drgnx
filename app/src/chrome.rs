@@ -1,5 +1,6 @@
-//! The chrome's documents: the window, its title row, tabs, breadcrumb, status bar, dock headers and the notices are Luau
-//! parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override (docs/guide/customising.md).
+//! The chrome's documents: the window, its title row, tabs, the strip over a text, breadcrumb, status bar, dock headers and
+//! the notices are Luau parts (`app/chrome/*.luau`) that the app ships inside itself and the user may override
+//! (docs/guide/customising.md).
 //!
 //! Two Luau states hold them. The shipped parts run in a `Builtin` state, from the sources compiled into the binary. An
 //! override is the file `<config>/chrome/<part>.luau`; it runs in a `User` state, and a part it defines replaces the
@@ -24,16 +25,17 @@ use mynd::{Args, Documents, InstanceId, List, LpRect, Markup, Obj, Placement, Su
 use tafl::{Engine, Model, Origin};
 use tidindi::{DedupTag, Level, Notice, Notices};
 
-use crate::models::chrome::{Crumbs, DockHeader, StatusBar, TitleRow};
+use crate::models::chrome::{Crumbs, DockHeader, StatusBar, Strip, TitleRow};
 use crate::models::notices::NoticeRow;
 use crate::models::view::{Slot, WindowView};
 use crate::models::workbench::{Group, Tab};
 
 /// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
-pub const PARTS: [(&str, &str); 10] = [
+pub const PARTS: [(&str, &str); 11] = [
     ("window", include_str!("../chrome/window.luau")),
     ("title_row", include_str!("../chrome/title_row.luau")),
     ("tabs", include_str!("../chrome/tabs.luau")),
+    ("strip", include_str!("../chrome/strip.luau")),
     ("breadcrumb", include_str!("../chrome/breadcrumb.luau")),
     ("status_bar", include_str!("../chrome/status_bar.luau")),
     ("dock_header", include_str!("../chrome/dock_header.luau")),
@@ -43,9 +45,12 @@ pub const PARTS: [(&str, &str); 10] = [
     ("palette", include_str!("../chrome/palette.luau")),
 ];
 
-/// The width of the notices' stack (logical px) and the room each toast takes.
-const TOAST_W: f32 = 360.0;
+/// The width of the notices' stack (logical px), the room each toast takes with two lines of words, what a button adds to
+/// it, and the width that the words have in it.
+const TOAST_W: f32 = 340.0;
 const TOAST_H: f32 = 84.0;
+const TOAST_BUTTON: f32 = 30.0;
+const TOAST_WORDS: f32 = 256.0;
 /// How far the stack stands from the lower and the right edge of the editor (the look's notice).
 const TOAST_EDGE: f32 = 16.0;
 /// The height of the status bar, and the room between the window's cards and its edge (`status_bar.luau`,
@@ -121,6 +126,7 @@ fn expose_all(docs: &mut Documents) {
     docs.expose::<TitleRow>();
     docs.expose::<StatusBar>();
     docs.expose::<Crumbs>();
+    docs.expose::<Strip>();
     docs.expose::<DockHeader>();
     docs.expose::<Tab>();
     docs.expose::<Group>();
@@ -179,7 +185,17 @@ impl ChromeDocs {
         mode: Mode,
         notices: Arc<Notices>,
     ) -> villa::Result<ChromeDocs> {
-        let mut docs = Documents::new();
+        ChromeDocs::over(b, e, mode, notices, Documents::new())
+    }
+
+    /// [`ChromeDocs::new`] in DOCS, which can have the text of files.
+    pub fn over(
+        b: &saman::Blocking,
+        e: &mut Engine,
+        mode: Mode,
+        notices: Arc<Notices>,
+        mut docs: Documents,
+    ) -> villa::Result<ChromeDocs> {
         expose_all(&mut docs);
         let mut builtin = Lua::new(e, &mut docs, Trust::Builtin)?;
         let titles = command_titles()?;
@@ -372,7 +388,7 @@ impl ChromeDocs {
     pub fn probe(b: &saman::Blocking, app: &Engine, part: &str, path: &Path) -> Option<String> {
         if !matches!(
             part,
-            "title_row" | "status_bar" | "breadcrumb" | "dock_header"
+            "title_row" | "status_bar" | "strip" | "breadcrumb" | "dock_header"
         ) {
             return None;
         }
@@ -386,6 +402,7 @@ impl ChromeDocs {
         let said = match part {
             "title_row" => first_presentation::<TitleRow>(&mut e, &mut docs, &lua),
             "status_bar" => first_presentation::<StatusBar>(&mut e, &mut docs, &lua),
+            "strip" => first_presentation::<Strip>(&mut e, &mut docs, &lua),
             "breadcrumb" => first_presentation::<Crumbs>(&mut e, &mut docs, &lua),
             _ => first_presentation::<DockHeader>(&mut e, &mut docs, &lua),
         };
@@ -591,7 +608,7 @@ impl ChromeDocs {
             Args::new().with_list(toasts),
             Placement {
                 window: w,
-                rect: stack(size, 0, 0.0),
+                rect: stack(size, 0.0, 0.0),
             },
         )?;
         self.open.insert(
@@ -674,8 +691,9 @@ impl ChromeDocs {
         self.open.get(&w).map(|o| o.notices)
     }
 
-    /// Window W is SIZE now, with TOASTS toasts showing and RIGHT px of docks at the right of its editor.
-    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: usize, right: f32) {
+    /// Window W is SIZE now, with toasts that are TOASTS px high ([`toasts_height`]) and RIGHT px of docks at the right of
+    /// its editor.
+    pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
         let (win, not, pal) = (o.window, o.notices, o.palette);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
@@ -760,15 +778,38 @@ fn palette_rect(size: (f32, f32)) -> LpRect {
     )
 }
 
-/// The notices' stack at the lower right of the editor, as tall as N toasts (no toast: no area, so it takes no click).
+/// The height that the toasts ROWS need, all their words shown.
+pub(crate) fn toasts_height(
+    b: &saman::Blocking,
+    fonts: &stafr::Fonts,
+    scale: &kvardi::Scale,
+    rows: &[NoticeRow],
+) -> f32 {
+    let role = stafr::Role::Small;
+    let line = fonts.metrics(b, role, scale).line_height.0 as f32 / scale.effective();
+    let room = Lp(TOAST_WORDS).to_px(scale).0;
+    let high = rows.iter().map(|row| {
+        let words = mynd::layout::text::wrap_lines(b, fonts, role, &row.text, room, scale).len();
+        let lines = words + usize::from(!row.path.is_empty());
+        let button = if row.action.is_empty() {
+            0.0
+        } else {
+            TOAST_BUTTON
+        };
+        TOAST_H + button + line * lines.saturating_sub(2) as f32
+    });
+    high.sum()
+}
+
+/// The notices' stack at the lower right of the editor, HIGH px high (0: no toast, so no area, and it takes no click).
 /// RIGHT is the width of what stands at the right of the editor's card.
-fn stack(size: (f32, f32), n: usize, right: f32) -> LpRect {
+fn stack(size: (f32, f32), high: f32, right: f32) -> LpRect {
     let bottom = size.1 - STATUS_H - TOAST_EDGE;
-    let h = (TOAST_H * n as f32).min(bottom.max(0.0));
+    let h = high.min(bottom.max(0.0));
     LpRect::new(
         Lp((size.0 - right - CARD_GAP - TOAST_EDGE - TOAST_W).max(0.0)),
         Lp(bottom - h),
-        Lp(if n == 0 { 0.0 } else { TOAST_W }),
+        Lp(if high > 0.0 { TOAST_W } else { 0.0 }),
         Lp(h),
     )
 }

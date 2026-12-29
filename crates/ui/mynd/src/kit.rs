@@ -25,14 +25,22 @@ pub mod size {
     pub const SECTION: f32 = 24.0;
     pub const KEY: f32 = 18.0;
     pub const BUTTON: f32 = 26.0;
+    /// The button of a notice or a strip.
+    pub const BUTTON_SMALL: f32 = 22.0;
+    /// The cap of a key in a small button: a focus ring of 2 px, its line and a px more stay free above and below it.
+    pub const KEY_SMALL: f32 = 14.0;
+    /// A strip's room above and below its two lines.
+    pub const STRIP_PAD: f32 = 6.0;
+    /// The dot of a file that is not saved, and the ring of a closed folder that holds one.
+    pub const DOT: f32 = 7.0;
     /// A tree row's room at its ends, the room between its parts, one level's indent and its chevron column.
     pub const TREE_PAD: f32 = 6.0;
     pub const TREE_GAP: f32 = 6.0;
     pub const INDENT: f32 = 16.0;
     pub const CHEVRON: f32 = 14.0;
-    /// The room a key cap has at its ends, a menu row's and a tree list's gap, a notice's room above and below, and an
-    /// empty state's icon.
-    pub const KEY_PAD: f32 = 5.0;
+    /// The room a key cap has at its ends (the look's 5, and its line of 1), a menu row's and a tree list's gap, a notice's
+    /// room above and below, and an empty state's icon.
+    pub const KEY_PAD: f32 = 6.0;
     pub const MENU_GAP: f32 = 10.0;
     pub const NOTICE_PAD: f32 = 7.0;
     pub const NOTICE_SIDE: f32 = 9.0;
@@ -40,11 +48,41 @@ pub mod size {
     /// The icon of a state in the middle of the editor.
     pub const STATE_ICON: f32 = 24.0;
     pub const GIT_MARK: f32 = 12.0;
-    /// A chip, a field inside a card, and an empty state's room at its sides and above.
+    /// The dot of a folder that holds changes.
+    pub const GIT_DOT: f32 = 5.0;
+    /// A chip, and the room between its icon and its word; a field inside a card, and an empty state's room at its sides
+    /// and above.
     pub const CHIP: f32 = 20.0;
+    pub const CHIP_GAP: f32 = 5.0;
     pub const FIELD: f32 = 28.0;
     pub const EMPTY_SIDE: f32 = 18.0;
     pub const EMPTY_TOP: f32 = 40.0;
+    /// A choice of several: the room around its parts and between them, a part's height and the room at its sides.
+    pub const CHOICE_GAP: f32 = 2.0;
+    pub const CHOICE_PART: f32 = 24.0;
+    pub const CHOICE_PAD: f32 = 10.0;
+    /// The corners of a choice and of its parts (logical px).
+    pub const CHOICE_ROUND: f32 = 7.0;
+    pub const CHOICE_PART_ROUND: f32 = 5.0;
+    /// A switch, as wide and as high; its knob, with its room to the edge; its ring.
+    pub const SWITCH: (f32, f32) = (30.0, 18.0);
+    pub const KNOB: f32 = 10.0;
+    pub const KNOB_ROOM: f32 = 4.0;
+    pub const SWITCH_RING: f32 = 1.5;
+    /// The room between the words of a button and its key.
+    pub const BUTTON_KEY_GAP: f32 = 10.0;
+}
+
+/// The text of a button and its room at each side: less for the small one of a notice or a strip, and for a flat one
+/// with its key (the foot of a view).
+pub(crate) fn button_text(mods: &crate::block::Mods) -> (stafr::Role, f32) {
+    if mods.small {
+        (stafr::Role::ButtonSmall, size::S2)
+    } else if mods.flat && mods.keycap.is_some() {
+        (stafr::Role::Button, size::TREE_PAD)
+    } else {
+        (stafr::Role::Button, size::S3)
+    }
 }
 
 /// A state a part is drawn in whatever the pointer and the focus say: a picture of the kit shows each.
@@ -171,6 +209,18 @@ impl Ui<'_> {
         b
     }
 
+    /// A strip over a text: what happened and what the user can do about it. F puts an icon, one block of words and then
+    /// the buttons. A text between the words and the buttons is one that must be read: when it does not fit beside the
+    /// words it gets a line of its own under them, and it never goes.
+    pub fn strip(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.row(f);
+        b.pad(Pad::xy(size::S3, 0.0))
+            .gap(Lp(size::S2))
+            .rule_below(Token::BorderSubtle)
+            .as_strip();
+        b
+    }
+
     /// The title over a section of rows.
     pub fn section_title(&mut self, title: &str) -> BlockRef<'_> {
         let title = title.to_owned();
@@ -259,7 +309,7 @@ impl Ui<'_> {
             ui.label(&text).style(Style::Small).colour(colour);
         });
         b.pad(Pad::xy(size::NOTICE_PAD, 0.0))
-            .gap(Lp(size::KEY_PAD))
+            .gap(Lp(size::CHIP_GAP))
             .height(Lp(size::CHIP))
             .centre()
             .fill(tint)
