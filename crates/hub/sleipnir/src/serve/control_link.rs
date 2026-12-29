@@ -482,7 +482,8 @@ impl<W: Write + 'static> Serve<W> {
             next,
             // a job waits: the hub says one does (`job-waiting`), or a job this runner refused waits for it; the
             // controller's bounded re-read is the one timer for it (5.3.8)
-            waiting: self.link.waiting || !self.link.waits.is_empty(),
+            waiting: self.link.waiting,
+            refused: !self.link.waits.is_empty(),
             psi: last.psi,
         }
     }

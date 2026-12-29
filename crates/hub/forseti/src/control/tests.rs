@@ -52,6 +52,7 @@ fn facts(role: MachineRole, mode: Mode) -> Facts {
         running: vec![],
         next: None,
         waiting: false,
+        refused: false,
         psi: true,
     }
 }

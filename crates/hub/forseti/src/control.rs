@@ -282,8 +282,10 @@ pub struct Facts {
     pub pressure: Pressure,
     pub running: Vec<Running>,
     pub next: Option<Next>,
-    /// A job waits in the hub for this runner.
+    /// The hub says that a job waits which this runner could take (`job-waiting`).
     pub waiting: bool,
+    /// A job that the hub offered here and that the runner refused waits.
+    pub refused: bool,
     /// False: no pressure file can be read; the controller runs on the estimates alone (5.9).
     pub psi: bool,
 }

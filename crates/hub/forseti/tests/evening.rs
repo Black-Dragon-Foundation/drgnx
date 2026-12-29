@@ -626,6 +626,7 @@ fn empty() -> Facts {
         running: vec![],
         next: None,
         waiting: false,
+        refused: false,
         psi: true,
     }
 }

@@ -46,6 +46,13 @@ fn a_pull_gets_the_first_job_that_fits() {
             let (q, _rx) = test_queue(b, dir.path(), None, true);
             add(&q, "r1", 600);
             hello_free(&q, "r1", true, 3000, 100);
+            // the runner is empty and settled: big does not fit there even alone, so it keeps no room
+            say_state(&q, "r1", 100, false, None, |s| {
+                s.when_empty = Some(forseti::control::WhenEmpty {
+                    free_mib: 3000,
+                    settled: true,
+                });
+            });
             q.submit_on_owner(job("big", Priority::P1, 9000), 100);
             q.submit_on_owner(job("small", Priority::P3, 64), 100);
             q.tick(100);

@@ -70,7 +70,20 @@ fn a_job_over_the_ceiling_says_so_and_keeps_no_room() {
             add(&q, "r1", 600);
             hello_free(&q, "r1", true, 100, 100);
             room_of(&q, "r1", 25_000, 30_000, 100);
-            q.submit_on_owner(job("huge", Priority::P2, 40_000), 100);
+            // a run of the key took 40000 MiB: its estimate is over the ceiling, its declared minimum is not
+            let of_key = |id: &str, priority| {
+                let mut s = job(id, priority, 64);
+                s.spec.command = vec!["make".into(), "huge".into()];
+                s
+            };
+            q.submit_on_owner(of_key("seed", Priority::P2), 100);
+            tick_pulling(&q, "r1", 100, 1);
+            let r = current(&q, "seed");
+            admitted(&q, "r1", &r, 256, 100);
+            started(&q, "r1", &r, 100);
+            let result = json!({"verdict": "Pass", "wall_s": 60.0, "mem_peak_mib": 40_000});
+            frame(&q, "r1", Frame::Finished { r, result }, 100);
+            q.submit_on_owner(of_key("huge", Priority::P2), 100);
             q.submit_on_owner(job("small", Priority::P3, 10_000), 100);
             q.tick(100);
             assert_eq!(machine(&q, "small").as_deref(), Some("r1"));
@@ -91,7 +104,8 @@ fn a_job_that_acts_in_place_does_not_take_the_kept_room() {
     saman::entry(|b| {
         saman::block_on_current(async move {
             let dir = tempfile::tempdir().unwrap();
-            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            // this machine admits by memory, as the real one does (a count asks no room)
+            let (q, _rx) = live_queue(b, dir.path());
             local_runner(&q, &[]);
             room_of(&q, "local", 12_000, 30_000, 100);
             q.submit_on_owner(stage_job("big", Priority::P2, 20_000), 100);

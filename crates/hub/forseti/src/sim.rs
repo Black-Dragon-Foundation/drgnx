@@ -101,6 +101,7 @@ pub fn control_run(m: &ControlMachine, jobs: &[ControlJob], horizon_s: u64) -> C
                 min_mib: 0,
             }),
             waiting: next < jobs.len(),
+            refused: false,
             psi: true,
         }
     };

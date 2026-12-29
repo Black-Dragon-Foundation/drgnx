@@ -623,12 +623,14 @@ impl Cx<'_> {
     }
 
     /// The bounded re-read (5.3.8): armed once per window, while a job waits that this runner could take (the hub's
-    /// `job waiting`; no event says that another program gave memory back), while a job is paused, or while the disk is
-    /// full of work (no event says that a pressure fell). A look that is no window (a refusal's read) arms one when none
-    /// is armed: an idle runner with a pressure trigger has no other window to come, and a job it refused would wait for
-    /// ever.
+    /// `job-waiting`, in `fill` too: no event says that another program gave memory back), while a job that it refused
+    /// waits and it is not in `fill`, while a job is paused, or while the disk is full of work (no event says that a
+    /// pressure fell). A look that is no window (a refusal's read) arms one when none is armed: an idle runner with a
+    /// pressure trigger has no other window to come, and a job it refused would wait for ever.
     fn rearm(&self, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
-        let wants = self.f.waiting || !rank::paused(self.f).is_empty() || n.disk_windows > 0;
+        let paused = matches!(n.state, State::Freeze { .. }) || !rank::paused(self.f).is_empty();
+        let refused = self.f.refused && !matches!(n.state, State::Fill);
+        let wants = self.f.waiting || refused || paused || n.disk_windows > 0;
         if wants {
             if window || n.reread_at_ms.is_none() {
                 let at_ms = self.f.now_ms + WINDOW_MS;

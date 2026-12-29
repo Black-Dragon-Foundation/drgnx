@@ -144,7 +144,7 @@ fn waiter_of(j: &Job) -> Waiter {
 impl World {
     fn new(runners: usize) -> World {
         let settings = SizingSettings {
-            reserve_mib: Some(RESERVE),
+            dedicated_reserve_mib: RESERVE,
             ..SizingSettings::default()
         };
         let mut w = World {
@@ -631,6 +631,7 @@ fn blank() -> Facts {
         running: vec![],
         next: None,
         waiting: false,
+        refused: false,
         psi: true,
     }
 }

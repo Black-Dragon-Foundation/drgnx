@@ -383,6 +383,7 @@ impl World {
                 min_mib: 0,
             }),
             waiting: !self.queue.is_empty(),
+            refused: false,
             psi: self.psi,
         }
     }
