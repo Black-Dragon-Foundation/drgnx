@@ -1560,6 +1560,7 @@ impl Front {
             | Params::HistoryForkDrop(_)
             | Params::HistoryCompare(_)
             | Params::HistoryBlame(_)
+            | Params::HistoryMarks(_)
             | Params::HistoryHunks(_)
             | Params::GitBlame(_)
             | Params::GitBlameLine(_)

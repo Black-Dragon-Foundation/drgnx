@@ -273,6 +273,7 @@ pub async fn serve(
         }
         Params::HistoryCompare(p) => arm!(answer(laekr::undo::branches::compare(f, c, p).await)),
         Params::HistoryBlame(p) => arm!(answer(laekr::streams::views::blame(f, c, p).await)),
+        Params::HistoryMarks(p) => arm!(answer(laekr::streams::views::marks(f, c, p).await)),
         Params::HistoryHunks(p) => arm!(answer(laekr::streams::views::hunks(f, c, p).await)),
         Params::GitBlame(p) => arm!(answer(laekr::streams::views::git_blame(f, c, p).await)),
         Params::GitBlameLine(p) => {

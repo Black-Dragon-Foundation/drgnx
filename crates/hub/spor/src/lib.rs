@@ -39,7 +39,9 @@ pub use coarse::{
     COARSE_ABOVE_DEFAULT, CoarseWhy, HUB_MERGE_BUDGET, MERGE_MEM_FACTOR, MergeBudget, MergeMode,
     line_conflicts, merge_mode,
 };
-pub use read::{CHANGED_OUTSIDE, DocAt, NO_LIST, TakeRow, UNASKED, WITHHELD, Walk, no_history};
+pub use read::{
+    CHANGED_OUTSIDE, DocAt, DocTake, NO_LIST, TakeRow, UNASKED, WITHHELD, Walk, no_history,
+};
 pub use redact::{Redacted, redact};
 pub use retain::{Keep, Step, compact_step};
 pub use revert::{RevertCmd, RevertEvent, RevertRow, RevertState, TakeHunk, UndoFile, revert_next};

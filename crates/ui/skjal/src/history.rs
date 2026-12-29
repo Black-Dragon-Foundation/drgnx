@@ -785,4 +785,52 @@ mod tests {
         assert!(matches!(h.way(Whose::User, false), Way::Do { of, .. } if of.seq == 1));
         assert_eq!(h.stacks[&Whose::User].undo.items.len(), 1);
     }
+
+    /// A save on the branch `on` of the text whose hash is `n` times 32.
+    fn saved(n: u8, on: &str) -> Entry {
+        Entry::Saved {
+            time_ms: 0,
+            hash: [n; 32],
+            branch: Some(on.to_owned()),
+        }
+    }
+
+    /// A checkout of `on` brings the text `n` in.
+    fn checkout(n: u8, on: &str, seq: u64, text: &str) -> [Entry; 2] {
+        let moved = Entry::Moved {
+            time_ms: 0,
+            hash: [n; 32],
+            branch: Some(on.to_owned()),
+        };
+        let mut step = typed(2, seq, 0, text.to_owned());
+        step.made = Made::Disk;
+        [moved, Entry::Step(step)]
+    }
+
+    #[test]
+    fn an_undo_stops_at_a_branch_change_and_on_the_first_branch_it_goes_on() {
+        let mut entries = vec![
+            Entry::Step(typed(1, 0, 0, "a".to_owned())),
+            saved(1, "main"),
+        ];
+        entries.extend(checkout(2, "side", 0, "s"));
+        entries.push(saved(2, "side"));
+        let h = History::older(&entries, None, [2; 32], Some("side"));
+        assert!(matches!(h.way(Whose::User, false), Way::End(End::Branch(b)) if b == "main"));
+
+        entries.extend(checkout(1, "main", 1, "m"));
+        entries.push(saved(1, "main"));
+        let h = History::older(&entries, None, [1; 32], Some("main"));
+        assert!(matches!(h.way(Whose::User, false), Way::Do { of, .. } if of.seq == 0));
+    }
+
+    #[test]
+    fn another_branch_checked_out_while_the_file_was_closed_is_said_at_the_undo() {
+        let entries = [
+            Entry::Step(typed(1, 0, 0, "a".to_owned())),
+            saved(1, "main"),
+        ];
+        let h = History::older(&entries, None, [2; 32], Some("side"));
+        assert!(matches!(h.way(Whose::User, false), Way::End(End::Branch(b)) if b == "main"));
+    }
 }

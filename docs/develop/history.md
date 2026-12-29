@@ -27,6 +27,16 @@ it removes no segment. The folder has mode 0700 and the files have mode 0600.
 `skjal::history::Timeline` gives the saved changes of a file as a list, the text before each change, and the edit that
 goes back to it.
 
+## Agents, commits and tests
+
+The editor does not know who wrote through the hub, which commit has a change, or when tests passed. `history/marks`
+(the user only; no agent gets it) answers for one file of a worktree:
+
+- the writes of agents, with the session, the step and the first event. The editor's change with the same event is the
+  same change, so a view shows one row;
+- the commits of `HEAD` that changed the file;
+- the test reports from that worktree (`report_test` keeps the folder), with a mark when no run of the hub is behind one.
+
 ## What is not kept
 
 - A private, denied or ignored file has no history. The history of a file that becomes private goes.

@@ -66,6 +66,12 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "who wrote a range of a tracked file's text and in which record and step, from the edit history (not git's blame), a page of spans at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
+            "history/marks", HistoryMarks(MarksParams) -> Marks,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "what the hub knows of a file's changes: the writes of agents, the commits that changed it and the test reports from its worktree, the oldest first, at most `limit` of each kind",
+        ),
+        method!(
             "history/hunks", HistoryHunks(BranchHunksParams) -> BranchHunks,
             size: Paged { default: SPANS_DEFAULT_LIMIT, max: SPANS_MAX_LIMIT },
             classes: [User], writes: false,
@@ -424,6 +430,74 @@ pub struct Compared {
     /// the editor).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unknown: Vec<String>,
+}
+
+/// `history/marks`: what the hub knows of the changes of PATH in the worktree at WORKTREE that the editor does not: the
+/// writes of agents, the commits that changed the file and the test reports from that worktree.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MarksParams {
+    pub worktree: String,
+    /// Relative to the worktree.
+    pub path: String,
+    /// Only marks at this time or later, in milliseconds since 1970.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
+    /// The most marks of each kind: 1 to [`MARKS_MAX_LIMIT`]; [`MARKS_DEFAULT_LIMIT`] when not given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+pub const MARKS_DEFAULT_LIMIT: u32 = 100;
+pub const MARKS_MAX_LIMIT: u32 = 500;
+
+/// What a mark is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarkKind {
+    Agent,
+    Commit,
+    Tests,
+}
+
+/// One mark. The fields that are given are those of its kind.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Mark {
+    pub kind: MarkKind,
+    pub time_ms: u64,
+    /// Agent: the session and the step that wrote.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
+    /// Agent: the first event of the write (the writer in hex and its number). The editor's change with the same event
+    /// is the same change, so it is one row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    /// Commit: its name and its subject.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Tests: the command and the counts. `claim`: no run of the hub is behind it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub claim: bool,
+}
+
+/// The marks, the oldest first.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Marks {
+    pub marks: Vec<Mark>,
 }
 
 /// `history/blame`: who wrote the characters START..END (0-based offsets in the document's LF text) of PATH in the

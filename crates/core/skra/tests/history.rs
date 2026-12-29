@@ -235,6 +235,35 @@ fn a_secret_that_was_typed_key_by_key_is_in_no_pack() {
 }
 
 #[test]
+fn a_change_above_1_mib_is_named_and_not_kept() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        bed.save(b, &"y".repeat((1 << 20) + 1));
+        bed.save(b, "b");
+        bed.save(b, "c");
+        let named = bed.entries(b, &history).iter().any(|e| {
+            matches!(
+                e,
+                Entry::Gap {
+                    why: Why::TooLarge,
+                    ..
+                }
+            )
+        });
+        assert!(named);
+        let size: u64 = packs(b, &bed.folder())
+            .iter()
+            .map(|p| eitri::fs::metadata(b, p).expect("a pack").len())
+            .sum();
+        assert!(size < 1 << 16, "{size}");
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_pause_leaves_a_gap() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
