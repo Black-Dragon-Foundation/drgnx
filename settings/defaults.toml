@@ -484,6 +484,11 @@ default = true
 doc = "Keep the history of files. With false, nothing new is kept: undo after a restart stops there."
 
 [[setting]]
+name = "history.leave-out"
+kind = "list"
+default = []
+doc = "Files and folders that keep no history, as absolute paths. A folder stands for all files under it, so a project folder turns the history of that project off."
+[[setting]]
 name = "font.ui.family"
 kind = "str"
 default = "Adwaita Sans"

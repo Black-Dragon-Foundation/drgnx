@@ -25,6 +25,7 @@ stig.workspace = true  # a text with a secret inside is kept nowhere (`secret::c
 
 [dev-dependencies]
 raun.workspace = true
+annall.workspace = true
 proptest.workspace = true
 draugr.workspace = true
 serde_json.workspace = true

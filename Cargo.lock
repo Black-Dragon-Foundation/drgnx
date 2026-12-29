@@ -7426,6 +7426,7 @@ dependencies = [
 name = "skjal"
 version = "0.1.0"
 dependencies = [
+ "annall",
  "draugr",
  "eitri",
  "hlidskjalf",

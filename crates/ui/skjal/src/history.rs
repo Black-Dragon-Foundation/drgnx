@@ -10,7 +10,7 @@ mod deleted;
 
 use std::collections::BTreeMap;
 
-use skra::history::{Entry, MASK, Why};
+use skra::history::{Entry, Gone, MASK, Why};
 use skra::{Caret, EventId, Step, StepEdit, StepKind, WriterId};
 use vefr::Buffer;
 
@@ -267,6 +267,8 @@ pub enum End {
     TooLarge,
     /// Changes older than this many days are removed.
     Aged(u64),
+    /// Older changes are removed: the history is at its size limit.
+    Full,
     /// They are on the disk, and not in memory.
     MoreOnDisk,
 }
@@ -612,12 +614,15 @@ impl History {
     /// `head`: the branch that is checked out now.
     pub(crate) fn older(
         entries: &[Entry],
-        gone: Option<u64>,
+        gone: Option<Gone>,
         now: [u8; 32],
         head: Option<&str>,
     ) -> History {
         let mut h = History {
-            end: gone.map(End::Aged),
+            end: gone.map(|gone| match gone {
+                Gone::Days(days) => End::Aged(days),
+                Gone::Size => End::Full,
+            }),
             ..History::default()
         };
         // the hash of the text after what was read, when a record says it

@@ -4,8 +4,10 @@
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME, with the history owner.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use skra::history::{Entry, History, Limits, Why};
+use skra::history::{Entry, Gone, History, Limits, Why};
 use skra::{
     DocId, EventId, Journal, JournalPos, Keep, Made, Settled, Step, StepEdit, StepKind, Version,
     WriterId, content_hash, doc_id_of,
@@ -20,6 +22,8 @@ struct Bed {
     journal: Journal,
     seq: u64,
     text: String,
+    /// Added to the clock for the time of a step: a test puts steps before or after a pause.
+    skew: i64,
 }
 
 fn journals(sb: &raun::Sandbox) -> PathBuf {
@@ -32,6 +36,19 @@ fn dir(sb: &raun::Sandbox) -> PathBuf {
 
 fn owner(b: &saman::Blocking, sb: &raun::Sandbox, limits: Limits) -> History {
     History::start(b, dir(sb), journals(sb), limits).expect("the owner")
+}
+
+fn now() -> i64 {
+    stund::wall()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
+/// A save that has its intent and no save point yet.
+struct Saving {
+    upto: EventId,
+    seqs: Vec<(WriterId, u64)>,
+    text: Vec<u8>,
 }
 
 impl Bed {
@@ -49,12 +66,12 @@ impl Bed {
             journal,
             seq: 0,
             text: String::new(),
+            skew: 0,
         }
     }
 
-    /// `s` is typed at the end, and the file is saved; then the journal drops what the hub has.
-    fn save(&mut self, b: &saman::Blocking, s: &str) {
-        let at = self.text.chars().count();
+    /// At character `at`, `del` goes and `ins` comes; `continues`: in the run of typing of the step before.
+    fn step(&mut self, b: &saman::Blocking, continues: bool, at: usize, del: &str, ins: &str) {
         let step = Step {
             doc: self.doc,
             first: EventId {
@@ -62,41 +79,66 @@ impl Bed {
                 seq: self.seq,
             },
             parents: Version::default(),
-            time_ms: 1,
-            kind: StepKind::Typed { continues: false },
+            time_ms: (now() + self.skew) as u64,
+            kind: StepKind::Typed { continues },
             user: true,
             made: Made::Other,
             group: None,
             line: 0,
             edits: vec![StepEdit {
                 at,
-                del: String::new(),
-                ins: s.into(),
+                del: del.into(),
+                ins: ins.into(),
                 secret: (false, false),
             }],
             before: Vec::new(),
             after: Vec::new(),
         };
         self.seq += 1;
-        self.text.push_str(s);
+        let start = self
+            .text
+            .char_indices()
+            .nth(at)
+            .map_or(self.text.len(), |(i, _)| i);
+        self.text.replace_range(start..start + del.len(), ins);
         self.journal.append_step(b, &step).expect("a step");
-        let hash = content_hash(self.text.as_bytes());
+    }
+
+    /// `s` is typed at the end.
+    fn append(&mut self, b: &saman::Blocking, s: &str) {
+        let at = self.text.chars().count();
+        self.step(b, false, at, "", s);
+    }
+
+    fn saving(&mut self) -> Saving {
+        let upto = EventId {
+            writer: ME,
+            seq: self.seq - 1,
+        };
         let seqs = vec![(ME, self.seq)];
-        self.journal
-            .saving(self.doc, Some(step.last()), hash, seqs.clone())
-            .expect("the intent");
-        self.journal
-            .mark_saved(b, self.doc, Some(step.last()), seqs.clone())
-            .expect("the save point");
-        // as after a save of the editor: the journal writes the text again, then drops what the hub has
         let text = self.text.clone().into_bytes();
+        self.journal
+            .saving(self.doc, Some(upto), content_hash(&text), seqs.clone())
+            .expect("the intent");
+        Saving { upto, seqs, text }
+    }
+
+    fn saved(&mut self, b: &saman::Blocking, s: &Saving) {
+        self.journal
+            .mark_saved(b, self.doc, Some(s.upto), s.seqs.clone())
+            .expect("the save point");
+    }
+
+    /// As after a save of the editor: the journal writes the text again, then drops what the hub has.
+    fn settle(&mut self, b: &saman::Blocking, s: Saving) {
+        let Saving { upto, seqs, text } = s;
         let settled = Settled {
             doc: self.doc,
             path: Some(self.path.clone()),
-            upto: Some(step.last()),
+            upto: Some(upto),
             seqs,
             saved: true,
-            hash,
+            hash: content_hash(&text),
             len: text.len(),
             text: Box::new(move || Ok(text)),
         };
@@ -107,6 +149,19 @@ impl Bed {
         self.journal
             .settle(b, settled, Keep::Text, all)
             .expect("settled");
+    }
+
+    /// The file is saved.
+    fn write(&mut self, b: &saman::Blocking) {
+        let saving = self.saving();
+        self.saved(b, &saving);
+        self.settle(b, saving);
+    }
+
+    /// `s` is typed at the end, and the file is saved.
+    fn save(&mut self, b: &saman::Blocking, s: &str) {
+        self.append(b, s);
+        self.write(b);
     }
 
     fn entries(&self, b: &saman::Blocking, history: &History) -> Vec<Entry> {
@@ -120,6 +175,21 @@ impl Bed {
                 Entry::Step(s) => Some(s.edits[0].ins.clone()),
                 _ => None,
             })
+            .collect()
+    }
+
+    fn gaps(&self, b: &saman::Blocking, history: &History, why: Why) -> usize {
+        self.entries(b, history)
+            .iter()
+            .filter(|e| matches!(e, Entry::Gap { why: w, .. } if *w == why))
+            .count()
+    }
+
+    /// The bytes of every pack of the file.
+    fn packed(&self, b: &saman::Blocking) -> Vec<u8> {
+        packs(b, &self.folder())
+            .iter()
+            .flat_map(|p| eitri::fs::read(b, p).expect("a pack"))
             .collect()
     }
 
@@ -278,33 +348,187 @@ fn a_change_above_1_mib_is_named_and_not_kept() {
 }
 
 #[test]
-fn a_pause_leaves_a_gap() {
+fn a_pause_leaves_a_gap_also_for_text_that_is_given_after_it() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();
         let history = owner(b, &sb, Limits::default());
         let mut bed = Bed::new(b, sb);
+        bed.skew = -10_000;
         bed.save(b, "a");
         bed.save(b, "b");
         bed.save(b, "c");
         history.pause(true);
+        bed.skew = 0;
         bed.save(b, "d");
         bed.save(b, "e");
         history.pause(false);
-        bed.save(b, "f");
-        let gaps = bed
-            .entries(b, &history)
-            .iter()
-            .filter(|e| {
-                matches!(
-                    e,
-                    Entry::Gap {
-                        why: Why::Paused,
-                        ..
-                    }
-                )
-            })
-            .count();
-        assert_eq!(gaps, 1);
+        bed.skew = 10_000;
+        for s in ["f", "g", "h"] {
+            bed.save(b, s);
+        }
+        assert_eq!(bed.typed(b, &history), "abcfgh");
+        assert_eq!(bed.gaps(b, &history, Why::Paused), 1);
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_restart_ends_a_pause_and_keeps_nothing_of_it() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        bed.skew = -10_000;
+        bed.save(b, "a");
+        history.pause(true);
+        bed.skew = 0;
+        bed.save(b, "d");
+        history.end(b);
+        let history = owner(b, &bed.sb, Limits::default());
+        bed.skew = 10_000;
+        for s in ["f", "g", "h"] {
+            bed.save(b, s);
+        }
+        assert_eq!(bed.typed(b, &history), "afgh");
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_save_of_a_file_that_keeps_no_history_stays_out_later_too() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let off = Arc::new(AtomicBool::new(false));
+        let seen = off.clone();
+        history.set_rule(Box::new(move |_| {
+            seen.load(Ordering::SeqCst).then_some(Why::Off)
+        }));
+        let mut bed = Bed::new(b, sb);
+        bed.skew = -10_000;
+        bed.save(b, "a");
+        off.store(true, Ordering::SeqCst);
+        bed.save(b, "d");
+        // the owner answers in order: it took that save before the rule changes back
+        history.renamed(b, Path::new("/none"), Path::new("/none"));
+        off.store(false, Ordering::SeqCst);
+        bed.skew = 10_000;
+        for s in ["e", "f", "g"] {
+            bed.save(b, s);
+        }
+        assert!(!bed.typed(b, &history).contains('d'));
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn what_was_deleted_does_not_come_back_from_the_journal() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        bed.skew = -10_000;
+        for s in ["a", "b", "c"] {
+            bed.save(b, s);
+        }
+        assert!(history.forget_file(b, &bed.path));
+        assert_eq!(bed.typed(b, &history), "");
+        bed.skew = 10_000;
+        for s in ["d", "e", "f"] {
+            bed.save(b, s);
+        }
+        assert_eq!(bed.typed(b, &history), "def");
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_step_whose_save_point_is_in_a_later_segment_is_kept() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        // the typing goes on while each save writes
+        bed.append(b, "a");
+        let first = bed.saving();
+        bed.append(b, "b");
+        bed.saved(b, &first);
+        let second = bed.saving();
+        bed.append(b, "c");
+        bed.saved(b, &second);
+        let third = bed.saving();
+        bed.saved(b, &third);
+        bed.settle(b, third);
+        assert_eq!(bed.typed(b, &history), "abc");
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_secret_typed_one_key_for_each_save_is_in_no_pack() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        let key = format!("AKIA{}", "A".repeat(16));
+        for (i, c) in key.chars().enumerate() {
+            bed.step(b, i > 0, i, "", &c.to_string());
+            bed.write(b);
+        }
+        bed.step(b, false, 0, &key, "");
+        bed.write(b);
+        for s in ["x", "y", "z"] {
+            bed.save(b, s);
+        }
+        let packed = bed.packed(b);
+        assert!(!packed.is_empty());
+        assert!(!packed.windows(4).any(|w| w == b"AKIA"));
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn what_a_crash_left_of_a_write_is_swept_and_the_packs_stay() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        for s in ["a", "b", "c"] {
+            bed.save(b, s);
+        }
+        history.end(b);
+        // a write that did not reach its rename
+        let left = bed.folder().join(".eitri-0123456789abcdef");
+        eitri::fs::write(b, &left, "half a pack").expect("the rest of a write");
+        let before = bed.packed(b);
+        let history = owner(b, &bed.sb, Limits::default());
+        history.renamed(b, Path::new("/none"), Path::new("/none"));
+        assert!(!eitri::fs::exists(b, &left).expect("looked"));
+        assert_eq!(bed.packed(b), before);
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_folder_with_no_pack_yet_reads_and_takes_the_next_one() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        // a crash between the name and the first pack
+        eitri::fs::create_dir_all(b, bed.folder()).expect("the folder");
+        for s in ["a", "b", "c"] {
+            bed.save(b, s);
+        }
+        assert_eq!(bed.typed(b, &history), "abc");
+        assert!(!packs(b, &bed.folder()).is_empty());
         history.end(b);
     })
     .unwrap();
@@ -329,7 +553,8 @@ fn one_file_takes_a_quarter_at_most_and_the_oldest_go_first() {
             .map(|p| eitri::fs::metadata(b, p).expect("a pack").len())
             .sum();
         assert!(size <= 2 << 10, "{size}");
-        assert!(history.read(b, &bed.path).expect("the history").1.is_some());
+        let gone = history.read(b, &bed.path).expect("the history").1;
+        assert_eq!(gone, Some(Gone::Size));
         history.end(b);
     })
     .unwrap();

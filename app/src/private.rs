@@ -176,6 +176,16 @@ impl App {
                 Some(Privacy::Normal) if !again => Keep::Text,
                 _ => continue,
             };
+            // a file that is private now: also what its history has of earlier times goes
+            if keep == Keep::Nothing
+                && let Some(history) = self.history.clone()
+            {
+                let path = path.clone();
+                self.io.run("app:history", move |b| {
+                    history.forget_file(b, &path);
+                    Ok(())
+                });
+            }
             if let Some(after) = self.after_save(path) {
                 self.private.left.remove(path);
                 let taken = told.taken.get(&skra::doc_id_of(path));

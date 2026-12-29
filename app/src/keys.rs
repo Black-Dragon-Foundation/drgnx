@@ -599,6 +599,7 @@ impl App {
                 Ok(self.all_dirty())
             }
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
+            i if i.starts_with("history.") => self.history_command(os, i),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
