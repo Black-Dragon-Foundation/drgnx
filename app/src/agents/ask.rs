@@ -70,7 +70,7 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
             })
             .gap(Lp(size::S2));
             let card = list::card(os);
-            ui.code_reader(
+            let long = ui.code_reader(
                 core.code,
                 size::CODE_MOST,
                 ("What the agent asks for", &card),
@@ -112,6 +112,13 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                         .gap(Lp(size::CHOICE_PAD))
                         .pad(ABOVE)
                         .centre();
+                    },
+                );
+                // the first "Show more" gives the card the keys: the buttons of a long question do not move for it
+                ui.when(
+                    move |r| long.get(r).1 && !p.ask_keys(r),
+                    |ui| {
+                        ui.row(|_| {}).height(Lp(ABOVE.top + size::KEY));
                     },
                 );
             }
