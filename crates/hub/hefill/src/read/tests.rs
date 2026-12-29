@@ -50,6 +50,7 @@ fn whole(path: &str, start: u32, end: u32) -> Target {
 fn ask(c: &urdr::Connection, t: &Target, file: &str, fresh: bool, limit: Option<u32>) -> String {
     let asked = Asked {
         at: Some(&MAIN),
+        fold: None,
         fresh,
         whole: false,
     };
@@ -69,6 +70,7 @@ fn a_read_for_a_checkout_that_is_not_known_names_no_handle() {
         fresh: true,
         whole: true,
         at: None,
+        fold: None,
     };
     let said = read(&[], &t, "one\ntwo\n", asked, None, 1, 100)
         .map(|o| o.text)
@@ -85,6 +87,7 @@ fn a_read_under_a_shared_key_answers_the_text_every_time() {
     let shared = |file: &str| {
         let asked = Asked {
             at: Some(&MAIN),
+            fold: None,
             fresh: false,
             whole: true,
         };
@@ -252,6 +255,7 @@ fn an_entry_past_the_bound_is_sent_again() {
             fresh: false,
             whole: false,
             at: Some(&MAIN),
+            fold: None,
         },
         None,
         2,
@@ -267,6 +271,7 @@ fn an_entry_past_the_bound_is_sent_again() {
             fresh: false,
             whole: false,
             at: Some(&MAIN),
+            fold: None,
         },
         None,
         2,
@@ -282,6 +287,7 @@ fn an_entry_past_the_bound_is_sent_again() {
             fresh: false,
             whole: false,
             at: Some(&MAIN),
+            fold: None,
         },
         None,
         2,
@@ -303,6 +309,7 @@ fn a_read_of_lines_the_file_does_not_have_is_refused_with_the_line_count() {
             fresh: false,
             whole: false,
             at: Some(&MAIN),
+            fold: None,
         },
         None,
         MAX,
@@ -325,6 +332,7 @@ fn a_read_with_no_ledger_sends_every_line_each_time() {
             fresh: false,
             whole: false,
             at: Some(&MAIN),
+            fold: None,
         },
         None,
         1,
@@ -339,6 +347,7 @@ fn a_read_with_no_ledger_sends_every_line_each_time() {
             fresh: false,
             whole: false,
             at: Some(&MAIN),
+            fold: None,
         },
         None,
         2,

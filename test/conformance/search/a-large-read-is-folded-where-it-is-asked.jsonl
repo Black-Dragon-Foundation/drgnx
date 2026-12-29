@@ -1,0 +1,8 @@
+{"scenario": "search/a-large-read-is-folded-where-it-is-asked", "requires": ["v1"], "doc": "`search/read` with `fold` answers a large document as its headings, the first line of each section and one line for each rest, with no handle; without `fold` it answers every line and a handle."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && for s in $(seq 1 20); do printf '## Part %s\\n\\nthe first line of part %s\\n' $s $s; for i in $(seq 1 30); do echo \"more words of the part, line $i\"; done; done > a.md && git add -A && git -c user.name=t -c user.email=t@t commit -q -m one"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "search/read", "params": {"root": "$ROOT/p", "path": "a.md", "lines": "1-660", "fold": true}}, "expect": {"id": 1, "result": {"text": {"$text": "folded (no handle)"}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/read", "params": {"root": "$ROOT/p", "path": "a.md", "lines": "1-660"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"text": {"$text": "handle: H:a.md:1-660@"}}}, "within_ms": 10000}

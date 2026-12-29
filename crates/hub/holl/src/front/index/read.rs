@@ -50,6 +50,10 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
         At::Ask => crate::workbench::tree::checkout_of(&root).await.ok(),
         At::Known(known) => known,
     };
+    let defs = match p.fold {
+        Some(true) => Some(defs_of(f, &target, &file).await),
+        _ => None,
+    };
     let text = match p.session {
         // an agent with a ledger: judged, answered and recorded in one transaction
         Some(key) => {
@@ -72,6 +76,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
                             fresh,
                             whole,
                             at: at.as_ref(),
+                            fold: defs.as_deref(),
                         },
                         limit,
                         max_calls,
@@ -95,6 +100,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
                 fresh: true,
                 whole: true,
                 at: at.as_ref(),
+                fold: defs.as_deref(),
             },
             limit,
             1,
@@ -107,6 +113,34 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
         })?,
     };
     Ok(ReadAnswer { text, notice })
+}
+
+/// The definitions of FILE for a fold of the range of T; none for a range that is sent as it is, so nothing is parsed for
+/// it, and for a language with no grammar.
+async fn defs_of(f: &Front, t: &Target, file: &str) -> Vec<hefill::fold::Def> {
+    if hefill::ledger::lines(file, t.start, t.end).len() <= hefill::fold::FOLD_BYTES {
+        return Vec::new();
+    }
+    let set = f.search.parsers().current();
+    let (path, text) = (t.path.clone(), file.to_owned());
+    let parsed = crate::clock::blocking(move |b| {
+        hrafn::symbols::outline_text(b, &set, &path, &text)
+            .map(|(_, entries)| entries)
+            .unwrap_or_default()
+    })
+    .await;
+    parsed
+        .unwrap_or_else(|e| {
+            tracing::warn!("read: {}: its definitions were not read: {e}", t.path);
+            Vec::new()
+        })
+        .into_iter()
+        .map(|e| hefill::fold::Def {
+            kind: e.kind,
+            start: e.line_start,
+            end: e.line_end,
+        })
+        .collect()
 }
 
 /// The text of the file at PATH of ROOT as SESSION reads it: its overlay's text of a file it changed. The outer error

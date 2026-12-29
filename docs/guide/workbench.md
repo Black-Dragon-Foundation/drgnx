@@ -27,10 +27,22 @@ The method is `agents/hook-session`, which only the hook calls. It never starts 
 
 A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a range), or
 `H:src/a.rs#alpha:3-42@0123456789ab` (a definition). The numbers are the first and the last line, and the last part is
-the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and 16 hex characters of the range's window.
-Every hit of a `code` answer (`search`, `symbols`, `outline`, `usages`) ends with its handle, and
-`code op=read args={handle}` reads that range.
+the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and the hex characters of the range's window
+(16 of them; 8 when K is 3, where the two halves of the window are the same number).
+The answer of `code op=read` ends with the handle of its range, and `code op=read args={handle}` reads it. The rows of
+`search`, `symbols`, `outline` and `usages` end with their handles only with `handles: true`.
 
+**What each part of a handle protects:** the path and the line numbers say the place that was shown; the hash of the
+range says that its lines still hold the text that was seen; `.K.WINDOW` says that it is the same place among equal
+texts, and finds it when lines above it moved it; `~TAG` (a linked worktree) says the checkout, so a handle of one
+worktree changes no other.
+
+**A large read is folded.** A range of more than 12,000 bytes that does not lie inside one definition answers the
+signatures, the first doc line, the small items, and one line for each long body (its lines and size). A document
+(Markdown, Org) answers its headings and the first line of each section. Such an answer has **no handle**, so no change
+can name lines that the agent did not see: read a body by `lines` or `symbol` for one. `full: true` sends every line.
+A range inside one definition is never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest.
+Only the lines that were sent are recorded as seen.
 **A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
 side of it (fewer at the start and end of the file): at least three, and as many as make it stand in one place of the
 file. A change takes a handle as follows:

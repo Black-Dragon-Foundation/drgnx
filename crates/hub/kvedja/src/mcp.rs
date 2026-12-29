@@ -2610,6 +2610,7 @@ struct ReadArgs {
     symbol: Option<String>,
     handle: Option<String>,
     fresh: Option<bool>,
+    full: Option<bool>,
     worktree: Option<String>,
 }
 
@@ -2672,8 +2673,8 @@ impl Tool<SearchCtx> for Read {
     }
 
     fn description(&self) -> &'static str {
-        "Read lines of a file, a symbol or a handle. The answer ends with the range's handle; a range the session has \
-         seen and that did not change answers one line, a changed one its diff."
+        "Read lines of a file, a symbol or a handle. The answer ends with the range's handle. A large range of several \
+         definitions answers folded (signatures, one line for each body, no handle); `full` sends every line."
     }
 
     fn input_schema(&self) -> Value {
@@ -2684,7 +2685,8 @@ impl Tool<SearchCtx> for Read {
                 "lines": {"type": "string", "description": "A-B: the lines of the file (with `path`)"},
                 "symbol": {"type": "string", "description": "a definition's name (with `path` to name its file)"},
                 "handle": {"type": "string", "description": "a handle (H:…) of an earlier answer"},
-                "fresh": {"type": "boolean", "description": "the full text, whatever the session was sent"},
+                "fresh": {"type": "boolean", "description": "you lost an earlier answer"},
+                "full": {"type": "boolean", "description": "every line, also of a large range"},
                 "worktree": worktree_schema()
             },
             "additionalProperties": false
@@ -2713,6 +2715,8 @@ impl Tool<SearchCtx> for Read {
                 "symbol": a.symbol,
                 "handle": a.handle,
                 "fresh": a.fresh,
+                // folded unless every line was asked for
+                "fold": (!a.full.unwrap_or(false)).then_some(true),
             }));
             match ctx.backend.call("search/read", params).await {
                 Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {

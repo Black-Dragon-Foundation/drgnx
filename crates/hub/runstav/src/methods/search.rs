@@ -2527,6 +2527,10 @@ pub struct ReadParams {
     /// The full text whatever the ledger says (the client lost an earlier answer).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<bool>,
+    /// True: a range of many bytes is answered folded (signatures, one line for each body), with no handle. None: every
+    /// line of the range.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<bool>,
 }
 
 /// What `search/read` answers: the text an agent reads.
