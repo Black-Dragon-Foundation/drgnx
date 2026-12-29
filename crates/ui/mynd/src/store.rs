@@ -631,13 +631,14 @@ impl DocStore {
 
     /// The user takes the file's text for document DOC. With KEEP its own text is on the disk before it goes: it is kept
     /// under that folder for that reason, and what is typed while this runs is kept too. Without KEEP no copy of it is
-    /// made: it is gone.
+    /// made: it is gone. False: with KEEP, a text has a secret inside, so no copy of it was made and the document has its
+    /// text still.
     pub fn take_file(
         &self,
         b: &saman::Blocking,
         doc: DocId,
         keep: Option<(&Path, WhyKept)>,
-    ) -> villa::Result<()> {
+    ) -> villa::Result<bool> {
         let mut kept: Option<KeptId> = None;
         loop {
             let both = {
@@ -652,9 +653,12 @@ impl DocStore {
                 }
             };
             let Some((merge, keeping)) = both else {
-                return Ok(());
+                return Ok(true);
             };
             if let Some((root, keeping)) = keeping {
+                if keeping.holds_secret()? {
+                    return Ok(false);
+                }
                 let id = keeping.run(b, root)?;
                 if let Some(old) = kept.replace(id) {
                     // the text of now has all that this one has
@@ -663,7 +667,7 @@ impl DocStore {
             }
             let by = self.state().disk;
             if self.take_in(b, doc, by, merge.run()?)? != Took::Changed {
-                return Ok(());
+                return Ok(true);
             }
         }
     }

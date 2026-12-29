@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use stund::Local;
 
 /// The scenes of this file, by the word after `file-`.
-const SCENES: [&str; 21] = [
+const SCENES: [&str; 22] = [
     "narrow",
     "came",
     "seen",

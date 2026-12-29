@@ -1,5 +1,6 @@
 //! The deny list at the stream methods that an agent may call. A stream holds the text of the user's files, so an agent gets
 //! of a document what it would get of the file: nothing, while the list keeps one of the paths out that the document had.
+//! Nothing too of a document whose text holds a secret ([`stig::secret::content`]), whatever its name.
 //! The user's own editor has its whole view, and is not asked about here.
 //!
 //! A stream knows its files by their paths below a project, and a trunk by the name of its branch only, so two projects on
@@ -87,6 +88,8 @@ pub(super) struct Names {
     docs: BTreeMap<DocId, Doc>,
     /// The documents that each event says something of.
     of: BTreeMap<EventId, BTreeSet<DocId>>,
+    /// The documents whose text holds a secret, now or in an event of theirs.
+    secret: BTreeSet<DocId>,
 }
 
 impl Names {
@@ -118,6 +121,24 @@ impl Names {
             _ => BTreeSet::new(),
         };
         let live = st.paths(b, s)?;
+        let mut secret: BTreeSet<DocId> = events
+            .iter()
+            .filter_map(|ev| match &ev.op {
+                Op::Insert { doc, text, .. } | Op::Delete { doc, text, .. } => {
+                    stig::secret::content(text.as_bytes()).then_some(*doc)
+                }
+                _ => None,
+            })
+            .collect();
+        // a secret that was typed key by key is in the whole text only
+        for (path, doc) in &live {
+            // a document with no text to give has nothing to leave out
+            if let Ok(Some(text)) = st.text(b, s, path)
+                && stig::secret::content(&text)
+            {
+                secret.insert(*doc);
+            }
+        }
         let mut specs: BTreeMap<WriterId, Option<WriterSpec>> = BTreeMap::new();
         for ev in &events {
             let of = ev.id.writer;
@@ -146,6 +167,7 @@ impl Names {
             worktrees,
             docs,
             of,
+            secret,
         })
     }
 
@@ -283,6 +305,16 @@ fn refusal(why: &str) -> Error {
     Error::new(ErrorCode::NotAllowed, why)
 }
 
+const SECRET: &str = "this file of the stream has a secret inside (a key or a token), so its text is not shown to an agent";
+
+/// An error when TEXT, which an agent would get, holds a secret: also for a text that is read from the disk.
+pub(super) fn refuse_secret(text: &str) -> Result<(), Error> {
+    match stig::secret::content(text.as_bytes()) {
+        true => Err(refusal(SECRET)),
+        false => Ok(()),
+    }
+}
+
 /// What of the documents NAMES, and of the path PATH that the call names, is kept from the agent C: by one look, after they
 /// were read. An error while nobody knows what the user keeps out.
 pub(super) async fn judge(
@@ -333,6 +365,9 @@ pub(super) async fn judge(
             (None, Some(why)) => kept.path = Some(why),
             (_, None) => {}
         }
+    }
+    for id in &names.secret {
+        kept.docs.entry(*id).or_insert_with(|| SECRET.to_owned());
     }
     Ok(kept)
 }

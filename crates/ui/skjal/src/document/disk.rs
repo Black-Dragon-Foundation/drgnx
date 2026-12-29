@@ -411,6 +411,16 @@ impl Keeping {
         })
     }
 
+    /// Whether the text, or the text of the file that it was made on, holds a secret ([`stig::secret::content`]): such a
+    /// text is kept nowhere.
+    pub fn holds_secret(&self) -> villa::Result<bool> {
+        let holds = |rope: &Rope| -> villa::Result<bool> {
+            Ok(stig::secret::content(text_of(rope)?.as_bytes()))
+        };
+        let base = self.base.as_ref().map(|f| holds(&f.text)).transpose()?;
+        Ok(holds(&self.ours)? || base == Some(true))
+    }
+
     /// Puts it on the disk under ROOT: only after that may the document let go of the text.
     pub fn run(&self, b: &saman::Blocking, root: &std::path::Path) -> villa::Result<skra::KeptId> {
         self.text()?.put(b, root)

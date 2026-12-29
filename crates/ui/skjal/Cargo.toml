@@ -21,9 +21,9 @@ lykill = { path = "../../std/lykill", version = "0.1.0" }
 hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }
 vefr = { path = "../../core/vefr", version = "0.1.0" }
 skra = { path = "../../core/skra", version = "0.1.0" }
+stig.workspace = true  # a text with a secret inside is kept nowhere (`secret::content`)
 
 [dev-dependencies]
-stig.workspace = true
 raun.workspace = true
 proptest.workspace = true
 draugr.workspace = true

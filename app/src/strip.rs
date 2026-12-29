@@ -244,6 +244,16 @@ impl Choice {
     }
 }
 
+/// What the job of a choice did.
+#[derive(PartialEq, Eq)]
+enum Done {
+    /// An earlier choice was the answer.
+    Before,
+    Made,
+    /// A text that was to be kept holds a secret: nothing was done, and the user is asked.
+    Secret,
+}
+
 /// A choice that takes the user's text out of the window and is not made yet: the hub is asked whether the file is private,
 /// and of a private one the user is asked, as no copy of its text is kept.
 #[derive(Clone)]
@@ -261,6 +271,8 @@ struct Losing {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Unkept {
     Private,
+    /// The text itself, or the file's that it was made on, holds a secret.
+    Secret,
     /// Nobody can say now whether the file is private.
     NotKnown,
 }
@@ -269,6 +281,7 @@ enum Unkept {
 fn lose_strip(name: String, choice: Choice, why: Unkept) -> Strip {
     let (says, rest) = match why {
         Unkept::Private => ("is a private file.", "drgnx keeps no copy of its text."),
+        Unkept::Secret => ("has a secret inside.", "drgnx keeps no copy of its text."),
         Unkept::NotKnown => (
             "may be a private file.",
             "drgnx cannot tell now, so it keeps no copy.",
@@ -496,7 +509,7 @@ impl App {
             }
             "file.keep-mine" => {
                 self.changed.losing.remove(&doc);
-                self.choose_text(&path, doc, ask, Choice::Mine, true)?;
+                self.choose_text(&path, doc, ask, Choice::Mine, None)?;
                 self.keys_to(os, Some(tab));
             }
             _ => {
@@ -510,7 +523,7 @@ impl App {
                     // chosen once more, with the warning before the user: the text goes
                     Some(Some(_)) => {
                         self.changed.losing.remove(&doc);
-                        self.choose_text(&path, doc, ask, choice, false)?;
+                        self.choose_text(&path, doc, ask, choice, None)?;
                         self.keys_to(os, Some(tab));
                     }
                     // the hub is being asked
@@ -568,42 +581,52 @@ impl App {
             self.changed.losing.remove(&doc);
             return;
         }
-        let (os, tab, choice) = (losing.window, losing.tab, losing.choice);
         match word {
             Some(Privacy::Normal) => {
                 self.changed.losing.remove(&doc);
-                match self.choose_text(&losing.path, doc, losing.ask, choice, true) {
+                let (os, tab, choice) = (losing.window, losing.tab, losing.choice);
+                let path = losing.path.clone();
+                match self.choose_text(&path, doc, losing.ask, choice, Some(losing)) {
                     Ok(()) => self.keys_to(os, Some(tab)),
                     Err(e) => {
                         self.command_failed(choice.command(), &e);
                     }
                 }
+                self.all_dirty();
             }
             word => {
                 losing.warns = Some(match word {
                     Some(Privacy::Denied | Privacy::Ignored) => Unkept::Private,
                     _ => Unkept::NotKnown,
                 });
-                self.changed.losing.insert(doc, losing);
-                self.sync_chrome();
-                self.keys_to_strip(os, tab);
+                self.ask_once_more(doc, losing);
             }
         }
+    }
+
+    /// The strip of DOC asks whether the text of LOSING, which no copy would be kept of, is to go.
+    fn ask_once_more(&mut self, doc: DocId, losing: Losing) {
+        let (os, tab) = (losing.window, losing.tab);
+        self.changed.losing.insert(doc, losing);
+        self.sync_chrome();
+        self.keys_to_strip(os, tab);
         self.all_dirty();
     }
 
     /// The user chose CHOICE for the file PATH, whose document DOC asks ASK. A second choice waits for nothing: the first
-    /// one is the answer. With KEEP a text that leaves its window is kept first.
+    /// one is the answer. With KEPT, the choice that the hub let through, a text that leaves its window is kept first;
+    /// one with a secret inside is not, and the user is asked.
     fn choose_text(
         &mut self,
         path: &Path,
         doc: DocId,
         ask: Ask,
         choice: Choice,
-        keep: bool,
+        kept: Option<Losing>,
     ) -> villa::Result<()> {
+        let keep = kept.is_some();
         let root = self.unsaved.journals.clone();
-        if choice != Choice::Mine && keep && root.is_none() {
+        if keep && root.is_none() {
             return Err(villa::Error::unavailable(
                 "The editor has no folder to keep your text in, so your text stays.",
             ));
@@ -617,20 +640,33 @@ impl App {
         let work = move |b: &saman::Blocking| {
             // the jobs run one after the other: an earlier choice was the answer
             if ask_of(&store.doc_state(doc)?) != Some(ask) {
-                return Ok(false);
+                return Ok(Done::Before);
             }
             if choice == Choice::Mine {
                 store.keep_mine(b, doc)?;
             } else {
                 let root = root.as_deref().filter(|_| keep);
-                store.take_file(b, doc, root.map(|root| (root, why)))?;
+                if !store.take_file(b, doc, root.map(|root| (root, why)))? {
+                    return Ok(Done::Secret);
+                }
             }
-            Ok(true)
+            Ok(Done::Made)
         };
         let at = path.to_path_buf();
         self.work_then("app:choice", work, move |app, got| {
+            let got = match got {
+                Ok(Done::Secret) => {
+                    let asks = app.file_ask(doc) == Some(ask) && app.text_at(&at) == Some(doc);
+                    if let Some(mut losing) = kept.filter(|_| asks) {
+                        losing.warns = Some(Unkept::Secret);
+                        app.ask_once_more(doc, losing);
+                    }
+                    return;
+                }
+                got => got.map(|done| done == Done::Made),
+            };
             // no copy of the text is wanted: the journal lets go of it too, when the hub says that the file is private
-            if !keep && matches!(got, Ok(true)) {
+            if choice != Choice::Mine && !keep && matches!(got, Ok(true)) {
                 app.journals_left([at.clone()]);
             }
             app.text_chosen(&at, doc, (ask, choice, keep), got);

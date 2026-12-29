@@ -877,6 +877,9 @@ pub async fn text(f: &dyn Host, c: &Caller, p: TextParams) -> Result<Text, Error
         kept.refuse_path(doc)?;
     }
     if let Some(whole) = t.text.take() {
+        if door::asks(c) {
+            door::refuse_secret(&whole)?;
+        }
         // a read starts and ends at a character
         let mut start = usize::try_from(from).unwrap_or(usize::MAX).min(whole.len());
         while !whole.is_char_boundary(start) {

@@ -241,6 +241,36 @@ fn kept_bases(b: &saman::Blocking, dir: &Path) -> Vec<Vec<u8>> {
         .collect()
 }
 
+/// A text with a secret inside is kept nowhere, whatever the file's name: the text of the file that it was made on, and
+/// the user's own.
+#[test]
+fn a_text_with_a_secret_inside_is_kept_nowhere() {
+    // made up, and in two parts so that no scanner takes the source for a key
+    const SECRET: &str = concat!("AKIA", "ABCDEFGHIJKLMNOP");
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path();
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, dir, SECRET);
+        stub.answer(ASKS, says("normal"));
+        // first only the file's text has it, then only the user's
+        keys(&mut app, b, &["ctrl+a"]);
+        for (typed, theirs) in [("mine", "clean"), (SECRET, "other")] {
+            put(b, &mut app, typed);
+            eitri::fs::write(b, &file, theirs).unwrap();
+            says_in_strip(b, &rt, &mut app, "See both");
+            app.run_id(b, 1, "file.keep-disk", Value::Null);
+            says_in_strip(b, &rt, &mut app, "has a secret inside.");
+            assert!(!app.unsaved_tabs().is_empty());
+            app.run_id(b, 1, "file.keep-disk", Value::Null);
+            rows_are(b, &rt, &mut app, &[theirs]);
+            until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+            assert_eq!(kept_bases(b, dir), Vec::<Vec<u8>>::new(), "{theirs}");
+        }
+        drop((stub, app, rt, file));
+    })
+    .unwrap();
+}
 /// The strip says TEXT.
 fn says_in_strip(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, text: &str) {
     until_app(b, rt, app, |app| app.window_text(1).contains(text));

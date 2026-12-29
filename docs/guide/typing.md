@@ -195,4 +195,5 @@ kept text. They are in the folder `kept` beside the safety copies ([drgnx's fold
 A private file (git ignores it, it is on your deny list, or it has the name of a secret file) has no kept text. When you
 choose "Keep the file's", "Show the file" or "Close the tab" for such a file, the strip asks once more: your text will be
 lost, and you cannot get it back. "Go back" (or `escape`) keeps your text in the window. "Lose my text" takes it out. The
-strip asks the same when drgnx cannot tell whether the file is private.
+strip asks the same when drgnx cannot tell whether the file is private, and when your text, or the file's text that you
+started from, has a secret inside (a key or a token), whatever the file's name is.
