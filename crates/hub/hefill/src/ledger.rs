@@ -190,16 +190,20 @@ pub fn diff(old: &str, new: &str, first: u32) -> String {
     let d = similar::TextDiff::from_lines(old, new);
     let (old_lines, new_lines) = (d.old_slices(), d.new_slices());
     let mut out = String::new();
+    // the places are counted here: the library's own places are wrong when it moved an insertion over a deletion
+    // (`spor::diff` has the whole story; this crate does not know the streams)
+    let (mut old_at, mut new_at) = (first, first);
     for op in d.ops() {
         let (tag, o, n) = op.as_tag_tuple();
+        let (old_line, new_line) = (old_at, new_at);
+        old_at += o.len() as u32;
+        new_at += n.len() as u32;
         if tag == similar::DiffTag::Equal {
             continue;
         }
         out.push_str(&format!(
-            "@@ -{},{} +{},{} @@\n",
-            o.start as u32 + first,
+            "@@ -{old_line},{} +{new_line},{} @@\n",
             o.len(),
-            n.start as u32 + first,
             n.len()
         ));
         for (mark, side) in [('-', &old_lines[o]), ('+', &new_lines[n])] {

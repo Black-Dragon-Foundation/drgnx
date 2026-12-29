@@ -588,12 +588,7 @@ impl TreeHistory for InTree {
                 }
                 let (a, b) = (format!("a/{rel}"), format!("b/{rel}"));
                 diff.push_str(&format!("diff --git {a} {b}\n"));
-                diff.push_str(
-                    &similar::TextDiff::from_lines(&before, &after)
-                        .unified_diff()
-                        .header(&a, &b)
-                        .to_string(),
-                );
+                diff.push_str(&spor::diff::unified(&before, &after, 3, Some((&a, &b))));
                 tracked.push(rel);
             }
             Ok((diff, tracked))

@@ -587,7 +587,7 @@ fn a_claim_leaves_out_a_file_whose_typing_was_not_read_beside_another() {
             seg.append(&skra::Record::End).unwrap();
             seg.sync(b).unwrap();
             // the journal goes on in a segment that is no file
-            eitri::fs::create_dir_all(b, &dir.join("0001.seg")).unwrap();
+            eitri::fs::create_dir_all(b, dir.join("0001.seg")).unwrap();
             let read = skra::Journal::read_checked(b, &s2.journals(), doc, Default::default());
             assert!(read.is_err(), "the journal cannot be read");
             let tree = Sessions::new(s2, alive())

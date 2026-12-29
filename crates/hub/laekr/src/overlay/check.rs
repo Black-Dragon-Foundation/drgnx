@@ -260,11 +260,16 @@ impl Verdict {
     }
 }
 
+/// The operations that turn the lines of BEFORE into those of AFTER.
+fn line_ops(before: &str, after: &str) -> Vec<similar::DiffOp> {
+    use spor::diff::lines;
+    spor::diff::line_ops(&lines(before), &lines(after), None)
+}
+
 /// The lines of AFTER (from 1) that differ from BEFORE, and one line on each side of them.
 fn changed_lines(before: Option<&str>, after: &str) -> BTreeSet<u32> {
-    let diff = similar::TextDiff::from_lines(before.unwrap_or(""), after);
     let mut lines = BTreeSet::new();
-    for op in diff.ops() {
+    for op in line_ops(before.unwrap_or(""), after) {
         let (tag, _, new) = op.as_tag_tuple();
         match tag {
             similar::DiffTag::Equal => {}
@@ -287,7 +292,7 @@ fn changed_lines(before: Option<&str>, after: &str) -> BTreeSet<u32> {
 /// it took away has none (line 0). A bracket missing at the end of the text stays at the end.
 fn move_faults(faults: &mut [ParseFault], before: &str, after: &str) {
     let mut moved = BTreeMap::new();
-    for op in similar::TextDiff::from_lines(before, after).ops() {
+    for op in line_ops(before, after) {
         let (tag, old, new) = op.as_tag_tuple();
         if tag == similar::DiffTag::Equal {
             moved.extend(old.zip(new).map(|(o, n)| (o as u32 + 1, n as u32 + 1)));

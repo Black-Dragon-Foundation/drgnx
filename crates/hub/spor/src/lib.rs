@@ -12,6 +12,7 @@ mod anchor_rows;
 pub mod egwalker;
 
 pub mod coarse;
+pub mod diff;
 mod engine;
 mod log;
 mod merge;

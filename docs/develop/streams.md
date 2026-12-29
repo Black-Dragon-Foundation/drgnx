@@ -247,6 +247,11 @@ Text Editing with Eg-walker", EuroSys 2025); no code of another engine is in it.
   the largest char of it that an op names, and the real length (`from_len` less what the events of `from` changed) must
   be above it, so two replicas with different checkpoints refuse the same bad event. A `from_len` that leaves a real
   length of 2^32 chars or more, or that does not fit a merge from the start of time, is an error.
+- **The lines that an edit changes** come from `spor::diff`, the one owner of the differences of two texts for the crates of
+  the hub that know the streams. The library `similar` (2.7) gives a wrong place for an insertion that it moved over a
+  deletion when it tidied the operations, and an edit made there lands in other lines than its own. `diff::placed` counts the
+  places again from the lengths. Never read a place from `TextDiff::ops`, `grouped_ops` or `unified_diff` directly: take
+  `line_ops`, `hunks` or `unified`. The order, the lengths and the counts of the library are right.
 
 ## A stream's life (`spor::Store`)
 
