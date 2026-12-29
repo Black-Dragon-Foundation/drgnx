@@ -72,7 +72,7 @@ pub(super) fn taken_text(unsaved: &Unsaved, n: usize) -> villa::Result<Option<Fi
 }
 
 /// Whether the unsaved steps take each other back, also when the file got another text between them.
-fn nothing(unsaved: &Unsaved) -> bool {
+pub(super) fn nothing(unsaved: &Unsaved) -> bool {
     let mut history = History::default();
     each(unsaved, |step| match step {
         Ok(step) => take(&mut history, step, None),
@@ -185,7 +185,7 @@ pub fn unsaved_files(b: &saman::Blocking, root: &Path) -> villa::Result<Kept> {
 }
 
 /// Whether the file `path` has the text with the hash `hash`.
-fn has(b: &saman::Blocking, path: &Path, hash: &[u8; 32]) -> bool {
+pub(super) fn has(b: &saman::Blocking, path: &Path, hash: &[u8; 32]) -> bool {
     eitri::fs::read(b, path).is_ok_and(|now| skra::content_hash(&now) == *hash)
 }
 

@@ -7,6 +7,7 @@
 //! character after a blank starts the next one. [`History::seal`] ends a run.
 
 mod deleted;
+mod forget;
 
 use std::collections::BTreeMap;
 
@@ -14,8 +15,9 @@ use skra::history::{Entry, Gone, MASK, Why};
 use skra::{Caret, EventId, Step, StepEdit, StepKind, WriterId};
 use vefr::Buffer;
 
-pub use self::deleted::Deletion;
 use self::deleted::Took;
+pub use self::deleted::{Deletion, deletions_of};
+pub use self::forget::{UndoHits, UndoLook};
 use crate::delta::Delta;
 pub use crate::timeline::{Change, Stop, Timeline};
 

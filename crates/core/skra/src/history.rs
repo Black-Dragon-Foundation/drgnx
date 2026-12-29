@@ -7,6 +7,8 @@
 //! stays the one remover of its segments: it asks the owner to take their records and removes them only when the owner
 //! says that they are on the disk. A reader reads the files with no lock: each pack is replaced whole.
 
+mod forget;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{Permissions, TryLockError};
 use std::os::unix::fs::PermissionsExt;
@@ -18,6 +20,8 @@ use crate::event::{Event, EventId, Reader, Record, decode, encode, put_bytes, pu
 use crate::frame::{frame, unframe};
 use crate::journal::now_ms;
 use crate::step::{Step, StepEdit, StepKind, decode_step, encode_step};
+
+pub use self::forget::{FileWithText, Places};
 
 /// What stands in a pack for each character of a secret text. The side of the change has its secret bit too.
 pub const MASK: char = '\0';
@@ -622,6 +626,11 @@ impl History {
     pub fn forget_text(&self, b: &saman::Blocking, text: &str) -> Forgot {
         self.ask(b, |t| Job::ForgetText(text.to_owned(), t))
             .unwrap_or_default()
+    }
+
+    /// Which files have `text` in their older changes or in their journal. It changes nothing.
+    pub fn find_text(&self, b: &saman::Blocking, text: &str) -> Places {
+        forget::find(b, &self.shared.dir, &self.shared.journals, text)
     }
 
     /// Removes the history of the file `path`; nothing that was typed in it up to now comes back from a journal.
@@ -1293,40 +1302,22 @@ fn size_of_entry(e: &Entry) -> usize {
     b.len()
 }
 
-/// Masks `text` in the packs of one file. A run of typing that has it is masked whole.
+/// Masks `text` in the packs of one file. The packs are read as one, so a text that goes over two of them is found.
 fn forget_in(b: &saman::Blocking, folder: &Path, text: &str) -> villa::Result<bool> {
-    let mut cleaned = false;
-    for (_, pack) in packs_in(b, folder)? {
-        let mut entries = pack_entries(b, &pack)?;
-        let in_runs: HashSet<usize> = runs(&entries)
-            .into_iter()
-            .filter(|run| typed(&entries, run).contains(text))
-            .flatten()
-            .collect();
-        let mut hit = false;
-        for (i, e) in entries.iter_mut().enumerate() {
-            let Entry::Step(s) = e else {
-                continue;
-            };
-            for edit in &mut s.edits {
-                let mask = |t: &mut String, bit: &mut bool| {
-                    *t = t.chars().map(|_| MASK).collect();
-                    *bit = true;
-                };
-                if edit.del.contains(text) {
-                    mask(&mut edit.del, &mut edit.secret.0);
-                    hit = true;
-                }
-                if !edit.ins.is_empty() && (in_runs.contains(&i) || edit.ins.contains(text)) {
-                    mask(&mut edit.ins, &mut edit.secret.1);
-                    hit = true;
-                }
-            }
-        }
-        if hit {
-            write_pack(b, &pack, &entries)?;
-            cleaned = true;
-        }
+    let packs = packs_in(b, folder)?;
+    let mut all = Vec::new();
+    let mut ends = Vec::with_capacity(packs.len());
+    for (_, pack) in &packs {
+        all.extend(pack_entries(b, pack)?);
+        ends.push(all.len());
     }
-    Ok(cleaned)
+    let changed = forget::mask(&mut all, text);
+    let mut from = 0;
+    for ((_, pack), end) in packs.iter().zip(ends) {
+        if changed.range(from..end).next().is_some() {
+            write_pack(b, pack, &all[from..end])?;
+        }
+        from = end;
+    }
+    Ok(!changed.is_empty())
 }

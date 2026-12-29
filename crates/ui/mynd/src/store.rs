@@ -744,6 +744,39 @@ impl DocStore {
         skjal::keep_in(b, &Door { store: self, doc })
     }
 
+    /// The history takes what the journal of document DOC has of saved changes, and the journal keeps only the text that is
+    /// not saved ([`skjal::hand_over_in`]). False when some of it could not be done now.
+    pub fn hand_over(&self, b: &saman::Blocking, doc: DocId) -> villa::Result<bool> {
+        let _turn = self.shared.writer.enter(b);
+        skjal::hand_over_in(b, &Door { store: self, doc })
+    }
+
+    /// Whether an undo step of document DOC has TEXT. The steps are looked through with no lock held.
+    pub fn undo_has(&self, doc: DocId, text: &str) -> villa::Result<bool> {
+        let look = self.state().docs.get(doc)?.undo_look();
+        Ok(!look.run(text).is_empty())
+    }
+
+    /// The undo steps of document DOC that have TEXT go, and those below them. OLDER: the older changes of its file, which
+    /// the undo goes on into, had it too.
+    pub fn forget_undo(
+        &self,
+        b: &saman::Blocking,
+        doc: DocId,
+        text: &str,
+        older: bool,
+    ) -> villa::Result<()> {
+        // no step comes in between the look and the change
+        let _turn = self.shared.writer.enter(b);
+        let look = self.state().docs.get(doc)?.undo_look();
+        let hits = look.run(text);
+        self.change(doc, |d| {
+            d.forget_undo(&hits, older);
+            Ok(())
+        })
+        .map(|_| ())
+    }
+
     /// The event numbers of the documents' set.
     pub fn seq_space(&self) -> skjal::SeqSpace {
         saman::lock(&self.shared.state).docs.seq_space()

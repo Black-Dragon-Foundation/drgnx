@@ -5,7 +5,7 @@
 use std::path::Path;
 
 use skra::history::{Entry, Gone, History, MASK};
-use skra::{EventId, Made, Step, StepEdit, StepKind, WriterId};
+use skra::{Event, EventId, Made, Op, Step, StepEdit, StepKind, WriterId};
 use vefr::Edit;
 
 /// One change.
@@ -72,10 +72,38 @@ impl Timeline {
                 }
                 Entry::Moved { branch: on, .. } | Entry::Base { branch: on, .. } => branch = on,
                 Entry::Gap { .. } => out.gaps.push(out.changes.len()),
-                Entry::Other(_) => {}
+                Entry::Other(ev) => out.other(&ev, branch.clone()),
             }
         }
         Ok(out)
+    }
+
+    /// A change that another writer made, as the hub sent it.
+    fn other(&mut self, ev: &Event, branch: Option<String>) {
+        let (at, del, ins) = match &ev.op {
+            Op::Insert { pos, text, .. } => (*pos, "", text.as_str()),
+            Op::Delete { pos, text, .. } => (*pos, text.as_str(), ""),
+            _ => return,
+        };
+        let edit = StepEdit {
+            at,
+            del: del.to_owned(),
+            ins: ins.to_owned(),
+            secret: (del.contains(MASK), ins.contains(MASK)),
+        };
+        self.changes.push(Change {
+            id: ev.id,
+            time_ms: ev.time_ms,
+            user: false,
+            writer: ev.id.writer,
+            made: Made::Other,
+            group: None,
+            line: 0,
+            edits: vec![edit],
+            undone: false,
+            saved_after: false,
+            branch,
+        });
     }
 
     fn step(&mut self, step: Step, branch: Option<String>) {

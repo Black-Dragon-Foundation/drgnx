@@ -34,12 +34,12 @@ pub use document::{
     AfterSave, CameLines, Docs, Document, FileText, Found, Given, Giving, How, JournalPlan,
     JournalSync, KEEP_MINE, Keeping, Kept, LANGUAGE_KEY, LanguageId, Merge, Merged, NewStep,
     OnDisk, SaveFailed, SaveJob, SaveReceipt, Slot, Staged, StagedDisk, Took, Undone, Unread,
-    WhyUnread, edit_in, forget_saved, give_back_in, keep_in, keep_mine_in, scratch_stream, step_in,
-    take_in, undo_in, unsaved_files, waiting,
+    WhyUnread, edit_in, forget_saved, give_back_in, hand_over_closed, hand_over_in, keep_in,
+    keep_mine_in, scratch_stream, step_in, take_in, undo_in, unsaved_files, waiting,
 };
 pub use excerpt::{ExcerptPos, Excerpts, ExcerptsView};
 pub use features::{Features, feature_key};
-pub use history::{Deletion, Grow};
+pub use history::{Deletion, Grow, UndoHits, UndoLook, deletions_of};
 pub use port::StreamPort;
 pub use projection::{Output, TextProjection};
 pub use scope::{PaneId, STREAM_VERSION_KEY, load_stream_level, scope_of};
