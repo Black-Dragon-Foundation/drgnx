@@ -6,6 +6,7 @@ mod await_holding;
 mod conformance;
 mod crew;
 mod ordered;
+mod task_dump;
 mod thread_end;
 mod tree;
 mod ui;

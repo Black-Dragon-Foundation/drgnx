@@ -18,6 +18,7 @@
 //! - After a pass, at an event that read sizes, at hello and on the check, a `disk` frame reports the whole item set: the
 //!   hub replaces what it had, so it keeps no ledger of deltas.
 
+use super::aged::{leaves_more, with_no_time};
 use super::attempts::{Found, Meta};
 use super::calls;
 use super::cleanup::Bundle;
@@ -294,7 +295,12 @@ fn pass_pins(b: &saman::Blocking, root: &Path, pins: &Pins) -> Pins {
 
 /// The hub's PINS as the plan takes them (placement spec §7.2), with LIVE (what runs here now) active: what a queued
 /// job will need (the hub's `pinned`) yields only to the stop floor, after every unpinned item.
-fn plan_pins(b: &saman::Blocking, root: &Path, pins: &Pins, live: BTreeSet<String>) -> PlanPins {
+pub(super) fn plan_pins(
+    b: &saman::Blocking,
+    root: &Path,
+    pins: &Pins,
+    live: BTreeSet<String>,
+) -> PlanPins {
     let p = pass_pins(b, root, pins);
     let mut active = p.active;
     active.extend(live);
@@ -808,7 +814,9 @@ impl Ctx {
         let policy = self.pass_policy(b, df.total);
         let measured = reg.try_measure(b, Duration::from_secs(policy.measure_budget_s))?;
         Ok(EventRead {
-            why: self.why_due(b, &reg, &policy, df, pins, held),
+            why: self
+                .why_due(b, &reg, &policy, df, pins, held.clone())
+                .or_else(|| self.aged_due(b, &reg, &policy, df, (pins, held))),
             measured,
             // an event that read nothing owes no other: what is left has an event of its own
             more: measured > 0 && !reg.unread().is_empty(),
@@ -1004,8 +1012,8 @@ struct GuardOut {
     /// The pass judged the budgets (an event's pass, not the clock's and not the hub's order, with every size read): `short`
     /// none then means met.
     quota_planned: bool,
-    /// [`resized`] by the pass.
-    resized: bool,
+    /// The pass owes a disk event: [`resized`] by it, or it left removals ([`super::aged::leaves_more`]).
+    owed: bool,
 }
 
 /// What the free-space check read: the disk (none when `df` failed), why a pass is due (none: no reason), and whether MORE
@@ -1084,7 +1092,7 @@ impl Ctx {
         let rates = Rates::of(&counts, &self.settling.settled(volumes.clone()));
         let items = rates.items(counts);
         let (number, plan, policy, short, judged) = match order {
-            Some((n, p)) => (Some(n), p, self.disk_policy(b), None, false),
+            Some((n, p)) => (Some(n), p, with_no_time(self.disk_policy(b)), None, false),
             None => {
                 let (plan, policy, short, judged) =
                     self.plan(b, &hub_pins, &live, (idle, clock, upkeep), &rates)?;
@@ -1093,14 +1101,14 @@ impl Ctx {
         };
         if plan.is_empty() && number.is_none() {
             // nothing goes; a quota that no removal can meet is still told, once, by the loop
-            let resized = self.resized_since(b, &unread);
-            return (short.is_some() || resized).then(|| GuardOut {
+            let owed = self.resized_since(b, &unread);
+            return (short.is_some() || owed).then(|| GuardOut {
                 number: None,
                 done: vec![],
                 going: vec![],
                 quota_planned: !clock && short.is_some(),
                 short,
-                resized,
+                owed,
             });
         }
         let quota_planned = !clock && !upkeep && number.is_none() && judged;
@@ -1110,54 +1118,41 @@ impl Ctx {
         let reread = events.clone();
         let mut look =
             |wait: Option<Duration>| pace_look(b, &mut io, &looks, reread.as_ref(), wait);
-        let done = match events {
-            Some(tx) => {
-                // the loop learns what the pass frees before the first removal: an offer that waits names it
-                let (step, bytes) = freeing_of(&plan, &items);
-                if tx.send(Event::Freeing { step, bytes }).is_err() {
-                    tracing::debug!("the disk guard's plan came after serve ended");
-                }
-                // the hub hears which artifacts go before the first removal: the loop sends it in order
-                let mut evicting = |items: &[sg::Going]| {
-                    let f = Frame::Evicting {
-                        items: items.to_vec(),
-                    };
-                    if tx.send(Event::Telemetry(f)).is_err() {
-                        tracing::debug!("the disk guard's evicting came after serve ended");
-                    }
-                };
-                run_pass(
-                    b,
-                    &root,
-                    &plan,
-                    (&live, &planned),
-                    &mut evicting,
-                    &mut sg::Means {
-                        b,
-                        df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
-                        look: &mut look,
-                        policy: &policy,
-                        rates: &rates,
-                        log: &mut log_outcome,
-                    },
-                )
+        if let Some(tx) = &events {
+            // the loop learns what the pass frees before the first removal: an offer that waits names it
+            let (step, bytes) = freeing_of(&plan, &items);
+            if tx.send(Event::Freeing { step, bytes }).is_err() {
+                tracing::debug!("the disk guard's plan came after serve ended");
             }
-            None => run_pass(
-                b,
-                &root,
-                &plan,
-                (&live, &planned),
-                &mut |items: &[sg::Going]| going.extend_from_slice(items),
-                &mut sg::Means {
-                    b,
-                    df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
-                    look: &mut look,
-                    policy: &policy,
-                    rates: &rates,
-                    log: &mut log_outcome,
-                },
-            ),
+        }
+        // the hub hears which artifacts go before the first removal: the loop sends it in order
+        let mut evicting = |items: &[sg::Going]| match &events {
+            Some(tx) => {
+                let f = Frame::Evicting {
+                    items: items.to_vec(),
+                };
+                if tx.send(Event::Telemetry(f)).is_err() {
+                    tracing::debug!("the disk guard's evicting came after serve ended");
+                }
+            }
+            None => going.extend_from_slice(items),
         };
+        let began = stund::now();
+        let done = run_pass(
+            b,
+            &root,
+            &plan,
+            (&live, &planned),
+            &mut evicting,
+            &mut sg::Means {
+                b,
+                df: &mut || self.platform.df(b, &root).map_err(statvfs_error),
+                look: &mut look,
+                policy: &policy,
+                rates: &rates,
+                log: &mut log_outcome,
+            },
+        );
         let gone: BTreeSet<&str> = done
             .iter()
             .filter(|e| e.refused.is_none())
@@ -1173,14 +1168,14 @@ impl Ctx {
                 plan.len()
             );
         }
-        let resized = self.resized_since(b, &unread);
+        let owed = self.resized_since(b, &unread) || leaves_more(&plan, &done, began, &policy);
         Some(GuardOut {
             number,
             done,
             going,
             short,
             quota_planned,
-            resized,
+            owed,
         })
     }
 
@@ -1228,7 +1223,7 @@ impl Ctx {
                 .map(|_| ()),
         );
         // a running attempt's folder is active; an uncollected one a queued job's pin, for `keep-uncollected`
-        let folders = super::attempts::scan(b2, root, &|u| self.platform.active(b2, u));
+        let folders = super::attempts::scan(b2, root, &|u| self.platform.units_up(b2, u));
         let (running, uncollected) = job_folder_holds(root, &folders, policy.keep_uncollected_s);
         let keep_newest = policy.kind(ItemKind::Version).keep_newest.unwrap_or(1);
         let old = old_bundles(&self.bundle, &bundles, &folders, keep_newest);
@@ -1281,6 +1276,9 @@ impl Ctx {
             policy.clean_below = own.clean_below;
             policy.clean_to = own.clean_to;
             (plan, short) = sg::plan_pass_noted(&reg, &policy, &pass, &pins, rates);
+        }
+        if !upkeep {
+            self.add_aged(b2, &reg, &mut plan, (&pass, &pins, &policy));
         }
         plan.extend(old.iter().map(|name| fplan::Evict {
             id: format!("version:{name}"),
@@ -1683,7 +1681,7 @@ impl<W: Write + 'static> Serve<W> {
             move |b| ctx.guard(b, g),
             |s, _b, done| match done {
                 Ok(Some(g)) => {
-                    s.disk.event_owed |= g.resized;
+                    s.disk.event_owed |= g.owed;
                     s.quota_short(g.short, g.quota_planned);
                     if !g.going.is_empty()
                         && s.send(&Frame::Evicting { items: g.going }) == Next::Stop

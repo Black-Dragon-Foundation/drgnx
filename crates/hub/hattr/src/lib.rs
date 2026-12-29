@@ -14,6 +14,7 @@
 //! - [`providers`]: the AI settings (provider entries, role chains) and the provider table (`ProviderConfig`).
 //! - [`reads`]: the settings by name, for a part of the hub that can run in a service.
 //! - [`overrides`]: the settings an agent or the user sets for a scope, kept in `runtime.db`.
+//! - [`writing`]: which files a program is writing in place now, so that no half of one is read.
 //!
 //! The editor as the agents' settings tools reach it (`settings/proposed`, `settings/explain`) is the hub's
 //! (`ratatoskr::settings::agents`).
@@ -33,6 +34,7 @@ pub mod servers;
 mod store;
 pub mod styles;
 pub mod trust;
+pub mod writing;
 
 #[cfg(test)]
 mod projects;
@@ -216,7 +218,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "agents.ended-days",
         S,
-        "Days an ended session's row is kept.",
+        "Days an ended session stays in the list of agents; its saved conversation stays until you delete it.",
     ),
     setting(
         "agents.checkpoint-cap",

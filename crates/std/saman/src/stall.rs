@@ -3,7 +3,8 @@
 //! The watchdog (`eykt::stall`) is a thread that asks this registry what holds a worker. The registry is here, with the
 //! rest of the concurrency standard's process-wide state: one slot per thread that polled a [`Named`] task, written only
 //! by that thread's polls ([`Named`]'s `poll`), read by the watchdog ([`holders`]) and by [`polling`]. The slot also says
-//! where the thread waits for a lock now ([`lock_wait`]), written by [`crate::lock`] only when it must wait.
+//! where the thread waits for a lock now ([`lock_wait`]), written by [`crate::lock`] only when it must wait. Where each
+//! named task waits is [`dump`]'s.
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -137,18 +138,26 @@ pub fn enable() {
     ON.store(true, Ordering::Relaxed);
 }
 
-/// F, whose every poll is recorded under NAME in its thread's slot.
+/// F, whose every poll is recorded under NAME in its thread's slot, and which a task dump can ask where it waits ([`dump`]).
 pub struct Named<F> {
     name: Cow<'static, str>,
+    entry: Arc<dump::Entry>,
     fut: Pin<Box<F>>,
 }
 
 impl<F> Named<F> {
     pub fn new(name: Cow<'static, str>, fut: F) -> Named<F> {
         Named {
+            entry: dump::Entry::join(name.clone()),
             name,
             fut: Box::pin(fut),
         }
+    }
+}
+
+impl<F> Drop for Named<F> {
+    fn drop(&mut self) {
+        self.entry.leave();
     }
 }
 
@@ -158,150 +167,14 @@ impl<F: Future> Future for Named<F> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<F::Output> {
         let slot = mine();
         let outer = crate::lock(&slot.now).replace((self.name.clone(), stund::real::instant()));
-        let r = self.fut.as_mut().poll(cx);
+        let r = match self.entry.polled(cx.waker()) {
+            Some(asked) => dump::traced_poll(self.fut.as_mut(), asked, cx),
+            None => self.fut.as_mut().poll(cx),
+        };
         // a task polled inside another's poll (block_in_place, a nested block_on) gives the outer one back
         *crate::lock(&slot.now) = outer;
         r
     }
-}
-
-// ---- the hub's own work on the runtime ----
-
-/// One hold of the runtime by the hub's own expensive work (a task dump): what it is and how long it has lasted.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Own {
-    pub cause: &'static str,
-    pub age: Duration,
-}
-
-/// One live hold.
-struct Hold {
-    id: u64,
-    cause: &'static str,
-    since: Instant,
-    bound: Duration,
-}
-
-/// The holds of the process: the one fact "the hub's own work holds the runtime now", and how often each cause held it.
-/// Every reader asks at read time; nothing is copied (state rule). A hold ends with its guard, and by itself at its bound,
-/// so a hold that never ends is no excuse for ever.
-#[derive(Default)]
-pub struct OwnBook {
-    holds: Vec<Hold>,
-    next: u64,
-    counts: Vec<(&'static str, u64)>,
-    /// The hold that ended last (by its guard), and the count of ends when it did ([`OwnBook::ends`]).
-    ended: Option<(u64, Hold)>,
-}
-
-impl OwnBook {
-    /// A hold for CAUSE from NOW that excuses for BOUND at most: its id.
-    pub fn enter(&mut self, cause: &'static str, bound: Duration, now: Instant) -> u64 {
-        let id = self.next;
-        self.next += 1;
-        self.holds.push(Hold {
-            id,
-            cause,
-            since: now,
-            bound,
-        });
-        match self.counts.iter_mut().find(|(c, _)| *c == cause) {
-            Some((_, n)) => *n += 1,
-            None => self.counts.push((cause, 1)),
-        }
-        id
-    }
-
-    /// The hold ID ends.
-    pub fn leave(&mut self, id: u64) {
-        if let Some(i) = self.holds.iter().position(|h| h.id == id) {
-            let hold = self.holds.remove(i);
-            self.ended = Some((self.ends() + 1, hold));
-        }
-    }
-
-    /// How many holds have ended by their guards: a canary notes it at each tick ([`own_ends`]).
-    pub fn ends(&self) -> u64 {
-        self.ended.as_ref().map_or(0, |(n, _)| *n)
-    }
-
-    /// The tail of the hold that ended last, for a canary whose last tick saw ENDS ends: the canary has not ticked since
-    /// that hold ended, so its lateness is still that work's, while NOW is under the hold's bound from its start.
-    pub fn tail(&self, now: Instant, ends: u64) -> Option<Own> {
-        let (n, h) = self.ended.as_ref()?;
-        let age = now.saturating_duration_since(h.since);
-        (*n > ends && age < h.bound).then_some(Own {
-            cause: h.cause,
-            age,
-        })
-    }
-
-    /// The oldest hold still under its bound at NOW, if any.
-    pub fn now(&self, now: Instant) -> Option<Own> {
-        self.holds
-            .iter()
-            .filter(|h| now.saturating_duration_since(h.since) < h.bound)
-            .min_by_key(|h| h.since)
-            .map(|h| Own {
-                cause: h.cause,
-                age: now.saturating_duration_since(h.since),
-            })
-    }
-
-    /// How many holds each cause made since the process started, in the order the causes were first seen.
-    pub fn counts(&self) -> &[(&'static str, u64)] {
-        &self.counts
-    }
-}
-
-fn book() -> &'static Mutex<OwnBook> {
-    static BOOK: OnceLock<Mutex<OwnBook>> = OnceLock::new();
-    BOOK.get_or_init(Mutex::default)
-}
-
-/// The guard of one hold: the hold ends when it is dropped (by a panic too).
-#[must_use = "the hold ends when the guard is dropped"]
-pub struct OwnWork(u64);
-
-impl Drop for OwnWork {
-    fn drop(&mut self) {
-        let mut book = crate::lock(book());
-        book.leave(self.0);
-        // written by the book's one writer, under its lock: a beat reads it with no lock
-        OWN_ENDS.store(book.ends(), Ordering::Relaxed);
-    }
-}
-
-/// The process book's count of ended holds ([`OwnBook::ends`]), for the beats' writes.
-static OWN_ENDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// The hub starts its own expensive work on the runtime (CAUSE: a task dump): the stall check reads the late canaries it
-/// makes as this work, not as a stall, for BOUND at most. Hold the guard for as long as the work runs.
-pub fn own(cause: &'static str, bound: Duration) -> OwnWork {
-    let now = stund::real::instant();
-    OwnWork(crate::lock(book()).enter(cause, bound, now))
-}
-
-/// The oldest hold under its bound at NOW: what the stall check and the runtime-bound beats read.
-pub fn own_now(now: Instant) -> Option<Own> {
-    crate::lock(book()).now(now)
-}
-
-/// How many holds each cause made since the process started (`hub_status`, `debug stacks`).
-pub fn own_counts() -> Vec<(&'static str, u64)> {
-    crate::lock(book()).counts().to_vec()
-}
-
-/// How many holds of the process have ended by their guards (a beat notes it at each write, with no lock).
-pub fn own_ends() -> u64 {
-    OWN_ENDS.load(Ordering::Relaxed)
-}
-
-/// The hold a canary that last wrote when ENDS holds had ended is still late from: a live one, or the tail of the one
-/// that ended since ([`OwnBook::tail`]).
-pub fn own_for(now: Instant, ends: u64) -> Option<Own> {
-    let book = crate::lock(book());
-    book.now(now).or_else(|| book.tail(now, ends))
 }
 
 /// What each thread polls now, held longer than HELD: (thread, tid, task, ms in the poll).
@@ -320,9 +193,12 @@ pub fn holders(held: Duration) -> Vec<(String, i64, String, u128)> {
 
 // ---- the evidence of a late runtime: what the kernel says (the judge is `judge`) ----
 
+pub mod dump;
 pub mod evidence;
 pub mod judge;
+mod kept;
 pub use judge::{Evidence, HeldPoll, Look, Pressure, Verdict, Worker, judge};
+pub use kept::keep as keep_kernel_files;
 
 /// Whether a thread in kernel state STATE (the value of `State:` in `/proc/<pid>/task/<tid>/status`, `D (disk sleep)`)
 /// that waits in WCHAN waits for the disk: uninterruptible sleep in the filesystem's own waits (a read of metadata, the
@@ -385,9 +261,25 @@ pub fn parse_syscall(text: &str) -> Option<Syscall> {
     }
 }
 
-/// Where thread TID is in the kernel now; none off Linux, when the thread has ended, or when the kernel does not say.
+/// Where thread TID is in the kernel now; none off Linux, when the thread has ended, or when the kernel does not say (a
+/// hardened process, for a thread that started after [`keep_kernel_files`]).
 pub fn syscall_of(tid: i64) -> Option<Syscall> {
-    parse_syscall(&proc_read(tid, "syscall")?)
+    parse_syscall(&kept::call_text(tid)?)
+}
+
+/// Where thread TID is in the kernel now, for a line that a person reads: the call's number and, for a file call, its name.
+/// Never the call's arguments or an address of the process.
+pub fn call_words(tid: i64) -> String {
+    let text = kept::call_text(tid).unwrap_or_default();
+    match parse_syscall(&text) {
+        None => "not known".to_owned(),
+        Some(Syscall::Outside) if text.starts_with("running") => "none (it runs)".to_owned(),
+        Some(Syscall::Outside) => "none".to_owned(),
+        Some(Syscall::In(nr)) => match file_call(nr) {
+            Some(name) => format!("{nr} ({name})"),
+            None => nr.to_string(),
+        },
+    }
 }
 
 /// The program counter of a thread blocked in no call: the third word of `-1 SP PC`; none for a thread in a call, running,
@@ -401,7 +293,14 @@ pub fn parse_pc(text: &str) -> Option<u64> {
 
 /// The program counter of thread TID when it is blocked in no call.
 pub fn pc_of(tid: i64) -> Option<u64> {
-    parse_pc(&proc_read(tid, "syscall")?)
+    parse_pc(&kept::call_text(tid)?)
+}
+
+/// The program counter of thread TID when it is blocked, in a call or in none: where its own code stands. For the name of
+/// the function only: the address itself goes into no text.
+pub fn user_pc(tid: i64) -> Option<u64> {
+    let text = kept::call_text(tid)?;
+    u64::from_str_radix(text.split_whitespace().last()?.strip_prefix("0x")?, 16).ok()
 }
 
 /// Whether a `/proc/self/pagemap` ENTRY (8 bytes for one page) says the page is present: bit 63. The other bits (the swap
@@ -416,15 +315,9 @@ pub fn pc_present(pc: u64) -> Option<bool> {
     if !cfg!(target_os = "linux") {
         return None;
     }
-    use std::os::unix::fs::FileExt;
-    // procfs, not a disk (see `proc_read`): the entry of PC's page is 8 bytes at its index
-    let page = rustix::param::page_size() as u64;
-    let mut entry = [0u8; 8];
-    std::fs::File::open("/proc/self/pagemap")
-        .ok()?
-        .read_exact_at(&mut entry, pc / page * 8)
-        .ok()?;
-    Some(entry_present(u64::from_ne_bytes(entry)))
+    Some(entry_present(kept::page_entry(
+        pc / rustix::param::page_size() as u64,
+    )?))
 }
 
 /// The held poll of THREAD (kernel thread TID) in TASK for MS: the one place that reads what the kernel says of a held

@@ -14,26 +14,33 @@
 //! 2. the accept loop: when it last accepted, and how many connections are being served;
 //! 3. the queue's owner thread: its phase and for how long, the mailbox's depth, the last batch (from atomics);
 //! 4. the last frames the queue was given;
-//! 5. the runtime's tasks (tokio's task dump through `saman::Handle::task_dump`, Linux x86-64 and arm64 builds with
-//!    `tokio_unstable`; else it says "not built in"). It is not started while a worker is held in a poll, nor by a stall
-//!    within the rate limit of the last one ([`own`]), and it holds the runtime's "own work" while it runs;
-//! 6. the own work: what the hub's own work holds the runtime for now, and how often each cause has since the start;
-//! 7. in the hub, the jobs service: what its control socket says of its queue, and the dump that it makes of itself.
+//! 5. the runtime's tasks: each named task and where it waits, told by the task itself at one poll
+//!    (`saman::Handle::task_dump`; Linux x86-64 and arm64 builds with `tokio_unstable`; else it says "not built in"). No
+//!    worker is stopped for it, so it is made during a stall too: a task whose worker is held is listed as one that gave no
+//!    answer;
+//! 6. in the hub, the jobs service: what its control socket says of its queue, and the dump that it makes of itself.
 //!
 //! No secret is in any part: threads and counters are not secret, and a frame is its text without bytes,
 //! a `key` frame only named (`leidangr`'s ring). A part that is added keeps to that, and prints a secret never (`hulda`).
 
-pub mod own;
-
 use crate::host::QueueDump;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::mpsc::Receiver;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use stofn::dump::{PREFIX, SIGNAL, SUFFIX};
 
 /// How long one part may take to answer.
 pub const PART_WAIT: Duration = Duration::from_secs(2);
+
+/// How long the tasks part waits inside [`PART_WAIT`]: the unwind tables and the names of the frames can need a long read
+/// of the disk, and a held worker's tasks never answer. What came by then is written.
+const TASK_BOUNDS: saman::stall::dump::Bounds = saman::stall::dump::Bounds {
+    tables: Duration::from_millis(500),
+    answers: Duration::from_millis(500),
+    names: Duration::from_millis(500),
+};
 
 // ---- the accept loop's counters: written by the accept loop alone, read by the dump ----
 
@@ -126,30 +133,30 @@ pub struct Part {
     pub title: &'static str,
     /// The part's text, read on the part's own thread (with that thread's token).
     pub text: Arc<dyn Fn(&saman::Blocking) -> String + Send + Sync>,
-    /// Set while the part's thread runs: a dump that finds it set does not ask the part again.
-    busy: Option<&'static AtomicBool>,
+    /// Taken while the part's thread runs: a dump that finds it taken waits for it, and does not start a second thread.
+    place: Option<&'static Place>,
 }
 
 impl Part {
-    /// A part with no flag: every dump asks it.
+    /// A part with no place: every dump asks it.
     pub fn new(title: &'static str, text: impl Fn() -> String + Send + Sync + 'static) -> Part {
         Part {
             title,
             text: Arc::new(move |_b: &saman::Blocking| text()),
-            busy: None,
+            place: None,
         }
     }
 
-    /// A part whose BUSY flag outlives the dump that made it, so the next dump sees a thread that is still stuck.
-    fn flagged(
+    /// A part whose PLACE outlives the dump that made it, so the next dump sees a thread that has not ended.
+    fn placed(
         title: &'static str,
-        busy: &'static AtomicBool,
+        place: &'static Place,
         text: impl Fn(&saman::Blocking) -> String + Send + Sync + 'static,
     ) -> Part {
         Part {
             title,
             text: Arc::new(text),
-            busy: Some(busy),
+            place: Some(place),
         }
     }
 }
@@ -183,32 +190,35 @@ fn readers_text() -> String {
         .join("\n")
 }
 
-/// The flags of the hub's parts, in the order of [`parts`].
-static BUSY: [AtomicBool; 9] = [const { AtomicBool::new(false) }; 9];
+/// The places of the hub's parts, in the order of [`parts`].
+static PLACES: [Place; 8] = [const { Place::new() }; 8];
 
 /// The hub's parts, in the order they are written.
 pub fn parts() -> Vec<Part> {
     vec![
-        Part::flagged("threads", &BUSY[0], threads_text),
-        Part::flagged("accept loop", &BUSY[1], |_b| accept_text()),
-        Part::flagged("runners queue: owner thread", &BUSY[2], |_b| {
-            match queue() {
+        Part::placed("threads", &PLACES[0], threads_text),
+        Part::placed("accept loop", &PLACES[1], |_b| accept_text()),
+        Part::placed(
+            "runners queue: owner thread",
+            &PLACES[2],
+            |_b| match queue() {
                 None => "no runners queue yet".to_string(),
                 Some(q) => format!("{}\n{}", owner_text(&q.owner_report()), q.owner_kinds()),
+            },
+        ),
+        Part::placed("runners queue: last frames", &PLACES[3], |_b| {
+            match queue() {
+                None => "no runners queue yet".to_string(),
+                Some(q) => q.recent_frames().join("\n"),
             }
         }),
-        Part::flagged("runners queue: last frames", &BUSY[3], |_b| match queue() {
-            None => "no runners queue yet".to_string(),
-            Some(q) => q.recent_frames().join("\n"),
-        }),
-        Part::flagged("runtime workers", &BUSY[4], |_b| {
+        Part::placed("runtime workers", &PLACES[4], |_b| {
             workers_lines(&saman::stall::holders(Duration::ZERO))
         }),
-        Part::flagged("runtime tasks", &BUSY[5], |_b| tasks_text()),
-        Part::flagged("own work", &BUSY[6], |_b| own_work_text()),
-        Part::flagged("held readers", &BUSY[7], |_b| readers_text()),
+        Part::placed("runtime tasks", &PLACES[5], tasks_text),
+        Part::placed("held readers", &PLACES[6], |_b| readers_text()),
         // last: the hub's own parts are read and written also when the service does not answer
-        Part::flagged("the jobs service", &BUSY[8], |b| match SERVICE.get() {
+        Part::placed("the jobs service", &PLACES[7], |b| match SERVICE.get() {
             None => "this process runs no jobs service".to_string(),
             Some(ask) => ask(b, THIS_DUMP_IS_USERS.load(Ordering::Relaxed)),
         }),
@@ -238,7 +248,7 @@ pub fn owner_text(r: &saman::owner::ReportNow) -> String {
 }
 
 /// Each thread that is inside a task's poll now (`saman::stall::holders`: thread, id, task, ms), the longest first: a
-/// worker that is stuck in a poll shows here, where the task dump cannot show it (a dump waits for every worker).
+/// worker that is stuck in a poll shows here, with the time; in the task part its task gives no answer.
 pub fn workers_lines(rows: &[(String, i64, String, u128)]) -> String {
     if rows.is_empty() {
         return "no runtime thread is inside a task's poll now".into();
@@ -300,22 +310,9 @@ fn threads_text(b: &saman::Blocking) -> String {
 /// not so asked a stall's.
 static USER_ASKED: AtomicBool = AtomicBool::new(false);
 
-/// Whether the dump being made now was asked for by the user (the tasks part reads it: a stall's ask is rate limited, the
-/// user's never). A dump made outside the dump thread (a test) is the user's.
+/// Whether the dump being made now was asked for by the user (the jobs service's part reads it: only the user's dump asks
+/// the service for one of its own). A dump made outside the dump thread (a test) is the user's.
 static THIS_DUMP_IS_USERS: AtomicBool = AtomicBool::new(true);
-
-/// The unix time (ms) the last task dump ran at (0: none yet).
-static LAST_TASK_DUMP_MS: AtomicU64 = AtomicU64::new(0);
-
-/// How long the next task dump holds a worker (`__test_dump_hold`, test-hooks; 0: not at all).
-#[cfg(feature = "test-hooks")]
-static TEST_HOLD_MS: AtomicU64 = AtomicU64::new(0);
-
-/// The next task dump holds one worker for MS (the test hook `__test_dump_hold`).
-#[cfg(feature = "test-hooks")]
-pub fn hold_next_task_dump(ms: u64) {
-    TEST_HOLD_MS.store(ms, Ordering::Release);
-}
 
 /// How many dump files the user asked for this hub has written (test-hooks: a held worker lets go once one is written).
 #[cfg(feature = "test-hooks")]
@@ -335,108 +332,109 @@ pub fn hold_until_dump(seen: u64, guard: Duration) {
     while dumps_written() <= seen && lease.tick_real_blocking().is_ok() {}
 }
 
-fn tasks_text() -> String {
-    let Some(handle) = RUNTIME.get() else {
-        return "the runtime is not known yet".into();
-    };
-    let ask = if THIS_DUMP_IS_USERS.load(Ordering::Relaxed) {
-        own::Ask::User
-    } else {
-        own::Ask::Stall
-    };
-    let now = wall_ms();
-    let last = LAST_TASK_DUMP_MS.load(Ordering::Relaxed);
-    let since_last = (last != 0).then(|| Duration::from_millis(now.saturating_sub(last)));
-    let held = saman::stall::holders(own::GATE);
-    own::tasks_part(&held, since_last, ask, own::Limits::from_env(), || {
-        LAST_TASK_DUMP_MS.store(now, Ordering::Relaxed);
-        // a test's hold stands in for a dump that pauses the workers for MS: one worker is busy in sync work for that time,
-        // and tokio's dump is not made (it would meet that worker, the case the gate keeps the real dump from)
-        #[cfg(feature = "test-hooks")]
-        if let ms @ 1.. = TEST_HOLD_MS.swap(0, Ordering::AcqRel) {
-            let blocker = handle.spawn("test:dump-hold", async move {
-                stund::real::sleep_blocking(Duration::from_millis(ms));
-            });
-            stund::real::sleep_blocking(Duration::from_millis(ms));
-            drop(blocker);
-            return "the task dump was held by the test hook".into();
-        }
-        // the dump never finishes while a worker is blocked for over 250 ms (tokio's note): this part's own time limit
-        // ends the wait, and the part says so. A build without the dump says "not built in" (saman).
-        saman::block_on_current(handle.task_dump())
-    })
-}
-
-/// The part "own work": what the hub's own work holds the runtime for now, and how often each cause has since the start.
-fn own_work_text() -> String {
-    own::own_text(
-        saman::stall::own_now(stund::real::instant()),
-        &saman::stall::own_counts(),
-    )
+fn tasks_text(b: &saman::Blocking) -> String {
+    match RUNTIME.get() {
+        None => "the runtime is not known yet".into(),
+        Some(runtime) => runtime.task_dump(b, TASK_BOUNDS),
+    }
 }
 
 // ---- the dump ----
 
 /// A part's place: held by its thread, freed when the thread ends (by a panic too). One thread at most per part,
 /// however many dumps ask.
-struct Running(&'static AtomicBool);
+struct Place {
+    busy: Mutex<bool>,
+    free: Condvar,
+}
 
-impl Running {
-    /// The place of the part with flag BUSY, or none when its thread runs still.
-    fn enter(busy: &'static AtomicBool) -> Option<Running> {
-        (!busy.swap(true, Ordering::AcqRel)).then_some(Running(busy))
+impl Place {
+    const fn new() -> Place {
+        Place {
+            busy: Mutex::new(false),
+            free: Condvar::new(),
+        }
+    }
+
+    /// The place, as soon as it is free; none when its thread runs still after BOUND.
+    fn enter(&'static self, _b: &saman::Blocking, bound: Duration) -> Option<Running> {
+        // the thread's end wakes this; timer: peer-may-vanish — a thread that is stuck in the kernel never ends
+        let (mut busy, _) = self
+            .free
+            .wait_timeout_while(saman::lock(&self.busy), bound, |busy| *busy)
+            .unwrap_or_else(PoisonError::into_inner);
+        if *busy {
+            return None;
+        }
+        *busy = true;
+        Some(Running(self))
     }
 }
+
+/// The thread that holds a [`Place`].
+struct Running(&'static Place);
 
 impl Drop for Running {
     fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
+        *saman::lock(&self.0.busy) = false;
+        self.0.free.notify_all();
     }
 }
 
+/// PART asked on a thread of its own, which holds its place: the channel of its text, or why there is no thread.
+fn asked(part: &Part, running: Option<Running>) -> Result<Receiver<String>, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let text = part.text.clone();
+    saman::spawn_thread("hub-stacks-part", move |b| {
+        let _running = running;
+        // a dump that gave up on this part no longer listens
+        saman::delivered(tx.send(text(b)), "a stacks part");
+    })
+    .map(|_| rx)
+    .map_err(|e| e.to_string())
+}
+
 /// PARTS run at once, each on a thread of its own; every one has WAIT from now, so the whole takes WAIT at most. The text:
-/// a header with the pid and the time, then each part under its title, in order. A part that did not answer says so.
+/// a header with the pid and the time, then each part under its title, in order. A part that did not answer says so. A
+/// part whose thread from an earlier dump is still at work is asked when that thread ends, inside the same WAIT: a thread
+/// that is stuck gets no second one beside it, else each dump during a long stall would leave one more behind.
 pub fn render(b2: &saman::Blocking, header: &str, parts: &[Part], wait: Duration) -> String {
     let started = eykt::clock::real_now();
+    let left = || wait.saturating_sub(started.elapsed());
+    // first every part that can start now: none of them waits for the place of another
+    let begun: Vec<_> = parts
+        .iter()
+        .map(|part| match part.place {
+            None => Some(asked(part, None)),
+            Some(place) => place
+                .enter(b2, Duration::ZERO)
+                .map(|running| asked(part, Some(running))),
+        })
+        .collect();
     let pending: Vec<_> = parts
         .iter()
-        .map(|p| {
-            // a part whose thread from an earlier dump is stuck is not asked again: each dump during a long stall
-            // would leave one more thread behind
-            let running = match p.busy.map(Running::enter) {
-                Some(None) => {
-                    return (
-                        p.title,
-                        Err("its thread from an earlier dump has not ended".into()),
-                    );
+        .zip(begun)
+        .map(|(part, begun)| {
+            let rx = begun.unwrap_or_else(|| {
+                match part.place.and_then(|place| place.enter(b2, left())) {
+                    Some(running) => asked(part, Some(running)),
+                    None => Err("its thread from an earlier dump has not ended".into()),
                 }
-                Some(Some(running)) => Some(running),
-                None => None,
-            };
-            let (tx, rx) = std::sync::mpsc::channel();
-            let text = p.text.clone();
-            let spawned = saman::spawn_thread("hub-stacks-part", move |b| {
-                let _running = running;
-                // a dump that gave up on this part no longer listens
-                saman::delivered(tx.send(text(b)), "a stacks part");
             });
-            (p.title, spawned.map(|_| rx).map_err(|e| e.to_string()))
+            (part.title, rx)
         })
         .collect();
     let mut out = format!("{header}\n");
     for (title, rx) in pending {
         let body = match rx {
             Err(e) => format!("no thread to read it on: {e}"),
-            Ok(rx) => {
-                let left = wait.saturating_sub(started.elapsed());
-                match saman::recv_timeout(b2, &rx, left) {
-                    Ok(text) => text,
-                    Err(_) => format!(
-                        "no answer within {} ms: this part is stuck (its thread is still in the thread list above)",
-                        wait.as_millis()
-                    ),
-                }
-            }
+            Ok(rx) => match saman::recv_timeout(b2, &rx, left()) {
+                Ok(text) => text,
+                Err(_) => format!(
+                    "no answer within {} ms: this part is stuck (its thread is still in the thread list above)",
+                    wait.as_millis()
+                ),
+            },
         };
         out.push_str(&format!("\n== {title} ==\n{}\n", body.trim_end()));
     }
@@ -503,8 +501,8 @@ pub fn request() -> Option<PathBuf> {
     request_dump()
 }
 
-/// [`request`] for a stall (the control watch): its task part is rate limited ([`own::Limits::every`]); a user's ask that
-/// comes before the dump starts makes the dump the user's.
+/// [`request`] for a stall (the control watch): the jobs service is asked for no dump of its own; a user's ask that comes
+/// before the dump starts makes the dump the user's.
 pub fn request_for_stall() -> Option<PathBuf> {
     request_dump()
 }

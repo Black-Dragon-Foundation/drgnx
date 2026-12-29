@@ -102,7 +102,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "decides what the gateway cuts from an agent's context",
     ),
-    ("agents.ended-days", A, "how long ended sessions are kept"),
+    (
+        "agents.ended-days",
+        A,
+        "how long ended sessions stay in the list",
+    ),
     (
         "agents.checkpoint-cap",
         A,

@@ -71,7 +71,7 @@ fn a_job_with_a_bad_row_is_set_aside_and_the_others_load() {
         for (sql, named) in DAMAGE {
             let dir = tempfile::tempdir().unwrap();
             damaged(b, dir.path(), sql);
-            let s = again(b, dir.path());
+            let mut s = again(b, dir.path());
             assert!(s.get("xa").is_some() && s.get("xc").is_some(), "{sql}");
             assert_eq!(s.get("xbad"), None, "{sql}");
             let why = s.unread("xbad").unwrap_or_default();

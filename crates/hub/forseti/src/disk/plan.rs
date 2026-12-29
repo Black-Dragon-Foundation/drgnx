@@ -24,7 +24,8 @@
 //!
 //! An item the hub names a measured cost for ([`PlanPins::costs`]) is valued by it, in place of its kind's prior.
 //!
-//! Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`. The newest `keep-newest`
+//! Steps 4 to 6 wait for an idle machine; the job folders of step 6 go also at a job's end ([`aged`]). Steps 2 to 6 skip an
+//! item used within its `min-age`. The newest `keep-newest`
 //! items per name wait last in step 3 and are never taken by steps 4 to 6. Names the old plan of `sleipnir`'s guard
 //! also has (`Df`, `Ratios`, `Evict`, `Why`) are separate types here; the old ones go when the guard moves onto this.
 
@@ -279,6 +280,32 @@ pub fn plan_noted(
         run.step6(&cands);
     }
     (run.out, run.short)
+}
+
+/// The items of KIND that are past their `max-age` or their `keep`, as step 6 of [`plan`] takes them, all of them: what a
+/// job's end takes also while other jobs run, so that no pass has hundreds of them to remove at once.
+pub fn aged(
+    pass: &Pass,
+    items: &[Entry],
+    pins: &PlanPins,
+    p: &DiskPolicy,
+    kind: ItemKind,
+) -> Vec<Evict> {
+    let p = &DiskPolicy {
+        max_removals: u32::MAX,
+        ..p.clone()
+    };
+    let held = newest_held(items, p);
+    let cands: Vec<Cand> = items
+        .iter()
+        .filter(|e| {
+            e.item.kind == kind && !names(&pins.active, &e.item.id) && e.item.sizing.settled()
+        })
+        .map(|e| Cand::new(e, pins, p, &held, pass.now))
+        .collect();
+    let mut run = Run::new(pass, items, pins, p);
+    run.step6(&cands);
+    run.out
 }
 
 /// What `keep-newest` counts together: the items of one name, of one project when it sets its own number.

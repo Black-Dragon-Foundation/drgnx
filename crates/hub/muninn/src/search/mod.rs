@@ -49,6 +49,12 @@ pub mod worker;
 pub use download::{Consent, DownloadError, download, download_gguf, download_pin};
 pub use methods::Hub;
 
+/// The bytes of the unsaved texts and their vectors that the searches of this process keep.
+#[must_use]
+pub fn overlay_bytes() -> u64 {
+    mem_vectors::OVERLAY_BYTES.bytes()
+}
+
 use bifrost::Uri;
 use hrafn::Lag;
 use hrafn_embed::cache::model_dir;

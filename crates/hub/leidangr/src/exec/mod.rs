@@ -2295,7 +2295,7 @@ impl Runner {
 
 /// N lines of the log at PATH from line FROM (0-based), read up to the last of them only; bytes that are not UTF-8 are
 /// replaced. No lines when the file does not open.
-fn slice_of(b: &saman::Blocking, path: &Path, from: usize, n: usize) -> Vec<String> {
+pub(crate) fn slice_of(b: &saman::Blocking, path: &Path, from: usize, n: usize) -> Vec<String> {
     use std::io::BufRead;
     let Ok(f) = eitri::fs::open(b, path) else {
         return vec![];

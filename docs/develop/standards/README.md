@@ -216,4 +216,4 @@ site outside its owner. Code that cannot meet a standard yet sits in a crate tha
 [api-versioning](api-versioning.md) · [ui-reactivity](ui-reactivity.md) · [lists-views](lists-views.md) ·
 [accessibility](accessibility.md) · [state](state.md) (one owner, one writer for each lifecycle) ·
 [store](store.md) (how a store is opened and who writes which table, owner `urdr`; the generated
-[store map](../store-map.md))
+[store map](../store-map.md)) · [memory given back](memory-given-back.md) (a large work gives its memory back)

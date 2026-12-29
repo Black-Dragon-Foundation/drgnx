@@ -1,0 +1,40 @@
+{"scenario": "agents/rows-what-an-agent-does-and-waits-for", "requires": ["v1", "test-hooks"], "doc": "The Agents panel: a row names the branch of its folder, the step that runs, the rewind while the old process is still being closed (the mock holds its session/close), and the job that the agent waits for; each one leaves the row when it is over."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && mkfifo $ROOT/step $ROOT/job && cd $ROOT/work && git -c init.defaultBranch=topic init -q && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\", \"--gate-close\", \"$ROOT/close-gate\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h", "env": {"DRGNX_TEST_OLD_UNDO": "1", "DRGNX_TEST_PLAIN_JOBS": "1"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "d", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write b.txt one\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"seq": "$capture:s1", "class": "think", "turn_id": "t1"}}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "branch": "topic", "life": {"state": "live"}, "working": false, "doing": "$absent", "waiting_on": "$absent"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "fs:write b.txt one\\ntwo\\n\ntool:run cat $ROOT/step"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$sid", "working": true, "doing": {"$text": ["cat"]}}]}}, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/step"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "working": false, "doing": "$absent"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 31, "method": "agents/send", "params": {"id": "$sid", "text": "tool:run cat $ROOT/step id_rsa"}}}
+{"do": "expect", "conn": "c", "json": {"id": 31, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 908, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 908, "result": {"rows": [{"id": "$sid", "working": true, "doing": "Reading a private file"}]}}, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/step"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 909, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 909, "result": {"rows": [{"id": "$sid", "working": false, "doing": "$absent"}]}}, "within_ms": 15000}
+{"do": "expect", "conn": "e", "json": {"event": "agent-step", "data": {"session": "$sid", "step": {"turn_id": "t3"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "history/revert/preview", "params": {"session": "$sid", "seq": "$s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"preview_id": "$capture:pid", "session": "$sid"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "history/revert/apply", "params": {"preview_id": "$pid", "mode": "keep-mine", "choices": []}}}
+{"do": "poll", "conn": "d", "json": {"id": 904, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 904, "result": {"rows": [{"id": "$sid", "life": {"state": "changes", "swap": "rewind"}, "working": false}]}}, "within_ms": 15000}
+{"do": "write_file", "path": "$ROOT/close-gate", "mode": "600", "text": "go\n"}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"session": "$sid", "conversation": {"state": "restored"}}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 905, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 905, "result": {"rows": [{"id": "$sid", "life": {"state": "live"}, "working": false}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$sid", "text": "call:job_start args={\"argv\": [\"sh\", \"-c\", \"cat $ROOT/job\"]}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 906, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 906, "result": {"rows": [{"id": "$sid", "waiting_on": "$string", "working": false, "needs_you": false}]}}, "within_ms": 20000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo go > $ROOT/job"], "expect_code": 0}
+{"do": "poll", "conn": "c", "json": {"id": 907, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 907, "result": {"rows": [{"id": "$sid", "waiting_on": "$absent", "working": false}]}}, "within_ms": 20000}

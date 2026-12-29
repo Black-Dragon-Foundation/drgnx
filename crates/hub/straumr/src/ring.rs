@@ -55,7 +55,7 @@ pub(crate) struct Ring {
     pub(crate) floor: u64,
     pub(crate) head: u64,
     entries: VecDeque<Change>,
-    bytes: usize,
+    pub(crate) bytes: usize,
 }
 
 impl Ring {

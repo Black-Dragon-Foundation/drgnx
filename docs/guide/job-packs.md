@@ -373,8 +373,10 @@ expected to compile: when its tool compiles, the runner stops it and it runs one
 
 A preset says how the tool stops, in `fresh-only`: a script that runs the stage's command as its arguments, where the
 runner sets `DRGNX_NO_COMPILE=1`. It stops the tool before the first unit that is not fresh is compiled, and the last line
-of the job is `drgnx: not fresh: UNIT: REASON`, with a red exit. The `cargo` preset does it for every command that makes
-cargo compile (`build`, `check`, `clippy`, `test`, `nextest`); what a test builds itself is not stopped.
+of the job is `drgnx: not fresh: UNIT: REASON`, with a red exit. Only notes of the runner itself can follow that line. The
+result cannot serve this stage, so it counts as lost and no job gets it again: the next check builds again. The `cargo`
+preset does it for every command that makes cargo compile (`build`, `check`, `clippy`, `test`, `nextest`); what a test
+builds itself is not stopped.
 
 **Build scope.** `scope-from = "STAGE"` on a stage makes `{scope}` in its `run` the packages that the selector of STAGE
 names (`-p A -p B`), or `--workspace` when it names none or the check is a gate; `scope-features = { PKG = ["PKG/feature"] }`
@@ -400,7 +402,9 @@ removes from the folder the units the tool did not use, counts the bytes (`jobs 
 use`), and keeps the rest. A job that failed removes nothing. Do not set it on a stage that builds a part of the project
 each time (a row of a split): the next job would find its units gone. The cargo preset does this for `cargo build`,
 `check` and `clippy` (`used-units`, the 16-digit unit hash in `debug/deps`, `debug/build`, `debug/.fingerprint`); a
-command of any other `cargo` subcommand runs as it is.
+command of any other `cargo` subcommand runs as it is. Cargo names a program, an example and a C library by a path with no
+hash, so the preset finds the unit by its fingerprint. When it finds none, the log says `drgnx: no unit of FILE is known, so
+this job removes no unit`, and nothing is removed.
 
 No job holds memory it does not use: the machine's controller counts what its jobs need now and the growth still to
 come of its young jobs (`free for jobs`, [jobs](jobs.md), "How a job is sized").

@@ -1019,7 +1019,7 @@ fn hunk_rows(idx: usize, key: &str, diffs: &[(String, String, String)]) -> Vec<R
     let mut hunk = 0usize;
     for (path, old, new) in diffs {
         let d = similar::TextDiff::from_lines(old.as_str(), new.as_str());
-        for h in d.unified_diff().context_radius(3).iter_hunks() {
+        for h in spor::diff::hunks(&d, 3) {
             // (text, face) per line: the header first
             let mut lines: Vec<(String, Option<&str>)> = vec![(
                 format!("    {path}  {}", h.header()),

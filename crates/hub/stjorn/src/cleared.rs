@@ -14,6 +14,7 @@ pub use norn::cleared::{Id, Out};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::brief::Asked;
 use crate::host::Host;
 
 /// What a text of the hub comes from: the user's deny list is asked about it again before the text goes to an agent.
@@ -79,17 +80,31 @@ pub async fn held_kept(front: &dyn Host, kept: &Value) -> bool {
 }
 
 /// TEXT, which comes from FACTS, as a session may be given it; none when the deny list keeps one of them from agents, or
-/// cannot be asked.
+/// cannot be asked. Who can wait for an answer asks [`asked`].
 pub async fn judged(front: &dyn Host, facts: Facts, text: String) -> Option<Out> {
-    if held_now(front, &facts).await {
-        return None;
+    match asked(front, facts, text).await {
+        Asked::Yes(out) => Some(out),
+        Asked::No(_) => None,
+        Asked::NotNow(why) => {
+            tracing::warn!("a text for an agent is held: {why}");
+            None
+        }
+    }
+}
+
+/// TEXT, which comes from FACTS, as a session may be given it.
+pub async fn asked(front: &dyn Host, facts: Facts, text: String) -> Asked<Out> {
+    match facts_now(front, &facts).await {
+        Asked::Yes(()) => {}
+        Asked::No(why) => return Asked::No(why),
+        Asked::NotNow(why) => return Asked::NotNow(why),
     }
     if facts.records.is_empty() && facts.files.is_empty() {
-        return Some(Out::relayed(text));
+        return Asked::Yes(Out::relayed(text));
     }
     // facts that cannot be written stay as `null`, which is held
     let kept = serde_json::to_value(facts).unwrap_or(Value::Null);
-    Some(Out::with_facts(text, kept))
+    Asked::Yes(Out::with_facts(text, kept))
 }
 
 /// The top of the checkout that DIR is in: the nearest folder at or above it with a `.git`, else DIR. git's paths and
@@ -145,29 +160,47 @@ fn every_form(facts: &Facts) -> Vec<String> {
     files
 }
 
-/// Whether the list in force now keeps one of FACTS from agents. A relative file is judged under each root, and with no
-/// root it is kept out.
+/// Whether the list in force now keeps one of FACTS from agents, or cannot be asked.
 pub async fn held_now(front: &dyn Host, facts: &Facts) -> bool {
-    if !facts.records.is_empty()
-        && !crate::brief::held(front, facts.records.clone())
-            .await
-            .is_empty()
-    {
-        return true;
-    }
-    if facts.files.is_empty() {
-        return false;
-    }
-    if facts.roots.is_empty() {
-        return crate::brief::held_files(front, None, facts.files.clone()).await;
-    }
-    let files = every_form(facts);
-    for root in &facts.roots {
-        if crate::brief::held_files(front, Some(root.clone()), files.clone()).await {
-            return true;
+    match facts_now(front, facts).await {
+        Asked::Yes(()) => false,
+        Asked::No(_) => true,
+        Asked::NotNow(why) => {
+            tracing::warn!("a text for an agent is held: {why}");
+            true
         }
     }
-    false
+}
+
+/// Whether FACTS may go to an agent by the list in force now. A relative file is judged under each root, and with no root
+/// it is kept out. What is kept counts before what cannot be asked.
+async fn facts_now(front: &dyn Host, facts: &Facts) -> Asked<()> {
+    const KEPT: &str = "the deny list keeps something of it from agents, or it cannot be asked";
+    let mut out = Asked::Yes(());
+    if !facts.records.is_empty() {
+        let said = crate::brief::records_now(front, facts.records.clone()).await;
+        out = Asked::of(said, KEPT, ());
+    }
+    if facts.files.is_empty() {
+        return out;
+    }
+    let (roots, files) = if facts.roots.is_empty() {
+        (vec![None], facts.files.clone())
+    } else {
+        let roots = facts.roots.iter().cloned().map(Some).collect();
+        (roots, every_form(facts))
+    };
+    for root in roots {
+        if matches!(out, Asked::No(_)) {
+            break;
+        }
+        let said = crate::brief::files_now(front, root, files.clone()).await;
+        match Asked::of(said, KEPT, ()) {
+            Asked::Yes(()) => {}
+            other => out = other,
+        }
+    }
+    out
 }
 
 /// The user's card for a text that was not sent to session SID.

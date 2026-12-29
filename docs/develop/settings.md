@@ -38,6 +38,14 @@ ships, reads or writes. The user's side is [docs/guide/settings.md](../guide/set
   (`Settings::files_changed`) and reads them again (`Front::refresh_settings`) when one changed. A file that does not
   parse keeps the last good values and gives its notice, as at start. There is no timer. Conformance:
   `settings/a-file-edit-applies-without-a-restart`.
+- **A file is taken whole.** A program that saves a file in place makes it empty first. The watch tells each event to
+  `hattr::writing::Writing`: from the first change of a file until its close, nothing of the file is taken (the values,
+  the problems and the stamp stay), and `settings set` on it is refused with "try again when it is saved". The close is an
+  event, so the file is read then. A read looks at `Writing` before and after, so a save that begins or ends during the
+  read is seen too. The limits: a program that keeps the file open has its text taken at the close; a file that is a link
+  into another folder, and a file that is saved while the hub starts, are read as they are; macOS tells no close, so there
+  only a change during the read is seen. A program that removes the file and makes it again leaves a moment with no file,
+  and no file means the defaults. Conformance: `settings/a-file-written-in-place-keeps-what-it-held`.
 - **A folder that is not there, or goes.** While a file's folder is not there, the nearest folder above it is watched for
   the next name on the way down. A folder that is removed or renamed is an event, and the one made in its place is watched
   from then on. The limit: a folder ABOVE the watched one that is renamed (`mv ~/.config x`) gives the watched folder no

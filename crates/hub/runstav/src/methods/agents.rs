@@ -797,6 +797,22 @@ pub struct StartParams {
     /// that exist.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<Bounded<String, 64>>,
+    /// An id the editor makes for this start: a start sent again with it answers the same session, and its first
+    /// message is sent once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Bounded<String, 64>>,
+    /// The first message.  Nothing is kept of it when the start fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<Prompt>,
+}
+
+/// `agents/stop`: with `turn` (of the session's row), only that turn is stopped, and nothing happens when it has
+/// ended; without it, the running turn is stopped, else the session ends.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct StopParams {
+    pub id: Id,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -863,6 +879,10 @@ pub struct SendParams {
     /// (answer only: the agent answers the question without changing its plan or touching a file).  Neither cancels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intent: Option<SendIntent>,
+    /// An id the editor makes for this message: the same id again changes nothing and answers as the first did (the
+    /// session keeps the last 64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<Bounded<String, 64>>,
 }
 
 /// What a message asks of the agent (`agents/send`).
@@ -895,8 +915,6 @@ pub enum AgentOp {
 pub struct DoParams {
     pub id: Id,
     pub op: AgentOp,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub n: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<Prompt>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1155,10 +1173,10 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "a prompt to the session (queued or steering as its mode says; intent ask: answer only, no plan change and no file touched; with if_free, only when it is free, else false)",
         ),
         method!(
-            "agents/stop", AgentsStop(ById) -> bool,
+            "agents/stop", AgentsStop(StopParams) -> bool,
             size: Small,
             classes: [User], writes: true,
-            doc: "the session's turn stops",
+            doc: "the session's turn stops (with `turn`: only that turn; false when it has ended)",
         ),
         method!(
             "agents/kill", AgentsKill(ById) -> bool,

@@ -52,7 +52,7 @@ pub(crate) fn char_edits(old: &[char], new: &[char]) -> Vec<Edit> {
     let ns_lines: Vec<&str> = ns_text.iter().map(String::as_str).collect();
     let mut by = TextDiff::configure();
     by.algorithm(Algorithm::Myers).timeout(left());
-    for op in by.diff_slices(&os_lines, &ns_lines).ops() {
+    for op in spor::diff::placed(by.diff_slices(&os_lines, &ns_lines).ops()) {
         let (tag, o, n) = op.as_tag_tuple();
         if tag == DiffTag::Equal {
             continue;
@@ -94,7 +94,7 @@ fn refine(at: usize, a: &[char], b: &[char], left: Duration, out: &mut Vec<Edit>
     let (old, new): (String, String) = (a.iter().collect(), b.iter().collect());
     let mut by = TextDiff::configure();
     by.algorithm(Algorithm::Myers).timeout(left);
-    for op in by.diff_chars(&old, &new).ops() {
+    for op in spor::diff::placed(by.diff_chars(&old, &new).ops()) {
         let (tag, o, n) = op.as_tag_tuple();
         if tag != DiffTag::Equal {
             out.push(Edit {

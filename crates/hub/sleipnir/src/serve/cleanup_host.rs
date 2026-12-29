@@ -148,7 +148,7 @@ impl Host for SystemHost {
         Seen {
             containers: cleanup::containers(b, &self.prefix, &self.hub_id),
             units: cleanup::units(b, &self.prefix),
-            folders: attempts::scan(b, &self.root, &|u| unit::active(b, u)),
+            folders: attempts::scan(b, &self.root, &|units| unit::up_of(b, units)),
             slices: cleanup::slices(b, root, "work"),
             timing: cleanup::slices(b, root, "timing").unwrap_or_default(),
             scopes: self.scopes(b),

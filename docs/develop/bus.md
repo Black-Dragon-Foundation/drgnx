@@ -42,7 +42,8 @@ The stores of the language servers, `servers` (an entry for each server that was
 `diagnostics` (what servers say by themselves about files of the disk, delta kind `diagnostics`), are the hub's memory
 too: their owner is `tulkr::service`.
 
-The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners: the instance is made when the
+The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners (so is `agents`, which says
+which rows of [the list of agents](agents-panel.md) changed): the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
 `runners/list` are the reads (`packs/list` for `packs`, delta kind `packs`, the names of the packs that changed); the events `machines-changed` and `runners-changed` are gone. Also on the bus:
 `hrafn/<project>` (the code index's published snapshots),

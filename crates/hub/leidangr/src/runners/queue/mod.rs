@@ -1540,6 +1540,13 @@ impl Queue {
         // the hub opened (and migrated) this file before the queue: a store that can't open is no queue at all
         let store = jb::Store::open_writer_at(b, &cfg.store, cfg.store_must_exist, &cfg.disks)
             .map_err(|e| Self::store_refused(&cfg, &e))?;
+        // what the load used and freed goes back once, here, while no other thread of the queue waits for memory
+        match draugr::heap::trim() {
+            Err(e) if e.kind() != villa::Kind::Unavailable => {
+                tracing::warn!("runners: {}", e.message());
+            }
+            _ => {}
+        }
         Self::over(cfg, store, keys)
     }
 

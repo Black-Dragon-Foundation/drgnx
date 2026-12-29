@@ -18,7 +18,7 @@ pub struct WorkbenchParams {
     /// `change/edit`: the changes, in order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes: Option<Vec<ChangeSpec>>,
-    /// `change/patch`: the patch, with context lines and no line numbers.
+    /// `change/patch`: the patch, in the form of git or with `*** Update File: PATH`; its context lines find the place.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patch: Option<String>,
     /// `change/replace`: the places, each a handle, `PATH:LINE@HASH` or `PATH:all` (the editor also: `PATH:LINE`,

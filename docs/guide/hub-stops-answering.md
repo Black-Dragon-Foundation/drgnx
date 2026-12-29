@@ -43,8 +43,13 @@ drgnx debug memory
 ```
 
 The command shows what the hub, the search process and the runners' service hold: the memory that is each one's own
-(with its part in swap and its peak), what its allocator has given out, and the large owners by name, with their sizes.
-`--json` gives the same as JSON. The report holds names and sizes only.
+(with its part in swap and its peak), what its allocator has given out, the large owners by name, with their sizes, and
+what the allocator holds free ("at most": not all of it can go back to the system). `--json` gives the same as JSON.
+The report holds names and sizes only. While the allocator is asked, a process whose memory is in swap can stop for a
+moment.
+
+`drgnx doctor` shows the same processes' own memory, the part in swap and the three largest owners. It does not ask the
+allocator, so it never stops a process.
 
 ## What the file holds
 
@@ -86,4 +91,8 @@ requests in a row with no answer between them.
 ## Notes
 
 - The file is in the hub's log folder. Old files stay until you remove them.
+- In the task list, `gave no answer` marks a task that did not run while the file was written. In a hub that stopped
+  answering, the tasks that hold it are among them.
+- `polled; where it waits is not known` means that the task runs, and that the disk was too slow to give the hub the data
+  it needs to say where the task waits. Run `drgnx debug stacks` again: the second file usually has it.
 - On macOS the hub writes every part but the task list, which says `task dump: not built in`.

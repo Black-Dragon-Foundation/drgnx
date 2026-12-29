@@ -646,6 +646,52 @@ async fn assembled(
     })
 }
 
+/// The answer to a question of the hub before it gives a text to an agent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Asked<T> {
+    Yes(T),
+    /// It may not go, or there is nothing to give, for this reason: the same question has the same answer until the user
+    /// changes something.
+    No(String),
+    /// The question could not be asked, in the words of what failed. It is no refusal: who asks waits for an event and asks
+    /// again ([`crate::runner::Steps`]).
+    NotNow(String),
+}
+
+impl<T> Asked<T> {
+    /// What was SAID, as an answer: YES when nothing is kept, and WHY it may not go when something is.
+    pub(crate) fn of(said: norn::kept::Said, why: &str, yes: T) -> Asked<T> {
+        match said.not_now {
+            Some(why) => Asked::NotNow(why),
+            None if said.kept.is_empty() => Asked::Yes(yes),
+            None => Asked::No(why.to_owned()),
+        }
+    }
+}
+
+const NO_GRAPH: &str = "the graph store is not open";
+
+/// What the list says now of the records IDS.
+pub async fn records_now(front: &dyn Host, ids: Vec<String>) -> norn::kept::Said {
+    match front.tools().graph() {
+        Some(g) => norn::kept::records_now(&front.writer().db, &g.deny, ids).await,
+        None => norn::kept::Said::not_now(ids, NO_GRAPH.to_owned()),
+    }
+}
+
+/// What the list says now of the files PATHS (a relative one lies under ROOT).
+pub async fn files_now(
+    front: &dyn Host,
+    root: Option<String>,
+    paths: Vec<String>,
+) -> norn::kept::Said {
+    match front.tools().graph() {
+        Some(g) => norn::kept::paths_now(&g.deny, root, paths).await,
+        None if paths.is_empty() => norn::kept::Said::default(),
+        None => norn::kept::Said::not_now(paths, NO_GRAPH.to_owned()),
+    }
+}
+
 /// Which of the records IDS must not go into an agent's prompt now: all of them when the list cannot be asked.
 pub async fn held(front: &dyn Host, ids: Vec<String>) -> std::collections::BTreeSet<String> {
     match front.tools().graph() {
@@ -656,10 +702,7 @@ pub async fn held(front: &dyn Host, ids: Vec<String>) -> std::collections::BTree
 
 /// Whether one of the files PATHS (a relative one lies under ROOT) must not go into an agent's prompt now.
 pub async fn held_files(front: &dyn Host, root: Option<String>, paths: Vec<String>) -> bool {
-    match front.tools().graph() {
-        Some(g) => norn::kept::held_paths(&g.deny, root, paths).await,
-        None => !paths.is_empty(),
-    }
+    !files_now(front, root, paths).await.kept.is_empty()
 }
 
 /// The record of TASK.
@@ -667,26 +710,53 @@ pub fn record_of_task(task: &str) -> String {
     format!("task:{}", bare(task))
 }
 
-/// Why no agent is given TASK; none when one may be.
-pub async fn task_held(front: &dyn Host, task: &str) -> Option<&'static str> {
-    (!held(front, vec![record_of_task(task)]).await.is_empty())
-        .then_some("the deny list keeps this task from agents, or it cannot be asked")
+/// Whether an agent may be given TASK.
+pub async fn task_asked(front: &dyn Host, task: &str) -> Asked<()> {
+    let said = records_now(front, vec![record_of_task(task)]).await;
+    // a deny file with a problem cannot be asked either, until the user repairs it: that is a No
+    let why = "the deny list keeps this task from agents, or it cannot be asked";
+    Asked::of(said, why, ())
 }
 
-/// What the runner sends a task's worker (session SID): the edited brief if there is one, else the built one; or why
-/// there is none. No caller sends a text of its own in its place.
+/// Why no agent is given TASK; none when one may be. For who has nothing to wait with: else [`task_asked`].
+pub async fn task_held(front: &dyn Host, task: &str) -> Option<String> {
+    match task_asked(front, task).await {
+        Asked::Yes(()) => None,
+        Asked::No(why) => Some(why),
+        Asked::NotNow(why) => Some(format!(
+            "nobody can say now if an agent may have this task: {why}"
+        )),
+    }
+}
+
+/// What the runner sends a task's worker (session SID): the edited brief if there is one, else the built one.
+pub async fn dispatched(front: &dyn Host, task: &str, sid: Option<&str>) -> Asked<String> {
+    match task_asked(front, task).await {
+        Asked::Yes(()) => {}
+        Asked::No(why) => return Asked::No(why),
+        Asked::NotNow(why) => return Asked::NotNow(why),
+    }
+    match build(front, task, sid, true).await {
+        Ok(brief) => Asked::Yes(brief.text),
+        // a read of the store or of a file that failed; every other error is about the task itself
+        Err(e) if e.code == ErrorCode::Internal => {
+            Asked::NotNow(format!("its brief cannot be read: {}", e.message))
+        }
+        Err(e) => Asked::No(e.message),
+    }
+}
+
+/// [`dispatched`], or why there is none. No caller sends a text of its own in its place.
 pub async fn for_dispatch(
     front: &dyn Host,
     task: &str,
     sid: Option<&str>,
 ) -> villa::Result<String> {
-    if let Some(why) = task_held(front, task).await {
-        return Err(villa::Error::refused(why));
+    match dispatched(front, task, sid).await {
+        Asked::Yes(text) => Ok(text),
+        Asked::No(why) => Err(villa::Error::refused(why)),
+        Asked::NotNow(why) => Err(villa::Error::unavailable(why)),
     }
-    build(front, task, sid, true)
-        .await
-        .map(|b| b.text)
-        .map_err(|e| villa::Error::internal(e.message))
 }
 
 pub async fn build_method(f: &dyn Host, _: &Caller, p: ByTask) -> Result<Brief, Error> {

@@ -65,6 +65,7 @@ impl State {
             revised: BTreeSet::new(),
             md: None,
             permissions: Vec::new(),
+            answered: Default::default(),
             usage: None,
             commands: Vec::new(),
             info: Map::new(),
@@ -500,6 +501,7 @@ impl State {
                 if answered {
                     out.answered.push(p);
                 } else {
+                    self.note_answered(&p, AnsweredBy::Turn, AnsweredWhat::Ended);
                     out.cancelled.push(p);
                 }
                 self.wait_end();
@@ -508,6 +510,33 @@ impl State {
         out.held = fx.contains(&TurnEffect::WheelHeld);
         out.fx = fx;
         out
+    }
+
+    /// P was answered (or ended): kept for the answer that comes after.
+    pub(super) fn note_answered(&mut self, p: &Pending, by: AnsweredBy, what: AnsweredWhat) {
+        let Some(id) = p.public.id.clone() else {
+            return;
+        };
+        self.answered.push_back((id, by, what));
+        while self.answered.len() > ANSWERED_KEPT {
+            self.answered.pop_front();
+        }
+    }
+
+    /// The refusal of an answer to ID: who answered it and how, when the session remembers it.
+    pub(super) fn no_such_request(&self, id: &RequestId) -> Error {
+        let was = self
+            .answered
+            .iter()
+            .rev()
+            .find(|(public, _, _)| same_request(public, id));
+        let error = invalid("request", "no such permission request (answered already?)");
+        match was {
+            Some(&(_, by, what)) => {
+                error.with_data(json!(RefusalData::AlreadyAnswered { by, what }))
+            }
+            None => error,
+        }
     }
 
     /// A turn of ITEM began: its user entry, and a step of thinking.

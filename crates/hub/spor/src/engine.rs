@@ -229,6 +229,13 @@ impl DocEngine {
         })
     }
 
+    /// About how many bytes the engine holds.
+    pub(crate) fn bytes(&self) -> u64 {
+        ((self.chars.len() + self.text.len()) * size_of::<char>()
+            + self.spans.len() * size_of::<(u32, EventId)>()
+            + self.seen.len() * size_of::<EventId>()) as u64
+    }
+
     /// The char of a local version (a delete's chars are `'\0'`).
     pub(crate) fn char_of(&self, lv: Lv) -> char {
         self.chars.get(lv.0 as usize).copied().unwrap_or('\0')

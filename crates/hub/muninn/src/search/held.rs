@@ -7,6 +7,7 @@
 //! The texts go with what lets the search have them: all of them when the deny-list changes ([`HeldTexts::clear`]), and the
 //! ones of a project when it ends ([`TextsOf`]). An answer that was on its way then is read, and nothing of it is kept.
 
+use super::mem_vectors::OVERLAY_BYTES;
 use crate::host::texts::{HeldBody, HeldText, TextHash};
 use hrafn::aside::{Body, Overlaid};
 use std::path::{Path, PathBuf};
@@ -49,6 +50,8 @@ type Texts = Vec<(TextHash, Arc<[u8]>)>;
 struct Kept {
     /// The texts of each asker, the one that asked last at the end.
     of: Vec<(Asker, Texts)>,
+    /// What [`OVERLAY_BYTES`] counts of the texts; none before the first of them.
+    counted: Option<draugr::heap::Held>,
     /// How often all of them went ([`HeldTexts::clear`]).
     cleared: u64,
 }
@@ -68,6 +71,22 @@ impl Drop for TextsOf {
     fn drop(&mut self) {
         let mut kept = saman::lock(&self.of.kept);
         kept.of.retain(|(a, _)| a.project != self.project);
+        kept.count();
+    }
+}
+
+impl Kept {
+    fn count(&mut self) {
+        let bytes = self
+            .of
+            .iter()
+            .flat_map(|(_, texts)| texts.iter())
+            .map(|(_, t)| t.len())
+            .sum();
+        match &mut self.counted {
+            Some(held) => held.resize(bytes),
+            None => self.counted = Some(OVERLAY_BYTES.hold(bytes)),
+        }
     }
 }
 
@@ -113,6 +132,7 @@ impl HeldTexts {
         let mut kept = saman::lock(&self.kept);
         kept.of.clear();
         kept.cleared += 1;
+        kept.count();
     }
 
     /// The texts of ASKER, who asked after CLEARED clears, are TEXTS now, while its project is OPEN. The askers that asked
@@ -125,17 +145,18 @@ impl HeldTexts {
         if kept.cleared != cleared || !open() {
             return;
         }
-        let kept = &mut kept.of;
-        kept.retain(|(a, _)| *a != asker);
+        let list = &mut kept.of;
+        list.retain(|(a, _)| *a != asker);
         if !texts.is_empty() {
-            kept.push((asker, texts));
+            list.push((asker, texts));
         }
         let bytes = |texts: &Texts| texts.iter().map(|(_, t)| t.len()).sum::<usize>();
-        let mut all: usize = kept.iter().map(|(_, texts)| bytes(texts)).sum();
+        let mut all: usize = list.iter().map(|(_, texts)| bytes(texts)).sum();
         while all > self.limit {
-            let (_, first) = kept.remove(0);
+            let (_, first) = list.remove(0);
             all -= bytes(&first);
         }
+        kept.count();
     }
 }
 

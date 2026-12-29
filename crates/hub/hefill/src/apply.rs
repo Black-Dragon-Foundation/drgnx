@@ -722,12 +722,20 @@ enum Part {
 pub struct Patch(Vec<Part>);
 
 impl Patch {
-    /// The parts of PATCH (`*** Begin Patch`, `*** Update File: PATH` or `*** Add File: PATH`, hunks that start with `@@`,
-    /// lines that start with a space, `-` or `+`). No file is read.
+    /// The parts of PATCH, in the form of git (`--- a/PATH`, `+++ b/PATH`) or with `*** Begin Patch`, `*** Update File: PATH`
+    /// or `*** Add File: PATH`; then hunks that start with `@@`, lines that start with a space, `-` or `+`. No file is read.
     pub fn read(patch: &str) -> villa::Result<Patch> {
+        let invalid = |m: String| Err(villa::Error::invalid(m));
         let mut parts: Vec<Part> = Vec::new();
-        let mut open = false;
-        for line in patch.lines() {
+        // the last part takes lines; it came in the form of git
+        let (mut open, mut git) = (false, false);
+        // the old and new lines that the counts of the last `@@` still owe: while it owes, a line is the hunk's
+        let mut left = (0usize, 0usize);
+        // the header of a new file of which no `---` line came yet
+        let mut owed: Option<&str> = None;
+        let empty = "a patch that makes an empty file is not supported: make it with `change op=edit` and `create`";
+        let mut rest = patch.lines().peekable();
+        while let Some(line) = rest.next() {
             if line == "*** Begin Patch" {
                 continue;
             }
@@ -737,23 +745,52 @@ impl Patch {
             }
             if let Some(path) = line.strip_prefix("*** Update File: ") {
                 parts.push(Part::Update(path.trim().to_owned(), Vec::new()));
-                open = true;
+                (open, git) = (true, false);
                 continue;
             }
             if let Some(path) = line.strip_prefix("*** Add File: ") {
                 parts.push(Part::Add(path.trim().to_owned(), Vec::new()));
-                open = true;
+                (open, git) = (true, false);
                 continue;
             }
             if line.starts_with("*** ") {
-                return Err(villa::Error::invalid(format!(
-                    "a patch line that is not supported: {line}"
-                )));
+                return invalid(format!("a patch line that is not supported: {line}"));
+            }
+            // in a hunk a removed `-- x` and an added `++ y` are no header
+            if (git || !open)
+                && left == (0, 0)
+                && let Some(from) = line.strip_prefix("--- ")
+                && let Some(to) = rest.next_if(|l| l.starts_with("+++ "))
+            {
+                parts.push(git_part(from, &to["+++ ".len()..])?);
+                (open, git, owed) = (true, true, None);
+                continue;
+            }
+            if (git || !open) && line.starts_with("diff --git ") {
+                if let Some(line) = owed {
+                    return invalid(format!("{empty}: {line}"));
+                }
+                (open, git, left) = (false, true, (0, 0));
+                continue;
+            }
+            if git && !open {
+                // the lines between `diff --git` and `---`: only what says nothing of the change is passed over
+                if line.starts_with("new file mode ") {
+                    owed = Some(line);
+                } else if !line.starts_with("index ") {
+                    return invalid(format!("a patch line that is not supported: {line}"));
+                }
+                continue;
+            }
+            // git's words about the end of the file, no line of it
+            if git && line.starts_with('\\') {
+                continue;
             }
             match parts.last_mut().filter(|_| open) {
                 Some(Part::Update(_, hunks)) => {
                     if line.starts_with("@@") {
                         hunks.push(Vec::new());
+                        left = counted(line);
                     } else {
                         if hunks.is_empty() {
                             hunks.push(Vec::new());
@@ -761,24 +798,33 @@ impl Patch {
                         if let Some(h) = hunks.last_mut() {
                             h.push(line.to_owned());
                         }
+                        let (old, new) = match line.chars().next() {
+                            Some('-') => (1, 0),
+                            Some('+') => (0, 1),
+                            _ => (1, 1),
+                        };
+                        left = (left.0.saturating_sub(old), left.1.saturating_sub(new));
                     }
                 }
+                Some(Part::Add(..)) if git && line.starts_with("@@") => {}
                 Some(Part::Add(path, lines)) => match line.strip_prefix('+') {
                     Some(text) => lines.push(text.to_owned()),
                     None => {
-                        return Err(villa::Error::invalid(format!(
-                            "{path}: a line of an added file starts with `+`"
-                        )));
+                        return invalid(format!("{path}: a line of an added file starts with `+`"));
                     }
                 },
                 None => {
-                    return Err(villa::Error::invalid(format!(
-                        "a patch line before any file: {line}"
-                    )));
+                    return invalid(format!(
+                        "a patch line before any file: {line}. A file begins with `--- a/PATH` and `+++ b/PATH`, or with \
+                         `*** Update File: PATH`"
+                    ));
                 }
             }
         }
-        Ok(Patch(parts))
+        match owed {
+            Some(line) => invalid(format!("{empty}: {line}")),
+            None => Ok(Patch(parts)),
+        }
     }
 
     /// Each file that the patch updates or adds.
@@ -813,6 +859,52 @@ impl Patch {
         }
         Ok(out)
     }
+}
+
+/// The old and new lines that a hunk's `@@ -L,OLD +L,NEW @@` owes; (0, 0) when it has no counts.
+fn counted(line: &str) -> (usize, usize) {
+    let count = |range: Option<&str>, sign: char| {
+        let range = range?.strip_prefix(sign)?;
+        match range.split_once(',') {
+            Some((_, n)) => n.parse::<usize>().ok(),
+            None => range.parse::<usize>().ok().map(|_| 1),
+        }
+    };
+    let mut words = line.split_whitespace().skip(1);
+    let (old, new) = (count(words.next(), '-'), count(words.next(), '+'));
+    old.zip(new).unwrap_or((0, 0))
+}
+
+/// The part that the names after `---` (FROM) and `+++` (TO) of a patch in the form of git begin.
+fn git_part(from: &str, to: &str) -> villa::Result<Part> {
+    const NONE: &str = "/dev/null";
+    // a time can stand after a tab
+    let name = |s: &str| s.split('\t').next().unwrap_or(s).trim_end().to_owned();
+    let (from, to) = (name(from), name(to));
+    // git's own `a/` and `b/`, when both names have them; a folder can have such a name
+    let marked = (from == NONE || from.starts_with("a/")) && (to == NONE || to.starts_with("b/"));
+    let bare = |s: &str| {
+        if marked {
+            s[2..].to_owned()
+        } else {
+            s.to_owned()
+        }
+    };
+    if to == NONE {
+        return Err(villa::Error::invalid(format!(
+            "{}: a patch that removes a file is not supported",
+            bare(&from)
+        )));
+    }
+    if from == NONE {
+        return Ok(Part::Add(bare(&to), Vec::new()));
+    }
+    if bare(&from) != bare(&to) {
+        return Err(villa::Error::invalid(format!(
+            "a patch that gives a file another name is not supported: {from} to {to}"
+        )));
+    }
+    Ok(Part::Update(bare(&to), Vec::new()))
 }
 
 /// [`Patch::read`] and [`Patch::changes`] of PATCH.
@@ -882,6 +974,18 @@ fn hunk_to_change(
         }
     };
     let span = &ops[first..=last];
+    let side = |not: char| -> Vec<&str> {
+        span.iter()
+            .filter(|(c, _)| *c != not)
+            .map(|(_, t)| *t)
+            .collect()
+    };
+    // git's mark of a missing final newline is passed over, so such a change shows as no change here
+    if side('+') == side('-') {
+        return Err(villa::Error::invalid(format!(
+            "{path}: hunk {n} changes no line: a change of only the final newline is not supported"
+        )));
+    }
     let old_len = span.iter().filter(|(c, _)| *c != '+').count();
     let new: String = span
         .iter()
@@ -934,40 +1038,74 @@ pub fn edit_args_schema() -> serde_json::Value {
     })
 }
 
+/// A correct call of `change op=edit`, for a refusal of one that has another form.
+const EDIT_CALL: &str =
+    r#"change op=edit args={"changes":[{"handle":"H:…","lines":"10-12","new":"the new lines\n"}]}"#;
+
+/// Why H, the `handle` of change N, is none, and the call that gives one.
+fn not_a_handle(n: usize, h: &str) -> String {
+    use crate::handle::{is_proven, untagged};
+    let (plain, _) = untagged(h);
+    let place = plain.strip_prefix("H:").unwrap_or(plain);
+    let shown = place
+        .rsplit_once('@')
+        .and_then(|(place, _)| place.rsplit_once(':'))
+        .filter(|_| is_proven(plain));
+    match shown {
+        Some((path, lines)) => {
+            let lines = match lines.contains('-') {
+                true => lines.to_owned(),
+                false => format!("{lines}-{lines}"),
+            };
+            let args = serde_json::json!({"path": path, "lines": lines});
+            format!(
+                "change {n}: `{h}` is the place of a line that a search shows, not a handle. The answer of `code op=read \
+                 args={args}` (with the same `worktree`) ends in the handle for an edit"
+            )
+        }
+        None => format!(
+            "change {n}: `{h}` is not a handle. The answer of `code op=read args={{\"path\":…,\"lines\":\"A-B\"}}` ends in the \
+             handle for an edit"
+        ),
+    }
+}
+
 /// The changes that the `args` of `change op=edit` name, in the order given. A change names exactly one place (`handle`
 /// alone or with `lines` or `after` for a part of it, or `path` with `lines`, `after` or `create`) and has its `new`
 /// text; any other key is an error that names it.
 pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>> {
     use serde_json::Value;
     let bad = |m: String| villa::Error::invalid(m);
+    // a call of another form: the answer shows a correct one
+    let form = |m: String| bad(format!("{m}. A correct call: {EDIT_CALL}"));
     let Some(obj) = args.as_object() else {
-        return Err(bad("args: an object with `changes`".into()));
+        return Err(form("args: an object with `changes`".into()));
     };
     if let Some(k) = obj.keys().find(|k| *k != "changes") {
-        return Err(bad(format!("args: unknown key `{k}`")));
+        return Err(form(format!("args: unknown key `{k}`")));
     }
     let Some(list) = obj.get("changes").and_then(Value::as_array) else {
-        return Err(bad("args: `changes` is a list".into()));
+        return Err(form("args: `changes` is a list".into()));
     };
     if list.is_empty() {
-        return Err(bad("args: `changes` is empty".into()));
+        return Err(form("args: `changes` is empty".into()));
     }
     let mut out = Vec::new();
     for (i, c) in list.iter().enumerate() {
         let n = i + 1;
         let Some(c) = c.as_object() else {
-            return Err(bad(format!("change {n}: an object")));
+            return Err(form(format!("change {n}: an object")));
         };
         if let Some(k) = c
             .keys()
             .find(|k| !["handle", "path", "lines", "after", "create", "new"].contains(&k.as_str()))
         {
-            return Err(bad(format!(
+            return Err(form(format!(
                 "change {n}: unknown key `{k}` (the request has no old text: the handle is the proof)"
             )));
         }
         let Some(new) = c.get("new").and_then(Value::as_str) else {
-            return Err(bad(format!("change {n}: `new` is a string")));
+            return Err(form(format!("change {n}: `new` is a string")));
         };
         let text = |k: &str| c.get(k).and_then(Value::as_str);
         let path = text("path").map(str::to_owned);
@@ -977,7 +1115,7 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
             .count();
         let part = c.contains_key("handle") && c.contains_key("lines") != c.contains_key("after");
         if places != 1 + usize::from(part) || (part && c.contains_key("create")) {
-            return Err(bad(format!(
+            return Err(form(format!(
                 "change {n}: name one place: `handle` (with `lines` or `after` for a part of it), or `path` with `create` or `after`"
             )));
         }
@@ -993,7 +1131,7 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
                 return Err(bad(format!("change {n}: a handle has its own path")));
             }
             let Some(held) = Handle::parse(h) else {
-                return Err(bad(format!("change {n}: `{h}` is not a handle")));
+                return Err(bad(not_a_handle(n, h)));
             };
             if let Some(l) = c.get("lines") {
                 let (start, end) = range(l.as_str().unwrap_or_default())?;

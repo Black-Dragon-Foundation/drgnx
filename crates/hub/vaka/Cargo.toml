@@ -8,7 +8,7 @@ license.workspace = true
 publish = false
 
 [features]
-# What the hub's tests reach: a control `stop` that is ignored, a held stop clock, a held task dump. `ratatoskr/test-hooks`
+# What the hub's tests reach: a control `stop` that is ignored, a held stop clock, a hold until a dump. `ratatoskr/test-hooks`
 # forwards to it. Never on in a release build.
 test-hooks = []
 

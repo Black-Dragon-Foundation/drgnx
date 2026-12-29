@@ -46,6 +46,9 @@ pub enum Delta {
     },
     /// runtime.db sessions: sessions written.
     Sessions { ids: BTreeSet<String> },
+    /// The rows of the Agents panel (store `agents`, `agents/rows`): the sessions, or connected outside agents,
+    /// whose row changed or left.
+    Agents { ids: BTreeSet<String> },
     /// Settings: keys set.
     Settings { keys: BTreeSet<String> },
     /// work.db's coordination tables (cards, messages, events, spend, lanes, agents, review marks): rows written, named
@@ -157,6 +160,7 @@ impl Delta {
             Delta::Jobs { ids, .. } => Some(ids),
             Delta::Records { ids }
             | Delta::Sessions { ids }
+            | Delta::Agents { ids }
             | Delta::Docs { ids }
             | Delta::Stalls { ids }
             | Delta::Projects { ids }
@@ -205,6 +209,7 @@ impl Delta {
             }
             (Delta::Records { ids: a }, Delta::Records { ids: b })
             | (Delta::Sessions { ids: a }, Delta::Sessions { ids: b })
+            | (Delta::Agents { ids: a }, Delta::Agents { ids: b })
             | (Delta::Docs { ids: a }, Delta::Docs { ids: b })
             | (Delta::Stalls { ids: a }, Delta::Stalls { ids: b })
             | (Delta::Projects { ids: a }, Delta::Projects { ids: b })

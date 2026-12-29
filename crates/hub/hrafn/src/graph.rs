@@ -486,6 +486,15 @@ pub(crate) fn steps(rank: f64) -> i64 {
     (rank * 1e12).round() as i64
 }
 
+/// The bytes of the graphs that the caches of this process keep (the memory's owner `search graph`).
+static BYTES: draugr::heap::Tally = draugr::heap::Tally::new();
+
+/// The estimated memory of every kept graph of this process.
+#[must_use]
+pub fn kept_graph_bytes() -> u64 {
+    BYTES.bytes()
+}
+
 /// The graph cache of the memo: views' graphs within [`CACHE_BYTES`], least recently used first. All of them are of one
 /// version of the store (`memo.rs` says what a version vouches for).
 #[derive(Default)]
@@ -493,6 +502,8 @@ pub(crate) struct Graphs {
     /// The version the reads that built them began after; none: nothing is kept yet.
     at: Option<Version>,
     views: Vec<(View, Arc<Graph>)>,
+    /// What [`BYTES`] counts of this cache; none before its first graph.
+    counted: Option<draugr::heap::Held>,
 }
 
 impl Graphs {
@@ -519,6 +530,15 @@ impl Graphs {
     pub fn clear(&mut self, now: Version) {
         self.views.clear();
         self.at = Some(now);
+        self.count();
+    }
+
+    fn count(&mut self) {
+        let bytes = self.bytes();
+        match &mut self.counted {
+            Some(held) => held.resize(bytes),
+            None => self.counted = Some(BYTES.hold(bytes)),
+        }
     }
 
     fn bytes(&self) -> usize {
@@ -541,13 +561,13 @@ impl Graphs {
     /// alone is over it is not kept.
     fn put_within(&mut self, view: View, g: Arc<Graph>, limit: usize) {
         self.views.retain(|(v, _)| *v != view);
-        if g.bytes() > limit {
-            return;
+        if g.bytes() <= limit {
+            self.views.push((view, g));
+            while self.bytes() > limit {
+                self.views.remove(0);
+            }
         }
-        self.views.push((view, g));
-        while self.bytes() > limit {
-            self.views.remove(0);
-        }
+        self.count();
     }
 }
 

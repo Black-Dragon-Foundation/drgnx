@@ -208,6 +208,8 @@ pub use stjorn::store;
 pub use stjorn::supervisor;
 #[cfg(test)]
 mod laekr_tests;
+#[cfg(all(test, feature = "test-hooks"))]
+mod memory_rows;
 pub mod term;
 pub mod ui_agent;
 pub use kvedja::update;

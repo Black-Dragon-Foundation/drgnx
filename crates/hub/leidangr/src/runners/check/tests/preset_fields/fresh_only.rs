@@ -2,6 +2,7 @@
 //! is not fresh, and its last line says which and why (docs/guide/job-packs.md, "Start from a build"). Real cargo, on a
 //! crate with no dependency.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 /// The crate under test: its test prints what a compile and the preset's own line look like, and builds a second crate
@@ -51,10 +52,15 @@ impl Tree {
         hlaup::write(b, &self.path(rel), text).unwrap();
     }
 
-    /// `cargo ARGS` of this tree behind the preset's script, as a job runs it: with or without the runner's variable. The
-    /// exit code, the standard output and the log.
+    /// `cargo ARGS` of this tree behind the preset's `fresh-only`, as a job runs it: with or without the runner's variable.
+    /// The exit code, the standard output and the log.
     fn cargo(&self, b: &saman::Blocking, no_compile: bool, args: &[&str]) -> Ran {
         let script = vordr::preset::builtin("cargo").unwrap().fresh_only.unwrap();
+        self.behind(b, script, no_compile, args)
+    }
+
+    /// `cargo ARGS` of this tree as the arguments of SCRIPT.
+    fn behind(&self, b: &saman::Blocking, script: String, no_compile: bool, args: &[&str]) -> Ran {
         let mut argv: Vec<std::ffi::OsString> =
             vec!["-c".into(), script.into(), "bash".into(), "cargo".into()];
         argv.extend(args.iter().map(std::ffi::OsString::from));
@@ -143,6 +149,53 @@ fn a_stage_that_may_not_compile_stops_at_the_first_unit_that_is_not_fresh() {
             "{new:?}"
         );
         assert!(!new.log.contains("Finished"), "{new:?}");
+    })
+    .unwrap();
+}
+
+/// The name of each folder of one unit under DIR: 16 hex digits, or a name that ends with `-` and them.
+fn units(b: &saman::Blocking, dir: &std::path::Path, out: &mut BTreeSet<String>) {
+    for e in eitri::fs::read_dir(b, dir).unwrap().flatten() {
+        if !e.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let name = e.file_name().to_string_lossy().to_string();
+        let hash = name.rsplit('-').next().unwrap_or_default();
+        if hash.len() == 16 && hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+            out.insert(format!("-{hash}"));
+        } else {
+            units(b, &e.path(), out);
+        }
+    }
+}
+
+/// [D] (tests refused as `not fresh` although the build of their tree passed, 2026-12-29: cargo names a program by its place
+/// beside the units, with no hash, so the list left every program out and the flat folder lost them) the list of the units
+/// that a build used has each unit that cargo made in an empty folder, a program and an example too, and the same list comes
+/// from a build in which all is fresh
+#[test]
+fn the_list_of_used_units_has_the_programs_and_the_examples() {
+    saman::entry(|b| {
+        let t = Tree::new(b);
+        for rel in ["src/main.rs", "src/bin/other-one.rs", "examples/shown.rs"] {
+            eitri::fs::create_dir_all(b, t.path(rel).parent().unwrap()).unwrap();
+            t.write(b, rel, "fn main() {}\n");
+        }
+        let all = ["build", "--offline", "--all-targets"];
+        let build = || {
+            let preset = vordr::preset::builtin("cargo").unwrap();
+            let ran = t.behind(b, preset.used_report.unwrap(), false, &all);
+            assert_eq!(ran.code, Some(0), "{ran:?}");
+            let text = eitri::fs::read_to_string(b, t.path("target/used-units")).unwrap();
+            text.lines().map(String::from).collect::<BTreeSet<_>>()
+        };
+        let used = build();
+        let mut made = BTreeSet::new();
+        units(b, &t.path("target/debug"), &mut made);
+        // the library, two programs and the example, and the test form of the first three
+        assert!(made.len() >= 7, "{made:?}");
+        assert_eq!(used, made);
+        assert_eq!(build(), made, "all is fresh");
     })
     .unwrap();
 }

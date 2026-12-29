@@ -36,6 +36,7 @@ impl Inner {
                 let asked = me.merge_asked.load(std::sync::atomic::Ordering::SeqCst);
                 let begun = clock::now();
                 let steps = me.merged_steps().await;
+                let merged = !matches!(steps, Ok(0));
                 match steps {
                     Ok(0) => {}
                     Ok(n) => tracing::info!(
@@ -47,9 +48,15 @@ impl Inner {
                         tracing::warn!("search: the index merge of {}: {e}", me.root.display())
                     }
                 }
+                // a merge that took steps has ended: what it freed goes back to the system. Before the word, so that who
+                // waits for the merges finds it done
+                if merged {
+                    give_back_free_pages().await;
+                    #[cfg(feature = "test-hooks")]
+                    me.merge_trims
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                }
                 me.merge_done.send_modify(|d| *d = (*d).max(asked));
-                // the pass that asked and the merge after it have ended: what they freed goes back to the system
-                give_back_free_pages().await;
             }
         });
         saman::lock(&self.owned).push(h);

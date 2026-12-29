@@ -228,18 +228,32 @@ pub fn changes(
                     "/dev/null".into()
                 },
             );
-            let diff = similar::TextDiff::from_lines(x, y);
-            d.push_str(
-                &diff
-                    .unified_diff()
-                    .context_radius(3)
-                    .header(&from, &to)
-                    .to_string(),
-            );
+            d.push_str(&unified(x, y, &from, &to));
         }
         out.patch.extend_from_slice(d.as_bytes());
     }
     Ok(out)
+}
+
+/// The unified diff of the text X (the file FROM) to Y (the file TO).
+fn unified(x: &str, y: &str, from: &str, to: &str) -> String {
+    use similar::algorithms::{Capture, Replace, diff_slices};
+    use similar::udiff::UnifiedDiffHunk;
+    let diff = similar::TextDiff::from_lines(x, y);
+    // the operations as the algorithm gives them: the library's tidy step after it moves an insertion over a deletion and
+    // leaves a wrong place, so a hunk's `@@` line can name other lines than its own, and no program applies the patch
+    let mut raw = Replace::new(Capture::new());
+    let Ok(()) = diff_slices(
+        similar::Algorithm::Myers,
+        &mut raw,
+        diff.old_slices(),
+        diff.new_slices(),
+    );
+    let mut out = format!("--- {from}\n+++ {to}\n");
+    for ops in similar::group_diff_ops(raw.into_inner().into_ops(), 3) {
+        out.push_str(&UnifiedDiffHunk::new(ops, &diff, true).to_string());
+    }
+    out
 }
 
 /// The files of COPY the OUTPUTS globs name, and everything under `reports/`, as a ustar archive (folders first,
@@ -403,6 +417,13 @@ mod tests {
         );
         assert_eq!(p, want);
     }).unwrap();
+    }
+
+    // [D] the library's tidy step gives a hunk of these lines a wrong count, and git then refuses the patch
+    #[test]
+    fn the_numbers_of_a_hunk_are_those_of_its_lines() {
+        let d = unified("a\nb\n", "b\nb\na\n", "a/x", "b/x");
+        assert!(d.starts_with("--- a/x\n+++ b/x\n@@ -1,2 +1,3 @@\n"), "{d}");
     }
 
     // [D] nothing is guessed: a binary file, a link and a name git would quote are listed, not in the patch

@@ -72,11 +72,10 @@ fn range_at(text: &str, at: usize, new: &str) -> EditRange {
 
 /// OLD against NEW, whole files: the first to the last changed line of NEW.
 fn whole(old: &str, new: &str) -> Result<EditRange, NoUniqueMatch> {
-    use similar::{DiffTag, TextDiff};
-    let diff = TextDiff::from_lines(old, new);
-    let changed: Vec<_> = diff
-        .ops()
-        .iter()
+    use similar::DiffTag;
+    use spor::diff::{line_ops, lines};
+    let changed: Vec<_> = line_ops(&lines(old), &lines(new), None)
+        .into_iter()
         .filter(|op| op.tag() != DiffTag::Equal)
         .collect();
     let (Some(first), Some(last)) = (changed.first(), changed.last()) else {
@@ -87,7 +86,7 @@ fn whole(old: &str, new: &str) -> Result<EditRange, NoUniqueMatch> {
     // a deletion leaves no line of its own: its place is the line after it
     let end = if lr.is_empty() { lr.start } else { lr.end - 1 };
     let end = end.max(start);
-    let lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let lines = lines(new);
     let col = if lr.is_empty() {
         0
     } else {

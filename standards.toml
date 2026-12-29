@@ -506,7 +506,6 @@ types = [
     "tokio::sync::RwLockWriteGuard",
     "tokio::sync::OwnedRwLockReadGuard",
     "tokio::sync::OwnedRwLockWriteGuard",
-    "saman::stall::OwnWork",
 ]
 
 # The store map (docs/develop/standards/store.md; docs/develop/store-map.md is generated from it). One row per store:

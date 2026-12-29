@@ -396,6 +396,10 @@ impl Agents for Front {
         Box::pin(self.core.agents.do_op(caller, p))
     }
     fn stop<'a>(&'a self, caller: &'a Caller, p: ById) -> Boxed<'a, Result<bool, Error>> {
+        let p = runstav::methods::agents::StopParams {
+            id: p.id,
+            turn: None,
+        };
         Box::pin(session::stop(self, caller, p))
     }
     fn move_to<'a>(

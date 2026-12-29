@@ -140,7 +140,7 @@ fn fence(
 }
 
 /// A `note` about E (kind KIND: `progress`, `handoff`, `reassign`, `rule`),
-/// linked `about` → E: its id. The text passes the secret check and the cut; an empty one makes nothing.
+/// linked `about` → E: its id. The text passes the secret check and the limit; an empty one makes nothing.
 pub fn add_note(
     tx: &mut Tx<'_>,
     e: &Ent,
@@ -322,9 +322,9 @@ pub fn write_plan_blocks(tx: &mut Tx<'_>, task: &Ent, deps: &[Ent]) -> Result<()
     Ok(())
 }
 
-/// TEXT (cut to [`super::TEXT_MAX`]) as an event's reason; FALLBACK when it is empty.
+/// TEXT (cut to [`super::REASON_MAX`]) as an event's reason; FALLBACK when it is empty.
 fn reason(text: &str, fallback: &str) -> Result<Reason, WriteError> {
-    let cut = runstav::text::cut(text, super::TEXT_MAX).0;
+    let cut = runstav::text::cut(text, super::REASON_MAX).0;
     Ok(Reason::new(&cut).or_else(|_| Reason::new(fallback))?)
 }
 
