@@ -322,12 +322,11 @@ run!(
         command(&mut app, b, "file.compare");
         says(b, &rt, &mut app, "the file before \u{2192} your text");
         command(&mut app, b, "file.keep-disk");
-        until_app(b, &rt, &mut app, |app| {
-            !app.window_text(1).contains("It is not text now.")
-        });
-        assert!(app.unsaved_tabs().is_empty());
+        // the choice ends on the app's thread with its notice: the strip can go before that
+        until_app(b, &rt, &mut app, |app| titled(app, KEPT).len() == 1);
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        assert!(!app.window_text(1).contains("It is not text now."));
         assert!(app.window_rows(1).is_empty(), "{:?}", app.window_rows(1));
-        assert_eq!(titled(&app, KEPT).len(), 1);
     }
 );
 
@@ -360,6 +359,7 @@ fn a_text_of_another_branch_waits_for_the_user_and_comes_back_with_its_branch() 
         };
         head("main");
         let (stub, mut app, file) = in_file(b, &rt, dir.path(), "one\ntwo\n");
+        stub.answer("files/private", serde_json::json!({ "files": ["normal"] }));
         common::type_keys(&mut app, b, 1, "my ");
         let switch = |branch: &str, text: &str| {
             head(branch);

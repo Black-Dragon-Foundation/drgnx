@@ -20,6 +20,8 @@ macro_rules! run {
                 let $rt = pool();
                 let dir = tempfile::tempdir().unwrap();
                 let (stub, mut $app, $file) = in_file($b, &$rt, dir.path(), $text);
+                // a choice that takes a text out of its window asks the hub about the file first
+                stub.answer("files/private", serde_json::json!({ "files": ["normal"] }));
                 $body
                 drop((stub, $app, $rt, $file));
             })

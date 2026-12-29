@@ -298,3 +298,26 @@ fn a_git_that_gives_no_answer_keeps_the_typing_out() {
         w.f.end_now().await;
     });
 }
+
+/// A tree of an agent's step holds no copy of a file of the hub's deny list.
+#[test]
+fn a_steps_tree_holds_no_copy_of_a_file_that_the_deny_list_keeps_out() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let _kept = w.search_keeps_out(&[&w.root.join("mine.rs")]).await;
+        let dir = w.dir.path().join("checkpoints");
+        let checkpoints = crate::private::checkpoints(&w.f, dir);
+        let root = w.root.clone();
+        crate::clock::blocking(move |b| {
+            eitri::fs::write(b, root.join("mine.rs"), "made-up\n").unwrap();
+            eitri::fs::write(b, root.join("other.rs"), "fn other() {}\n").unwrap();
+            let tree = laekr::snapshot::take(b, &checkpoints, &root, "s1", 1, &[]).unwrap();
+            let holds = |name| laekr::snapshot::blob(b, &checkpoints, &root, &tree, name).is_ok();
+            assert!(holds("other.rs"));
+            assert!(!holds("mine.rs"));
+        })
+        .await
+        .unwrap();
+        w.f.end_now().await;
+    });
+}

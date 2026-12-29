@@ -4007,7 +4007,20 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 No file is read, and a file does not have to exist. Nothing is kept between two calls: both lists change. No event says
 that they did: the list of the deny file has a generation inside the hub that is not on the bus, and git's status is read
 again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
-keeps any text ([the streams](streams.md), "Files that the hub keeps no text of").
+keeps any text ([the streams](streams.md), "Files that the hub keeps no text of"). Equal questions to git that run at the
+same moment (one repository, the same names) are one question (`holl::private::Questions`).
+
+Two other keepers of text ask before they take it:
+
+- **The history of an agent's work.** A step's claim and a write through the hub ask `files/private`'s function first. A
+  file whose word is not `normal` leaves no text in the stream, the write still lands, and a notice of the stream names
+  the file: no undo can change it.
+- **The trees of the step snapshots** (`eykt::snapshot`, under `<state>/hub/checkpoints`). A tree is written only
+  through `Checkpoints`, which holds the folder and the rule of what its trees must not hold
+  (`holl::private::checkpoints`: the deny list; secret names are in the fixed excludes of the module). A file that the
+  rule keeps out is in the tree as a commit entry that names no commit: it has no bytes, and a restore, a revert and a
+  redo leave it as it is and list it as `protected`. While the rule cannot answer, no tree is taken. The debugger's
+  launch snapshots, forks and bisects use the same folder and rule.
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).
@@ -7056,12 +7069,15 @@ worktree).
     answers for it from the saved text and says so); and `unplaced`, the ids of the journals that cannot be read and name
     no file (`tx commit` refuses a file whose `skra::doc_id_of` is one of them)
     ([hrafn-index.md](hrafn-index.md), "The editor's unsaved text and the answer"). `stjorn::manager::gate_all` asks the matrix for all actions of a commit in one call and keeps
-    each yes while another card waits.
+    each yes while another card waits. A search, `change` and `tx` wait for this reader 1 s at most
+    (`muninn::host::EDITOR_WAIT`): a search then says that it did not read the editor, and `change` and `tx` fail and do
+    nothing.
 - **Texts that are not on disk.** A query takes one `hrafn::aside::Asides` value at its start (the asking session's
   overlay, then the editor's unsaved texts, through `muninn::host::Host`) and reads these texts in place of the stored rows
   of the same paths: the structural answers parse them (`hrafn::live::read_asides`), the exact engine scans them
   (`hrafn::exact::scan_texts`). The value lives for one query and makes no store row; the texts in it can come from the
-  ones that the search keeps by their hash ([The hub and its search](#the-hub-and-its-search)).
+  ones that the search keeps by their hash ([The hub and its search](#the-hub-and-its-search)). An unsaved text with a
+  secret inside (a key block, a token) is in no `Asides`: the index leaves such a file out under any name.
 - **Ranking the texts of overlays.** The stored chunks of those paths are in no ranked list
   (`hrafn::query::Extra::hidden`). `muninn::search::meaning::Meaning`, one for the hub, ranks the chunks of the overlay
   texts when the local engine's model ranks the query: it cuts them as tier 1 cuts a file, takes the vector of an

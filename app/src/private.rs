@@ -66,6 +66,12 @@ impl Drop for Closed {
     }
 }
 
+/// The hub's word on the file PATH; none when it gave none.
+pub(crate) async fn word_of(link: &Link, path: PathBuf) -> Option<Privacy> {
+    let told = answered(link, vec![path], None).await;
+    told.files.first().and_then(|(_, word)| *word)
+}
+
 /// The hub's words for FILES, and how far it has read the journals of the project ROOT when one of them is a normal file.
 pub(crate) async fn answered(link: &Link, files: Vec<PathBuf>, root: Option<PathBuf>) -> Answered {
     let mut said = Vec::with_capacity(files.len());

@@ -29,6 +29,8 @@ pub enum Msg {
     },
     /// The hub said which files are private (`app::private`): their journals keep nothing of what is saved.
     Private(Box<crate::private::Answered>),
+    /// The hub's word on the file of this document, whose text a choice is about to take (`app::strip`).
+    Loses(skra::DocId, Option<runstav::methods::files::Privacy>),
     /// The file PATH is closed, and its journal, which has more than it needs, is let go.
     Closed(std::path::PathBuf),
     /// The journal of an open text was cleaned (`app::private`), and this is what its folder has now.

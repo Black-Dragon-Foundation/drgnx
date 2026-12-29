@@ -526,28 +526,31 @@ impl App {
             self.end_kill();
         }
         // the text of a private file is no piece, whoever wrote it
-        let secret = secret
-            || self
-                .file_of_view(view)
-                .is_some_and(|p| self.copies.is_secret(&p));
-        self.outside_piece(text, secret);
+        let file = self.file_of_view(view);
+        let secret = secret || file.as_deref().is_some_and(|p| self.copies.is_secret(p));
+        self.outside_piece(text, secret, file);
     }
 
-    /// TEXT of another program goes to the pieces. One that is not kept now is no new copy at the next look either.
-    fn outside_piece(&mut self, text: &str, secret: bool) {
+    /// TEXT of another program goes to the pieces; INTO is the file that got it. One that is not kept now is no new copy at
+    /// the next look either.
+    fn outside_piece(&mut self, text: &str, secret: bool, into: Option<PathBuf>) {
         self.copies.outside = (!text.is_empty()).then(|| hash(text));
-        let private = if secret {
-            Private::Denied
-        } else {
-            Private::Normal
+        // the file that got it says if the disk may have it, as for a copy from it
+        let private = match &into {
+            _ if secret => Some(Private::Denied),
+            Some(_) => None,
+            None => Some(Private::Normal),
         };
-        self.pieces.take(Act::New {
+        let piece = self.pieces.take(Act::New {
             how: How::Pasted,
             origin: Origin::Outside { program: None },
             parts: Vec::new(),
             text: Arc::from(text),
-            private: Some(private),
+            private,
         });
+        if let (Some(path), Some(piece), None) = (into, piece, private) {
+            self.ask_copy(path, Asker::Piece(piece));
+        }
     }
 
     /// The start of a turn: the clipboard has perhaps another offer.
@@ -595,7 +598,7 @@ impl App {
         };
         if secret {
             // the mark says enough: the text is not read
-            self.outside_piece("", true);
+            self.outside_piece("", true, None);
             return;
         }
         match clip {
@@ -639,7 +642,7 @@ impl App {
 
     fn looked_at(&mut self, text: &str) {
         if !text.is_empty() && self.copies.outside != Some(hash(text)) {
-            self.outside_piece(text, false);
+            self.outside_piece(text, false, None);
         }
     }
 }

@@ -12,11 +12,13 @@
 //! | the file cannot be read | [`Ask::Read`] | see your text |
 //! | the save did not reach the file | [`Ask::Save`] | try again |
 //!
-//! A choice runs off the UI thread. A text that leaves its window is in a file of its own first (`skra::KeptText`).
+//! A choice runs off the UI thread. A text that leaves its window is in a file of its own first (`skra::KeptText`). Of a
+//! private file no such copy is made: the user is asked first, as the text is gone then (`Losing`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use runstav::methods::files::Privacy;
 use runstav::path_text;
 use serde_json::json;
 use skjal::head::place;
@@ -26,6 +28,7 @@ use smidja::{GroupId, How, Parts, Ref, TabId, WorkbenchRead as _};
 use tidindi::{Action, DedupTag, Level, Notice, NoticeId};
 
 use crate::frame::{App, Changed};
+use crate::link::Msg;
 use crate::models::chrome::Strip;
 use crate::palette::Entry;
 
@@ -241,6 +244,75 @@ impl Choice {
     }
 }
 
+/// What the job of a choice did.
+#[derive(PartialEq, Eq)]
+enum Done {
+    /// An earlier choice was the answer.
+    Before,
+    Made,
+    /// A text that was to be kept holds a secret: nothing was done, and the user is asked.
+    Secret,
+}
+
+/// A choice that takes the user's text out of the window and is not made yet: the hub is asked whether the file is private,
+/// and of a private one the user is asked, as no copy of its text is kept.
+#[derive(Clone)]
+struct Losing {
+    path: PathBuf,
+    ask: Ask,
+    choice: Choice,
+    window: u64,
+    tab: TabId,
+    /// What the strip warns of; none while the hub is asked.
+    warns: Option<Unkept>,
+}
+
+/// Why no copy of a text is kept.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Unkept {
+    Private,
+    /// The text itself, or the file's that it was made on, holds a secret.
+    Secret,
+    /// Nobody can say now whether the file is private.
+    NotKnown,
+}
+
+/// The warning of a choice whose text is gone with it.
+const GONE: &str = "Your unsaved text will be lost. You cannot get it back.";
+/// The warning for a text with a secret inside: the hub's history took the typing before anybody knew of the secret.
+const SECRET_GOES: &str = "So drgnx does not keep your unsaved text for you, and it will be lost. The history on \
+                           this computer can still hold parts of what you typed.";
+
+/// The strip that asks before the text of the file NAME goes for good.
+fn lose_strip(name: String, choice: Choice, why: Unkept) -> Strip {
+    let (says, rest, warns) = match why {
+        Unkept::Private => (
+            "is a private file.",
+            "drgnx keeps no copy of its text.",
+            GONE,
+        ),
+        Unkept::Secret => ("has a secret inside.", "", SECRET_GOES),
+        Unkept::NotKnown => (
+            "may be a private file.",
+            "drgnx cannot tell now, so it keeps no copy.",
+            GONE,
+        ),
+    };
+    let ask = if choice == Choice::Close {
+        "lose-tab"
+    } else {
+        "lose"
+    };
+    Strip {
+        ask: ask.to_owned(),
+        name,
+        says: says.to_owned(),
+        branch: String::new(),
+        rest: rest.to_owned(),
+        warns: warns.to_owned(),
+    }
+}
+
 /// What the user was told of the files that ask something and that no pane shows.
 #[derive(Default)]
 pub(crate) struct Told {
@@ -251,6 +323,8 @@ pub(crate) struct Told {
     /// The files that the notice is about, and the notice.
     hidden: Vec<PathBuf>,
     notice: Option<NoticeId>,
+    /// The choices that are not made yet, until the question of their file ends.
+    losing: BTreeMap<DocId, Losing>,
 }
 
 pub(crate) fn name_of(path: &Path) -> String {
@@ -279,11 +353,24 @@ impl App {
     /// The strip of the file PATH, whose document is DOC.
     fn strip_for(&self, path: &Path, doc: DocId) -> Strip {
         let name = name_of(path);
+        if let Some((choice, why)) = self.warned(doc) {
+            return lose_strip(name, choice, why);
+        }
         let docs = self.docs.docs();
         docs.text_doc(doc, |d| {
             strip_of(d.state(), &name, d.head(), d.keeps_whole())
         })
         .unwrap_or_default()
+    }
+
+    /// The choice that the strip of DOC asks about once more, and why no copy would be kept.
+    fn warned(&self, doc: DocId) -> Option<(Choice, Unkept)> {
+        let losing = self.changed.losing.get(&doc)?;
+        let stands = self.file_ask(doc) == Some(losing.ask);
+        losing
+            .warns
+            .filter(|_| stands)
+            .map(|why| (losing.choice, why))
     }
 
     /// The strip over the text of group GROUP.
@@ -375,9 +462,31 @@ impl App {
         let Some(tab) = of_strip.or(of_compare) else {
             return false;
         };
+        // the choice that waited for a yes is not made
+        if let Some(doc) = self.doc_of_tab(tab)
+            && self.changed.losing.remove(&doc).is_some()
+        {
+            self.sync_chrome();
+        }
         self.end_compare(tab);
         self.keys_to(os, Some(tab));
         true
+    }
+
+    /// The tab of window OS whose strip shows and asks something, when there is just one.
+    fn asking_tab(&mut self, os: u64) -> Option<TabId> {
+        let w = self.wins.get(&os).copied()?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = snap.read();
+        let groups = draft.groups(w);
+        let front: Vec<TabId> = groups
+            .into_iter()
+            .filter_map(|g| snap.parts().groups.get(&g)?.active)
+            .collect();
+        let asks = |t: &TabId| self.doc_of_tab(*t).and_then(|d| self.file_ask(d)).is_some();
+        let mut asking = front.into_iter().filter(asks);
+        let one = asking.next()?;
+        asking.next().is_none().then_some(one)
     }
 
     /// The command ID of the strip over tab TAB, or over the text of window OS that the user is in.
@@ -390,6 +499,11 @@ impl App {
         let tab = tab
             .or_else(|| self.focused_tab(os).map(|(t, _)| t))
             .or_else(|| self.current_tab(os));
+        // the keys can be in a page beside the file, as the Clipboard: the strip that shows says which file is meant
+        let tab = match tab {
+            Some(tab) if self.path_of_tab(tab).is_some() => Some(tab),
+            _ => self.asking_tab(os).or(tab),
+        };
         let of = tab.and_then(|t| Some((t, self.path_of_tab(t)?, self.doc_of_tab(t)?)));
         let (tab, path, doc) = of.ok_or_else(|| villa::Error::invalid("No file is open."))?;
         let ask = self.file_ask(doc);
@@ -397,12 +511,19 @@ impl App {
             self.end_compare(tab);
             return Ok(self.all_dirty());
         }
+        let back = id == "file.go-back" && self.warned(doc).is_some();
         let ask = ask
-            .filter(|ask| id == "strip.focus" || ask.answers().contains(&id))
+            .filter(|ask| back || id == "strip.focus" || ask.answers().contains(&id))
             .ok_or_else(|| villa::Error::invalid("The editor does not ask this of the file."))?;
         match id {
             "strip.focus" => {
                 self.keys_to_strip(os, tab);
+            }
+            "file.go-back" => {
+                self.changed.losing.remove(&doc);
+                self.sync_chrome();
+                // as Esc: the question before is built anew, and no button of it was chosen
+                self.keys_to(os, Some(tab));
             }
             "file.compare" => {
                 self.start_compare(tab, None);
@@ -419,30 +540,131 @@ impl App {
                     None => self.save_in(os, view),
                 };
             }
+            "file.keep-mine" => {
+                self.changed.losing.remove(&doc);
+                self.choose_text(&path, doc, ask, Choice::Mine, None)?;
+                self.keys_to(os, Some(tab));
+            }
             _ => {
                 let choice = match id {
-                    "file.keep-mine" => Choice::Mine,
                     "file.close-changed" => Choice::Close,
                     _ => Choice::File,
                 };
-                self.choose_text(&path, doc, ask, choice)?;
-                self.keys_to(os, Some(tab));
+                let before = self.changed.losing.get(&doc);
+                let before = before.filter(|l| l.ask == ask && l.choice == choice);
+                match before.map(|l| l.warns) {
+                    // chosen once more, with the warning before the user: the text goes
+                    Some(Some(_)) => {
+                        self.changed.losing.remove(&doc);
+                        self.choose_text(&path, doc, ask, choice, None)?;
+                        self.keys_to(os, Some(tab));
+                    }
+                    // the hub is being asked
+                    Some(None) => {}
+                    None => {
+                        let losing = Losing {
+                            path,
+                            ask,
+                            choice,
+                            window: os,
+                            tab,
+                            warns: None,
+                        };
+                        self.ask_to_lose(doc, losing);
+                    }
+                }
             }
         }
         Ok(self.all_dirty())
     }
 
+    /// For a made scene, which has no hub: the strip of DOC warns as after the word that the file is private, or with
+    /// SECRET as for a text with a secret inside.
+    pub(crate) fn made_private(&mut self, doc: DocId, secret: bool) {
+        if let Some(losing) = self.changed.losing.get_mut(&doc) {
+            losing.warns = Some(if secret {
+                Unkept::Secret
+            } else {
+                Unkept::Private
+            });
+        }
+    }
+
+    /// The hub is asked whether the file of LOSING is private. With no hub nobody can say.
+    fn ask_to_lose(&mut self, doc: DocId, losing: Losing) {
+        let path = losing.path.clone();
+        self.changed.losing.insert(doc, losing);
+        let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
+            self.loses_told(doc, None);
+            return;
+        };
+        link.pool()
+            .clone()
+            .spawn("app:lose", async move {
+                let word = crate::private::word_of(&link, path).await;
+                link.tell(Msg::Loses(doc, word));
+            })
+            .detach("a question ends with the hub's answer");
+    }
+
+    /// The hub's WORD on the file of DOC, whose text a choice is about to take: a normal file's text is kept and the choice
+    /// is made; else the strip asks the user first. Whether the window shows something else now: a choice that goes on
+    /// shows nothing before its job ends, which says it itself, so no frame shows its text half taken.
+    pub(crate) fn loses_told(&mut self, doc: DocId, word: Option<Privacy>) -> bool {
+        let asked = self.changed.losing.get(&doc).filter(|l| l.warns.is_none());
+        let Some(mut losing) = asked.cloned() else {
+            return false;
+        };
+        // the question of the file is another one now, or is gone
+        if self.file_ask(doc) != Some(losing.ask) || self.text_at(&losing.path) != Some(doc) {
+            self.changed.losing.remove(&doc);
+            return false;
+        }
+        match word {
+            Some(Privacy::Normal) => {
+                self.changed.losing.remove(&doc);
+                let (os, tab, choice) = (losing.window, losing.tab, losing.choice);
+                let path = losing.path.clone();
+                if let Err(e) = self.choose_text(&path, doc, losing.ask, choice, Some(losing)) {
+                    self.command_failed(choice.command(), &e);
+                    return true;
+                }
+                self.keys_to(os, Some(tab));
+                false
+            }
+            word => {
+                losing.warns = Some(match word {
+                    Some(Privacy::Denied | Privacy::Ignored) => Unkept::Private,
+                    _ => Unkept::NotKnown,
+                });
+                matches!(self.ask_once_more(doc, losing), Changed::Redraw(_))
+            }
+        }
+    }
+
+    /// The strip of DOC asks whether the text of LOSING, which no copy would be kept of, is to go.
+    fn ask_once_more(&mut self, doc: DocId, losing: Losing) -> Changed {
+        let (os, tab) = (losing.window, losing.tab);
+        self.changed.losing.insert(doc, losing);
+        self.sync_chrome();
+        self.keys_to_strip(os, tab);
+        self.all_dirty()
+    }
+
     /// The user chose CHOICE for the file PATH, whose document DOC asks ASK. A second choice waits for nothing: the first
-    /// one is the answer.
+    /// one is the answer. With KEPT, the choice that the hub let through, a text that leaves its window is kept first;
+    /// one with a secret inside is not, and the user is asked.
     fn choose_text(
         &mut self,
         path: &Path,
         doc: DocId,
         ask: Ask,
         choice: Choice,
+        kept: Option<Losing>,
     ) -> villa::Result<()> {
+        let keep = kept.is_some();
         let root = self.unsaved.journals.clone();
-        if choice != Choice::Mine && root.is_none() {
+        if keep && root.is_none() {
             return Err(villa::Error::unavailable(
                 "The editor has no folder to keep your text in, so your text stays.",
             ));
@@ -456,17 +678,36 @@ impl App {
         let work = move |b: &saman::Blocking| {
             // the jobs run one after the other: an earlier choice was the answer
             if ask_of(&store.doc_state(doc)?) != Some(ask) {
-                return Ok(false);
+                return Ok(Done::Before);
             }
-            match root.filter(|_| choice != Choice::Mine) {
-                Some(root) => drop(store.take_file(b, doc, &root, why)?),
-                None => store.keep_mine(b, doc)?,
+            if choice == Choice::Mine {
+                store.keep_mine(b, doc)?;
+            } else {
+                let root = root.as_deref().filter(|_| keep);
+                if !store.take_file(b, doc, root.map(|root| (root, why)))? {
+                    return Ok(Done::Secret);
+                }
             }
-            Ok(true)
+            Ok(Done::Made)
         };
         let at = path.to_path_buf();
         self.work_then("app:choice", work, move |app, got| {
-            app.text_chosen(&at, doc, (ask, choice), got);
+            let got = match got {
+                Ok(Done::Secret) => {
+                    let asks = app.file_ask(doc) == Some(ask) && app.text_at(&at) == Some(doc);
+                    if let Some(mut losing) = kept.filter(|_| asks) {
+                        losing.warns = Some(Unkept::Secret);
+                        app.ask_once_more(doc, losing);
+                    }
+                    return;
+                }
+                got => got.map(|done| done == Done::Made),
+            };
+            // no copy of the text is wanted: the journal lets go of it too, when the hub says that the file is private
+            if choice != Choice::Mine && !keep && matches!(got, Ok(true)) {
+                app.journals_left([at.clone()]);
+            }
+            app.text_chosen(&at, doc, (ask, choice, keep), got);
         });
         Ok(())
     }
@@ -476,7 +717,7 @@ impl App {
         &mut self,
         path: &Path,
         doc: DocId,
-        (ask, choice): (Ask, Choice),
+        (ask, choice, keep): (Ask, Choice, bool),
         got: villa::Result<bool>,
     ) {
         if self.text_at(path) != Some(doc) {
@@ -499,7 +740,7 @@ impl App {
             Choice::File if ask == Ask::Text => self.read_new(path),
             Choice::File | Choice::Mine => self.looked(path, doc),
         }
-        if choice == Choice::File && ask != Ask::Branch {
+        if choice == Choice::File && keep && ask != Ask::Branch {
             self.say_text_kept(path);
         }
         self.sync_chrome();
@@ -577,6 +818,8 @@ impl App {
         let other = shows && paths != self.changed.hidden;
         let stands = |(doc, ask): &(DocId, Ask)| asks.iter().any(|(_, d, a)| (d, a) == (doc, ask));
         self.changed.refused = self.changed.refused.filter(stands);
+        let losing = &mut self.changed.losing;
+        losing.retain(|doc, l| stands(&(*doc, l.ask)));
         self.changed.asked = asks.into_iter().map(|(path, _, ask)| (path, ask)).collect();
         self.changed.hidden = paths;
         if !fresh && !other {
@@ -691,12 +934,17 @@ strip_command!(
 strip_command!(
     "file.keep-disk",
     "Keep the text of the file",
-    "The text of the file comes in place of your unsaved text, which goes to Kept texts."
+    "The text of the file comes in place of your unsaved text, which goes to Kept texts. Of a private file no copy is kept, and you are asked first."
 );
 strip_command!(
     "file.close-changed",
     "Close the file that is gone",
-    "Close the tabs of a file that is not there any more. Your unsaved text goes to Kept texts."
+    "Close the tabs of a file that is not there any more. Your unsaved text goes to Kept texts. Of a private file no copy is kept, and you are asked first."
+);
+strip_command!(
+    "file.go-back",
+    "Go back to the question",
+    "Keep your unsaved text when the editor asks before it goes for good: the strip asks about the file again."
 );
 strip_command!(
     "file.look-again",

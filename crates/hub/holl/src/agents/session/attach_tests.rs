@@ -118,6 +118,7 @@ impl Fx {
                 home: p("home"),
                 config: p("config"),
                 hub: p("hub"),
+                checkpoints: laekr::snapshot::Checkpoints::unguarded(p("hub").join("checkpoints")),
             }),
             "attach_tests",
         );

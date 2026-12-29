@@ -893,6 +893,9 @@ impl skyggna::host::Host for Front {
     fn store_open(&self) -> bool {
         self.dirs.get().is_some()
     }
+    fn checkpoints(&self) -> Option<eykt::snapshot::Checkpoints> {
+        self.dirs.get().map(|d| d.checkpoints.clone())
+    }
     fn task_of(&self, root: &str) -> Option<String> {
         self.core
             .agents

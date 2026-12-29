@@ -800,7 +800,7 @@ impl App {
             }
             // the buttons of the strip over a text, and the word of the status bar
             "file.compare" | "file.keep-mine" | "file.keep-disk" | "file.close-changed"
-            | "file.look-again" | "file.save" => {
+            | "file.look-again" | "file.save" | "file.go-back" => {
                 let tab = arg.and_then(|a| self.tab_of_strip(a));
                 let done = self.strip_command(os, id, tab);
                 done.unwrap_or_else(|e| self.command_failed(id, &e))

@@ -8,7 +8,7 @@ pub use eykt::snapshot::*;
 /// [`eykt::snapshot::restore_into`] with the hub's rule for the paths a restore never touches.
 pub fn restore_into(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     source: &Path,
     target: &Path,
     to: &str,
@@ -29,7 +29,7 @@ pub fn restore_into(
 /// changed since, and does not have the checkpoint's content, is left and listed.
 pub fn restore_links(
     b: &saman::Blocking,
-    root: &Path,
+    root: &Checkpoints,
     cwd: &Path,
     preview: &str,
     to: &str,

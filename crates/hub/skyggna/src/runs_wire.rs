@@ -63,10 +63,7 @@ fn graph(writer: Writer) -> Arc<Graph> {
 /// The records' options for the hub behind FRONT.
 pub(super) fn opts(front: &dyn Host) -> Opts {
     let state = runstav::paths::state_dir(&front.shell_env().paths_env());
-    let mut o = Opts::new(
-        state.join("debug").join("runs"),
-        state.join("hub").join("checkpoints"),
-    );
+    let mut o = Opts::new(state.join("debug").join("runs"), front.checkpoints());
     o.probes = Some(state.join("debug-probes"));
     o.store = graph(front.writer());
     o.key = super::runkey::os();

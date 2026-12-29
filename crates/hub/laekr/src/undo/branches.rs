@@ -22,13 +22,6 @@ use std::os::fd::AsFd;
 use std::path::{Path, PathBuf};
 use stofn::caller::Caller;
 
-fn hub_dir(f: &dyn Host) -> Result<PathBuf, Error> {
-    f.dirs()
-        .get()
-        .map(|d| d.hub.clone())
-        .ok_or_else(|| internal("the hub has no state folder"))
-}
-
 /// The streams' error as the wire says it: a refusal (a stale file) keeps its code, the rest is invalid or internal.
 fn store(e: villa::Error) -> Error {
     match e.kind() {
@@ -146,7 +139,8 @@ async fn branch_fork(
         name: new_branch.to_owned(),
     };
     let (s2, sid, seq) = (source.clone(), t.sid.clone(), t.seq);
-    svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb))
+    let tree = dst.to_path_buf();
+    svc.call(move |b, st| crate::streams::branches::seed_fork(b, st, &s2, &sid, seq, &nb, &tree))
         .await
         .map_err(|e| internal(e.to_string()))?
         .map_err(store)?;
@@ -392,7 +386,7 @@ type RedoPlan = (Vec<PathBuf>, Vec<Merge>, Vec<(PathBuf, String)>);
 /// user's, theirs the undone), and is left, `edited-later`, where they meet.
 fn redo_plan(
     b2: &saman::Blocking,
-    root: &Path,
+    root: &snapshot::Checkpoints,
     cwd: &Path,
     checkpoint: &str,
     undone: &str,
@@ -402,7 +396,7 @@ fn redo_plan(
     let regular = |m: u32| m == 0o100644 || m == 0o100755;
     for c in snapshot::changed(b2, root, cwd, checkpoint, undone)? {
         let rel = c.path.to_string_lossy().into_owned();
-        if !super::tree::restorable(&c.path, &[]) {
+        if c.no_copy || !super::tree::restorable(&c.path, &[]) {
             skipped.push((c.path, "protected".into()));
             continue;
         }
@@ -447,7 +441,7 @@ fn redo_plan(
 pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redone, Error> {
     user_only(c)?;
     let sid = p.session.trim_start_matches("session:").to_owned();
-    let hubdir = hub_dir(f)?;
+    let root = revert::checkpoints(f)?;
     let (_, cwd, _) = rewind::source_of(f.agent_hub(), f, &sid).await?;
     let svc =
         crate::streams::service_of(f).ok_or_else(|| internal("the streams are not started"))?;
@@ -465,7 +459,6 @@ pub async fn redo(f: &dyn Host, c: &Caller, p: w::RedoParams) -> Result<w::Redon
             "a revert, a redo or a take of this tree runs",
         ));
     };
-    let root = hubdir.join("checkpoints");
     let t = Target {
         sid: sid.clone(),
         seq,

@@ -114,6 +114,8 @@ fn agents_get_the_text_that_is_not_saved_from_the_folder_of_the_editor() {
         let name = "long.txt".to_owned();
         assert_eq!(unsaved(), [(name, "my one".to_owned())]);
         save(b, &rt, &mut app);
+        // the journal gets the save point after the file is written, on its own thread
+        app.keep_unsaved(b).unwrap();
         assert_eq!(unsaved(), [], "the file has it");
         hub.stop(b);
         drop((stub, app));
