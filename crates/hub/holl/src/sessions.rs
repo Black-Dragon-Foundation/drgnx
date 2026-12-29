@@ -1973,7 +1973,8 @@ mod tests {
             assert!(!debug_wanted_at(b, None, dir.path()));
             eitri::fs::create_dir_all(b, dir.path().join("repo").join(".git")).unwrap();
             assert!(debug_wanted_at(b, None, dir.path()));
-        });
+        })
+        .unwrap();
     }
 
     struct Hub {
