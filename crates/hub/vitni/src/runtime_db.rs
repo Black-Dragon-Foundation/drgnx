@@ -12,7 +12,7 @@
 //!   `gateway_port` and `providers` ([`crate::gateway`]).
 //! - `asession`, `wake`, `delegation`: the agent sessions the hub holds, one row each with its life, turn, holds, queue,
 //!   relaunches and `rev` (`einherjar::session::store`; a write lands only over an older `rev`; an ended session's row is
-//!   its tombstone, pruned after `agents.ended-days`), the job ends that must reach the session that started them, and
+//!   its tombstone, out of the list after `agents.ended-days`), the job ends that must reach the session that started them, and
 //!   the cells a manager handed a worker ([`crate::agents`], [`crate::manager`]).
 //! - `agent_session`: the agent workbench's sessions, one row per agent process (`hefill::session`, from step 13).
 //! - `seen_state`, `seen`, `seen_blob`: what the hub sent to each agent, its state, the ranges and their text by hash

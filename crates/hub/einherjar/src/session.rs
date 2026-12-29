@@ -2612,8 +2612,9 @@ pub async fn move_session(
     stop(
         front,
         caller,
-        ById {
+        StopParams {
             id: runstav::types::Id::new(id).map_err(|_| invalid("id", "bad id"))?,
+            turn: None,
         },
     )
     .await?;

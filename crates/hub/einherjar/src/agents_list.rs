@@ -351,7 +351,9 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
         }
     }
     let at = PathBuf::from(&folder);
-    let branch = crate::clock::blocking(move |b| branch_of(b, &at)).await;
+    let branch = crate::clock::blocking(move |b| branch_of(b, &at))
+        .await
+        .unwrap_or_default();
     let label = label_of(listed);
     let needs_you =
         !requests.is_empty() || holds.iter().any(|h| matches!(h, RowHold::Budget { .. }));
@@ -498,7 +500,8 @@ pub async fn profiles(front: &dyn Host) -> Profiles {
             })
             .collect::<Vec<bool>>()
     })
-    .await;
+    .await
+    .unwrap_or_default();
     let default = all
         .iter()
         .position(|p| p.name == "claude")
@@ -598,6 +601,7 @@ async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> {
             .collect())
     })
     .await
+    .map_err(internal)?
     .map_err(internal)?;
     let mut all: Vec<Conversation> = files
         .into_iter()
@@ -657,6 +661,7 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
     let id = sid.to_owned();
     crate::clock::blocking(move |b| store_of.delete(b, &id))
         .await
+        .map_err(internal)?
         .map_err(internal)?;
     store::delete_session(db, sid).await.map_err(internal)
 }

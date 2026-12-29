@@ -60,7 +60,7 @@ pub enum Life {
         tries: u32,
         at: Stamp,
     },
-    /// Gone for good, for REASON (a tombstone, pruned after `agents.ended-days`).
+    /// Gone for good, for REASON (a tombstone, out of the list after `agents.ended-days`).
     Ended { reason: EndReason, at: Stamp },
 }
 
