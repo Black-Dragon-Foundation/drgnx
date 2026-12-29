@@ -7013,6 +7013,11 @@ segments, `seal.key`); the journals and the worktrees are in `Places::home`, als
 starts the service, gives it the hooks that read the graph (the task's `files` list, and a note
 on the task for a write outside it) and adds `StreamsSource` to the disk register.
 
+- **Memory.** The store holds the events and engines of an open stream from its first read. A stream that was merged or
+  closed is in memory only while a job reads it: at the end of each job (`Store::run_job`) its log, prefix, engines and
+  path index go, and the next question loads them from the disk again. The store's one thread runs one job at a time,
+  so no reader can lose them in the middle. A late change (a redaction, a compaction) and a restart need nothing more:
+  the disk is the truth. The bytes held are the memory's owner `edit streams` (`spor::held_bytes`).
 - **Methods.** `streams/open` makes the branch's trunk once and answers the bus cursor to follow; `streams/fork`,
   `merge`, `undo`, `resolve` and `settings-set` take a request key `req`, which the store keeps with the change, so a repeat
   of the same `(caller, req)` answers the first outcome and changes nothing. `streams/list`, `status`, `events`, `text`,
