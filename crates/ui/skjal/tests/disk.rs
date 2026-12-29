@@ -579,11 +579,13 @@ fn a_kept_text_goes_back_into_its_document_with_its_branch() {
             write(b, &path, "one\ntwo\n");
             head(b, &sb, "fix");
             d = look(b, d, &path);
-            let id = d
+            // as for a normal file: kept without the file's text, which is then put in
+            let (id, base) = d
                 .keeping(WhyKept::ShowedFile)
                 .expect("a file's text")
                 .run(b, &root(&sb))
                 .expect("kept");
+            KeptText::add_base(b, &root(&sb), &id, base).expect("put in");
             let merge = d.theirs().expect("a choice").run().expect("the texts");
             let took;
             (d, took) = owned(d, |one| {
