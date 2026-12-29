@@ -169,6 +169,8 @@ With unsaved text, the editor compares the lines:
 - "Put the file back" keeps your text too. The file is there again when you save.
 - "Keep the file's", "Show the file" and "Close the tab" take your text out of the window. It is in Kept texts first, but
   not for a private file ([Kept texts](#kept-texts)).
+- The commands of the strip also work when the keys are elsewhere, as in the Clipboard beside your file: they are of the
+  file whose strip shows, when one strip shows.
 - When you go back to the branch that your text was made on, and the text of that file has no other change, your text comes
   back by itself.
 

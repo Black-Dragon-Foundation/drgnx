@@ -177,12 +177,15 @@ run!(
         stub.hold(ASKS);
         put(b, &mut app, "typed ");
         save(b, &rt, &mut app);
-        let ask = rt.block_on(until(stub, ASKS));
+        // the paste asks for its piece of the Clipboard, and the save for the journal
+        let asks = [(), ()].map(|()| rt.block_on(until(stub, ASKS)));
         app.close_file_tab(1, &file).unwrap();
         common::draw(&mut app, b, 1);
         assert!(has(b, dir, &file, "typed "));
         stub.answer(ASKS, says("ignored"));
-        stub.push(&json!({ "id": ask["id"], "result": says("ignored") }));
+        for ask in asks {
+            stub.push(&json!({ "id": ask["id"], "result": says("ignored") }));
+        }
         until_gone(b, &rt, &mut app, (dir, &file), "typed ");
         assert!(!has(b, dir, &file, "TOKEN"));
     }
@@ -367,6 +370,42 @@ fn the_question_before_a_text_goes_keeps_its_keys_beside_the_clipboard() {
     .unwrap();
 }
 
+/// With the keys in the Clipboard beside the file, "Keep the file's" is of the file whose strip shows.
+#[test]
+fn keep_the_files_from_the_clipboard_is_of_the_file_that_shows_its_strip() {
+    const GONE: &str = "You cannot get it back.";
+    saman::entry(|b| {
+        let temp = tempfile::tempdir().unwrap();
+        let rt = pool();
+        let (stub, mut app, file) = in_file(b, &rt, temp.path(), "TOKEN=abc");
+        stub.answer(ASKS, says("denied"));
+        put(b, &mut app, "mine");
+        eitri::fs::write(b, &file, "TOKEN=def").unwrap();
+        says_in_strip(b, &rt, &mut app, "See both");
+        let run = |app: &mut App, id: &str| {
+            app.run_id(b, 1, id, Value::Null);
+            crate::common::turn(app, b, 1);
+        };
+        run(&mut app, "clipboard.open");
+        // the Clipboard goes into a group of its own, so the file shows beside it
+        let group = app.group_ids(1)[0];
+        app.intent(1, |d, _| {
+            d.split(group, smidja::Side::Right, smidja::Origin::User)
+        })
+        .unwrap();
+        crate::common::turn(&mut app, b, 1);
+        run(&mut app, "clipboard.open");
+        says_in_strip(b, &rt, &mut app, "See both");
+        run(&mut app, "file.keep-disk");
+        says_in_strip(b, &rt, &mut app, GONE);
+        assert_eq!(app.unsaved_tabs(), ["long.txt"]);
+        run(&mut app, "clipboard.open");
+        run(&mut app, "file.keep-disk");
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        drop((stub, app, rt, file));
+    })
+    .unwrap();
+}
 /// With no word of the hub nobody knows whether the file is private: the same is asked, also before its tab closes.
 #[test]
 fn a_file_that_nobody_can_judge_is_asked_for_before_its_tab_closes() {
