@@ -33,6 +33,16 @@ it asks first, except for a manager or a worker under the Autonomous preset.
   gets a debug job.
 - A debug adapter in the stage's image, on `PATH` (for example `gdb` or `lldb-dap`). Without one the job ends at once
   and its log names the adapter.
+- `lldb-dap` and `gdb` trace the program, so the stage asks for the runner feature `ptrace` (`features = ["ptrace"]`).
+  It is off until you turn it on for the project, on a runner of your own:
+
+  ```
+  drgnx runner feature RUNNER ptrace on --project PROJECT
+  ```
+
+  While it is off, the start is refused at once with that command, and no job waits.
+- With `lldb-dap`, set `"disableASLR": false` in the `launch` configuration. `lldb-dap` turns address randomisation
+  off by default, and the job's system call filter refuses that.
 - A `launch` configuration with an adapter that speaks on stdio. An `attach` configuration, a compound, a TCP adapter
   and an adapter that drgnx installs on this machine are refused, with the reason.
 

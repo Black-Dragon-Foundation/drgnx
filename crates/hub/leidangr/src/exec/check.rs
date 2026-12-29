@@ -936,6 +936,20 @@ pub(super) async fn start_with<H: Host>(
             .iter_mut()
             .find(|pl| Some(&pl.stage) == debugged.as_ref())
             .ok_or_else(|| invalid("debug runs one stage of the project file, not a pipeline"))?;
+        // a debugger that needs `ptrace` is refused at once where the user has not turned it on: its job would only wait
+        if pl.job.features.iter().any(|f| f == "ptrace")
+            && !q
+                .opted_in(jord::linux::podman::Feature::Ptrace, &project)
+                .await
+                .map_err(villa_err)?
+        {
+            return Err(invalid(format!(
+                "the stage {} asks for `ptrace`, which is not turned on for this project on any runner. Turn it on: \
+                 `drgnx runner feature RUNNER ptrace on --project {}`",
+                pl.stage,
+                project.as_str()
+            )));
+        }
         super::debug::make_debug(&mut pl.job, d);
     }
     // a stage that reads what another stage of this check writes would read the frozen, old file: the check is refused

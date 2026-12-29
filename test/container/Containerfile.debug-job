@@ -1,0 +1,9 @@
+# The image of the `debug` stage (.drgnx/jobs.toml; docs/guide/debug-on-a-runner.md): the Rust image's scripts and
+# Fedora's lldb, which holds lldb-dap, the debug adapter of a debug job. An image of its own, so that no other stage's
+# image and key change for it. Only a run of the `debug` stage builds it.
+FROM registry.fedoraproject.org/fedora:45
+COPY rust-packages.sh mise.sh mise-tools.sh mise.toml mise.lock /tmp/
+RUN steps='sh /tmp/rust-packages.sh && bash /tmp/mise.sh && bash /tmp/mise-tools.sh && if [ -d /var/cache/drgnx-build ]; then dnf --setopt=cachedir=/var/cache/drgnx-build/dnf --setopt=keepcache=1 -y install lldb; else dnf -y install lldb && dnf clean all; fi && fc-cache -f' && \
+    if [ -d /var/cache/drgnx-build ]; then flock /var/cache/drgnx-build/lock sh -c "$steps"; else sh -c "$steps"; fi && \
+    rm /tmp/rust-packages.sh /tmp/mise.sh /tmp/mise-tools.sh /tmp/mise.toml /tmp/mise.lock
+ENV RUSTUP_HOME=/usr/local/rustup
