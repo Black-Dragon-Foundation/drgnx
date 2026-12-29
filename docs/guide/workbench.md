@@ -201,9 +201,9 @@ that drgnx runs): commit or discard first.
   and names them (at most ten): text that has no vector yet, unsaved editor text (it never gets one), every changed
   file when another machine or the built-in model ranks the search, or files past the 64 MiB that the hub holds for
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
-- **`tx check`** looks at the overlay only and runs no build and no test. It answers the problems on the changed lines (the parser's errors, the unresolved names, and the
-  problems of the format and rules commands below) and a `token`. The token is of the files that the check saw: every
-  file of the overlay, or with `paths` only those files. The answer names them (`checked: …`); an empty overlay gets no
+- **`tx check`** looks at the overlay only and runs no build and no test. It gives the problems that it found and a
+  `token`. The token is of the files that the check saw: every
+  file of the overlay, or with `paths` only those files. The answer names them (`files: …`); an empty overlay gets no
   token. A check of a file that changed on the disk under the overlay gives no token: it names the file and the next
   step. That is `tx rebase` when the two changes can be merged, and `tx discard` with `paths` of the file (then read it
   again and make the change again) when the disk changed the same lines. The words name a file that was removed, one
@@ -211,6 +211,20 @@ that drgnx runs): commit or discard first.
   file stops no other one. A commit that the disk refuses says the same. `paths` of the other files checks and commits
   them alone. A check of a part
   judges the disk with those files only, so a name that only another file of the overlay defines is reported.
+  - **What it checks.** The parser (tree-sitter) reads each changed file of a language whose grammar is installed: Rust,
+    C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp. It lists the parse errors that
+    the grammar reports, at any line: for a bracket too few or too many, the parser often stops far from your edit. An
+    error that the text had before your change ends with `(there before this change)`. Below an error that the text had,
+    the grammar shows no more errors: in Rust, a new bracket with no partner is still named (`` `{` has no partner``),
+    and other new errors there are not listed. A Rust file that the language's own parser reads has no parse error.
+    That parser calls itself for each level of nesting, so it is not given a file that nests over 800 levels of the
+    syntax tree, or whose errors cover that much text while the brackets pair: the grammar's errors stand alone, and
+    the answer says `not confirmed by the Rust parser: … (too deep or too broken to confirm)`. In the other languages,
+    a grammar that does not know a new syntax can report a valid file. In Rust it lists also a call of a name with no definition in sight, on the
+    changed lines only (not in a file with a glob import). It does not check types: your compiler does that.
+  - **What it does not check.** A file of another type (TOML, Luau, Markdown, JSON), a deleted file, or a language
+    whose grammar is not installed is `not checked: … (why)`. The last line is `no problems` only when every file was
+    read and nothing was found. Otherwise it is `no problems found, but not every file was checked`, or `no check ran`.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
   those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or

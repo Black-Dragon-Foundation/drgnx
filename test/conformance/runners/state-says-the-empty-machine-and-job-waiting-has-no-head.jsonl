@@ -1,4 +1,4 @@
-{"scenario": "runners/job-waiting-names-no-head-when-none-waits", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `job-waiting` carries the head that waits for it (the priority-room design, 3): its priority and its `mem_p95` (`head`), so the controller can make room for an urgent or gate job. With no job queued no head waits: the frame says `yes: false` and has no `head`."}
+{"scenario": "runners/state-says-the-empty-machine-and-job-waiting-has-no-head", "requires": ["v1", "test-hooks"], "doc": "[B] A runner's `state` says in `when_empty` what its machine has free for jobs when it is empty, and whether that figure is settled; the hub keeps a room for a job that waits by it. A `job-waiting` of the hub says only `yes` (and the disk), never a head: the runner drains for no job."}
 {"do": "root"}
 {"do": "runner_listen", "runner": "r1", "record": {"name": "r1", "host": "r1.test", "trust": "mine", "role": "dedicated", "accept": "all", "root": ".drgnx-runner", "prefix": "drgnx", "bundle": "", "arch": "x86_64", "os": "linux", "cores": 4, "mem_mib": 8192, "disk_free_gb": 100, "podman": "", "linger": true, "landlock_abi": 0}}
 {"do": "start", "hub": "h", "env": {"DRGNX_TEST_RUNNER_LINK": "$ROOT/link"}}
@@ -6,5 +6,5 @@
 {"do": "expect", "conn": "r1", "json": {"t": "hello", "version": "$capture:proto", "hub_id": "hub"}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "hello-ok", "version": "$proto", "bundle": "", "hub_id": "hub", "runner_id": "r1-id", "boot_id": "r1-boot", "linger": true, "attempts": [], "missing": [], "ceiling_mib": 0}}
 {"do": "expect", "conn": "r1", "json": {"t": "named", "attempts": []}, "within_ms": 10000}
-{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
+{"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}, "when_empty": {"free_mib": 7000, "settled": true}}}}
 {"do": "expect", "conn": "r1", "json": {"t": "job-waiting", "yes": false, "head": "$absent"}, "within_ms": 10000}

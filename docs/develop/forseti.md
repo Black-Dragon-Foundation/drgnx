@@ -216,7 +216,7 @@ one admission path). `admit` keeps only the checks that are the machine's own ru
 
 There is no start gap, no budget, no CPU overcommit, no IO bandwidth count, no fixed slots and no head reservation here
 (the 2026-12-21 old-code audit, C1, C2 and C6): the controller's settle, `free for jobs`, its token total and its
-backfill on the draining runner replace them.
+and the hub's room of a waiting job (`room`) replace them.
 
 ## Sizing a job (`history`, `estimate`, `warm`, `grant`, `rerun`, `sizing`)
 
@@ -424,14 +424,9 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   as the pool does. Each pulled job
   counts its whole estimate in `owed` at once, so several starts in one window settle by effect. A job with no rows is
   estimated at `cache_margin(0)` (away, dedicated) or `ceiling / 2` (present), starts alone and arms a one-shot 2 s
-  settle deadline (`SettleDone`). The head of the hub's queue that this runner drains blocks every other pull until it
-  fits (`Hold(Drain)`), except a backfill (approved by the user 2026-12-21): the drain's state frame says a window
-  (`StateFrame.backfill`, from `backfill_window`: by the running jobs' `wall_p95`, the head's room exists in
-  `before_s`, with `spare_mib` more than it needs then). While the window stands the runner still pulls
-  (`StateFrame::takes_pulls`, the one rule of the runner's pull and the hub's standing pull), and the hub gives a job
-  only when `holds_for` lets it: it has a memory and a wall estimate and it ends before the head's room exists or its
-  estimate fits the spare room, so it never delays the head. A job with no estimate never backfills. When the head's
-  room exists the head starts, and a backfilled job keeps running (`owed` counts it). **A light job is not held for the
+  settle deadline (`SettleDone`). The controller knows no waiting job but the one that it is offered: the hub keeps the
+  room for a job that waits (`room`, below). `StateFrame::takes_pulls` is the one rule of the runner's pull and the
+  hub's standing pull. **A light job is not held for the
   disk** (desktop, 2026-12-22: a `fmt` waited for "io pressure"): while an away or dedicated machine holds for
   `IoFullSystem`, `takes_pulls` stays true and `holds_for` lets a light job (`JobSpec::heavy` is false) with a memory
   estimate in, by the one room formula; a heavy job, and a light one with no estimate, stay held. A present machine
@@ -439,8 +434,8 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
 - **Stages** (on a window event only, one job per window; the rank is `rank::order`: lowest priority, a test job after a build
   or a check (`Running::test_job`), youngest, fewest actions; a job near its end (from `near-end` of its median time to its p95; past that its history says nothing of its end) waits unless it is alone;
   but a freeze at a shortage of memory names it too when it holds more than its start was given (`rank::to_pause`): the freeze
-  wastes no work, and the median time is mostly the one of smaller runs; a shed, a slow, the freeze for the disk and the
-  priority room leave it alone; a protected job is never shed, frozen or killed; a job that
+  wastes no work, and the median time is mostly the one of smaller runs; a shed, a slow and the freeze for the disk
+  leave it alone; a protected job is never shed, frozen or killed; a job that
   holds no memory, because its inputs are still on their way, is never named):
   slow one job when a slow target is reached; away and dedicated freeze one job when a shed target is reached, and shed one
   only when no freeze can help (`control/pause.rs`: no swap, no candidate, or a frozen job whose push gave nothing). The
@@ -461,8 +456,8 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   cache margin): present when the pressure is under the hold targets and `avail` is over it; away and dedicated, the most
   important paused job first, when free for jobs is over it. A job that is alone goes on at once. The cooldown is
   `2 × 2^(freezes−1)` windows. After `freeze-max` the job goes on with a longer cooldown; a present machine kills it once.
-  Beside a job frozen for memory only a job of a higher priority starts (`StateFrame::above`, `Cx::start_above`,
-  `Cx::over_paused` for the priority room). **A disk that stays full** (`Targets::disk_freeze`, away and dedicated) freezes one
+  Beside a job frozen for memory only a job of a higher priority starts (`StateFrame::above`, `Cx::start_above`).
+  **A disk that stays full** (`Targets::disk_freeze`, away and dedicated) freezes one
   job with no push to swap, and never kills.
   The freeze count and the cooldown are the job's record's, never the controller's (`Running::freezes`,
   `Running::cool_until_ms`): each thaw and each refused freeze (`Event::FreezeFailed`) gives `Action::Cool`, which
@@ -492,13 +487,37 @@ head), calls `step` on each event and does the `Action`s through the pool. Times
   total differs from the last. On a dedicated runner CPU pressure never holds a start (the dedicated hold set has no
   `CpuSomeWork`); shared and present keep it.
 - **A change of mode or role** writes the runner slice weights and the token total and holds one window; it never
-  slows, sheds, freezes or kills. **The bounded re-read** is armed once per window only while the state is not `Fill`
-  and a job waits. A `StateFrame` goes out only when it differs from the last one sent (`Ctl.sent`).
+  slows, sheds, freezes or kills. **The bounded re-read** is armed once per window while a job waits that the runner
+  could take (the hub's `job-waiting`), a job is paused, or the disk is full of work. A `StateFrame` goes out only when
+  it differs from the last one sent (`Ctl.sent`).
+- **The empty machine.** Each `StateFrame` says `when_empty`: available memory less the floor of a dedicated machine and
+  the reserve, plus the measured memory of each of our jobs (a job with no reading counts 0, so the figure is never too
+  large), and `settled`: no job of ours ran there for one whole window.
 - **No pressure file** (`psi` false): only the platform's memory signal holds and slows; nothing is shed, frozen or
   killed.
 Tests: `control/tests.rs` (rules), `tests/control_props.rs` (the invariants of 6.2 over random traces), `sim::control_run`
-(the desktop mix). `Knobs::of` reads `near-end`, `owed-share`, `cache-margin-mib`, `head-wait-windows` and `freeze-max`
+(the desktop mix). `Knobs::of` reads `near-end`, `owed-share`, `cache-margin-mib` and `freeze-max`
 from the settings; `jobs.sizing.control` is the targets table.
+
+## The room of a waiting job (`room`)
+
+The hub keeps one `Room` for each runner: `kept` (the job the room is kept for, with its claim, since when, and the
+jobs that started beside it) and `passed` (the waiting jobs that do not fit there even alone, each with what is
+lacking: memory, the ceiling or the disk). `step` is its one writer; its events are a look (the runners and the waiting
+jobs in the order of the queue) and a start. The rooms are not stored: after a restart of the hub the first look makes
+them again.
+
+- A job takes the room at the first look where it does not fit. It keeps it until it starts, is gone, or a job of a
+  strictly higher priority wants it. One job keeps the room of one runner only, the one where it ends first.
+- A job passes (`passed`) a runner when its estimate is over the ceiling, when the disk does not hold its need, or when
+  its memory does not fit the empty runner and the figure of the empty runner is settled. It leaves `passed` at the
+  first look where it fits. While it is passed, the runner keeps no room for it.
+- `may_start` is the one answer to a pull and to a job that acts in place: the job fits now, and, when the room is kept
+  for another job that is not less urgent, the kept job, the jobs beside it and this job still fit the empty runner and
+  its ceiling.
+
+Tests: `tests/room_props.rs` (the invariants over random traces and the two nights of 28 December), `tests/evening.rs`
+(the replay of one evening).
 
 ## Memory safety (`safety`)
 

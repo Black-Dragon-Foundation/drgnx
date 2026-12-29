@@ -21,7 +21,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:pid", "name": "fx"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "exec/start", "params": {"argv": ["true"], "cwd": "$ROOT/repo", "machine": "r1", "heavy": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
-{"do": "expect", "conn": "r1", "json": {"t": "job-waiting", "yes": true, "head": "$capture:head", "disk_mib": 20480}, "within_ms": 10000}
+{"do": "expect", "conn": "r1", "json": {"t": "job-waiting", "yes": true, "head": "$absent", "disk_mib": 20480}, "within_ms": 10000}
 {"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 2}, "frame": {"state": "fill", "free_for_jobs_mib": 6000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}, "disk": {"free_mib": 102400, "stop_mib": 20480}}}
 {"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 2}, "free_for_jobs_mib": 6000}}
 {"do": "expect", "conn": "r1", "json": {"t": "job", "r": "$capture:r"}, "within_ms": 10000}

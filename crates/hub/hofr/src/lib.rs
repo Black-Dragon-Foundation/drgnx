@@ -91,7 +91,11 @@ pub use testprogress::{RunningTest, TestProgress};
 /// 31: the `disk-policy` frame's policy carries `stack_max`, the most parts of a build's result (`disk.stack-max`); the `disk`
 /// report carries `stuck` and each kind's `measuring`; `telemetry-range` carries `room_bytes`, `points` and `place`, and
 /// `telemetry-ranged` carries `next`, `place` and `missing`, so a long history comes in several answers.
-pub const PROTO_VERSION: u32 = 31;
+/// 32: the `state` frame carries `when_empty` (what the runner would have with none of the hub's jobs, and whether it is
+/// settled) and no `backfill`; the frame `no-job` is gone, `job` and `job-waiting` carry no head, and `froze` and a
+/// hello's frozen attempt carry no `for_prio`: the hub keeps the room for a job that waits, and no job is paused for a
+/// priority.
+pub const PROTO_VERSION: u32 = 32;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.
 pub const OUTPUTS_MAX: u64 = 512 << 20;
@@ -307,7 +311,6 @@ mod tests {
                     frozen: Some(FrozenInfo {
                         by: Some("ana".into()),
                         box_left_s: 60,
-                        for_prio: Some(Priority::P2),
                         ..Default::default()
                     }),
                 }],
@@ -379,9 +382,12 @@ mod tests {
                         owed_mib: 264,
                     },
                     cache_margin_mib: 1024,
-                    backfill: None,
                     above: Some(Priority::P4),
                     pause_swap_mib: 24_000,
+                    when_empty: Some(forseti::control::WhenEmpty {
+                        free_mib: 24_100,
+                        settled: true,
+                    }),
                 },
                 running: vec![r()],
                 slots: vec!["s1".into()],
@@ -400,7 +406,6 @@ mod tests {
                 since_ms: 1_700_000_000_000,
                 box_left_s: 3000,
                 by: None,
-                for_prio: Some(Priority::P1),
                 disk_mbs: Some(180),
             },
             Frame::Froze {
@@ -411,7 +416,6 @@ mod tests {
                 since_ms: 0,
                 box_left_s: 3000,
                 by: Some("user".into()),
-                for_prio: None,
                 disk_mbs: None,
             },
             Frame::Thawed {
@@ -454,13 +458,7 @@ mod tests {
                     mem_p95_mib: Some(700),
                     io_p95_mbps: None,
                 }),
-                head: Some(Box::new(forseti::control::Head {
-                    job: forseti::JobId("h1".into()),
-                    est: forseti::estimate::KeyEstimate::default(),
-                    drain_here: true,
-                })),
             },
-            Frame::NoJob { head: None },
             Frame::Results {
                 needed: vec![forseti::results::Name::new("j1", "target")],
             },
@@ -480,10 +478,6 @@ mod tests {
             },
             Frame::JobWaiting {
                 yes: true,
-                head: Some(forseti::control::RoomHead {
-                    prio: Priority::P1,
-                    need_mib: 15_000,
-                }),
                 disk_mib: Some(52_000),
             },
             Frame::Admit { r: r(), grant },

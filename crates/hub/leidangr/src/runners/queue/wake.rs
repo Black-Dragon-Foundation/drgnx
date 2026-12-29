@@ -130,18 +130,10 @@ pub(super) enum Deadline {
     CheckWait,
     /// The gap between two canaries is over.
     CanaryGap,
-    /// The head of the queue has waited `head-wait`: one runner drains for it.
-    HeadWait,
     /// A drain of a machine passes a bound.
     Drain,
     /// The store's retention runs (daily).
     Retention,
-}
-
-/// How long the head of the queue waits for a pull before one runner drains for it (`head-wait-windows` pressure windows
-/// of 2 s, of this machine's settings S), seconds.
-pub(super) fn head_wait_s(s: &forseti::SizingSettings) -> u64 {
-    u64::from(s.head_wait_windows) * forseti::control::WINDOW_MS / 1000
 }
 
 /// The wall maximum is looked at on this grid (seconds): an attempt that is heard from moves its deadline at each frame,
@@ -188,11 +180,10 @@ impl Core {
                 Some(rd) => {
                     // what a waiting job's words say of the runner (its state with its reason, its free memory) and what
                     // a hold of the runner's is lifted by (its disk)
-                    format!(
-                        "{:?}",
-                        (&rd.state.state, rd.state.free_for_jobs_mib, &rd.disk)
-                    )
-                    .hash(&mut h);
+                    let state = &rd.state;
+                    let waits = (&state.state, state.free_for_jobs_mib, &rd.disk);
+                    // what a job that is passed there waits for, both parts: the figure and whether it is settled
+                    format!("{:?}", (waits, state.when_empty)).hash(&mut h);
                     rd.slots.hash(&mut h);
                     rd.images.hash(&mut h);
                     rd.on_battery.hash(&mut h);
@@ -278,16 +269,6 @@ impl Queue {
                 }
                 None => {}
             }
-        }
-        // the head's age limit: a deadline of the design (`head-wait`, three windows); no event says that a job has waited
-        // long enough
-        if let Some((_, since)) = &st.head_since
-            && st.drain_head.is_none()
-        {
-            out.push((
-                Deadline::HeadWait,
-                since + head_wait_s(&st.settings_of(LOCAL, None)),
-            ));
         }
         for began in st.drain_since.values() {
             out.push((Deadline::Drain, began + forseti::drain::DRAIN_EVICT_P5_S));

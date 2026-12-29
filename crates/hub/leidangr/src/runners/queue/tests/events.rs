@@ -242,35 +242,6 @@ fn a_check_due_on_a_runner_that_is_down_is_no_deadline() {
     .unwrap();
 }
 
-// [D] pure: the clock reaching a deadline is a pass: a head that no pull serves (it needs more than r1 has) has a
-// deadline of `head-wait` after it came, and the pass at that time chooses r1 to drain for it
-#[test]
-fn a_due_pass_chooses_the_runner_that_drains_for_a_head_that_waited() {
-    saman::entry(|b| {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let q = settled(b, dir.path(), true);
-            q.submit_on_owner(job("x1", Priority::P1, 9000), 101);
-            q.batch_end(101);
-            assert_eq!(
-                q.row_on_owner("x1").unwrap().machine,
-                None,
-                "no pull fits it"
-            );
-            assert_eq!(q.core(|st| st.drain_head.clone()), None, "not yet");
-            let due = q.next_due_on_owner(101).expect("the head's deadline");
-            assert_eq!(due, 101 + 6);
-            q.due(due);
-            assert_eq!(
-                q.core(|st| st.drain_head.clone()),
-                Some(("r1".to_string(), JobId("x1".into()))),
-                "r1 drains for the head"
-            );
-        })
-    })
-    .unwrap();
-}
-
 // [D] pure: a status listing is one owner message that shares the store's bodies: the ended jobs of the store (each 0.5 to
 // 0.9 MB in a real store) are never copied, and with LIVE_ONLY they are not in the answer at all (runners repair H1: the
 // owner copied every job, ended ones too, for each `jobs` call)

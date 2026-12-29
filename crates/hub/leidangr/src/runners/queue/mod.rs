@@ -65,6 +65,7 @@ mod pins;
 mod place;
 mod refusals;
 mod results;
+mod rooms;
 mod routes;
 mod row_reads;
 mod slot;
@@ -752,12 +753,9 @@ struct Remote {
     /// The pull that stands (the free-for-jobs figure it said): kept until a job answers it, or a `state` that is not `fill`
     /// ends it. The hub gives a job only to a runner that pulls; the runner is the one that decides it can start one.
     pull: Option<i64>,
-    /// What the runner was last told of waiting jobs (`job-waiting`: whether one waits that it could take, and its room
-    /// head, and the free disk that the first job held for its disk needs): sent again only when it changes, and after each
-    /// `hello-ok`.
-    waiting_told: Option<(bool, Option<forseti::control::RoomHead>, Option<u64>)>,
-    /// The head the runner was last told (`no-job` or `job`): sent again only when it changes.
-    head_told: Option<forseti::control::Head>,
+    /// What the runner was last told of waiting jobs (`job-waiting`: whether one waits that it could take, and the free
+    /// disk that the first job held for its disk needs): sent again only when it changes, and after each `hello-ok`.
+    waiting_told: Option<(bool, Option<u64>)>,
     /// The priority that the runner was last told for each job it has, with the attempt it was told for (its offer, or a
     /// `priority` frame): sent again only when it changes, and once for each open attempt on a new link.
     prio_told: BTreeMap<String, (u32, Priority)>,
@@ -2073,7 +2071,6 @@ impl Queue {
                 version: Default::default(),
                 pull: None,
                 waiting_told: None,
-                head_told: None,
                 prio_told: BTreeMap::new(),
                 held: vec![],
                 needed_told: None,

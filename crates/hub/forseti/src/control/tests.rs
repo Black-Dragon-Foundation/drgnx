@@ -51,8 +51,8 @@ fn facts(role: MachineRole, mode: Mode) -> Facts {
         pressure: Pressure::default(),
         running: vec![],
         next: None,
-        head: None,
         waiting: false,
+        refused: false,
         psi: true,
     }
 }
@@ -69,7 +69,6 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         acted: 0,
         slowed: false,
         frozen_since_ms: None,
-        frozen_for: None,
         tokens: 1,
         freezes: 0,
         cool_until_ms: 0,
@@ -79,6 +78,7 @@ fn job(name: &str, p: Priority, need: u64, current: u64, p95: u64, elapsed: f64)
         may_swap: true,
         test_job: false,
         shares_lock: false,
+        read_mib: 0,
         held: false,
     }
 }
@@ -331,15 +331,6 @@ fn a_job_whose_memory_reads_zero_is_never_slowed() {
     let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
     assert!(a.contains(&Action::Slow { job: id("old") }), "{a:?}");
     assert_eq!(n.slowed, vec![id("old")]);
-    // the priority room's slow skips it too
-    let mut f = room_facts();
-    f.running[0].need_mib = 0;
-    let (_, a) = run(
-        &ctl_in(&f, State::Fill),
-        &f,
-        Event::Head(head_of(Priority::P1)),
-    );
-    assert_eq!(room_acts(&a), vec![&Action::Slow { job: id("b") }], "{a:?}");
 }
 
 #[test]
@@ -549,7 +540,6 @@ fn no_freeze_without_swap_kills_one_present() {
         a.contains(&Action::Freeze {
             job: id("c"),
             reclaim_mib: 800,
-            for_prio: None,
             disk_mbs: None,
         }),
         "{a:?}"
@@ -933,7 +923,7 @@ fn a_mode_change_writes_weights_and_tokens_only() {
 }
 
 #[test]
-fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
+fn the_re_read_arms_while_a_job_waits_or_is_paused() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
     f.waiting = true;
     f.next = Some(Next {
@@ -974,16 +964,12 @@ fn the_re_read_arms_only_while_not_fill_and_a_job_waits() {
     assert!(a.contains(&Action::DisarmReRead), "{a:?}");
     assert!(!a.iter().any(|x| matches!(x, Action::ArmReRead { .. })));
     assert_eq!(m.reread_at_ms, None);
-    // Fill: no re-read
+    // `fill` with a job that waits and that no pull got: it looks again too, as no event says that memory came back
     let mut g = facts(MachineRole::Shared, Mode::Away);
     g.waiting = true;
     let (m, a) = run(&ctl_in(&g, State::Fill), &g, Event::Window);
     assert_eq!(m.state, State::Fill);
-    assert!(
-        !a.iter()
-            .any(|x| matches!(x, Action::ArmReRead { .. } | Action::DisarmReRead)),
-        "{a:?}"
-    );
+    assert!(a.contains(&Action::ArmReRead { at_ms: 102_000 }), "{a:?}");
 }
 
 #[test]
@@ -999,34 +985,6 @@ fn a_job_waiting_event_pulls_at_once_in_fill() {
     assert_eq!(pulls(&a), 1, "{a:?}");
 }
 
-#[test]
-fn the_draining_head_blocks_other_pulls() {
-    let mut f = facts(MachineRole::Shared, Mode::Away);
-    f.head = Some(Head {
-        job: id("h"),
-        est: est(30_000),
-        drain_here: true,
-    });
-    f.next = Some(Next {
-        min_mib: 0,
-        job: id("small"),
-        est: est(500),
-    });
-    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert_eq!(n.state, State::Hold(Reason::Drain { head: id("h") }));
-    assert_eq!(pulls(&a), 0, "{a:?}");
-    // the head fits: the runner pulls (the hub gives the head)
-    f.head.as_mut().unwrap().est = est(12_000);
-    let (n, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert_eq!(pulls(&a), 1, "{a:?}");
-    assert_eq!(n.state, State::Fill);
-    // not drain_here: the small job starts
-    f.head.as_mut().unwrap().drain_here = false;
-    f.head.as_mut().unwrap().est = est(30_000);
-    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert_eq!(pulls(&a), 1, "{a:?}");
-}
-
 /// The state frame among ACTS.
 fn sent(a: &[Action]) -> StateFrame {
     a.iter()
@@ -1036,79 +994,6 @@ fn sent(a: &[Action]) -> StateFrame {
         })
         .expect("a state frame")
 }
-
-/// [D] (the installed c42, 2026-12-21: a held 13.9 GB head, three smaller jobs waiting, nothing started; backfill
-/// approved by the user 2026-12-21) a runner that drains for a head that does not fit says a backfill window: the head's
-/// room exists when the running job ends by its estimate (30 s), with the spare room then. A job backfills when it
-/// ends before then or its room is spare then; a job with no estimate never does; every other job is still held.
-#[test]
-fn a_draining_runner_backfills_jobs_that_never_delay_the_head() {
-    let mut f = facts(MachineRole::Dedicated, Mode::Away);
-    f.avail_mib = 14_000;
-    // one running job: need and peak at its p95 (it owes nothing), 30 s of its wall_p95 left
-    let mut a = job("a", Priority::P3, 8000, 8000, 8000, 30.0);
-    a.peak_mib = 8000;
-    f.running = vec![a];
-    f.head = Some(Head {
-        job: id("h"),
-        est: est(13_900),
-        drain_here: true,
-    });
-    let (n, acts) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert_eq!(n.state, State::Hold(Reason::Drain { head: id("h") }));
-    let fr = sent(&acts);
-    // the head's need in the one formula: 13 900 and its cache margin (1390)
-    let need = 13_900 + 1390;
-    let room = fr.free_for_jobs_mib + 8000;
-    assert!(
-        fr.free_for_jobs_mib <= need,
-        "the head does not fit now: {fr:?}"
-    );
-    assert_eq!(
-        fr.backfill,
-        Some(Backfill {
-            before_s: 30,
-            spare_mib: (room - need - 1) as u64,
-        }),
-        "{fr:?}"
-    );
-    assert!(fr.takes_pulls(), "a draining runner with a window pulls");
-    let short = KeyEstimate {
-        wall_p95_s: Some(20.0),
-        ..est(4000)
-    };
-    let long_small = KeyEstimate {
-        wall_p95_s: Some(600.0),
-        ..est(100)
-    };
-    let long_big = KeyEstimate {
-        wall_p95_s: Some(600.0),
-        ..est(fr.backfill.unwrap().spare_mib + 1)
-    };
-    assert!(may_backfill(&short, &fr), "ends before the head can start");
-    assert!(may_backfill(&long_small, &fr), "its room is spare then");
-    assert!(!may_backfill(&long_big, &fr), "it would delay the head");
-    assert!(!may_backfill(&no_rows(), &fr), "no estimate: never");
-    let p3 = Priority::P3;
-    assert_eq!(holds_for(&fr, &id("s"), p3, &short, true), None);
-    assert_eq!(
-        holds_for(&fr, &id("b"), p3, &long_big, true),
-        Some(Reason::Drain { head: id("h") })
-    );
-    assert_eq!(
-        holds_for(&fr, &id("h"), p3, &est(13_900), true),
-        None,
-        "the head itself"
-    );
-    // no running job gives room back: no window, and only the head may start
-    f.running.clear();
-    f.avail_mib = 10_000;
-    let (_, acts) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    let fr = sent(&acts);
-    assert_eq!(fr.backfill, None, "{fr:?}");
-    assert!(!fr.takes_pulls());
-}
-
 #[test]
 fn start_takes_the_slowed_and_frozen_jobs_from_the_facts() {
     let mut f = facts(MachineRole::Shared, Mode::Away);
@@ -1363,437 +1248,12 @@ fn a_frame_goes_out_only_on_change() {
     assert!(a.iter().any(|x| matches!(x, Action::Send(_))), "{a:?}");
 }
 
-// The priority room (docs/specs/drgnx/2026-12-20-priority-room-design.md): a waiting urgent or gate head gets room from
-// running jobs of a lower priority, slowed first, then frozen; priority never kills.
-
-/// The hub's head that waits for room: priority PRIO, 15 000 MiB.
-fn head_of(prio: Priority) -> Option<RoomHead> {
-    Some(RoomHead {
-        prio,
-        need_mib: 15_000,
-    })
-}
-
-/// A controller in `Fill` that heard the hub's head of PRIO.
-fn room_ctl(f: &Facts, prio: Priority) -> Ctl {
-    Ctl {
-        room_head: head_of(prio),
-        ..ctl_in(f, State::Fill)
-    }
-}
-
-/// A shared machine, away, with swap, where the job offered (the head) needs 15 000 MiB: 17 000 MiB available, so
-/// 14 440 MiB are free for jobs, short of 15 000 + 1500. Three jobs run: `a` (P5, the youngest, 4000 MiB), `b` (P5,
-/// 3000 MiB) and `c` (P3, 2000 MiB).
-fn room_facts() -> Facts {
-    let mut f = facts(MachineRole::Shared, Mode::Away);
-    f.swap_free_mib = SWAP;
-    f.avail_mib = 17_000;
-    f.running = vec![
-        job("a", Priority::P5, 4000, 4000, 4000, 10.0),
-        job("b", Priority::P5, 3000, 3000, 3000, 30.0),
-        job("c", Priority::P3, 2000, 2000, 2000, 50.0),
-    ];
-    for r in &mut f.running {
-        // long jobs: none is near its end, and none still owes growth
-        r.est.wall_p50_s = Some(600.0);
-        r.est.wall_p95_s = Some(5.0);
-    }
-    f.next = Some(Next {
-        min_mib: 0,
-        job: id("head"),
-        est: est(15_000),
-    });
-    f.waiting = true;
-    f
-}
-
-/// A job frozen for a P1 head at SINCE_MS.
-fn prio_frozen(j: Running, since_ms: u64) -> Running {
-    let mut j = frozen(j, since_ms);
-    j.frozen_for = Some(Priority::P1);
-    j
-}
-
-fn room_acts(a: &[Action]) -> Vec<&Action> {
-    a.iter()
-        .filter(|x| {
-            matches!(
-                x,
-                Action::Slow { .. }
-                    | Action::Freeze { .. }
-                    | Action::Shed { .. }
-                    | Action::KillPresent { .. }
-            )
-        })
-        .collect()
-}
-
-#[test]
-fn an_author_or_background_head_takes_no_room() {
-    for p in [Priority::P3, Priority::P5] {
-        let f = room_facts();
-        let (n, a) = run(&room_ctl(&f, p), &f, Event::Window);
-        assert!(room_acts(&a).is_empty(), "{p:?}: {a:?}");
-        assert!(
-            matches!(n.state, State::Hold(Reason::NoFit { .. })),
-            "{:?}",
-            n.state
-        );
-    }
-}
-
-#[test]
-fn a_head_of_equal_or_lower_priority_slows_and_freezes_nothing() {
-    let mut f = room_facts();
-    for r in &mut f.running {
-        r.priority = Priority::P2;
-    }
-    let (_, a) = run(&room_ctl(&f, Priority::P2), &f, Event::Window);
-    assert!(room_acts(&a).is_empty(), "{a:?}");
-}
-
-#[test]
-fn an_urgent_head_slows_the_youngest_lowest_job_first() {
-    let f = room_facts();
-    // the hub's `job waiting` with the head: the event writes the head into the state and acts at once
-    let (n, a) = run(
-        &ctl_in(&f, State::Fill),
-        &f,
-        Event::Head(head_of(Priority::P1)),
-    );
-    assert_eq!(n.room_head, head_of(Priority::P1));
-    assert_eq!(room_acts(&a), vec![&Action::Slow { job: id("a") }], "{a:?}");
-    assert_eq!(
-        n.state,
-        State::Slow {
-            reason: Reason::PriorityRoom { prio: Priority::P1 },
-            windows: 0
-        }
-    );
-    assert_eq!(n.slowed, vec![id("a")]);
-    assert_eq!(pulls(&a), 0);
-}
-
-#[test]
-fn the_freeze_follows_a_window_that_still_finds_no_room() {
-    let mut f = room_facts();
-    let (n, _) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    f.running[0].slowed = true;
-    // the same window: no second stage yet
-    let (n1, a) = run(&n, &f, Event::JobWaiting);
-    assert!(room_acts(&a).is_empty(), "{a:?}");
-    // one window later the head still does not fit: the first job of the rank is frozen, for the head
-    f.now_ms += WINDOW_MS;
-    let (n2, a) = run(&n1, &f, Event::Window);
-    assert_eq!(
-        room_acts(&a),
-        vec![&Action::Freeze {
-            job: id("a"),
-            reclaim_mib: 4000,
-            for_prio: Some(Priority::P1),
-            disk_mbs: None,
-        }],
-        "{a:?}"
-    );
-    assert!(
-        matches!(
-            n2.state,
-            State::Freeze {
-                reason: Reason::PriorityRoom { prio: Priority::P1 },
-                ..
-            }
-        ),
-        "{:?}",
-        n2.state
-    );
-}
-
-/// The room of `room_facts` after its freeze of `a` for a P1 head: the controller, and the facts one window after the
-/// freeze with `a` frozen (as `serve` says it) and FREED MiB more available (what the freeze and its reclaim truly freed).
-fn room_after_freeze(freed: u64) -> (Ctl, Facts) {
-    let mut f = room_facts();
-    let (n, _) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    f.running[0].slowed = true;
-    f.now_ms += WINDOW_MS;
-    let (n, a) = run(&n, &f, Event::Window);
-    assert!(
-        a.iter()
-            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("a"))),
-        "{a:?}"
-    );
-    let since = f.now_ms;
-    f.running[0] = prio_frozen(f.running[0].clone(), since);
-    f.now_ms += WINDOW_MS;
-    f.avail_mib += freed;
-    (n, f)
-}
-
-/// [D] (the freeze hang of 2026-12-21; choice A, the user 2026-12-21) A freeze that frees nothing (no swap taken, its
-/// reclaim moved nothing) is seen one window later by the free memory that did not rise: the room thaws its frozen job
-/// and ends at once; it freezes nothing more, and nothing waits for `freeze-max`.
-#[test]
-fn a_room_whose_freeze_frees_nothing_thaws_and_ends_one_window_later() {
-    let (n, f) = room_after_freeze(0);
-    let (n2, a) = run(&n, &f, Event::Window);
-    assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
-    assert!(
-        !a.iter().any(|x| matches!(x, Action::Freeze { .. })),
-        "{a:?}"
-    );
-    assert_eq!(n2.room, None);
-    assert!(
-        !matches!(
-            n2.state,
-            State::Freeze { .. }
-                | State::Slow {
-                    reason: Reason::PriorityRoom { .. },
-                    ..
-                }
-        ),
-        "{:?}",
-        n2.state
-    );
-    assert!(
-        cool_of(&a, "a").is_some_and(|t| t > f.now_ms),
-        "a thaw starts its cooldown: {a:?}"
-    );
-}
-
-/// [D] (choice A) A freeze whose memory truly left (the free memory rose) keeps its job frozen: the room goes on.
-#[test]
-fn a_room_whose_freeze_freed_memory_keeps_it() {
-    let (n, f) = room_after_freeze(2000);
-    let (_, a) = run(&n, &f, Event::Window);
-    assert!(!a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
-}
-
-/// [D] (the freeze hang of 2026-12-21) A freeze the platform refused (`serve` undid the job's record): its job goes into
-/// its cooldown, no state names it frozen, and the room's next stage freezes another candidate, never it again.
-#[test]
-fn a_refused_freeze_puts_its_job_in_cooldown_and_the_room_moves_on() {
-    let mut f = room_facts();
-    let (n, _) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    f.running[0].slowed = true;
-    f.now_ms += WINDOW_MS;
-    let (n, _) = run(&n, &f, Event::Window);
-    // `a` is not frozen: the facts say it runs
-    let (n2, a) = run(&n, &f, Event::FreezeFailed(id("a")));
-    let until = cool_of(&a, "a").expect("a cooldown");
-    assert!(until > f.now_ms, "{a:?}");
-    assert!(
-        !a.iter()
-            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("a"))),
-        "not again in the same step: {a:?}"
-    );
-    // `serve` wrote it in the record: the facts carry it
-    f.running[0].cool_until_ms = until;
-    assert!(
-        !matches!(&n2.state, State::Freeze { job, .. } if *job == id("a")),
-        "{:?}",
-        n2.state
-    );
-    f.now_ms += WINDOW_MS;
-    let (_, a) = run(&n2, &f, Event::Window);
-    assert!(
-        !a.iter()
-            .any(|x| matches!(x, Action::Freeze { job, .. } if *job == id("a"))),
-        "{a:?}"
-    );
-}
-
-#[test]
-fn no_freeze_when_candidates_cannot_free_the_head_need() {
-    let mut f = room_facts();
-    // 1000 + 500 + 300 MiB is short of the 2060 MiB the head lacks
-    for (r, need) in f.running.iter_mut().zip([1000, 500, 300]) {
-        r.need_mib = need;
-        r.current_mib = need;
-    }
-    let (_, a) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    assert!(room_acts(&a).is_empty(), "{a:?}");
-}
-
-#[test]
-fn no_freeze_without_swap() {
-    let mut f = room_facts();
-    f.swap_free_mib = 0;
-    let (_, a) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    assert!(room_acts(&a).is_empty(), "{a:?}");
-}
-
-#[test]
-fn a_protected_or_near_end_job_is_never_a_candidate() {
-    let mut f = room_facts();
-    f.running[0].est.protected = true;
-    f.running[1].elapsed_s = 590.0;
-    f.running[2].priority = Priority::P1;
-    let (_, a) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    assert!(room_acts(&a).is_empty(), "{a:?}");
-}
-
-#[test]
-fn priority_never_kills() {
-    // present, a stalled user session, and a job frozen for a head past freeze-max: a pressure freeze would end in the
-    // one-job kill; a priority freeze thaws
-    let mut f = room_facts();
-    f.mode = Mode::Present;
-    f.next = None;
-    f.running = vec![prio_frozen(
-        job("a", Priority::P5, 4000, 4000, 4000, 10.0),
-        0,
-    )];
-    f.now_ms = 700_000;
-    press(&mut f, Signal::MemSomeUser, 3.0);
-    let c = Ctl {
-        state: State::Freeze {
-            reason: Reason::PriorityRoom { prio: Priority::P1 },
-            job: id("a"),
-            windows: 3,
-        },
-        ..room_ctl(&f, Priority::P1)
-    };
-    let (_, a) = run(&c, &f, Event::Window);
-    assert!(
-        !a.iter()
-            .any(|x| matches!(x, Action::Shed { .. } | Action::KillPresent { .. })),
-        "{a:?}"
-    );
-    assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
-}
-
-#[test]
-fn freeze_max_thaws_a_priority_freeze_and_starts_its_cooldown() {
-    let mut f = room_facts();
-    f.next = None;
-    f.running = vec![prio_frozen(
-        job("a", Priority::P5, 4000, 4000, 4000, 10.0),
-        0,
-    )];
-    // frozen past freeze-max (600 s), and the memory is short: it thaws all the same, and nothing kills it
-    f.now_ms = 700_000;
-    f.avail_mib = 3000;
-    f.running[0].freezes = 1;
-    let (_, a) = run(&ctl_in(&f, State::Fill), &f, Event::Window);
-    assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
-    assert!(
-        !a.iter()
-            .any(|x| matches!(x, Action::Shed { .. } | Action::KillPresent { .. })),
-        "{a:?}"
-    );
-    assert!(cool_of(&a, "a").is_some_and(|t| t > f.now_ms), "{a:?}");
-}
-
 /// The cooldown that actions A give job J (`serve` writes it in the job's record).
 fn cool_of(a: &[Action], j: &str) -> Option<u64> {
     a.iter().find_map(|x| match x {
         Action::Cool { job, until_ms } if *job == id(j) => Some(*until_ms),
         _ => None,
     })
-}
-
-#[test]
-fn a_job_end_thaws_in_reverse_rank_while_the_thaw_rule_holds() {
-    // the head started and ended; one priority-frozen job fits back, the second does not
-    let mut f = room_facts();
-    f.next = None;
-    f.running = vec![
-        prio_frozen(job("a", Priority::P5, 3000, 3000, 3000, 10.0), 99_000),
-        prio_frozen(job("b", Priority::P3, 3000, 3000, 3000, 50.0), 99_000),
-    ];
-    // 4500 MiB available: room for one 3000 MiB job and its cache margin, not for two
-    f.avail_mib = 4500;
-    let c = Ctl {
-        state: State::Freeze {
-            reason: Reason::PriorityRoom { prio: Priority::P1 },
-            job: id("a"),
-            windows: 2,
-        },
-        ..ctl_in(&f, State::Fill)
-    };
-    let (_, acts) = run(&c, &f, Event::JobEnded(id("head")));
-    let thaws: Vec<&Action> = acts
-        .iter()
-        .filter(|x| matches!(x, Action::Thaw { .. }))
-        .collect();
-    // the reverse of the rank (lowest, youngest first): `b` (P3) was frozen last, so it thaws first
-    assert_eq!(thaws, vec![&Action::Thaw { job: id("b") }], "{acts:?}");
-}
-
-#[test]
-fn a_lower_head_or_no_job_thaws() {
-    let mut f = room_facts();
-    f.avail_mib = 25_000;
-    f.running = vec![prio_frozen(
-        job("a", Priority::P5, 1000, 1000, 1000, 10.0),
-        99_000,
-    )];
-    let c = Ctl {
-        state: State::Freeze {
-            reason: Reason::PriorityRoom { prio: Priority::P1 },
-            job: id("a"),
-            windows: 2,
-        },
-        ..room_ctl(&f, Priority::P1)
-    };
-    let (_, a) = run(&c, &f, Event::Window);
-    assert!(
-        !a.iter().any(|x| matches!(x, Action::Thaw { .. })),
-        "the head still waits: {a:?}"
-    );
-    // the hub's head is now an author job: the room is no longer owed
-    let (n, a) = run(&c, &f, Event::Head(head_of(Priority::P3)));
-    assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
-    assert_eq!(n.room, None);
-    // no head at all (`no-job`): the same
-    let (_, a) = run(&c, &f, Event::Head(None));
-    assert!(a.contains(&Action::Thaw { job: id("a") }), "{a:?}");
-}
-
-#[test]
-fn a_serve_restart_keeps_the_frozen_job_and_drops_the_head() {
-    let mut f = room_facts();
-    f.avail_mib = 25_000;
-    f.running = vec![prio_frozen(
-        job("a", Priority::P5, 1000, 1000, 1000, 10.0),
-        99_000,
-    )];
-    let c = Ctl::start(&f);
-    assert_eq!(c.room_head, None, "the head is not stored");
-    assert!(
-        matches!(&c.state, State::Freeze { job, .. } if *job == id("a")),
-        "{:?}",
-        c.state
-    );
-    // the hub sends the head again after the hello: the job stays frozen
-    let (n, a) = run(&c, &f, Event::Head(head_of(Priority::P1)));
-    assert!(!a.iter().any(|x| matches!(x, Action::Thaw { .. })), "{a:?}");
-    assert_eq!(n.room_head, head_of(Priority::P1));
-}
-
-#[test]
-fn the_room_ends_when_the_head_fits_and_unslows_its_jobs() {
-    let mut f = room_facts();
-    let (n, _) = run(&room_ctl(&f, Priority::P1), &f, Event::Window);
-    f.running[0].slowed = true;
-    // another job ended: the head fits now
-    f.avail_mib = 20_000;
-    let (n1, a) = run(&n, &f, Event::JobEnded(id("x")));
-    assert_eq!(pulls(&a), 1, "{a:?}");
-    assert!(a.contains(&Action::Unslow { job: id("a") }), "{a:?}");
-    assert_eq!(n1.room, None);
-    assert!(n1.slowed.is_empty());
-}
-
-/// [D] (the freeze hang of 2026-12-21) The hold of a priority room is its own wait, with the waiting job's priority, not
-/// a busy runner's.
-#[test]
-fn a_priority_rooms_hold_is_its_own_wait_reason() {
-    let r = Reason::PriorityRoom { prio: Priority::P1 };
-    assert_eq!(
-        r.wait_reason(Mode::Away),
-        crate::model::WaitReason::PriorityRoom { prio: 1 }
-    );
 }
 
 /// [D] (audit D9: one store of the freeze count and the cooldown) A restart of `serve` keeps a job's cooldown: it is in
@@ -1968,13 +1428,13 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
         "an IO hold still pulls a light job: {fr:?}"
     );
     let p3 = Priority::P3;
-    assert_eq!(holds_for(&fr, &id("fmt"), p3, &est(100), false), None);
-    assert!(holds_for(&fr, &id("b4"), p3, &est(100), true).is_some());
-    assert!(holds_for(&fr, &id("new"), p3, &no_rows(), false).is_some());
+    assert_eq!(holds_for(&fr, p3, &est(100), false), None);
+    assert!(holds_for(&fr, p3, &est(100), true).is_some());
+    assert!(holds_for(&fr, p3, &no_rows(), false).is_some());
     // a present user is protected from a light job's reads too, and no other hold lets one in
     fr.mode = Mode::Present;
     assert!(!fr.takes_pulls());
-    assert!(holds_for(&fr, &id("fmt"), p3, &est(100), false).is_some());
+    assert!(holds_for(&fr, p3, &est(100), false).is_some());
     fr.mode = Mode::Away;
     fr.state = State::Hold(Reason::Over {
         signal: Signal::MemSomeSystem,
@@ -1982,7 +1442,7 @@ fn the_io_hold_holds_a_new_job_within_its_band_and_never_an_idle_machine() {
         target: 2.0,
     });
     assert!(!fr.takes_pulls());
-    assert!(holds_for(&fr, &id("fmt"), p3, &est(100), false).is_some());
+    assert!(holds_for(&fr, p3, &est(100), false).is_some());
     // no job of ours runs: the IO is someone else's, and the hold would only leave the machine idle
     let mut idle = f.clone();
     idle.running.clear();
@@ -2003,9 +1463,9 @@ fn room_frame(ceiling: u64, margin: u64, free: i64, need: u64) -> StateFrame {
         need_mib: need,
         terms: FreeTerms::default(),
         cache_margin_mib: margin,
-        backfill: None,
         above: None,
         pause_swap_mib: 0,
+        when_empty: None,
     }
 }
 

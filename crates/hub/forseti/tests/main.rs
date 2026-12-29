@@ -13,4 +13,5 @@ mod fetch_keep;
 mod lock_blobs;
 mod mem_basis;
 mod props;
+mod room_props;
 mod sizing;

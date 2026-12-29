@@ -3,8 +3,8 @@
 
 use super::phase::{Class, Held, How, Phase, Refusal, Requeue, Site, Why};
 
-/// When a machine was last heard from, as `HH:MM UTC`.
-fn clock(at: u64) -> String {
+/// The time AT (seconds), as `HH:MM UTC`.
+pub fn clock(at: u64) -> String {
     let day = at % 86_400;
     format!("{:02}:{:02} UTC", day / 3600, day % 3600 / 60)
 }

@@ -51,30 +51,40 @@ pub fn below_floor(need_mib: u64, ceiling_mib: Option<u64>) -> Option<WaitReason
 }
 
 /// Whether in-place job JOB of effective priority PRIO (its spec SPEC), with estimate EST, may start on this machine now:
-/// this machine's `serve` said FRAME last, and PULLING says whether its pull stands. Its controller must be in `fill`, or drain for JOB itself
-/// ([`forseti::control::State::holds`]: a job is never held by its own reservation); the room is the one formula
-/// ([`forseti::control::admit_room`]) on FRAME, so this admission and the frame never disagree; and the job answers the
-/// pull, as a runner's job does. The grant: the cores of its learned parallelism up to the MACHINE_CORES, a cap of the
-/// job's own maximum under the machine's ceiling (which `serve` computes with the machine's `max-job-mib` key), and the
-/// memory its estimate counts.
+/// this machine's `serve` said FRAME last, and PULLING says whether its pull stands. Its controller must not hold it
+/// ([`forseti::control::holds_for`]); ROOM, the room that this machine keeps and the jobs of ours here, must let it start
+/// ([`forseti::room::may_start`], the one rule of a pull too); and the job answers the pull, as a runner's job does. The
+/// grant: the cores of its learned parallelism up to the MACHINE_CORES, a cap of the job's own maximum under the
+/// machine's ceiling (which `serve` computes with the machine's `max-job-mib` key), and the memory its estimate counts.
 pub fn in_place(
     (job, prio): (&forseti::JobId, forseti::Priority),
     spec: &JobSpec,
     est: &KeyEstimate,
     frame: &StateFrame,
+    (room, running): (Option<&forseti::room::Room>, &[forseti::JobId]),
     pulling: bool,
     machine_cores: u32,
 ) -> Result<Grant, WaitReason> {
-    if let Some(reason) = forseti::control::holds_for(frame, job, prio, est, spec.heavy()) {
+    if let Some(reason) = forseti::control::holds_for(frame, prio, est, spec.heavy()) {
         return Err(reason.wait_reason(frame.mode));
     }
     let min = spec.mem_mib.min;
     if let Some(why) = below_floor(min, Some(frame.ceiling_mib)) {
         return Err(why);
     }
-    forseti::control::admit_room(est, min, frame)?;
+    forseti::room::may_start(
+        room,
+        forseti::room::Ask {
+            job,
+            priority: prio,
+            est,
+            min_mib: min,
+            frame,
+            free_mib: frame.free_for_jobs_mib,
+            running,
+        },
+    )?;
     if !pulling {
-        // it fits, but this machine's serve has not asked: it waits for the pull, never for memory
         return Err(WaitReason::NoPull);
     }
     let guard = forseti::ceiling::hard(
@@ -411,9 +421,9 @@ mod tests {
                 ..Default::default()
             },
             cache_margin_mib: 1024,
-            backfill: None,
             above: None,
             pause_swap_mib: 0,
+            when_empty: None,
         }
     }
 
@@ -433,11 +443,13 @@ mod tests {
         pulling: bool,
         cores: u32,
     ) -> Result<Grant, WaitReason> {
+        let room = (None, [].as_slice());
         super::in_place(
             (job, forseti::Priority::P3),
             spec,
             est,
             frame,
+            room,
             pulling,
             cores,
         )
@@ -464,7 +476,10 @@ mod tests {
             windows: 0,
         };
         fr.above = Some(Priority::P3);
-        let start = |prio| super::in_place((&x1, prio), &spec, &est(Some(2000)), &fr, true, 64);
+        let start = |prio| {
+            let kept = (None, [].as_slice());
+            super::in_place((&x1, prio), &spec, &est(Some(2000)), &fr, kept, true, 64)
+        };
         assert!(start(Priority::P2).is_ok());
         assert_eq!(
             start(Priority::P3),
@@ -521,71 +536,42 @@ mod tests {
         );
     }
 
-    // [D] pure (the installed c42, 2026-12-21; backfill approved by the user 2026-12-21): a machine that drains for a
-    // head with a backfill window admits a smaller job that ends before the head's room exists; a job that would
-    // delay the head is held for it
+    // [D] pure: a machine that keeps its room for job X starts X in it and a small job that still fits the empty machine
+    // beside it, and holds a job that would take X's room
     #[test]
-    fn an_in_place_job_backfills_beside_a_held_head() {
+    fn a_job_in_place_asks_the_kept_room() {
+        use forseti::Priority::P3;
+        use forseti::room::{Kept, Room};
         let mut spec = blank_spec("x1");
         spec.mem_mib = forseti::Range {
             min: 1024,
             max: 8192,
         };
-        let x1 = forseti::JobId("x1".into());
-        let mut fr = frame(20_000, 0, 0, 0);
-        fr.state = State::Hold(Reason::Drain {
-            head: forseti::JobId("h".into()),
-        });
-        fr.backfill = Some(forseti::control::Backfill {
-            before_s: 60,
-            spare_mib: 0,
-        });
-        let short = KeyEstimate {
-            wall_p95_s: Some(30.0),
-            ..est(Some(2000))
-        };
-        assert!(in_place(&x1, &spec, &short, &fr, true, 64).is_ok());
-        let long = KeyEstimate {
-            wall_p95_s: Some(600.0),
-            ..est(Some(2000))
-        };
-        assert!(matches!(
-            in_place(&x1, &spec, &long, &fr, true, 64),
-            Err(WaitReason::HeadProtection(_))
-        ));
-    }
-
-    // [D] pure (the c42 gate, 2026-12-20: its job waited on "local: room is kept for job X", X itself): a machine that
-    // drains for head X keeps the room for X, and X is judged by the room and the pull, never held by its own
-    // reservation; another job is held by it
-    #[test]
-    fn a_job_is_never_held_by_its_own_reservation() {
-        let mut spec = blank_spec("x1");
-        spec.mem_mib = forseti::Range {
-            min: 1024,
-            max: 8192,
-        };
-        let e = est(Some(2000));
         let (x1, x2) = (forseti::JobId("x1".into()), forseti::JobId("x2".into()));
-        let mut draining = frame(20_000, 0, 0, 0);
-        draining.state = State::Hold(Reason::Drain { head: x1.clone() });
-        assert!(
-            in_place(&x1, &spec, &e, &draining, true, 64).is_ok(),
-            "the head starts in the room kept for it"
-        );
-        let mut full = frame(1000, 0, 0, 0);
-        full.state = draining.state.clone();
-        assert!(
-            matches!(
-                in_place(&x1, &spec, &e, &full, true, 64),
-                Err(WaitReason::NoRoom { .. })
-            ),
-            "with no room yet the head waits for room, not for itself"
-        );
+        let mut fr = frame(20_000, 0, 0, 0);
+        fr.when_empty = Some(forseti::control::WhenEmpty {
+            free_mib: 20_000,
+            settled: false,
+        });
+        let room = Room {
+            kept: Some(Kept {
+                job: x1.clone(),
+                priority: P3,
+                claim: forseti::control::claim(&est(Some(13_000)), 1024, &fr),
+                since_s: 0,
+                beside: vec![],
+            }),
+            passed: Default::default(),
+        };
+        let start = |job, p95| {
+            let kept = (Some(&room), [].as_slice());
+            super::in_place((job, P3), &spec, &est(Some(p95)), &fr, kept, true, 64)
+        };
+        assert!(start(&x1, 13_000).is_ok(), "the job starts in its own room");
+        assert!(start(&x2, 2000).is_ok(), "both fit the empty machine");
         assert_eq!(
-            in_place(&x2, &spec, &e, &draining, true, 64),
-            Err(WaitReason::HeadProtection(x1)),
-            "another job waits for the head"
+            start(&x2, 6000),
+            Err(WaitReason::HeadProtection(x1.clone()))
         );
     }
 

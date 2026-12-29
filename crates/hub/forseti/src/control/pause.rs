@@ -73,7 +73,7 @@ impl Cx<'_> {
     /// Let one job that was frozen for a pressure of the machine go on, the most important one first: with PRESSURE_UNDER
     /// (every hold target is under) and the memory for it on a machine with a user, with the memory for it on any other,
     /// and with a calm disk after a freeze for the disk. A job that is alone, one that another can wait for and one at
-    /// `freeze-max` go on whatever the machine says (a priority-frozen job thaws by [`Cx::prio_thaw`]).
+    /// `freeze-max` go on whatever the machine says.
     pub(super) fn thaw(&self, n: &mut Ctl, acts: &mut Vec<Action>, pressure_under: bool) -> bool {
         let f = self.f;
         let away = self.mode == Mode::Away;
@@ -90,7 +90,7 @@ impl Cx<'_> {
                 self.disk_done(n, j)
             } else if away {
                 // the first that finds no room keeps it from the less important ones
-                let fits = !refused && free > need as i64 && !self.room_first(n, j, acts);
+                let fits = !refused && free > need as i64;
                 refused |= !fits;
                 fits
             } else {
@@ -154,31 +154,6 @@ impl Cx<'_> {
         io < d.under || (windows >= u64::from(d.look) && io > at - d.fall)
     }
 
-    /// Whether the room that is free now is kept for a head that is more important than the paused job J: the priority room
-    /// is made for it, or the jobs that run can still give what it lacks.
-    fn room_first(&self, n: &Ctl, j: &Running, acts: &[Action]) -> bool {
-        if n.room.as_ref().is_some_and(|r| r.prio > j.priority) {
-            return true;
-        }
-        let Some(h) = n
-            .room_head
-            .filter(|h| h.takes_room() && h.prio > j.priority && self.f.swap_free_mib > 0)
-        else {
-            return false;
-        };
-        let lack = self.lack(&h);
-        let give: u64 = rank::room(self.f, &self.k, h.prio, &freeze::cooling(self.f, acts))
-            .iter()
-            .map(|r| r.need_mib)
-            .sum();
-        lack > 0 && give >= lack.unsigned_abs()
-    }
-
-    /// What the head H lacks here, MiB.
-    pub(super) fn lack(&self, h: &super::RoomHead) -> i64 {
-        (h.need_mib + self.k.margin(h.need_mib)) as i64 - super::free_for_jobs(self.f, self.s).0
-    }
-
     /// The shortage of a machine with no user at it: freeze the first job of the rank that a freeze can help, and look at
     /// its effect in the next window; while free for jobs rises, or a paused job has memory whose reclaim did not begin at
     /// this shortage, no other job is acted on. False: no freeze can help, so a job must end.
@@ -216,7 +191,6 @@ impl Cx<'_> {
         acts.push(Action::Freeze {
             job: r.job.clone(),
             reclaim_mib: lack.min(STEP_MIB).min(r.need_mib),
-            for_prio: None,
             disk_mbs: None,
         });
         n.state = State::Freeze {
@@ -297,7 +271,6 @@ impl Cx<'_> {
         acts.push(Action::Freeze {
             job: job.clone(),
             reclaim_mib: 0,
-            for_prio: None,
             disk_mbs: most.map(|(_, mbs)| mbs.round() as u64),
         });
         n.state = State::Freeze {
@@ -330,17 +303,9 @@ impl Cx<'_> {
     }
 
     /// The start beside a job that is frozen for memory, on a machine with no user at it: only a job of a higher priority,
-    /// by the usual start rule. The frame says over which priority, and a pull goes out when the hub's head is over it.
+    /// by the usual start rule. The frame says over which priority, and the hub gives only such a job to the pull.
     pub(super) fn start_above(&self, n: &mut Ctl, acts: &mut Vec<Action>) {
-        let room = matches!(
-            &n.state,
-            State::Freeze {
-                reason: Reason::PriorityRoom { .. },
-                ..
-            }
-        );
         if self.mode != Mode::Away
-            || room
             || !matches!(n.state, State::Freeze { .. })
             || n.settle_until_ms.is_some()
         {
@@ -350,22 +315,11 @@ impl Cx<'_> {
             return;
         };
         n.above = Some(above);
-        if n.room_head.is_some_and(|h| h.prio > above)
-            && let Some(cand) = self.cand().0
+        if let Some(cand) = self.cand()
             && self.fit(cand).is_ok()
         {
             self.pull(n, acts, cand);
         }
-    }
-
-    /// Whether the priority room may open for a head of PRIO while the state is a freeze: only beside jobs frozen for
-    /// memory that are less important than the head.
-    pub(super) fn over_paused(&self, n: &Ctl, prio: crate::model::Priority) -> bool {
-        matches!(n.state, State::Freeze { .. })
-            && self
-                .paused(&[])
-                .last()
-                .is_some_and(|first| prio > first.priority)
     }
 
     /// The reclaim of the paused jobs, one step on each event: while free for jobs is under the cache margin, and once
@@ -374,9 +328,9 @@ impl Cx<'_> {
     pub(super) fn push_more(&self, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
         let f = self.f;
         let paused = self.paused(acts);
-        let froze = acts.iter().any(
-            |a| matches!(a, Action::Freeze { for_prio: None, reclaim_mib, .. } if *reclaim_mib > 0),
-        );
+        let froze = acts
+            .iter()
+            .any(|a| matches!(a, Action::Freeze { reclaim_mib, .. } if *reclaim_mib > 0));
         if froze {
             return;
         }

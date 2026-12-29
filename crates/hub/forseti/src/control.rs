@@ -45,15 +45,10 @@ pub enum Reason {
     },
     /// A job with no rows started less than a window ago.
     Settle,
-    /// The hub chose this runner to drain for its head job.
-    Drain { head: JobId },
     /// A change of mode or role, or a start: one window of Hold.
     ModeChange,
     /// The work slice had a contention OOM.
     ContentionOom,
-    /// A job of priority PRIO waits for room here, and the controller makes it room from running jobs of a lower priority
-    /// (the priority-room design, 2026-12-20): it slows, then freezes them; it never kills for priority.
-    PriorityRoom { prio: Priority },
     /// JOB is frozen here for memory: it goes on before a job of an equal or a lower priority starts.
     PausedFirst { job: JobId },
 }
@@ -86,14 +81,10 @@ impl Reason {
                 used_mib: *used_mib,
                 ceiling_mib: *ceiling_mib,
             },
-            Reason::Drain { head } => WaitReason::HeadProtection(head.clone()),
             Reason::Settle => WaitReason::Gap {
                 secs: WINDOW_MS / 1000,
             },
             Reason::ModeChange | Reason::ContentionOom => WaitReason::Busy,
-            Reason::PriorityRoom { prio } => WaitReason::PriorityRoom {
-                prio: prio.number(),
-            },
             Reason::PausedFirst { job } => WaitReason::PausedFirst(job.clone()),
         }
     }
@@ -123,13 +114,11 @@ pub enum State {
 }
 
 impl State {
-    /// The reason that holds JOB off this machine in this state, if one does: every state but `Fill` holds a job by its
-    /// reason, except the drain for JOB itself (a machine that drains for a head keeps the room for that head; the head
-    /// is judged by the room, never held by its own reservation).
-    pub fn holds(&self, job: &JobId) -> Option<Reason> {
+    /// The reason that holds a job off this machine in this state, if one does: every state but `Fill` holds a job by
+    /// its reason.
+    pub fn holds(&self) -> Option<Reason> {
         match self {
             State::Fill => None,
-            State::Hold(Reason::Drain { head }) if head == job => None,
             State::Hold(reason)
             | State::Slow { reason, .. }
             | State::Shed { reason, .. }
@@ -159,11 +148,11 @@ pub struct Ctl {
     pub refused: Vec<JobId>,
     /// The last frame sent: a frame goes out only when it differs.
     pub sent: Option<StateFrame>,
-    /// The head that waits for room here, from the hub's last `job waiting` (`Event::Head`); not stored: after a restart
-    /// the hub sends it again (the priority-room design, 7).
-    pub room_head: Option<RoomHead>,
-    /// The room the controller makes for that head; none: it makes none now.
-    pub room: Option<RoomAct>,
+    /// Since when no job of ours is here, ms; none: one is. A whole window of it makes the machine settled
+    /// ([`WhenEmpty::settled`]).
+    pub empty_since_ms: Option<u64>,
+    /// The last figure with no job of ours that was made while one was here, for the log of the settled figure.
+    pub with_jobs_mib: Option<i64>,
     /// While a job is frozen for memory and the start rule lets a job in: the priority that a job must be over to start
     /// ([`StateFrame::above`]).
     pub above: Option<Priority>,
@@ -199,34 +188,6 @@ pub struct PauseLook {
     pub pushing: bool,
 }
 
-/// What the controller does for a head that waits for room: the head's priority and when it acted last (the next stage
-/// waits one window). The jobs it slowed are `Ctl::slowed` (a room starts only in a state with none slowed, and a
-/// pressure ends it): they are unslowed when the room is made or the head goes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct RoomAct {
-    pub prio: Priority,
-    pub acted_ms: u64,
-    /// The free for jobs when it acted, MiB: what a freeze truly freed is the rise from it (the user's choice A,
-    /// 2026-12-21), never the frozen jobs' need on paper.
-    pub free_mib: i64,
-}
-
-/// The head of the hub's queue that waits for room on this runner: its priority and its `mem_p95`, MiB (the hub's
-/// `job waiting` frame).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RoomHead {
-    pub prio: Priority,
-    pub need_mib: u64,
-}
-
-impl RoomHead {
-    /// Whether a head of this priority may take room from running jobs: only `urgent` (P1) and `gate` (P2) heads (the
-    /// user, 2026-12-20).
-    pub fn takes_room(&self) -> bool {
-        self.prio >= Priority::P2
-    }
-}
-
 /// A running job as the controller sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Running {
@@ -244,8 +205,6 @@ pub struct Running {
     pub acted: u32,
     pub slowed: bool,
     pub frozen_since_ms: Option<u64>,
-    /// The freeze was for a waiting head of this priority (a priority freeze); none: a freeze for pressure, or no freeze.
-    pub frozen_for: Option<Priority>,
     pub tokens: u32,
     /// How many times it was frozen (its record's count, the one store: `serve` fills it from the job's record).
     pub freezes: u32,
@@ -265,6 +224,8 @@ pub struct Running {
     pub shares_lock: bool,
     /// The user paused it: it stands still already, and only the user lets it go on.
     pub held: bool,
+    /// The memory that a look measured for it, MiB; 0: none read it yet, or this platform measures no job.
+    pub read_mib: u64,
 }
 
 impl Running {
@@ -273,16 +234,14 @@ impl Running {
         self.frozen_since_ms.is_none() && !self.held
     }
 
-    /// The controller froze it for a pressure of the machine's memory (not of its disk, and not for a waiting job).
+    /// The controller froze it for a pressure of the machine's memory, not of its disk.
     pub fn paused_for_memory(&self) -> bool {
-        self.frozen_since_ms.is_some() && self.frozen_for.is_none() && !self.paused_for_disk()
+        self.frozen_since_ms.is_some() && !self.paused_for_disk()
     }
 
     /// The controller froze it for the pressure of the machine's disk.
     pub fn paused_for_disk(&self) -> bool {
-        self.frozen_since_ms.is_some()
-            && self.frozen_for.is_none()
-            && self.frozen_signal == Some(Signal::IoFullSystem)
+        self.frozen_since_ms.is_some() && self.frozen_signal == Some(Signal::IoFullSystem)
     }
 }
 
@@ -307,15 +266,6 @@ pub struct Next {
     pub min_mib: u64,
 }
 
-/// The head of the hub's queue, which waited `head-wait`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Head {
-    pub job: JobId,
-    pub est: KeyEstimate,
-    /// The hub chose this runner to drain for the head.
-    pub drain_here: bool,
-}
-
 /// Everything `step` reads of the machine, from one look.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Facts {
@@ -332,9 +282,10 @@ pub struct Facts {
     pub pressure: Pressure,
     pub running: Vec<Running>,
     pub next: Option<Next>,
-    pub head: Option<Head>,
-    /// A job waits in the hub for this runner.
+    /// The hub says that a job waits which this runner could take (`job-waiting`).
     pub waiting: bool,
+    /// A job that the hub offered here and that the runner refused waits.
+    pub refused: bool,
     /// False: no pressure file can be read; the controller runs on the estimates alone (5.9).
     pub psi: bool,
 }
@@ -362,9 +313,6 @@ pub enum Event {
     SettleDone,
     ReRead,
     JobWaiting,
-    /// The hub's head that waits for room here changed (`job waiting` with its priority and need; none: `no-job`, or a
-    /// `job waiting` with no head).
-    Head(Option<RoomHead>),
     Presence(Mode),
     Role(MachineRole),
     Settings,
@@ -401,8 +349,6 @@ pub enum Action {
     Freeze {
         job: JobId,
         reclaim_mib: u64,
-        /// A priority freeze: for a waiting head of this priority; none: a freeze for pressure.
-        for_prio: Option<Priority>,
         /// A freeze for the disk: the disk work of the job then, MB/s; none: another freeze, or it was not measured.
         disk_mbs: Option<u64>,
     },
@@ -431,6 +377,12 @@ pub enum Action {
         total: u32,
     },
     Send(StateFrame),
+    /// The machine became settled: the figure it had with no job of ours while jobs ran, and the one it has now. For the
+    /// log only: it measures the error of the figure.
+    Settled {
+        with_jobs_mib: i64,
+        free_mib: i64,
+    },
 }
 
 /// The terms of `free for jobs`.
@@ -456,10 +408,6 @@ pub struct StateFrame {
     /// ([`fits`]).
     #[serde(default = "default_cache_margin")]
     pub cache_margin_mib: u64,
-    /// While the runner drains for a head that does not fit: the backfill window ([`backfill_window`]); none: no job but
-    /// the head may start.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backfill: Option<Backfill>,
     /// While a job is frozen here for memory: only a job of a strictly higher priority than this one may start beside it;
     /// none: no job may, or none is frozen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -468,75 +416,28 @@ pub struct StateFrame {
     /// usual need, not with its `mem_p95` ([`KeyEstimate::counted_mib`]). 0: this machine freezes no job for memory.
     #[serde(default)]
     pub pause_swap_mib: u64,
+    /// What the runner would have for jobs with none of ours on it, from this look; none: a frame that says none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when_empty: Option<WhenEmpty>,
 }
 
-/// The backfill window of a runner that drains for a head (the allocator design, 5.2; approved by the user 2026-12-21).
-/// By the running jobs' wall estimates, the head's room exists in `before_s` seconds, and then `spare_mib` more than it
-/// needs. A smaller job may start beside the held head when it ends before then (its `wall_p95 <= before_s`) or its room
-/// is spare then (its estimate `<= spare_mib`), so it never delays the head.
+/// What a runner would have for jobs with none of ours on it: the hub reads it to know whether a job can ever start
+/// there ([`crate::room`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Backfill {
-    pub before_s: u64,
-    pub spare_mib: u64,
+pub struct WhenEmpty {
+    /// `free memory - floor - reserve + the memory that a look measured for each job there`, MiB.
+    pub free_mib: i64,
+    /// No job was there for a whole window.
+    pub settled: bool,
 }
 
-/// The backfill window of the head with estimate HEAD on the machine of F, with FREE MiB free for jobs now: walk the
-/// running jobs by the time they end by estimate (`wall_p95 − elapsed`; a job with no `wall_p95` never counts), adding
-/// the room each gives back (its need and its owed growth), until the head fits ([`fits`]' need). None: the head does
-/// not fit even when they all end, so no time bounds a backfill.
-pub fn backfill_window(
-    f: &Facts,
-    s: &SizingSettings,
-    head: &KeyEstimate,
-    free: i64,
-) -> Option<Backfill> {
-    let k = Knobs::of(s);
-    let e = est_mib(head, f);
-    let need = (e + k.margin(e)) as i64;
-    // each job's end by estimate and the room it gives back: its need and the owed growth it counts
-    let mut ends: Vec<(f64, i64)> = f
-        .running
-        .iter()
-        .filter_map(|r| {
-            let w = r.est.wall_p95_s?;
-            let owed = owed_of(r, f, k.owed_share);
-            Some(((w - r.elapsed_s).max(0.0), (r.need_mib + owed) as i64))
-        })
-        .collect();
-    ends.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut room = free;
-    for (left_s, back) in ends {
-        room += back;
-        if room > need {
-            return Some(Backfill {
-                before_s: left_s.floor() as u64,
-                spare_mib: (room - need - 1) as u64,
-            });
-        }
-    }
-    None
-}
-
-/// Whether a job with estimate EST may start beside the head a runner drains for, by that runner's FRAME: the frame
-/// has a backfill window, the job has a memory and a wall estimate (a job with none never backfills), and it ends
-/// before the head's room exists or its room is spare then. The room now is the one formula's, judged apart.
-pub fn may_backfill(est: &KeyEstimate, frame: &StateFrame) -> bool {
-    let mem = est.counted_mib(frame.pause_swap_mib);
-    let (Some(b), Some(mem), Some(wall)) = (frame.backfill, mem, est.wall_p95_s) else {
-        return false;
-    };
-    wall <= b.before_s as f64 || mem <= b.spare_mib
-}
-
-/// The reason FRAME's state holds JOB, of priority PRIO with estimate EST, off its machine: [`State::holds`], except that
-/// a job that may backfill ([`may_backfill`]) is not held by the drain for another head, and a light job (not HEAVY) with a
-/// memory estimate is not held by the disk's pressure on a machine no user sits at ([`StateFrame::lets_light`]). One with no
-/// estimate is held: the settle that guards such a start runs in `fill` only. While a job is frozen for memory and the
-/// start rule lets a job in ([`StateFrame::above`]), a job of a higher priority is not held, and any other waits for the
-/// frozen one.
+/// The reason FRAME's state holds a job, of priority PRIO with estimate EST, off its machine: [`State::holds`], except
+/// that a light job (not HEAVY) with a memory estimate is not held by the disk's pressure on a machine no user sits at
+/// ([`StateFrame::lets_light`]). One with no estimate is held: the settle that guards such a start runs in `fill` only.
+/// While a job is frozen for memory and the start rule lets a job in ([`StateFrame::above`]), a job of a higher priority
+/// is not held, and any other waits for the frozen one.
 pub fn holds_for(
     frame: &StateFrame,
-    job: &JobId,
     prio: Priority,
     est: &KeyEstimate,
     heavy: bool,
@@ -546,8 +447,7 @@ pub fn holds_for(
             job: paused.clone(),
         });
     }
-    match frame.state.holds(job) {
-        Some(Reason::Drain { .. }) if may_backfill(est, frame) => None,
+    match frame.state.holds() {
         Some(_) if !heavy && est.mem_p95_mib.is_some() && frame.lets_light() => None,
         other => other,
     }
@@ -599,14 +499,12 @@ impl StateFrame {
         }
     }
 
-    /// Whether the runner that said this frame may pull a job: in `fill`, while it drains with a backfill window, while a
-    /// job is frozen for memory and a more important one may start beside it, or while the disk's pressure holds it and
-    /// lets light jobs in. The runner's pull and the hub's standing pull read this one rule; which job a pull gets is
-    /// [`holds_for`]'s.
+    /// Whether the runner that said this frame may pull a job: in `fill`, while a job is frozen for memory and a more
+    /// important one may start beside it, or while the disk's pressure holds it and lets light jobs in. The runner's pull
+    /// and the hub's standing pull read this one rule; which job a pull gets is [`holds_for`]'s.
     pub fn takes_pulls(&self) -> bool {
         match &self.state {
             State::Fill => true,
-            State::Hold(Reason::Drain { .. }) => self.backfill.is_some(),
             State::Freeze { .. } => self.above.is_some() || self.lets_light(),
             _ => self.lets_light(),
         }
@@ -707,6 +605,27 @@ fn start_need(est_mib: u64, cache_margin_mib: u64) -> u64 {
     est_mib + est_mib.div_ceil(10).max(cache_margin_mib)
 }
 
+/// What a job takes of a runner: its estimate and what its start asks for (the estimate with its cache margin).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Claim {
+    pub est_mib: u64,
+    pub need_mib: u64,
+}
+
+/// The [`Claim`] of a job with estimate EST, which declares at least MIN_MIB, on the runner that said FRAME.
+pub fn claim(est: &KeyEstimate, min_mib: u64, frame: &StateFrame) -> Claim {
+    let mode = if frame.role == MachineRole::Dedicated {
+        Mode::Away
+    } else {
+        frame.mode
+    };
+    let e = est_in(est, mode, frame.ceiling_mib, frame.pause_swap_mib).max(min_mib);
+    Claim {
+        est_mib: e,
+        need_mib: start_need(e, frame.cache_margin_mib),
+    }
+}
+
 /// The one room formula (the manager's call, 2026-12-20): whether a job with estimate EST, which declares at least
 /// MIN_MIB, fits a runner whose controller said FRAME, when FREE_MIB MiB are free for jobs: the memory terms of the start
 /// rule (5.3.3, rules 2 and 3 and the ceiling). The controller's start rule, the runner's admission ([`admit_room`]) and
@@ -792,10 +711,9 @@ fn growth_left(r: &Running, f: &Facts) -> u64 {
     top.saturating_sub(seen)
 }
 
-/// The growth R owes now: none while it is frozen for a pressure of the machine (it cannot grow, and its thaw asks for
-/// its growth again).
+/// The growth R owes now: none while it is frozen (it cannot grow, and its thaw asks for its growth again).
 fn growth_of(r: &Running, f: &Facts) -> u64 {
-    if r.frozen_since_ms.is_some() && r.frozen_for.is_none() {
+    if r.frozen_since_ms.is_some() {
         return 0;
     }
     growth_left(r, f)
@@ -808,11 +726,6 @@ fn back_of(r: &Running) -> u64 {
     } else {
         0
     }
-}
-
-/// R's part of [`owed`], with OWED_SHARE.
-fn owed_of(r: &Running, f: &Facts, owed_share: f64) -> u64 {
-    (growth_of(r, f) as f64 * owed_share) as u64 + back_of(r)
 }
 
 /// `avail − floor − reserve(role, mode) − owed`, with its terms. On a dedicated machine the floor term is 0: the start
@@ -874,8 +787,8 @@ impl Ctl {
             unended: vec![],
             refused: vec![],
             sent: None,
-            room_head: None,
-            room: None,
+            empty_since_ms: f.running.is_empty().then_some(f.now_ms),
+            with_jobs_mib: None,
             above: None,
             disk_windows: 0,
             disk_work: Default::default(),

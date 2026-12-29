@@ -8,8 +8,8 @@ use crate::model::{JobId, WaitReason};
 use crate::sizing::SizingSettings;
 
 use super::{
-    Action, Ctl, Event, Facts, KeyEstimate, Knobs, Reason, RoomAct, Signal, StageTargets, State,
-    StateFrame, Targets, WINDOW_MS, est_mib, free_for_jobs, freeze, mode_of, rank,
+    Action, Ctl, Event, Facts, KeyEstimate, Knobs, Reason, Signal, StageTargets, State, StateFrame,
+    Targets, WINDOW_MS, WhenEmpty, est_mib, free_for_jobs, freeze, mode_of, rank,
 };
 use crate::ceiling::Mode;
 
@@ -37,6 +37,10 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
         let cools = |r: &super::Running| r.job == *j && r.cool_until_ms > f.now_ms;
         f.running.iter().any(cools)
     });
+    n.empty_since_ms = f
+        .running
+        .is_empty()
+        .then(|| n.empty_since_ms.unwrap_or(f.now_ms));
     if matches!(e, Event::ReRead) {
         n.reread_at_ms = None;
     }
@@ -53,8 +57,8 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
         }
         Event::FreezeFailed(j) => {
             // the platform refused the freeze (`serve` wrote no record of it): the job cools down as after a thaw (its
-            // record's, written by `serve` on the `Cool`), so the room's next stage takes another candidate, and no
-            // state names it frozen (`keep_freeze_state`)
+            // record's, written by `serve` on the `Cool`), so the next stage takes another candidate, and no state names
+            // it frozen (`keep_freeze_state`)
             acts.push(freeze::cool(f, j));
             if !n.refused.contains(j) {
                 n.refused.push(j.clone());
@@ -83,11 +87,6 @@ pub fn step(c: &Ctl, f: &Facts, e: &Event, t: &Targets, s: &SizingSettings) -> (
             if !n.slowed.contains(j) {
                 n.slowed.push(j.clone());
             }
-        }
-        Event::Head(h) => {
-            // the hub's head that waits for room here: its one writer (the priority-room design, 6)
-            n.room_head = *h;
-            cx.evaluate(c, &mut n, &mut acts, window);
         }
         _ => cx.evaluate(c, &mut n, &mut acts, window),
     }
@@ -118,29 +117,6 @@ pub(super) fn after(n: &Ctl, reason: Reason) -> State {
         State::Hold(reason)
     } else {
         State::Slow { reason, windows: 0 }
-    }
-}
-
-/// The priority room ends: the jobs it slowed are unslowed, and a state of the room opens to the start rule (`Hold`); a
-/// job it froze stays frozen until its thaw ([`Cx::prio_thaw`]).
-fn end_room(n: &mut Ctl, acts: &mut Vec<Action>) {
-    let had = n.room.take().is_some();
-    if had {
-        while let Some(j) = n.slowed.pop() {
-            acts.push(Action::Unslow { job: j });
-        }
-    }
-    if let State::Slow {
-        reason: reason @ Reason::PriorityRoom { .. },
-        ..
-    }
-    | State::Freeze {
-        reason: reason @ Reason::PriorityRoom { .. },
-        ..
-    } = &n.state
-        && (had || n.slowed.is_empty())
-    {
-        n.state = State::Hold(reason.clone());
     }
 }
 
@@ -280,76 +256,14 @@ impl Cx<'_> {
         }
     }
 
-    /// The thaws of priority-frozen jobs (the priority-room design, 5): a job frozen longer than `freeze-max` thaws
-    /// whatever the memory (priority never kills); a job whose head no longer waits (no head, a head that takes no room
-    /// or one of a lower priority than the freeze's) thaws in the reverse of the rank while the thaw rule holds. Each
-    /// thaw starts the job's cooldown.
-    fn prio_thaw(&self, n: &mut Ctl, acts: &mut Vec<Action>, pressure_under: bool) -> bool {
-        let f = self.f;
-        let owed = |j: &super::Running| {
-            n.room_head
-                .is_some_and(|h| h.takes_room() && j.frozen_for.is_some_and(|p| h.prio >= p))
-        };
-        let list = rank::thaw_order(f);
-        let mut thawed: Vec<JobId> = list
-            .iter()
-            .filter(|j| freeze::past_max(j, f.now_ms, &self.k))
-            .map(|j| j.job.clone())
-            .collect();
-        let mut left = f.avail_mib;
-        let rest: Vec<&super::Running> = list
-            .iter()
-            .copied()
-            .filter(|j| !thawed.contains(&j.job) && !owed(j))
-            .collect();
-        for j in rest {
-            if !pressure_under || left <= freeze::thaw_need(j, f, &self.k) {
-                break;
-            }
-            left = left.saturating_sub(freeze::takes(j, f));
-            thawed.push(j.job.clone());
-        }
-        if thawed.is_empty() {
-            return false;
-        }
-        for j in &thawed {
-            acts.push(Action::Thaw { job: j.clone() });
-            acts.push(freeze::cool(f, j));
-        }
-        if let State::Freeze { reason, job, .. } = n.state.clone()
-            && thawed.contains(&job)
-        {
-            n.state = match f
-                .running
-                .iter()
-                .find(|r| r.frozen_since_ms.is_some() && !thawed.contains(&r.job))
-            {
-                Some(o) => State::Freeze {
-                    reason,
-                    job: o.job.clone(),
-                    windows: 0,
-                },
-                None => after(n, reason),
-            };
-        }
-        n.under_windows = 0;
-        true
+    /// The job the start rule judges: the next job.
+    pub(super) fn cand(&self) -> Option<&KeyEstimate> {
+        self.f.next.as_ref().map(|x| &x.est)
     }
 
-    /// The job the start rule judges (the draining head, else the next job) and, under a drain, the head's id.
-    pub(super) fn cand(&self) -> (Option<&KeyEstimate>, Option<JobId>) {
-        match &self.f.head {
-            Some(h) if h.drain_here => (Some(&h.est), Some(h.job.clone())),
-            _ => (self.f.next.as_ref().map(|x| &x.est), None),
-        }
-    }
-
-    /// The `mem.min` of the job the start rule judges: the next job's (a draining head is judged by its estimate).
+    /// The `mem.min` of the job the start rule judges.
     fn cand_min(&self) -> u64 {
-        match &self.f.head {
-            Some(h) if h.drain_here => 0,
-            _ => self.f.next.as_ref().map_or(0, |x| x.min_mib),
-        }
+        self.f.next.as_ref().map_or(0, |x| x.min_mib)
     }
 
     /// Whether a job with estimate CAND fits now (5.3.3, rules 2 and 3 and the ceiling); Err: why it does not.
@@ -379,13 +293,6 @@ impl Cx<'_> {
     /// The state frame of this look in STATE.
     fn frame_of(&self, state: State) -> StateFrame {
         let (free, terms) = free_for_jobs(self.f, self.s);
-        // a drain for a head that does not fit says its backfill window (5.2, approved by the user 2026-12-21)
-        let backfill = match (&state, &self.f.head) {
-            (State::Hold(Reason::Drain { .. }), Some(h)) if h.drain_here => {
-                super::backfill_window(self.f, self.s, &h.est, free)
-            }
-            _ => None,
-        };
         StateFrame {
             state,
             free_for_jobs_mib: free,
@@ -395,138 +302,10 @@ impl Cx<'_> {
             need_mib: self.f.running.iter().map(|r| r.need_mib).sum(),
             terms,
             cache_margin_mib: self.k.cache_margin_mib,
-            backfill,
             above: None,
             pause_swap_mib: super::pause_swap_mib(self.f),
+            when_empty: None,
         }
-    }
-
-    /// The priority room (the priority-room design, 3 and 4): for an urgent or gate head that waits for room here, on a
-    /// machine with swap, when the start rule fails only on room and the candidates can free what the head lacks
-    /// (rule 3), slow the first candidate; one window later, when the head still does not fit, freeze candidates in rank
-    /// order until their need covers what it lacks. Never a kill. The room ends (its slowed jobs unslowed) when the head
-    /// fits, goes, takes no room or can no longer be helped. True: the room acted or waits for its next stage.
-    fn room(&self, n: &mut Ctl, acts: &mut Vec<Action>) -> bool {
-        let f = self.f;
-        let room_state = matches!(
-            &n.state,
-            State::Slow {
-                reason: Reason::PriorityRoom { .. },
-                ..
-            } | State::Freeze {
-                reason: Reason::PriorityRoom { .. },
-                ..
-            }
-        );
-        // a job frozen for memory leaves the machine open for a more important head only
-        let beside = n.room_head.is_some_and(|h| self.over_paused(n, h.prio));
-        if !room_state && !beside && !matches!(n.state, State::Fill | State::Hold(_)) {
-            return false;
-        }
-        let Some(h) = n
-            .room_head
-            .filter(|h| h.takes_room() && f.swap_free_mib > 0)
-        else {
-            end_room(n, acts);
-            return false;
-        };
-        // the head is judged by its need; a job offered (or a draining head) is judged by the start rule too. A runner
-        // hears the head in `job-waiting` with no offer of it: the head alone opens the room
-        let free = self.frame_of(State::Fill).free_for_jobs_mib;
-        let fits = self.cand().0.is_some_and(|c| self.fit(c).is_ok());
-        let lack = self.lack(&h);
-        if fits || lack <= 0 || n.room.as_ref().is_some_and(|r| r.prio != h.prio) {
-            // the head fits, or only the ceiling stops it (a freeze frees no room the ceiling counts), or another head
-            end_room(n, acts);
-            return false;
-        }
-        let skip = freeze::cooling(f, acts);
-        let cands = rank::room(f, &self.k, h.prio, &skip);
-        let sum: u64 = cands.iter().map(|r| r.need_mib).sum();
-        let lack = lack.unsigned_abs();
-        let prio = h.prio;
-        let Some(act) = n.room.clone() else {
-            // the start: in a state with no slowed job, and only when the candidates can free what the head lacks
-            if sum < lack || !n.slowed.is_empty() || room_state {
-                return false;
-            }
-            let Some(r) = cands.iter().find(|r| !r.slowed) else {
-                return false;
-            };
-            acts.push(Action::Slow { job: r.job.clone() });
-            n.slowed.push(r.job.clone());
-            n.state = State::Slow {
-                reason: Reason::PriorityRoom { prio },
-                windows: 0,
-            };
-            n.room = Some(RoomAct {
-                prio,
-                acted_ms: f.now_ms,
-                free_mib: free,
-            });
-            return true;
-        };
-        if f.now_ms < act.acted_ms + WINDOW_MS {
-            // one window between the stages: the last one's effect is not read yet
-            return true;
-        }
-        // what a freeze truly freed is the rise of free for jobs since the room acted, never its jobs' need on paper
-        // (choice A, the user 2026-12-21): none in one window (no swap taken, its reclaim moved nothing) and the room
-        // thaws its frozen jobs and ends at once, rather than hold the machine until `freeze-max`
-        let frozen: Vec<JobId> = f
-            .running
-            .iter()
-            .filter(|r| r.frozen_since_ms.is_some() && r.frozen_for == Some(prio))
-            .map(|r| r.job.clone())
-            .collect();
-        if !frozen.is_empty() && free <= act.free_mib {
-            for j in frozen {
-                acts.push(Action::Thaw { job: j.clone() });
-                acts.push(freeze::cool(f, &j));
-            }
-            end_room(n, acts);
-            return false;
-        }
-        if sum < lack {
-            // nothing more can free what it lacks: a room that froze a job waits for its memory, or for the head to go
-            // (its frozen jobs thaw then); a room that only slowed ends
-            let froze = f
-                .running
-                .iter()
-                .any(|r| r.frozen_since_ms.is_some() && r.frozen_for == Some(prio));
-            if !froze {
-                end_room(n, acts);
-            }
-            return froze;
-        }
-        let mut got = 0;
-        let mut first = None;
-        for r in cands {
-            if got >= lack {
-                break;
-            }
-            acts.push(Action::Freeze {
-                job: r.job.clone(),
-                reclaim_mib: r.need_mib,
-                for_prio: Some(prio),
-                disk_mbs: None,
-            });
-            got += r.need_mib;
-            first.get_or_insert_with(|| r.job.clone());
-        }
-        if let Some(job) = first {
-            n.state = State::Freeze {
-                reason: Reason::PriorityRoom { prio },
-                job,
-                windows: 0,
-            };
-        }
-        n.room = Some(RoomAct {
-            prio,
-            acted_ms: f.now_ms,
-            free_mib: free,
-        });
-        true
     }
 
     /// An event that is not a change of mode: C is the state before it, N the state being made.
@@ -534,17 +313,11 @@ impl Cx<'_> {
         let f = self.f;
         let hold = self.hold_over(c);
         let slow = self.over_acting(&self.tg.slow);
-        if hold.is_some() {
-            // rule 2 of the priority room: a hold target over is the pressure rules' (5.3.5), and ends the room
-            n.room = None;
-        }
-        let prio_thawed = self.prio_thaw(n, acts, hold.is_none());
-        let went_on = !prio_thawed && self.thaw(n, acts, hold.is_none());
-        let thawed = prio_thawed || went_on;
+        let thawed = self.thaw(n, acts, hold.is_none());
         let disk = window.then(|| self.count_disk(n)).flatten();
         let mut quiet = false;
         // at critical memory the job asked to end is still here: its memory is not back, and no second job goes
-        let mut ending = matches!(&n.state, State::Shed {
+        let ending = matches!(&n.state, State::Shed {
             reason: Reason::Over { signal: Signal::MemCritical, .. },
             job,
             ..
@@ -570,7 +343,7 @@ impl Cx<'_> {
                         acts.push(Action::Unended { job: job.clone() });
                         n.unended.push(job);
                         n.state = after(n, r);
-                        (quiet, ending) = (false, false);
+                        quiet = false;
                     }
                 }
             } else if let State::Slow { windows, .. } | State::Freeze { windows, .. } = &mut n.state
@@ -634,26 +407,13 @@ impl Cx<'_> {
         if !acted
             && !quiet
             && !thawed
-            && n.room.is_none()
             && let Some(d) = disk
         {
             acted = self.pause_for_disk(n, acts, &d);
         }
-        if acted {
-            // a pressure stage acted: the pressure rules own the machine now, and the room ends
-            n.room = None;
-        } else if !thawed && hold.is_none() && !ending {
-            // (a room would take the state, and the wait with it)
-            acted = self.room(n, acts);
-        }
         // the others are under the slow targets, or the memory is not short, for two windows: the last slow is undone
         // (reverse order), whatever the hold targets say
-        if window
-            && !acted
-            && n.room.is_none()
-            && matches!(n.state, State::Slow { .. })
-            && n.under_windows >= 2
-        {
+        if window && !acted && matches!(n.state, State::Slow { .. }) && n.under_windows >= 2 {
             if let Some(j) = n.slowed.pop() {
                 acts.push(Action::Unslow { job: j });
             }
@@ -662,7 +422,7 @@ impl Cx<'_> {
             }
         }
         // a job that goes on takes its memory back now, so no job starts in the same step
-        let shut = went_on && self.mode == Mode::Away;
+        let shut = thawed && self.mode == Mode::Away;
         let sticky = !window
             && matches!(
                 n.state,
@@ -687,11 +447,7 @@ impl Cx<'_> {
         let State::Freeze { reason, job, .. } = n.state.clone() else {
             return;
         };
-        // a state of the priority room names its frozen jobs; any other `Freeze` names a job frozen for pressure (a
-        // priority-frozen job holds no pressure state: after a restart the start rule judges the head again)
-        let room = matches!(reason, Reason::PriorityRoom { .. });
-        let frozen =
-            |r: &&super::Running| r.frozen_since_ms.is_some() && (room || r.frozen_for.is_none());
+        let frozen = |r: &&super::Running| r.frozen_since_ms.is_some();
         if self.f.running.iter().filter(frozen).any(|r| r.job == job) {
             return;
         }
@@ -705,8 +461,8 @@ impl Cx<'_> {
         };
     }
 
-    /// The one-job kill of a job frozen for the user's pressure longer than `freeze-max` (a priority freeze, one for the
-    /// disk and one on a machine with no user at it thaw instead).
+    /// The one-job kill of a job frozen for the user's pressure longer than `freeze-max` (one frozen for the disk and
+    /// one on a machine with no user at it thaw instead).
     fn past_max_kill(&self, n: &mut Ctl, acts: &mut Vec<Action>) -> bool {
         let f = self.f;
         if self.mode == Mode::Away {
@@ -770,7 +526,6 @@ impl Cx<'_> {
                         acts.push(Action::Freeze {
                             job: r.job.clone(),
                             reclaim_mib: r.need_mib,
-                            for_prio: None,
                             disk_mbs: None,
                         });
                         n.state = State::Freeze {
@@ -828,16 +583,12 @@ impl Cx<'_> {
             n.state = State::Hold(r);
             return;
         }
-        let (cand, drain) = self.cand();
-        let Some(cand) = cand else {
+        let Some(cand) = self.cand() else {
             n.state = State::Fill;
             return;
         };
         if let Err(why) = self.fit(cand) {
-            n.state = State::Hold(match drain {
-                Some(head) => Reason::Drain { head },
-                None => why,
-            });
+            n.state = State::Hold(why);
             return;
         }
         if cand.mem_p95_mib.is_none() && n.settle_until_ms.is_some() {
@@ -871,15 +622,15 @@ impl Cx<'_> {
         }
     }
 
-    /// The bounded re-read (5.3.8): armed once per window, only while the state is not `Fill` and a job waits, while a job
-    /// is frozen for a pressure, or while the disk is full of work (no event says that a pressure fell). A look that is
-    /// no window (a refusal's read) arms one when none is armed: an idle runner with a pressure trigger has no other
-    /// window to come, and a job it refused would wait for ever.
+    /// The bounded re-read (5.3.8): armed once per window, while a job waits that this runner could take (the hub's
+    /// `job-waiting`, in `fill` too: no event says that another program gave memory back), while a job that it refused
+    /// waits and it is not in `fill`, while a job is paused, or while the disk is full of work (no event says that a
+    /// pressure fell). A look that is no window (a refusal's read) arms one when none is armed: an idle runner with a
+    /// pressure trigger has no other window to come, and a job it refused would wait for ever.
     fn rearm(&self, n: &mut Ctl, acts: &mut Vec<Action>, window: bool) {
-        let paused = matches!(&n.state, State::Freeze { reason, .. } if !matches!(reason, Reason::PriorityRoom { .. }))
-            || !rank::paused(self.f).is_empty();
-        let wants =
-            (!matches!(n.state, State::Fill) && self.f.waiting) || paused || n.disk_windows > 0;
+        let paused = matches!(n.state, State::Freeze { .. }) || !rank::paused(self.f).is_empty();
+        let refused = self.f.refused && !matches!(n.state, State::Fill);
+        let wants = self.f.waiting || refused || paused || n.disk_windows > 0;
         if wants {
             if window || n.reread_at_ms.is_none() {
                 let at_ms = self.f.now_ms + WINDOW_MS;
@@ -891,10 +642,31 @@ impl Cx<'_> {
         }
     }
 
+    /// What the machine would have for jobs with none of ours on it: the free memory less the floor and the reserve, and
+    /// what a look measured for each job there. A job that no look read counts as 0, so our own starts never raise it.
+    fn free_when_empty(&self) -> i64 {
+        let (_, terms) = free_for_jobs(self.f, self.s);
+        let ours: u64 = self.f.running.iter().map(|r| r.read_mib).sum();
+        (terms.avail_mib + ours) as i64 - terms.floor_mib as i64 - terms.reserve_mib as i64
+    }
+
     /// The state frame, only when it differs from the last one sent.
     fn frame(&self, n: &mut Ctl, acts: &mut Vec<Action>) {
+        let free_mib = self.free_when_empty();
+        let settled = n
+            .empty_since_ms
+            .is_some_and(|t| self.f.now_ms >= t + WINDOW_MS);
+        if !self.f.running.is_empty() {
+            n.with_jobs_mib = Some(free_mib);
+        } else if settled && let Some(with_jobs_mib) = n.with_jobs_mib.take() {
+            acts.push(Action::Settled {
+                with_jobs_mib,
+                free_mib,
+            });
+        }
         let frame = StateFrame {
             above: n.above,
+            when_empty: Some(WhenEmpty { free_mib, settled }),
             ..self.frame_of(n.state.clone())
         };
         if n.sent.as_ref() != Some(&frame) {

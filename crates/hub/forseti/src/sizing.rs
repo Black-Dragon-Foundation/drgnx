@@ -9,7 +9,7 @@ use crate::control::Targets;
 
 /// The keys of the `jobs.sizing` table, as the user writes them (§5.9), besides `machine` (a table of a machine's own
 /// keys). The settings layer refuses any other key at set time with its name; the hub's decoder reads each of these.
-pub const SIZING_KEYS: [&str; 26] = [
+pub const SIZING_KEYS: [&str; 25] = [
     "warm-hits",
     "oom-rerun",
     "oom-rerun-max",
@@ -30,7 +30,6 @@ pub const SIZING_KEYS: [&str; 26] = [
     "control",
     "near-end",
     "cache-margin-mib",
-    "head-wait-windows",
     "owed-share",
     "freeze-max",
     "history",
@@ -40,7 +39,7 @@ pub const SIZING_KEYS: [&str; 26] = [
 
 /// The keys of `jobs.sizing` that an earlier version had and that do nothing now. A table with one is read for one more
 /// install, with a line that names the key, so an update never drops the rest of the table.
-pub const OLD_SIZING_KEYS: [&str; 1] = ["merge"];
+pub const OLD_SIZING_KEYS: [&str; 2] = ["merge", "head-wait-windows"];
 
 /// The runner link's timers (`jobs.sizing.link`, R14 of the control-loops inventory; a machine may set its own): the hub pings
 /// the runner every `ping-s` seconds, and each side calls the link lost after `lost-s` seconds without a frame. The hub
@@ -181,8 +180,6 @@ pub struct SizingSettings {
     pub near_end: f64,
     /// The room a cache needs on top of a job's estimate, at least, MiB (`cache-margin-mib`).
     pub cache_margin_mib: u64,
-    /// How many windows the head of the queue waits before the hub drains one runner for it (`head-wait-windows`).
-    pub head_wait_windows: u32,
     /// The share of the young jobs' growth still to come that `free for jobs` keeps back (`owed-share`).
     pub owed_share: f64,
     /// A job frozen longer than this, seconds, gets the one-job kill and a rerun (`freeze-max`).
@@ -218,7 +215,6 @@ impl Default for SizingSettings {
             control: Targets::default(),
             near_end: 0.9,
             cache_margin_mib: 1024,
-            head_wait_windows: 3,
             owed_share: 1.0,
             freeze_max_s: 600,
             history: crate::history::Counts::default(),
@@ -310,8 +306,8 @@ impl SizingSettings {
             &mut |_| {},
         );
         // the controller's targets are the machine's own; of its knobs a project may only make the rules safer: a larger
-        // share of the growth to come kept back, a shorter freeze before the one-job kill, a later near end, a larger cache
-        // margin and a shorter wait of the head
+        // share of the growth to come kept back, a shorter freeze before the one-job kill, a later near end and a larger
+        // cache margin
         take("control", repo.control == self.control, &mut |_| {});
         // the history's counts, the link's timers and the store's bounds are the user's and the machine's, never a
         // project's
@@ -325,7 +321,7 @@ impl SizingSettings {
         take("freeze-max", freeze_max <= self.freeze_max_s, &mut |o| {
             o.freeze_max_s = freeze_max
         });
-        let (near, cache, head) = (repo.near_end, repo.cache_margin_mib, repo.head_wait_windows);
+        let (near, cache) = (repo.near_end, repo.cache_margin_mib);
         take("near-end", near >= self.near_end, &mut |o| {
             o.near_end = near
         });
@@ -333,11 +329,6 @@ impl SizingSettings {
             "cache-margin-mib",
             cache >= self.cache_margin_mib,
             &mut |o| o.cache_margin_mib = cache,
-        );
-        take(
-            "head-wait-windows",
-            head <= self.head_wait_windows,
-            &mut |o| o.head_wait_windows = head,
         );
         (out, refused)
     }

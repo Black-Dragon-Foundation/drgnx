@@ -128,7 +128,6 @@ fn a_shortage_freezes_one_job_and_pushes_only_what_is_missing() {
         vec![Action::Freeze {
             job: id("young"),
             reclaim_mib: 1280 - 500,
-            for_prio: None,
             disk_mbs: None,
         }],
         "{a:?}"
@@ -173,7 +172,6 @@ fn a_job_past_its_longest_usual_time_can_be_paused_and_one_near_its_end_not() {
         vec![Action::Freeze {
             job: id("mid"),
             reclaim_mib: 1280 - 500,
-            for_prio: None,
             disk_mbs: None,
         }],
         "{a:?}"
@@ -231,7 +229,6 @@ fn a_job_over_its_usual_need_is_paused_at_a_shortage_whatever_its_time() {
         vec![Action::Freeze {
             job: id("big"),
             reclaim_mib: 1280 - 500,
-            for_prio: None,
             disk_mbs: None,
         }],
         "{a:?}"
@@ -346,7 +343,6 @@ fn the_cooldown_chooses_only_between_jobs_of_one_priority_and_ends_none() {
         vec![Action::Freeze {
             job: id("young"),
             reclaim_mib: 1280 - 500,
-            for_prio: None,
             disk_mbs: None,
         }],
         "the P1 job does not carry the shortage: {a:?}"
@@ -521,19 +517,13 @@ fn only_a_more_important_job_starts_beside_a_paused_one() {
     with_free(&mut f, 5000);
     f.waiting = true;
     f.next = next_job(500);
-    let head = |prio| {
-        Some(RoomHead {
-            prio,
-            need_mib: 500,
-        })
-    };
     let c = looked(&f, "young", 5000);
-    let (n, a) = run(&c, &f, Event::Head(head(Priority::P2)));
-    assert_eq!(pulls(&a), 1, "a gate's job fits beside the P3 job: {a:?}");
+    let (n, a) = run(&c, &f, Event::JobWaiting);
+    assert_eq!(pulls(&a), 1, "a job fits beside the P3 job: {a:?}");
     let fr = sent(&a);
     assert_eq!(fr.above, Some(Priority::P3));
     assert!(fr.takes_pulls(), "{fr:?}");
-    let held = |p| holds_for(&fr, &id("n"), p, &est(500), true);
+    let held = |p| holds_for(&fr, p, &est(500), true);
     assert_eq!(held(Priority::P2), None);
     for p in [Priority::P3, Priority::P4] {
         assert_eq!(
@@ -547,33 +537,11 @@ fn only_a_more_important_job_starts_beside_a_paused_one() {
         "{:?}",
         n.state
     );
-    let (_, a) = run(&c, &f, Event::Head(head(Priority::P3)));
-    assert_eq!(pulls(&a), 0, "an equal priority waits: {a:?}");
     // a hold target over holds the more important job too
     press(&mut f, Signal::IoFullSystem, 30.0);
-    let (_, a) = run(&c, &f, Event::Head(head(Priority::P2)));
+    let (_, a) = run(&c, &f, Event::JobWaiting);
     assert_eq!(pulls(&a), 0, "{a:?}");
     assert_eq!(sent(&a).above, None);
-}
-
-/// [D] An urgent head that lacks room beside a paused job gets it by the priority room, and the paused job does not take
-/// that room back.
-#[test]
-fn an_urgent_head_makes_its_room_beside_a_paused_job() {
-    let mut f = short();
-    f.pressure = Pressure::default();
-    pause(&mut f, 1, 1000);
-    with_free(&mut f, 2100);
-    f.running[1].push = Push::Dry;
-    f.waiting = true;
-    f.next = next_job(9000);
-    let head = Event::Head(Some(RoomHead {
-        prio: Priority::P1,
-        need_mib: 9000,
-    }));
-    let (n, a) = run(&looked(&f, "young", 2000), &f, head);
-    assert_eq!(room_acts(&a), vec![&Action::Slow { job: id("mid") }]);
-    assert!(n.room.is_some());
 }
 
 /// The machine of [`short`] with memory free, and a disk that is full of work at PCT.
@@ -610,7 +578,6 @@ fn a_disk_that_stays_full_freezes_one_job() {
         vec![Action::Freeze {
             job: id("young"),
             reclaim_mib: 0,
-            for_prio: None,
             disk_mbs: None,
         }]
     );
@@ -687,7 +654,6 @@ fn disk_freeze(name: &str, mbs: u64) -> Vec<Action> {
     vec![Action::Freeze {
         job: id(name),
         reclaim_mib: 0,
-        for_prio: None,
         disk_mbs: Some(mbs),
     }]
 }

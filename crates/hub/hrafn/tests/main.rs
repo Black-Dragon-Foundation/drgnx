@@ -10,6 +10,7 @@ mod chunk_elisp;
 mod chunk_golden;
 mod chunk_langs;
 mod chunk_other;
+mod deep;
 mod door;
 mod eval;
 mod exact;

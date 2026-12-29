@@ -114,12 +114,19 @@ impl Parsed {
     }
 }
 
-/// Every node of the tree under N, parent first.
+/// Every node of the tree under N, parent first. A loop, not a call of itself: a file can nest deeper than a stack holds.
 fn walk<'t>(n: Node<'t>, f: &mut dyn FnMut(Node<'t>)) {
-    f(n);
     let mut cursor = n.walk();
-    for c in n.children(&mut cursor) {
-        walk(c, f);
+    loop {
+        f(cursor.node());
+        if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return;
+            }
+        }
     }
 }
 
@@ -152,8 +159,10 @@ struct Import {
     public: bool,
 }
 
-/// The imports under the `use` argument N, with PREFIX before them.
-fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
+/// The imports under the `use` argument ARG, with PREFIX before them. A loop over its own list, not a call of itself: a
+/// `use` can nest deeper than a stack holds. One prefix that is cut back, not a copy at each level: the time grows with
+/// the size of the `use`, not with the square of its depth.
+fn flatten(p: &Parsed, arg: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
     let at = |n: Node<'_>| {
         (
             n.start_position().row as u32 + 1,
@@ -167,93 +176,99 @@ fn flatten(p: &Parsed, n: Node<'_>, prefix: &[String], out: &mut Vec<Import>) {
             .filter(|s| !s.is_empty())
             .collect()
     };
-    match n.kind() {
-        "identifier" | "self" | "crate" | "super" => {
-            let mut path = prefix.to_vec();
-            let name = p.src(n).to_owned();
-            if name != "self" || prefix.is_empty() {
-                path.push(name.clone());
-            }
-            let (line, col) = at(n);
-            let local = path.last().cloned().unwrap_or_default();
-            out.push(Import {
-                path,
-                local,
-                glob: false,
-                line,
-                col,
-                public: false,
-            });
-        }
-        "scoped_identifier" => {
-            let mut path = prefix.to_vec();
-            path.extend(segs(n));
-            let name_node = n.child_by_field_name("name").unwrap_or(n);
-            let (line, col) = at(name_node);
-            let local = path.last().cloned().unwrap_or_default();
-            out.push(Import {
-                path,
-                local,
-                glob: false,
-                line,
-                col,
-                public: false,
-            });
-        }
-        "use_as_clause" => {
-            if let (Some(path), Some(alias)) = (
-                n.child_by_field_name("path"),
-                n.child_by_field_name("alias"),
-            ) {
-                let mut full = prefix.to_vec();
-                full.extend(segs(path));
-                // where the name itself stands: the alias is another name
-                let (line, col) = at(path.child_by_field_name("name").unwrap_or(path));
+    let mut shared = prefix.to_vec();
+    // each node with how much of the shared prefix is its own
+    let mut todo = vec![(arg, shared.len())];
+    while let Some((n, len)) = todo.pop() {
+        shared.truncate(len);
+        match n.kind() {
+            "identifier" | "self" | "crate" | "super" => {
+                let mut path = shared.clone();
+                let name = p.src(n).to_owned();
+                if name != "self" || shared.is_empty() {
+                    path.push(name.clone());
+                }
+                let (line, col) = at(n);
+                let local = path.last().cloned().unwrap_or_default();
                 out.push(Import {
-                    path: full,
-                    local: p.src(alias).to_owned(),
+                    path,
+                    local,
                     glob: false,
                     line,
                     col,
                     public: false,
                 });
             }
-        }
-        "use_wildcard" => {
-            let mut path = prefix.to_vec();
-            let inner = p.src(n).trim_end_matches('*').trim_end_matches("::");
-            path.extend(
-                inner
-                    .split("::")
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty()),
-            );
-            let (line, col) = at(n);
-            out.push(Import {
-                path,
-                local: String::new(),
-                glob: true,
-                line,
-                col,
-                public: false,
-            });
-        }
-        "scoped_use_list" => {
-            let mut inner = prefix.to_vec();
-            if let Some(path) = n.child_by_field_name("path") {
-                inner.extend(segs(path));
+            "scoped_identifier" => {
+                let mut path = shared.clone();
+                path.extend(segs(n));
+                let name_node = n.child_by_field_name("name").unwrap_or(n);
+                let (line, col) = at(name_node);
+                let local = path.last().cloned().unwrap_or_default();
+                out.push(Import {
+                    path,
+                    local,
+                    glob: false,
+                    line,
+                    col,
+                    public: false,
+                });
             }
-            if let Some(list) = n.child_by_field_name("list") {
-                flatten(p, list, &inner, out);
+            "use_as_clause" => {
+                if let (Some(path), Some(alias)) = (
+                    n.child_by_field_name("path"),
+                    n.child_by_field_name("alias"),
+                ) {
+                    let mut full = shared.clone();
+                    full.extend(segs(path));
+                    // where the name itself stands: the alias is another name
+                    let (line, col) = at(path.child_by_field_name("name").unwrap_or(path));
+                    out.push(Import {
+                        path: full,
+                        local: p.src(alias).to_owned(),
+                        glob: false,
+                        line,
+                        col,
+                        public: false,
+                    });
+                }
             }
-        }
-        "use_list" => {
-            let mut cursor = n.walk();
-            for c in n.named_children(&mut cursor) {
-                flatten(p, c, prefix, out);
+            "use_wildcard" => {
+                let mut path = shared.clone();
+                let inner = p.src(n).trim_end_matches('*').trim_end_matches("::");
+                path.extend(
+                    inner
+                        .split("::")
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty()),
+                );
+                let (line, col) = at(n);
+                out.push(Import {
+                    path,
+                    local: String::new(),
+                    glob: true,
+                    line,
+                    col,
+                    public: false,
+                });
             }
+            "scoped_use_list" => {
+                if let Some(path) = n.child_by_field_name("path") {
+                    shared.extend(segs(path));
+                }
+                if let Some(list) = n.child_by_field_name("list") {
+                    todo.push((list, shared.len()));
+                }
+            }
+            "use_list" => {
+                let mut cursor = n.walk();
+                let mut items: Vec<_> = n.named_children(&mut cursor).collect();
+                // the last one first onto the stack: they come off in the order of the file
+                items.reverse();
+                todo.extend(items.into_iter().map(|c| (c, len)));
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -877,29 +892,187 @@ pub fn uses_of(
         .collect())
 }
 
-/// The lines (from 1) where the tree of TEXT, a file of LANG, has an error or a missing token: none when LANG has no grammar
-/// in SET.
-pub fn parse_error_lines(set: &ParserSet, lang: Lang, text: &str) -> Option<Vec<u32>> {
+/// One place where the tree of a file has an error or a missing token.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParseFault {
+    /// The line (from 1) where the parser saw it. For a brace too few or too many it can be far from the edit that made it.
+    pub line: u32,
+    /// The punctuation that the parser put in to go on (`}`); none: text that it could not read.
+    pub missing: Option<String>,
+}
+
+/// The faults of the tree of one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Faults {
+    /// The faults of the tree, in its order.
+    pub list: Vec<ParseFault>,
+    /// The Rust parser reads the whole text: `list` is only what the grammar does not know.
+    pub accepted: bool,
+    /// The first bracket of a Rust text that has no partner, its line (from 1) and itself; none: they all pair.
+    pub unbalanced: Option<(u32, char)>,
+    /// Why the Rust parser did not say whether `list` is only what the grammar does not know; none: it said so, or it
+    /// had nothing to say.
+    pub unconfirmed: Option<&'static str>,
+}
+
+impl Faults {
+    /// The faults that are errors of the text.
+    pub fn errors(&self) -> &[ParseFault] {
+        if self.accepted { &[] } else { &self.list }
+    }
+}
+
+/// The deepest [`nesting`] of a file that `syn` is given. `syn` calls itself once per level. Measured on 2026-12-29 over
+/// 37 kinds of nesting, the most stack that one level of tree-sitter's nesting takes is 36 KB in a debug build and 3.3 KB
+/// in a release build (`fn() -> fn() -> …` in both). This limit so needs at most 29 MB of [`SYN_STACK`] in debug.
+const SYN_NESTING_MAX: usize = 800;
+/// The stack of the thread that runs `syn`: its own, so that the limit does not hang on the stack of the caller.
+const SYN_STACK: usize = 64 << 20;
+
+/// How deep a parser that calls itself once per level can have to go in the tree under ROOT: its deepest node, and every
+/// node under an error, because a tree with an error can lie flat where the text nests.
+fn nesting(root: Node<'_>) -> usize {
+    let mut cursor = root.walk();
+    let (mut level, mut deepest, mut flat) = (0, 0, 0);
+    loop {
+        let n = cursor.node();
+        deepest = deepest.max(level);
+        if n.is_error() {
+            flat += n.descendant_count();
+        } else if cursor.goto_first_child() {
+            level += 1;
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return deepest + flat;
+            }
+            level -= 1;
+        }
+    }
+}
+
+/// The first bracket under ROOT that has no partner. Only the grammar's bracket tokens count, so one in a string or a
+/// comment is none. A loop: a file can nest deeper than a stack holds.
+fn unbalanced(root: Node<'_>) -> Option<(u32, char)> {
+    let mut cursor = root.walk();
+    let mut open: Vec<(u32, char)> = Vec::new();
+    loop {
+        let n = cursor.node();
+        if cursor.goto_first_child() {
+            continue;
+        }
+        if !n.is_missing() {
+            let line = n.start_position().row as u32 + 1;
+            let closes = match n.kind() {
+                "(" => Err('('),
+                "[" => Err('['),
+                "{" => Err('{'),
+                ")" => Ok(('(', ')')),
+                "]" => Ok(('[', ']')),
+                "}" => Ok(('{', '}')),
+                _ => Ok((' ', ' ')),
+            };
+            match closes {
+                Err(opener) => open.push((line, opener)),
+                Ok((' ', _)) => {}
+                Ok((opener, closer)) => match open.pop() {
+                    Some((_, o)) if o == opener => {}
+                    // the opener that another bracket closes has no partner
+                    other => return Some(other.unwrap_or((line, closer))),
+                },
+            }
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return open.pop();
+            }
+        }
+    }
+}
+
+/// Whether `syn` reads TEXT, on a thread of its own; none: the system gave no thread, or `syn` panicked.
+fn rust_reads(b: &saman::Blocking, text: &str) -> Option<bool> {
+    let text = text.to_owned();
+    let thread = saman::spawn_thread_with_stack("rust-parse", Some(SYN_STACK), move |_| {
+        syn::parse_file(&text).is_ok()
+    });
+    saman::join(b, thread.ok()?).ok()
+}
+
+/// The nodes under ROOT that have an error or are missing. A loop: a file can nest deeper than a stack holds.
+fn faults_of(root: Node<'_>) -> Vec<ParseFault> {
+    let mut out = Vec::new();
+    let mut cursor = root.walk();
+    loop {
+        let n = cursor.node();
+        let fault = |missing| ParseFault {
+            line: n.start_position().row as u32 + 1,
+            missing,
+        };
+        let mut below = false;
+        if n.is_missing() {
+            out.push(fault((!n.is_named()).then(|| n.kind().to_owned())));
+        } else if n.is_error() {
+            out.push(fault(None));
+        } else if n.has_error() {
+            let mut children = n.walk();
+            below = n
+                .children(&mut children)
+                .any(|c| c.has_error() || c.is_missing());
+            // a fault with no node of its own is still a fault
+            if !below {
+                out.push(fault(None));
+            }
+        }
+        if below && cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return out;
+            }
+        }
+    }
+}
+
+/// The faults of the tree of TEXT, a file of LANG: none when LANG has no grammar in SET.
+pub fn parse_faults(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    lang: Lang,
+    text: &str,
+) -> Option<Faults> {
     let language = crate::structural::language(set, lang)?;
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
     let tree = parser.parse(text, None)?;
-    fn visit(n: Node<'_>, out: &mut BTreeSet<u32>) {
-        if n.is_error() || n.is_missing() {
-            out.insert(n.start_position().row as u32 + 1);
-            return;
-        }
-        if !n.has_error() {
-            return;
-        }
-        let mut cursor = n.walk();
-        for c in n.children(&mut cursor) {
-            visit(c, out);
+    let root = tree.root_node();
+    let mut unconfirmed = None;
+    let mut accepted = false;
+    let mut bracket = None;
+    // The grammar does not know all of Rust (`&raw.field`, `unsafe extern`): a text that the language's own parser reads
+    // has no parse error. A bracket too few or too many never passes that parser, so such a text is not given to it.
+    if lang == Lang::Rust && root.has_error() {
+        bracket = unbalanced(root);
+        if bracket.is_some() {
+            // an error of the text, whatever else the grammar says
+        } else if nesting(root) > SYN_NESTING_MAX {
+            unconfirmed = Some("too deep or too broken to confirm");
+        } else {
+            match rust_reads(b, text) {
+                Some(true) => accepted = true,
+                Some(false) => {}
+                None => unconfirmed = Some("it did not run"),
+            }
         }
     }
-    let mut lines = BTreeSet::new();
-    visit(tree.root_node(), &mut lines);
-    Some(lines.into_iter().collect())
+    Some(Faults {
+        list: faults_of(root),
+        accepted,
+        unbalanced: bracket,
+        unconfirmed,
+    })
 }
 
 /// Whether TEXT holds NAME as a whole word.

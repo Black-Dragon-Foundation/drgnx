@@ -1075,7 +1075,6 @@ impl Queue {
             r.version = Default::default();
             r.pull = None;
             r.waiting_told = None;
-            r.head_told = None;
             r.prio_told.clear();
             r.busy_held.clear();
             r.slot_ended.clear();

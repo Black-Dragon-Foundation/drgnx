@@ -220,7 +220,6 @@ fn offer(job: &str) -> Frame {
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        head: None,
         est: super::warm_est(512),
     }
 }
@@ -923,7 +922,6 @@ fn a_committed_artifact_is_heard_while_the_books_of_its_end_are_held() {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: super::warm_est(512),
         });
         hub.next(b, "the admit", |f| {
@@ -986,7 +984,6 @@ fn a_job_ends_while_two_artifact_commits_are_held() {
                 priority: forseti::Priority::P3,
                 expected: None,
                 input_key: String::new(),
-                head: None,
                 est: super::warm_est(512),
             });
             hub.next(b, "the admit", |f| {

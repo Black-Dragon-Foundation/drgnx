@@ -39,7 +39,6 @@ pub(super) fn starts(
             priority,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: forseti::estimate::KeyEstimate {
                 wall_p50_s: Some(3000.0),
                 wall_p95_s: Some(6000.0),

@@ -171,13 +171,9 @@ pub(crate) struct Core {
     /// What each job's placing on a runner expected of it, by job (read through [`Core::on_runners`]: where it is, is
     /// the store's phase).
     pub(super) on: BTreeMap<String, OnMachine>,
-    /// The head of the queue's order (the first queued job of the highest effective priority) that no pull gave a job
-    /// yet, and since when (the queue's clock, seconds): after `head-wait` the hub chooses one runner to drain for it
-    /// ([`Core::drain_head`]). None: no head waits.
-    pub(super) head_since: Option<(JobId, u64)>,
-    /// The runner chosen to drain for the head, and the head: only that runner is told `drain_here`; every other runner
-    /// keeps its pulls. Written by the placement pass only.
-    pub(super) drain_head: Option<(String, JobId)>,
+    /// The room that each runner keeps for a waiting job, and the jobs that do not fit there even alone. One writer:
+    /// [`forseti::room::step`], called by the placement pass.
+    pub(super) rooms: BTreeMap<String, forseti::room::Room>,
     /// The machine each session's next jobs go to, as the user moved the session (`machines/move`); kept in
     /// `asession.machine` and restored with the rest ([`Kept`]).
     pub(super) prefs: BTreeMap<String, Machine>,
@@ -338,8 +334,7 @@ impl Core {
             history: Default::default(),
             learned: Default::default(),
             on: Default::default(),
-            head_since: None,
-            drain_head: None,
+            rooms: Default::default(),
             prefs: Default::default(),
             disk: Default::default(),
             disk_fails: Default::default(),
