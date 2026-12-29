@@ -136,7 +136,8 @@ fn target_path(t: &Target) -> &str {
     match t {
         Target::Handle(h)
         | Target::Within { held: h, .. }
-        | Target::WithinAfter { held: h, .. } => h.path.as_str(),
+        | Target::WithinAfter { held: h, .. }
+        | Target::Text { held: h, .. } => h.path.as_str(),
         Target::Range { path, .. }
         | Target::Bare { path, .. }
         | Target::Insert { path, .. }

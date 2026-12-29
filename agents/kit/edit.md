@@ -17,8 +17,8 @@ files that they cover.
 
 | You want | Use |
 |---|---|
-| edit lines that `code` showed | `change op=edit args={changes: [{handle, lines: "A-B", new}]}`; `lines` is a part of the handle's range in the file's line numbers, and `{handle, new}` replaces it all. A `read` ends with its handle; `search`, `symbols`, `outline` and `usages` give handles with `handles: true` |
-| new lines at a place | `{handle, after: N, new}` (N a line of the handle's range), `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
+| edit lines that `code op=read` showed | `change op=edit args={changes: [{at: "PATH@A-B PROOF", from, to, new}]}`: `at` is the path with the last line of the read; `from` and `to` are the first and last line of the place, whole and with their spaces; also `{at, old, new}` (a part of a line), `{at, after: "line", new}`, `{at, lines: "A-B", new}` and `{at, new}` (all of it). `edits: [...]` makes several places of one `at` |
+| new lines at a place with no read | `{path, after: 0, new}` at the start, or `{path, create: true, new}` |
 | one replacement in a list of places | `change op=replace args={handles, old, new, word}` or `{handles, pattern, rewrite}`; a place is a handle, `path:line@hash` from a search, `path:all` or `crates/**/*.rs:all` |
 | rename a Rust definition and its uses | `change op=rename args={def: "path:line@hash", to}` |
 | add, remove or move parameters, with every call | `change op=signature args={def, edits: [{add: {at, decl, value}}, {remove: {at}}, {move: {from, to}}]}` |
@@ -29,9 +29,13 @@ files that they cover.
   in `include` or `skip`. A line "not proven" in an answer is yours to check.
 - A call is made whole or not at all: when one change is refused, nothing of the call is written.
 - The answer shows what changed: do not read the files again to see it.
-- A place needs its handle (or `path:line@hash`): `path:line` and `path` with `lines` are refused, because another
+- A place needs its proof (or `path:line@hash`): `path:line` and `path` with `lines` are refused, because another
   agent of your session can have read the file after you. The refusal gives the handle and the text to call again with.
-- The answer of an `edit` gives a handle for the range you held: use it for the next change there.
+- A text of a place must stand exactly once in the range: else the call is refused with the lines where it stands.
+  Give more lines of it (two lines may name a place). `from` alone with a whole new body under the first line of a
+  body is refused: give `to`.
+- The answer of an `edit` says where each place was and where it is now, then the proof of each range: use it for the
+  next change there.
 
 ## One place
 

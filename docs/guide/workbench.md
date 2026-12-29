@@ -29,8 +29,10 @@ A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a r
 `H:src/a.rs#alpha:3-42@0123456789ab` (a definition). The numbers are the first and the last line, and the last part is
 the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and the hex characters of the range's window
 (16 of them; 8 when K is 3, where the two halves of the window are the same number).
-The answer of `code op=read` ends with the handle of its range, and `code op=read args={handle}` reads it. The rows of
-`search`, `symbols`, `outline` and `usages` end with their handles only with `handles: true`.
+The answer of `code op=read` is the lines of the range as the file has them (`numbers: true` puts a number on each),
+then one line `@3-42 0123456789ab.3.…`: the range and the **proof**. With the path in front, `src/a.rs@3-42 0123…`,
+it names the range to `change` (and to `code op=read args={handle}`); a read by a name writes the path itself. The rows
+of `search`, `symbols`, `outline` and `usages` end with their handles only with `handles: true`.
 
 **What each part of a handle protects:** the path and the line numbers say the place that was shown; the hash of the
 range says that its lines still hold the text that was seen; `.K.WINDOW` says that it is the same place among equal
@@ -39,8 +41,9 @@ worktree changes no other.
 
 **A large read is folded.** A range of more than 12,000 bytes that does not lie inside one definition answers the
 signatures, the first doc line, the small items, and one line for each long body (its lines and size). A document
-(Markdown, Org) answers its headings and the first line of each section. Such an answer has **no handle**, so no change
-can name lines that the agent did not see: read a body by `lines` or `symbol` for one. `full: true` sends every line.
+(Markdown, Org) answers its headings and the first line of each section. Such an answer has **no proof**, so no change
+can name lines that the agent did not see: read a body by `lines` or `symbol` for one. Each run of its lines starts
+with `@A-B`. `full: true` sends every line.
 A range inside one definition is never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest.
 Only the lines that were sent are recorded as seen.
 **A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
@@ -95,15 +98,23 @@ in an overlay, the agent's own edit of it is refused (the hook of an outside age
 that drgnx runs): commit or discard first.
 
 - **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names its place and gives the `new`
-  text. The place is `{handle, lines: "A-B"}` (those lines of the handle's range), `{handle, after: N}` (new lines after
-  line N of its range), `{handle}` (all of its range), `{path, after: 0}` (at the start of a file) or
-  `{path, create: true}` (a new file). `lines` and `after` are the file's line numbers, as `code op=read` shows them; a
-  line outside the handle's range is refused. The handle proves all of its range: when one of its lines changed, the
-  place is refused with the current handle, also when the part you named did not change. Several changes of one call
-  can name parts of one handle; they are judged against the text as the call found it, and parts that overlap are
-  refused. The answer gives a handle of the whole range you held, as the call leaves it, so the next change needs no
-  read. Op `patch` takes a patch in the form of git (`--- a/FILE`, `+++ b/FILE`, hunks after `@@`) or with
-  `*** Update File: FILE` and `*** Add File: FILE`. The context lines find the place, and the line numbers after `@@` are
+  text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one of:
+  - `from` and `to`: the first and the last line of the place, whole and with their spaces; `from` alone takes its own
+    lines. A text that stands more than once in the range is refused with the lines where it stands (two lines may name
+    a place). `from` alone on the first line of a body, with a whole new body, is refused: give `to`.
+  - `old`: a text (a part of a line, or more) that stands once in the range; `new` takes its place.
+  - `after`: a line of the range (or its number); the new lines go below it.
+  - `lines: "A-B"`: those lines of the range, in the file's line numbers. Nothing: all of the range.
+  - `edits: [...]`: several of these places of one `at`, in one entry.
+
+  A handle (`H:…`) of a search, symbols, outline or usages answer stands for `at`, with `lines` or `after`, or alone.
+  With no read: `{path, after: 0}` (the start of a file) and `{path, create: true}` (a new file). The proof covers all
+  of its range: when one of its lines changed, the place is refused, also when the part you named did not change. A
+  range that lines added above moved is followed, for a place by its text. Several changes of one call can name parts
+  of one range; they are judged against the text as the call found it, and parts that overlap are refused. The answer
+  says where each place was and where it is now (`7-9 -> 7-10`), then the proof of each range as the call leaves it,
+  so the next change needs no read. A file with `\r\n` line ends keeps them. Op `patch` takes a patch in the form of
+  git (`--- a/FILE`, `+++ b/FILE`, hunks after `@@`) or with
   not read. It changes and adds files; it does not remove or rename one. Each change has its own outcome line
   (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
   call is written, the answer is an error that says so, and the other changes read `not made`. Send the whole call
@@ -178,7 +189,7 @@ that drgnx runs): commit or discard first.
 **A large read is folded.** A range of more than 12,000 bytes that covers several definitions answers the signatures,
 the first doc line, the small items, and one line for each long body and each further run of doc lines (its lines and
 size). A document (Markdown, Org) answers its headings and the first line of each section. Such an answer has **no
-handle**, so no change can name lines that the agent did not see: read a body by `lines` or `symbol` for one.
+proof**, so no change can name lines that the agent did not see: read a body by `lines` or `symbol` for one.
 `full: true` sends every line. A range inside one definition (with the doc lines above it) or inside one section is
 never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest. Each range that a folded answer names
 leads to its text. Only the lines that were sent are recorded as seen.

@@ -24,9 +24,11 @@ pub const OPS: [&str; 7] = [
 ];
 
 /// The places of `change op=edit`, the one to use first.
-const PLACES: &str = "A change of edit: {handle, lines: \"A-B\", new} replaces those lines of a handle's range; also \
-{handle, new} (all of it), {handle, after: N, new}, {path, after: 0, new} and {path, create: true, new}. The handle is \
-that of a code answer; A, B and N are the file's line numbers. path:line and {path, lines} have no hash and are refused.";
+const PLACES: &str = "A change of edit: {at, from, to, new}, where at is PATH@A-B PROOF (the file and the last line of a \
+code op=read) and from and to are the first and last line of the place, whole; also {at, old, new} (a text that stands \
+once in the range), {at, after, new} (a line, or its number), {at, lines: \"A-B\", new}, {at, new} (all of it), and \
+{at, edits: [...]} for several places. {path, after: 0, new} and {path, create: true, new} need no read; a handle (H:…) \
+of a search, symbols, outline or usages answer stands for at. path:line and {path, lines} have no hash and are refused.";
 
 /// The forms of the string arguments, and what a tool's ops do where the name does not say it: (tool, ops, one line).
 const FORMS: &[(&str, &[&str], &str)] = &[

@@ -575,12 +575,31 @@ fn answer(
             _ => format!("{}. {}", i + 1, o.line(checkout)),
         })
         .collect();
-    let lines = lines.join("\n");
+    let mut lines = lines.join("\n");
     if none {
         refused(format!(
             "nothing of this call is written: correct the refused changes and send the whole call again\n{lines}"
         ))
     } else {
+        // the proof of each range that a text place was in, once, for the next change there
+        let mut proofs: Vec<String> = Vec::new();
+        for o in &out {
+            if let Outcome::In {
+                handle,
+                places: Some(_),
+                ..
+            } = o
+            {
+                let proof = checkout.proof_line(Some(&handle.path), handle);
+                if !proofs.contains(&proof) {
+                    proofs.push(proof);
+                }
+            }
+        }
+        for proof in proofs {
+            lines.push('\n');
+            lines.push_str(&proof);
+        }
         ok(lines)
     }
 }

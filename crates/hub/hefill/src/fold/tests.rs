@@ -54,6 +54,7 @@ fn ask(c: &urdr::Connection, t: &Target, file: &str, defs: Option<&[Def]>) -> St
         whole: true,
         at: Some(&MAIN),
         fold: defs,
+        numbers: false,
     };
     through(c, "k", t, file, asked, None, 40).unwrap_or_else(|e| panic!("{e:?}"))
 }
@@ -77,13 +78,15 @@ fn a_large_read_is_folded_to_signatures_and_one_line_for_each_body() {
             "{text}"
         );
         assert!(text.contains(&format!("/// The function {f}.")), "{text}");
-        assert!(!text.contains(&format!("second doc line {f}")), "{text}");
+        // a run of doc lines shorter than a line that would name it is sent
+        assert!(text.contains(&format!("second doc line {f}")), "{text}");
     }
     assert!(!text.contains("let value_7"), "{text}");
-    // one line with the range and the size of each body, and of the other doc lines
+    // one line with the range and the size of each body
     assert!(text.contains("\u{2026} 7-47 folded: 41 lines, "), "{text}");
-    assert!(text.contains("\u{2026} 4-5 folded: 2 lines, "), "{text}");
-    assert_eq!(text.matches(" folded: ").count(), 20, "{text}");
+    assert_eq!(text.matches(" folded: ").count(), 10, "{text}");
+    // each run of sent lines says where it starts, and a body of five lines or less is sent
+    assert!(text.starts_with("@1-6\n"), "{text}");
     assert!(text.ends_with(FOLDED), "{text}");
 }
 
@@ -92,7 +95,11 @@ fn a_folded_read_gives_no_handle_and_records_only_the_lines_it_sent() {
     let (file, defs) = source();
     let (_d, c) = db();
     let text = ask(&c, &target(1, 453), &file, Some(&defs));
-    assert!(!text.contains("handle:") && !text.contains("H:"), "{text}");
+    // no proof line: the run marks `@A-B` carry no hash
+    assert!(
+        !text.lines().any(|l| l.starts_with('@') && l.contains(' ')),
+        "{text}"
+    );
     let held = ledger_of(&c, "k").unwrap();
     assert!(!held.is_empty());
     for s in &held {
@@ -115,6 +122,7 @@ fn a_folded_read_cut_by_the_line_bound_names_the_rest() {
         whole: true,
         at: Some(&MAIN),
         fold: Some(&defs),
+        numbers: false,
     };
     let text = through(&c, "k", &target(1, 453), &file, asked, Some(440), 40)
         .unwrap_or_else(|e| panic!("{e:?}"));
@@ -134,12 +142,22 @@ fn a_large_read_after_a_compaction_is_folded_again() {
 
 #[test]
 fn a_range_inside_one_definition_is_never_folded() {
-    let (file, defs) = source();
+    let mut file = String::from("fn long() {\n");
+    for i in 0..600 {
+        file.push_str(&format!("    let number_of_the_line = {i};\n"));
+    }
+    file.push_str("}\n");
+    let defs = [Def {
+        kind: "function".into(),
+        start: 1,
+        end: 602,
+    }];
     let (_d, c) = db();
-    // inside `f0`, and small
-    let text = ask(&c, &target(10, 20), &file, Some(&defs));
-    assert!(text.contains("10: ") && text.contains("handle: "), "{text}");
+    // well over the size of a fold, and inside one definition
+    let text = ask(&c, &target(10, 590), &file, Some(&defs));
+    assert!(text.len() > FOLD_BYTES, "{}", text.len());
     assert!(!text.contains("folded"), "{text}");
+    assert!(text.contains("let number_of_the_line = 300;"), "{text}");
 }
 
 #[test]
@@ -163,7 +181,7 @@ fn one_definition_longer_than_the_bound_is_cut_and_the_rest_named() {
         .find_map(|l| l.strip_prefix("more: lines "))
         .expect("the rest is named");
     assert!(more.ends_with("-1502"), "{more}");
-    assert!(text.contains("handle: H:src/a.rs:1-"), "{text}");
+    assert!(text.contains("\n@1-"), "{text}");
 }
 
 #[test]

@@ -1889,11 +1889,11 @@ fn change_words(cx: &Context, rel: &str) -> String {
         Some((w, p)) => (w.as_deref(), p.clone()),
         None => (None, rel.to_owned()),
     };
-    // the hook knows the file and no handle: the form it proposes takes the handle of the read it names
+    // the hook knows the file and no proof: the form it proposes takes the proof of the read it names
     let changes = args(
         &[(
             "changes",
-            "[{\"handle\":\"H:…\",\"lines\":\"A-B\",\"new\":\"…\"}]".to_owned(),
+            "[{\"at\":\"PATH@A-B PROOF\",\"from\":\"…\",\"to\":\"…\",\"new\":\"…\"}]".to_owned(),
         )],
         worktree,
     );
@@ -1903,9 +1903,9 @@ fn change_words(cx: &Context, rel: &str) -> String {
     };
     format!(
         "One call changes many places in many files and writes nothing until you commit: {tool} op=edit \
-         args={changes}. The handle is that of a code answer that showed the lines ({}); `lines`, in the file's line \
-         numbers, names a part of it, and no `lines` the whole. A new file is {{\"path\":…,\"create\":true,\"new\":…}} \
-         in `changes`. Then tx op=check and tx op=commit.",
+         args={changes}. `at` is the path and the last line of a read ({}); `from` and `to` are the first and last line \
+         of the place, whole. A new file is {{\"path\":…,\"create\":true,\"new\":…}} in `changes`. Then tx op=check \
+         and tx op=commit.",
         code_call(cx, "read", &args(&[("path", jstr(rel.as_str()))], worktree)),
     )
 }

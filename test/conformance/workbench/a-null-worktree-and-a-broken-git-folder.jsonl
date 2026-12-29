@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "worktree": null}}}}}
-{"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["zero", "handle: H:src/a.rs:1-4@", "~"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["zero", "@1-4 ", "~"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"handle": "H:src/c.rs:1-1@a6328afc76e9", "worktree": "$ROOT/p/.claude/worktrees/w"}}}}}
 {"do": "expect", "conn": "w", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["same", "~"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "w", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"handle": "H:src/a.rs:2-2@27dd8ed44a83", "worktree": "$ROOT/p/.claude/worktrees/w"}}}}}

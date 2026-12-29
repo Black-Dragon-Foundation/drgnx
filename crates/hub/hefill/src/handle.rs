@@ -493,9 +493,12 @@ impl Handle {
         )
     }
 
-    /// The handle a text form names; none for any other text.
+    /// The handle a text form names; none for any other text. Two forms: `H:PATH…` of a row, and the proof that ends a
+    /// read, with the path put in front: `PATH@A-B HASH…` ([`Checkout::proof_line`]).
     pub fn parse(s: &str) -> Option<Handle> {
-        let rest = s.strip_prefix("H:")?;
+        let Some(rest) = s.strip_prefix("H:") else {
+            return Handle::parse_proof(s);
+        };
         let (rest, hash) = rest.rsplit_once('@')?;
         if !is_proof(hash, 2 * HASH_BYTES) {
             return None;
@@ -517,6 +520,24 @@ impl Handle {
         Some(Handle {
             path: unescape(path),
             symbol,
+            start,
+            end,
+            hash: hash.to_owned(),
+        })
+    }
+
+    /// `PATH@A-B HASH`: the form of a read's last line with its path.
+    fn parse_proof(s: &str) -> Option<Handle> {
+        let (path, rest) = s.rsplit_once('@')?;
+        let (range, hash) = rest.split_once(' ')?;
+        let (start, end) = range.split_once('-')?;
+        let (start, end) = (start.parse::<u32>().ok()?, end.parse::<u32>().ok()?);
+        if path.is_empty() || start == 0 || end < start || !is_proof(hash, 2 * HASH_BYTES) {
+            return None;
+        }
+        Some(Handle {
+            path: path.to_owned(),
+            symbol: None,
             start,
             end,
             hash: hash.to_owned(),
@@ -561,6 +582,18 @@ impl Checkout {
     /// The place of line LINE of PATH with its PROOF, as an answer writes it.
     pub fn place(&self, path: &str, line: u32, proof: &str) -> String {
         format!("{path}:{line}@{}", self.proof(proof))
+    }
+
+    /// The proof of H as a read ends with it: `@A-B HASH…`, and with PATH in front `PATH@A-B HASH…`, which is what
+    /// `change` takes as `at`. The one writer of this form.
+    pub fn proof_line(&self, path: Option<&str>, h: &Handle) -> String {
+        format!(
+            "{}@{}-{} {}",
+            path.unwrap_or_default(),
+            h.start,
+            h.end,
+            self.proof(&h.hash)
+        )
     }
 
     fn proof(&self, proof: &str) -> String {

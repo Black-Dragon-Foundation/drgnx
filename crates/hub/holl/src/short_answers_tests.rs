@@ -121,6 +121,7 @@ fn read(
         whole: true,
         at: Some(&main),
         fold,
+        numbers: false,
     };
     hefill::read::read(&[], &target, text, asked, None, 1, 40)
         .unwrap_or_else(|e| panic!("{e:?}"))

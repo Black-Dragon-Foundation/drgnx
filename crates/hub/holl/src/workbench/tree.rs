@@ -202,13 +202,15 @@ fn take_handle(handle: &mut Value, call: Option<&str>, by: By) -> Result<(), Str
 pub(super) fn take_handles(args: &mut Value, call: Option<&str>, by: By) -> Result<(), String> {
     if let Some(changes) = args.get_mut("changes").and_then(Value::as_array_mut) {
         for change in changes {
-            if let Some(handle) = change.get_mut("handle")
-                // what is no handle is refused further on, in the words that the caller gave
-                && handle.as_str().is_none_or(|text| {
-                    hefill::handle::Handle::parse(hefill::handle::untagged(text).0).is_some()
-                })
-            {
-                take_handle(handle, call, by)?;
+            for key in ["handle", "at"] {
+                if let Some(handle) = change.get_mut(key)
+                    // what is no handle is refused further on, in the words that the caller gave
+                    && handle.as_str().is_none_or(|text| {
+                        hefill::handle::Handle::parse(hefill::handle::untagged(text).0).is_some()
+                    })
+                {
+                    take_handle(handle, call, by)?;
+                }
             }
         }
     }

@@ -2728,6 +2728,7 @@ struct ReadArgs {
     handle: Option<String>,
     fresh: Option<bool>,
     full: Option<bool>,
+    numbers: Option<bool>,
     worktree: Option<String>,
 }
 
@@ -2744,7 +2745,7 @@ fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
         if hefill::handle::Handle::parse(h).is_none() {
             return Err(arg_err(
                 "handle",
-                "a handle as an earlier answer gave it (H:path:A-B@hash)",
+                "a handle as an earlier answer gave it (H:path:A-B@hash or path@A-B hash)",
             ));
         }
         return Ok(a);
@@ -2790,8 +2791,9 @@ impl Tool<SearchCtx> for Read {
     }
 
     fn description(&self) -> &'static str {
-        "Read lines of a file, a symbol or a handle. The answer ends with the range's handle. A large range of several \
-         definitions answers folded (signatures, one line for each body, no handle); `full` sends every line."
+        "Read lines of a file, a symbol or a handle: the lines as the file has them (`numbers` puts a number on each), \
+         then `@A-B PROOF`, which change takes as `at: \"PATH@A-B PROOF\"`. A large range of several definitions \
+         answers folded (signatures, one line for each body, no proof); `full` sends every line."
     }
 
     fn input_schema(&self) -> Value {
@@ -2804,6 +2806,7 @@ impl Tool<SearchCtx> for Read {
                 "handle": {"type": "string", "description": "a handle (H:…) of an earlier answer"},
                 "fresh": {"type": "boolean", "description": "you lost an earlier answer"},
                 "full": {"type": "boolean", "description": "every line, also of a large range"},
+                "numbers": {"type": "boolean", "description": "a number on each line"},
                 "worktree": worktree_schema()
             },
             "additionalProperties": false
@@ -2834,6 +2837,7 @@ impl Tool<SearchCtx> for Read {
                 "fresh": a.fresh,
                 // folded unless every line was asked for
                 "fold": (!a.full.unwrap_or(false)).then_some(true),
+                "numbers": a.numbers,
             }));
             match ctx.backend.call("search/read", params).await {
                 Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {

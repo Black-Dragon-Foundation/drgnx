@@ -7,6 +7,8 @@ const MAIN: crate::handle::Checkout = crate::handle::Checkout::main();
 use super::*;
 use crate::ledger::{diff, lines};
 
+mod text;
+
 /// A file of N lines, `line 1` to `line N`.
 fn file(n: u32) -> String {
     (1..=n).map(|i| format!("line {i}\n")).collect()
@@ -53,6 +55,7 @@ fn three_changes_in_one_file_are_one_call_and_move_the_later_handles() {
         moved: None,
         place: None,
         replaced: None,
+        places: None,
     };
     // the handles name the lines as the call leaves them
     assert_eq!(out, vec![at(2, 4), at(6, 7), at(10, 10),]);
@@ -341,8 +344,8 @@ fn a_refused_edit_says_the_next_call() {
     }
     // the call that is shown has the form that is taken
     let shown = EDIT_CALL.strip_prefix("change op=edit args=").unwrap();
-    let held = h(&file(12), 10, 12).text(&MAIN);
-    let shown = shown.replace("H:…", &held);
+    let held = MAIN.proof_line(Some("src/a.rs"), &h(&file(12), 10, 12));
+    let shown = shown.replace("src/a.rs@10-20 \u{2026}", &held);
     assert!(changes_from_args(&serde_json::from_str(&shown).unwrap()).is_ok());
 }
 
@@ -354,6 +357,7 @@ fn an_outcome_is_one_line_and_a_refusal_names_the_current_handle() {
         moved: None,
         place: None,
         replaced: None,
+        places: None,
     };
     assert_eq!(ok.line(&MAIN), format!("in {}", h(&f, 1, 2).text(&MAIN)));
     let refused = Outcome::Refused {
@@ -422,19 +426,19 @@ fn keys_of(v: &serde_json::Value, out: &mut Vec<String>) {
 }
 
 #[test]
-fn an_edit_by_handle_sends_no_old_text() {
-    // the schema has the new text and its place, and no key for the old text
+fn an_edit_names_its_place_and_a_handle_takes_no_old_text() {
     let mut keys = Vec::new();
     keys_of(&edit_args_schema(), &mut keys);
     for want in [
-        "changes", "handle", "path", "lines", "after", "create", "new",
+        "changes", "at", "from", "to", "old", "after", "edits", "handle", "path", "lines",
+        "create", "new",
     ] {
         assert!(keys.iter().any(|k| k == want), "no `{want}` in {keys:?}");
     }
-    for old in ["old", "old_string", "old_text", "before", "find"] {
+    for old in ["old_string", "old_text", "before", "find"] {
         assert!(!keys.iter().any(|k| k == old), "`{old}` is in {keys:?}");
     }
-    // and a request that sends one is refused, by the key
+    // `old` is a place of an `at`: with a handle it is refused, by the key
     let f = file(3);
     let with_old = serde_json::json!({"changes": [{"handle": h(&f, 1, 1).text(&MAIN), "old": "line 1\n", "new": "x\n"}]});
     let e = changes_from_args(&with_old).unwrap_err().to_string();
@@ -527,6 +531,7 @@ fn covering(text: &str, start: u32, end: u32) -> Outcome {
         moved: None,
         place: None,
         replaced: None,
+        places: None,
     }
 }
 

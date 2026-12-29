@@ -51,6 +51,7 @@ fn ask(c: &urdr::Connection, t: &Target, file: &str, fresh: bool, limit: Option<
     let asked = Asked {
         at: Some(&MAIN),
         fold: None,
+        numbers: true,
         fresh,
         whole: false,
     };
@@ -71,11 +72,12 @@ fn a_read_for_a_checkout_that_is_not_known_names_no_handle() {
         whole: true,
         at: None,
         fold: None,
+        numbers: false,
     };
     let said = read(&[], &t, "one\ntwo\n", asked, None, 1, 100)
         .map(|o| o.text)
         .unwrap_or_default();
-    assert!(said.contains("two") && !said.contains("handle:"), "{said}");
+    assert!(said.contains("two") && said.ends_with("\n@1-2"), "{said}");
 }
 
 /// A key that more than one agent asks under (a session and its subagents): every line each time, never "unchanged" and
@@ -88,6 +90,7 @@ fn a_read_under_a_shared_key_answers_the_text_every_time() {
         let asked = Asked {
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
             fresh: false,
             whole: true,
         };
@@ -102,25 +105,50 @@ fn a_read_under_a_shared_key_answers_the_text_every_time() {
 }
 
 #[test]
-fn a_read_answers_the_lines_and_one_handle_line() {
+fn a_read_answers_the_lines_and_one_proof_line() {
     let (_d, c) = db();
     let file = source();
     let text = ask(&c, &alpha(), &file, false, None);
     let body: String = crate::ledger::lines(&file, 3, 42);
     let lines: Vec<&str> = text.lines().collect();
-    // 40 numbered lines, then the handle
+    // 40 numbered lines, then the proof
     assert_eq!(lines.len(), 41, "{text}");
     assert_eq!(lines[0], "3: fn alpha() {");
     assert_eq!(lines[39], "42: }");
     let handle = handle_of(&alpha(), &file);
-    assert_eq!(lines[40], format!("handle: {}", handle.text(&MAIN)));
-    assert!(handle.text(&MAIN).starts_with("H:src/a.rs#alpha:3-42@"));
-    // the numbers and the handle are the only extra bytes
+    // asked by a name: the path stands in front, so that the line is what `change` takes as `at`
+    assert_eq!(lines[40], MAIN.proof_line(Some("src/a.rs"), &handle));
+    assert!(lines[40].starts_with("src/a.rs@3-42 "), "{text}");
+    // the numbers and the proof are the only extra bytes
     assert!(
-        text.len() <= body.len() + 40 * 4 + 120,
+        text.len() <= body.len() + 40 * 4 + 90,
         "{} bytes",
         text.len()
     );
+}
+
+/// With no numbers a read is the lines as the file has them, and its last line says the range, also with no proof.
+#[test]
+fn a_read_with_no_numbers_sends_the_lines_as_the_file_has_them() {
+    let t = whole("a.rs", 2, 3);
+    let file = "one\r\n  two\r\nthree\r\n";
+    let main = MAIN;
+    let plain = |at| {
+        let asked = Asked {
+            fresh: true,
+            whole: true,
+            at,
+            fold: None,
+            numbers: false,
+        };
+        read(&[], &t, file, asked, None, 1, MAX)
+            .map(|o| o.text)
+            .unwrap_or_default()
+    };
+    let proof = MAIN.proof_line(None, &handle_of(&t, file));
+    assert!(proof.starts_with("@2-3 "), "{proof}");
+    assert_eq!(plain(Some(&main)), format!("  two\nthree\n{proof}"));
+    assert_eq!(plain(None), "  two\nthree\n@2-3");
 }
 
 #[test]
@@ -154,10 +182,10 @@ fn a_read_after_a_disk_change_answers_only_the_diff() {
     assert_eq!((minus, plus), (1, 1), "{second}");
     assert!(second.contains("-    let v7 = 7;"), "{second}");
     assert!(second.contains("+    let v7 = 70;"), "{second}");
-    // the new handle is there, and the answer is far shorter than the text
+    // the new proof is there, and the answer is far shorter than the text
     let handle = handle_of(&alpha(), &edited);
     assert!(
-        second.contains(&format!("handle: {}", handle.text(&MAIN))),
+        second.contains(&MAIN.proof_line(Some("src/a.rs"), &handle)),
         "{second}"
     );
     assert!(second.len() < 500, "{} bytes", second.len());
@@ -174,9 +202,9 @@ fn a_read_by_default_stops_at_100_lines() {
     let numbered = text.lines().filter(|l| l.contains(": line ")).count();
     assert_eq!(numbered, 100, "{text}");
     assert!(text.lines().any(|l| l == "more: lines 101-300"), "{text}");
-    // the handle is the handle of the lines that were sent
+    // the proof is the proof of the lines that were sent
     let sent = handle_of(&whole("big.txt", 1, 100), &file);
-    assert!(text.contains(&sent.text(&MAIN)), "{text}");
+    assert!(text.contains(&MAIN.proof_line(None, &sent)), "{text}");
     // a range the agent names is not cut
     let all = ask(&c, &whole("big.txt", 1, 300), &file, true, None);
     assert_eq!(all.lines().filter(|l| l.contains(": line ")).count(), 300);
@@ -230,10 +258,7 @@ fn a_read_of_lines_30_80_after_1_50_answers_30_50_unchanged_and_51_80_in_full() 
     assert_eq!(lines[30], "80: line 80", "{second}");
     assert_eq!(
         lines[31],
-        format!(
-            "handle: {}",
-            handle_of(&whole("a.txt", 30, 80), &file).text(&MAIN)
-        )
+        MAIN.proof_line(None, &handle_of(&whole("a.txt", 30, 80), &file))
     );
     assert_eq!(lines.len(), 32);
 }
@@ -256,6 +281,7 @@ fn an_entry_past_the_bound_is_sent_again() {
             whole: false,
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
         },
         None,
         2,
@@ -272,6 +298,7 @@ fn an_entry_past_the_bound_is_sent_again() {
             whole: false,
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
         },
         None,
         2,
@@ -288,6 +315,7 @@ fn an_entry_past_the_bound_is_sent_again() {
             whole: false,
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
         },
         None,
         2,
@@ -310,6 +338,7 @@ fn a_read_of_lines_the_file_does_not_have_is_refused_with_the_line_count() {
             whole: false,
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
         },
         None,
         MAX,
@@ -333,6 +362,7 @@ fn a_read_with_no_ledger_sends_every_line_each_time() {
             whole: false,
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
         },
         None,
         1,
@@ -348,6 +378,7 @@ fn a_read_with_no_ledger_sends_every_line_each_time() {
             whole: false,
             at: Some(&MAIN),
             fold: None,
+            numbers: true,
         },
         None,
         2,
