@@ -146,7 +146,7 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
 - **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
   one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
-  `Order`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
+  `Order`, job folders past their `keep` are `Aged`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
   (`freed::all_read`), the sum of the items is too low: `why_due` gives only `Floor` and `Clean`, and the plan leaves out its
   steps 2, 4 and 5. A model with late sizes and failing joins holds the total against the real one at each step
   (`sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low`).
@@ -160,7 +160,8 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   do; the policy then carries the notice `disk.quota` ("unknown"), so the guard never hides it), 3 below `F_low` up to
   `F_high` (classes over their share first, then the same cost order as step 2 and below `S`, never under the reserve),
   4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
-  `max-age` or `keep`. Steps 4 to 6 wait for an idle machine. Steps 2 to 6 skip an item used within its `min-age`.
+  `max-age` or `keep`. Steps 4 to 6 wait for an idle machine; `aged` gives the due items of one kind on a busy one too (the
+  runner asks it for the job folders at a job's end). Steps 2 to 6 skip an item used within its `min-age`.
   Items of the kind `unknown` and active items are never named. The newest `keep-newest` items per name go last in step
   3 and never in steps 4 to 6. A project that sets its own `keep-newest` for a kind holds the newest of its own items of
   a name by its number, in place of the kind's. Each `Evict` names its step, its reason (`Why`), its value and the setting behind the

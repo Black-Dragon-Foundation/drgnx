@@ -2,14 +2,15 @@
 //!
 //! [`Session`] reads frames from the control channel and writes the hub's, pings every 10 s (each `pong` reads the
 //! runner's clock NTP-style: [`super::health::skew_of`]), and calls the link lost
-//! after 45 s without a frame or at an EOF without `bye`. A `log` frame is appended to the attempt's log at the hub's
+//! after 45 s without a byte (a big frame that still comes is a sign of life) or at an EOF without `bye`. A `log` frame is
+//! appended to the attempt's log at the hub's
 //! offset ([`append_at`]), and only for an attempt [`Route`] accepts (placed on that runner, with its nonce); every
 //! other frame goes to the hub as a [`LinkEvent`].
 
 use super::transport::{Channels, Reader, Writer};
 use hofr::{Frame, FrameReader, FrameWriter, JobRef, MAX_CHUNK, MAX_LINE};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -706,8 +707,29 @@ async fn pump_loop(
     }
 }
 
+/// A link's reader that keeps when its last bytes came: a runner that sends one big frame is there, also before its end.
+struct Heard {
+    rx: Reader,
+    at: Arc<Mutex<crate::clock::Instant>>,
+}
+
+impl tokio::io::AsyncRead for Heard {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let read = std::pin::Pin::new(&mut self.rx).poll_read(cx, buf);
+        if buf.filled().len() > before {
+            *saman::lock(&self.at) = crate::clock::now();
+        }
+        read
+    }
+}
+
 /// Reads frames until the channel ends: pings answered, logs and the rest queued for [`pump_loop`]; the link lost after
-/// LOST without a frame or at an end without `bye`. At the link's close RX goes back through END, and no loss is told.
+/// LOST without a byte or at an end without `bye`. At the link's close RX goes back through END, and no loss is told.
 async fn read_loop(
     runner: String,
     link: u64,
@@ -724,24 +746,42 @@ async fn read_loop(
         annall::done(seq.send((wall_ms(), s)), "events send");
     };
     let tell = |e: LinkEvent| queue(Seq::Event(Box::new(e)));
-    let mut rx = BufReader::new(rx);
+    let heard = Arc::new(Mutex::new(crate::clock::now()));
+    let mut rx: BufReader<Reader> = BufReader::new(Box::new(Heard {
+        rx,
+        at: heard.clone(),
+    }));
     let why = loop {
         // a read that begins with bytes in the buffer waits on no I/O for a frame that fits them: what it takes is the
         // reader's own scheduling, and the loss line says the slowest (proof run 10j2: the runner said "the hub does not
         // read", and nothing on the hub could say it did)
         let in_hand = !rx.buffer().is_empty();
         let began = wall_ms();
-        let read = tokio::select! {
-            biased;
-            () = end.closing.cancelled() => return end.give(Box::new(rx)),
-            // timer: peer-may-vanish — a runner that is gone or stuck sends no notice; a link with no frame is lost
-            read = crate::clock::timeout(lost, read_frame(&mut rx)) => read,
+        let read = {
+            // one read, taken up again after each wait: what came of the frame stays in it
+            let mut frame = std::pin::pin!(read_frame(&mut rx));
+            let mut from = crate::clock::now();
+            loop {
+                let left = lost.saturating_sub(from.elapsed());
+                tokio::select! {
+                    biased;
+                    () = end.closing.cancelled() => break None,
+                    // timer: peer-may-vanish — a runner that is gone or stuck sends no notice; a link with no byte is lost
+                    read = crate::clock::timeout(left, frame.as_mut()) => match read {
+                        Ok(read) => break Some(Ok(read)),
+                        // bytes came since: the bound begins at the last one
+                        Err(_) if *saman::lock(&heard) > from => from = *saman::lock(&heard),
+                        Err(late) => break Some(Err(late)),
+                    },
+                }
+            }
         };
         let f = match read {
-            Err(_) => break format!("no frame for {} s", lost.as_secs()),
-            Ok(Ok(None)) => break "the channel ended without bye".to_string(),
-            Ok(Err(e)) => break format!("the channel: {e}"),
-            Ok(Ok(Some(f))) => f,
+            None => return end.give(Box::new(rx)),
+            Some(Err(_)) => break format!("no frame for {} s", lost.as_secs()),
+            Some(Ok(Ok(None))) => break "the channel ended without bye".to_string(),
+            Some(Ok(Err(e))) => break format!("the channel: {e}"),
+            Some(Ok(Ok(Some(f)))) => f,
         };
         if in_hand {
             stats
@@ -1245,6 +1285,39 @@ pub(super) mod tests {
                 "the close waits for a runner that is gone"
             );
             assert_eq!(close.await.unwrap(), Closed::Ended);
+        })
+    }
+
+    // [D] virtual clock (the desktop, 2026-12-29: one big frame took 17 s to arrive): a frame whose bytes still come does not
+    // lose the link, however long it takes; one that stops in the middle does, at the bound
+    #[cfg(feature = "test-hooks")]
+    #[test]
+    fn a_link_is_lost_by_its_last_byte_and_not_by_its_last_whole_frame() {
+        crate::clock::on_virtual(async {
+            let mut f = far();
+            crate::clock::barrier().await;
+            let lost = forseti::sizing::Link::default().sane().lost();
+            let most = lost - Duration::from_secs(1);
+            let mut w = FrameWriter::new(Vec::new());
+            w.write(&Frame::ItemFree { item: "x".into() }).unwrap();
+            let bytes = w.into_inner();
+            let out = f.outputs[0].as_mut().unwrap();
+            for part in bytes.chunks(bytes.len().div_ceil(4)) {
+                crate::clock::advance(most).await;
+                out.write_all(part).await.unwrap();
+                crate::clock::barrier().await;
+            }
+            let ev = f.events.recv().await;
+            assert!(matches!(ev, Some(LinkEvent::Frame { .. })), "{ev:?}");
+            // half a frame, and nothing more
+            crate::clock::advance(most).await;
+            out.write_all(&bytes[..4]).await.unwrap();
+            crate::clock::barrier().await;
+            crate::clock::advance(most).await;
+            assert!(f.events.try_recv().is_err(), "lost before its bound");
+            crate::clock::advance(lost - most).await;
+            let ev = f.events.recv().await;
+            assert!(matches!(ev, Some(LinkEvent::Lost { .. })), "{ev:?}");
         })
     }
 

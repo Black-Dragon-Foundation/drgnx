@@ -196,30 +196,39 @@ impl Ctx {
         }
     }
 
-    /// This hub's attempts in the folder; one this `serve` admitted and holds (HELD) is running, launched or not.
+    /// This hub's attempts in the folder; one this `serve` admitted and holds (HELD) is running, launched or not. PROGRESS
+    /// hears each folder, and may stop the read.
     pub(super) fn ours(
         &self,
         b: &saman::Blocking,
         held: &BTreeSet<AttemptKey>,
+        progress: attempts::Progress<'_>,
     ) -> Vec<attempts::Found> {
         let held = |r: &JobRef| held.contains(&(r.job.clone(), r.attempt));
-        attempts::scan_held(b, &self.cfg.root, &|u| self.platform.active(b, u), &held)
+        let up = |units: &[&str]| self.platform.units_up(b, units);
+        attempts::scan_held(b, &self.cfg.root, &up, &held, progress)
             .into_iter()
             .filter(|f| f.meta.hub_id == self.cfg.hub_id)
             .collect()
     }
 
     /// The starts of the running attempts of FOUND, taken up again from their folders ([`Starts::again`]). An attempt whose
-    /// starts do not read runs on without them, and no result stays of it.
+    /// starts do not read runs on without them, and no result stays of it. PROGRESS hears each one, and may stop it.
     pub(super) fn lent_again(
         &self,
         b: &saman::Blocking,
         found: &[attempts::Found],
+        progress: attempts::Progress<'_>,
     ) -> BTreeMap<AttemptKey, Starts> {
-        found
+        let running: Vec<&attempts::Found> = found
             .iter()
             .filter(|f| f.state == hofr::AttemptState::Running)
-            .filter_map(|f| {
+            .collect();
+        running
+            .iter()
+            .enumerate()
+            .take_while(|(n, _)| progress(*n, running.len()))
+            .filter_map(|(_, f)| {
                 let starts = Starts::again(b, &self.cfg.root, &f.dir)?;
                 Some(((f.meta.r.job.clone(), f.meta.r.attempt), starts))
             })

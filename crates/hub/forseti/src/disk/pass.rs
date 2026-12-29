@@ -25,6 +25,8 @@ pub enum Why {
     Quota { counted: u64, quota: u64 },
     /// A class is over its budget.
     Budget { class: ItemKind },
+    /// Job folders are past their `keep` ([`super::plan::aged`]).
+    Aged,
     /// The hub ordered removals (its order number).
     Order { number: u64 },
     /// What no job's event takes: at `serve`'s start, and at a new telemetry day.

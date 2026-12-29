@@ -260,10 +260,10 @@ impl Write for Held {
 }
 
 /// [D] (serve frame loop design, item 1a) The loop writes through the writer thread's bounded queue: while the hub
-/// reads nothing, pongs are queued and the loop goes on; a full queue ends the link at once (a fault, never a wait);
-/// once the hub reads, what was queued goes out in order.
+/// reads nothing, events are queued and the loop goes on; a full queue ends the link at once (a fault, never a wait), but a
+/// ping finds its answer a place also then; once the hub reads, the last pong goes first and what was queued in order.
 #[test]
-fn a_pong_is_queued_while_the_pipe_is_full() {
+fn events_are_queued_while_the_pipe_is_full_and_a_pong_needs_no_room() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let (open, gate) = mpsc::channel::<()>();
@@ -286,15 +286,20 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
         )
         .unwrap();
         let ping = |at| Frame::Ping { at, ms: at * 1000 };
-        // the writer takes the first pong and waits on the link
-        assert!(s.handle(b, ping(1)) == Next::Go);
+        let free = |n: u32| Frame::ItemFree {
+            item: n.to_string(),
+        };
+        // the writer takes the first frame and waits on the link
+        assert!(s.send(&free(1)) == Next::Go);
         saman::recv(b, &entered).unwrap();
-        // two more fill the queue: the loop answers them and goes on
-        assert!(s.handle(b, ping(2)) == Next::Go, "a pong is queued");
-        assert!(s.handle(b, ping(3)) == Next::Go, "a pong is queued");
+        // two more fill the queue: the loop goes on, and it answers a ping
+        assert!(s.send(&free(2)) == Next::Go, "an event is queued");
+        assert!(s.send(&free(3)) == Next::Go, "an event is queued");
+        assert!(s.handle(b, ping(1)) == Next::Go, "a pong needs no room");
+        assert!(s.handle(b, ping(2)) == Next::Go, "a pong needs no room");
         // the queue is full: the link ends now, rather than the loop waiting for it
         assert!(
-            s.handle(b, ping(4)) == Next::Stop,
+            s.send(&free(4)) == Next::Stop,
             "a full queue is a link fault"
         );
         drop(open);
@@ -302,13 +307,15 @@ fn a_pong_is_queued_while_the_pipe_is_full() {
         saman::join(b, writer).unwrap();
         let bytes = std::mem::take(&mut *saman::lock(&written));
         let mut r = FrameReader::new(&bytes[..]);
-        let mut pongs = vec![];
+        let mut went = vec![];
         while let Some(f) = r.read().unwrap() {
-            if let Frame::Pong { at, .. } = f {
-                pongs.push(at);
+            match f {
+                Frame::Pong { at, .. } => went.push(format!("pong {at}")),
+                Frame::ItemFree { item } => went.push(item),
+                _ => {}
             }
         }
-        assert_eq!(pongs, vec![1, 2, 3], "what was queued went out, in order");
+        assert_eq!(went, ["1", "pong 2", "2", "3"]);
     })
     .unwrap();
 }

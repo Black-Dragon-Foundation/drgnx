@@ -15,6 +15,10 @@ use stund::Instant;
 /// (`jobs.sizing.link.lost-s`, 45 s), since it says `starting` once when the wait begins.
 pub(super) const LOCK_WAIT: Duration = Duration::from_secs(30);
 
+/// How long after its last word a step that goes on says how far it is: far below the hub's bound for a silent link, and few
+/// enough words. It is read when a part of the step is done, so it is no timer.
+const SAY_AGAIN: Duration = Duration::from_secs(1);
+
 /// The most characters of a holder's file.
 const HOLDER_BYTES: u64 = 4096;
 
@@ -123,6 +127,10 @@ pub(super) trait Starting {
 
     /// The start comes to STEP; false: its link has ended, so it stops here.
     fn step(&mut self, step: &str) -> bool;
+
+    /// The step the start is in has done DONE of OF parts: the hub hears it, so a step that works is never taken for one that
+    /// hangs, and a step that hangs says nothing. False: as [`Starting::step`].
+    fn goes_on(&mut self, done: usize, of: usize) -> bool;
 }
 
 /// A start with no link (a `serve` driven by hand): the lock at once or a refusal, and every step goes on.
@@ -146,6 +154,10 @@ impl Starting for Unlinked {
     fn step(&mut self, _: &str) -> bool {
         true
     }
+
+    fn goes_on(&mut self, _: usize, _: usize) -> bool {
+        true
+    }
 }
 
 /// A start on a link: RX is the loop's queue, which the link's reader feeds from the first moment.
@@ -163,6 +175,8 @@ pub(super) struct Linked<'a> {
     began: Instant,
     /// The step it is in, and the longest one so far.
     now: Option<(String, Instant)>,
+    /// When the hub heard the last word.
+    said: Instant,
     longest: Option<(String, Duration)>,
 }
 
@@ -183,6 +197,7 @@ impl<'a> Linked<'a> {
             account: None,
             began: Instant::now(),
             now: None,
+            said: Instant::now(),
             longest: None,
         }
     }
@@ -239,9 +254,10 @@ impl<'a> Linked<'a> {
         !self.gone
     }
 
-    /// The hub hears that the start comes to STEP.
-    fn say(&mut self, step: &str) {
-        let said = self.out.write(&Frame::Starting { step: step.into() });
+    /// The hub hears where the start is: WORD.
+    fn say(&mut self, word: &str) {
+        self.said = Instant::now();
+        let said = self.out.write(&Frame::Starting { step: word.into() });
         // the link's writer ended: no hub hears this `serve` any more
         if said.is_err() {
             self.gone = true;
@@ -330,6 +346,16 @@ impl Starting for Linked<'_> {
 
     fn step(&mut self, step: &str) -> bool {
         self.begins(step);
+        self.link_lives()
+    }
+
+    fn goes_on(&mut self, done: usize, of: usize) -> bool {
+        if self.said.elapsed() >= SAY_AGAIN
+            && let Some((step, _)) = &self.now
+        {
+            let word = format!("{step}, {done} of {of}");
+            self.say(&word);
+        }
         self.link_lives()
     }
 }
@@ -529,6 +555,69 @@ mod tests {
         fn step(&mut self, step: &str) -> bool {
             step != self.0
         }
+
+        fn goes_on(&mut self, _: usize, _: usize) -> bool {
+            true
+        }
+    }
+
+    /// [D] (the desktop, 2026-12-29: a step of 69 s had one word at its begin, and the hub ended each start after 45 s of
+    /// silence) A step that takes long says how far it is, at most once a second; one that gets no further says nothing, so the
+    /// hub's bound for a silent link still ends it. Its length counts as one step.
+    #[test]
+    fn a_long_step_says_how_far_it_is_and_one_that_stands_says_nothing() {
+        saman::entry(|b| {
+            let clock = stund::Manual::default();
+            let _clock = clock.on_this_thread();
+            let (tx, rx) = mpsc::channel();
+            let wrote = Wrote::default();
+            let (out, writer) = outbox::start(wrote.clone(), outbox::FRAMES).unwrap();
+            let mut s = Linked::new(&rx, tx.clone(), out, BOUND);
+            let said = || {
+                let bytes = saman::lock(&wrote.0).clone();
+                let mut r = FrameReader::new(&bytes[..]);
+                let mut said = vec![];
+                while let Ok(Some(f)) = r.read() {
+                    if let Frame::Starting { step } = f {
+                        said.push(step);
+                    }
+                }
+                said
+            };
+            // the lane keeps only the newest word, so each one is waited for before the next
+            let heard = |n: usize| {
+                raun::wait_for(BOUND, || said().len() >= n).expect("the hub hears the word");
+                said()
+            };
+            assert!(s.step("the attempts"));
+            heard(1);
+            assert!(s.goes_on(1, 500), "in the first second it says no more");
+            clock.advance(Duration::from_secs(1));
+            assert!(s.goes_on(2, 500));
+            heard(2);
+            assert!(s.goes_on(3, 500));
+            // it stands here: a minute with no call has no word
+            clock.advance(Duration::from_secs(60));
+            assert_eq!(said().len(), 2);
+            assert!(s.goes_on(4, 500));
+            assert_eq!(
+                heard(3),
+                [
+                    "the attempts",
+                    "the attempts, 2 of 500",
+                    "the attempts, 4 of 500"
+                ]
+            );
+            saman::delivered(tx.send(Event::End), "the end");
+            assert!(!s.goes_on(5, 500), "it went on without its link");
+            let (line, _) = s.done();
+            assert_eq!(
+                line.as_deref(),
+                Some("the start took 61000 ms, the longest step 61000 ms (the attempts)")
+            );
+            saman::join(b, writer).unwrap();
+        })
+        .unwrap();
     }
 
     /// [D] A guard (it passes from the first): a start that stops at a step lets the lock go, and the next one starts.

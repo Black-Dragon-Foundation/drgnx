@@ -5509,7 +5509,8 @@ attempt, nonce, runner, grace_s, restartable}`, `Started`, `Finished {runner, r,
 
 **The link session** (`runners/link.rs`). `Session::start(runner, Link, Channels, route, events)` reads and writes the
 control channel with the protocol's codec (a frame's line, then the chunk its `len` announces), pings every `ping-s`
-(10 s), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after `lost-s` (45 s) without a frame
+(10 s), answers the runner's pings, and reports the link lost (`LinkEvent::Lost`) after `lost-s` (45 s) without a byte: a
+big frame that still comes is a sign of life before its end
 (the machine's `jobs.sizing.link`, read when the link starts: `Queue::link_of`; the runner gets the same table in the
 `machine` frame and keeps the same two timers on its side), at an EOF without `bye`, or at a channel error; a `bye` is `LinkEvent::Bye`. A `log` frame is appended
 to the file `Route::log_path(runner, r)` names, only for an attempt the route accepts (placed there, with its nonce),
