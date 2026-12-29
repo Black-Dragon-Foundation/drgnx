@@ -121,6 +121,9 @@ impl SessionCell {
         if lock(&self.core).ending() {
             return;
         }
+        if let Some(front) = self.front() {
+            front.agent_hub().list.changed([self.id.clone()]);
+        }
         match self.process() {
             Some(p) => p.emit(),
             None => {
@@ -139,6 +142,20 @@ impl SessionCell {
     /// The row as it stands.
     pub fn row(&self) -> life::Row {
         lock(&self.row).clone()
+    }
+
+    /// The row as the core keeps it now, with the turn's number and status (a read: nothing is written).
+    pub(crate) fn now(&self) -> (life::Row, (u64, SessionStatus)) {
+        let mut row = self.row();
+        let core = lock(&self.core);
+        row.keep(&core);
+        (row, (core.turn(), core.status()))
+    }
+
+    /// The status the session shows, with a job of its own running (JOBS).
+    pub(crate) fn status(&self, jobs: bool) -> SessionStatus {
+        let row = self.row();
+        life::status_of(&row, &lock(&self.core), jobs)
     }
 
     /// Where the session is now.
@@ -601,6 +618,14 @@ impl SessionCell {
     /// ITEM applied as [`life::Event::Prompt`] by the session's one writer: through the process serving it, else on
     /// the row.  Refused (Err), not taken (`IF_FREE` and not free), or taken, with what it asks.
     fn take(self: &Arc<Self>, item: Queued, if_free: bool) -> Result<Taken, Error> {
+        // the same message again (the sender did not hear the answer): it was taken, and nothing is done for it
+        if item
+            .request
+            .as_deref()
+            .is_some_and(|r| lock(&self.core).queue().took(r))
+        {
+            return Ok(Taken::Yes { fx: Vec::new() });
+        }
         let fx = self.apply(life::Event::Prompt { item, if_free });
         let refused = fx.iter().find_map(|e| match e {
             life::Effect::Refused(r) => Some(*r),
@@ -846,6 +871,7 @@ impl SessionCell {
         // the session's socket closes here and nowhere else
         annall::done(front.mcp().close(&self.id).await, "session");
         hub.drop_cell(self);
+        hub.list.changed([self.id.clone()]);
         // after the cell left the table: a hold that is made from now on finds no session, and is not kept. A newer cell of
         // the session keeps its hold
         if hub.find_cell(&self.id).is_err() {

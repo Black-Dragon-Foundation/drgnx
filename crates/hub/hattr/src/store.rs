@@ -456,6 +456,17 @@ impl Settings {
             .cloned()
     }
 
+    /// Every agent profile: the user's, then the shipped ones that no user profile replaces.
+    pub fn all_profiles(&self) -> Vec<super::AgentProfile> {
+        let cur = self.current();
+        let mut all = cur.loaded.values.agents_profiles.clone();
+        for p in &defaults().profiles {
+            if !all.iter().any(|a| a.name == p.name) {
+                all.push(p.clone());
+            }
+        }
+        all
+    }
     /// The chain of a gateway profile kind (`ai.agent-gateway-chain`): its provider, with the profile's model;
     /// `claude-openrouter` (and `codex-openrouter`, a gateway Codex's, which needs a step that speaks the Responses
     /// API) without a model follows the `agent` role; `kimi-moonshot` and `dsh-deepseek` (Kimi Code's

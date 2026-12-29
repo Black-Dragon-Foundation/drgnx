@@ -7,6 +7,8 @@
 //! `ext:` id no attached bridge holds is refused, never read as a worker.  Its role is the user's binding for its kind
 //! and root read again at every call ([`norn::bindings::role_for`]); the role read at `mcp/attach` only picks the tool
 //! list.
+//!
+//! test-pattern: table (the attached bridges, and what a listener hears)
 
 use crate::coord::fail;
 use crate::dispatch::Caller;
@@ -83,10 +85,14 @@ struct Bridges {
 
 type Table = Arc<Mutex<Bridges>>;
 
+/// Told the id of an agent that attached or detached.
+type Told = Arc<std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>>;
+
 /// The outside bridges attached now, by id (one agent may run several bridges).
 #[derive(Default)]
 pub struct Bound {
     live: Table,
+    told: Told,
 }
 
 /// One bridge's place in [`Bound`]: its drop detaches it.
@@ -94,6 +100,7 @@ pub struct BoundGuard {
     live: Table,
     id: String,
     ticket: u64,
+    told: Told,
 }
 
 impl Drop for BoundGuard {
@@ -104,6 +111,10 @@ impl Drop for BoundGuard {
             if list.is_empty() {
                 live.by_id.remove(&self.id);
             }
+        }
+        drop(live);
+        if let Some(told) = self.told.get() {
+            told(&self.id);
         }
     }
 }
@@ -116,11 +127,35 @@ impl Bound {
         live.next += 1;
         let ticket = live.next;
         live.by_id.entry(id.clone()).or_default().push((ticket, a));
+        drop(live);
+        if let Some(told) = self.told.get() {
+            told(&id);
+        }
         BoundGuard {
             live: self.live.clone(),
             id,
             ticket,
+            told: self.told.clone(),
         }
+    }
+
+    /// TOLD hears of every agent that attaches or detaches from now on (the first caller's only).
+    pub fn on_change(&self, told: impl Fn(&str) + Send + Sync + 'static) {
+        if self.told.set(Box::new(told)).is_err() {
+            tracing::warn!("the outside agents already tell their changes");
+        }
+    }
+
+    /// The agents attached now (each by its latest bridge), the one attached first, first.
+    pub fn list(&self) -> Vec<OutsideActor> {
+        let live = saman::lock(&self.live);
+        let mut all: Vec<(u64, OutsideActor)> = live
+            .by_id
+            .values()
+            .filter_map(|l| Some((l.first()?.0, l.last()?.1.clone())))
+            .collect();
+        all.sort_by_key(|(ticket, _)| *ticket);
+        all.into_iter().map(|(_, a)| a).collect()
     }
 
     /// The attached bridge ID (its latest one still attached), if one is.
@@ -535,4 +570,37 @@ pub async fn list(f: &dyn Host, c: &Caller, _: Empty) -> Result<Bindings, Error>
     Ok(Bindings {
         bindings: rows.into_iter().map(row).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_outside_agent_comes_and_goes_with_its_connection() {
+        let bound = Bound::default();
+        let heard = Arc::new(Mutex::new(Vec::new()));
+        let told = heard.clone();
+        bound.on_change(move |id| saman::lock(&told).push(id.to_owned()));
+        let agent = OutsideActor {
+            id: "ext:codex:1".into(),
+            kind: "codex".into(),
+            root: PathBuf::from("/p"),
+            project: None,
+            home: PathBuf::from("/h"),
+            peer: 1,
+        };
+        let guard = bound.attach(agent);
+        assert_eq!(
+            bound
+                .list()
+                .iter()
+                .map(|a| a.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ext:codex:1"]
+        );
+        drop(guard);
+        assert!(bound.list().is_empty());
+        assert_eq!(*saman::lock(&heard), ["ext:codex:1", "ext:codex:1"]);
+    }
 }

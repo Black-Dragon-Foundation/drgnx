@@ -555,6 +555,8 @@ pub async fn start(
                 document: None,
                 env: None,
                 style: None,
+                request: None,
+                message: None,
             },
             &user(),
         )

@@ -327,7 +327,6 @@ pub async fn resume(front: &dyn Host, caller: &Caller, p: WithLimits) -> Result<
                         DoParams {
                             id: sid,
                             op: AgentOp::DeliverQueue,
-                            n: None,
                             text: None,
                             item: None,
                             reject: None,

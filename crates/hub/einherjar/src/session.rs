@@ -68,10 +68,11 @@ use hermod::{Conn, ConnOpts, Event, Incoming, SessionId};
 use life::WheelHold;
 use norn::matrix::{Action, Who};
 use runstav::methods::Empty;
+use runstav::methods::agent_rows::{AnsweredBy, AnsweredWhat, RefusalData};
 use runstav::methods::agents::{
     AgentOp, AgentWheel, ById, DoParams, Entry, EntryType, Mode, MoveParams, Permission,
     PermissionParams, RpcId, SendIntent, SendParams, SessionStatus, Snapshot, StartParams, Started,
-    Transcript, Usage, Via, WheelSaved, WheelState,
+    StopParams, Transcript, Usage, Via, WheelSaved, WheelState,
 };
 use runstav::methods::hub::{EnvVar, refused_env_name};
 use runstav::methods::matrix::{Role, Unit};
@@ -80,7 +81,7 @@ use runstav::registry::Class;
 use runstav::types::RequestId;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -143,11 +144,21 @@ struct Pending {
 impl Pending {
     /// Whether the user's answer to ID is for this request: the card's id, or `r<n>` for one without a card.
     fn is(&self, id: &RequestId) -> bool {
-        match (self.card, id) {
-            (Some(c), RequestId::Num(n)) => i64::try_from(*n) == Ok(c),
-            (Some(c), RequestId::Str(s)) => c.to_string() == *s,
-            (None, RequestId::Str(s)) => format!("r{}", self.request) == *s,
-            (None, RequestId::Num(_)) => false,
+        self.public.id.as_ref().is_some_and(|p| same_request(p, id))
+    }
+
+    /// What the answer ANSWER says to the request (none: cancelled).
+    fn what(&self, answer: Option<&str>) -> AnsweredWhat {
+        let kind = answer.and_then(|a| {
+            self.options
+                .iter()
+                .find(|(id, _)| id == a)
+                .map(|(_, k)| k.as_str())
+        });
+        match kind {
+            Some("allow_always") => AnsweredWhat::AllowedAlways,
+            Some(k) if k.starts_with("allow") => AnsweredWhat::AllowedOnce,
+            _ => AnsweredWhat::Denied,
         }
     }
 
@@ -172,6 +183,47 @@ impl Pending {
                 }
             })
     }
+}
+
+/// Whether ID, as an answer names a request, is the request the editors know as PUBLIC.
+fn same_request(public: &RpcId, id: &RequestId) -> bool {
+    match (public, id) {
+        (RpcId::Int(c), RequestId::Num(n)) => i64::try_from(*n) == Ok(*c),
+        (RpcId::Int(c), RequestId::Str(s)) => c.to_string() == *s,
+        (RpcId::Str(p), RequestId::Str(s)) => p == s,
+        (RpcId::Str(_), RequestId::Num(_)) => false,
+    }
+}
+
+/// How many answered requests a session remembers, for the answer that comes second.
+const ANSWERED_KEPT: usize = 64;
+
+/// What a process knows for its row in the Agents panel.
+pub(crate) struct RowFacts {
+    pub turn: u64,
+    pub working: bool,
+    /// The running step's title and the files it names.
+    pub doing: Option<(String, Vec<String>)>,
+    pub requests: Vec<RequestFacts>,
+    pub files: u32,
+}
+
+/// A question that waits, as the agent sent it (with no raw input).
+pub(crate) struct RequestFacts {
+    pub id: RpcId,
+    pub title: String,
+    pub paths: Vec<String>,
+    pub options: Vec<Value>,
+}
+
+/// The files a tool call's `locations` name.
+fn locations(call: &Map<String, Value>) -> Vec<String> {
+    call.get("locations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|l| l.get("path").and_then(Value::as_str).map(str::to_owned))
+        .collect()
 }
 
 /// An agent message's Markdown blocks, and what the editors have not been told of them yet.
@@ -208,6 +260,8 @@ struct State {
     /// The agent message still streaming, as Markdown blocks.
     md: Option<MdMessage>,
     permissions: Vec<Pending>,
+    /// The requests answered or ended, the newest last: who answered each and how.
+    answered: VecDeque<(RpcId, AnsweredBy, AnsweredWhat)>,
     usage: Option<Usage>,
     commands: Vec<Value>,
     /// What the agent's `session_info_update`s said: `title`, `updatedAt` and `_meta`, each as its latest update left it
@@ -1113,6 +1167,62 @@ impl Session {
         lock(&self.state).cur.as_ref().and_then(|c| c.tool.clone())
     }
 
+    /// What the Agents panel's row says of the process: read under one lock, raw (the list redacts).
+    pub(crate) fn row_facts(&self) -> RowFacts {
+        let st = lock(&self.state);
+        let core = st.core();
+        let doing = st.cur.as_ref().and_then(|c| {
+            let entry = c
+                .tool_id
+                .as_ref()
+                .and_then(|id| st.tools.get(id))
+                .and_then(|&i| st.entries.get(i));
+            let title = entry
+                .and_then(|e| e.rest.get("title"))
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| c.tool.clone())?;
+            Some((title, entry.map(|e| locations(&e.rest)).unwrap_or_default()))
+        });
+        // the files that the last turn changed: the edit calls after its prompt
+        let from = st
+            .entries
+            .iter()
+            .rposition(|e| e.kind == EntryType::User)
+            .unwrap_or(0);
+        let edited: BTreeSet<String> = st.entries[from..]
+            .iter()
+            .filter(|e| {
+                e.kind == EntryType::Tool
+                    && matches!(
+                        e.rest.get("kind").and_then(Value::as_str),
+                        Some("edit" | "delete" | "move")
+                    )
+            })
+            .flat_map(|e| locations(&e.rest))
+            .collect();
+        let requests = st
+            .permissions
+            .iter()
+            .filter_map(|p| {
+                let tool = p.public.tool.as_ref().and_then(Value::as_object);
+                Some(RequestFacts {
+                    id: p.public.id.clone()?,
+                    title: p.public.title.clone().unwrap_or_default(),
+                    paths: tool.map(locations).unwrap_or_default(),
+                    options: p.public.options.clone(),
+                })
+            })
+            .collect();
+        RowFacts {
+            turn: core.turn(),
+            working: core.status() == SessionStatus::Busy,
+            doing,
+            requests,
+            files: u32::try_from(edited.len()).unwrap_or(u32::MAX),
+        }
+    }
+
     /// The jobs the session itself started (`exec/start`), as items of its background list.
     fn own_jobs(&self) -> Vec<runstav::methods::agents::BackgroundItem> {
         self.front()
@@ -1256,8 +1366,12 @@ impl Session {
     }
 
     pub fn do_op(self: &Arc<Self>, p: DoParams) -> Result<bool, Error> {
-        let nth = |what: &str| {
-            p.n.ok_or_else(|| invalid("n", format!("{what} needs n, the queued message's place")))
+        let item = |what: &str| match &p.item {
+            Some(RequestId::Num(id)) => Ok(*id),
+            _ => Err(invalid(
+                "item",
+                format!("{what} needs item, the queued message's number"),
+            )),
         };
         match p.op {
             AgentOp::Review => Err(invalid(
@@ -1269,23 +1383,23 @@ impl Session {
                 Ok(true)
             }
             AgentOp::Unqueue => {
-                let n = nth("unqueue")?;
-                self.queue_edited(QueueEdit::Unqueue(n as usize), n)
+                let id = item("unqueue")?;
+                self.queue_edited(QueueEdit::Unqueue(id), id)
             }
             AgentOp::Requeue => {
-                let n = nth("requeue")?;
+                let id = item("requeue")?;
                 let text = p.text.as_ref().map_or("", |t| t.as_str());
-                self.queue_edited(QueueEdit::Requeue(n as usize, text.to_string()), n)
+                self.queue_edited(QueueEdit::Requeue(id, text.to_string()), id)
             }
         }
     }
 
-    fn queue_edited(self: &Arc<Self>, edit: QueueEdit, n: u64) -> Result<bool, Error> {
+    fn queue_edited(self: &Arc<Self>, edit: QueueEdit, id: u64) -> Result<bool, Error> {
         if self
             .turn_event(TurnEvent::QueueEdited(edit))
             .contains(&TurnEffect::NoSuchItem)
         {
-            return Err(invalid("n", format!("no queued message {n}")));
+            return Err(invalid("item", format!("no queued message {id}")));
         }
         Ok(true)
     }
@@ -1404,6 +1518,16 @@ impl Session {
         }
         !self
             .turn_event(TurnEvent::Stop)
+            .contains(&TurnEffect::NotRunning)
+    }
+
+    /// [`Session::stop_turn`] for turn TURN only: false when that turn does not run.
+    pub fn stop_turn_of(self: &Arc<Self>, turn: u64) -> bool {
+        if life::process(&self.cell.life()).is_none() {
+            return false;
+        }
+        !self
+            .turn_event(TurnEvent::StopTurn { turn })
             .contains(&TurnEffect::NotRunning)
     }
 
@@ -2045,7 +2169,38 @@ pub async fn list(f: &dyn Host, c: &Caller, _: Empty) -> Result<serde_json::Valu
 }
 
 pub async fn start(f: &dyn Host, c: &Caller, p: StartParams) -> Result<Started, Error> {
-    f.agent_hub().start(f, p, c).await
+    let hub = f.agent_hub();
+    let request = p.request.as_ref().map(|r| r.0.clone());
+    let message = p.message.as_ref().map(|m| m.as_str().to_string());
+    // a start asked twice (its answer was lost) makes one session and sends its message once
+    let _claim = match &request {
+        Some(r) => Some(hub.list.claim_start(r).await),
+        None => None,
+    };
+    if let (Some(r), Some(db)) = (&request, hub.db())
+        && let Some((id, name)) = store::by_start_request(db, r).await.map_err(internal)?
+    {
+        first_message(f, &id, message, request.as_deref()).await;
+        return Ok(Started { id, name });
+    }
+    let started = hub.start(f, p, c).await?;
+    first_message(f, &started.id, message, request.as_deref()).await;
+    Ok(started)
+}
+
+/// The first message of the session ID that a start asked with REQUEST: a session that has it already, or that ended,
+/// takes none.
+async fn first_message(f: &dyn Host, id: &str, message: Option<String>, request: Option<&str>) {
+    let Some(text) = message else { return };
+    let item = Queued::new(Out::user(text), Origin::User)
+        .requested_as(request.map(|r| format!("start:{r}")));
+    let sent = match f.agent_hub().cell(f, id).await {
+        Ok(cell) => cell.send(f, item, false).await.map(drop),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = sent {
+        tracing::warn!(sid = id, "the first message not sent: {}", e.message);
+    }
 }
 
 pub async fn get(
@@ -2094,11 +2249,20 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
     // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
     // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
-    let item = Queued::new(Out::user(text), Origin::User);
+    let item =
+        Queued::new(Out::user(text), Origin::User).requested_as(p.request.map(|r| r.into_inner()));
     cell.send(f, item, p.if_free == Some(true)).await
 }
 
-pub async fn stop(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
+pub async fn stop(f: &dyn Host, _: &Caller, p: StopParams) -> Result<bool, Error> {
+    // of one turn: nothing else is stopped or ended, also when that turn is over
+    if let Some(turn) = p.turn {
+        let stopped = f.agent_hub().stop_one_turn(p.id.as_str(), turn)?;
+        if stopped {
+            f.say().stopped(p.id.as_str());
+        }
+        return Ok(stopped);
+    }
     // a planning session's planning stops with it (Say it)
     f.say().stopped(p.id.as_str());
     // a turn running is cancelled (the session stays); any other session ends, with what is bound to it
@@ -2448,8 +2612,9 @@ pub async fn move_session(
     stop(
         front,
         caller,
-        ById {
+        StopParams {
             id: runstav::types::Id::new(id).map_err(|_| invalid("id", "bad id"))?,
+            turn: None,
         },
     )
     .await?;

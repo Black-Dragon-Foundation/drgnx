@@ -41,6 +41,7 @@
 - [The hub and the gateway](develop/hub.md)
 - [The editor's hub client](develop/hub-client.md)
 - [The change bus](develop/bus.md)
+- [The list of agents](develop/agents-panel.md)
 - [The store (Urdr): work.db](develop/store.md)
 - [The store map](develop/store-map.md)
 - [Records (saga)](develop/records.md)

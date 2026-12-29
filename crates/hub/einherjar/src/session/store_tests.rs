@@ -1,4 +1,5 @@
-//! test-pattern: table (the row store on a real runtime.db, one case per store finding of the session state review)
+//! test-pattern: table (the row store on a real runtime.db, one case per store finding of the session state review;
+//! and the list of agents over random events and restarts of the store)
 //!
 //! [`super::store`] on a `runtime.db` made by its migrations: a row reads back as written (F7: one store, never a
 //! default), a late write never takes it back, a delivered wake is in the queue or in `wake`, never both (F7), and
@@ -143,9 +144,12 @@ fn a_delivered_wake_is_in_the_queue_or_in_wake_never_both() {
         assert!(store::write(&h, "s1", &r, Some("x1")).await.unwrap());
         assert_eq!(wakes(&h).await, ["x2"], "the delivered wake's row is gone");
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
+        // the queue gave the prompt its number
+        let mut numbered = item.clone();
+        numbered.id = 1;
         assert_eq!(
             row.queue.items().cloned().collect::<Vec<_>>(),
-            std::slice::from_ref(&item)
+            std::slice::from_ref(&numbered)
         );
         // a late write (a newer row holds the prompt too) still takes its wake; a write of no wake keeps them
         let mut late = Row::new();
@@ -201,8 +205,16 @@ fn ended_rows_are_pruned_after_their_days() {
             .await
             .unwrap()
         );
-        assert_eq!(store::prune_ended(&h, 50).await.unwrap(), 1);
-        assert_eq!(store::read(&h, "old").await.unwrap(), None);
+        assert_eq!(store::unlist_ended(&h, 50).await.unwrap(), ["old"]);
+        // it left the list and keeps its row
+        assert!(store::read(&h, "old").await.unwrap().is_some());
+        let listed = store::listed(&h, true).await.unwrap();
+        let names: Vec<&str> = listed.iter().map(|l| l.rec.0.as_str()).collect();
+        assert!(!names.contains(&"old") && names.contains(&"new") && names.contains(&"live"));
+        assert_eq!(
+            store::unlist_ended(&h, 50).await.unwrap(),
+            Vec::<String>::new()
+        );
         assert!(store::read(&h, "new").await.unwrap().is_some());
         assert!(store::read(&h, "live").await.unwrap().is_some());
     })
@@ -249,5 +261,205 @@ fn a_row_of_the_version_before_counts_as_told() {
         let row = store::read(&h, "s1").await.unwrap().expect("the row");
         assert_eq!(row.life, Life::Live { epoch: 1 });
         assert!(row.told);
+    })
+}
+
+/// What happens to the list next.
+#[derive(Clone, Copy, Debug)]
+enum ListStep {
+    Start,
+    End,
+    Forget,
+    Unlist,
+    /// Marked for delete: the file and the row go later (or a restart finishes it).
+    Mark,
+    Erase,
+    Restart,
+}
+
+const LIST_STEPS: [ListStep; 7] = [
+    ListStep::Start,
+    ListStep::End,
+    ListStep::Forget,
+    ListStep::Unlist,
+    ListStep::Mark,
+    ListStep::Erase,
+    ListStep::Restart,
+];
+
+struct Modeled {
+    label: Option<serde_json::Value>,
+    ended: bool,
+    unlisted: bool,
+    deleting: bool,
+}
+
+fn roll(dice: &mut u64, sides: u64) -> u64 {
+    *dice ^= *dice << 13;
+    *dice ^= *dice >> 7;
+    *dice ^= *dice << 17;
+    *dice % sides
+}
+
+fn pick(dice: &mut u64, model: &std::collections::BTreeMap<String, Modeled>) -> Option<String> {
+    let n = model.len() as u64;
+    (n > 0).then(|| model.keys().nth(roll(dice, n) as usize).unwrap().clone())
+}
+
+fn ended_row() -> Row {
+    let mut r = Row::new();
+    r.life = Life::Ended {
+        reason: EndReason::UserStop,
+        at: 1,
+    };
+    r.rev = 9;
+    r
+}
+
+#[test]
+fn the_list_keeps_names_apart_and_loses_no_row_over_random_events_and_restarts() {
+    saman::block_on_current(async move {
+        for seed in 1..=12u64 {
+            let (dir, mut s, mut h) = crate::clock::blocking(db).await.unwrap();
+            let mut dice = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut model = std::collections::BTreeMap::<String, Modeled>::new();
+            let mut next = 0u64;
+            let mut trace = Vec::new();
+            for _ in 0..60 {
+                let step = LIST_STEPS[roll(&mut dice, LIST_STEPS.len() as u64) as usize];
+                trace.push(step);
+                match step {
+                    ListStep::Start => {
+                        next += 1;
+                        let sid = format!("s{next}");
+                        let project = ["p1", "p2"][roll(&mut dice, 2) as usize];
+                        let base = ["Claude", "Codex"][roll(&mut dice, 2) as usize];
+                        let record = store::Record {
+                            sid: sid.clone(),
+                            name: sid.clone(),
+                            profile: "p".into(),
+                            role: "chat".into(),
+                            cwd: project.into(),
+                            task: None,
+                            job: None,
+                            acp: String::new(),
+                            enforced: false,
+                            parent: None,
+                            at: next as f64,
+                        };
+                        let naming = store::Naming {
+                            project: project.into(),
+                            base: base.into(),
+                            request: None,
+                        };
+                        store::record_first(&h, record, Some(naming)).await.unwrap();
+                        model.insert(
+                            sid,
+                            Modeled {
+                                label: None,
+                                ended: false,
+                                unlisted: false,
+                                deleting: false,
+                            },
+                        );
+                    }
+                    ListStep::End => {
+                        if let Some(sid) = pick(&mut dice, &model) {
+                            store::write(&h, &sid, &ended_row(), None).await.unwrap();
+                            model.get_mut(&sid).unwrap().ended = true;
+                        }
+                    }
+                    ListStep::Forget => {
+                        if let Some(sid) = pick(&mut dice, &model)
+                            && model[&sid].ended
+                        {
+                            store::set_meta_key(&h, &sid, "unlisted", true.into())
+                                .await
+                                .unwrap();
+                            model.get_mut(&sid).unwrap().unlisted = true;
+                        }
+                    }
+                    ListStep::Unlist => {
+                        store::unlist_ended(&h, 1_000).await.unwrap();
+                        for m in model.values_mut().filter(|m| m.ended) {
+                            m.unlisted = true;
+                        }
+                    }
+                    ListStep::Mark => {
+                        if let Some(sid) = pick(&mut dice, &model)
+                            && model[&sid].ended
+                        {
+                            store::set_meta_key(&h, &sid, "deleting", true.into())
+                                .await
+                                .unwrap();
+                            model.get_mut(&sid).unwrap().deleting = true;
+                        }
+                    }
+                    ListStep::Erase => {
+                        if let Some(sid) = pick(&mut dice, &model)
+                            && model[&sid].deleting
+                        {
+                            store::delete_session(&h, &sid).await.unwrap();
+                            model.remove(&sid);
+                        }
+                    }
+                    ListStep::Restart => {
+                        drop(h);
+                        let path = dir.path().to_owned();
+                        (s, h) = crate::clock::blocking(move |b| {
+                            // the store's thread has ended before the file opens again
+                            s.close(std::time::Duration::from_secs(10));
+                            drop(s);
+                            vitni::runtime_db::open(b, &path).unwrap()
+                        })
+                        .await
+                        .unwrap();
+                        for l in store::listed(&h, false).await.unwrap() {
+                            if l.meta["deleting"].as_bool() == Some(true) {
+                                store::delete_session(&h, &l.rec.0).await.unwrap();
+                                model.remove(&l.rec.0);
+                            }
+                        }
+                    }
+                }
+                let all = store::listed(&h, false).await.unwrap();
+                let listed = store::listed(&h, true).await.unwrap();
+                let mut kept: Vec<&str> = all.iter().map(|l| l.rec.0.as_str()).collect();
+                kept.sort_unstable();
+                let want: Vec<&str> = model.keys().map(String::as_str).collect();
+                assert_eq!(kept, want, "seed {seed}: {trace:?}");
+                let mut shown: Vec<&str> = listed.iter().map(|l| l.rec.0.as_str()).collect();
+                shown.sort_unstable();
+                let want: Vec<&str> = model
+                    .iter()
+                    .filter(|(_, m)| !m.unlisted && !m.deleting)
+                    .map(|(sid, _)| sid.as_str())
+                    .collect();
+                assert_eq!(shown, want, "seed {seed}: {trace:?}");
+                let mut names = std::collections::BTreeSet::new();
+                for l in &listed {
+                    let label = &l.meta["label"];
+                    let name = (
+                        l.meta["project"].to_string(),
+                        label["base"].to_string(),
+                        label["number"].to_string(),
+                    );
+                    assert!(
+                        names.insert(name),
+                        "seed {seed}: two agents of one name: {trace:?}"
+                    );
+                }
+                for l in &all {
+                    let m = model.get_mut(&l.rec.0).unwrap();
+                    let label = l.meta["label"].clone();
+                    assert!(label.is_object(), "seed {seed}: no label: {trace:?}");
+                    assert_eq!(
+                        *m.label.get_or_insert_with(|| label.clone()),
+                        label,
+                        "seed {seed}: a name changed: {trace:?}"
+                    );
+                }
+            }
+        }
     })
 }

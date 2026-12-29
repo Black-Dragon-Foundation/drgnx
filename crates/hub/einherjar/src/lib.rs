@@ -48,6 +48,8 @@ mod work {
     pub use stjorn::bases;
 }
 
+mod agent_names;
+pub mod agents_list;
 pub mod before_tool_tool;
 pub mod deliver;
 pub mod follow;
@@ -132,6 +134,8 @@ pub struct Hub {
     grants: Mutex<HashMap<String, dromi::Grant>>,
     /// The session clean-ups that run now.
     cleanups: Cleanups,
+    /// The Agents panel's list: its bus store and the starts that run ([`agents_list`]).
+    pub list: Arc<agents_list::AgentList>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -303,6 +307,12 @@ impl Hub {
         cell.end_by(session::life::Event::Stop, session::Going::Stopped)
             .await;
         Ok(true)
+    }
+
+    /// The Stop of turn TURN of a session: false, and nothing changed, when that turn does not run.
+    pub fn stop_one_turn(&self, id: &str, turn: u64) -> Result<bool, Error> {
+        let cell = self.find_cell(id)?;
+        Ok(cell.process().is_some_and(|s| s.stop_turn_of(turn)))
     }
 
     /// The user's message to a session.

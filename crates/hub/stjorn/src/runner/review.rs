@@ -860,6 +860,8 @@ impl PlanHooks {
                     document: None,
                     env: None,
                     style: None,
+                    request: None,
+                    message: None,
                 },
                 &user(),
             )
@@ -1801,6 +1803,8 @@ async fn start_clash_reviewer(
                 document: None,
                 env: None,
                 style: None,
+                request: None,
+                message: None,
             },
             &user(),
         )

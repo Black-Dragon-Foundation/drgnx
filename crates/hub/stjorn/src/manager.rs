@@ -1487,6 +1487,8 @@ async fn agent_start(
                 document: None,
                 env: None,
                 style: None,
+                request: None,
+                message: None,
             },
             sid,
             &wsid,

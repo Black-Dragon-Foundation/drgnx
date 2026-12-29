@@ -78,6 +78,8 @@ pub enum TurnEvent {
     },
     /// The user answered REQUEST (or settled its matrix card).
     PermissionAnswered { request: u64 },
+    /// The user's Stop of turn TURN only: nothing when that turn does not run.
+    StopTurn { turn: u64 },
     /// A tool call completed or failed.
     ToolCompleted,
     /// The queue was edited (`agents/do`, the freshness gate's notice).
@@ -123,10 +125,10 @@ pub enum KillWhy {
 pub enum QueueEdit {
     /// The held queue is released and the next prompt sent.
     Deliver,
-    /// The Nth waiting prompt is removed.
-    Unqueue(usize),
-    /// The Nth waiting prompt's text is replaced; an empty text removes it.
-    Requeue(usize, String),
+    /// The waiting prompt of this number is removed.
+    Unqueue(u64),
+    /// The text of the waiting prompt of this number is replaced; an empty text removes it.
+    Requeue(u64, String),
     /// TEXT goes ahead of the ordinary queued prompts, without starting a turn (the freshness gate's notice).
     SteerIn(Out),
     /// The user gave the wheel back: ITEM goes first, the hold lifts and the next prompt starts.
@@ -298,6 +300,10 @@ impl TurnCore {
                 steer_mode,
                 if_free,
             } => {
+                // the same message again: it was taken, and nothing changes
+                if item.request.as_deref().is_some_and(|r| self.queue.took(r)) {
+                    return Vec::new();
+                }
                 // a process ending for good runs nothing more: the sender keeps what it sent (the hub's end keeps the
                 // queue on disk instead)
                 if self.status == SessionStatus::Exited || (self.killed && !self.ending) {
@@ -315,6 +321,9 @@ impl TurnCore {
                 }
                 let mut item = item;
                 item.steer = !idle && steer_mode;
+                if let Some(request) = &item.request {
+                    self.queue.note_request(request);
+                }
                 self.queue.put(item);
                 if idle && users {
                     self.lift_held();
@@ -548,6 +557,12 @@ impl TurnCore {
                 fx.push(E::Persist);
                 fx
             }
+            TurnEvent::StopTurn { turn } => {
+                if turn != self.turn || self.status != SessionStatus::Busy {
+                    return vec![E::NotRunning];
+                }
+                self.stop(Source::Stop)
+            }
             TurnEvent::QueueEdited(edit) => {
                 match edit {
                     QueueEdit::Deliver => {
@@ -557,16 +572,16 @@ impl TurnCore {
                         fx.push(E::Announce);
                         return fx;
                     }
-                    QueueEdit::Unqueue(n) => {
-                        if self.queue.remove(n).is_none() {
+                    QueueEdit::Unqueue(id) => {
+                        if self.queue.remove(id).is_none() {
                             return vec![E::NoSuchItem];
                         }
                     }
-                    QueueEdit::Requeue(n, text) => {
+                    QueueEdit::Requeue(id, text) => {
                         let done = if text.trim().is_empty() {
-                            self.queue.remove(n).is_some()
+                            self.queue.remove(id).is_some()
                         } else {
-                            self.queue.replace(n, text)
+                            self.queue.replace(id, text)
                         };
                         if !done {
                             return vec![E::NoSuchItem];

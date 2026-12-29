@@ -217,7 +217,7 @@ pub const RUNTIME: &[RuntimeSetting] = &[
     setting(
         "agents.ended-days",
         S,
-        "Days an ended session's row is kept.",
+        "Days an ended session stays in the list of agents; its saved conversation stays until you delete it.",
     ),
     setting(
         "agents.checkpoint-cap",
