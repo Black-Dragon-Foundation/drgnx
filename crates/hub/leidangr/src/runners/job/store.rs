@@ -396,6 +396,8 @@ pub struct Store {
     /// The jobs set aside at the open, with why: one of a job's rows cannot be read ([`super::load::load`]). Their rows
     /// stay in the file as they are.
     unread: BTreeMap<String, String>,
+    /// The packs of the artifact lists of the ended jobs ([`super::listed`]).
+    shelf: super::listed::Shelf,
     pub(super) cmds: HashMap<(String, String), Kept>,
     /// The held jobs that wait for each job.
     waiting_on: BTreeMap<String, BTreeSet<String>>,
@@ -672,6 +674,7 @@ impl Store {
             jobs,
             ended,
             unread: mem.unread,
+            shelf: mem.shelf,
             cmds: mem.cmds,
             waiting_on: mem.waiting_on,
             fitness: mem.fitness,
@@ -1401,9 +1404,9 @@ impl Store {
         self.boot.retained_at
     }
 
-    /// Every attempt kept at the open, by job and number.
-    pub fn attempt_rows(&self) -> Vec<(String, u32, Attempt)> {
-        self.boot.attempts.clone()
+    /// Every attempt kept at the open, by job and number. The restore takes them, once: the queue holds them from then on.
+    pub fn attempt_rows(&mut self) -> Vec<(String, u32, Attempt)> {
+        std::mem::take(&mut self.boot.attempts)
     }
 
     /// The jobs `job` waits for as an index: the held jobs that wait for job ID.
@@ -1461,9 +1464,10 @@ impl Store {
             self.owe_end(&j);
             // an ended job leaves the map every turn changes (its copy at the next write is the live jobs', not the days of
             // ended ones); it shows as acknowledged from the batch that ends it, and keeps the number it had when it only changes
+            let gone = Gone::of(j, rev, &mut self.shelf);
             let mut slot = saman::lock(&self.ended);
             let seq = slot.get(&id).map_or(self.seq + 1, |(seq, _)| *seq);
-            slot.insert(id.clone(), (seq, Gone::of(j, rev)));
+            slot.insert(id.clone(), (seq, gone));
             drop(slot);
             if self.jobs.contains_key(&id) {
                 Arc::make_mut(&mut self.jobs).remove(&id);
@@ -2151,6 +2155,7 @@ impl Store {
             ended.remove(id);
         }
         drop(ended);
+        self.shelf.sweep();
         self.done();
         Ok(gone.len())
     }
@@ -2168,16 +2173,24 @@ impl Store {
         bound: std::time::Duration,
     ) -> villa::Result<Vec<Forgotten>> {
         let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-        for j in self.all_arcs() {
-            if let Some(st) = &j.stage
-                && j.spec.name == name
-                && project.is_none_or(|p| j.spec.project.as_str() == p)
+        // the facts of each job, so that no record of an ended job is unpacked
+        let mut take = |of: &str, job: &str, stage: Option<&StageRef>| {
+            if let Some(st) = stage
+                && job == name
+                && project.is_none_or(|p| of == p)
             {
                 found
-                    .entry(j.spec.project.as_str().to_string())
+                    .entry(of.to_string())
                     .or_default()
                     .insert(st.digest.clone());
             }
+        };
+        for e in self.jobs.values() {
+            let j = &e.job;
+            take(j.spec.project.as_str(), &j.spec.name, j.stage.as_ref());
+        }
+        for (_, g) in saman::lock(&self.ended).values() {
+            take(g.project.as_str(), &g.name, g.stage.as_ref());
         }
         if found.is_empty() {
             return Ok(vec![]);

@@ -160,6 +160,63 @@ impl Owners {
     }
 }
 
+/// The bytes of one kind of thing that a process holds: a count that each holder of bytes adds to ([`Tally::hold`]) and
+/// takes back when it drops. An owner reads it with no lock.
+pub struct Tally(AtomicU64);
+
+impl Tally {
+    #[must_use]
+    pub const fn new() -> Tally {
+        Tally(AtomicU64::new(0))
+    }
+
+    #[must_use]
+    pub fn bytes(&self) -> u64 {
+        self.0.load(Ordering::Relaxed)
+    }
+
+    /// BYTES more, until the [`Held`] drops.
+    #[must_use]
+    pub fn hold(&'static self, bytes: usize) -> Held {
+        let bytes = bytes as u64;
+        self.0.fetch_add(bytes, Ordering::Relaxed);
+        Held { of: self, bytes }
+    }
+}
+
+impl Default for Tally {
+    fn default() -> Tally {
+        Tally::new()
+    }
+}
+
+/// Bytes that a [`Tally`] counts while this lives.
+pub struct Held {
+    of: &'static Tally,
+    bytes: u64,
+}
+
+impl Held {
+    /// The holder has BYTES now.
+    pub fn resize(&mut self, bytes: usize) {
+        let bytes = bytes as u64;
+        self.of.0.fetch_add(bytes, Ordering::Relaxed);
+        self.of.0.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.bytes = bytes;
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        self.of.0.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Held({})", self.bytes)
+    }
+}
 #[cfg(test)]
 mod tests {
     //! test-pattern: pure (D): a status text and this process's own allocator; no clock, no wait.

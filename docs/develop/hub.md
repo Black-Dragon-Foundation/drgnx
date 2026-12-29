@@ -324,8 +324,9 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 
 **Freed memory.** The hub and its services live long and have many threads, and glibc keeps freed memory in an arena
 for each thread group. `draugr::heap` holds the two answers: a process of `serve` or `service` takes at most two arenas
-from its start, and the search gives the free pages back (`malloc_trim`, about 10 ms) at two events: the index's merge
-after a pass ended, and a project closed. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
+from its start, and the free pages go back (`malloc_trim`, about 10 ms) at three events: in the search, after an index
+merge that took steps and after a project closed; in the jobs service, once, after the load of the job store and before
+it serves. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest before,
 96 with two arenas, 40 after a trim; the index and a question took the same time. Another system says `unavailable`.
 
 - **The clients** (the editor, the `ratatoskr` CLI, the MCP bridge): everything they need to talk to a hub is the
@@ -5543,9 +5544,12 @@ and only a run needs it. Two of its words stay, the stage name and the compile w
 The store's map of jobs holds the jobs that have not ended; an ended job is in a second map (`Store::ended`, shared with the
 readers that cannot ask the owner, each entry with the number of the batch that ended it) until `prune` drops it (`jobs.ended-days`).
 An entry there is not the record (`job/gone.rs`, `Gone`): it is the facts that the owner asks for (its end, attempt, kind,
-session, stage, keys, red ends), the shared list of its artifacts, and the record packed with zstd. A reader that needs one
+session, stage, keys, red ends), the list of its artifacts packed (`job/listed.rs`: one pack for every ended job that used
+the same list, kept while such a job is kept), and the record packed with zstd. A reader that needs one
 fact takes a `Store` accessor for it; only `Store::record`, the writes to an ended job and the restart reads of
-`exec/finish.rs` unpack. So 7,500 ended jobs hold about 20 MiB (291 with whole records; `exec/tests/memory.rs`).
+`exec/finish.rs` unpack, the list with the record. So 7,500 ended jobs hold about 20 MiB (291 with whole records;
+`exec/tests/memory.rs`). A question about one ended job costs what it did before: `jobs why` and `jobs log` of an
+acknowledged job read `jobs.db`; a reader of the store's copy unpacks one record and one list (some ten KiB).
 The map that every owner turn changes, and that each batch's snapshot shares, so does not grow with the days the store keeps
 ended jobs, and `next_due`, `run_due` and the per-frame looks (`thaw_frozen`, `move_frozen`, `review_held_on`) read the live jobs
 only. `get`, `rev` and `jobs` read both maps.
