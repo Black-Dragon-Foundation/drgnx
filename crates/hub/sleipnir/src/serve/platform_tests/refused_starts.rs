@@ -53,7 +53,6 @@ fn started_as(
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        head: None,
         est: Default::default(),
     };
     s.handle(b, job);

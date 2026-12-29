@@ -105,7 +105,6 @@ impl Queue {
                     input_key: String::new(),
                     expected: None,
                     est: Default::default(),
-                    head: None,
                 });
             }
             Self::started_ack(st, &canary_job, &jb::Site::Runner(name.into()));
@@ -663,7 +662,6 @@ impl Queue {
         if let Some(r) = st.runners.get_mut(name) {
             r.pull = None;
             r.waiting_told = None;
-            r.head_told = None;
             r.prio_told.clear();
             // what it has is known again from its next `held`
             r.held.clear();
@@ -962,8 +960,8 @@ impl Queue {
                 if rr.ready.is_some() && rr.version >= version {
                     return;
                 }
-                // a runner in `fill`, one that drains with a backfill window and one whose hold lets light jobs in keep
-                // their pull (one rule, `takes_pulls`)
+                // a runner in `fill`, one with a paused job that lets a more urgent one in and one whose hold lets light
+                // jobs in keep their pull (one rule, `takes_pulls`)
                 let filling = frame.takes_pulls();
                 let fills = |s: &forseti::control::StateFrame| {
                     matches!(s.state, forseti::control::State::Fill)
@@ -1168,7 +1166,6 @@ impl Queue {
                 pct,
                 box_left_s,
                 by,
-                for_prio,
                 disk_mbs,
                 ..
             } => {
@@ -1180,18 +1177,13 @@ impl Queue {
                         ),
                         None => {
                             // a freeze by the controller is one log line and one notice, with its signal and value
-                            let why = match (signal, for_prio) {
-                                (_, Some(p)) => {
-                                    format!("for a waiting job of priority {}", p.number())
-                                }
-                                (Some(s), None) => {
-                                    format!("{} pressure {pct} %", s.pressure_name())
-                                }
-                                (None, None) => "for memory".to_string(),
+                            let why = match signal {
+                                Some(s) => format!("{} pressure {pct} %", s.pressure_name()),
+                                None => "for memory".to_string(),
                             };
                             self.tell_controller_act(&r.job, runner, "was frozen", &why);
                             (
-                                frozen_why(need_mib, signal, pct, for_prio, disk_mbs),
+                                frozen_why(need_mib, signal, pct, disk_mbs),
                                 now.saturating_add(box_left_s)
                                     .saturating_add(st.settings_of(runner, None).freeze_max_s),
                             )
@@ -2886,28 +2878,24 @@ fn reported_of(z: &hofr::FrozenInfo) -> jb::Reported {
     jb::Reported {
         why: match &z.by {
             Some(by) => jb::phase::FrozenWhy::User { by: by.clone() },
-            None => frozen_why(z.need_mib, z.signal, z.pct, z.for_prio, z.disk_mbs),
+            None => frozen_why(z.need_mib, z.signal, z.pct, z.disk_mbs),
         },
         box_left_s: z.box_left_s,
     }
 }
 
-/// Why the runner's controller froze an attempt: for a waiting job of priority FOR_PRIO (a priority freeze), else for
-/// SIGNAL at PCT percent, with the job's own work on a full disk (DISK_MBS); NEED_MIB is the job's need.
+/// Why the runner's controller froze an attempt: for SIGNAL at PCT percent, with the job's own work on a full disk
+/// (DISK_MBS); NEED_MIB is the job's need.
 fn frozen_why(
     need_mib: u64,
     signal: Option<forseti::control::Signal>,
     pct: u32,
-    for_prio: Option<forseti::Priority>,
     disk_mbs: Option<u64>,
 ) -> jb::phase::FrozenWhy {
-    match for_prio {
-        Some(for_prio) => jb::phase::FrozenWhy::Priority { need_mib, for_prio },
-        None => jb::phase::FrozenWhy::Control {
-            need_mib,
-            signal,
-            pct,
-            disk_mbs,
-        },
+    jb::phase::FrozenWhy::Control {
+        need_mib,
+        signal,
+        pct,
+        disk_mbs,
     }
 }

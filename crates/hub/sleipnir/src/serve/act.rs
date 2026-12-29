@@ -71,14 +71,6 @@ impl FreezeWhy {
     }
 }
 
-/// What a freeze was for beside the pressure: PRIO, the waiting head of a priority freeze; DISK_MBS, the job's own work on
-/// the full disk (MB/s), where it was measured.
-#[derive(Clone, Copy, Debug)]
-struct WhatFor {
-    prio: Option<forseti::Priority>,
-    disk_mbs: Option<u64>,
-}
-
 /// The figures that an act was decided on, for its log line.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Figures {
@@ -246,15 +238,14 @@ impl<W: Write + 'static> Serve<W> {
             Action::Freeze {
                 job,
                 reclaim_mib,
-                for_prio,
                 disk_mbs,
-            } => {
-                let what_for = WhatFor {
-                    prio: *for_prio,
-                    disk_mbs: *disk_mbs,
-                };
-                self.freeze(job, *reclaim_mib, why, what_for, figures(job));
-            }
+            } => self.freeze(job, *reclaim_mib, why, *disk_mbs, figures(job)),
+            Action::Settled {
+                with_jobs_mib,
+                free_mib,
+            } => annall::eline!(
+                "sleipnir serve: the runner is settled: {free_mib} MiB free for jobs with none of the hub's jobs; with jobs it said {with_jobs_mib} MiB"
+            ),
             Action::Thaw { job } => self.thaw(job),
             Action::Cool { job, until_ms } => self.cool(job, *until_ms),
             Action::Reclaim { job, mib } => self.push(job, *mib, figures(job)),
@@ -432,7 +423,7 @@ impl<W: Write + 'static> Serve<W> {
         );
     }
 
-    /// Freezes JOB for WHY (WHAT_FOR: the waiting head of a priority freeze, or the job's own work on a full disk): the
+    /// Freezes JOB for WHY (DISK_MBS: the job's own work on a full disk, where the freeze is for the disk): the
     /// freezer, then (once it took) the record (its freeze from now, its need, what it is for), the pool's reclaim of
     /// RECLAIM_MIB and the hub's `froze`. A freeze the platform refused writes nothing, and the controller hears it.
     fn freeze(
@@ -440,7 +431,7 @@ impl<W: Write + 'static> Serve<W> {
         job: &JobId,
         reclaim_mib: u64,
         why: FreezeWhy,
-        what_for: WhatFor,
+        disk_mbs: Option<u64>,
         figures: Figures,
     ) {
         let need_mib = figures.need_mib;
@@ -455,20 +446,14 @@ impl<W: Write + 'static> Serve<W> {
         if !self.link.turning.insert(id.clone()) {
             return;
         }
-        match (what_for.prio, what_for.disk_mbs) {
-            (Some(p), _) => annall::eline!(
-                "sleipnir serve: the controller freezes job {} for a waiting job of priority {} ({})",
-                job.0,
-                p.number(),
-                figures.words()
-            ),
-            (None, Some(mbs)) => annall::eline!(
+        match disk_mbs {
+            Some(mbs) => annall::eline!(
                 "sleipnir serve: the controller freezes job {}: {}, and its disk work was {mbs} MB/s ({})",
                 job.0,
                 why.words(),
                 figures.words()
             ),
-            (None, None) => annall::eline!(
+            None => annall::eline!(
                 "sleipnir serve: the controller freezes job {}: {} ({})",
                 job.0,
                 why.words(),
@@ -497,8 +482,7 @@ impl<W: Write + 'static> Serve<W> {
                 c.signal = why.signal;
                 c.pct = why.pct;
                 c.need_mib = need_mib;
-                c.for_prio = what_for.prio;
-                c.disk_mbs = what_for.disk_mbs;
+                c.disk_mbs = disk_mbs;
             },
             move |s, done| {
                 s.link.turning.remove(&r.run_id());
@@ -514,8 +498,7 @@ impl<W: Write + 'static> Serve<W> {
                             since_ms,
                             box_left_s,
                             by: None,
-                            for_prio: what_for.prio,
-                            disk_mbs: what_for.disk_mbs,
+                            disk_mbs,
                         })
                     }
                     Err(e) => {
@@ -561,7 +544,6 @@ impl<W: Write + 'static> Serve<W> {
                 if c.frozen_since_ms.take().is_some() {
                     c.frozen_ms += frozen_ms;
                 }
-                c.for_prio = None;
                 c.disk_mbs = None;
             },
             move |s, done| {
@@ -630,7 +612,6 @@ impl<W: Write + 'static> Serve<W> {
                         since_ms: 0,
                         box_left_s,
                         by: Some(by),
-                        for_prio: None,
                         disk_mbs: None,
                     })
                 }

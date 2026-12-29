@@ -48,7 +48,6 @@ fn offer_of(r: JobRef) -> Frame {
         priority: forseti::Priority::P3,
         expected: None,
         input_key: String::new(),
-        head: None,
         est: Default::default(),
     }
 }
@@ -416,7 +415,6 @@ fn an_order_that_the_full_class_refuses_runs_after_the_next_call() {
             b,
             Frame::JobWaiting {
                 yes: true,
-                head: None,
                 disk_mib: Some(1),
             },
         ));
@@ -467,7 +465,6 @@ fn an_order_that_waits_runs_when_the_disk_event_fails() {
             b,
             Frame::JobWaiting {
                 yes: true,
-                head: None,
                 disk_mib: Some(1),
             },
         ));

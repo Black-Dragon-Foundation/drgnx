@@ -109,7 +109,6 @@ fn from_value(base: &SizingSettings, v: &Value) -> Result<SizingSettings, String
             "store" => s.store = table_from(&s.store, v).map_err(at)?.sane(),
             "near-end" => s.near_end = number(v).map_err(at)?,
             "cache-margin-mib" => s.cache_margin_mib = whole(v).map_err(at)?,
-            "head-wait-windows" => s.head_wait_windows = count(v).map_err(at)?.max(1),
             "owed-share" => s.owed_share = number(v).map_err(at)?,
             "freeze-max" => s.freeze_max_s = span_s(v).map_err(at)?,
             // a key that is no sizing setting is passed over: the settings layer refuses it at set time

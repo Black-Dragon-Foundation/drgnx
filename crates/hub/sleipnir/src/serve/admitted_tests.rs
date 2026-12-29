@@ -55,7 +55,6 @@ fn offer(s: &mut Serve<Out>, b: &saman::Blocking, job: &str) {
             priority: forseti::Priority::P3,
             expected: None,
             input_key: String::new(),
-            head: None,
             est: super::warm_est(NEED_MIB),
         },
     );
@@ -179,65 +178,6 @@ fn an_admission_notes_its_phase() {
             .map(|r| r.phase)
             .collect();
         assert_eq!(phases, vec!["admit".to_string()], "{phases:?}");
-    })
-    .unwrap();
-}
-
-/// [D] (c45 item a; the allocator design 5.2) the runner's pull reads `takes_pulls` on the state frame it sent: a drain
-/// for another head with no backfill window ends the pull and sends none; the same drain with a window pulls again.
-#[test]
-fn a_draining_runner_pulls_only_with_a_backfill_window() {
-    use forseti::control::{Backfill, Reason, State};
-    saman::entry(|b| {
-        let d = tempfile::tempdir().unwrap();
-        let cfg = crate::serve::Config {
-            root: d.path().join("root"),
-            prefix: "t".into(),
-            hub_id: "hubA".into(),
-            name: "fake".into(),
-            watchdog: None,
-            allow: Default::default(),
-            io_pct: None,
-            island: None,
-            features: vec![],
-            exe: None,
-            light: false,
-        };
-        let fake = super::platform::fake::Fake::new(d.path().join("run"));
-        *saman::lock(&fake.avail_mib) = 30_000;
-        let out = Out::default();
-        let mut s = Serve::with_platform(b, cfg, out.clone(), Box::new(fake)).unwrap();
-        s.machine(b, forseti::MachineRole::Dedicated, Default::default());
-        s.handle(
-            b,
-            Frame::Hello {
-                version: PROTO_VERSION,
-                hub_id: "hubA".into(),
-            },
-        );
-        s.ready(b);
-        out.take();
-        let pulls = |frames: &[Frame]| {
-            frames
-                .iter()
-                .filter(|f| matches!(f, Frame::Pull { .. }))
-                .count()
-        };
-        let mut drain = s.link.ctl.as_ref().unwrap().sent.clone().unwrap();
-        drain.state = State::Hold(Reason::Drain {
-            head: forseti::JobId("head".into()),
-        });
-        drain.backfill = None;
-        s.link.ctl.as_mut().unwrap().sent = Some(drain.clone());
-        let _next = s.fill_pull();
-        assert_eq!(pulls(&out.take()), 0, "a drain with no window takes no job");
-        drain.backfill = Some(Backfill {
-            before_s: 600,
-            spare_mib: 0,
-        });
-        s.link.ctl.as_mut().unwrap().sent = Some(drain);
-        let _next = s.fill_pull();
-        assert_eq!(pulls(&out.take()), 1, "a backfill window pulls");
     })
     .unwrap();
 }
@@ -400,7 +340,6 @@ fn a_forced_offer_is_admitted_on_battery_and_an_ordinary_one_is_not() {
                     priority: forseti::Priority::P3,
                     expected: None,
                     input_key: String::new(),
-                    head: None,
                     est: super::warm_est(512),
                 },
             );
@@ -503,7 +442,6 @@ fn a_canary_is_refused_naming_a_bundle_helper_that_is_missing() {
                     priority: forseti::Priority::P1,
                     expected: None,
                     input_key: String::new(),
-                    head: None,
                     est: super::warm_est(512),
                 },
             );

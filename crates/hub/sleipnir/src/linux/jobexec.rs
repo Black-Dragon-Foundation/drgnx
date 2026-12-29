@@ -267,9 +267,6 @@ pub struct Control {
     pub pct: u32,
     /// The job's need at the freeze, MiB.
     pub need_mib: u64,
-    /// A priority freeze: for a waiting head of this priority (the priority-room design, 4); none: a freeze for pressure.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub for_prio: Option<forseti::Priority>,
     /// A freeze for the disk: the job's disk work then, MB/s; none: another freeze, or it was not measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disk_mbs: Option<u64>,
@@ -1898,8 +1895,24 @@ mod tests {
                 read.write(b, d.path()).unwrap();
                 let text = eitri::fs::read_to_string(b, &file).unwrap();
                 let new: serde_json::Value = serde_json::from_str(&text).unwrap();
-                assert_eq!(new, old);
+                // no job is paused for a priority any more: that one name is read and dropped
+                let mut kept = old.clone();
+                kept.as_object_mut().unwrap().remove("for_prio");
+                assert_eq!(new, kept);
             }
+            // a pause for a priority, which had no signal, is now a pause of the machine's controller, not of the user,
+            // so the thaw rule lets the job go
+            let priority = serde_json::json!({
+                "freezes": 1, "acted": 0, "slowed": false, "frozen_since_ms": 1_000_000, "frozen_ms": 0,
+                "signal": null, "pct": 0, "need_mib": 4501, "for_prio": "P1", "killed": false,
+                "cool_until_ms": 0, "prio": "P3"
+            });
+            let file = d.path().join(CONTROL);
+            eitri::replace_file(b, &file, priority.to_string().as_bytes()).unwrap();
+            let read = Control::read(b, d.path());
+            assert_eq!(read.frozen_since_ms, Some(1_000_000), "{read:?}");
+            assert_eq!(read.by_user, None, "{read:?}");
+            assert_eq!(read.signal, None, "{read:?}");
         })
         .unwrap();
     }

@@ -66,6 +66,21 @@ fn runner() -> Site {
     Site::Runner("r1".into())
 }
 
+/// [D] The reasons that a hub before the kept room stored still read, in the words of its rows.
+#[test]
+fn the_reasons_of_an_earlier_hub_still_read() {
+    let paused: FrozenWhy =
+        serde_json::from_str(r#"{"Priority":{"need_mib":4000,"for_prio":"P1"}}"#).unwrap();
+    assert!(
+        paused
+            .text()
+            .starts_with("paused by its runner for a waiting P1 job")
+    );
+    let waits: forseti::WaitReason =
+        serde_json::from_str(r#"{"PriorityRoom":{"prio":1}}"#).unwrap();
+    assert_eq!(waits, forseti::WaitReason::PriorityRoom { prio: 1 });
+}
+
 /// Job `x1`, attempt 1, running on SITE.
 fn running_on(site: Site) -> Job {
     let mut j = job("x1", &[]);
