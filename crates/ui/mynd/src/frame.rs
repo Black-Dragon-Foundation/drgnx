@@ -318,6 +318,16 @@ impl Documents {
         self.tree.get(b)?.mods.tag.as_deref()
     }
 
+    /// The blocks of window WINDOW that carry TAG ([`Documents::tag`]), in document order.
+    pub fn tagged(&self, window: u64, tag: &str) -> Vec<BlockId> {
+        let roots = self.instances.iter().flatten();
+        let roots = roots.filter(|x| x.at.window == window);
+        roots
+            .flat_map(|x| self.tree.subtree(x.root))
+            .filter(|b| self.tag(*b) == Some(tag))
+            .collect()
+    }
+
     /// Every block under ROOT that the last frame placed, in document order, with its parent and its text: for a test of
     /// the geometry and for a scene's facts.
     pub fn boxes(&self, root: BlockId) -> Vec<BoxFact> {

@@ -218,6 +218,13 @@ impl App {
         self.copied_from(os, How::Copied, origin, &taken)
     }
 
+    /// The user copied WORDS that the editor itself shows, in window OS.
+    pub(crate) fn copied_words(&mut self, os: u64, words: &str) -> Changed {
+        let taken = Taken::of(vec![words.to_owned()], 0);
+        self.docs.documents().on_clipboard(&taken);
+        self.copied_from(os, How::Copied, Origin::Field, &taken)
+    }
+
     /// The user copied the path PATH itself in window OS.
     pub(crate) fn copied_path(&mut self, os: u64, path: PathBuf) -> Changed {
         self.own_copy();

@@ -35,7 +35,7 @@ pub const LEFT_WIDTH: u32 = 248;
 
 /// The title of the left dock's card and of the right one's.
 const LEFT_TITLE: &str = "Explorer";
-const RIGHT_TITLE: &str = "Agent";
+const RIGHT_TITLE: &str = "Agents";
 
 /// What the editor tells `smidja` it has: the left place that shows the project's files, and the right region's agent
 /// panel. A place or a panel an app adds is one more declaration; `smidja` names none of them.
@@ -163,7 +163,6 @@ pub(crate) fn install_documents(
 ) {
     welcome.install(docs);
     palette.install(docs);
-    crate::views::install_agents(docs);
     docs.present::<crate::clipboard::PieceRow>();
     docs.present::<crate::pane::CompareRow>();
 }
@@ -187,6 +186,7 @@ impl App {
         )?;
         self.install_explorer();
         install_documents(self.docs.documents(), &self.welcome, &self.palette);
+        self.agents_again();
         // the views were the old documents': each tab's place and view is made again
         self.reset_panes();
         self.sync_panes();
@@ -195,12 +195,14 @@ impl App {
             let size = self.windows.get(&id).map_or((1, 1), |w| w.size);
             self.open_docs(id, size)?;
         }
+        self.sync_chrome();
         self.all_dirty();
         Ok(())
     }
 
     /// OS window ID has its workbench window and its documents.
     pub(crate) fn open_window_docs(&mut self, id: u64, size: (i32, i32)) -> villa::Result<()> {
+        self.bind_agents(id);
         let scale = self.displays.scale(id).unwrap_or_default();
         let snap = self.workbench.snapshot(&mut self.engine);
         let (win, changes) = smidja::transact(&snap, |d| {
@@ -468,6 +470,7 @@ impl App {
             .collect();
         let around = self.chrome.sync_groups(&mut self.engine, all);
         let wins: Vec<(u64, WinId)> = self.wins.iter().map(|(os, w)| (*os, *w)).collect();
+        let mut drawers = Vec::with_capacity(wins.len());
         for (os, w) in wins {
             let parts = self.chrome_parts(os, w, snap.parts(), &draft);
             self.chrome.sync(&mut self.engine, os, parts);
@@ -490,11 +493,34 @@ impl App {
                 if !self.docs.documents().has(&spec.left_view) {
                     spec.left_view.clear();
                 }
+                spec.right_view = if spec.right_folded {
+                    crate::agents::list::strip(os)
+                } else {
+                    crate::agents::list::panel(os)
+                };
+                let over = spec.right && spec.right_folded && spec.right_over;
+                drawers.push((os, over && !spec.welcome));
                 self.views
                     .sync(&mut self.engine, &self.workbench, os, spec, objs, &around);
             }
         }
+        for (os, open) in drawers {
+            self.sync_drawer(os, open);
+        }
         self.mark_open_row();
+    }
+
+    /// The folded right side of window OS lies open over its centre, or not: the drawer is there or gone.
+    fn sync_drawer(&mut self, os: u64, open: bool) {
+        if !open {
+            return self.docs.close_drawer(&mut self.engine, os);
+        }
+        let size = self.windows.get(&os).map_or((0, 0), |w| w.size);
+        let size = (size.0 as f32, size.1 as f32);
+        let doc = crate::agents::list::drawer(os);
+        if let Err(e) = self.docs.open_drawer(&mut self.engine, os, &doc, size) {
+            tracing::warn!("window {os}'s drawer did not open: {e}");
+        }
     }
 
     /// What window OS's start page says is on its way: the folder of the recent row that asked, else the name of the
@@ -660,6 +686,10 @@ impl App {
         if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
             return self.palette_close(os);
         }
+        // what lies over the Agents panel goes in the same way
+        if let Some(did) = self.agents_click_outside(os, at) {
+            return did;
+        }
         // a command waits for a file (the palette's choice): a click on a lit row gives it, the next `App::run_palette`
         // runs it; any other click ends the pick. The window's own buttons work as always.
         if self.docs.docs().picking().is_some() {
@@ -736,6 +766,9 @@ impl App {
                     let done = self.copy_notice_path(os, Some(notice));
                     return done.unwrap_or_else(|e| self.command_failed(&action, &e));
                 }
+                if action == "agent.copy-setup" {
+                    return self.agents_press(os, &action, None);
+                }
                 if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {
                     tracing::debug!("a notice was not dismissed: {e}");
                     return Changed::Nothing;
@@ -744,6 +777,7 @@ impl App {
                     "file.open-unsaved" => self.open_unsaved(os),
                     "file.open-changed" => self.open_changed(os),
                     "file.show-kept" => self.show_kept(os),
+                    "agent.next-needs-you" => self.agents_command(os, &action, None),
                     "window.close" => Ok(self.shell_act(os, WindowAct::Close)),
                     _ => Ok(self.all_dirty()),
                 };
@@ -819,6 +853,7 @@ impl App {
             "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
+            i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }

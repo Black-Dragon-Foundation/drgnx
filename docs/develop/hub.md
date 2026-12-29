@@ -4293,7 +4293,7 @@ never scroll; the transcript scrolls between them. It opens at its end and keeps
 view scrolled back stays on its row. Scrolling the transcript to its top loads the page before. Until the first patch
 of the transcript view, a panel shows a waiting line ("Waiting for the hub to send the agent's steps…"); with the hub
 down it stays, and the panel draws no rows of its own. The header sends no look of its own (the hub reads the
-transcript view's). The native Agents panel is a lane V row (`docs/specs/drgnx/2026-12-21-classic-views-v1.md`).
+transcript view's). The editor's panel is in [the Agents panel](agents-panel.md).
 The chips beyond the snapshot's usage and mode come from state the hub holds: the model (`Snapshot.model`: the one the
 agent reported in its `session/new` (or load, resume, fork) answer, `models.currentModelId`, which hermod keeps per
 session (`Conn::reported_model`) and each accepted `session/set_model` or `model` config option changes), `sandboxed` or

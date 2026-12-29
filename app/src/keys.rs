@@ -45,7 +45,8 @@ pub fn default_keymap() -> Keymap {
 
 /// One thing the user typed, waiting for the turn.
 pub(crate) enum Input {
-    Key(KeyEvent),
+    /// A key, and what a question of an agent needs to know of its press.
+    Key(KeyEvent, crate::agents::Press),
     /// An input method's text, still named by the shell's id.
     Composed {
         id: u32,
@@ -56,15 +57,9 @@ pub(crate) enum Input {
         enable: u32,
     },
     /// The same, read.
-    Text {
-        text: TextEv,
-        enable: u32,
-    },
+    Text { text: TextEv, enable: u32 },
     /// An input method deletes BEFORE bytes of UTF-8 before the cursor (a field has nothing after it).
-    Delete {
-        before: u32,
-        enable: u32,
-    },
+    Delete { before: u32, enable: u32 },
 }
 
 /// The field of a window that an input method composes in, and what the desktop was told about it.
@@ -99,7 +94,14 @@ impl App {
 
     /// A key of window OS waits for the run loop ([`App::run_keys`]).
     pub fn queue_key(&mut self, os: u64, ev: KeyEvent) {
-        self.keys_in.push((os, Input::Key(ev)));
+        self.queue_key_of(os, ev, false);
+    }
+
+    /// [`App::queue_key`] of a key that is HELD down, or not: the desktop sends a held one again and again.
+    pub fn queue_key_of(&mut self, os: u64, ev: KeyEvent, held: bool) {
+        let seen = self.agents_seen(os);
+        let press = crate::agents::Press { seen, held };
+        self.keys_in.push((os, Input::Key(ev, press)));
     }
 
     /// The texts of the input method that wait are read from DESK. A text the shell no longer has is empty.
@@ -248,7 +250,7 @@ impl App {
         let mut waiting = std::mem::take(&mut self.keys_in).into_iter();
         while let Some((os, input)) = waiting.next() {
             match &input {
-                Input::Key(_) => self.changed_by(os, Cause::Other),
+                Input::Key(..) => self.changed_by(os, Cause::Other),
                 Input::Text {
                     text: TextEv::Commit(_),
                     enable,
@@ -261,7 +263,12 @@ impl App {
                 _ => {}
             }
             let did = match input {
-                Input::Key(ev) => self.key(b, os, ev),
+                Input::Key(ev, press) => {
+                    self.agents_pressed(Some(press));
+                    let did = self.key(b, os, ev);
+                    self.agents_pressed(None);
+                    did
+                }
                 Input::Text { enable, .. } | Input::Delete { enable, .. }
                     if !self.composes_in_focus(os, enable) =>
                 {
@@ -289,19 +296,23 @@ impl App {
     }
 
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of the Clipboard takes the keys;
-    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them.
+    /// `fileText`, a text has them; `clipboard`, a Clipboard view has them; `agents`, the Agents panel has them, and
+    /// `agentAsk`, the question in it.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
         let text = docs.keys_view(os).is_some();
         let clipboard = self.clip_at(os).is_some();
+        let agents = self.agents_have_keys(os);
         KeyContext::new()
             .with_flag(
                 "fileView",
-                free && !docs.text_focused(os) && (text || !clipboard),
+                free && !docs.text_focused(os) && (text || !clipboard) && !agents,
             )
             .with_flag("fileText", free && text)
             .with_flag("clipboard", free && clipboard)
+            .with_flag("agents", agents)
+            .with_flag("agentAsk", agents && self.agents_ask_has_keys(os))
     }
 
     /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none
@@ -379,6 +390,10 @@ impl App {
         }
         // 3. a Clipboard view that has the keys: its own keys and commands
         if let Some(did) = self.clip_key(b, os, ev) {
+            return did;
+        }
+        // the Agents panel, when it has the keys: its list, its question and its menu
+        if let Some(did) = self.agents_key(b, os, ev) {
             return did;
         }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
@@ -599,6 +614,7 @@ impl App {
                 Ok(self.all_dirty())
             }
             i if crate::clipboard::act::is_act(i) => self.clip_command(b, os, i),
+            i if i.starts_with("agent.") => self.agents_command(os, i, None),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

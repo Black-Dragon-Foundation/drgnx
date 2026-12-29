@@ -6,6 +6,7 @@
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. [`SCENES`] names them.
 
+mod agents;
 mod clipboard;
 mod disk;
 mod kit;
@@ -47,8 +48,9 @@ use std::sync::mpsc;
 /// `file-beside` the notice of a text that a save set aside. `file-lose` is a strip that asks once more before a private
 /// file's text goes (`file-lose-secret`: a text with a secret inside). `file-unkept-narrow` and `file-notsaved-narrow`
 /// are the same states in a narrow window. A `clipboard` scene is the Clipboard beside a file (docs/develop/clipboard.md
-/// names its states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 263] = [
+/// names its states). An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its states). A `kit`
+/// scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 285] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -309,6 +311,28 @@ pub const SCENES: [(&str, &str); 263] = [
     ("clipboard-name-dark", "dark"),
     ("clipboard-rtl-dark", "dark"),
     ("clipboard-here-dark", "dark"),
+    ("agents-need-dark", "dark"),
+    ("agents-quiet-dark", "dark"),
+    ("agents-states-dark", "dark"),
+    ("agents-ask-dark", "dark"),
+    ("agents-askkeys-dark", "dark"),
+    ("agents-own-dark", "dark"),
+    ("agents-gone-dark", "dark"),
+    ("agents-budget-dark", "dark"),
+    ("agents-raise-dark", "dark"),
+    ("agents-took-dark", "dark"),
+    ("agents-broken-dark", "dark"),
+    ("agents-many-dark", "dark"),
+    ("agents-menu-dark", "dark"),
+    ("agents-end-dark", "dark"),
+    ("agents-away-dark", "dark"),
+    ("agents-empty-dark", "dark"),
+    ("agents-forty-dark", "dark"),
+    ("agents-name-dark", "dark"),
+    ("agents-command-dark", "dark"),
+    ("agents-thin-dark", "dark"),
+    ("agents-strip-narrow-dark", "dark"),
+    ("agents-drawer-narrow-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -518,9 +542,17 @@ pub fn render(
     // the live window's frame function and compose, with its shipped chrome and the shipped fonts.
     let rt = saman::Executor::new(1)
         .map_err(|e| villa::Error::internal("The scene's pool did not start.").with_source(e))?;
-    let made_up = ["start", "explorer", "file", "goto-line", "clipboard", "kit"]
-        .iter()
-        .any(|p| name.starts_with(p));
+    let made_up = [
+        "start",
+        "explorer",
+        "file",
+        "goto-line",
+        "clipboard",
+        "agents",
+        "kit",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p));
     let mut app = if made_up {
         // the state is set by hand: no hub, nothing read from disk
         App::new(b)?
@@ -554,6 +586,9 @@ pub fn render(
     }
     if name.starts_with("clipboard") {
         clipboard::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("agents") {
+        agents::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

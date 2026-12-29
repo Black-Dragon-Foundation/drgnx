@@ -1,0 +1,772 @@
+//! The panel of each window: which agent is selected, which groups are open, what it asks, and the models that its document
+//! draws ([`super::list`]). All of it is written at the end of a turn ([`App::sync_agents`]) from the one copy of the
+//! hub's rows ([`super::feed`]), so two windows never say different things of one agent.
+
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use mynd::{Dot, Obj};
+use runstav::methods::agent_rows::{AgentRow, RowHold, RowLife, RowLimit, RowRequest};
+use tafl::{AnyObj, Engine, List, Model};
+
+use super::list::{self, AgentLine, Choice, CodeLine, Core, MenuLine, Page};
+use super::rows::{self, Group, Line, RowState};
+use super::{AskKey, Team, ask};
+use crate::frame::App;
+use crate::models::Keep;
+
+/// From more agents than this the list has groups.
+const GROUP_AFTER: &str = "agents.panel.group-after";
+
+/// The lines of an ended program that show at most.
+const LAST_LINES: usize = 4;
+
+/// What is selected in the list.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Pick {
+    /// The agent of this session.
+    Agent(String),
+    /// The heading of this group.
+    Heading(Group),
+}
+
+/// A question over the panel, and what it is about: it goes when that is not so any more.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Open {
+    End {
+        session: String,
+        items: Vec<ask::Item>,
+    },
+    Raise {
+        session: String,
+        limit: RowLimit,
+    },
+}
+
+impl Open {
+    pub(super) fn session(&self) -> &str {
+        match self {
+            Open::End { session, .. } | Open::Raise { session, .. } => session,
+        }
+    }
+}
+
+/// What a panel was made from, beside what the user did in it.
+#[derive(Clone, Debug, PartialEq)]
+struct Stamp {
+    feed: Option<u64>,
+    team: u64,
+    tick: u64,
+    away: bool,
+    after: usize,
+    shown: bool,
+    ask_keys: bool,
+}
+
+/// The panel of one window.
+pub(super) struct View {
+    pub core: Core,
+    /// The project that it shows.
+    root: PathBuf,
+    /// Per project: what is selected, and the groups that the user opened.
+    picks: BTreeMap<PathBuf, Pick>,
+    open: BTreeMap<PathBuf, BTreeSet<Group>>,
+    /// The place of the selected line: when it goes, the line that comes to its place is selected.
+    at: usize,
+    /// The list has to show the selection of `picks`.
+    select: bool,
+    /// The user did something in it.
+    pub dirty: bool,
+    pub dialog: Option<Open>,
+    pub menu: Option<(u32, u32)>,
+    /// The lines that are drawn, and their objects.
+    items: Vec<Pick>,
+    own: Vec<(u64, Obj<AgentLine>)>,
+    code: Vec<(u64, Obj<CodeLine>)>,
+    choices: Vec<(u64, Obj<Choice>)>,
+    acts: Vec<(u64, Obj<MenuLine>)>,
+    /// Since when the agents that are drawn are in their state.
+    sinces: Vec<f64>,
+    pub drawn: Page,
+    stamp: Option<Stamp>,
+}
+
+impl View {
+    fn new(core: Core) -> View {
+        View {
+            core,
+            root: PathBuf::new(),
+            picks: BTreeMap::new(),
+            open: BTreeMap::new(),
+            at: 0,
+            select: true,
+            dirty: true,
+            dialog: None,
+            menu: None,
+            items: Vec::new(),
+            own: Vec::new(),
+            code: Vec::new(),
+            choices: Vec::new(),
+            acts: Vec::new(),
+            sinces: Vec::new(),
+            drawn: blank_page(),
+            stamp: None,
+        }
+    }
+
+    /// What is selected.
+    pub(super) fn pick(&self) -> Option<&Pick> {
+        self.picks.get(&self.root)
+    }
+
+    /// PICK is selected from now on, and the list shows it.
+    pub(super) fn choose(&mut self, pick: Pick) {
+        self.picks.insert(self.root.clone(), pick);
+        (self.select, self.dirty) = (true, true);
+    }
+
+    /// What the line of the object IT is.
+    pub(super) fn item_of(&self, it: AnyObj) -> Option<Pick> {
+        let it = it.downcast::<AgentLine>()?;
+        let at = self.own.iter().position(|(_, o)| *o == it)?;
+        self.items.get(at).cloned()
+    }
+
+    /// The object of the selected line.
+    pub(super) fn picked(&self) -> Option<Obj<AgentLine>> {
+        self.own.get(self.at).map(|(_, o)| *o)
+    }
+
+    /// The option of the answer that the object IT stands for.
+    pub(super) fn option_of(&self, it: AnyObj) -> Option<usize> {
+        let it = it.downcast::<Choice>()?;
+        self.choices.iter().position(|(_, o)| *o == it)
+    }
+
+    /// The place in the menu of the row that the object IT stands for.
+    pub(super) fn act_at(&self, it: AnyObj) -> Option<usize> {
+        let it = it.downcast::<MenuLine>()?;
+        self.acts.iter().position(|(_, o)| *o == it)
+    }
+
+    /// Group GROUP opens, or closes; its heading is selected.
+    pub(super) fn toggle(&mut self, group: Group) {
+        if group == Group::NeedYou {
+            return;
+        }
+        let open = self.open.entry(self.root.clone()).or_default();
+        if !open.remove(&group) {
+            open.insert(group);
+        }
+        self.choose(Pick::Heading(group));
+    }
+
+    fn is_open(&self, group: Group) -> bool {
+        let open = self.open.get(&self.root);
+        group == Group::NeedYou || open.is_some_and(|o| o.contains(&group))
+    }
+
+    /// The lines of the list over the agents LINES; GROUPED: under the headings of their groups. The selected agent
+    /// shows also in a group that is closed.
+    fn items_of(&self, lines: &[Line], grouped: bool) -> Vec<(Pick, Option<usize>)> {
+        let mut out = Vec::new();
+        let mut over = None;
+        for (i, line) in lines.iter().enumerate() {
+            if grouped && over != Some(line.group) {
+                over = Some(line.group);
+                out.push((Pick::Heading(line.group), None));
+            }
+            let pick = Pick::Agent(line.row.id.clone());
+            if !grouped || self.is_open(line.group) || self.pick() == Some(&pick) {
+                out.push((pick, Some(i)));
+            }
+        }
+        out
+    }
+
+    /// The selection is on one of ITEMS: where it is now, or, when it is gone, the agent at its place.
+    fn settle(&mut self, items: &[(Pick, Option<usize>)]) {
+        let at = self
+            .pick()
+            .and_then(|p| items.iter().position(|(i, _)| i == p));
+        if let Some(at) = at {
+            self.select |= at != self.at;
+            self.at = at;
+            return;
+        }
+        let from = self.at.min(items.len().saturating_sub(1));
+        let agent = |i: &usize| items[*i].1.is_some();
+        let at = (from..items.len())
+            .find(agent)
+            .or_else(|| (0..from).rev().find(agent));
+        self.at = at.unwrap_or(from);
+        match items.get(self.at) {
+            Some((pick, _)) => {
+                self.picks.insert(self.root.clone(), pick.clone());
+                self.select = true;
+            }
+            // the project has no agent now: the next one that comes is selected
+            None => {
+                self.picks.remove(&self.root);
+            }
+        }
+    }
+}
+
+/// The models that no window uses now.
+#[derive(Default)]
+pub(super) struct Spare {
+    cores: Vec<Core>,
+    lines: Vec<Obj<AgentLine>>,
+    code: Vec<Obj<CodeLine>>,
+    choices: Vec<Obj<Choice>>,
+    acts: Vec<Obj<MenuLine>>,
+}
+
+impl Spare {
+    fn core(&mut self, e: &mut Engine) -> Core {
+        if let Some(core) = self.cores.pop() {
+            return core;
+        }
+        Core {
+            lines: e.list::<AgentLine>(),
+            code: e.list::<CodeLine>(),
+            choices: e.list::<Choice>(),
+            menu: e.list::<MenuLine>(),
+            page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
+        }
+    }
+}
+
+fn blank_line() -> AgentLine {
+    AgentLine {
+        heading: String::new(),
+        link: String::new(),
+        sign: String::new(),
+        number: 0,
+        dot: Keep(Dot::default()),
+        name: String::new(),
+        what: String::new(),
+        time: String::new(),
+        need: false,
+        faded: false,
+        says: String::new(),
+    }
+}
+
+fn blank_code() -> CodeLine {
+    CodeLine {
+        text: String::new(),
+    }
+}
+
+fn blank_choice() -> Choice {
+    Choice {
+        option: String::new(),
+        words: String::new(),
+        command: String::new(),
+    }
+}
+
+fn blank_act() -> MenuLine {
+    MenuLine {
+        words: String::new(),
+        command: String::new(),
+    }
+}
+
+fn blank_page() -> Page {
+    Page {
+        counts: String::new(),
+        counts_narrow: String::new(),
+        empty: false,
+        away: String::new(),
+        ended: Keep(None),
+        notes: Keep(Vec::new()),
+        ask: Keep(None),
+        ask_keys: false,
+        gone: String::new(),
+        again: false,
+        others: String::new(),
+        dialog: Keep(None),
+        menu: Keep(None),
+        badge: String::new(),
+        shown: false,
+    }
+}
+
+/// LIST has the models WANT, each under its number; OWN is what it has now. An object that goes says nothing any more, and
+/// waits in SPARE for the next one.
+fn write_list<T: Model>(
+    e: &mut Engine,
+    list: List<T>,
+    own: &mut Vec<(u64, Obj<T>)>,
+    spare: &mut Vec<Obj<T>>,
+    want: Vec<(u64, T)>,
+    blank: fn() -> T,
+) {
+    let held: HashMap<u64, Obj<T>> = own.iter().copied().collect();
+    let new = e.write(tafl::Origin::Model, |w| {
+        let mut new = Vec::with_capacity(want.len());
+        for (n, model) in want {
+            let o = match held.get(&n).copied().or_else(|| spare.pop()) {
+                Some(o) => {
+                    o.update(w, |m| *m = model);
+                    o
+                }
+                None => w.insert(model),
+            };
+            new.push((n, o));
+        }
+        crate::models::order(w, list, own, &new);
+        for (n, o) in own.iter() {
+            if !new.iter().any(|(m, _)| m == n) {
+                o.update(w, |m| *m = blank());
+                spare.push(*o);
+            }
+        }
+        new
+    });
+    *own = new;
+}
+
+fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
+    (0..).zip(models).collect()
+}
+
+/// A stable number for a line: it keeps its object while it is in the list.
+fn number(pick: &Pick) -> u64 {
+    let mut h = DefaultHasher::new();
+    pick.hash(&mut h);
+    h.finish()
+}
+
+/// N agents of a project need the user, in words.
+pub(super) fn need(n: u64) -> String {
+    if n == 1 {
+        "1 needs you".to_owned()
+    } else {
+        format!("{n} need you")
+    }
+}
+
+/// The limit that ROW waits for, when the user can raise it.
+pub(super) fn limit_of(row: &AgentRow) -> Option<&RowLimit> {
+    row.holds.iter().find_map(|h| match h {
+        RowHold::Budget { limits, .. } => limits.first(),
+        _ => None,
+    })
+}
+
+impl Team {
+    /// The questions of ROW that nobody answered here, the oldest first.
+    pub(super) fn asked<'a>(&'a self, row: &'a AgentRow) -> impl Iterator<Item = &'a RowRequest> {
+        let open = |q: &&RowRequest| !self.sent.contains_key(&super::key_of(row, q));
+        row.requests.iter().filter(open)
+    }
+
+    /// Whether LIMIT was raised here, and the hub's row does not say so yet.
+    pub(super) fn is_raised(&self, limit: &RowLimit) -> bool {
+        self.raised.contains(&(limit.card, limit.limit.to_bits()))
+    }
+
+    /// Whether the question OPEN is still one.
+    fn still(&self, open: &Open) -> bool {
+        let row = self.feed.as_ref().and_then(|f| f.row(open.session()));
+        row.is_some_and(|row| match open {
+            Open::End { .. } => !matches!(row.life, RowLife::Ended { .. }),
+            Open::Raise { limit, .. } => {
+                let now = limit_of(row).filter(|l| !self.is_raised(l));
+                now.is_some_and(|l| l.card == limit.card && l.limit == limit.limit)
+            }
+        })
+    }
+}
+
+impl App {
+    /// Window OS has its panel: the dock, the strip and the drawer draw one of these.
+    pub(crate) fn bind_agents(&mut self, os: u64) {
+        let core = match self.team.views.get(&os) {
+            Some(v) => v.core,
+            None => {
+                let core = self.team.spare.core(&mut self.engine);
+                self.team.views.insert(os, View::new(core));
+                core
+            }
+        };
+        list::install(self.docs.documents(), os, core);
+    }
+
+    /// Window OS is gone: its models say nothing any more.
+    pub(crate) fn unbind_agents(&mut self, os: u64) {
+        let Some(mut v) = self.team.views.remove(&os) else {
+            return;
+        };
+        self.write_agent_lists(&mut v, Vec::new(), None);
+        let core = v.core;
+        self.engine.write(tafl::Origin::Model, |w| {
+            core.page.update(w, |m| *m = blank_page());
+        });
+        self.team.spare.cores.push(core);
+    }
+
+    /// The documents were made again: each panel is installed in the new ones.
+    pub(crate) fn agents_again(&mut self) {
+        for (os, v) in &mut self.team.views {
+            v.select = true;
+            v.dirty = true;
+            list::install(self.docs.documents(), *os, v.core);
+        }
+    }
+
+    /// Whether the panel shows in window OS: in its dock, or in the drawer.
+    pub(crate) fn agents_shown(&self, os: u64) -> bool {
+        self.views.right_open(os) || self.docs.drawer_root(os).is_some()
+    }
+
+    /// The time of the panel, in seconds since the epoch.
+    pub(super) fn agents_now(&self) -> f64 {
+        self.team.clock.unwrap_or_else(|| {
+            let since = stund::wall().duration_since(std::time::UNIX_EPOCH);
+            since.unwrap_or_default().as_secs_f64()
+        })
+    }
+
+    /// Whether the hub does not answer. An app with no link has no hub to say anything of.
+    pub(super) fn agents_away(&self) -> bool {
+        self.team.away || self.link.is_some() && !self.hub_state.words(&self.engine).away.is_empty()
+    }
+
+    /// Whether the keys of window OS are in the card of the question.
+    pub(super) fn agents_in_card(&self, os: u64) -> bool {
+        let docs = self.docs.docs();
+        let tag = docs.focused(os).and_then(|b| docs.tag(b));
+        let answers = |cmd: &str| {
+            matches!(
+                cmd,
+                "agent.allow-once" | "agent.allow-chat" | "agent.deny" | "agent.answer"
+            )
+        };
+        tag.is_some_and(|t| *t == list::card(os))
+            || docs.focus_press(os).is_some_and(|(cmd, _)| answers(&cmd.0))
+    }
+
+    /// Each panel shows what is so now; whether one of them changed.
+    pub(crate) fn sync_agents(&mut self) -> bool {
+        let after: i64 = self.settings().get(GROUP_AFTER).unwrap_or(10);
+        let after = after.max(1) as usize;
+        let mut lines = None;
+        let mut changed = false;
+        let windows: Vec<u64> = self.team.views.keys().copied().collect();
+        for os in windows {
+            if let Some(mut v) = self.team.views.remove(&os) {
+                changed |= self.sync_agents_of(os, &mut v, after, &mut lines);
+                self.team.views.insert(os, v);
+            }
+        }
+        changed |= self.agents_need();
+        self.agents_minute();
+        changed
+    }
+
+    fn sync_agents_of(
+        &mut self,
+        os: u64,
+        v: &mut View,
+        after: usize,
+        lines: &mut Option<Rc<Vec<Line>>>,
+    ) -> bool {
+        let group = list::panel(os);
+        let root = self.team.feed.as_ref().map(|f| f.root().to_path_buf());
+        let root = root.unwrap_or_default();
+        if v.root != root {
+            v.root = root;
+            (v.at, v.select, v.dirty) = (0, true, true);
+            (v.dialog, v.menu) = (None, None);
+        }
+        if !v.select {
+            let docs = self.docs.docs();
+            let on = docs.selected_item(&mut self.engine, os, &group);
+            if let Some(pick) = on.and_then(|o| v.item_of(o))
+                && v.pick() != Some(&pick)
+            {
+                v.picks.insert(v.root.clone(), pick);
+                (v.dirty, v.menu) = (true, None);
+            }
+        }
+        let away = self.agents_away();
+        let mut stamp = Stamp {
+            feed: self.team.feed.as_ref().map(|f| f.revision()),
+            team: self.team.revision,
+            tick: self.team.tick,
+            away,
+            after,
+            shown: self.agents_shown(os),
+            ask_keys: self.agents_in_card(os),
+        };
+        if !v.dirty && v.stamp.as_ref() == Some(&stamp) {
+            return false;
+        }
+        let lines = lines.get_or_insert_with(|| {
+            let feed = self.team.feed.as_ref();
+            Rc::new(rows::in_order(feed.into_iter().flat_map(|f| f.rows())))
+        });
+        let lines = Rc::clone(lines);
+        if away || v.dialog.as_ref().is_some_and(|d| !self.team.still(d)) {
+            let had = v.dialog.take().is_some();
+            v.menu = v.menu.filter(|_| !away);
+            if had {
+                self.docs.documents().want_list(os, &group);
+            }
+        }
+        let items = v.items_of(&lines, lines.len() > after);
+        v.settle(&items);
+        let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
+        let mut page = self.agents_page(v, &lines, line, &stamp);
+        // the card that had the keys is another one now, or none: the keys go to the list, so no key answers the next one
+        let key = |p: &Page| p.ask.0.as_ref().map(|c| c.key.clone());
+        if stamp.ask_keys && key(&page) != key(&v.drawn) {
+            self.docs.documents().want_list(os, &group);
+            (stamp.ask_keys, page.ask_keys) = (false, false);
+        }
+        let now = self.agents_now();
+        let mut models = Vec::with_capacity(items.len());
+        v.sinces.clear();
+        for (pick, i) in &items {
+            let model = match (pick, i) {
+                (Pick::Heading(g), _) => heading(*g, &lines, v.is_open(*g)),
+                (Pick::Agent(_), Some(i)) => {
+                    v.sinces.push(lines[*i].row.since);
+                    self.agent_model(&lines[*i], away, now)
+                }
+                (Pick::Agent(_), None) => blank_line(),
+            };
+            models.push((number(pick), model));
+        }
+        v.items = items.into_iter().map(|(p, _)| p).collect();
+        self.write_agent_lists(v, models, line.filter(|_| !away));
+        if std::mem::take(&mut v.select)
+            && let Some(o) = v.picked()
+        {
+            let docs = self.docs.documents();
+            docs.select_in_group(os, &group, o.key());
+            docs.reveal_selection(&mut self.engine, os, &group);
+        }
+        v.dirty = false;
+        v.stamp = Some(stamp);
+        if page != v.drawn {
+            v.drawn = page.clone();
+            let obj = v.core.page;
+            self.engine
+                .write(tafl::Origin::Model, |w| obj.update(w, |m| *m = page));
+        }
+        true
+    }
+
+    /// The lists of V: MODELS are the lines, and LINE is the selected agent.
+    fn write_agent_lists(
+        &mut self,
+        v: &mut View,
+        models: Vec<(u64, AgentLine)>,
+        line: Option<&Line>,
+    ) {
+        let ask = line.and_then(|l| self.team.asked(&l.row).next());
+        let code = ask.map(rows::ask_lines).unwrap_or_default();
+        let code = code.into_iter().map(|text| CodeLine { text });
+        let choices = ask.map(rows::answers).unwrap_or_default().into_iter();
+        let choices = choices.map(|a| Choice {
+            option: a.option,
+            words: a.words,
+            command: a.command.to_owned(),
+        });
+        let acts = line.map(|l| rows::acts(&l.row, &l.state));
+        let acts = acts.unwrap_or_default().into_iter().map(|a| {
+            let (command, words) = a.command();
+            MenuLine {
+                words: words.to_owned(),
+                command: command.to_owned(),
+            }
+        });
+        let (code, choices, acts) = (numbered(code), numbered(choices), numbered(acts));
+        let (e, spare, core) = (&mut self.engine, &mut self.team.spare, v.core);
+        write_list(
+            e,
+            core.lines,
+            &mut v.own,
+            &mut spare.lines,
+            models,
+            blank_line,
+        );
+        write_list(e, core.code, &mut v.code, &mut spare.code, code, blank_code);
+        write_list(
+            e,
+            core.choices,
+            &mut v.choices,
+            &mut spare.choices,
+            choices,
+            blank_choice,
+        );
+        write_list(e, core.menu, &mut v.acts, &mut spare.acts, acts, blank_act);
+    }
+
+    /// The name of the agent that manages ROW, when it is in the list.
+    fn manager_of(&self, row: &AgentRow) -> Option<&str> {
+        let feed = self.team.feed.as_ref()?;
+        Some(feed.row(row.parent.as_deref()?)?.name.as_str())
+    }
+
+    fn agent_model(&self, line: &Line, away: bool, now: f64) -> AgentLine {
+        let row = &line.row;
+        let what = rows::sentence(&line.state, self.manager_of(row));
+        let time = if away {
+            rows::clock(row.since)
+        } else {
+            rows::ago(row.since, now)
+        };
+        let says = [row.name.as_str(), &what, &time];
+        let says = says.into_iter().filter(|s| !s.is_empty());
+        AgentLine {
+            says: says.collect::<Vec<_>>().join(", "),
+            sign: row.sign.clone(),
+            number: row.number,
+            dot: Keep(rows::dot(&line.state)),
+            name: row.name.clone(),
+            what,
+            time,
+            need: line.group == Group::NeedYou && !away,
+            faded: away,
+            ..blank_line()
+        }
+    }
+
+    /// What the panel V shows beside the agents LINES; LINE is the selected one.
+    fn agents_page(&self, v: &View, lines: &[Line], line: Option<&Line>, now: &Stamp) -> Page {
+        let team = &self.team;
+        let needs = lines.iter().filter(|l| l.group == Group::NeedYou).count();
+        let mut page = Page {
+            shown: now.shown,
+            badge: if needs == 0 || now.away {
+                String::new()
+            } else {
+                needs.to_string()
+            },
+            ..blank_page()
+        };
+        if now.away {
+            page.away = match team.lost.filter(|_| !lines.is_empty()) {
+                Some(at) => format!(
+                    "Hub not connected. Agents keep running in the hub's jobs; this list is from {}.",
+                    rows::clock(at)
+                ),
+                None => "Hub not connected. Agents keep running in the hub's jobs.".to_owned(),
+            };
+            return page;
+        }
+        page.counts = rows::counts(lines, false);
+        page.counts_narrow = rows::counts(lines, true);
+        page.empty = lines.is_empty() && team.feed.as_ref().is_some_and(|f| f.read());
+        if let Some(o) = team.feed.as_ref().and_then(|f| f.others().first().copied()) {
+            let name = std::path::Path::new(&o.folder).file_name();
+            let name = name.map_or(o.folder.clone().into(), |n| n.to_string_lossy());
+            page.others = format!("{name}: {}", need(u64::from(o.needs_you)));
+        }
+        let Some(line) = line else {
+            return page;
+        };
+        let (row, state) = (&line.row, &line.state);
+        if let RowLife::ProgramEnded { code, last } = &row.life {
+            let from = last.len().saturating_sub(LAST_LINES);
+            let words = format!("The program ended with code {code}");
+            page.ended = Keep(Some((words, last[from..].to_vec())));
+        }
+        let mut notes = rows::notes(row, state, self.manager_of(row));
+        if limit_of(row).is_some_and(|l| team.is_raised(l)) {
+            for n in &mut notes {
+                n.act = n.act.filter(|(id, _)| *id != "agent.raise-budget");
+            }
+        }
+        page.notes = Keep(notes);
+        page.ask = Keep(self.card_of(line));
+        page.ask_keys = now.ask_keys;
+        if let Some((_, words)) = team.gone.get(&row.id) {
+            page.gone.clone_from(words);
+        }
+        page.again = !matches!(state, RowState::Closed(_))
+            && rows::acts(row, state).contains(&rows::Act::StartAgain);
+        page.dialog = Keep(v.dialog.as_ref().map(|open| match open {
+            Open::End { items, .. } => ask::Dialog::End(items.clone()),
+            Open::Raise { limit, .. } => {
+                let (says, yes) = rows::raise_words(limit);
+                ask::Dialog::Raise { says, yes }
+            }
+        }));
+        page.menu = Keep(v.menu);
+        page
+    }
+
+    /// The card of the question that the agent of LINE asks now.
+    fn card_of(&self, line: &Line) -> Option<ask::Card> {
+        let row = &line.row;
+        let open: Vec<&RowRequest> = self.team.asked(row).collect();
+        let ask = open.first()?;
+        let answers = rows::answers(ask);
+        let key = |command: &str, key: &str, words: &str| {
+            let there = answers.iter().any(|a| a.command == command);
+            there.then(|| (key.to_owned(), words.to_owned()))
+        };
+        Some(ask::Card {
+            key: super::key_of(row, ask),
+            title: rows::ask_title(&row.name, ask),
+            place: match open.len() {
+                1 => String::new(),
+                n => format!("1 of {n}"),
+            },
+            reason: rows::ask_reason(&row.name, ask),
+            then: open.get(1).map_or_else(String::new, |next| {
+                rows::sentence(
+                    &RowState::NeedsYou {
+                        first: rows::plain(&next.title),
+                    },
+                    None,
+                )
+            }),
+            yes: key("agent.allow-once", "Ctrl \u{21b5}", "allow once"),
+            no: key("agent.deny", "Esc", "deny"),
+        })
+    }
+
+    /// The question that the panel of window OS draws now.
+    pub(crate) fn agents_asks(&self, os: u64) -> Option<AskKey> {
+        let v = self.team.views.get(&os)?;
+        let card = v.drawn.ask.0.as_ref().filter(|_| v.drawn.shown);
+        card.map(|c| c.key.clone())
+    }
+
+    /// Since when the agents that the windows show are in their state.
+    pub(super) fn agents_sinces(&self) -> Vec<f64> {
+        let shown = |v: &&View| v.drawn.shown && v.drawn.away.is_empty();
+        let views = self.team.views.values().filter(shown);
+        views.flat_map(|v| v.sinces.iter().copied()).collect()
+    }
+}
+
+/// The heading of GROUP over the agents LINES.
+fn heading(group: Group, lines: &[Line], open: bool) -> AgentLine {
+    let n = lines.iter().filter(|l| l.group == group).count();
+    let heading = group.heading(n);
+    // those that need the user always show
+    let link = match (group, open) {
+        (Group::NeedYou, _) => "",
+        (_, true) => "Hide",
+        (_, false) => "Show",
+    };
+    AgentLine {
+        says: heading.clone(),
+        heading,
+        link: link.to_owned(),
+        ..blank_line()
+    }
+}

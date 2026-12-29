@@ -2,7 +2,7 @@
 
 use mot::Token as T;
 use mynd::kit::{State, Tone, size};
-use mynd::{Size, Style, Ui};
+use mynd::{Dot, Size, Style, Ui};
 
 /// The states a row is drawn in, with their names.
 const STATES: [(&str, Option<State>); 4] = [
@@ -204,9 +204,83 @@ fn controls(ui: &mut Ui) {
                 .key_hint("\u{21b5}");
         })
         .width(kvardi::Lp(220.0));
+        states(ui);
     })
     .width(kvardi::Lp(440.0))
     .gap(kvardi::Lp(size::S2));
+}
+
+/// What a list of things that run is made of, and what asks the user.
+fn states(ui: &mut Ui) {
+    ui.section_title("Dots: runs, done, needs you, waits, failed, off. Discs");
+    ui.row(|ui| {
+        for dot in [
+            Dot::Runs,
+            Dot::Done,
+            Dot::NeedsYou,
+            Dot::Waits,
+            Dot::Failed,
+            Dot::Off,
+        ] {
+            ui.dot(move |_| dot);
+        }
+        for (sign, colour) in [
+            ("C", T::A1),
+            ("X", T::A2),
+            ("A", T::A3),
+            ("O", T::A4),
+            ("K", T::A5),
+            ("C2", T::A6),
+        ] {
+            ui.disc(sign, colour);
+        }
+        ui.icon_button(mynd::Icon("bot"), "Agents, 3 need you", "kit.again")
+            .width(kvardi::Lp(size::NARROW_BUTTON))
+            .height(kvardi::Lp(size::NARROW_BUTTON))
+            .badge("3");
+        ui.command_button("kit.delete").words("End it").danger();
+    })
+    .gap(kvardi::Lp(size::S3))
+    .centre();
+    ui.group_line(|_| "Group of rows".to_owned(), |_| "Show".to_owned())
+        .width(Size::Fill(1.0));
+    ui.section_title("Notes: without a tone, and with one");
+    for (icon, tone, words) in [
+        (
+            "info",
+            None,
+            "What is so with the thing that the pane shows.",
+        ),
+        (
+            "triangle-alert",
+            Some(Tone::Warn),
+            "What is wrong, and what the user can do.",
+        ),
+    ] {
+        ui.note(
+            icon,
+            tone,
+            move |_| words.to_owned(),
+            |ui| {
+                ui.command_button("kit.again").words("Do it");
+            },
+        )
+        .width(Size::Fill(1.0));
+    }
+    ui.section_title("A question, and what a program said");
+    ui.ask_box(|ui| {
+        ui.label("May this be done?").style(Style::LabelStrong);
+        ui.row(|ui| {
+            ui.command_button("kit.paste").words("Allow once").primary();
+            ui.command_button("kit.delete").words("Deny");
+        })
+        .gap(kvardi::Lp(size::S2))
+        .flow();
+    })
+    .gap(kvardi::Lp(size::S2))
+    .width(Size::Fill(1.0));
+    ui.code_box(|_| vec!["error: login expired".to_owned()])
+        .width(Size::Fill(1.0));
 }
 
 /// The page of the kit, as wide and as high as its window.

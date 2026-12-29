@@ -421,3 +421,28 @@ when = "clipboard"
 command = "clipboard.back"
 keys = "escape"
 when = "clipboard"
+
+# The Agents panel. The two keys of a question answer it only while its card has the keys.
+[[bind]]
+command = "agent.focus"
+keys = "ctrl+l"
+
+[[bind]]
+command = "agent.stop"
+keys = "ctrl+shift+backspace"
+when = "agents"
+
+[[bind]]
+command = "agent.menu"
+keys = "shift+f10"
+when = "agents"
+
+[[bind]]
+command = "agent.allow-once"
+keys = "ctrl+enter"
+when = "agentAsk"
+
+[[bind]]
+command = "agent.deny"
+keys = "escape"
+when = "agentAsk"

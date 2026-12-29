@@ -1,0 +1,232 @@
+//! What the panel asks the user: the card of an agent's question, and the two questions over the panel
+//! (docs/guide/agents-panel.md). Only the layout is here; [`super::view`] makes the words and [`super::act`] does the
+//! answers.
+
+use kvardi::Lp;
+use mot::Token as T;
+use mynd::kit::size;
+use mynd::{Obj, Pad, Role, Size, Style, Ui};
+
+use super::list::{self, Choice, Core};
+
+/// The card of the question that is asked now. It is drawn again when a word of it changes, and never for another
+/// reason: the keys stay in it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Card {
+    /// The session and the request: which question this is.
+    pub key: (String, String),
+    pub title: String,
+    /// "1 of 2", when more than one waits.
+    pub place: String,
+    pub reason: String,
+    /// The question after it.
+    pub then: String,
+    /// What Ctrl Enter and Esc do, with their keys; empty when the agent has no such option.
+    pub yes: Option<(String, String)>,
+    pub no: Option<(String, String)>,
+}
+
+/// A thing that runs and stops with its chat.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Item {
+    pub icon: &'static str,
+    pub words: String,
+    pub time: String,
+}
+
+/// A question over the panel. Its button that changes nothing has the keys.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Dialog {
+    /// The chat ends, and these things with it.
+    End(Vec<Item>),
+    /// The budget: what is so, and the words of the button that raises it.
+    Raise { says: String, yes: String },
+}
+
+/// The question CARD of the agent that is selected in window OS.
+pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
+    let p = core.page;
+    let card = card.clone();
+    ui.column(move |ui| {
+        let c = card.clone();
+        ui.ask_box(move |ui| {
+            ui.row(|ui| {
+                ui.label(&c.title)
+                    .style(Style::LabelStrong)
+                    .role(Role::Heading)
+                    .width(Size::Fill(1.0))
+                    .cut();
+                if !c.place.is_empty() {
+                    ui.label(&c.place).style(Style::Label).colour(T::Muted);
+                }
+            })
+            .gap(Lp(size::S2));
+            ui.list(core.code, list::code_line)
+                .label("What the agent asks for")
+                .group(&list::card(os))
+                .tag(&list::card(os))
+                .width(Size::Fill(1.0))
+                .max_height(size::CODE_MOST)
+                .reader();
+            ui.row(|ui| {
+                ui.icon(|_| mynd::Icon("shield"))
+                    .width(Lp(size::CHEVRON))
+                    .height(Lp(size::KEY))
+                    .colour(T::Muted);
+                ui.label(&c.reason)
+                    .style(Style::Label)
+                    .colour(T::Muted)
+                    .width(Size::Fill(1.0))
+                    .wrap();
+            })
+            .gap(Lp(size::TREE_GAP));
+            ui.row(move |ui| {
+                ui.each(core.choices, choice);
+            })
+            .gap(Lp(size::S2))
+            .flow();
+            let (yes, no) = (c.yes.clone(), c.no.clone());
+            if yes.is_some() || no.is_some() {
+                ui.when(
+                    move |r| p.ask_keys(r),
+                    move |ui| {
+                        let keys = [yes.clone(), no.clone()];
+                        ui.row(move |ui| {
+                            for (key, words) in keys.into_iter().flatten() {
+                                ui.keycap(&key);
+                                ui.label(&words)
+                                    .style(Style::Label)
+                                    .colour(T::Muted)
+                                    .pad(Pad {
+                                        right: size::S2,
+                                        ..Pad::default()
+                                    });
+                            }
+                        })
+                        .gap(Lp(size::TREE_GAP))
+                        .centre();
+                    },
+                );
+            }
+        })
+        .gap(Lp(size::TREE_GAP))
+        .width(Size::Fill(1.0));
+        if !card.then.is_empty() {
+            let then = card.then.clone();
+            ui.row(move |ui| {
+                ui.label("Then").style(Style::Label).colour(T::Muted);
+                ui.label(&then)
+                    .style(Style::Label)
+                    .width(Size::Fill(1.0))
+                    .cut();
+            })
+            .pad(Pad::xy(size::CHOICE_PAD, size::S1))
+            .gap(Lp(size::S2))
+            .centre()
+            .fill(T::Control)
+            .round(T::RBtn)
+            .width(Size::Fill(1.0));
+        }
+    })
+    .gap(Lp(size::TREE_GAP))
+    .pad(Pad {
+        left: size::S2,
+        top: 0.0,
+        right: size::S2,
+        bottom: size::S2,
+    })
+    .width(Size::Fill(1.0));
+}
+
+/// The button of an answer.
+fn choice(ui: &mut Ui, it: Obj<Choice>) {
+    ui.switch(
+        move |r| (it.command(r), it.words(r)),
+        move |ui, (command, words)| {
+            // the button of an object that is not in use now
+            if command.is_empty() {
+                return;
+            }
+            let mut b = ui.button_any(command, Some(it.erase()));
+            b.words(words);
+            if command == "agent.allow-once" {
+                b.primary();
+            }
+        },
+    );
+}
+
+/// The question DIALOG over the panel; TAG is on it and on its buttons.
+pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str) {
+    let (title, no, yes, command) = match dialog {
+        Dialog::End(_) => (
+            "End this chat?",
+            "Keep it running",
+            "Stop them and end".to_owned(),
+            "agent.end-yes",
+        ),
+        Dialog::Raise { yes, .. } => (
+            "Raise the budget?",
+            "Keep it",
+            yes.clone(),
+            "agent.raise-yes",
+        ),
+    };
+    let (body, on) = (dialog.clone(), tag.to_owned());
+    let ends = matches!(dialog, Dialog::End(_));
+    ui.dialog(
+        tag,
+        title,
+        move |ui| match &body {
+            Dialog::End(items) => {
+                says(
+                    ui,
+                    "These are still running and will stop when the chat ends:",
+                );
+                for item in items {
+                    runs(ui, item.clone());
+                }
+            }
+            Dialog::Raise { says: words, .. } => says(ui, words),
+        },
+        move |ui| {
+            ui.command_button("agent.dialog-no")
+                .words(no)
+                .tag(&on)
+                .autofocus();
+            let mut b = ui.command_button(command);
+            b.words(&yes).tag(&on);
+            if ends {
+                b.danger();
+            }
+        },
+    );
+}
+
+fn says(ui: &mut Ui, words: &str) {
+    ui.label(words)
+        .colour(T::Muted)
+        .width(Size::Fill(1.0))
+        .pad(Pad {
+            top: size::TREE_GAP,
+            ..Pad::default()
+        })
+        .wrap();
+}
+
+fn runs(ui: &mut Ui, item: Item) {
+    ui.row(move |ui| {
+        ui.icon(move |_| mynd::Icon(item.icon))
+            .width(Lp(size::CHEVRON))
+            .colour(T::Muted);
+        ui.label(&item.words)
+            .style(Style::Label)
+            .width(Size::Fill(1.0))
+            .cut();
+        ui.label(&item.time).style(Style::Time).colour(T::Muted);
+    })
+    .gap(Lp(size::S2))
+    .height(Lp(size::STEP))
+    .centre()
+    .width(Size::Fill(1.0));
+}

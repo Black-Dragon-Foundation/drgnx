@@ -1,0 +1,590 @@
+//! The Agents panel on the real hub link (`drgnx::agents`): what the user sees of the hub's rows, and what the hub is
+//! asked for when they press a key or a button. test-pattern: real socket (the stub hub of `erindi::stub`); the rows are
+//! fixed by the test and its bus changes pushed as the hub would.
+
+use std::time::Duration;
+
+use drgnx::frame::App;
+use lykill::{KeyCode, KeyEvent, Named};
+use serde_json::{Value, json};
+use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
+
+use crate::common;
+use crate::explorer::{Wire, app_at, listing, pool, until, woken};
+
+const WIDE: (i32, i32) = (1440, 900);
+const NARROW: (i32, i32) = (640, 900);
+
+/// The row of the agent ID, whose name is NAME, with the fields of MORE.
+fn agent(id: &str, name: &str, more: &Value) -> Value {
+    let mut row = json!({
+        "id": id, "name": name, "sign": "C", "number": 1, "folder": "/srv/aurora",
+        "life": {"state": "live"}, "holds": [], "turn": 1, "working": true, "since": 100.0,
+        "files": 0, "requests": [], "queue": [], "outside": false, "needs_you": false,
+    });
+    let fields = row.as_object_mut().expect("a row");
+    fields.extend(more.as_object().expect("its fields").clone());
+    row
+}
+
+/// An agent that asks the questions with these ids.
+fn asks(id: &str, name: &str, questions: &[u64]) -> Value {
+    let questions: Vec<Value> = questions
+        .iter()
+        .map(|q| {
+            json!({"id": q, "title": format!("step {q}"), "kind": "execute", "options": [
+                {"id": "yes", "name": "Yes", "kind": "allow_once"},
+                {"id": "no", "name": "No", "kind": "reject_once"},
+            ]})
+        })
+        .collect();
+    agent(id, name, &json!({"needs_you": true, "requests": questions}))
+}
+
+fn out_of_budget(id: &str, name: &str) -> Value {
+    let limit = json!({
+        "card": 7, "scope": {"task": "bl-1"}, "unit": "usd", "limit": 5.0, "spent": 5.02,
+    });
+    let hold = json!({"hold": "budget", "pausing": false, "limits": [limit]});
+    agent(
+        id,
+        name,
+        &json!({"working": false, "needs_you": true, "holds": [hold]}),
+    )
+}
+
+/// An app over the stub hub, with one project open. The fields drop in this order: the app before its link's pool.
+struct Bench<'b> {
+    b: &'b saman::Blocking,
+    app: App,
+    stub: Wire,
+    rt: saman::Executor,
+    _dir: tempfile::TempDir,
+    version: u64,
+    windows: Vec<u64>,
+}
+
+impl<'b> Bench<'b> {
+    /// A project with the agents ROWS, in a window of SIZE.
+    fn start(b: &'b saman::Blocking, size: (i32, i32), rows: &[Value]) -> Bench<'b> {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Wire::start(&rt);
+        stub.answer("explorer/list", listing(&["a.rs"]));
+        let root = dir.path().join("proj");
+        eitri::fs::create_dir_all(b, &root).unwrap();
+        let root = eitri::fs::canonicalize(b, root).unwrap();
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, size);
+        common::draw(&mut app, b, 1);
+        let mut bench = Bench {
+            b,
+            app,
+            stub,
+            rt,
+            _dir: dir,
+            version: 0,
+            windows: vec![1],
+        };
+        bench.answers(rows, &[]);
+        bench.app.open_now(b, &root).unwrap();
+        bench
+    }
+
+    /// The next answers of the hub have ROWS, and the agents OTHERS of other projects.
+    fn answers(&mut self, rows: &[Value], others: &[Value]) {
+        self.version += 1;
+        self.stub.answer(
+            "agents/rows",
+            json!({"instance": "i1", "version": self.version, "rows": rows, "others": others}),
+        );
+    }
+
+    /// The bus says that the agents IDS changed.
+    fn event(&self, ids: &[&str]) {
+        self.stub.push(&json!({"event": "bus/change", "data": {
+            "store": "agents", "instance_id": "i1", "version": self.version,
+            "delta": {"kind": "agents", "ids": ids}}}));
+    }
+
+    /// The hub has ROWS now, and its bus says that all of them changed.
+    fn becomes(&mut self, rows: &[Value]) {
+        self.answers(rows, &[]);
+        let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
+        self.event(&ids);
+    }
+
+    fn turn(&mut self) {
+        for os in self.windows.clone() {
+            common::turn(&mut self.app, self.b, os);
+        }
+    }
+
+    /// Takes what the link tells until WANT is so.
+    fn until(&mut self, what: &str, want: impl Fn(&mut App) -> bool) {
+        let bound = stund::Instant::now() + Duration::from_secs(10);
+        loop {
+            self.turn();
+            if want(&mut self.app) {
+                return;
+            }
+            let left = bound.saturating_duration_since(stund::Instant::now());
+            let app = &self.app;
+            let told = self
+                .rt
+                .block_on(async { stund::timeout(left, woken(app)).await });
+            assert!(told.is_ok(), "never {what}: {:?}", words(&self.app, 1));
+            self.app.poll_hub(self.b).expect("what the link told");
+        }
+    }
+
+    /// Takes what the link tells until the panel of window 1 says WANT.
+    fn says(&mut self, want: &str) {
+        self.until(want, |app| says(app, 1, want));
+    }
+
+    fn asked(&mut self, method: &str) -> Value {
+        self.rt.block_on(until(&mut self.stub, method))
+    }
+
+    /// How many requests of METHOD the hub got that no wait took. An act that is sent now arrives after them.
+    fn sent(&mut self, method: &str) -> usize {
+        self.press(1, "agent.take-over");
+        self.asked("agents/wheel/take");
+        self.stub.waiting(method)
+    }
+
+    fn press(&mut self, os: u64, id: &str) {
+        common::press(&mut self.app, self.b, os, id, None);
+    }
+
+    fn key(&mut self, ev: KeyEvent) {
+        common::key(&mut self.app, self.b, 1, ev);
+    }
+
+    fn second_window(&mut self) {
+        self.app.add_window(2, (1440, 900), 120);
+        common::configure(&mut self.app, 2, WIDE);
+        self.windows.push(2);
+        self.turn();
+    }
+
+    /// The user clicks what says WORDS in the panel of window OS.
+    fn click(&mut self, os: u64, words: &str) {
+        let at = place(&self.app, os, words);
+        common::click(&mut self.app, self.b, os, at);
+    }
+}
+
+fn named(n: Named) -> KeyEvent {
+    KeyEvent::plain(KeyCode::Named(n))
+}
+
+fn allow() -> KeyEvent {
+    KeyEvent {
+        ctrl: true,
+        ..named(Named::Enter)
+    }
+}
+
+/// What the panel of window OS says, part by part.
+fn words(app: &App, os: u64) -> Vec<String> {
+    let words = app.agents_boxes(os).into_iter().map(|x| x.text);
+    words.filter(|t| !t.is_empty()).collect()
+}
+
+fn says(app: &App, os: u64, want: &str) -> bool {
+    words(app, os).iter().any(|t| t == want)
+}
+
+/// The middle of what says WORDS in the panel of window OS.
+fn place(app: &App, os: u64, words: &str) -> (f32, f32) {
+    let boxes = app.agents_boxes(os);
+    let it = boxes.iter().find(|x| x.text == words);
+    let r = it.unwrap_or_else(|| panic!("nothing says {words}")).rect;
+    (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0)
+}
+
+macro_rules! tests {
+    ($($(#[$m:meta])* fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            $(#[$m])*
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| drop($body)).unwrap();
+            }
+        )*
+    };
+}
+
+tests! {
+
+// Proves: what the user selected stays selected when another agent moves up, and an act is about that one.
+fn a_new_order_keeps_the_selected_agent(b) {
+    let a = agent("a", "Claude", &json!({"since": 10.0}));
+    let c = agent("c", "Codex", &json!({"since": 20.0}));
+    let mut t = Bench::start(b, WIDE, &[a.clone(), c]);
+    t.says("2 running");
+    t.press(1, "agent.focus");
+    t.key(named(Named::Down));
+    t.becomes(&[a, asks("c", "Codex", &[1])]);
+    t.says("1 running \u{b7} 1 needs you");
+    assert!(!says(&t.app, 1, "Codex wants to run a command"));
+    t.press(1, "agent.take-over");
+    assert_eq!(t.asked("agents/wheel/take")["params"]["id"], "a");
+    t
+}
+
+// Proves: a question of the selected agent does not take the keys: neither from the list, nor from a field.
+fn a_question_never_takes_the_keys_while_you_type(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    t.press(1, "agent.focus");
+    t.turn();
+    assert!(t.app.agents_have_keys(1));
+    t.becomes(&[asks("a", "Claude", &[1])]);
+    t.says("Claude wants to run a command");
+    assert!(t.app.agents_have_keys(1) && !t.app.agents_ask_has_keys(1));
+    t.key(allow());
+    t.key(named(Named::Escape));
+    // the palette's field
+    t.key(named(Named::F(1)));
+    t.becomes(&[asks("a", "Claude", &[2])]);
+    t.says("step 2");
+    common::type_keys(&mut t.app, b, 1, "allow");
+    let typed = t.app.palette_text(1);
+    assert!(typed.contains("allow"), "{typed}");
+    t.key(named(Named::Escape));
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: an answer is only for the question that a frame showed before the press.
+fn a_key_from_before_the_card_answers_nothing(b) {
+    let quiet = agent("a", "Claude", &json!({}));
+    let mut t = Bench::start(b, WIDE, &[quiet, asks("c", "Codex", &[1])]);
+    t.says("Codex wants to run a command");
+    // the list goes to Claude, and the card of Codex is not on the screen
+    t.press(1, "agent.focus");
+    t.key(named(Named::End));
+    t.turn();
+    assert!(!says(&t.app, 1, "Codex wants to run a command"));
+    // back to it, and the answer comes before a frame shows the card
+    t.app.press(1, "agent.next-needs-you", None);
+    t.app.press(1, "agent.allow-once", None);
+    t.app.queue_key(1, allow());
+    t.turn();
+    assert_eq!(t.sent("agents/permission"), 0);
+    // now it is there
+    t.press(1, "agent.next-needs-you");
+    t.turn();
+    assert!(t.app.agents_ask_has_keys(1));
+    t.key(allow());
+    let sent = t.asked("agents/permission");
+    assert_eq!(sent["params"], json!({"id": "c", "request": 1, "option": "yes"}));
+    t
+}
+
+// Proves: after an answer the next question gets no key by itself, so a second press is no answer to it.
+fn a_second_esc_does_not_deny_the_next_question(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1, 2])]);
+    t.says("1 of 2");
+    t.press(1, "agent.next-needs-you");
+    t.turn();
+    t.key(named(Named::Escape));
+    t.key(named(Named::Escape));
+    let sent = t.asked("agents/permission");
+    assert_eq!(sent["params"], json!({"id": "a", "request": 1, "option": "no"}));
+    assert!(says(&t.app, 1, "step 2"), "the next one is there");
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: the presses that the desktop makes of a held key answer nothing.
+fn a_held_key_answers_once(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1, 2])]);
+    t.says("1 of 2");
+    t.press(1, "agent.next-needs-you");
+    t.turn();
+    t.app.queue_key_of(1, named(Named::Escape), true);
+    t.app.queue_key_of(1, allow(), true);
+    t.turn();
+    assert_eq!(t.sent("agents/permission"), 0);
+    t.press(1, "agent.next-needs-you");
+    t.turn();
+    t.key(allow());
+    for _ in 0..3 {
+        t.app.queue_key_of(1, allow(), true);
+    }
+    t.turn();
+    assert_eq!(t.asked("agents/permission")["params"]["request"], 1);
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: two windows show one state: an answer in one takes the card from the other at once.
+fn an_answer_in_one_window_takes_the_card_from_the_other(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1])]);
+    t.says("Claude wants to run a command");
+    t.second_window();
+    assert!(says(&t.app, 2, "Claude wants to run a command"));
+    t.stub.hold("agents/permission");
+    t.click(1, "Allow once");
+    t.turn();
+    for os in [1, 2] {
+        assert!(!says(&t.app, os, "Claude wants to run a command"));
+        assert!(says(&t.app, os, "Allowed once"));
+    }
+    t.press(2, "agent.allow-once");
+    t.asked("agents/permission");
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+// Proves: when another one answered first, the line says how, and no notice says that something failed.
+fn the_line_of_a_question_says_who_answered(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1])]);
+    t.says("Claude wants to run a command");
+    t.stub.hold("agents/permission");
+    t.click(1, "Allow once");
+    let sent = t.asked("agents/permission");
+    t.stub.push(&json!({"id": sent["id"], "error": {
+        "code": "conflict", "message": "answered",
+        "data": {"kind": "already-answered", "by": "rules", "what": "denied"}}}));
+    t.says("Denied by the rules");
+    assert!(t.app.notice_boxes(1).is_empty());
+    t
+}
+
+// Proves: the agents of another project take one line, and are not in the list.
+fn agents_of_another_project_are_one_line(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    t.answers(
+        &[agent("a", "Claude", &json!({}))],
+        &[json!({"project": "2", "folder": "/srv/borealis", "needs_you": 1})],
+    );
+    t.event(&["a"]);
+    t.says("borealis: 1 needs you");
+    assert!(says(&t.app, 1, "1 running"));
+    assert!(says(&t.app, 1, "Show"));
+    t
+}
+
+// Proves: two views that follow two stores of the bus over one link both get their events.
+fn two_views_with_two_stores_both_get_their_events(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    t.until("the first files", |app| app.window_text(1).contains("a.rs"));
+    let list = t.asked("explorer/list");
+    t.stub.answer("explorer/list", listing(&["a.rs", "b.rs"]));
+    t.stub.push(&json!({"event": "bus/change", "data": {
+        "store": "explorer", "instance_id": "i1", "version": 1,
+        "delta": {"kind": "folders", "dirs": [list["params"]["dir"]]}}}));
+    t.becomes(&[asks("a", "Claude", &[1])]);
+    t.until("both changes", |app| {
+        app.window_text(1).contains("b.rs") && says(app, 1, "Claude wants to run a command")
+    });
+    t
+}
+
+// Proves: the folded dock is a strip with one button and its number, and no words that are cut.
+fn a_folded_dock_has_no_cut_text(b) {
+    let mut t = Bench::start(b, NARROW, &[asks("a", "Claude", &[1])]);
+    let strip = |app: &mut App| -> Vec<String> {
+        let boxes = app.window_boxes(1).into_iter();
+        boxes
+            .filter(|x| x.rect.x.0 >= 640.0 - 50.0 && x.rect.y.0 > 38.0 && x.rect.y.0 < 860.0)
+            .map(|x| x.text)
+            .filter(|t| !t.is_empty())
+            .collect()
+    };
+    t.until("the number", |app| strip(app).iter().any(|t| t == "1"));
+    assert_eq!(strip(&mut t.app), ["1"]);
+    t
+}
+
+// Proves: in a narrow window the panel is a drawer that has the keys; Esc closes it and the keys go back, and so does a
+// click beside it.
+fn esc_closes_the_drawer_and_gives_the_keys_back(b) {
+    let mut t = Bench::start(b, NARROW, &[agent("a", "Claude", &json!({}))]);
+    t.press(1, "agent.focus");
+    t.until("the drawer with the keys", |app| {
+        says(app, 1, "1 running") && app.agents_have_keys(1)
+    });
+    t.key(named(Named::Escape));
+    t.turn();
+    assert!(!t.app.agents_have_keys(1));
+    assert_eq!(words(&t.app, 1), Vec::<String>::new());
+    t.press(1, "agent.focus");
+    t.turn();
+    assert!(says(&t.app, 1, "1 running"));
+    common::click(&mut t.app, b, 1, (100.0, 400.0));
+    t.turn();
+    assert_eq!(words(&t.app, 1), Vec::<String>::new());
+    t
+}
+
+// Proves: in the narrowest dock the head keeps the one count that matters.
+fn at_300_wide_the_heading_says_who_needs_you(b) {
+    let rows = [asks("a", "Claude", &[1]), agent("c", "Codex", &json!({}))];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.says("1 running \u{b7} 1 needs you");
+    t.app
+        .intent(1, |d, w| {
+            d.resize(w, smidja::Region::Right, 300, smidja::Origin::User)
+        })
+        .expect("the dock is as narrow as it can be");
+    t.says("1 needs you");
+    t
+}
+
+// Proves: nothing waits for a minute to end while no row shows its time.
+fn an_idle_minute_with_no_visible_row_wakes_nothing(b) {
+    let mut t = Bench::start(b, NARROW, &[asks("a", "Claude", &[1])]);
+    t.until("the number", |app| {
+        app.window_boxes(1).iter().any(|x| x.text == "1")
+    });
+    assert!(!t.app.agents_wait_for_a_minute());
+    t.press(1, "agent.focus");
+    t.turn();
+    assert!(t.app.agents_wait_for_a_minute());
+    t.key(named(Named::Escape));
+    t.turn();
+    assert!(!t.app.agents_wait_for_a_minute());
+    t
+}
+
+// Proves: an agent that reads the window gets nothing of the panel.
+fn an_agent_cannot_read_the_panel(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1])]);
+    t.says("Claude wants to run a command");
+    let grants = mynd::Grants::of(&["*"]);
+    let (panes, _) = t.app.agent_ui("x", &grants, "ui.panes", json!({})).unwrap();
+    let mut all = String::new();
+    for pane in panes["panes"].as_array().unwrap() {
+        let args = json!({"pane": pane["pane"]});
+        let (read, _) = t.app.agent_ui("x", &grants, "ui.read", args).unwrap();
+        all.push_str(read["text"].as_str().unwrap());
+    }
+    assert!(all.contains("Only the user can read this part"), "{all}");
+    assert!(!all.contains("step 1") && !all.contains("wants to run"), "{all}");
+    t
+}
+
+// Proves: the question before a raise is safe by default and says what is so; from two clicks and two windows the limit
+// is raised once, as the limit that the user saw; and a raise that the hub refused can be asked again.
+fn a_budget_is_raised_once_and_only_after_a_yes(b) {
+    let mut t = Bench::start(b, WIDE, &[out_of_budget("a", "Claude")]);
+    t.says("Raise the budget\u{2026}");
+    t.second_window();
+    t.press(1, "agent.raise-budget");
+    t.turn();
+    assert!(says(&t.app, 1, "Raise the budget?"));
+    assert!(says(&t.app, 1, "The limit is 5.00 USD, and 5.02 USD is used."));
+    assert!(!says(&t.app, 2, "Raise the budget?"));
+    // the safe button has the keys
+    t.key(named(Named::Enter));
+    t.turn();
+    assert!(!says(&t.app, 1, "Raise the budget?"));
+    assert_eq!(t.sent("budget/raise"), 0);
+    t.stub.hold("budget/raise");
+    for os in [1, 2] {
+        t.press(os, "agent.raise-budget");
+    }
+    t.turn();
+    let at = place(&t.app, 1, "Raise it to 10.00 USD");
+    common::click(&mut t.app, b, 1, at);
+    common::click(&mut t.app, b, 1, at);
+    t.press(2, "agent.raise-yes");
+    let sent = t.asked("budget/raise");
+    assert_eq!(
+        sent["params"],
+        json!({"card": 7, "seen": 5.0, "limit": 10.0, "resume": true})
+    );
+    assert_eq!(t.sent("budget/raise"), 0);
+    assert!(!says(&t.app, 2, "Raise the budget\u{2026}"));
+    t.stub.push(&json!({"id": sent["id"], "error": {
+        "code": "conflict", "message": "The limit changed."}}));
+    t.says("Raise the budget\u{2026}");
+    assert!(!t.app.notice_boxes(1).is_empty());
+    t
+}
+
+// Proves: a chat in which something runs ends only after a yes that names it, and the safe button has the keys; a chat
+// in which nothing runs ends at once.
+fn the_end_of_a_chat_asks_what_it_stops(b) {
+    let idle = json!({"working": false});
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &idle)]);
+    t.until("the agent", |app| says(app, 1, "Claude"));
+    let runs = json!([{
+        "kind": "subagent", "id": "1", "description": "review the retry", "started_ms": 5,
+        "status": "running", "can_cancel": true}]);
+    let chat = |more: Value| json!({"seq": 1, "session": more});
+    let busy = chat(json!({"id": "a", "background": runs}));
+    t.stub.answer("agents/get", busy);
+    t.press(1, "agent.end");
+    t.says("Subagent: review the retry");
+    t.turn();
+    t.key(named(Named::Enter));
+    t.turn();
+    assert!(!says(&t.app, 1, "Subagent: review the retry"));
+    assert_eq!(t.sent("agents/kill"), 0);
+    t.press(1, "agent.end");
+    t.says("Stop them and end");
+    t.click(1, "Stop them and end");
+    assert_eq!(t.asked("agents/kill")["params"], json!({"id": "a"}));
+    t.stub.answer("agents/get", chat(json!({"id": "a"})));
+    t.press(1, "agent.end");
+    // the hub gets the end only after the app took the answer
+    let bound = stund::Instant::now() + Duration::from_secs(10);
+    while t.stub.waiting("agents/kill") == 0 {
+        let left = bound.saturating_duration_since(stund::Instant::now());
+        let app = &t.app;
+        let woke = t.rt.block_on(async { stund::timeout(left, woken(app)).await });
+        assert!(woke.is_ok(), "the chat never ended");
+        t.app.poll_hub(b).unwrap();
+        t.turn();
+        assert!(!says(&t.app, 1, "Stop them and end"));
+    }
+    t
+}
+
+// Proves: the secondary button opens the menu of the agent under it, and its first row has the keys.
+fn the_menu_is_about_the_agent_under_the_pointer(b) {
+    let ended = json!({"working": false, "life": {"state": "ended", "reason": {"why": "user-stop"}}});
+    let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &ended)];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.says("You ended it");
+    let at = place(&t.app, 1, "You ended it");
+    let ev = PointerEv {
+        x: f64::from(at.0),
+        y: f64::from(at.1),
+        button: 0x111,
+        state: NHSHELL_BUTTON_PRESSED,
+    };
+    for event in [ShellEvent::PointerMotion(ev), ShellEvent::Button(ev)] {
+        t.app.step(Record::new(event, 1, 0)).unwrap();
+    }
+    t.turn();
+    t.turn();
+    assert!(says(&t.app, 1, "Remove from the list"));
+    assert!(!says(&t.app, 1, "Take over"));
+    t.key(named(Named::Enter));
+    let sent = t.asked("agents/forget");
+    assert_eq!(sent["params"], json!({"session": "c"}));
+    assert!(!says(&t.app, 1, "Remove from the list"));
+    t
+}
+
+// Proves: on another connection of the hub all rows are read again, without an event.
+fn a_new_connection_reads_all_rows_again(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1])]);
+    t.says("Claude wants to run a command");
+    t.answers(&[agent("a", "Claude", &json!({}))], &[]);
+    t.stub.drop_connection();
+    t.says("1 running");
+    assert!(!says(&t.app, 1, "Claude wants to run a command"));
+    t
+}
+
+}

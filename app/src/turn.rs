@@ -95,6 +95,12 @@ impl App {
                 out = drawn;
             }
         }
+        if self.sync_agents() {
+            let drawn = self.all_dirty();
+            if out == Changed::Nothing {
+                out = drawn;
+            }
+        }
         // last: the turn may have moved the focus
         self.sync_text_input(desk);
         Ok(out)

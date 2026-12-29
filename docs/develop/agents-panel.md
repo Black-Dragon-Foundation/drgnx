@@ -1,8 +1,8 @@
-# The list of agents (the hub's part of the Agents panel)
+# The Agents panel and its list of agents
 
 The Agents panel shows the agents of one project: the sessions that run, the sessions that ended, and the agents of other
-programs that are connected to the hub. This page is the hub's part: what it answers, what it keeps and who writes it.
-The view is not built yet.
+programs that are connected to the hub. The first part of this page is the hub's: what it answers, what it keeps and who
+writes it. The second part is the editor's. What the user sees is in [the guide](../guide/agents-panel.md).
 
 ## One owner
 
@@ -78,3 +78,50 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 - The numbers of a session's turns go on over a restart of the hub (its row keeps the last one).
 - The memory of answered permission requests is per process.
 - An outside agent has no time, no steps and no holds: the hub knows its kind, project and folder.
+- A question has no reason text: the card says only that it is outside the agent's grant.
+- An ended session cannot start again.
+
+## The editor's part
+
+`app/src/agents/`:
+
+| File | What it holds |
+|---|---|
+| `feed.rs` | `Feed`: the one copy of the rows, for all windows. Pure: questions and answers go in and out of it |
+| `mod.rs` | `Team`: the state of the panel in all windows, the task that follows the bus, and the tasks that ask the hub |
+| `rows.rs` | Pure: the state of a row, its words, dot, group, menu, notes, and the words of a question |
+| `view.rs` | `View`: what one window selected and opened, and the models that its documents draw |
+| `list.rs`, `ask.rs` | The layout: the list, the strip, the drawer; the card and the dialogs |
+| `act.rs` | The commands, the keys and the clicks |
+
+**The rows.** The UI thread is the one writer of `Feed`. The bus says which agents changed; one question at a time goes to
+`agents/rows`, and what changes meanwhile goes together in the next one. An answer of an older version, of a question that
+does not wait, or of a connection that ended changes nothing. After a new connection, a resync, or another life of the hub
+all rows are read. A question that failed is asked again at the next event, not at once.
+
+**The state of a window** has the window as its key, and in it the project: the selected agent and the open groups. When
+the selected agent goes, the one at its place is selected.
+
+**One state for all windows.** What the user did shows at once in all of them, before the hub says so: an answered question
+(`Team::sent`) and a raised limit (`Team::raised`). When the hub refuses it, it is taken back and a notice says why. When
+another one had answered first, the line says how, and there is no notice.
+
+**An answer is for the question on the screen.** Each frame notes which question it drew (`Win::ask_drawn`), and when the
+frame is on the screen that is the one the user saw (`Win::ask_seen`). An answer to another one, or from a key that repeats,
+does nothing. `budget/raise` sends the limit that the question named as `seen`.
+
+**Events only.** The one timer is a single wait for the next minute at which a time in a visible row changes. There is none
+when no panel shows.
+
+**Documents.** `agents:OS` is the panel, `agents-strip:OS` the strip and `agents-drawer:OS` the drawer of window OS. All of
+it is `user_only`: no agent and no extension reads it.
+
+**The scenes** `agents-…` (`app/src/scene/agents.rs`), each in three themes: `need` (one needs you), `quiet` (none does,
+another project has one), `states`, `ask` and `askkeys` (a question, without and with the keys), `own` (answers of the
+agent's own), `gone` (after an answer), `budget`, `raise`, `took` (you took over), `broken` (a program ended), `many` and
+`menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock), `strip` and
+`drawer` (a narrow window).
+
+### Not there yet
+
+The steps of an agent, its messages, a new agent, the saved conversations, and marks of agents in other views.

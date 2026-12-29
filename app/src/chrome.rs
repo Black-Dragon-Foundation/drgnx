@@ -82,6 +82,8 @@ struct Open {
     notices: InstanceId,
     /// The palette, while it is open over the window (the top document).
     palette: Option<InstanceId>,
+    /// The drawer of the folded right side, while it is open. The palette and it are never open together.
+    drawer: Option<InstanceId>,
 }
 
 /// The documents of every window, the two Luau states that define them, and the watch on the overrides.
@@ -617,6 +619,7 @@ impl ChromeDocs {
                 window,
                 notices,
                 palette: None,
+                drawer: None,
             },
         );
         Ok(())
@@ -686,6 +689,41 @@ impl ChromeDocs {
         self.open.get(&w).and_then(|o| o.palette)
     }
 
+    /// Document DOC opens in the drawer over window W (SIZE: the window's, logical px). A drawer that is open stays.
+    pub(crate) fn open_drawer(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        if self.open.get(&w).is_none_or(|o| o.drawer.is_some()) {
+            return Ok(());
+        }
+        let at = Placement {
+            window: w,
+            rect: drawer_rect(size),
+        };
+        let i = self.docs.open(e, doc, Args::new(), at)?;
+        self.docs.open_overlay(w, i);
+        if let Some(o) = self.open.get_mut(&w) {
+            o.drawer = Some(i);
+        }
+        Ok(())
+    }
+
+    /// The drawer over window W closes, and the keys go back to where they were.
+    pub(crate) fn close_drawer(&mut self, e: &mut Engine, w: u64) {
+        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.drawer.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The drawer's document of window W, while it is open.
+    pub fn drawer_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).and_then(|o| o.drawer)
+    }
+
     /// The notices' document of window W.
     pub fn notices_root(&self, w: u64) -> Option<InstanceId> {
         self.open.get(&w).map(|o| o.notices)
@@ -695,10 +733,13 @@ impl ChromeDocs {
     /// its editor.
     pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
-        let (win, not, pal) = (o.window, o.notices, o.palette);
+        let (win, not, pal, drawer) = (o.window, o.notices, o.palette, o.drawer);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
         if let Some(p) = pal {
             places.push((p, palette_rect(size)));
+        }
+        if let Some(d) = drawer {
+            places.push((d, drawer_rect(size)));
         }
         for (i, rect) in places {
             if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
@@ -707,12 +748,14 @@ impl ChromeDocs {
         }
     }
 
-    /// The instances of window W, bottom first: its `window`, its notices and the palette (on top, while it is open).
+    /// The instances of window W, bottom first: its `window`, its notices, the drawer and the palette (on top, while it
+    /// is open).
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
             .map(|o| {
                 let mut v = vec![o.window, o.notices];
+                v.extend(o.drawer);
                 v.extend(o.palette);
                 v
             })
@@ -729,8 +772,8 @@ impl ChromeDocs {
         if let Some(o) = self.open.remove(&w) {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
-            if let Some(p) = o.palette {
-                self.docs.close(e, p);
+            for over in o.palette.into_iter().chain(o.drawer) {
+                self.docs.close(e, over);
             }
         }
     }
@@ -765,6 +808,19 @@ impl ChromeDocs {
 /// The window's whole area: the `window` document fills it.
 fn whole(size: (f32, f32)) -> LpRect {
     LpRect::new(Lp(0.0), Lp(0.0), Lp(size.0), Lp(size.1))
+}
+
+/// The drawer's area: over the centre at the right edge, between the title row and the status bar.
+fn drawer_rect(size: (f32, f32)) -> LpRect {
+    const EDGE: f32 = 6.0;
+    const WIDE: f32 = 392.0;
+    let w = WIDE.min((size.0 - 2.0 * EDGE).max(0.0));
+    LpRect::new(
+        Lp(size.0 - EDGE - w),
+        Lp(38.0),
+        Lp(w),
+        Lp((size.1 - 38.0 - 24.0).max(0.0)),
+    )
 }
 
 /// The palette's area: 640 px wide (the look's palette), centred, under the title row, as tall as its field and nine rows.
