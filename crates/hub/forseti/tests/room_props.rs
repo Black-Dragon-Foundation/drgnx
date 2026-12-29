@@ -1,0 +1,918 @@
+//! test-pattern: property (proptest) over `forseti::room` with the real controller. A model of the hub (a queue, the
+//! rooms) and of runners (jobs with a growth curve, other programs that take memory) is driven by random ops; each
+//! runner's `state` frames come from `forseti::control::step`, and each start goes through `room::may_start`. After every
+//! look of the hub the invariants of the kept room are checked against what that look saw. No real time: the model's
+//! clock is a number of ms.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use forseti::ceiling::{self, Mode};
+use forseti::control::{
+    Action, Ctl, Event, Facts, KeyEstimate, Pressure, Push, Running, StateFrame, Targets, claim,
+    fits, step,
+};
+use forseti::model::{JobId, MachineRole, Priority};
+use forseti::room::{self, Change, Lacks, Offer, Room, Seat, Waiter};
+use forseti::sizing::SizingSettings;
+use proptest::prelude::*;
+use proptest::test_runner::{TestCaseError, TestRunner};
+
+const MEM_TOTAL: u64 = 32_768;
+const FLOOR: u64 = 1536;
+const RESERVE: u64 = 1024;
+const WINDOW_MS: u64 = 2000;
+
+#[derive(Clone, Debug)]
+struct Job {
+    id: JobId,
+    prio: u8,
+    /// The `mem_p95` of its history; none: it has none.
+    p95: Option<u64>,
+    /// What this run takes at its end: it can be under or over the estimate.
+    top: u64,
+    wall_ms: u64,
+    run_ms: u64,
+    /// The runners that could take it.
+    on: Vec<usize>,
+    /// A look read its memory.
+    read: bool,
+}
+
+impl Job {
+    fn need(&self) -> u64 {
+        let t = (self.run_ms as f64 / self.wall_ms as f64).min(1.0);
+        (self.top as f64 * t.sqrt()) as u64
+    }
+
+    fn est(&self) -> KeyEstimate {
+        KeyEstimate {
+            mem_p95_mib: self.p95,
+            mem_usual_mib: None,
+            wall_p50_s: Some(self.wall_ms as f64 / 1000.0),
+            wall_p95_s: Some(self.wall_ms as f64 / 1000.0),
+            cpu_p50: None,
+            par_peak: Some(2),
+            protected: false,
+        }
+    }
+}
+
+/// A job that acts in place on a runner's machine: the runner does not know it.
+#[derive(Clone, Debug)]
+struct InPlace {
+    job: Job,
+    server: bool,
+}
+
+struct Node {
+    name: String,
+    ctl: Ctl,
+    /// What other programs hold, MiB.
+    others: u64,
+    /// What a job that ended still holds for one look.
+    late: u64,
+    running: Vec<Job>,
+    in_place: Vec<InPlace>,
+    /// False: a platform that measures no job.
+    measures: bool,
+    /// The frame it made last, and the one the hub has read.
+    made: Option<StateFrame>,
+    heard: Option<StateFrame>,
+    /// A job took its standing pull: it asks again with its next frame.
+    taken: bool,
+}
+
+/// How often each state that the tests must reach was reached.
+#[derive(Clone, Copy, Debug, Default)]
+struct Reached {
+    kept_started: u32,
+    handover: u32,
+    passed: u32,
+    back: u32,
+    beside: u32,
+}
+
+impl Reached {
+    fn add(&mut self, o: Reached) {
+        self.kept_started += o.kept_started;
+        self.handover += o.handover;
+        self.passed += o.passed;
+        self.back += o.back;
+        self.beside += o.beside;
+    }
+}
+
+struct World {
+    now: u64,
+    nodes: Vec<Node>,
+    queue: Vec<Job>,
+    rooms: BTreeMap<String, Room>,
+    settings: SizingSettings,
+    targets: Targets,
+    next: u32,
+    /// The hub reads no new frame.
+    deaf: bool,
+    reached: Reached,
+    /// The order in which jobs started.
+    started: Vec<(JobId, u64)>,
+    /// The actions of the runners on running jobs.
+    acted: Vec<Action>,
+}
+
+fn name(i: usize) -> String {
+    format!("r{i}")
+}
+
+fn waiter_of(j: &Job) -> Waiter {
+    Waiter {
+        job: j.id.clone(),
+        priority: Priority::from_number(j.prio),
+        offers: j
+            .on
+            .iter()
+            .map(|i| Offer {
+                runner: name(*i),
+                est: j.est(),
+                min_mib: 0,
+                disk_short: None,
+                end_s: j.wall_ms as f64 / 1000.0,
+            })
+            .collect(),
+    }
+}
+
+impl World {
+    fn new(runners: usize) -> World {
+        let settings = SizingSettings {
+            reserve_mib: Some(RESERVE),
+            ..SizingSettings::default()
+        };
+        let mut w = World {
+            now: 1_000_000,
+            nodes: (0..runners)
+                .map(|i| Node {
+                    name: name(i),
+                    ctl: Ctl::start(&blank()),
+                    others: 2048,
+                    late: 0,
+                    running: vec![],
+                    in_place: vec![],
+                    measures: true,
+                    made: None,
+                    heard: None,
+                    taken: false,
+                })
+                .collect(),
+            queue: vec![],
+            rooms: BTreeMap::new(),
+            settings,
+            targets: Targets::default(),
+            next: 0,
+            deaf: false,
+            reached: Reached::default(),
+            started: vec![],
+            acted: vec![],
+        };
+        for i in 0..runners {
+            let f = w.facts(i);
+            w.nodes[i].ctl = Ctl::start(&f);
+        }
+        w
+    }
+
+    fn job(&mut self, prio: u8, p95: Option<u64>, top: u64, wall_s: u64, on: &[usize]) -> Job {
+        self.next += 1;
+        Job {
+            id: JobId(format!("j{}", self.next)),
+            prio,
+            p95,
+            top,
+            wall_ms: wall_s * 1000,
+            run_ms: 0,
+            on: on.to_vec(),
+            read: false,
+        }
+    }
+
+    /// The most that runner I can have for jobs with none of ours there.
+    fn empty(&self, i: usize) -> i64 {
+        let n = &self.nodes[i];
+        let ours: u64 = n.in_place.iter().map(|p| p.job.need()).sum();
+        MEM_TOTAL as i64 - n.others as i64 - ours as i64 - RESERVE as i64
+    }
+
+    fn facts(&self, i: usize) -> Facts {
+        let n = &self.nodes[i];
+        let held: u64 = n.running.iter().map(Job::need).sum();
+        let here: u64 = n.in_place.iter().map(|p| p.job.need()).sum();
+        let waiting = self.queue.iter().any(|j| {
+            j.on.contains(&i)
+                && !matches!(
+                    self.rooms.get(&n.name).and_then(|r| r.passed.get(&j.id)),
+                    Some(Lacks::Ceiling { .. })
+                )
+        });
+        Facts {
+            now_ms: self.now,
+            avail_mib: MEM_TOTAL.saturating_sub(n.others + n.late + held + here),
+            floor_mib: FLOOR,
+            ceiling_mib: ceiling::machine(MEM_TOTAL, FLOOR, MachineRole::Dedicated, &self.settings),
+            waiting,
+            running: n
+                .running
+                .iter()
+                .map(|j| Running {
+                    job: j.id.clone(),
+                    priority: Priority::from_number(j.prio),
+                    need_mib: if j.read { j.need() } else { j.top },
+                    current_mib: j.need(),
+                    peak_mib: j.need(),
+                    est: j.est(),
+                    elapsed_s: j.run_ms as f64 / 1000.0,
+                    acted: 0,
+                    slowed: false,
+                    frozen_since_ms: None,
+                    frozen_for: None,
+                    tokens: 1,
+                    freezes: 0,
+                    cool_until_ms: 0,
+                    frozen_signal: None,
+                    swap_mib: 0,
+                    push: Push::Can,
+                    may_swap: true,
+                    test_job: false,
+                    shares_lock: false,
+                    held: false,
+                    read_mib: if j.read && n.measures { j.need() } else { 0 },
+                })
+                .collect(),
+            ..blank()
+        }
+    }
+
+    /// Runner I takes event E: its frame goes to the hub.
+    fn runner_step(&mut self, i: usize, e: Event) -> Result<(), TestCaseError> {
+        let f = self.facts(i);
+        let (ctl, acts) = step(&self.nodes[i].ctl, &f, &e, &self.targets, &self.settings);
+        let empty = self.empty(i);
+        let n = &mut self.nodes[i];
+        n.ctl = ctl;
+        for a in acts {
+            match a {
+                Action::Send(frame) => {
+                    if let Some(w) = frame.when_empty {
+                        prop_assert!(
+                            w.free_mib <= empty,
+                            "free when empty {} is over the empty runner's {empty}: our own jobs raised it",
+                            w.free_mib
+                        );
+                    }
+                    n.made = Some(frame);
+                    n.taken = false;
+                }
+                Action::Freeze { .. } | Action::Shed { .. } | Action::KillPresent { .. } => {
+                    self.acted.push(a);
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn seats(&self) -> BTreeMap<String, Seat> {
+        self.nodes
+            .iter()
+            .filter_map(|n| {
+                let frame = n.heard.clone()?;
+                let pull_mib = (!n.taken && frame.takes_pulls()).then_some(frame.free_for_jobs_mib);
+                Some((
+                    n.name.clone(),
+                    Seat {
+                        frame,
+                        pull_mib,
+                        running: n.running.iter().map(|j| j.id.clone()).collect(),
+                        in_place: n.in_place.iter().any(|p| !p.server),
+                    },
+                ))
+            })
+            .collect()
+    }
+
+    /// The waiting jobs in the order of the queue: the more urgent first, then the older.
+    fn order(&self) -> Vec<Job> {
+        let mut q = self.queue.clone();
+        q.sort_by_key(|j| j.prio);
+        q
+    }
+
+    /// One look of the hub's one writer, checked.
+    fn look(&mut self) -> Result<(), TestCaseError> {
+        let seats = self.seats();
+        let waiters: Vec<Waiter> = self.order().iter().map(waiter_of).collect();
+        let (rooms, changes) = room::step(
+            &self.rooms,
+            room::Event::Look {
+                seats: &seats,
+                waiters: &waiters,
+            },
+            self.now / 1000,
+        );
+        self.check(&seats, &rooms, &changes)?;
+        self.rooms = rooms;
+        Ok(())
+    }
+
+    fn check(
+        &mut self,
+        seats: &BTreeMap<String, Seat>,
+        rooms: &BTreeMap<String, Room>,
+        changes: &[Change],
+    ) -> Result<(), TestCaseError> {
+        for c in changes {
+            match c {
+                Change::Back { .. } => self.reached.back += 1,
+                Change::Passed { runner, job, lacks } => {
+                    self.reached.passed += 1;
+                    if matches!(lacks, Lacks::Memory { .. }) {
+                        let w = seats[runner].frame.when_empty;
+                        prop_assert!(
+                            w.is_some_and(|w| w.settled),
+                            "I12: {job} passed for memory on a runner that is not settled: {w:?}"
+                        );
+                        prop_assert!(!seats[runner].in_place, "I12: {job}: a job acts in place there");
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut holds = BTreeSet::new();
+        for (runner, room) in rooms {
+            if let Some(k) = &room.kept {
+                prop_assert!(holds.insert(k.job.clone()), "I9: {} keeps room twice", k.job);
+                prop_assert!(!room.passed.contains_key(&k.job), "{} is passed and kept", k.job);
+                prop_assert!(seats.contains_key(runner), "{runner} is gone and keeps room");
+            }
+        }
+        for (runner, seat) in seats {
+            let room = rooms.get(runner).cloned().unwrap_or_default();
+            let free = seat.pull_mib.unwrap_or(seat.frame.free_for_jobs_mib);
+            let frame = if seat.running.is_empty() {
+                seat.frame.clone()
+            } else {
+                seat.frame.beside_a_job()
+            };
+            let order = self.order();
+            let could = order.iter().filter(|j| {
+                j.on.iter().any(|i| name(*i) == *runner) && !room.passed.contains_key(&j.id)
+            });
+            // I11: what fits the empty runner by its figures is not passed there
+            for (job, lacks) in &room.passed {
+                let Some(j) = self.queue.iter().find(|j| j.id == *job) else {
+                    continue;
+                };
+                if let (Lacks::Memory { .. }, Some(w)) = (lacks, seat.frame.when_empty) {
+                    let mut empty = seat.frame.clone();
+                    empty.need_mib = 0;
+                    empty.terms.owed_mib = 0;
+                    prop_assert!(
+                        fits(&j.est(), 0, &empty, w.free_mib).is_err(),
+                        "I11: {job} fits the empty {runner} ({} MiB) and is passed",
+                        w.free_mib
+                    );
+                }
+            }
+            // I8: the first job that the runner could take and that has no room elsewhere keeps room when it does not fit
+            let elsewhere: BTreeSet<&JobId> = rooms
+                .iter()
+                .filter(|(r, _)| *r != runner)
+                .filter_map(|(_, r)| r.kept.as_ref().map(|k| &k.job))
+                .collect();
+            let first = could
+                .into_iter()
+                .filter(|j| !elsewhere.contains(&j.id))
+                .find(|j| {
+                    j.on.iter().all(|i| {
+                        let other = &name(*i);
+                        other == runner || !seats.contains_key(other)
+                    })
+                });
+            if let Some(j) = first
+                && fits(&j.est(), 0, &frame, free).is_err()
+            {
+                let kept = room.kept.as_ref();
+                prop_assert!(
+                    kept.is_some_and(|k| k.priority >= Priority::from_number(j.prio)),
+                    "I8: {} does not fit {runner} and no room is kept for it: {kept:?}",
+                    j.id
+                );
+            }
+            // I7: on an empty, settled runner a kept job fits
+            if let Some(k) = &room.kept
+                && seat.running.is_empty()
+                && !seat.in_place
+                && seat.frame.when_empty.is_some_and(|w| w.settled)
+                && let Some(j) = self.queue.iter().find(|j| j.id == k.job)
+            {
+                prop_assert!(
+                    fits(&j.est(), 0, &frame, free).is_ok(),
+                    "I7: {} keeps the empty {runner} and does not fit it",
+                    j.id
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// I5: a start while room is kept for another job, of the same or a higher priority than this one, follows the rule
+    /// of 4.3.
+    fn may_pass(&self, runner: &str, seat: &Seat, job: &Job) -> Result<bool, TestCaseError> {
+        let Some(k) = self.rooms.get(runner).and_then(|r| r.kept.as_ref()) else {
+            return Ok(false);
+        };
+        if k.job == job.id || Priority::from_number(job.prio) > k.priority {
+            return Ok(false);
+        }
+        let kept = self.queue.iter().find(|j| j.id == k.job).expect("kept waits");
+        let mine = claim(&job.est(), 0, &seat.frame);
+        let theirs = claim(&kept.est(), 0, &seat.frame);
+        let beside: Vec<_> = k
+            .beside
+            .iter()
+            .filter(|(j, _)| seat.running.contains(j))
+            .map(|(_, c)| *c)
+            .collect();
+        let need = theirs.need_mib + mine.need_mib + beside.iter().map(|c| c.need_mib).sum::<u64>();
+        let est = theirs.est_mib + mine.est_mib + beside.iter().map(|c| c.est_mib).sum::<u64>();
+        let free = seat.frame.when_empty.map_or(0, |w| w.free_mib);
+        prop_assert!(
+            (need as i64) < free && est <= seat.frame.ceiling_mib,
+            "I5: {} passes the room of {}: {need} MiB of {free} free when empty, {est} of the ceiling",
+            job.id,
+            k.job
+        );
+        Ok(true)
+    }
+
+    /// Start each job that a standing pull gets.
+    fn pulls(&mut self) -> Result<(), TestCaseError> {
+        loop {
+            self.look()?;
+            let seats = self.seats();
+            let pick = seats.iter().find_map(|(runner, seat)| {
+                let free = seat.pull_mib?;
+                let frame = if seat.running.is_empty() {
+                    seat.frame.clone()
+                } else {
+                    seat.frame.beside_a_job()
+                };
+                self.order()
+                    .into_iter()
+                    .filter(|j| j.on.iter().any(|i| name(*i) == *runner))
+                    .find(|j| {
+                        room::may_start(
+                            self.rooms.get(runner),
+                            &j.id,
+                            Priority::from_number(j.prio),
+                            &j.est(),
+                            0,
+                            &frame,
+                            free,
+                            &seat.running,
+                        )
+                        .is_ok()
+                    })
+                    .map(|j| (runner.clone(), j))
+            });
+            let Some((runner, job)) = pick else {
+                return Ok(());
+            };
+            let seat = &seats[&runner];
+            if self.may_pass(&runner, seat, &job)? {
+                self.reached.beside += 1;
+            }
+            let kept = self.rooms.get(&runner).and_then(|r| r.kept.as_ref());
+            let was_kept = kept.is_some_and(|k| k.job == job.id);
+            let claim = claim(&job.est(), 0, &seat.frame);
+            let (rooms, changes) = room::step(
+                &self.rooms,
+                room::Event::Started {
+                    runner: &runner,
+                    job: &job.id,
+                    claim,
+                },
+                self.now / 1000,
+            );
+            self.check(&BTreeMap::new(), &BTreeMap::new(), &changes)?;
+            self.rooms = rooms;
+            self.queue.retain(|j| j.id != job.id);
+            self.started.push((job.id.clone(), self.now));
+            let n = self
+                .nodes
+                .iter_mut()
+                .find(|n| n.name == runner)
+                .expect("a seat is a node");
+            n.running.push(job);
+            n.taken = true;
+            if was_kept {
+                self.reached.kept_started += 1;
+                self.look()?;
+                if self.rooms.get(&runner).is_some_and(|r| r.kept.is_some()) {
+                    self.reached.handover += 1;
+                }
+            }
+        }
+    }
+
+    /// One window of 2 s: jobs grow and end, each runner looks, the hub reads and places.
+    fn window(&mut self) -> Result<(), TestCaseError> {
+        self.now += WINDOW_MS;
+        for i in 0..self.nodes.len() {
+            let n = &mut self.nodes[i];
+            n.late = 0;
+            for p in &mut n.in_place {
+                p.job.run_ms += WINDOW_MS;
+            }
+            n.in_place
+                .retain(|p| p.server || p.job.run_ms < p.job.wall_ms);
+            for j in &mut n.running {
+                j.run_ms += WINDOW_MS;
+            }
+            let ended: Vec<JobId> = n
+                .running
+                .iter()
+                .filter(|j| j.run_ms >= j.wall_ms)
+                .map(|j| j.id.clone())
+                .collect();
+            n.running.retain(|j| j.run_ms < j.wall_ms);
+            for j in ended {
+                self.runner_step(i, Event::JobEnded(j))?;
+            }
+            for j in &mut self.nodes[i].running {
+                j.read = true;
+            }
+            self.runner_step(i, Event::Window)?;
+        }
+        if !self.deaf {
+            for n in &mut self.nodes {
+                if n.made.is_some() {
+                    n.heard = n.made.clone();
+                }
+            }
+        }
+        self.pulls()
+    }
+
+    fn windows(&mut self, n: u64) -> Result<(), TestCaseError> {
+        for _ in 0..n {
+            self.window()?;
+        }
+        Ok(())
+    }
+
+    fn submit(&mut self, job: Job) -> Result<(), TestCaseError> {
+        self.queue.push(job);
+        for i in 0..self.nodes.len() {
+            self.runner_step(i, Event::JobWaiting)?;
+        }
+        Ok(())
+    }
+
+    fn restart_hub(&mut self) {
+        self.rooms.clear();
+        for n in &mut self.nodes {
+            n.heard = None;
+            n.ctl.sent = None;
+        }
+    }
+
+    fn start_of(&self, id: &JobId) -> Option<u64> {
+        self.started.iter().find(|(j, _)| j == id).map(|(_, t)| *t)
+    }
+
+    fn kept(&self, runner: usize) -> Option<&JobId> {
+        self.rooms
+            .get(&name(runner))
+            .and_then(|r| r.kept.as_ref())
+            .map(|k| &k.job)
+    }
+}
+
+fn blank() -> Facts {
+    Facts {
+        now_ms: 0,
+        role: MachineRole::Dedicated,
+        mode: Mode::Away,
+        avail_mib: 0,
+        floor_mib: 0,
+        ceiling_mib: 0,
+        user_need_mib: 0,
+        swap_free_mib: 8192,
+        cores: 8,
+        pressure: Pressure::default(),
+        running: vec![],
+        next: None,
+        head: None,
+        waiting: false,
+        psi: true,
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Op {
+    Window(u8),
+    Submit {
+        prio: u8,
+        p95: u64,
+        shape: u8,
+        wall_s: u64,
+        on: u8,
+    },
+    Others(usize, u64),
+    Here {
+        p95: u64,
+        server: bool,
+    },
+    Deaf(bool),
+    HubRestart,
+    RunnerRestart(usize),
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => (1u8..40).prop_map(Op::Window),
+        5 => (1u8..5, prop_oneof![500u64..6000, 9000u64..27_000], 0u8..4, 4u64..200, 0u8..3)
+            .prop_map(|(prio, p95, shape, wall_s, on)| Op::Submit { prio, p95, shape, wall_s, on }),
+        2 => (0usize..2, prop_oneof![500u64..3000, 6000u64..20_000]).prop_map(|(r, m)| Op::Others(r, m)),
+        1 => (500u64..6000, any::<bool>()).prop_map(|(p95, server)| Op::Here { p95, server }),
+        1 => any::<bool>().prop_map(Op::Deaf),
+        1 => Just(Op::HubRestart),
+        1 => (0usize..2).prop_map(Op::RunnerRestart),
+    ]
+}
+
+impl World {
+    fn apply(&mut self, o: &Op) -> Result<(), TestCaseError> {
+        match o {
+            Op::Window(n) => self.windows(u64::from(*n)),
+            Op::Submit {
+                prio,
+                p95,
+                shape,
+                wall_s,
+                on,
+            } => {
+                let on: &[usize] = match on {
+                    0 => &[0],
+                    1 => &[1],
+                    _ => &[0, 1],
+                };
+                // under, at and over the estimate, and with no estimate
+                let (est, top) = match shape {
+                    0 => (Some(*p95), *p95 / 2),
+                    1 => (Some(*p95), *p95),
+                    2 => (Some(*p95), *p95 * 11 / 10),
+                    _ => (None, *p95 / 4),
+                };
+                let j = self.job(*prio, est, top, *wall_s, on);
+                self.submit(j)
+            }
+            Op::Others(r, m) => {
+                self.nodes[*r].others = *m;
+                Ok(())
+            }
+            Op::Here { p95, server } => {
+                let j = self.job(3, Some(*p95), *p95, 60, &[0]);
+                self.nodes[0].in_place.push(InPlace {
+                    job: j,
+                    server: *server,
+                });
+                Ok(())
+            }
+            Op::Deaf(d) => {
+                self.deaf = *d;
+                Ok(())
+            }
+            Op::HubRestart => {
+                self.restart_hub();
+                Ok(())
+            }
+            Op::RunnerRestart(i) => {
+                let f = self.facts(*i);
+                self.nodes[*i].ctl = Ctl::start(&f);
+                Ok(())
+            }
+        }
+    }
+
+    /// No new job and nothing changes: each waiting job starts, or each runner that could take it says why it cannot.
+    fn settle(&mut self) -> Result<(), TestCaseError> {
+        self.deaf = false;
+        for n in &mut self.nodes {
+            n.in_place.retain(|p| !p.server);
+        }
+        self.windows(1500)?;
+        for j in &self.queue {
+            prop_assert!(
+                j.on.iter().all(|i| self
+                    .rooms
+                    .get(&name(*i))
+                    .is_some_and(|r| r.passed.contains_key(&j.id))),
+                "I6, I10: {} waits and no event ends it: {:?}",
+                j.id,
+                self.rooms
+            );
+        }
+        Ok(())
+    }
+}
+
+fn holds(run: Result<(), TestCaseError>) {
+    if let Err(e) = run {
+        panic!("{e}");
+    }
+}
+
+/// [D] The invariants of the kept room over random traces, and each state that they are about is reached.
+#[test]
+fn room_invariants_hold_over_random_traces() {
+    let reached = std::cell::Cell::new(Reached::default());
+    let mut runner = TestRunner::new(ProptestConfig {
+        source_file: Some(file!()),
+        ..ProptestConfig::with_cases(400)
+    });
+    let held = runner.run(
+        &(1usize..3, any::<bool>(), proptest::collection::vec(op(), 4..50)),
+        |(runners, measures, ops)| {
+            let mut w = World::new(runners.max(2));
+            w.nodes[1].measures = measures;
+            for o in &ops {
+                w.apply(o)?;
+            }
+            w.settle()?;
+            let mut all = reached.get();
+            all.add(w.reached);
+            reached.set(all);
+            Ok(())
+        },
+    );
+    if let Err(e) = held {
+        panic!("{e}\n{runner}");
+    }
+    let r = reached.get();
+    assert!(
+        r.kept_started > 0 && r.handover > 0 && r.passed > 0 && r.back > 0 && r.beside > 0,
+        "a state was never reached: {r:?}"
+    );
+}
+
+/// [D] The night of 28 December: two lower builds run, and an urgent build needs 21,238 MiB. Nothing is paused, the
+/// room is kept at once, and the urgent build starts when both have ended.
+#[test]
+fn the_night_of_two_builds_and_an_urgent_one() {
+    holds((|| {
+        let mut w = World::new(1);
+        let a = w.job(3, Some(11_000), 9900, 683, &[0]);
+        let b = w.job(3, Some(11_000), 9900, 706, &[0]);
+        w.submit(a.clone())?;
+        w.submit(b.clone())?;
+        w.windows(10)?;
+        prop_assert_eq!(w.queue.len(), 0, "both builds run");
+        // the estimate and its margin are 21,238 MiB
+        let p1 = w.job(1, Some(19_307), 19_000, 600, &[0]);
+        w.submit(p1.clone())?;
+        w.windows(1)?;
+        prop_assert_eq!(w.kept(0), Some(&p1.id), "room is kept at once");
+        // a small lower job does not take the kept room
+        let small = w.job(3, Some(9000), 9000, 600, &[0]);
+        w.submit(small.clone())?;
+        w.windows(500)?;
+        let (p, s) = (w.start_of(&p1.id), w.start_of(&small.id));
+        prop_assert!(p.is_some(), "the urgent build started");
+        prop_assert!(s.is_none_or(|s| Some(s) > p), "the small job went first");
+        let last = w.started[0].1 + 706_000;
+        prop_assert!(p.is_some_and(|p| p <= last + 3 * WINDOW_MS), "{p:?} after {last}");
+        prop_assert!(w.acted.is_empty(), "a running job was acted on: {:?}", w.acted);
+        Ok(())
+    })());
+}
+
+/// [D] A job that does not fit on the empty runner, because other programs hold the memory, is passed; they give it back
+/// while a stream of small jobs never leaves the runner empty; it gets its room and starts.
+#[test]
+fn a_passed_job_that_fits_again_starts_though_the_runner_is_never_empty() {
+    holds((|| {
+        let mut w = World::new(1);
+        w.nodes[0].others = 14_000;
+        w.windows(2)?;
+        let big = w.job(2, Some(20_000), 19_000, 30, &[0]);
+        w.submit(big.clone())?;
+        w.windows(5)?;
+        prop_assert_eq!(w.kept(0), None, "no room for a job that cannot fit");
+        prop_assert!(w.rooms["r0"].passed.contains_key(&big.id), "it is passed");
+        let smalls = |w: &mut World| -> Result<(), TestCaseError> {
+            let s = w.job(3, Some(1000), 900, 20, &[0]);
+            w.submit(s)?;
+            w.windows(4)
+        };
+        for _ in 0..3 {
+            smalls(&mut w)?;
+        }
+        w.nodes[0].others = 2048;
+        for _ in 0..20 {
+            smalls(&mut w)?;
+        }
+        prop_assert!(w.start_of(&big.id).is_some(), "it never started: {:?}", w.rooms);
+        Ok(())
+    })());
+}
+
+/// [D] The memory of a large build comes back one look after its end: the next large job is not passed for that.
+#[test]
+fn memory_that_comes_back_one_look_late_passes_no_job() {
+    holds((|| {
+        let mut w = World::new(1);
+        let a = w.job(3, Some(20_000), 20_000, 20, &[0]);
+        w.submit(a)?;
+        w.windows(3)?;
+        let b = w.job(3, Some(20_000), 20_000, 20, &[0]);
+        w.submit(b.clone())?;
+        w.windows(7)?;
+        w.nodes[0].late = 20_000;
+        w.windows(1)?;
+        prop_assert!(
+            !w.rooms["r0"].passed.contains_key(&b.id),
+            "one look at an empty runner is not enough"
+        );
+        w.windows(3)?;
+        prop_assert!(w.start_of(&b.id).is_some());
+        prop_assert_eq!(w.reached.passed, 0);
+        Ok(())
+    })());
+}
+
+/// [D] A job that only one runner can take keeps no room on the other, and a job keeps room on one runner only.
+#[test]
+fn a_job_that_one_runner_can_take_holds_up_nothing_on_the_other() {
+    holds((|| {
+        let mut w = World::new(2);
+        for i in 0..2 {
+            let a = w.job(3, Some(15_000), 15_000, 100, &[i]);
+            w.submit(a)?;
+        }
+        w.windows(5)?;
+        let one = w.job(2, Some(22_000), 21_000, 60, &[1]);
+        let any = w.job(3, Some(22_000), 21_000, 60, &[0, 1]);
+        w.submit(one.clone())?;
+        w.submit(any.clone())?;
+        w.windows(2)?;
+        prop_assert_eq!(w.kept(1), Some(&one.id));
+        prop_assert_eq!(w.kept(0), Some(&any.id), "the next job keeps the other room");
+        Ok(())
+    })());
+}
+
+/// [D] A server acts in place and does not keep a job out of `passed`; a job with a planned end does.
+#[test]
+fn a_server_beside_a_passed_job_does_not_keep_it_out_and_an_in_place_job_does() {
+    holds((|| {
+        for server in [true, false] {
+            let mut w = World::new(1);
+            let here = w.job(3, Some(14_000), 14_000, 600, &[0]);
+            w.nodes[0].in_place.push(InPlace {
+                job: Job { run_ms: here.wall_ms, ..here },
+                server,
+            });
+            w.nodes[0].in_place[0].job.run_ms = 0;
+            w.nodes[0].in_place[0].job.wall_ms = 600_000;
+            w.windows(2)?;
+            w.nodes[0].others = 14_000;
+            let big = w.job(2, Some(20_000), 19_000, 30, &[0]);
+            w.submit(big.clone())?;
+            w.windows(5)?;
+            let passed = w.rooms["r0"].passed.contains_key(&big.id);
+            prop_assert_eq!(passed, server, "server: {}", server);
+        }
+        Ok(())
+    })());
+}
+
+/// [D] After a restart of the hub no lower job starts into the room before the first frame, and the job gets it again.
+#[test]
+fn a_restart_of_the_hub_keeps_the_room_for_the_same_job() {
+    holds((|| {
+        let mut w = World::new(1);
+        let a = w.job(3, Some(12_000), 12_000, 100, &[0]);
+        w.submit(a)?;
+        w.windows(5)?;
+        let big = w.job(2, Some(22_000), 21_000, 30, &[0]);
+        let small = w.job(3, Some(8000), 8000, 30, &[0]);
+        w.submit(big.clone())?;
+        w.windows(1)?;
+        w.submit(small.clone())?;
+        w.restart_hub();
+        w.windows(5)?;
+        prop_assert_eq!(w.kept(0), Some(&big.id));
+        prop_assert_eq!(w.start_of(&small.id), None);
+        Ok(())
+    })());
+}
