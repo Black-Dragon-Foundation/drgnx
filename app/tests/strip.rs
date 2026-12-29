@@ -319,12 +319,11 @@ run!(
         command(&mut app, b, "file.compare");
         says(b, &rt, &mut app, "the file before \u{2192} your text");
         command(&mut app, b, "file.keep-disk");
-        until_app(b, &rt, &mut app, |app| {
-            !app.window_text(1).contains("It is not text now.")
-        });
-        assert!(app.unsaved_tabs().is_empty());
+        // the choice ends on the app's thread with its notice: the strip can go before that
+        until_app(b, &rt, &mut app, |app| titled(app, KEPT).len() == 1);
+        until_app(b, &rt, &mut app, |app| app.unsaved_tabs().is_empty());
+        assert!(!app.window_text(1).contains("It is not text now."));
         assert!(app.window_rows(1).is_empty(), "{:?}", app.window_rows(1));
-        assert_eq!(titled(&app, KEPT).len(), 1);
     }
 );
 
