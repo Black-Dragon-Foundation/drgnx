@@ -1,0 +1,20 @@
+# dockerfile: a built-in language pack (docs/develop/packs.md)
+pack = "dockerfile"
+schema = 1
+version = "1"
+name = "Dockerfile"
+summary = "Dockerfile and Containerfile language support"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[files]
+extensions = ["dockerfile", "containerfile"]
+names = ["Dockerfile", "Containerfile"]
+
+[[grammars]]
+name = "containerfile"
+repo = "https://github.com/wharflab/tree-sitter-containerfile"
+commit = "1df9124b22a72dde8683aab6f762ff4857acfeab"
+tree_sha256 = "f23487230f116b240b684911ea954e896688b77a5ec3ea7461da9eed234d03c5"
+src = "src"
+required = true

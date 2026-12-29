@@ -144,6 +144,57 @@ fn the_languages_hrafn_stores_today_keep_their_names_and_files() {
 }
 
 #[test]
+fn a_file_with_no_ending_finds_its_pack() {
+    for (name, pack) in [
+        ("Dockerfile", "dockerfile"),
+        ("Containerfile", "dockerfile"),
+        ("a.Dockerfile", "dockerfile"),
+        ("Cargo.lock", "toml"),
+        ("Pipfile", "toml"),
+        ("composer.lock", "json"),
+        (".babelrc", "json"),
+        (".clang-format", "yaml"),
+        ("log.jsonl", "json"),
+        ("notes.mkd", "markdown"),
+    ] {
+        assert_eq!(
+            skald::builtin::language_of(std::path::Path::new(name)),
+            Some(pack),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        skald::builtin::language_of(std::path::Path::new("a.lock")),
+        None
+    );
+}
+
+#[test]
+fn a_name_before_the_first_dot_finds_its_pack_after_the_extension() {
+    for (name, pack) in [
+        ("Dockerfile.dev", Some("dockerfile")),
+        ("Containerfile.test.arm64", Some("dockerfile")),
+        // the ending of a pack wins
+        ("Dockerfile.md", Some("markdown")),
+        ("Pipfile.lock", Some("json")),
+        (".dockerfile.swp", None),
+    ] {
+        assert_eq!(
+            skald::builtin::language_of(std::path::Path::new(name)),
+            pack,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_markdown_pack_has_no_search_section() {
+    // search reads Markdown with a chunker of its own
+    let m = skald::builtin::get("markdown").expect("the markdown pack");
+    assert!(m.hrafn.is_none());
+}
+
+#[test]
 fn only_go_rust_terraform_and_dart_format_every_project() {
     saman::entry(|b| {
         let standard: Vec<String> = all(b)

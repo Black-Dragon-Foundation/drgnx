@@ -9,6 +9,7 @@ maintainers = ["drgnx"]
 
 [files]
 extensions = ["yml", "yaml"]
+names = [".clang-format", ".clang-tidy", ".clangd", ".prettierrc", ".eslintrc", "CITATION.cff", "pixi.lock"]
 mode_regexp = "\\.ya?ml\\'"
 
 [[grammars]]

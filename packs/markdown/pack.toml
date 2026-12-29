@@ -1,0 +1,28 @@
+# markdown: a built-in language pack (docs/develop/packs.md)
+pack = "markdown"
+schema = 1
+version = "1"
+name = "Markdown"
+summary = "Markdown language support"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[files]
+extensions = ["md", "markdown", "mdown", "mkd", "mkdn"]
+
+# the block grammar and, as a second layer over each paragraph and table cell, the inline one
+[[grammars]]
+name = "markdown"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-markdown"
+commit = "a17750cc77a990ed1995a148dc1fc32acc6929eb"
+tree_sha256 = "b74a910747db7bc0c74f3f43c2656618e9147163e7ce1722c7b64a1ddc1efc77"
+src = "tree-sitter-markdown/src"
+required = true
+
+[[grammars]]
+name = "markdown-inline"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-markdown"
+commit = "a17750cc77a990ed1995a148dc1fc32acc6929eb"
+tree_sha256 = "b74a910747db7bc0c74f3f43c2656618e9147163e7ce1722c7b64a1ddc1efc77"
+src = "tree-sitter-markdown-inline/src"
+required = true

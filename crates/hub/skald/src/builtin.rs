@@ -13,6 +13,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("csharp", include_str!("../../../../packs/csharp/pack.toml")),
     ("css", include_str!("../../../../packs/css/pack.toml")),
     ("dart", include_str!("../../../../packs/dart/pack.toml")),
+    (
+        "dockerfile",
+        include_str!("../../../../packs/dockerfile/pack.toml"),
+    ),
     ("elisp", include_str!("../../../../packs/elisp/pack.toml")),
     ("elixir", include_str!("../../../../packs/elixir/pack.toml")),
     ("go", include_str!("../../../../packs/go/pack.toml")),
@@ -29,6 +33,10 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("json", include_str!("../../../../packs/json/pack.toml")),
     ("kotlin", include_str!("../../../../packs/kotlin/pack.toml")),
     ("lua", include_str!("../../../../packs/lua/pack.toml")),
+    (
+        "markdown",
+        include_str!("../../../../packs/markdown/pack.toml"),
+    ),
     ("php", include_str!("../../../../packs/php/pack.toml")),
     ("python", include_str!("../../../../packs/python/pack.toml")),
     ("ruby", include_str!("../../../../packs/ruby/pack.toml")),
@@ -113,32 +121,41 @@ pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
 }
 
 /// The languages that a file name says and that no pack claims: the id, the name the user reads, the extensions.
-const NO_PACK: &[(&str, &str, &[&str])] = &[
-    ("markdown", "Markdown", &["md", "markdown"]),
-    ("luau", "Luau", &["luau"]),
-];
+const NO_PACK: &[(&str, &str, &[&str])] = &[("luau", "Luau", &["luau"])];
 
-/// Which language the file PATH is, by its name and then its extension: a pack's name, or a language of no pack. The
-/// one answer to this question.
+/// Which language the file PATH is: by its exact name, then its extension (a pack's), then the part of its name before
+/// the first dot as a pack's name of a file (`Dockerfile.dev`), then a language of no pack. The one answer to this
+/// question.
 pub fn language_of(path: &Path) -> Option<&'static str> {
     let name = path.file_name()?.to_str()?;
-    if let Some(m) = manifests()
-        .iter()
-        .find(|m| m.files.names.iter().any(|n| n == name))
-    {
-        return Some(&m.pack);
-    }
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    manifests()
-        .iter()
-        .find(|m| m.files.extensions.contains(&ext))
-        .map(|m| m.pack.as_str())
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    named(name)
         .or_else(|| {
+            let ext = ext.as_ref()?;
+            manifests()
+                .iter()
+                .find(|m| m.files.extensions.contains(ext))
+                .map(|m| m.pack.as_str())
+        })
+        .or_else(|| named(name.split_once('.')?.0))
+        .or_else(|| {
+            let ext = ext.as_deref()?;
             NO_PACK
                 .iter()
-                .find(|(_, _, exts)| exts.contains(&ext.as_str()))
+                .find(|(_, _, exts)| exts.contains(&ext))
                 .map(|(id, _, _)| *id)
         })
+}
+
+/// The pack that takes the file name NAME.
+fn named(name: &str) -> Option<&'static str> {
+    manifests()
+        .iter()
+        .find(|m| m.files.names.iter().any(|n| n == name))
+        .map(|m| m.pack.as_str())
 }
 
 /// The name the user reads for the language ID, when one is known.
