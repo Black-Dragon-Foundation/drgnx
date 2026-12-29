@@ -3,7 +3,7 @@
 //! read the same way. A view owns its rows; this module owns what is the same in each: the words, the count, the match.
 //!
 //! [`Head`] is a view's head as one model. Its writer is the view's owner (`Explorer::sync` for the Explorer); a document
-//! reads it through [`Head`]'s presentation. It holds no truth of its own: the title is the project's, the away text is
+//! reads it through [`Head`]'s presentation. It holds no truth of its own: the title is the view's name, the away text is
 //! [`away_text`] of the hub link's state, and the count is the owner's.
 
 use kvardi::Lp;
@@ -57,7 +57,7 @@ pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
 tafl::model! {
     /// The head of a view: the card's title row and the notes under it.
     pub struct Head {
-        /// The view's name, or the project's.
+        /// The view's name. The project's is in the title row of the window.
         pub title: String,
         /// The first listing is still on its way.
         pub listing: bool,
@@ -99,7 +99,8 @@ fn thousands(n: u32) -> String {
 }
 
 impl mynd::Present for Head {
-    /// The title row: name, chips, "Listing…" and the buttons. The field and the note under it are [`head`]'s.
+    /// The title row: name, chips, "Listing…" and the buttons. In too little room the name is cut, then the chips: a button
+    /// stays whole. The field and the note under it are [`head`]'s.
     fn present(ui: &mut mynd::Ui, h: Obj<Self>) {
         use mynd::kit::Tone;
         ui.pane_head(move |ui| {
@@ -107,13 +108,13 @@ impl mynd::Present for Head {
             ui.when(
                 move |r| h.get(r).changed_on,
                 move |ui| {
-                    ui.chip(None, None, "Changed");
+                    ui.chip(None, None, "Changed").cut();
                 },
             );
             ui.when(
                 move |r| !h.get(r).away.is_empty(),
                 move |ui| {
-                    ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away");
+                    ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away").cut();
                 },
             );
             ui.spacer();

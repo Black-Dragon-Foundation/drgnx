@@ -287,11 +287,12 @@ fn a_whole_set_of_backups_goes_after_one_question() {
         keys(app, b, &["ctrl+alt+v"]);
         command(app, b, "clipboard.delete-everywhere");
         rows(b, &rt, app);
-        let asks = "Delete the whole set pre-9? There is no way back.";
+        let asks = "Delete the whole set of backups?";
         for (answer, there) in [("Keep them", true), ("Delete", false)] {
             let link = common::middle(app, 1, "Delete the whole set");
             common::click(app, b, 1, link);
-            assert!(app.window_text(1).contains(asks));
+            let says = app.window_text(1);
+            assert!(says.contains(asks) && says.contains("There is no way back."));
             let button = common::middle(app, 1, answer);
             common::click(app, b, 1, button);
             rows(b, &rt, app);

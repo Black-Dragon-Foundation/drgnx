@@ -256,10 +256,7 @@ impl Emit<'_> {
         let (role, pad) = crate::kit::button_text(&n.mods);
         let pad = Lp(pad).to_px(s).0;
         let key = n.mods.keycap.as_deref().map(|key| {
-            let words = self
-                .cache
-                .get(b, self.fonts, TextRole::Caption, key, None, s)
-                .width();
+            let words = self.cache.room(b, self.fonts, TextRole::Caption, key, s);
             (key, words + 2 * Lp(size::KEY_PAD).to_px(s).0)
         });
         let taken = key.map_or(0, |(_, wide)| wide + Lp(size::BUTTON_KEY_GAP).to_px(s).0);

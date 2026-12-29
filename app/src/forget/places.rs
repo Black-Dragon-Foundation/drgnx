@@ -2,6 +2,7 @@
 //! Both run on a thread of their own. A place that cannot be read or cleaned is named, never left out.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use runstav::methods::history::ForgottenText;
 use skra::history::History;
 use skra::{Aside, DocId, Journal, KeptId, KeptText};
 
+use crate::clipboard::rows::date;
 use crate::parts::plural;
 use crate::strip::name_of;
 
@@ -64,9 +66,17 @@ impl Place {
         )
     }
 
-    /// Whether it is selected at first: a whole text that the user can still want is not.
+    /// Whether more goes there than the text that the user looks for: a whole text, or a whole history.
+    pub fn goes_whole(&self) -> bool {
+        matches!(
+            self,
+            Place::Aside(_) | Place::Damaged(_) | Place::Kept(_) | Place::Replaced { .. }
+        )
+    }
+
+    /// Whether it is selected at first. What goes only as a whole is not: the user can still want the rest of it.
     pub fn on(&self) -> bool {
-        self.can() && !matches!(self, Place::Kept(_) | Place::Replaced { .. })
+        self.can() && !self.goes_whole()
     }
 
     /// Its place in the list: what drgnx cleans, then where the text stays, and what goes only as a whole at the end.
@@ -167,6 +177,27 @@ fn as_text(bytes: &[u8]) -> String {
     } else {
         text.into_owned()
     }
+}
+
+/// What is at the right of a place that does not go in parts: more goes there than the text that the user looks for.
+pub(super) const WHOLE_TEXT: &str = "the whole text goes";
+pub(super) const WHOLE_HISTORY: &str = "the whole history goes";
+pub(super) const WHOLE_COPY: &str = "the whole copy goes";
+
+/// The names of such places. What they are stands before the name OF the file, which alone is cut in a narrow row.
+pub(super) fn aside_name(of: &str) -> String {
+    format!("Set-aside text of {of}")
+}
+
+pub(super) fn damaged_name(of: Option<&str>) -> String {
+    match of {
+        Some(of) => format!("Damaged history of {of}"),
+        None => "Damaged history".to_owned(),
+    }
+}
+
+pub(super) fn copy_name(of: &str) -> String {
+    format!("Copy from before a save: {of}")
 }
 
 /// The lines where NEEDLE begins in TEXT, from 1, each one time.
@@ -300,28 +331,23 @@ impl Stores {
             found.push(Found::new(Place::History(path), "history", name, words));
         }
         for path in aside {
-            let name = format!("Text of {} that was set aside", names.get(&path));
-            found.push(Found::new(
-                Place::Aside(path),
-                "history",
-                name,
-                "not saved".into(),
-            ));
+            let name = aside_name(&names.get(&path));
+            let words = WHOLE_TEXT.into();
+            found.push(Found::new(Place::Aside(path), "history", name, words));
         }
         for d in damaged {
-            let of = d.path.as_deref().map(|p| format!(" of {}", names.get(p)));
-            let name = format!("Damaged history{}", of.unwrap_or_default());
-            let words = "it goes as a whole".into();
+            let name = damaged_name(d.path.as_deref().map(|p| names.get(p)).as_deref());
+            let words = WHOLE_HISTORY.into();
             found.push(Found::new(Place::Damaged(d.folder), "history", name, words));
         }
         for (id, head) in kept.texts {
             let name = format!("Kept text of {}", names.get(&head.path));
-            let words = plural(head.lines as usize, "line");
+            let words = format!("{WHOLE_TEXT}, {}", plural(head.lines as usize, "line"));
             found.push(Found::new(Place::Kept(id), "file-text", name, words));
         }
         for (file, kept) in replaced {
-            let name = format!("Copy of {} from before a save", names.get(&file));
-            let words = "the whole copy".into();
+            let name = copy_name(&names.get(&file));
+            let words = WHOLE_COPY.into();
             found.push(Found::new(
                 Place::Replaced { file, kept },
                 "file-text",
@@ -362,14 +388,19 @@ impl Stores {
         paths.sort();
         let is_set = |p: &&PathBuf| name_of(p).starts_with("pre-");
         let many = paths.iter().filter(is_set).count() > 1;
+        let today = stund::local(crate::edit::now_ms() / 1000).day;
+        let day_of = |path: &Path| {
+            let made = eitri::fs::metadata(b, path).ok()?.mtime();
+            Some(date(stund::local(u64::try_from(made).ok()?).day, today))
+        };
         let mut out = Vec::new();
         for path in paths {
             let name = name_of(&path);
             let (title, words, link) = if name.starts_with("pre-") {
-                let title = if many {
-                    format!("Backup that drgnx made before an update, {name}")
-                } else {
-                    "Backups that drgnx made before an update".to_owned()
+                // the name of its folder says nothing to the user
+                let title = match day_of(&path).filter(|_| many) {
+                    Some(day) => format!("Backups that drgnx made before an update, {day}"),
+                    None => "Backups that drgnx made before an update".to_owned(),
                 };
                 (title, plural(1, "set"), "Delete the whole set")
             } else if name == "replaced" {
@@ -389,40 +420,31 @@ impl Stores {
         out
     }
 
-    /// The text goes at the places CHOSEN, but in the hub and on the clipboard. OPEN are the open files. What failed, in
-    /// words.
+    /// The text goes at the places CHOSEN, but in the hub and on the clipboard. OPEN are the open files. The places where it
+    /// did not go.
     pub fn delete(
         &self,
         b: &saman::Blocking,
         chosen: &[Place],
         open: &BTreeMap<PathBuf, DocId>,
-    ) -> Vec<String> {
+    ) -> Vec<Place> {
         let mut failed = Vec::new();
-        let mut fails = |of: &str, e: &dyn std::fmt::Display| {
+        let mut fails = |of: Vec<Place>, e: &dyn std::fmt::Display| {
             tracing::warn!("a text was not deleted: {e}");
-            failed.push(of.to_owned());
+            failed.extend(of);
         };
         self.delete_changes(b, chosen, open, &mut fails);
         for place in chosen {
-            let (of, done) = match (place, &self.journals) {
-                (Place::Damaged(folder), Some(root)) => {
-                    let done = Journal::remove_damaged(b, root, folder);
-                    ("the damaged history".to_owned(), done)
-                }
-                (Place::Kept(id), Some(root)) => {
-                    ("the kept text".to_owned(), KeptText::delete(b, root, id))
-                }
+            let done = match (place, &self.journals) {
+                (Place::Damaged(folder), Some(root)) => Journal::remove_damaged(b, root, folder),
+                (Place::Kept(id), Some(root)) => KeptText::delete(b, root, id),
                 (Place::Replaced { file, kept }, _) => {
-                    let done = eitri::safe::remove_kept(b, file, kept);
-                    (
-                        format!("the copy of {}", name_of(file)),
-                        done.map_err(Into::into),
-                    )
+                    eitri::safe::remove_kept(b, file, kept).map_err(Into::into)
                 }
                 _ => continue,
             };
             if let Err(e) = done {
-                fails(&of, &e);
+                fails(vec![place.clone()], &e);
             }
         }
         failed
@@ -435,7 +457,7 @@ impl Stores {
         b: &saman::Blocking,
         chosen: &[Place],
         open: &BTreeMap<PathBuf, DocId>,
-        fails: &mut impl FnMut(&str, &dyn std::fmt::Display),
+        fails: &mut impl FnMut(Vec<Place>, &dyn std::fmt::Display),
     ) {
         let text = self.text();
         let of = |p: &Place| match p {
@@ -453,7 +475,7 @@ impl Stores {
         if files.is_empty() {
             return;
         }
-        let named = |path: &Path| format!("the history of {}", name_of(path));
+        let history_of = |path: &PathBuf| Place::History(path.clone());
         // the undo of a file goes on into these
         let before = self.history.as_ref().map(|h| h.find_text(b, text));
         let before = before.map(|p| p.files).unwrap_or_default();
@@ -468,17 +490,17 @@ impl Stores {
                 // what is left there is unsaved text, and the next look names it
                 Ok(true) => {}
                 Ok(false) => tracing::info!("a journal keeps a part of its text"),
-                Err(e) => fails(&named(path), &e),
+                Err(e) => fails(vec![history_of(path), Place::Aside(path.clone())], &e),
             }
         }
         let clean = files.iter().filter(|(_, (_, changes))| *changes);
         let clean: Vec<PathBuf> = clean.map(|(path, _)| path.clone()).collect();
         if let Some(history) = self.history.as_ref().filter(|_| !clean.is_empty()) {
             if let Err(e) = history.caught_up(b) {
-                fails("the history", &e);
+                fails(clean.iter().map(history_of).collect(), &e);
             }
             for (path, why) in history.forget_text_in(b, text, &clean).failed {
-                fails(&named(&path), &why);
+                fails(vec![Place::History(path)], &why);
             }
         }
         for path in &clean {
@@ -487,7 +509,7 @@ impl Stores {
             };
             let older = before.iter().any(|f| f.path == *path && f.changes > 0);
             if let Err(e) = self.docs.forget_undo(b, *doc, text, older) {
-                fails(&named(path), &e);
+                fails(vec![history_of(path)], &e);
             }
         }
     }
@@ -540,4 +562,35 @@ pub(super) fn hub_rows(told: Option<ForgottenText>) -> Vec<Found> {
         out.push(Found::new(Place::Session(session), "bot", name, words));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    //! test-pattern: pure (D).
+
+    use super::*;
+
+    // Proves: a place where more goes than the text that the user looks for is not selected at first: what was set aside is
+    // nowhere else.
+    #[test]
+    fn what_goes_as_a_whole_is_not_selected_at_first() {
+        let path = || PathBuf::from("/p/a.txt");
+        let copy = Place::Replaced {
+            file: path(),
+            kept: path(),
+        };
+        for whole in [Place::Aside(path()), Place::Damaged(path()), copy] {
+            assert!(
+                whole.can() && whole.goes_whole() && !whole.on(),
+                "{whole:?}"
+            );
+        }
+        for part in [
+            Place::Clipboard,
+            Place::History(path()),
+            Place::Hub(String::new()),
+        ] {
+            assert!(part.on() && !part.goes_whole(), "{part:?}");
+        }
+    }
 }

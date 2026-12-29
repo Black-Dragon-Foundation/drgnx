@@ -185,6 +185,8 @@ pub(super) struct Read {
     line: Timeline,
     /// None: it is not UTF-8.
     now: Option<String>,
+    /// How many rows of changes the whole file has.
+    count: usize,
 }
 
 /// The rows of one file of a project, with the text to look through.
@@ -243,6 +245,8 @@ pub(super) struct Look {
     pub heads: Vec<EventId>,
     /// The text changed at one of the places since the user looked.
     pub changed: bool,
+    /// The picture has only what the change did: the text around it is not known.
+    alone: bool,
 }
 
 impl Look {
@@ -262,6 +266,7 @@ impl Look {
             olds: Vec::new(),
             heads: Vec::new(),
             changed: false,
+            alone: false,
         }
     }
 
@@ -286,9 +291,34 @@ pub(super) struct Done {
     pub items: Arc<Vec<Item>>,
     /// A search found more than it shows.
     pub cut: bool,
+    /// How many changes the history has, and in how many files; none: they were not all counted.
+    pub all: Option<(usize, usize)>,
     /// Why the list ends.
     pub end: String,
     pub look: Look,
+}
+
+impl Done {
+    /// The agents of the rows that have no name yet, each one with a file that it wrote, the newest first.
+    pub fn nameless(&self) -> Vec<(WriterId, PathBuf)> {
+        let mut out: Vec<(WriterId, PathBuf)> = Vec::new();
+        for item in self.items.iter() {
+            let none = matches!(
+                &item.of,
+                Of::Change {
+                    who: Who::Agent(None),
+                    ..
+                }
+            );
+            if let What::Run(id) | What::Step(id) = &item.key.what
+                && none
+                && !out.iter().any(|(w, _)| *w == id.writer)
+            {
+                out.push((id.writer, item.key.path.clone()));
+            }
+        }
+        out
+    }
 }
 
 /// A step that took a change out in this run of the editor: the undo steps of the change, and the newest event after it.
@@ -491,7 +521,7 @@ impl<'a> Rows<'a> {
                 }
                 Row::Gap(i) => {
                     let g = &line.gaps[i];
-                    let words = words::gap_words(g, self.now_ms);
+                    let words = words::gap_row(g, self.now_ms);
                     self.moment(What::Gap(g.to_ms), g.at, g.to_ms, "", words)
                 }
             };
@@ -542,10 +572,26 @@ fn dotted(text: &str) -> String {
     text.replace(MASK, "\u{2022}")
 }
 
-/// The change of the user at the row stands alone, as the text around it is not known.
-fn alone(line: &Timeline, item: &Item) -> Picture {
+/// What the change at the row did, alone.
+fn only(line: &Timeline, item: &Item) -> Picture {
     let did = item.run.as_ref().map(|r| line.did(r)).unwrap_or_default();
     Picture::only(&dotted(&did.went), &dotted(&did.came))
+}
+
+/// The change at the row stands alone and nothing can be done with it, because of WHY.
+fn alone(mode: Mode, line: &Timeline, item: &Item, why: String) -> Look {
+    let mut look = Look::new(None, mode, only(line, item));
+    look.alone = true;
+    look.off(why)
+}
+
+/// How many changes the rows of FILES have, and in how many files; none when a project has more than its rows show.
+fn all_of(files: &Files) -> Option<(usize, usize)> {
+    let changes = |f: &FileRows| f.rows.iter().filter(|(i, _)| i.is_change()).count();
+    let counts: Vec<usize> = files.values().map(|f| changes(f)).collect();
+    let all = counts.iter().sum();
+    let with = counts.iter().filter(|n| **n > 0).count();
+    (all < PROJECT_ROWS).then_some((all, with))
 }
 
 fn count_of(p: &Picture) -> (String, String) {
@@ -579,13 +625,15 @@ impl Job {
         let read = match (&self.want.text, &same) {
             (Text::File { .. }, Some(d)) => d.read.clone(),
             (Text::File { path, .. }, None) => Some(Arc::new(self.read(b, path)?)),
-            (Text::Project { .. }, Some(d)) => {
+            (Text::Project { .. }, Some(d)) if d.want.hub == self.want.hub => {
                 files = Arc::clone(&d.files);
                 None
             }
-            (Text::Project { root, open }, None) => {
+            (Text::Project { root, open }, _) => {
                 self.source.catch_up(b)?;
-                let old = before.as_ref().filter(|d| d.want.again == self.want.again);
+                // the rows have the names that the hub said
+                let same = |w: &Want| w.again == self.want.again && w.hub == self.want.hub;
+                let old = before.as_ref().filter(|d| same(&d.want));
                 let old = old.map(|d| Arc::clone(&d.files)).unwrap_or_default();
                 files = Arc::new(self.project(b, root, open, &old));
                 None
@@ -632,12 +680,17 @@ impl Job {
         if look.changed && look.mode == Mode::TakeOut {
             want.choices.clear();
         }
+        let all = match &read {
+            Some(read) => Some((read.count, 1)),
+            None => all_of(&files),
+        };
         Ok(Done {
             want,
             read,
             files,
             items,
             cut,
+            all,
             end,
             look,
         })
@@ -693,7 +746,14 @@ impl Job {
         let rope = self.rope.clone().unwrap_or_else(|| Rope::from_bytes(b""));
         line.settle(&rope);
         let now = String::from_utf8(rope.to_vec()?).ok();
-        Ok(Read { rope, line, now })
+        let changes = |r: &Row| matches!(r, Row::Changes(_));
+        let count = line.rows(None).iter().filter(|r| changes(r)).count();
+        Ok(Read {
+            rope,
+            line,
+            now,
+            count,
+        })
     }
 
     /// The newest rows of the files under ROOT. A file that is in OLD at the same version is not read again.
@@ -820,9 +880,9 @@ impl Job {
         };
         let did = line.did(&run);
         let item = rows.change(run, &did, false);
-        let mut look = Look::new(key, self.want.mode, alone(&line, &item));
+        let mut look = Look::new(key, self.want.mode, only(&line, &item));
         look.count = count_of(&look.picture);
-        look.title = format!("the change of {when}");
+        look.title = words::title_alone(&when);
         (look.act, look.goes) = (format!("Open History of {name}"), Goes::Open);
         Ok(look)
     }
@@ -831,17 +891,19 @@ impl Job {
     fn look(&self, read: &Read, item: &Item, before: Option<&Look>) -> Look {
         let mode = self.want.mode;
         let time = words::when(item.time_ms, self.now_ms);
-        let (title, act) = (
-            words::title(mode, &item.of, &time),
-            words::button(mode, &item.of),
-        );
         let mut look = match (&read.now, mode) {
             (None, _) => Look::new(None, mode, Picture::default()).off(NOT_TEXT.to_owned()),
             (Some(now), Mode::TakeOut) => self.taken_out(read, now, item, before),
             (Some(now), _) => self.gone_back(read, now, item, before),
         };
         look.key = Some(item.key.clone());
-        (look.title, look.act) = (title, act);
+        look.act = words::button(mode, &item.of);
+        look.title = match (look.alone, item.is_change()) {
+            (false, _) => words::title(mode, &item.of, &time),
+            // no text of that time shows
+            (true, true) => words::title_alone(&time),
+            (true, false) => String::new(),
+        };
         if let Some(run) = &item.run {
             for c in &read.line.changes[run.clone()] {
                 if !look.heads.contains(&c.head) {
@@ -862,8 +924,7 @@ impl Job {
         };
         let scope = self.want.part.clone().map(|p| line.scope(p));
         let Ok(then) = line.state_in(&read.rope, at, scope.as_ref()) else {
-            let look = Look::new(None, mode, alone(line, item));
-            return look.off(gap_of(line, self.now_ms));
+            return alone(mode, line, item, gap_of(line, self.now_ms));
         };
         let text = then.text.to_vec().ok();
         let Some(text) = text.and_then(|t| String::from_utf8(t).ok()) else {
@@ -910,12 +971,12 @@ impl Job {
         let out = match line.take_out(&read.rope, run) {
             Ok(out) => out,
             Err(why) => {
-                let look = Look::new(None, mode, alone(line, item));
-                return look.off(match why {
+                let why = match why {
                     Cannot::Undone => UNDONE.to_owned(),
                     Cannot::Secret => SECRET.to_owned(),
                     Cannot::Gap | Cannot::Unknown => gap_of(line, self.now_ms),
-                });
+                };
+                return alone(mode, line, item, why);
             }
         };
         let by = |i: Option<usize>| i.map(|i| line.changes[i].id);
@@ -930,7 +991,7 @@ impl Job {
         let choices = if changed { &none } else { &self.want.choices };
         let choice = |place: usize| choices.get(&place).copied();
         let Some(picture) = out.picture(&read.rope, choice) else {
-            return Look::new(None, mode, alone(line, item)).off(gap_of(line, self.now_ms));
+            return alone(mode, line, item, gap_of(line, self.now_ms));
         };
         let mut look = Look::new(None, mode, picture);
         (look.changed, look.olds, look.goes) = (changed, olds, Goes::Text);
@@ -1012,4 +1073,78 @@ fn newest(files: &mut Files) -> usize {
         }
     }
     files.values().map(|f| f.rows.len()).sum()
+}
+
+#[cfg(test)]
+mod tests {
+    use skra::history::Entry;
+    use skra::{Step, StepEdit, StepKind, Version};
+
+    use super::super::source::Held;
+    use super::*;
+
+    const AGENT: WriterId = WriterId([2; 16]);
+
+    // Proves: the page of a project asks for the name of an agent that it does not know, with a file that the agent wrote,
+    // and has the name in its rows when it came, also when no file changed.
+    #[test]
+    fn a_project_asks_for_the_names_of_its_agents_and_shows_them() {
+        saman::entry(|b| {
+            let file = PathBuf::from("/p/a.rs");
+            let edit = StepEdit {
+                at: 0,
+                del: String::new(),
+                ins: "one\n".to_owned(),
+                secret: (false, false),
+            };
+            let step = Step {
+                doc: DocId(1),
+                first: EventId {
+                    writer: AGENT,
+                    seq: 1,
+                },
+                parents: Version(Vec::new()),
+                time_ms: 1000,
+                kind: StepKind::Typed { continues: false },
+                user: false,
+                made: Made::Other,
+                group: None,
+                line: 0,
+                edits: vec![edit],
+                before: Vec::new(),
+                after: Vec::new(),
+            };
+            let mut held = Held::default();
+            held.file(file.clone(), vec![Entry::Step(step)], None);
+            let held = Arc::new(held);
+            let job = |hub: u64, names: HubMarks, before: Option<Arc<Done>>| {
+                let mut want = Want::of(Text::Project {
+                    root: PathBuf::from("/p"),
+                    open: BTreeMap::new(),
+                });
+                want.hub = hub;
+                let job = Job {
+                    want,
+                    rope: None,
+                    source: Source::Made(Arc::clone(&held)),
+                    taken: Vec::new(),
+                    hub: Arc::new(names),
+                    before,
+                    now_ms: 2000,
+                };
+                job.run(b).unwrap()
+            };
+            let first = job(0, HubMarks::default(), None);
+            let words = |d: &Done| d.items[0].words.clone();
+            assert!(words(&first).starts_with("an agent "), "{}", words(&first));
+            assert_eq!(first.nameless(), [(AGENT, file.clone())]);
+            assert_eq!(first.all, Some((1, 1)));
+            let mut names = HubMarks::default();
+            names.names.insert(AGENT, "Claude".to_owned());
+            let then = job(1, names, Some(Arc::new(first)));
+            assert!(words(&then).starts_with("Claude "), "{}", words(&then));
+            assert_eq!(then.nameless(), []);
+        })
+        .unwrap();
+    }
 }

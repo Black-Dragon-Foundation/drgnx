@@ -16,7 +16,8 @@ The tab shows the file's text ([read a file](reading-files.md)). The row of the 
 its folder is open.
 
 A letter at the end of a row is the file's git state: `M` changed, `A` added, `U` not tracked, `D` deleted, `R`
-renamed, `C` in conflict. A folder that holds changes has a dot. A file that git ignores is dim.
+renamed, `C` in conflict. A folder that holds changes has a dot. A file or a folder that git ignores is dim, and has
+neither.
 
 ## Buttons and commands
 

@@ -106,7 +106,8 @@ writes it.
 `skjal::history::Timeline` is the history of one file as a list, for the views. `Timeline::read` takes the packs and the
 journal, off the UI thread, at each call. A place in the list is a number: the text with the first `n` changes. The text of
 now has all of them, so an older text is made from the open text by taking the changes back (`state`). `settle` does this
-one time over the whole list: a change that does not fit the text after it is a gap, and before a gap no text is known.
+one time over the whole list: a change that does not fit the text after it is a gap, and before a gap no text is known. It also
+gives each change its line in the text of now, which is the line that the views say.
 `rows` gives the list as a person reads it: one run of typing at one place is one row, and an undo is no row of its own.
 
 ### A part of the text
@@ -128,7 +129,8 @@ one time over the whole list: a change that does not fit the text after it is a 
 `Picture` is two texts in one: the lines that both have, those that go and those that come. A view draws it with
 `Documents::show_picture` (`mynd`). `Picture::edits` makes the one text the other, or takes only some of its lines.
 `moved_along` puts a change of the text of now into a result that was made before it. It gives nothing when both changed one
-place; then the user looks again.
+place; then the user looks again. Before a gap no text is known, and `Picture::only` has what the change took out and what it
+put in. The title is then `the change of 14:05`, not the text of a time.
 
 ### Take out
 
@@ -156,7 +158,8 @@ When the text of the file changes, the job makes the picture again. When the cha
 At the same place the view says `The text changed here. Look again.`, and the next `Enter` only accepts that.
 
 The commits, the tests and the names of agents come from the hub (`history/marks`, `agents/list`). With no hub the list has the
-changes only and says so.
+changes only and says so. The hub gives the names file by file. So the page of a project asks with one file for each agent that
+has no name yet (`Done::nameless`), and all views use the names that came (`Pasts::names`): a writer has one name everywhere.
 
 **The scenes** (`drgnx scene`, `app/src/scene/history.rs`) make the steps by hand (`App::hold_past`) and give the view real keys.
 The end of a name is the theme. `history-back-` and `-out-` are the approved pictures of Go back and Take out, `-tile-` the narrow

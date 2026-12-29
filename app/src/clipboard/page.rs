@@ -12,12 +12,12 @@ use kvardi::Lp;
 use mot::Token as T;
 use mynd::kit::size;
 use mynd::view::{Deco, Ranged, TextPos, ViewModel};
-use mynd::{Obj, Pad, Role, Size, Style, Ui};
+use mynd::{BlockRef, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{List, Rd, State};
 
 use super::rows::Filter;
 use crate::models::Keep;
-use crate::parts::{ENTER, SIDE, foot_row, heading, out, rule};
+use crate::parts::{ENTER, SIDE, Says, error_sign, foot_row, foot_says, heading, out, rule};
 
 /// From here on the filters are not behind a button.
 const CHOICES: f32 = 420.0;
@@ -90,8 +90,9 @@ tafl::model! {
         pub from: String,
         pub when: String,
         pub place: bool,
-        /// What the user has to know about the piece before a paste.
+        /// What the user has to know about the piece before a paste, and whether it says that something failed.
         pub note: String,
+        pub note_failed: bool,
         /// The note says that a history has the text: it can be deleted there too.
         pub everywhere: bool,
         /// The button that does the first thing: its words, its command, and whether it does nothing now.
@@ -100,9 +101,11 @@ tafl::model! {
         pub act_off: bool,
         /// No piece is selected, or its text is not kept.
         pub no_text: bool,
-        /// The question before a pinned piece goes, or before all pieces go (empty: there is none).
-        pub asks: String,
-        pub asks_all: bool,
+        /// The question before a pinned piece, all pieces or an edit go (nothing: there is none), and the words of its two
+        /// answers: the one that changes nothing first.
+        pub asks: Says,
+        pub asks_no: &'static str,
+        pub asks_yes: &'static str,
         /// The newest copy of other programs is taken when the user comes back.
         pub outside: bool,
         /// What the desktop lets drgnx see.
@@ -222,15 +225,15 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
             );
             strip(ui, p, tag(tab));
             middle(ui, &core, tab, now);
-            ui.when(
-                move |r| !p.note(r).is_empty(),
-                move |ui| {
+            ui.switch(
+                move |r| (!p.note(r).is_empty(), p.note_failed(r)),
+                move |ui, (shows, failed)| {
+                    if !shows {
+                        return;
+                    }
+                    let failed = *failed;
                     ui.row(move |ui| {
-                        ui.text(move |r| p.note(r))
-                            .style(Style::Small)
-                            .role(Role::Status)
-                            .width(Size::Fill(1.0))
-                            .wrap();
+                        note(ui, p, failed).wrap();
                         ui.when(
                             move |r| p.everywhere(r),
                             move |ui| {
@@ -241,7 +244,7 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                         );
                     })
                     .pad(Pad::xy(SIDE, size::S1))
-                    .gap(Lp(size::S3))
+                    .gap(Lp(if failed { size::S2 } else { size::S3 }))
                     .centre()
                     .width(Size::Fill(1.0));
                 },
@@ -430,6 +433,50 @@ fn strip(ui: &mut Ui, p: Obj<Page>, tag: String) {
     );
 }
 
+/// The way back from the text of the piece in the place of the list.
+fn back_to_list(ui: &mut Ui, p: Obj<Page>) {
+    ui.row(move |ui| {
+        ui.row(move |ui| {
+            ui.icon(|_| mynd::Icon("chevron-left"))
+                .width(Lp(size::CHEVRON))
+                .colour(T::Muted);
+            ui.label("Back to the list").style(Style::Control);
+            ui.when(
+                move |r| !p.back_key(r).is_empty(),
+                move |ui| {
+                    ui.keycap_of(move |r| p.back_key(r));
+                },
+            );
+        })
+        .pad(Pad::xy(size::S1, 0.0))
+        .gap(Lp(size::S2))
+        .height(Lp(size::FIELD))
+        .centre()
+        .round(T::RBtn)
+        .press("clipboard.text-back", None);
+    })
+    .pad(Pad::xy(size::S2, 0.0));
+}
+
+/// What the user has to know about the piece, at the end of a row: with the sign of an error when it says that something
+/// FAILED, else as a remark.
+pub(super) fn note<'a>(ui: &'a mut Ui, p: Obj<Page>, failed: bool) -> BlockRef<'a> {
+    if failed {
+        error_sign(ui);
+    }
+    let (style, role) = if failed {
+        (Style::LabelStrong, Role::Alert)
+    } else {
+        (Style::Small, Role::Status)
+    };
+    let mut words = ui.text(move |r| p.note(r));
+    words.style(style).role(role).width(Size::Fill(1.0));
+    if failed {
+        words.wrap();
+    }
+    words
+}
+
 /// The list with the text of the piece, or what stands there when there is none.
 fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
     #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -461,27 +508,8 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64, now: State<(usize, usize)>) {
             Shows::Empty => empty(ui, p, now),
             Shows::None => none(ui, p),
             Shows::Text => {
-                ui.row(move |ui| {
-                    ui.row(move |ui| {
-                        ui.icon(|_| mynd::Icon("chevron-left"))
-                            .width(Lp(size::CHEVRON))
-                            .colour(T::Muted);
-                        ui.label("Back to the list").style(Style::Control);
-                        ui.when(
-                            move |r| !p.back_key(r).is_empty(),
-                            move |ui| {
-                                ui.keycap_of(move |r| p.back_key(r));
-                            },
-                        );
-                    })
-                    .pad(Pad::xy(size::S1, 0.0))
-                    .gap(Lp(size::S2))
-                    .height(Lp(size::FIELD))
-                    .centre()
-                    .round(T::RBtn)
-                    .press("clipboard.text-back", None);
-                })
-                .pad(Pad::xy(size::S2, 0.0));
+                // an edit has its own way out, in the foot
+                ui.when(move |r| !p.editing(r), move |ui| back_to_list(ui, p));
                 text(ui, &core, false);
             }
             Shows::List(columns, below) => {
@@ -598,10 +626,12 @@ fn ends(ui: &mut Ui, it: Obj<PieceRow>, shows: Ends) {
     let time = move |ui: &mut Ui| {
         ui.row(move |ui| {
             ui.spacer();
+            // five digits need a part of a px more, which is blank
             ui.text(move |r| it.time(r))
                 .style(Style::Digits)
                 .colour(T::Subtle)
-                .strong_selected();
+                .strong_selected()
+                .at_most(Lp(TIME));
         })
         .width(Lp(TIME));
     };
@@ -872,8 +902,8 @@ fn outside(ui: &mut Ui, p: Obj<Page>) {
 /// What the foot has now.
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Foot {
-    /// The question before a pinned piece goes, or before all pieces go.
-    Question(String, bool),
+    /// The question before a pinned piece, all pieces or an edit go, with the words of its two answers; in a narrow tile.
+    Question(Says, (&'static str, &'static str), bool),
     /// The field for a name.
     Name,
     /// The text of the piece is edited.
@@ -884,8 +914,8 @@ enum Foot {
 
 impl Foot {
     fn of(p: Obj<Page>, r: &Rd, narrow: bool) -> Foot {
-        if !p.asks(r).is_empty() {
-            Foot::Question(p.asks(r), p.asks_all(r))
+        if !p.asks(r).is_nothing() {
+            Foot::Question(p.asks(r), (p.asks_no(r), p.asks_yes(r)), narrow)
         } else if p.naming(r) {
             Foot::Name
         } else if p.editing(r) {
@@ -900,17 +930,12 @@ impl Foot {
 fn foot(ui: &mut Ui, core: &Core, tab: u64, what: &Foot, back: &str) {
     let (p, tag) = (core.page, button(tab));
     match what {
-        Foot::Question(asks, all) => {
-            let (asks, back, all) = (asks.clone(), back.to_owned(), *all);
-            foot_row(ui, SIDE, move |ui| {
-                ui.label(&asks)
-                    .role(Role::Alert)
-                    .width(Size::Fill(1.0))
-                    .cut();
-                let keep = if all { "Keep them" } else { "Keep it" };
-                out(ui, "clipboard.delete-no", keep, &back, &tag).autofocus();
+        Foot::Question(asks, (no, yes), narrow) => {
+            let (no, yes, back) = (*no, *yes, back.to_owned());
+            foot_says(ui, *narrow, asks, move |ui| {
+                out(ui, "clipboard.delete-no", no, &back, &tag).autofocus();
                 ui.command_button("clipboard.delete-yes")
-                    .words("Delete")
+                    .words(yes)
                     .tag(&tag);
             });
         }
@@ -1017,9 +1042,12 @@ fn main(ui: &mut Ui, p: Obj<Page>, tag: &str) {
         move |r| (p.act(r), p.act_cmd(r), p.act_off(r), p.act_key(r)),
         move |ui, (words, cmd, off, key)| {
             let mut b = ui.command_button(cmd);
-            b.words(words).primary().cut().key_hint(key).tag(&tag);
+            b.words(words).primary().cut().tag(&tag);
             if *off {
+                // Enter is another button's then, or nobody's
                 b.disabled();
+            } else {
+                b.key_hint(key);
             }
         },
     );

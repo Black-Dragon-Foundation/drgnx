@@ -5,16 +5,21 @@ use std::sync::Arc;
 
 use hulda::Secret;
 
-use super::places::{Found, Place};
+use super::places::{
+    Found, Place, WHOLE_COPY, WHOLE_HISTORY, WHOLE_TEXT, aside_name, copy_name, damaged_name,
+};
 use super::{Done, Stage, Text};
 use crate::frame::App;
 
 /// It looks like a key, and is none.
 const TEXT: &str = "demo-key-0123456789-0123456789-abc";
 
+fn config() -> PathBuf {
+    PathBuf::from("/projects/drgnx/src/config.rs")
+}
+
 /// The places of the approved picture.
 fn places() -> Vec<Found> {
-    let config = || PathBuf::from("/projects/drgnx/src/config.rs");
     let set = Found {
         link: "Delete the whole set".to_owned(),
         ..Found::new(
@@ -74,14 +79,14 @@ fn more() -> Vec<Found> {
         Found::new(
             Place::Aside(file.clone()),
             "history",
-            format!("Text of {long} that was set aside"),
-            "not saved".to_owned(),
+            aside_name(long),
+            WHOLE_TEXT.to_owned(),
         ),
         Found::new(
             Place::Damaged(PathBuf::from("/journal/1")),
             "history",
-            "Damaged history of config.rs",
-            "it goes as a whole".to_owned(),
+            damaged_name(Some("config.rs")),
+            WHOLE_HISTORY.to_owned(),
         ),
         Found::new(
             Place::Replaced {
@@ -89,8 +94,8 @@ fn more() -> Vec<Found> {
                 kept: PathBuf::from("/kept/1"),
             },
             "file-text",
-            "Copy of config.rs from before a save",
-            "the whole copy".to_owned(),
+            copy_name("config.rs"),
+            WHOLE_COPY.to_owned(),
         ),
         Found::new(
             Place::Unread(file),
@@ -128,19 +133,30 @@ impl App {
         };
         v.places = match state {
             "looks" | "done" => Vec::new(),
-            "many" => more(),
-            "failed" => places().split_off(1),
+            "many" | "whole" => more(),
+            // what went is not there, and the rest still has the text
+            "failed" => {
+                let stays = |f: &Found| !f.place.on() || f.place == Place::History(config());
+                places().into_iter().filter(stays).collect()
+            }
+            "some" => more().into_iter().filter(|f| !f.place.on()).collect(),
             _ => places(),
         };
-        let failed = ["the history of config.rs".to_owned()];
+        if state == "whole" {
+            // the user selected two of those that go as a whole
+            let whole = |f: &&mut Found| matches!(f.place, Place::Aside(_) | Place::Damaged(_));
+            v.places.iter_mut().filter(whole).for_each(|f| f.on = true);
+        }
+        let went = places().into_iter().filter(|f| f.on);
+        let went = went.map(|f| (f.place, f.name)).collect();
         v.done = match state {
-            "done" => Some(Done {
-                places: 3,
+            "done" | "some" => Some(Done {
+                places: went,
                 failed: Vec::new(),
             }),
             "failed" => Some(Done {
-                places: 1,
-                failed: failed.to_vec(),
+                places: went,
+                failed: vec![Place::History(config())],
             }),
             _ => None,
         };

@@ -390,9 +390,12 @@ fn tree_row(ui: &mut mynd::Ui, f: Obj<File>, (dim, holds): (bool, bool), entry: 
                 }
             },
         );
-        // a folder that holds changes has a dot; a file has its letter
+        // a folder that holds changes has a dot; a file has its letter. What git ignores holds none.
         ui.when(
-            move |r| f.get(r).kind == "folder" && !f.get(r).git.is_empty(),
+            move |r| {
+                let f = f.get(r);
+                f.kind == "folder" && !matches!(f.git.as_str(), "" | "ignored")
+            },
             move |ui| folder_mark(ui, stale),
         );
         letter(ui, f, &["modified"], "M", T::Warn, stale);
@@ -1310,7 +1313,7 @@ impl Explorer {
         true
     }
 
-    /// What the head holds now: the project's name, the chips, the filter and its count, the hub-away note.
+    /// What the head holds now: the view's name, the chips, the filter and its count, the hub-away note.
     #[cfg(test)]
     fn head_now_value(&self, e: &Engine) -> Head {
         self.head_of(e, &self.plan(e))
@@ -1320,11 +1323,7 @@ impl Explorer {
     fn head_of(&self, e: &Engine, rows: &[File]) -> Head {
         let (found, of) = self.counts(e);
         Head {
-            title: self
-                .root
-                .file_name()
-                .map_or_else(|| self.root.to_string_lossy(), |n| n.to_string_lossy())
-                .into_owned(),
+            title: crate::workbench::LEFT_TITLE.to_owned(),
             listing: matches!(self.listed.get(&self.root), None | Some(Listed::Loading)),
             away: self.away.clone(),
             changed_on: self.changed_only,
