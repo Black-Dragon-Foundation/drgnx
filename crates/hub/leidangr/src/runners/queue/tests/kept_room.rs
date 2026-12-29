@@ -151,3 +151,30 @@ fn a_job_that_acts_in_place_does_not_take_the_kept_room() {
     })
     .unwrap();
 }
+
+// [D] pure: the job that keeps the room goes first in its priority. A shorter one of that priority is ahead of it in the
+// queue's order; each fits now, not both, and the rule of 4.3 alone would let the shorter one start first
+#[test]
+fn the_kept_job_starts_before_a_shorter_one_of_its_priority() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let (q, _rx) = test_queue(b, dir.path(), None, true);
+            add(&q, "r1", 600);
+            hello_free(&q, "r1", true, 100, 100);
+            room_of(&q, "r1", 12_000, 30_000, 100);
+            q.submit_on_owner(job("big", Priority::P2, 20_000), 100);
+            q.tick(100);
+            let words = why(&q, "big");
+            assert!(words.contains("Room is kept for it on r1"), "{words}");
+            // submitted in the same second: the queue's order is by the id, so this one is ahead
+            q.submit_on_owner(job("a-short", Priority::P2, 8000), 100);
+            room_of(&q, "r1", 25_000, 40_000, 101);
+            q.tick(101);
+            let words = why(&q, "big");
+            assert_eq!(machine(&q, "big").as_deref(), Some("r1"), "{words}");
+            assert_eq!(machine(&q, "a-short"), None, "it took the memory first");
+        })
+    })
+    .unwrap();
+}

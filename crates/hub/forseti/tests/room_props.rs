@@ -471,8 +471,8 @@ impl World {
             .filter(|(j, _)| seat.running.contains(j))
             .map(|(_, c)| *c)
             .collect();
-        let need = theirs.need_mib + mine.need_mib + beside.iter().map(|c| c.need_mib).sum::<u64>();
-        let est = theirs.est_mib + mine.est_mib + beside.iter().map(|c| c.est_mib).sum::<u64>();
+        let since = mine.est_mib + beside.iter().map(|c| c.est_mib).sum::<u64>();
+        let (need, est) = (theirs.need_mib + since, theirs.est_mib + since);
         let free = seat.frame.when_empty.map_or(0, |w| w.free_mib);
         prop_assert!(
             (need as i64) < free && est <= seat.frame.ceiling_mib,
@@ -495,7 +495,11 @@ impl World {
                 } else {
                     seat.frame.beside_a_job()
                 };
-                self.order()
+                let mut order = self.order();
+                room::kept_first(&self.rooms, &mut order, |j| {
+                    (&j.id, Priority::from_number(j.prio))
+                });
+                order
                     .into_iter()
                     .filter(|j| j.on.iter().any(|i| name(*i) == *runner))
                     .find(|j| {
@@ -998,10 +1002,11 @@ fn asks(frame: &StateFrame, prio: u8, x_runs: bool) -> bool {
     room::may_start(Some(&room), ask).is_ok()
 }
 
-/// The claims of the kept job and of the asking one, added.
+/// What must be free on the empty runner and under the ceiling for the asking job to pass the kept one: the kept job
+/// with its margin and the asking one without it; the two estimates.
 fn two_claims(frame: &StateFrame) -> (u64, u64) {
     let c = claim(&est_of(10_000), 0, frame);
-    (2 * c.need_mib, 2 * c.est_mib)
+    (c.need_mib + c.est_mib, 2 * c.est_mib)
 }
 
 /// [D] Only a job of a strictly higher priority takes the room of a kept job that leaves it nothing.
@@ -1013,9 +1018,9 @@ fn only_a_more_important_job_starts_into_the_kept_room() {
     assert!(asks(&frame, 2, false), "a higher priority");
 }
 
-/// [D] A job beside a kept one leaves the margin of both starts free.
+/// [D] A job beside a kept one leaves the margin of the kept start free, and not its own.
 #[test]
-fn a_job_beside_a_kept_one_leaves_both_margins() {
+fn a_job_beside_a_kept_one_leaves_the_kept_margin() {
     let (need, est) = two_claims(&frame_of(1_000_000, 1, 1_000_000));
     assert!(est < need, "a start asks for a margin");
     let at = |empty: u64| asks(&frame_of(1_000_000, empty as i64, 1_000_000), 3, false);

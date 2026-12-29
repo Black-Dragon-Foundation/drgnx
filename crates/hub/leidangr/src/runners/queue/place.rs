@@ -292,7 +292,7 @@ impl Queue {
             .into_iter()
             .map(|j| (j.spec.project.clone(), j.place.weight))
             .collect();
-        let order = st.drr.order(
+        let mut order = st.drr.order(
             &order,
             &eff,
             &|j| forseti::FairOwner::of(project.get(j).cloned().unwrap_or_default()),
@@ -310,6 +310,10 @@ impl Queue {
             .collect();
         let mut waiters = self.could_take(st, &ordered, now);
         self.look_at_rooms(st, &waiters, now);
+        // the job that keeps a room goes first in its priority: no shorter one takes its memory before it
+        forseti::room::kept_first(&st.rooms, &mut order, |id| {
+            (id, eff.get(id).copied().unwrap_or(by_id[id].own))
+        });
         for id in &order {
             let job = by_id[id];
             let e = eff.get(id).copied().unwrap_or(job.own);

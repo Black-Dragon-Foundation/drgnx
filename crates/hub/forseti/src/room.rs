@@ -395,9 +395,37 @@ pub struct Ask<'a> {
     pub running: &'a [JobId],
 }
 
+/// Put each job of ORDER that keeps a room before the jobs of its priority or a lower one that keep none; the others
+/// stay as they are. The queue's placing calls it, so that a shorter job of the same priority cannot take the memory
+/// first. OF: the job and its priority.
+pub fn kept_first<T>(
+    rooms: &BTreeMap<String, Room>,
+    order: &mut [T],
+    of: impl for<'a> Fn(&'a T) -> (&'a JobId, Priority),
+) {
+    let kept = |job: &JobId| {
+        rooms
+            .values()
+            .any(|r| r.kept.as_ref().is_some_and(|k| k.job == *job))
+    };
+    for at in 0..order.len() {
+        let (job, priority) = of(&order[at]);
+        if !kept(job) {
+            continue;
+        }
+        let to = order[..at].iter().position(|other| {
+            let (job, other) = of(other);
+            other <= priority && !kept(job)
+        });
+        if let Some(to) = to {
+            order[to..=at].rotate_right(1);
+        }
+    }
+}
+
 /// Whether the job of ASK may start now on the runner of ROOM: it fits now, and, when the room is kept for another job
-/// that is not less urgent, that job and the jobs that started beside it still fit the empty runner and the ceiling
-/// with it. Err: why it waits.
+/// that is not less urgent, the empty runner still holds that job with its cache margin beside the estimates of this one
+/// and of the jobs that started since, and the ceiling holds the estimates of all of them. Err: why it waits.
 pub fn may_start(room: Option<&Room>, ask: Ask<'_>) -> Result<(), WaitReason> {
     fits(ask.est, ask.min_mib, ask.frame, ask.free_mib)?;
     let Some(k) = room.and_then(|r| r.kept.as_ref()) else {
@@ -409,17 +437,12 @@ pub fn may_start(room: Option<&Room>, ask: Ask<'_>) -> Result<(), WaitReason> {
     let kept = || WaitReason::HeadProtection(k.job.clone());
     let when = ask.frame.when_empty.ok_or_else(kept)?;
     let mine = claim(ask.est, ask.min_mib, ask.frame);
-    let claims = k
-        .beside
-        .iter()
-        .filter(|(j, _)| ask.running.contains(j))
-        .map(|(_, c)| *c)
-        .chain([k.claim, mine]);
-    let (need, est) = claims.fold((0u64, 0u64), |(need, est), c| {
-        (need + c.need_mib, est + c.est_mib)
-    });
-    let under_ceiling = ask.frame.ceiling_mib == 0 || est <= ask.frame.ceiling_mib;
-    if (need as i64) < when.free_mib && under_ceiling {
+    let since = k.beside.iter().filter(|(j, _)| ask.running.contains(j));
+    // what the kept job's start will find taken: the estimates, not the margins (`owed` takes off no margin)
+    let beside = since.map(|(_, c)| c.est_mib).sum::<u64>() + mine.est_mib;
+    let under_ceiling =
+        ask.frame.ceiling_mib == 0 || k.claim.est_mib + beside <= ask.frame.ceiling_mib;
+    if ((k.claim.need_mib + beside) as i64) < when.free_mib && under_ceiling {
         Ok(())
     } else {
         Err(kept())

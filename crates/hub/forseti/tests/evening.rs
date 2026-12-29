@@ -482,6 +482,10 @@ impl World {
                 true => frame.clone(),
                 false => frame.beside_a_job(),
             };
+            let mut order = self.waiting();
+            room::kept_first(&self.rooms, &mut order, |i| {
+                (&self.jobs[*i].id, self.jobs[*i].prio())
+            });
             let goes = |i: &usize| {
                 let j = &self.jobs[*i];
                 let ask = room::Ask {
@@ -497,7 +501,7 @@ impl World {
                     && admit_room(&j.est, 0, &frame).is_ok()
                     && room::may_start(self.rooms.get(RUNNER), ask).is_ok()
             };
-            let Some(i) = self.waiting().into_iter().find(goes) else {
+            let Some(i) = order.into_iter().find(goes) else {
                 return;
             };
             let (f, est) = (self.facts(None), self.jobs[i].est);
@@ -680,8 +684,7 @@ fn the_builds_of_the_evening_no_longer_wait_for_the_whole_machine() {
         "{words}"
     );
     // the figures of the evening with the kept room: the last end, and the waits of the jobs of priority 2, of priority 3
-    // and of those over 10 GB, from the submit to the start. The model of the design (2.3) gave 6664, 7353, 87,566 and
-    // 6260: it ran with an older controller, and only the wait of priority 2 is the same
+    // and of those over 10 GB, from the submit to the start. They equal the figures of the approved design (2.3, row A)
     let waited = |take: &dyn Fn(&Row) -> bool| -> u64 {
         let of = is.jobs.iter().filter(|j| take(&j.row));
         of.map(|j| (j.started_ms.unwrap_or(0) / 1000).saturating_sub(j.row.3))
@@ -693,7 +696,7 @@ fn the_builds_of_the_evening_no_longer_wait_for_the_whole_machine() {
         waited(&|r| r.1 == 3),
         waited(&|r| r.1 > 1 && r.9 > 10_000),
     );
-    assert_eq!(figures, (7102, 7353, 88_028, 13_228), "{words}");
+    assert_eq!(figures, (6664, 7353, 87_566, 6260), "{words}");
     assert!(was.out.cold.iter().all(|(need, _)| *need > FREE), "{words}");
     assert!(is.out.cold.iter().all(|(need, _)| *need < FREE), "{words}");
     let beside = |w: &World| w.out.cold.iter().any(|(_, free)| *free < FREE);
