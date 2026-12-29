@@ -305,7 +305,8 @@ pub(super) fn draw(
             return Ok(());
         }
         d.side(w, Region::Right, Vis::Show, smidja::Origin::User)?;
-        d.resize(w, Region::Right, width, smidja::Origin::User)
+        d.resize(w, Region::Right, width, smidja::Origin::User)?;
+        Ok(())
     })
     .map_err(refused)?;
     open(app, COMPANION, MAIN, smidja::How::Pin)?;
