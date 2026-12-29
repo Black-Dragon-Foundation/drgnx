@@ -80,6 +80,8 @@ pub struct Touched {
     touched: BTreeSet<String>,
     /// The one line that says what the call did, when that is all there is to say.
     plain: Option<String>,
+    /// The checkout of the overlay, for the arguments of a `tx` call that an answer proposes.
+    worktree: String,
 }
 
 impl Touched {
@@ -400,14 +402,14 @@ fn way_on(found: &[(String, Since)]) -> Vec<String> {
     let merges = of(&Since::Merges);
     if !merges.is_empty() {
         out.push(format!(
-            "the disk changed under {}: `tx rebase` merges it, then `tx check`",
+            "the disk changed under {}: `tx rebase` merges it, then `tx check` with `paths` of your own files",
             merges.join(", ")
         ));
     }
     let back = of(&Since::Back);
     if !back.is_empty() {
         out.push(format!(
-            "{}: the disk differed before and does not now: `tx rebase`, then `tx check`",
+            "{}: the disk differed before and does not now: `tx rebase`, then `tx check` with `paths` of your own files",
             back.join(", ")
         ));
     }
@@ -720,6 +722,7 @@ fn edit_in<T>(
             texts: left,
             touched: touched.iter().map(|(path, _)| path.clone()).collect(),
             plain: None,
+            worktree,
         });
         st.overlay_event(s, &OverlayEvent::Changed { paths: touched })?;
     }

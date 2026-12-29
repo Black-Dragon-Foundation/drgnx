@@ -646,7 +646,9 @@ impl Session {
             (
                 "overlay",
                 format!(
-                    "{} is in your overlay: tx op=commit or tx op=discard first",
+                    "{} is in your overlay: tx op=commit or tx op=discard first, with `paths` of this file only (`tx \
+                     op=check` with those `paths` gives the token). A discard drops each unwritten change of the file, \
+                     also another agent's: when a change is not yours, wait or ask",
                     real.display()
                 ),
             )

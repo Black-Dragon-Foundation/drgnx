@@ -314,11 +314,19 @@ pub(super) fn earlier(made: &super::Touched) -> Option<String> {
     (!held.is_empty()).then(|| {
         format!(
             "your overlay already held a change of {} from an earlier call (it can be of another agent of your \
-             session), and this call's text is in the overlay beside it. `tx op=commit` writes BOTH: look with \
-             `tx op=check` first, or drop both with `tx op=discard`",
-            held.join("; ")
+             session), and this call's text is in the overlay beside it. When that change is not yours, leave the \
+             draft as it is and wait or ask. `tx op=commit` writes BOTH: `tx op=check args={args}` gives the token \
+             for `tx op=commit` with the same `paths` and `worktree`. `tx op=discard args={args}` drops your change \
+             and also the earlier one in these files",
+            held.join("; "),
+            args = own_files(made.touched.iter(), made),
         )
     })
+}
+
+/// The arguments of a `tx` call about FILES of MADE and no other.
+fn own_files<'a>(files: impl Iterator<Item = &'a String>, made: &super::Touched) -> Value {
+    serde_json::json!({"paths": files.collect::<Vec<_>>(), "worktree": made.worktree})
 }
 
 /// Why VERDICT does not let MADE be written: the check saw other texts than the ones that the call left, or it found a
@@ -328,8 +336,10 @@ pub(super) fn stands(made: &super::Touched, verdict: &super::check::Verdict) -> 
     if spor::overlay::overlay_hash(&made.texts) != verdict.token {
         let paths: Vec<&str> = made.texts.keys().map(String::as_str).collect();
         return Some(format!(
-            "another call changed {} while this one ran: read it again, then `tx op=check` and `tx op=commit`",
-            paths.join(", ")
+            "another call changed {} while this one ran: read it again, then `tx op=check args={}`, and `tx \
+             op=commit` with its token and the same `paths` and `worktree`",
+            paths.join(", "),
+            own_files(made.texts.keys(), made)
         ));
     }
     verdict.problems.iter().any(|p| !p.old()).then(|| {
@@ -1101,7 +1111,8 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         // the files are or can be on the disk
         Refusal::Unsure { .. } | Refusal::NotRecorded { .. } => {
             return format!(
-                "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
+                "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`, each \
+                 with `paths` of your own files."
             );
         }
         Refusal::NotWritten { .. } if !still.is_empty() => {
@@ -1113,7 +1124,8 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         }
         Refusal::NotWritten { written, .. } if !written.is_empty() => {
             let rest = if kept {
-                "`tx check` again for the files that were not written, which your overlay still holds."
+                "`tx check` again for the files that were not written, which your overlay still holds. Give it `paths`: \
+                 your own files."
             } else {
                 "The overlay is empty."
             };
@@ -1127,7 +1139,7 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         Refusal::StaleToken => "",
         Refusal::Running => "Wait for it to end: `tx status` shows when.",
         Refusal::Unsaved { .. } | Refusal::NotKnown { .. } | Refusal::NotWritten { .. } => {
-            "Then `tx check` again."
+            "Then `tx check` again. Give it `paths`: your own files."
         }
     };
     let said = format!("nothing is committed: {why}. Your overlay is kept. {way}");

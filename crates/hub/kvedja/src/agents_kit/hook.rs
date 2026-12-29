@@ -1865,7 +1865,12 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             change_words(cx, &rel)
         ),
         "deny-overlay" => {
-            format!("Refused: {path} is in your overlay: tx op=commit or tx op=discard first.")
+            let own = args(&[("paths", json!([rel]).to_string())], wt);
+            format!(
+                "Refused: {path} is in your overlay. Act on this file only: tx op=check args={own}, then tx op=commit \
+                 with its token and the same args; or tx op=discard args={own}. A discard drops each unwritten change \
+                 of the file, also another agent's: when a change is not yours, leave it and wait or ask."
+            )
         }
         "deny-name" => {
             let name = v

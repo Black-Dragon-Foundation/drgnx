@@ -151,6 +151,48 @@ fn an_error_of_the_hub_in_a_write_says_how_to_look() {
         "{said}"
     );
 }
+
+/// An agent that follows the discard of a refusal word for word drops no change of a file that it did not change.
+#[test]
+fn the_discard_that_a_refusal_proposes_leaves_the_other_files() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let svc = service(d.path()).await;
+        let root = d.path().join("w");
+        disk(&root, "a.txt", A).await;
+        disk(&root, "c.txt", A).await;
+        let s = seat(&svc, &root, "ext:claude:1-ab").await;
+        made(
+            &svc,
+            &s,
+            vec![line("a.txt", 1, "ONE\n"), line("c.txt", 1, "ONE\n")],
+        )
+        .await;
+        let second = made(&svc, &s, vec![line("a.txt", 5, "FIVE\n")]).await;
+        let why = earlier(&second).expect("A's change is not B's");
+        let said = why
+            .split("`tx op=discard")
+            .nth(1)
+            .and_then(|rest| rest.split('`').next())
+            .expect("the answer proposes a discard");
+        let args: serde_json::Value = said
+            .strip_prefix(" args=")
+            .map_or(serde_json::Value::Null, |json| {
+                serde_json::from_str(json).unwrap()
+            });
+        let only = serde_json::from_value(args["paths"].clone()).unwrap();
+        svc.overlay_discard(&s, only).await.unwrap();
+        let left: Vec<String> = svc
+            .overlay_files(&s)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
+        assert_eq!(left, ["c.txt"], "{why}");
+    });
+}
+
 #[test]
 fn a_change_of_another_call_between_the_edit_and_the_check_is_not_written() {
     let d = tempfile::tempdir().unwrap();

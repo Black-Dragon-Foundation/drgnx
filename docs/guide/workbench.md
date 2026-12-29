@@ -95,7 +95,7 @@ last rows. A range sent `workbench.seen-max-calls` calls ago or more (default 40
 An agent does not write to the disk. Its changes go into its **overlay**: one fork of the editing model for each agent
 session and worktree. The files on the disk stay as they are until a commit. While a file is
 in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
-that drgnx runs): commit or discard first.
+that drgnx runs): commit or discard that file first, with `paths`.
 
 - **The proof of a read** is its last line, `@A-B CODE`: 12 characters for the text of the lines, the lines around
   them, the checkout and the path. A call with it names those lines, also when lines added above moved them. It is
@@ -303,13 +303,13 @@ leads to its text. Only the lines that were sent are recorded as seen.
     `tx check` sees only a file that stayed in the overlay.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` for that file until a `tx rebase`
-  merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. The
+  merges it or `tx discard` with `paths` of the file drops it: to make the change again on the disk's new text, discard the file first. The
   answer of `tx rebase` says so. A
   `diverged` overlay still commits a token of files that the disk did not change.
 - **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
   its state and its files. A name in `paths` that the overlay does not hold is refused. While a commit of the overlay
   runs, a discard is refused. When the commit's end cannot be recorded, the answer names the files that were or can be
-  written: compare them with the disk, then use `tx check` or `tx discard`. A list of files over 1,000 bytes in
+  written: compare them with the disk, then use `tx check` or `tx discard` with `paths` of your own files. A list of files over 1,000 bytes in
   `tx check` is a count; `tx status` names them.
 
 **All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`
