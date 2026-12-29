@@ -55,6 +55,8 @@ mod kill_tests;
 #[cfg(test)]
 mod lost_rows_tests;
 #[cfg(test)]
+mod memory_rows;
+#[cfg(test)]
 mod pause_tests;
 #[cfg(test)]
 mod props;

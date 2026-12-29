@@ -101,6 +101,7 @@
   - [State: one owner, one writer](develop/standards/state.md)
   - [Control loops](develop/standards/control-loops.md)
   - [Store: one way to open, write and back up a store](develop/standards/store.md)
+  - [Memory given back](develop/standards/memory-given-back.md)
   - [Data hygiene](develop/standards/data-hygiene.md)
   - [Settings](develop/standards/settings.md)
   - [Commands](develop/standards/commands.md)
