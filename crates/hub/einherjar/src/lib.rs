@@ -305,6 +305,12 @@ impl Hub {
         Ok(true)
     }
 
+    /// The Stop of turn TURN of a session: false, and nothing changed, when that turn does not run.
+    pub fn stop_one_turn(&self, id: &str, turn: u64) -> Result<bool, Error> {
+        let cell = self.find_cell(id)?;
+        Ok(cell.process().is_some_and(|s| s.stop_turn_of(turn)))
+    }
+
     /// The user's message to a session.
     pub fn send(&self, id: &str, text: String) -> Result<(), Error> {
         self.prompt(id, Out::user(text), Origin::User)

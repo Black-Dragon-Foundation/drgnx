@@ -601,6 +601,14 @@ impl SessionCell {
     /// ITEM applied as [`life::Event::Prompt`] by the session's one writer: through the process serving it, else on
     /// the row.  Refused (Err), not taken (`IF_FREE` and not free), or taken, with what it asks.
     fn take(self: &Arc<Self>, item: Queued, if_free: bool) -> Result<Taken, Error> {
+        // the same message again (the sender did not hear the answer): it was taken, and nothing is done for it
+        if item
+            .request
+            .as_deref()
+            .is_some_and(|r| lock(&self.core).queue().took(r))
+        {
+            return Ok(Taken::Yes { fx: Vec::new() });
+        }
         let fx = self.apply(life::Event::Prompt { item, if_free });
         let refused = fx.iter().find_map(|e| match e {
             life::Effect::Refused(r) => Some(*r),

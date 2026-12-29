@@ -68,10 +68,11 @@ use hermod::{Conn, ConnOpts, Event, Incoming, SessionId};
 use life::WheelHold;
 use norn::matrix::{Action, Who};
 use runstav::methods::Empty;
+use runstav::methods::agent_rows::{AnsweredBy, AnsweredWhat, RefusalData};
 use runstav::methods::agents::{
     AgentOp, AgentWheel, ById, DoParams, Entry, EntryType, Mode, MoveParams, Permission,
     PermissionParams, RpcId, SendIntent, SendParams, SessionStatus, Snapshot, StartParams, Started,
-    Transcript, Usage, Via, WheelSaved, WheelState,
+    StopParams, Transcript, Usage, Via, WheelSaved, WheelState,
 };
 use runstav::methods::hub::{EnvVar, refused_env_name};
 use runstav::methods::matrix::{Role, Unit};
@@ -80,7 +81,7 @@ use runstav::registry::Class;
 use runstav::types::RequestId;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -143,11 +144,21 @@ struct Pending {
 impl Pending {
     /// Whether the user's answer to ID is for this request: the card's id, or `r<n>` for one without a card.
     fn is(&self, id: &RequestId) -> bool {
-        match (self.card, id) {
-            (Some(c), RequestId::Num(n)) => i64::try_from(*n) == Ok(c),
-            (Some(c), RequestId::Str(s)) => c.to_string() == *s,
-            (None, RequestId::Str(s)) => format!("r{}", self.request) == *s,
-            (None, RequestId::Num(_)) => false,
+        self.public.id.as_ref().is_some_and(|p| same_request(p, id))
+    }
+
+    /// What the answer ANSWER says to the request (none: cancelled).
+    fn what(&self, answer: Option<&str>) -> AnsweredWhat {
+        let kind = answer.and_then(|a| {
+            self.options
+                .iter()
+                .find(|(id, _)| id == a)
+                .map(|(_, k)| k.as_str())
+        });
+        match kind {
+            Some("allow_always") => AnsweredWhat::AllowedAlways,
+            Some(k) if k.starts_with("allow") => AnsweredWhat::AllowedOnce,
+            _ => AnsweredWhat::Denied,
         }
     }
 
@@ -173,6 +184,19 @@ impl Pending {
             })
     }
 }
+
+/// Whether ID, as an answer names a request, is the request the editors know as PUBLIC.
+fn same_request(public: &RpcId, id: &RequestId) -> bool {
+    match (public, id) {
+        (RpcId::Int(c), RequestId::Num(n)) => i64::try_from(*n) == Ok(*c),
+        (RpcId::Int(c), RequestId::Str(s)) => c.to_string() == *s,
+        (RpcId::Str(p), RequestId::Str(s)) => p == s,
+        (RpcId::Str(_), RequestId::Num(_)) => false,
+    }
+}
+
+/// How many answered requests a session remembers, for the answer that comes second.
+const ANSWERED_KEPT: usize = 64;
 
 /// An agent message's Markdown blocks, and what the editors have not been told of them yet.
 struct MdMessage {
@@ -208,6 +232,8 @@ struct State {
     /// The agent message still streaming, as Markdown blocks.
     md: Option<MdMessage>,
     permissions: Vec<Pending>,
+    /// The requests answered or ended, the newest last: who answered each and how.
+    answered: VecDeque<(RpcId, AnsweredBy, AnsweredWhat)>,
     usage: Option<Usage>,
     commands: Vec<Value>,
     /// What the agent's `session_info_update`s said: `title`, `updatedAt` and `_meta`, each as its latest update left it
@@ -1256,8 +1282,12 @@ impl Session {
     }
 
     pub fn do_op(self: &Arc<Self>, p: DoParams) -> Result<bool, Error> {
-        let nth = |what: &str| {
-            p.n.ok_or_else(|| invalid("n", format!("{what} needs n, the queued message's place")))
+        let item = |what: &str| match &p.item {
+            Some(RequestId::Num(id)) => Ok(*id),
+            _ => Err(invalid(
+                "item",
+                format!("{what} needs item, the queued message's number"),
+            )),
         };
         match p.op {
             AgentOp::Review => Err(invalid(
@@ -1269,23 +1299,23 @@ impl Session {
                 Ok(true)
             }
             AgentOp::Unqueue => {
-                let n = nth("unqueue")?;
-                self.queue_edited(QueueEdit::Unqueue(n as usize), n)
+                let id = item("unqueue")?;
+                self.queue_edited(QueueEdit::Unqueue(id), id)
             }
             AgentOp::Requeue => {
-                let n = nth("requeue")?;
+                let id = item("requeue")?;
                 let text = p.text.as_ref().map_or("", |t| t.as_str());
-                self.queue_edited(QueueEdit::Requeue(n as usize, text.to_string()), n)
+                self.queue_edited(QueueEdit::Requeue(id, text.to_string()), id)
             }
         }
     }
 
-    fn queue_edited(self: &Arc<Self>, edit: QueueEdit, n: u64) -> Result<bool, Error> {
+    fn queue_edited(self: &Arc<Self>, edit: QueueEdit, id: u64) -> Result<bool, Error> {
         if self
             .turn_event(TurnEvent::QueueEdited(edit))
             .contains(&TurnEffect::NoSuchItem)
         {
-            return Err(invalid("n", format!("no queued message {n}")));
+            return Err(invalid("item", format!("no queued message {id}")));
         }
         Ok(true)
     }
@@ -1404,6 +1434,16 @@ impl Session {
         }
         !self
             .turn_event(TurnEvent::Stop)
+            .contains(&TurnEffect::NotRunning)
+    }
+
+    /// [`Session::stop_turn`] for turn TURN only: false when that turn does not run.
+    pub fn stop_turn_of(self: &Arc<Self>, turn: u64) -> bool {
+        if life::process(&self.cell.life()).is_none() {
+            return false;
+        }
+        !self
+            .turn_event(TurnEvent::StopTurn { turn })
             .contains(&TurnEffect::NotRunning)
     }
 
@@ -2094,11 +2134,20 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
     // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
     // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
-    let item = Queued::new(Out::user(text), Origin::User);
+    let item =
+        Queued::new(Out::user(text), Origin::User).requested_as(p.request.map(|r| r.into_inner()));
     cell.send(f, item, p.if_free == Some(true)).await
 }
 
-pub async fn stop(f: &dyn Host, _: &Caller, p: ById) -> Result<bool, Error> {
+pub async fn stop(f: &dyn Host, _: &Caller, p: StopParams) -> Result<bool, Error> {
+    // of one turn: nothing else is stopped or ended, also when that turn is over
+    if let Some(turn) = p.turn {
+        let stopped = f.agent_hub().stop_one_turn(p.id.as_str(), turn)?;
+        if stopped {
+            f.say().stopped(p.id.as_str());
+        }
+        return Ok(stopped);
+    }
     // a planning session's planning stops with it (Say it)
     f.say().stopped(p.id.as_str());
     // a turn running is cancelled (the session stays); any other session ends, with what is bound to it
