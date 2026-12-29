@@ -772,6 +772,30 @@ impl Inner {
     }
 
     /// A row that the hub forwarded as its call HANDLE, made by CALLER.
+    async fn debug_start(
+        &self,
+        handle: port::Handle,
+        params: Value,
+        caller: LinkCaller,
+    ) -> Result<Served, wire::Error> {
+        let asked: calls::DebugStart = serde_json::from_value(params)
+            .map_err(|e| wire::Error::new(ErrorCode::InvalidParams, e.to_string()))?;
+        // boxed: the start holds a whole check across its awaits
+        let started = Box::pin(leidangr::exec::debug::start(
+            self,
+            &handle,
+            &caller_of(caller),
+            asked,
+        ))
+        .await?;
+        Ok(Served {
+            result: serde_json::to_value(started).map_err(internal)?,
+            ignored: Vec::new(),
+            generation: self.generation(),
+        })
+    }
+
+    /// A row that the hub forwarded as its call HANDLE, made by CALLER.
     async fn row(
         &self,
         handle: port::Handle,
@@ -836,6 +860,11 @@ impl Handler for Jobs {
                 && let Some(caller) = caller.clone()
             {
                 return inner.sealed_start(id, params, caller).await;
+            }
+            if method == calls::DEBUG_START
+                && let Some(caller) = caller.clone()
+            {
+                return inner.debug_start(id, params, caller).await;
             }
             if let Some(caller) = caller {
                 return inner.row(id, &method, &params, caller).await;

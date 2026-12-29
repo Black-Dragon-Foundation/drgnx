@@ -5,8 +5,8 @@
 //! test-pattern: [D] `serve` driven by hand with its event channel; a stream's events are given to the loop as it would.
 
 use super::*;
-use crate::proto::{Frame, StreamEnd};
 use crate::serve::stream::{DebugStream, WINDOW};
+use hofr::{Frame, StreamEnd};
 use std::time::Duration;
 
 /// How long, in seconds, a test waits for what a thread of the stream does: it fails then, never a hang.

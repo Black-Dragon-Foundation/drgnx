@@ -4,6 +4,7 @@
 //! - `jobs [--once] [--wide]`: the live jobs and each machine (role, mode, controller state, need, free for jobs,
 //!   pressure, the island's holder, the disk); `--wide` adds the terms of free for jobs.
 //! - `jobs reads J [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
+//! - `jobs debug WORKTREE STAGE[=ROW] [--config NAME]`: a debug session whose program runs in a job of STAGE.
 //! - `jobs why J`, `jobs log J [-f]`, `jobs stop J`, `jobs history JOB` (also `jobs --history JOB`).
 //! - `jobs disk [--days N]`: what the recorded runs say of each machine's disk, in plain words.
 //! - `jobs peaks [JOB] [--top N] [--over 3G]`: the biggest processes by memory peak, by command and unit.
@@ -36,6 +37,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use runstav::methods::debug::{DebugConfigList, DebugStarted};
 use runstav::methods::runners::{
     Artifacts, CheckPriority, CheckRole, CheckStarted, CheckState, DiskLearned, GreenAnswer,
     History, JobsStatus, NOT_RUN, Peaks, Pins, RecordsForgotten, RecordsPruned, Verdict, Why,
@@ -70,6 +72,12 @@ pub enum Sub {
     },
     Why {
         id: String,
+    },
+    /// `debug WORKTREE STAGE[=ROW] [--config NAME]`: a debug session whose program runs in a job of STAGE on a runner.
+    Debug {
+        worktree: PathBuf,
+        stage: String,
+        config: Option<String>,
     },
     /// `reads JOB [--unit U]`: what a traced job's recording gave for each unit: a record, or why it has none.
     Reads {
@@ -262,7 +270,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     // options that take a value
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
-        "over", "tag", "days", "wall", "name", "limit", "priority", "cursor", "unit",
+        "over", "tag", "days", "wall", "name", "limit", "priority", "cursor", "unit", "config",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -323,6 +331,17 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
                     once: has("once"),
                     wide: has("wide"),
                 }
+            }
+        }
+        Some("debug") => {
+            allowed(&["config"])?;
+            let [worktree, stage] = rest.as_slice() else {
+                return Err(bad("debug needs a worktree and one stage"));
+            };
+            Sub::Debug {
+                worktree: worktree.into(),
+                stage: stage.clone(),
+                config: val("config"),
             }
         }
         Some("reads") => {
@@ -737,6 +756,9 @@ impl JobsCommand {
                 json!({"limit": runstav::methods::runners::JOBS_STATUS_MAX_LIMIT}),
             ),
             Sub::Why { id } => ("jobs/why", json!({"id": id})),
+            Sub::Debug { worktree, .. } => {
+                ("debug/configs", json!({"root": absolute(cwd, worktree)}))
+            }
             Sub::Reads { id, unit } => (
                 "jobs/reads",
                 match unit {
@@ -2444,6 +2466,17 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             Err(e) => fail("the hub", e),
         },
         Sub::Log { id, follow } => log_flow(&mut hub, id, *follow, &answer),
+        Sub::Debug {
+            worktree,
+            stage,
+            config,
+        } => debug_on_runner(
+            &mut hub,
+            &absolute(&cwd, worktree),
+            stage,
+            config.as_deref(),
+            answer,
+        ),
         Sub::Stop { id } => {
             say(&format!("stopped {id}"));
             0
@@ -2456,6 +2489,60 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
             0
         }
         _ => 0,
+    }
+}
+
+/// `jobs log J`: the end of the log; with `-f` its lines as they come, until the job ends.
+/// `jobs debug`: from CONFIGS (`debug/configs`' answer for ROOT) the configuration NAME, by its name or id, or else
+/// the first `launch` one; then `debug/start` on STAGE. Prints the session id that the debugger's tools take.
+fn debug_on_runner(
+    hub: &mut dyn CheckHub,
+    root: &str,
+    stage: &str,
+    name: Option<&str>,
+    configs: Value,
+) -> i32 {
+    let list: DebugConfigList = match decode(configs) {
+        Ok(l) => l,
+        Err(e) => return fail("the hub", e),
+    };
+    if let Some(e) = list.error {
+        return fail(&e.path, format!("line {}: {}", e.line, e.message));
+    }
+    let found = list.configs.into_iter().find(|c| match name {
+        Some(n) => c.name == n || c.id == n,
+        None => c.request == "launch",
+    });
+    let Some(found) = found else {
+        return fail(
+            "jobs debug",
+            match name {
+                Some(n) => format!("no configuration {n:?} in {root}"),
+                None => format!("no launch configuration in {root}"),
+            },
+        );
+    };
+    let params = json!({"root": root, "config": found.id, "on_runner": {"stage": stage}});
+    let started: DebugStarted = match hub.call("debug/start", params).and_then(decode) {
+        Ok(s) => s,
+        Err(e) => return fail("jobs debug", e),
+    };
+    match (started.session, started.needs) {
+        (Some(id), _) => {
+            say(&id);
+            0
+        }
+        (None, Some(n)) if n == "trust" => fail(
+            "jobs debug",
+            "the project is not trusted: trust it in the editor first",
+        ),
+        (None, needs) => fail(
+            "jobs debug",
+            format!(
+                "the configuration asks for input, which this command cannot give: {}",
+                needs.unwrap_or_default()
+            ),
+        ),
     }
 }
 

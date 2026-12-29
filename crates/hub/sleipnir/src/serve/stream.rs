@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc;
 
 use super::{Event, Next, Serve};
-use crate::proto::{Frame, JobRef, MAX_CHUNK, StreamEnd};
+use hofr::{Frame, JobRef, MAX_CHUNK, StreamEnd};
 
 /// How many bytes of a half may be sent and not yet credited by its receiver: the log's window.
 pub const WINDOW: u64 = super::outbox::CREDIT_WINDOW;
@@ -151,9 +151,9 @@ fn read_up(
         }
         // a full window waits for the hub's credit (an event), never for a time
         while sent.saturating_sub(acked) >= WINDOW {
-            match credit.recv() {
-                Ok(upto) => acked = acked.max(upto),
-                Err(_) => return,
+            match credit.iter().next() {
+                Some(upto) => acked = acked.max(upto),
+                None => return,
             }
         }
         let room = (WINDOW - sent.saturating_sub(acked)).min(MAX_CHUNK as u64) as usize;
@@ -189,7 +189,7 @@ fn write_down(
     events: mpsc::Sender<Event>,
 ) {
     let mut taken = 0u64;
-    while let Ok((offset, bytes)) = down.recv() {
+    for (offset, bytes) in down.iter() {
         let why = if offset != taken {
             Some(StreamEnd::Protocol {
                 what: format!("bytes at {offset}, and the next is {taken}"),
@@ -260,7 +260,7 @@ impl<W: Write + 'static> Serve<W> {
             Frame::StreamCredit { r, upto } => {
                 if let Some(DebugStream::Up(up)) = self.stream_of(&r) {
                     // a reader that ended has dropped its end: the credit is of no use
-                    drop(up.credit.send(upto));
+                    annall::done(up.credit.send(upto), "stream credit");
                 }
                 Next::Go
             }

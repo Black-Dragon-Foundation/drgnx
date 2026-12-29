@@ -2679,6 +2679,15 @@ A job whose spec has `derived.debug` (the adapter's command) is a debug job. Onl
 - **No progress guard.** A job that waits at a breakpoint uses no CPU and writes nothing, so its stall and silent
   limits are off. Its time box stays. Nothing wakes while it waits: the two threads block on the socket and on the
   hub's frames.
+- **The jobs service** (`leidangr::runners::debug_stream`). The hub listens on a socket of the session's own, and
+  `jobs-port/debug-start` has the service connect to it and start the job: a check of the one stage, with the adapter.
+  One relay task holds the session's state. It asks for the stream once the runner says the attempt started, holds
+  the hub's first bytes until the runner answers, and keeps both credit windows. The queue's owner tells it the
+  runner's frames, the job's end and a lost link. A service that starts again stops each debug job: it holds no
+  hub's socket.
+- **The hub** (`skyggna::onrunner`). `debug/start` with `on_runner` takes the adapter's command from the table,
+  starts the job, and reads its socket as an adapter's connection. The job has the worktree at `/work`, and the
+  messages' paths are rewritten both ways. Closing the connection stops the job.
 
 ## The watchdog
 

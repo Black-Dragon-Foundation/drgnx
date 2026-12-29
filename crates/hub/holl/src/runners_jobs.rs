@@ -114,6 +114,44 @@ impl RunnerJobs {
     }
 
     /// Ends when the service takes calls, waiting for its next link when this one ended: ENDS tells its gap.
+    /// The debug job of ASK for CALLER: the check of its one stage, whose job's id is the answer. The service connects to
+    /// ASK's socket before it starts the job; a call that fails leaves the socket unused, and the job, if there is one,
+    /// stops with it.
+    pub async fn start_debug(
+        &self,
+        caller: &stofn::caller::Caller,
+        ask: skyggna::host::DebugJobAsk,
+    ) -> villa::Result<String> {
+        let params = serde_json::from_value(serde_json::json!({
+            "worktree": ask.root,
+            "stages": [ask.stage],
+        }))
+        .map_err(|e| villa::Error::invalid(format!("the debug job: {e}")))?;
+        let wanted = calls::DebugStart {
+            params,
+            adapter: ask.adapter,
+            socket: ask.socket,
+        };
+        let link = LinkCaller {
+            class: caller.class,
+            sid: caller.sid.clone(),
+            job: caller.job.clone(),
+            conn_id: caller.conn_id,
+        };
+        let started: runstav::methods::runners::CheckStarted = self
+            .send(calls::DEBUG_START, &wanted, Some(link))
+            .await
+            .map_err(failed)?;
+        let stage = ask.stage.split(['=', '@']).next().unwrap_or_default();
+        started
+            .stages
+            .into_iter()
+            .find(|s| s.stage == stage)
+            .map(|s| s.job)
+            .ok_or_else(|| villa::Error::invalid(format!("the stage {stage} started no job")))
+    }
+
+    /// Ends when the service takes calls, waiting for its next link when this one ended: ENDS tells its gap.
     async fn next_link(&self, mut ends: broadcast::Receiver<Told>) {
         while !self.services.takes_calls(Service::Runners) {
             if matches!(ends.recv().await, Err(RecvError::Closed)) {

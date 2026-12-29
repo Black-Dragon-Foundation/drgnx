@@ -65,7 +65,7 @@ mod rest;
 mod results;
 mod starting;
 pub mod stream;
-mod stream_unix;
+pub(crate) mod stream_unix;
 mod sync_in;
 pub mod telemetry;
 mod telemetry_link;

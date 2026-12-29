@@ -61,9 +61,9 @@ impl Link for FakeLink {
     fn read(&self, buf: &mut [u8]) -> io::Result<usize> {
         let mut rest = saman::lock(&self.rest);
         if rest.is_empty() {
-            match saman::lock(&self.from_adapter).recv() {
-                Ok(v) => *rest = v,
-                Err(mpsc::RecvError) => {
+            match saman::lock(&self.from_adapter).iter().next() {
+                Some(v) => *rest = v,
+                None => {
                     self.ended.store(true, Ordering::SeqCst);
                     return Ok(0);
                 }

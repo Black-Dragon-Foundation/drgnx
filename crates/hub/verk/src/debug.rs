@@ -71,6 +71,17 @@ pub struct ForkArgs {
     pub until: Option<Value>,
 }
 
+/// `debug_start`: a session in a debug job.
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartArgs {
+    pub root: String,
+    /// A name or id of root's launch.json configuration
+    pub config: String,
+    /// The project file's stage that builds it
+    pub stage: String,
+}
+
 /// `debug_live`: the user's live session.
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -170,6 +181,12 @@ debug_tool!(
     "Evaluate in or step the user's live session, if allowed."
 );
 debug_tool!(
+    DebugStart,
+    StartArgs,
+    "debug_start",
+    "Start a debug session whose program runs in a job on a runner."
+);
+debug_tool!(
     DebugHypothesis,
     HypothesisArgs,
     "debug_hypothesis",
@@ -191,6 +208,7 @@ pub fn tools() -> Vec<Box<dyn Tool<Ctx>>> {
         guarded(DebugLive),
         guarded(DebugHypothesis),
         guarded(DebugFix),
+        guarded(DebugStart),
     ]
 }
 
@@ -249,7 +267,8 @@ mod tests {
                     "debug_fork",
                     "debug_live",
                     "debug_hypothesis",
-                    "debug_fix"
+                    "debug_fix",
+                    "debug_start"
                 ]
             );
             let live = all.iter().find(|t| t.name() == "debug_live").unwrap();

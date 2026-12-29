@@ -121,6 +121,18 @@ pub struct DebugStart {
     /// Run Without Debugging: the configuration launches with `noDebug: true` (its breakpoints do not stop it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_debug: bool,
+    /// Run the program in a debug job on a runner instead of on this machine (a `launch` configuration, an adapter on
+    /// stdio that the job's image holds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_runner: Option<DebugOnRunner>,
+}
+
+/// Where a session on a runner builds and runs: a stage of the worktree's project file.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DebugOnRunner {
+    /// A stage word as `jobs check` takes it (`STAGE` or `STAGE=ROWS`). Its command runs first; then the adapter.
+    pub stage: String,
 }
 
 /// One answer to `debug/start`'s `needs`: the input ID (`pickProcess` for the process picker) and its VALUE.

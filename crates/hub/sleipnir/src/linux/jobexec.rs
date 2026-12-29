@@ -872,7 +872,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                 .map_err(|e| format!("the debug stream: {e}")),
             false => Ok(None),
         };
-        let spawned = made.and_then(|()| socket).and_then(|socket| {
+        let spawned = made.and(socket).and_then(|socket| {
             draugr::spawn_direct(b, &job, &opts)
                 .map(|child| (child, socket))
                 .map_err(|e| format!("{}: {e}", spec.argv[0]))

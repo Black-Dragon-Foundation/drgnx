@@ -697,6 +697,18 @@ pub async fn start<H: Host>(
     c: &Caller,
     p: CheckParams,
 ) -> Result<CheckStarted, Error> {
+    start_with(f, call, c, p, None).await
+}
+
+/// [`start`], and with DEBUG the check's one stage word is a debug job ([`super::debug`]): its job runs the debug adapter
+/// after its command, joins and reuses nothing and records no pass.
+pub(super) async fn start_with<H: Host>(
+    f: &H,
+    call: &H::Call,
+    c: &Caller,
+    p: CheckParams,
+    debug: Option<forseti::DebugSpec>,
+) -> Result<CheckStarted, Error> {
     let r = runner(f)?;
     let inner = r
         .inner()
@@ -730,6 +742,10 @@ pub async fn start<H: Host>(
         .map(|s| check_priority::split_word(s.as_str()))
         .collect();
     let mut words: Vec<Word> = split.iter().map(|(w, _)| graph::parse_word(w)).collect();
+    let debugged = debug
+        .is_some()
+        .then(|| words.first().map(|w| w.stage.clone()))
+        .flatten();
     let word_priorities: Vec<(String, CheckPriority)> = split
         .iter()
         .zip(&words)
@@ -914,6 +930,14 @@ pub async fn start<H: Host>(
         .map_err(|e| error(ErrorCode::Internal, e.to_string()))??
     };
     let (found, planned) = planned;
+    let mut planned = planned;
+    if let Some(d) = debug {
+        let pl = planned
+            .iter_mut()
+            .find(|pl| Some(&pl.stage) == debugged.as_ref())
+            .ok_or_else(|| invalid("debug runs one stage of the project file, not a pipeline"))?;
+        super::debug::make_debug(&mut pl.job, d);
+    }
     // a stage that reads what another stage of this check writes would read the frozen, old file: the check is refused
     // before any job, its record ends with the typed reason, and the answer carries it
     if let Some(refused) = graph::conflicts(&planned, files.listing()) {
@@ -985,6 +1009,10 @@ pub async fn start<H: Host>(
     // gate's passes answer a gate's check only)
     let mut passes: BTreeMap<&str, Reused> = BTreeMap::new();
     for pl in &planned {
+        // a debug job runs whatever its stage's passes say
+        if pl.job.derived.debug.is_some() {
+            continue;
+        }
         let hit = q
             .reusable(
                 &pl.job.stage_id,

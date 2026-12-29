@@ -127,7 +127,7 @@ pub enum StreamEnd {
     NotDebug,
     /// The attempt has a stream already.
     Busy,
-    /// A data frame was out of order, or past the window.
+    /// A data frame was out of order, or came before the stream was joined.
     Protocol { what: String },
     /// A read or a write of one half failed.
     Io { error: String },

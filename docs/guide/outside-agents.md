@@ -283,6 +283,7 @@ gets an error that names the op and its tier.
 | `debug_live` | full | bound | an ask at most: a card |
 | `debug_hypothesis` | full | bound | an ask at most: a card |
 | `debug_fix` | full | bound | an ask at most: a card |
+| `debug_start` | full | bound | an ask at most: a card |
 | `record_conflict_read` | full | - | a conflicted record's two texts |
 | `record_conflict_resolve` | full | bound, not chat | graph.change on another's record is an ask |
 | `job_start` | hub | any | a job ends the session's turn and wakes it with the result |

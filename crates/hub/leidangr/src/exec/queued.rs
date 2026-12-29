@@ -827,10 +827,13 @@ impl Inner {
             }
         });
         // the owner holds every other message until this has run; its effects come back through the queue's output
-        self.queue.restore(kept, left).await.unwrap_or_else(|e| {
+        let adopted = self.queue.restore(kept, left).await.unwrap_or_else(|e| {
             tracing::warn!("runners: the queue was not restored: {}", e.message());
             HashSet::new()
-        })
+        });
+        let now = crate::clock::wall_secs() as u64;
+        self.queue.stop_unserved_debug_jobs(now).await;
+        adopted
     }
 
     /// The queue's owner built its state again from the job store (it panicked): its restart story runs again, and the

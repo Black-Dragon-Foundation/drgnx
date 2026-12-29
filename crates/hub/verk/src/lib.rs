@@ -655,6 +655,7 @@ pub const OUTSIDE_DEBUG_TOOLS: &[&str] = &[
     "debug_live",
     "debug_hypothesis",
     "debug_fix",
+    "debug_start",
 ];
 
 /// The tools only the `Full` tier adds to the process tools: the `full` rows of [`table::TOOL_TABLE`] (the debugger's

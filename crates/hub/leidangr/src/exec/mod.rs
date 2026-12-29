@@ -19,6 +19,7 @@
 pub mod ask;
 pub mod check;
 pub mod container;
+pub mod debug;
 pub mod disk;
 pub mod ends;
 pub mod feed;

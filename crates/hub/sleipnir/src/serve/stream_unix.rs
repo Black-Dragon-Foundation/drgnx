@@ -96,7 +96,10 @@ mod tests {
             let d = tempfile::tempdir().unwrap();
             let listener = listen(b, d.path()).unwrap();
             let path = d.path().join(SOCKET);
-            assert!(path.exists(), "the socket is there for the job-exec");
+            assert!(
+                eitri::fs::metadata(b, &path).is_ok(),
+                "the socket is there for the job-exec"
+            );
             let mode = eitri::fs::metadata(b, &path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600, "only the user's own programs connect");
             let waiting = listener.clone();
@@ -106,7 +109,10 @@ mod tests {
             let link = saman::join(b, accepted)
                 .unwrap()
                 .expect("the adapter connected");
-            assert!(!path.exists(), "the socket's file went with the accept");
+            assert!(
+                eitri::fs::metadata(b, &path).is_err(),
+                "the socket's file went with the accept"
+            );
             adapter.write_all(b"up").unwrap();
             let mut buf = [0u8; 8];
             let n = link.read(&mut buf).unwrap();
