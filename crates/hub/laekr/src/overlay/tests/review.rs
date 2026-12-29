@@ -835,7 +835,7 @@ fn a_discard_that_a_refused_commit_overtakes_is_in_the_list() {
             fail,
         });
         take(&svc, &s, &Act::Edit(0), &told).await;
-        take(&svc, &s, &Act::Check(2), &told).await;
+        take(&svc, &s, &Act::Check(0), &told).await;
         assert_eq!(saman::lock(&told).lines.len(), 1);
         let token = saman::lock(&told).token.clone().expect("a check");
         let (ended, end) = tokio::sync::oneshot::channel::<()>();
@@ -886,7 +886,7 @@ fn a_dropped_commit_and_a_dropped_discard_lose_no_line() {
             fail: fail.clone(),
         });
         take(&svc, &s, &Act::Edit(0), &told).await;
-        take(&svc, &s, &Act::Check(2), &told).await;
+        take(&svc, &s, &Act::Check(0), &told).await;
         let token = saman::lock(&told).token.clone().expect("a check");
         {
             let (asked, at_door) = tokio::sync::oneshot::channel::<()>();
