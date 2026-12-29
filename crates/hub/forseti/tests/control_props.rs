@@ -245,7 +245,41 @@ struct World {
     next_id: u32,
     /// How many jobs near their end were paused for memory beside another.
     late: usize,
+    /// The invariant that every step is checked against, beside those of [`check`].
+    watch: Watch,
     ctl: Ctl,
+}
+
+/// The invariants of a started job (a job that started goes before a job that waits).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Watch {
+    #[default]
+    None,
+    /// A waiting job changes who starts, never what happens to a job that runs.
+    WaitingChangesNothing,
+    /// After each step one job runs, or an action lets one go on.
+    OneRuns,
+    /// No step has an action and its opposite for one job.
+    NoUndo,
+}
+
+/// The actions of ACTS on a job that runs or is paused.
+fn on_jobs(acts: &[Action]) -> Vec<Action> {
+    acts.iter()
+        .filter(|a| {
+            matches!(
+                a,
+                Action::Slow { .. }
+                    | Action::Unslow { .. }
+                    | Action::Freeze { .. }
+                    | Action::Reclaim { .. }
+                    | Action::Thaw { .. }
+                    | Action::Shed { .. }
+                    | Action::KillPresent { .. }
+            )
+        })
+        .cloned()
+        .collect()
 }
 
 impl World {
@@ -275,6 +309,7 @@ impl World {
             oom_pending: false,
             next_id: 0,
             late: 0,
+            watch: Watch::None,
             ctl: Ctl::start(&Facts {
                 now_ms: 0,
                 role: MachineRole::Shared,
@@ -380,6 +415,7 @@ impl World {
         let c = self.ctl.clone();
         let (n, acts) = step(&c, &f, e, &self.targets, &self.settings);
         check(&c, &f, e, &n, &acts, &self.targets, &self.settings)?;
+        self.watched(&c, &f, e, &acts)?;
         self.ctl = n;
         self.late += acts
             .iter()
@@ -445,6 +481,74 @@ impl World {
         if let Some(l) = self.running.iter_mut().find(|l| l.id == *job) {
             g(l);
         }
+    }
+
+    /// The watched invariant for one step of C on F and E that gave ACTS.
+    fn watched(&self, c: &Ctl, f: &Facts, e: &Event, acts: &[Action]) -> Result<(), TestCaseError> {
+        match self.watch {
+            Watch::None => {}
+            Watch::WaitingChangesNothing => {
+                let (mut alone, mut facts) = (c.clone(), f.clone());
+                alone.room_head = None;
+                alone.room = None;
+                facts.head = None;
+                facts.next = None;
+                facts.waiting = false;
+                let e = match e {
+                    Event::Head(_) => &Event::Head(None),
+                    e => e,
+                };
+                let (_, without) = step(&alone, &facts, e, &self.targets, &self.settings);
+                prop_assert_eq!(
+                    on_jobs(acts),
+                    on_jobs(&without),
+                    "a waiting job changes the actions on running jobs"
+                );
+            }
+            Watch::OneRuns => {
+                let all = !f.running.is_empty()
+                    && f.running.iter().all(|r| {
+                        let frozen = r.frozen_since_ms.is_some();
+                        let freeze = acts
+                            .iter()
+                            .any(|a| matches!(a, Action::Freeze { job, .. } if *job == r.job));
+                        let thaw = acts
+                            .iter()
+                            .any(|a| matches!(a, Action::Thaw { job } if *job == r.job));
+                        (frozen && !thaw) || freeze
+                    });
+                prop_assert!(!all, "no job runs and none goes on: {acts:?}");
+            }
+            Watch::NoUndo => {
+                for r in &f.running {
+                    let has = |want: fn(&Action) -> Option<&JobId>| {
+                        acts.iter().filter_map(want).any(|j| *j == r.job)
+                    };
+                    let slowed = has(|a| match a {
+                        Action::Slow { job } => Some(job),
+                        _ => None,
+                    });
+                    let unslowed = has(|a| match a {
+                        Action::Unslow { job } => Some(job),
+                        _ => None,
+                    });
+                    let frozen = has(|a| match a {
+                        Action::Freeze { job, .. } => Some(job),
+                        _ => None,
+                    });
+                    let thawed = has(|a| match a {
+                        Action::Thaw { job } => Some(job),
+                        _ => None,
+                    });
+                    prop_assert!(
+                        !(slowed && unslowed) && !(frozen && thawed),
+                        "an action and its opposite for {:?}: {acts:?}",
+                        r.job
+                    );
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The job of a pull: the draining head, else the first of the queue; beside a job that is frozen for memory, the first
@@ -1596,8 +1700,150 @@ fn always_cooling(
     }
     Ok(pauses)
 }
+
+/// A build of priority PRIO that needs up to P95 MiB and runs WALL_S seconds.
+fn build_of(prio: u8, p95: u64, wall_s: u64) -> Plan {
+    Plan {
+        prio,
+        p95,
+        rows: true,
+        protected: false,
+        wall_s,
+        curve: 2,
+        par: 4,
+        keyed: false,
+        test: false,
+        lock: false,
+        usual: false,
+        tall: true,
+        warm: false,
+    }
+}
+
+impl World {
+    /// A running job of PLAN that did PART percent of its time.
+    fn put(&mut self, plan: Plan, part: u64) {
+        let id = self.id();
+        let run_ms = plan.wall_s * 10 * part;
+        self.running.push(Live {
+            run_ms,
+            ..Live::new(id, plan)
+        });
+    }
+
+    /// PLAN waits in the hub's queue, which tells its head.
+    fn waits(&mut self, plan: Plan) -> Result<(), TestCaseError> {
+        self.queue.push(plan);
+        self.deliver(Event::JobWaiting)?;
+        self.deliver(Event::Head(self.room_head()))
+    }
+
+    /// N calm windows.
+    fn calm(&mut self, n: u64) -> Result<(), TestCaseError> {
+        for _ in 0..n {
+            self.apply(&Op::Window([0; 7], 0))?;
+        }
+        Ok(())
+    }
+}
+
+/// The night of 28 December: two lower builds that hold about 9,900 MiB each, and then an urgent build that needs 21,238.
+fn night(watch: Watch) -> Result<World, TestCaseError> {
+    let mut w = World::new(true, false, true, true, 1024);
+    w.put(build_of(3, 11_000, 3000), 80);
+    w.put(build_of(3, 11_000, 3000), 80);
+    w.calm(2)?;
+    w.watch = watch;
+    w.waits(build_of(1, 19_300, 3000))?;
+    Ok(w)
+}
+
+fn holds(run: Result<(), TestCaseError>) {
+    if let Err(e) = run {
+        panic!("{e}");
+    }
+}
+
+/// [D] The urgent build waits and the two builds go on as if it did not.
+#[test]
+fn a_waiting_urgent_build_changes_nothing_on_the_running_builds() {
+    holds((|| night(Watch::WaitingChangesNothing)?.calm(30))());
+}
+
+/// [D] While the urgent build waits, one build runs: not five pauses in a row with all standing still.
+#[test]
+fn with_an_urgent_build_waiting_one_build_always_runs() {
+    holds((|| night(Watch::OneRuns)?.calm(900))());
+}
+
+/// [D] A second urgent build, while a first one runs that grows and a small lower job runs beside: no step slows and
+/// unslows, or pauses and lets go, one job.
+#[test]
+fn no_action_is_undone_in_the_same_step() {
+    holds((|| {
+        let mut w = World::new(true, false, true, true, 1024);
+        w.put(build_of(3, 11_000, 3000), 80);
+        w.calm(2)?;
+        w.watch = Watch::NoUndo;
+        w.waits(build_of(1, 24_000, 3000))?;
+        w.calm(4)?;
+        w.queue.clear();
+        w.put(build_of(1, 16_000, 3000), 1);
+        w.put(build_of(3, 5000, 3000), 80);
+        w.waits(build_of(1, 14_000, 3000))?;
+        w.calm(40)
+    })());
+}
+
+/// [D] A job that the controller paused goes on by `freeze-max` and one look, also when the urgent build started and
+/// nothing else waits.
+#[test]
+fn a_paused_job_goes_on_by_freeze_max_when_nothing_waits() {
+    holds((|| {
+        let mut w = night(Watch::None)?;
+        w.calm(3)?;
+        w.queue.clear();
+        w.put(build_of(1, 19_300, 3000), 1);
+        w.deliver(Event::Head(None))?;
+        for _ in 0..(FREEZE_MAX_MS / WINDOW_MS + 5) {
+            w.tick(WINDOW_MS)?;
+        }
+        prop_assert!(
+            w.running.iter().all(|l| l.frozen_since.is_none()),
+            "a job is still paused after freeze-max"
+        );
+        Ok(())
+    })());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(2000))]
+
+    /// [D] After each step one job runs or goes on, over random traces.
+    #[test]
+    fn after_each_step_one_job_runs(
+        swap in any::<bool>(),
+        ops in proptest::collection::vec(op(), 1..60),
+    ) {
+        let mut w = World::new(true, false, swap, true, 1024);
+        w.watch = Watch::OneRuns;
+        for o in &ops {
+            w.apply(o)?;
+        }
+    }
+
+    /// [D] A job that waits changes who starts, never what happens to a job that runs, over random traces.
+    #[test]
+    fn a_waiting_job_changes_no_action_on_a_running_job(
+        swap in any::<bool>(),
+        ops in proptest::collection::vec(op(), 1..60),
+    ) {
+        let mut w = World::new(true, false, swap, true, 1024);
+        w.watch = Watch::WaitingChangesNothing;
+        for o in &ops {
+            w.apply(o)?;
+        }
+    }
 
     /// [D] The controller's invariants (design 6.2) over random job mixes, pressure traces, presence and role changes,
     /// restarts included; and it returns to `Fill` when the pressure stays calm.

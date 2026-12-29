@@ -26,6 +26,7 @@ mod infra_requeue;
 mod job_controls;
 mod jobs_end;
 mod jobs_off;
+mod kept_room;
 mod keyed;
 mod last_attempt;
 mod late_cancel;
