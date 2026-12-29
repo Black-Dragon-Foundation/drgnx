@@ -2492,7 +2492,6 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
     }
 }
 
-/// `jobs log J`: the end of the log; with `-f` its lines as they come, until the job ends.
 /// `jobs debug`: from CONFIGS (`debug/configs`' answer for ROOT) the configuration NAME, by its name or id, or else
 /// the first `launch` one; then `debug/start` on STAGE. Prints the session id that the debugger's tools take.
 fn debug_on_runner(

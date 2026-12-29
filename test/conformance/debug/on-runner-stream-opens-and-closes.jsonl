@@ -37,4 +37,5 @@
 {"do": "send", "conn": "r1", "json": {"t": "started", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "unit": "u1", "at": 1}}
 {"do": "expect", "conn": "r1", "json": {"t": "stream-open", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}}, "within_ms": 30000}
 {"do": "send", "conn": "r1", "json": {"t": "stream-close", "r": {"job": "$job", "attempt": "$attempt", "nonce": "$nonce"}, "why": {"kind": "adapter-ended"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "error": {}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"session": "$capture:session"}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"event": "debug-ended", "data": {"session": "$session"}}, "within_ms": 30000}

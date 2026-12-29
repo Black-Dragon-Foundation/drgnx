@@ -39,7 +39,7 @@ use norn::write::notes::{NewNote, add as add_note};
 pub struct ToolSets {
     /// The five tracker and graph tools.
     pub tracker: bool,
-    /// The six debugger tools (graphical debugging D4): on for a session whose project has a launch configuration, a
+    /// The seven debugger tools (graphical debugging D4): on for a session whose project has a launch configuration, a
     /// live debug session or a recorded run (the hub decides, and adds them mid-session when one appears).
     pub debug: bool,
 }

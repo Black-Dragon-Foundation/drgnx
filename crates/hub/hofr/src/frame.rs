@@ -110,7 +110,6 @@ pub fn run_id_parts(id: &str) -> Option<(&str, u32)> {
     Some((job, n.parse().ok()?))
 }
 
-/// An attempt as the runner finds it in its folder.
 /// Why a debug stream ended (`stream-close`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]

@@ -113,7 +113,6 @@ impl RunnerJobs {
         }
     }
 
-    /// Ends when the service takes calls, waiting for its next link when this one ended: ENDS tells its gap.
     /// The debug job of ASK for CALLER: the check of its one stage, whose job's id is the answer. The service connects to
     /// ASK's socket before it starts the job; a call that fails leaves the socket unused, and the job, if there is one,
     /// stops with it.

@@ -24,7 +24,7 @@ debug adapter starts in the same container, and the configuration's `program` is
 The job sees the worktree at `/work`. drgnx rewrites the paths in both directions, so `${workspaceFolder}` and your
 breakpoints work as written.
 
-An agent starts one with the tool `debug_start` (`root`, `config`, `stage`), which the matrix row `debug.run` gates:
+An agent starts one with `debug op=start` (`root`, `config`, `stage`), which the matrix row `debug.run` gates:
 it asks first, except for a manager or a worker under the Autonomous preset.
 
 ## What it needs

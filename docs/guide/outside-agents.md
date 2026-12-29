@@ -66,8 +66,8 @@ proposals. It works in its own project only, and it follows the matrix like drgn
   has the tier you give it.
 - A bridge started with `--tier core|process|full` serves fewer or more tools (`process` is the default): `core` is
   the reads, notes, reports and task tools, `process` adds the plans, records, queue, memory and the process loop, and
-  `full` adds the debugger's six ops (`debug op=read`, `debug op=probe`, `debug op=fork`, `debug op=live`,
-  `debug op=hypothesis`, `debug op=fix`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
+  `full` adds the debugger's seven ops (`debug op=read`, `debug op=probe`, `debug op=fork`, `debug op=live`,
+  `debug op=hypothesis`, `debug op=fix`, `debug op=start`) and the two record-conflict tools. A debugger call goes through the matrix as the agent's `ext:` id: a
   read is as the matrix says for its role, a probe, a fork or a live step is an Ask at most (a card). A debugger call
 changes no record of the project, so a chat may make one too (the partner agent of your own debug session); the
 matrix's `debug.*` cells decide. The debugger's

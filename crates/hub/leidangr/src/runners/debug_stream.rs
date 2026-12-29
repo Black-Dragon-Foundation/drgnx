@@ -117,7 +117,6 @@ impl Relays {
     }
 }
 
-/// Where a relay is.
 impl super::queue::Queue {
     /// Stops each debug job that has no relay: a jobs service that started again holds no hub's socket.
     pub(crate) async fn stop_unserved_debug_jobs(&self, now: u64) {

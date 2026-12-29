@@ -76,9 +76,7 @@ pub struct ForkArgs {
 #[serde(deny_unknown_fields)]
 pub struct StartArgs {
     pub root: String,
-    /// A name or id of root's launch.json configuration
     pub config: String,
-    /// The project file's stage that builds it
     pub stage: String,
 }
 
@@ -184,7 +182,7 @@ debug_tool!(
     DebugStart,
     StartArgs,
     "debug_start",
-    "Start a debug session whose program runs in a job on a runner."
+    "Debug a launch config in a runner job of a stage."
 );
 debug_tool!(
     DebugHypothesis,

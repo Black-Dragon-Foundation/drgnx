@@ -771,7 +771,7 @@ impl Inner {
         })
     }
 
-    /// A row that the hub forwarded as its call HANDLE, made by CALLER.
+    /// The debug job that the hub asked for in its call HANDLE, made by CALLER.
     async fn debug_start(
         &self,
         handle: port::Handle,

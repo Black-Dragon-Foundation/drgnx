@@ -39,7 +39,7 @@ impl Adapter {
         self.taken.load(Ordering::SeqCst)
     }
 
-    /// Whether the runner's read has seen the end of the stream (the link was shut, or the adapter vanished).
+    /// Whether the stream has ended on the runner's side: the link was shut, or the runner's read saw the adapter's end.
     pub fn ended(&self) -> bool {
         self.ended.load(Ordering::SeqCst)
     }
@@ -84,6 +84,8 @@ impl Link for FakeLink {
             .map_err(|_| io::Error::from(io::ErrorKind::BrokenPipe))
     }
     fn shutdown(&self) {
+        // the reader of a real link sees the end whether or not it reads at this moment
+        self.ended.store(true, Ordering::SeqCst);
         saman::delivered(self.wake.send(Vec::new()), "the fake stream");
     }
 }

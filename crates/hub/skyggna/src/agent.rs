@@ -8,8 +8,8 @@
 //!   rings them), and only its own removed;
 //! - `debug_fork` (`debug.fork`): a what-if fork, sealed (a slow replay needs the user's yes: the agent is told so);
 //! - `debug_live`: an evaluate (`debug.live-eval`) or a step (`debug.drive`) in the user's live session, at the stop
-//! - `debug_start` (`debug.run`): a new session whose program runs in a debug job on a runner;
 //!   the agent read: a session the user moved on since refuses it, so the user's own step wins;
+//! - `debug_start` (`debug.run`): a new session whose program runs in a debug job on a runner;
 //! - `debug_hypothesis` (`debug.read`): a `debug_hypothesis` record, and the `debug-investigation` event;
 //! - `debug_fix` (`debug.fork`): the fix's files in a fresh fork of the run, run to its end against the predicate; only
 //!   a pass is offered (the `debug-investigation` event's `fix`, which the editor shows as a card).

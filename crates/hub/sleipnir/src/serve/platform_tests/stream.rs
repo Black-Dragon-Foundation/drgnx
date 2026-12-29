@@ -339,6 +339,8 @@ fn a_stream_reaches_an_end_in_any_order() {
     saman::entry(|b| {
         let mut runner = TestRunner::new(Config {
             cases: 40,
+            // a case that hangs waits its whole bound on every try to make it smaller
+            max_shrink_iters: 0,
             ..Config::default()
         });
         let ops = proptest::collection::vec(proptest::sample::select(OPS.to_vec()), 1..12);
@@ -349,7 +351,7 @@ fn a_stream_reaches_an_end_in_any_order() {
                 let mut at = 0u64;
                 let mut ended = false;
                 let mut said_close = 0;
-                for op in ops {
+                for op in ops.clone() {
                     match op {
                         Op::Open => {
                             s.handle(b, Frame::StreamOpen { r: jr() });
@@ -403,7 +405,7 @@ fn a_stream_reaches_an_end_in_any_order() {
                 saman::lock(&calls).adapters[0].vanish();
                 s.handle(b, Frame::StreamOpen { r: jr() });
                 if let Some(("up" | "connected" | "waiting", _)) = state(&s) {
-                    skuld::wait_until("the stream ends", BOUND, || {
+                    skuld::wait_until(&format!("the stream ends after {ops:?}"), BOUND, || {
                         while let Ok(ev) = rx.try_recv() {
                             s.on_stream_event(ev);
                         }

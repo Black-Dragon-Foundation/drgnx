@@ -99,7 +99,9 @@ pub const FEATURE_DEBUG_STREAM: &str = "debug-stream";
 /// settled) and no `backfill`; the frame `no-job` is gone, `job` and `job-waiting` carry no head, and `froze` and a
 /// hello's frozen attempt carry no `for_prio`: the hub keeps the room for a job that waits, and no job is paused for a
 /// priority.
-pub const PROTO_VERSION: u32 = 32;
+/// 33: the frames of a debug job's stream, `stream-open`, `stream-data`, `stream-credit` and `stream-close`, and
+/// `derived.debug` in the `job` frame's spec.
+pub const PROTO_VERSION: u32 = 33;
 /// A job's returned outputs larger than this stay on the runner, for a `fetch`; the hub's limit and the runner's are this
 /// one. The install package is 276 MB; both sides hold the archive in memory while they move it.
 pub const OUTPUTS_MAX: u64 = 512 << 20;

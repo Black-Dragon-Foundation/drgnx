@@ -699,7 +699,7 @@ fn a_settings_file_with_comments_reads_and_a_setup_never_rewrites_it() {
         assert!(!eitri::fs::present(b, p.proj.join("AGENTS.md")));
         // the user adds the entry by hand, comments kept: nothing left to do for the file, and it counts as set up
         let entry = format!(
-            "\"context_servers\": {{ \"drgnx\": {{ \"source\": \"custom\", \"command\": \"{BIN}\", \"args\": [\"mcp-bridge\", \"--outside\", \"--kind\", \"zed\"] }} }}, // drgnx\n"
+            "\"context_servers\": {{ \"drgnx\": {{ \"source\": \"custom\", \"command\": \"{BIN}\", \"args\": [\"mcp-bridge\", \"--outside\", \"--kind\", \"zed\", \"--tier\", \"full\"] }} }}, // drgnx\n"
         );
         let by_hand = jsonc.replace("  \"vim_mode\": true,\n", &format!("  \"vim_mode\": true,\n  {entry}"));
         write(b, &conf, &by_hand);
