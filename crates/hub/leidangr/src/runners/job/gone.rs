@@ -45,6 +45,24 @@ pub struct Gone {
     /// The list of the artifacts it used, packed: one pack for every job that used the same.
     artifacts: List,
     record: Record,
+    /// Counts the struct and the text that its facts hold, while it lives.
+    _held: draugr::heap::Held,
+}
+
+/// What the facts of J take in memory: the struct, and its text by its JSON length.
+fn facts_bytes(j: &Job, reds: &[RedEnd]) -> usize {
+    let json = |v: Result<Vec<u8>, serde_json::Error>| v.map_or(0, |v| v.len());
+    std::mem::size_of::<Gone>()
+        + j.session.as_ref().map_or(0, String::len)
+        + j.spec.name.len()
+        + j.place
+            .keys
+            .iter()
+            .map(|k| k.len() + std::mem::size_of::<String>())
+            .sum::<usize>()
+        + json(serde_json::to_vec(&j.phase))
+        + json(serde_json::to_vec(&j.stage))
+        + json(serde_json::to_vec(reds))
 }
 
 /// Whether J is a row of the lists: a job with no start request is one only when it is an artifact's build.
@@ -100,6 +118,7 @@ impl Gone {
         let selects_rows = crate::runners::queue::selects_rows(&j.spec, j.place.suite.as_ref());
         let (no_tree, reds) = (j.no_tree(), j.red_ends());
         let artifacts = shelf.keep(std::mem::take(&mut j.spec.artifacts));
+        let facts = facts_bytes(&j, &reds);
         Arc::new(Gone {
             rev,
             kind: j.kind,
@@ -117,6 +136,7 @@ impl Gone {
             reds,
             artifacts,
             record: pack(j),
+            _held: BYTES.hold(facts),
         })
     }
 

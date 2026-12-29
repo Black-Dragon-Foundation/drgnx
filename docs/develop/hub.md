@@ -785,8 +785,13 @@ keep (`draugr::heap::Tally`). The names:
 | index | `search signs` | the sign bits of the vectors |
 | index | `search snapshots` | the file lists of the open projects and their worktrees |
 | runners | `artifact lists` | the packed artifact lists of ended jobs |
+| runners | `artifact rows` | the artifact table that the service holds in memory |
 | runners | `job queue` | the file listings of the unit jobs that have not ended |
-| runners | `job records` | the packed records of ended jobs |
+| runners | `job records` | what stays of ended jobs: their packed records and their facts |
+
+Each service trims its allocator at the end of a call when its private memory grew by 64 MiB since the last trim
+(`draugr::heap::trim_if_grown`): a large work gives its pages back at its own end, and a small call reads one status
+file.
 
 The grammars have no owner: a grammar is a library that the system maps from its file, so it is not in `in_use`.
 

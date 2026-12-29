@@ -30,6 +30,8 @@ work must pass.
 | jobs service | `leidangr`, `many_ended_checks_give_their_memory_back` | ended checks, each with an artifact list of its own |
 | jobs service | `leidangr`, `a_check_with_a_large_log_gives_its_memory_back` | a check's log of 6 MiB, read |
 | jobs service | `leidangr`, `many_ended_jobs_stay_within_their_memory` | a store of 7,500 ended jobs with their own lists |
+| jobs service | `leidangr`, `the_lists_read_neither_test_rows_nor_artifact_lists` | the list of checks and the list of jobs, with the rows and lists taken out of the file |
+| every service | `draugr`, `a_process_that_grew_much_gives_its_free_pages_back_once` | 200 MiB of small blocks freed, then the trim at the end of a call |
 | hub | `holl`, `many_overlays_edited_and_ended_give_their_memory_back` | overlays edited, ended and their history read |
 | search process | `holl`, `a_closed_project_gives_its_memory_back` | a project indexed, asked with many hits and closed |
 | editor | `app`, `a_large_file_closed_gives_its_memory_back` | a file of 100 MB opened, drawn and closed |
@@ -37,6 +39,11 @@ work must pass.
 `holl`'s `every_service_of_the_hub_has_rows_of_the_memory_check` names the rows of each service of the hub with a
 `match` that has no `_` arm, so a new service does not compile until it names its rows, and it fails when a named test
 does not exist.
+
+**A list reads only what it shows.** The list of checks reads verdicts and times, never the test rows; the list of jobs
+reads each record without its artifact lists (`blobs::decode_job_bare`). What a service still allocates for a large
+work goes back at the end of the call: `draugr::heap::trim_if_grown` trims when the private memory grew by 64 MiB since
+the last trim.
 
 A row is about bytes, so give it few and large things. A debug build takes its time for each definition of a file: the row
 of the search process has definitions of about 2 KiB, not 70,000 short ones in each round.
