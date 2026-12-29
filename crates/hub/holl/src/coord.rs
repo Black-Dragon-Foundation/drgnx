@@ -328,8 +328,9 @@ impl Hub for ToolHub {
     }
 
     /// Which memories are about FILE is [`muninn::anchored`]'s rule; the records' folder is asked only when an anchor can
-    /// mean the file.
-    fn read_memories(&self, file: PathBuf) -> BoxFuture<'_, Vec<String>> {
+    /// mean the file. A line that SESSION was sent already is left out ([`hefill::seen::unshown`]), until its ledger is
+    /// emptied.
+    fn read_memories(&self, file: PathBuf, session: Option<String>) -> BoxFuture<'_, Vec<String>> {
         let front = self.front();
         Box::pin(async move {
             use stjorn::host::Host as _;
@@ -341,11 +342,26 @@ impl Hub for ToolHub {
                 let live = stjorn::records::mirror::live(db).await.ok()?;
                 stjorn::records::memories::memory_root(&live, None).ok()
             };
-            muninn::anchored::of_read(db, file, records)
+            let lines = muninn::anchored::of_read(db, file, records)
                 .await
                 .unwrap_or_else(|e| {
                     tracing::warn!("code: {e}");
                     Vec::new()
+                });
+            if lines.is_empty() {
+                return lines;
+            }
+            let (Some(key), Some(ledger)) = (session, front.gate.runtime_db()) else {
+                return lines;
+            };
+            let keep = front.settings.workbench_seen_max_calls();
+            let all = lines.clone();
+            ledger
+                .write(move |c| hefill::seen::unshown(c, &key, all, keep))
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!("code: the ledger did not record a memory line: {e}");
+                    lines
                 })
         })
     }
@@ -697,7 +713,9 @@ impl Hub for ToolHub {
                 Ok(found) => found.clone(),
                 Err(_) => (home.clone(), None),
             };
-            // the questions take a `worktree`; the two that list the indexes do not, and give no handle
+            // the questions take a `worktree`; the two that list the indexes do not, and give no handle. Why there is
+            // no handle is said only where the answer would have had one: a `read`, or `handles: true`.
+            let wants = op == "read" || args.get("handles").and_then(|h| h.as_bool()) == Some(true);
             let (mut handles, mut unknown) = (None, None);
             if !matches!(op.as_str(), "index" | "status") {
                 if let (Some(w), Some(o)) = (&worktree, args.as_object_mut()) {
@@ -760,10 +778,12 @@ impl Hub for ToolHub {
             let tools = crate::search_mcp::code_tools();
             let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
             match (answer, unknown) {
-                (mimir::ToolResult::Ok { text, structured }, Some(why)) => mimir::ToolResult::Ok {
-                    text: format!("{}\n\nno handles: {why}", text.trim_end()),
-                    structured,
-                },
+                (mimir::ToolResult::Ok { text, structured }, Some(why)) if wants => {
+                    mimir::ToolResult::Ok {
+                        text: format!("{}\n\nno handles: {why}", text.trim_end()),
+                        structured,
+                    }
+                }
                 (answer, _) => answer,
             }
         })

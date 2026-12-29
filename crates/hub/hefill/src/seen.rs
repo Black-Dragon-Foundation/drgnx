@@ -159,6 +159,43 @@ fn add(c: &urdr::Connection, key: &str, entries: &[Put], call: u64, keep: u64) -
     )?;
     Ok(())
 }
+/// Of LINES (lines about a file that go with an answer, such as a memory's), those that KEY was not sent; they are
+/// recorded as sent now. So a line goes out once, and again after the ledger is emptied (a clear, a compaction) or after
+/// KEEP calls.
+pub fn unshown(
+    c: &urdr::Connection,
+    key: &str,
+    lines: Vec<String>,
+    keep: u64,
+) -> urdr::Result<Vec<String>> {
+    let held: std::collections::BTreeSet<String> = ledger_of(c, key)?
+        .into_iter()
+        .map(|s| s.handle.path)
+        .collect();
+    let (mut new, mut entries) = (Vec::new(), Vec::new());
+    for line in lines {
+        let hash = crate::handle::hash_of(&line);
+        // no file has this path, so no read is judged by the row
+        let path = format!("line:{hash}");
+        if !held.contains(&path) {
+            entries.push(Put {
+                handle: Handle {
+                    path,
+                    symbol: None,
+                    start: 1,
+                    end: 1,
+                    hash,
+                },
+                text: line.clone(),
+            });
+            new.push(line);
+        }
+    }
+    if !entries.is_empty() {
+        transition(c, key, SeenEvent::Sent { entries, keep })?;
+    }
+    Ok(new)
+}
 
 /// EV happens to KEY's ledger, in the caller's transaction: the state after it, written with the rows it changes. The
 /// one writer of the tables.

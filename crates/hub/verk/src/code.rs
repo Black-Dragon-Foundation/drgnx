@@ -22,11 +22,11 @@ pub const OPS: [&str; 15] = [
 /// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
 /// arguments, then the rules of use.
 const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
-- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first, then code and a few [docs]
+- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first, then code and a few [docs]; several words: any, answer (files, count)
 - files: query (a file name's words)
 - symbols: name or names, match, kind, path: where it is defined
-- outline: path: a file's definitions or headings, with lines
-- read: path and lines \"A-B\", or symbol, or handle
+- outline: path: a file's definitions or headings, with lines; members, within
+- read: path and lines \"A-B\", or symbol, or handle; large ranges are folded unless full
 - map: the project's main definitions
 - usages: name: every use
 - commits: history by symbol, path or text
@@ -37,7 +37,7 @@ const DESCRIPTION: &str = "Search this project's code, docs and plans from its i
 - at: file, line: the definition there
 - bases: branches for git_scope
 - searches: your saved searches
-Pass `worktree` (absolute path) in args when you work in a worktree. Use search or usages before grep; Read only the range outline or symbols gives. Grep stays right for docs, git-ignored files, counts and file lists.";
+Pass `worktree` (absolute path) in args when you work in a worktree. Rows carry handles only with handles. Use search before grep (any + answer for grep -l and -c); Read only the range outline or symbols gives. Grep stays right for docs and git-ignored files.";
 
 /// The `code` tool.
 struct Code;
@@ -122,12 +122,13 @@ impl Tool<Ctx> for Code {
                 ));
             };
             let file = read_of(op, &args, &root);
+            let session = session_of(&ctx.1);
             let answer = ctx
                 .0
                 .hub()
-                .code(root, session_of(&ctx.1), op.to_string(), args)
+                .code(root, session.clone(), op.to_string(), args)
                 .await;
-            with_memories(ctx, answer, file).await
+            with_memories(ctx, answer, file, session).await
         })
     }
 }
@@ -146,9 +147,14 @@ fn read_of(op: &str, args: &Value, root: &std::path::Path) -> Option<PathBuf> {
     Some(base.join(path))
 }
 
-/// ANSWER with a line for each memory that is about FILE: the hub tells which ([`Hub::read_memories`]). An answer that
-/// failed stays as it is.
-async fn with_memories(ctx: &Ctx, answer: ToolResult, file: Option<PathBuf>) -> ToolResult {
+/// ANSWER with a line for each memory that is about FILE and that SESSION was not sent yet: the hub tells which
+/// ([`Hub::read_memories`]). An answer that failed stays as it is.
+async fn with_memories(
+    ctx: &Ctx,
+    answer: ToolResult,
+    file: Option<PathBuf>,
+    session: Option<String>,
+) -> ToolResult {
     let Some(file) = file else {
         return answer;
     };
@@ -159,7 +165,7 @@ async fn with_memories(ctx: &Ctx, answer: ToolResult, file: Option<PathBuf>) -> 
     else {
         return answer;
     };
-    for line in ctx.0.hub().read_memories(file).await {
+    for line in ctx.0.hub().read_memories(file, session).await {
         text.push('\n');
         text.push_str(&line);
     }

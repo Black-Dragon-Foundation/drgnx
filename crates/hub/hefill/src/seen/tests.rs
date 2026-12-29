@@ -72,6 +72,18 @@ fn a_range_sent_again_replaces_the_entry_of_that_range() {
     assert_eq!(blobs, 1);
 }
 
+/// A memory line goes to a key once, and again after its ledger is emptied.
+#[test]
+fn a_line_is_shown_once_until_the_ledger_is_reset() {
+    let (_dir, c) = db();
+    let lines = || vec!["memory memory:1: a fact".to_owned()];
+    assert_eq!(unshown(&c, "k", lines(), 40).unwrap(), lines());
+    assert!(unshown(&c, "k", lines(), 40).unwrap().is_empty());
+    assert_eq!(unshown(&c, "other", lines(), 40).unwrap(), lines());
+    transition(&c, "k", SeenEvent::Reset(ResetWhy::Compact)).unwrap();
+    assert_eq!(unshown(&c, "k", lines(), 40).unwrap(), lines());
+}
+
 #[test]
 fn a_compaction_resets_the_ledger() {
     let (_dir, c) = db();
