@@ -1756,6 +1756,24 @@ impl Service {
         .await?
     }
 
+    /// The overlays of the sessions KEYS that still hold files. A read: nothing changes.
+    pub async fn overlays_of_sessions(&self, keys: Vec<String>) -> villa::Result<Vec<Left>> {
+        self.call(move |_, st| -> villa::Result<Vec<Left>> {
+            Ok(st
+                .overlays()?
+                .into_iter()
+                .filter(|(_, of, _, _)| keys.contains(of))
+                .map(|(_, key, worktree, state)| Left {
+                    key,
+                    root: PathBuf::from(worktree),
+                    files: base_of(&state).into_keys().collect(),
+                })
+                .filter(|left| !left.files.is_empty())
+                .collect())
+        })
+        .await?
+    }
+
     /// `discard`: the overlay of SEAT ends and its texts go; with ONLY, those files leave it and the others stay. The
     /// files that left.
     pub async fn overlay_discard(

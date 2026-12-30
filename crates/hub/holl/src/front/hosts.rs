@@ -26,6 +26,22 @@ use stjorn::host::{
 use stofn::caller::Caller;
 use stofn::origin::{HoldSource, Origin};
 
+/// A front dropped without [`Front::end`] is a leak: its owners were never asked to end. The drop never blocks: it logs an
+/// error and asks the hub to stop, and in tests (`cfg(test)`) it panics, unless the thread is already panicking.
+impl Drop for Front {
+    fn drop(&mut self) {
+        if self.ended.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        tracing::error!("the front was dropped without `end()`: its owners were not ended");
+        self.stop.ask(false);
+        #[cfg(test)]
+        if !std::thread::panicking() {
+            panic!("the front was dropped without `end()`");
+        }
+    }
+}
+
 impl Base for Front {
     fn settings(&self) -> &Arc<hattr::Settings> {
         &self.settings

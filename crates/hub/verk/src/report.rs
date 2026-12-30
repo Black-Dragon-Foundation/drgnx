@@ -111,6 +111,8 @@ enum AgentListed {
         agent: String,
         task: String,
     },
+    /// An agent outside drgnx: its id, name, parent and names.
+    Outside(norn::write::agent_ids::Listed),
 }
 
 /// A list as the Lisp writes it: an empty list is nil, so `null`.
@@ -174,6 +176,18 @@ async fn list_agents(coord: &Coord, who: &Identity) -> Result<String, Fail> {
                 .collect()
         }
     };
+    let mut rows = rows;
+    // a job's agent sees its job only
+    if job.is_none() {
+        rows.extend(
+            coord
+                .hub()
+                .outside_agents()
+                .await
+                .into_iter()
+                .map(AgentListed::Outside),
+        );
+    }
     Ok(list_text(&rows))
 }
 

@@ -350,6 +350,16 @@ impl Hub for ToolHub {
         })
     }
 
+    fn outside_agents(&self) -> BoxFuture<'_, Vec<norn::write::agent_ids::Listed>> {
+        let front = self.front.get().and_then(std::sync::Weak::upgrade);
+        Box::pin(async move {
+            match front {
+                Some(f) => crate::agent_ids::listed(&f).await,
+                None => Vec::new(),
+            }
+        })
+    }
+
     /// The front's own session table, read at once; `None` only before the front is bound.
     fn sessions(&self) -> BoxFuture<'_, Option<Vec<SessionRow>>> {
         let front = self.front.get().and_then(std::sync::Weak::upgrade);

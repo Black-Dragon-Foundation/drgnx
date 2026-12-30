@@ -11,6 +11,11 @@ in its MCP configuration (KIND is a short lower-case name: `claude`, `codex`, `z
 gets an identity of its own (`ext:KIND:…`) and the reporting ops of `work`: `hello`, `op=report_edit`, `op=report_test`,
 `ask`, `note`, the messages and the read ops. Everything it reports shows up in the Work space.
 
+An agent and its helpers share that connection. With Claude Code's hooks (`drgnx agents setup`), the hub gives each of
+them an id of its own. `work op=agents` shows each that runs now: its name (the one `op=hello` says, else its type and a
+number), its id, the agent that started it, and its outside names. The id changes nothing about what an agent may do
+([develop/agent-tools.md](../develop/agent-tools.md), "Which agent makes a call").
+
 ## Letting it work on plans and records
 
 Out of the box an outside agent reads, reports and asks; it does not change your plans, specs or decision records.

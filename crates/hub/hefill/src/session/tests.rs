@@ -273,6 +273,12 @@ fn any_event() -> impl Strategy<Value = SessionEvent> {
             id: format!("claude:{id}")
         }),
         Just(SessionEvent::Worktree("/work/tree".into())),
+        Just(SessionEvent::MainType("trial-main".into())),
+        prop::option::of("[a-b]").prop_map(|agent| SessionEvent::Marked { agent }),
+        "[a-b]".prop_map(|a| SessionEvent::Ids {
+            main: "session:a1".into(),
+            agent: Some((a, "session:a2".into())),
+        }),
         Just(SessionEvent::ProcessEnded),
         Just(SessionEvent::Restart),
     ]

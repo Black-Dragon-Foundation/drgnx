@@ -354,6 +354,13 @@ fn session_entity(tx: &mut Tx<'_>, caller: &Caller) -> Result<Option<i64>, Write
     let Some(sid) = caller.session.as_deref() else {
         return Ok(None);
     };
+    // an outside agent has one record, which its writer made at its first call: the claim uses it
+    if sid.starts_with("ext:")
+        && let Some(n) = crate::write::agent_ids::record_of_process(tx.sql(), sid)
+            .map_err(|e| WriteError::Sql(e.to_string()))?
+    {
+        return Ok(Some(n));
+    }
     let id = format!("session:{sid}");
     if let Some(e) = entity::by_id(tx.sql(), &id)? {
         return Ok(e.retired_tx.is_none().then_some(e.n));

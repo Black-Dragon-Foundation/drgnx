@@ -406,9 +406,16 @@ fn hook_call(
         tool: input["tool_name"].as_str().map(str::to_owned),
         ..Entry::default()
     };
-    // a drgnx call is counted by its name: nothing is judged and the hub is not asked
+    // a drgnx call is counted by its name and nothing is judged; the hub is only told which agent makes it
     if event == HookEvent::PreMcp {
         entry.rule = "allow".into();
+        if let Some(params) = mark_params(kind, &input) {
+            let socket = runstav::paths::socket_path(b, env);
+            let asked = eykt::clock::real_now();
+            entry.mark = Some(send_mark(b, &socket, params).into());
+            let took = eykt::clock::real_now().saturating_duration_since(asked);
+            entry.mark_us = u64::try_from(took.as_micros()).ok();
+        }
         annall::done(
             log::append(b, &log::path(&runstav::paths::state_dir(env)), &entry),
             "the hook's log line",
@@ -453,6 +460,42 @@ fn hook_call(
         "the hook's log line",
     );
     0
+}
+
+/// The whole time the mark of a drgnx call may take, connect, handshake and answer together: the call waits for its
+/// hook.
+const MARK_WITHIN: Duration = Duration::from_millis(100);
+
+/// The `agents/hook-call` of the drgnx call in INPUT: which agent of KIND makes it. None when the CLI numbers no call.
+fn mark_params(kind: &str, input: &Value) -> Option<Value> {
+    let number = input["tool_use_id"].as_str().filter(|n| !n.is_empty())?;
+    let mut params = json!({
+        "kind": kind,
+        "pids": events::agent_pids(),
+        "session": input["session_id"].as_str().unwrap_or_default(),
+        "tool_use_id": number,
+    });
+    for key in ["agent_id", "agent_type"] {
+        if let Some(v) = input[key].as_str().filter(|v| !v.is_empty()) {
+            params[key] = json!(v);
+        }
+    }
+    Some(params)
+}
+
+/// Sends the mark PARAMS to the hub at SOCKET within [`MARK_WITHIN`], and says what became of it. Nothing is printed and
+/// nothing changes the call: a hub that is not there, or slow, only loses the mark.
+fn send_mark(b: &saman::Blocking, socket: &Path, params: Value) -> &'static str {
+    let deadline = eykt::clock::real_now() + MARK_WITHIN;
+    let left = || deadline.saturating_duration_since(eykt::clock::real_now());
+    let sent = Client::user_waiting(b, socket, left(), &mut Wait::Until(deadline))
+        .and_then(|mut c| c.call("agents/hook-call", params, left()));
+    match sent {
+        Ok(v) if v["bridge"].is_string() => "sent",
+        Ok(_) => "dropped",
+        Err(e) if e.kind() == villa::Kind::Timeout => log::LATE,
+        Err(_) => "failed",
+    }
 }
 
 /// The hub, as a hook asks it: one call of a wire method, waited for in slices of SLICE. The running hub's client is the
@@ -865,13 +908,19 @@ fn hook_session(
     session: &str,
     source: &str,
     cwd: &str,
+    agent: (Option<&str>, Option<&str>),
 ) -> &'static str {
     if session.is_empty() {
         return "session-unjoined";
     }
-    let params = json!({
+    let mut params = json!({
         "kind": kind, "session": session, "source": source, "cwd": cwd, "pids": events::agent_pids(),
     });
+    for (key, v) in [("agent_id", agent.0), ("agent_type", agent.1)] {
+        if let Some(v) = v.filter(|v| !v.is_empty()) {
+            params[key] = json!(v);
+        }
+    }
     match c.call("agents/hook-session", params, HOOK_SLICE) {
         Ok(v) if v["key"].is_string() => "session-joined",
         Ok(_) => "session-unjoined",
@@ -1063,7 +1112,8 @@ fn handle_with(
         }
         HookEvent::SessionStart => {
             // the agent session joins its bridge first; a hub that cannot join changes nothing for the brief
-            let joined = hook_session(c, kind, session, events::start_source(input), cwd);
+            let agent = (input["agent_id"].as_str(), input["agent_type"].as_str());
+            let joined = hook_session(c, kind, session, events::start_source(input), cwd, agent);
             let v = c.call(
                 "memory/read",
                 json!({"op": "brief", "home": cwd}),
@@ -1226,7 +1276,7 @@ fn handle_with(
         HookEvent::SessionEnd => {
             let mut done = Done::allow();
             done.fired
-                .push(hook_session(c, kind, session, "end", cwd).into());
+                .push(hook_session(c, kind, session, "end", cwd, (None, None)).into());
             if let Some(a) = &agent {
                 done.fired.push(
                     match c.call("records/release", json!({"agent": a}), HOOK_SLICE) {
@@ -1422,6 +1472,7 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
             return 2;
         }
     };
+    let marks = log::marks_path(&runstav::paths::state_dir(env));
     let path = log::path(&runstav::paths::state_dir(env));
     let text = match log::read(b, &path) {
         Ok(t) => t,
@@ -1436,6 +1487,13 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
         Ok(t) => log::add_calls(&mut s, &t, since_ms),
         Err(e) => {
             annall::err_line(&format!("drgnx agents: {}: {e}", calls.display()));
+            return 1;
+        }
+    }
+    match log::read(b, &marks) {
+        Ok(t) => log::add_marks(&mut s, &t, since_ms),
+        Err(e) => {
+            annall::err_line(&format!("drgnx agents: {}: {e}", marks.display()));
             return 1;
         }
     }
@@ -1579,6 +1637,45 @@ mod wiring_tests;
 mod tests {
     use super::*;
     use crate::agents_kit::setup::Kind;
+
+    /// The call waits for its hook: a hub that takes the connection and never says a word costs it 100 ms and no more.
+    #[test]
+    fn a_hub_that_does_not_answer_ends_the_hook_in_100_ms() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            crate::client::tests::private(b, d.path());
+            let socket = d.path().join("hub-x.sock");
+            eitri::fs::write(b, runstav::paths::cap_path(&socket), "ab".repeat(32)).unwrap();
+            let _silent = eitri::socket::listen_unix(b, &socket).unwrap();
+            let asked = eykt::clock::real_now();
+            let said = send_mark(b, &socket, json!({}));
+            let took = eykt::clock::real_now().saturating_duration_since(asked);
+            assert_eq!(said, log::LATE);
+            assert!(
+                took >= MARK_WITHIN && took < Duration::from_millis(250),
+                "{took:?}"
+            );
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_call_is_marked_with_its_number_and_its_helper() {
+        let input = json!({
+            "tool_use_id": "toolu_1", "session_id": "s1", "agent_id": "a1", "agent_type": "builder",
+        });
+        let mut params = mark_params("claude", &input).unwrap();
+        assert!(params["pids"].as_array().is_some_and(|p| !p.is_empty()));
+        params["pids"] = json!([]);
+        assert_eq!(
+            params,
+            json!({
+                "kind": "claude", "pids": [], "session": "s1", "tool_use_id": "toolu_1",
+                "agent_id": "a1", "agent_type": "builder",
+            })
+        );
+        assert_eq!(mark_params("claude", &json!({"session_id": "s1"})), None);
+    }
 
     fn p(args: &[&str]) -> villa::Result<AgentsCommand> {
         parse(args.iter().map(OsString::from))
