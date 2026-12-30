@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use runstav::methods::search as w;
 
-use super::{Marks, caution, handle_tail, nothing, notice_line, source_mark};
+use super::{Marks, caution, handle_tail, left_out_lines, nothing, notice_line, source_mark};
 
 /// The most characters of a definition's doc line in a row.
 pub(super) const DOC_SHOWN: usize = 80;
@@ -474,6 +474,9 @@ pub fn render_words(
     // each word's answer has its own view and notices: each is said once
     let mut footers = String::new();
     for (_, a) in words {
+        for line in left_out_lines(&a.left_out).split_inclusive('\n') {
+            add_once(&mut footers, line);
+        }
         let view = view_footer(&a.view);
         if !view.is_empty() {
             add_once(&mut footers, &format!("{view}\n"));

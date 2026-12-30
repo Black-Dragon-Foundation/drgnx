@@ -1636,6 +1636,23 @@ fn a_search_for_words_answers_lines_files_or_counts() {
         render_words(&words[..1], Wanted::Count, None, None),
         "3 lines in 2 files\n"
     );
+    // what was not searched is said once, whatever the number of words with no line
+    let mut left = words;
+    for (_, a) in &mut left {
+        a.left_out = vec![w::LeftOut::Rules];
+    }
+    assert_eq!(
+        render_words(&left, Wanted::Count, None, None),
+        "alpha: 3 lines in 2 files\nbeta: 0 lines in 0 files\nnot searched: files that rules leave out (`why` on a \
+         path names the rule)\n"
+    );
+    let empty = &mut left[1].1;
+    empty.left_out = vec![w::LeftOut::Ignored];
+    assert_eq!(
+        render(empty),
+        "no results\nnot searched: dot paths and gitignored files (`include_ignored: true` searches them)\n\n{}\n"
+            .replace("{}", &empty.view.line())
+    );
 }
 
 /// A search for words keeps the marks of texts that are not the disk's, says when its counts are a floor, and counts the

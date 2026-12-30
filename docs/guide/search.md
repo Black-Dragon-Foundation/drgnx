@@ -90,8 +90,9 @@ folder name means the folder, not only a file of that name. `path` and `include`
 `git_scope` keeps only the files git sees as `changed` (modified, added or untracked), `staged`, or changed on the
 `branch` since its merge base with `git_base` (the upstream, else `main`, else `master`). The `code op=bases` tool lists the
 current branch, its upstream and the recent branches. The globs and the git scope cut the exact modes (`text`, `regex`,
-`name`, `pattern`) before they read, so the answer is still complete for the files in scope. The ranked hits are the top
-100 of the fused list, cut to the files in scope, then to `k`. A `git_base` without `git_scope: branch`, and a base
+`name`, `pattern`) before they read, so the answer is still complete for the files in scope. They cut the ranked hits
+before any limit too: a question about one file or a small folder compares all its pieces, and a large folder is ranked
+among its own files alone. The scopes `tests` and `docs` do the same. A `git_base` without `git_scope: branch`, and a base
 that is no branch, are refused on `git_base`.
 
 More read-only tools: `files` finds a file by its name (the paths that hold every word of `query`, a name that starts
@@ -222,6 +223,11 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 `word: true` matches whole words only. `include_ignored: true` searches dot paths (`.github/`) and gitignored files too;
 a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
 deny-list (`personal-notes-deny.json`) is never in any answer.
+
+**What was not searched.** An answer with no results says when files were left out, and so does an answer for a file
+that `path` names: `not searched: files that rules leave out` (`code op=why` on a path names the rule), or `not
+searched: dot paths and gitignored files` (`include_ignored: true` searches them). No file is named or counted, and a
+file on your deny-list or with a secret-looking name never gives such a line.
 
 **Several words, names only, counts.** A `code op=search` in mode `text` or `regex` takes `any: [..]` (1 to 20 words,
 each with its own matches under `== word`) in place of `query`, and `answer`: `"lines"` (the default), `"files"`

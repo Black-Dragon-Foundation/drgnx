@@ -263,6 +263,13 @@ impl Lists {
     }
 }
 
+/// What keeps a listed file out of a search ([`Rules::left_out`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Kept {
+    Rule,
+    Dot,
+}
+
 /// What [`Rules::admit`] makes of a path.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Admit {
@@ -342,6 +349,32 @@ impl Rules {
         }
     }
 
+    /// Whether no word of PATH may reach an agent: a newline in its name, inside a nested repository, a
+    /// secret-looking name, or on the hub's deny-list (ALLOW).
+    pub(crate) fn private(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> bool {
+        stig::secret::named(path)
+            || stig::secret::pattern(path).is_some()
+            || self.out_whatever(b, path, allow)
+    }
+
+    /// Why a search with no `include_ignored` does not read the listed PATH: its rules leave it out, or it is a dot
+    /// path. None for a file that the search reads, and for a [`Rules::private`] one, of which an agent hears nothing.
+    pub(crate) fn left_out(
+        &self,
+        b: &saman::Blocking,
+        path: &str,
+        allow: &Allow<'_>,
+    ) -> Option<Kept> {
+        let kept = if dot_path(path) {
+            Kept::Dot
+        } else if self.by_layers(path).verdict == Verdict::Ignored {
+            Kept::Rule
+        } else {
+            return None;
+        };
+        (!self.private(b, path, allow)).then_some(kept)
+    }
+
     pub fn decide(&self, b: &saman::Blocking, path: &str, allow: &Allow<'_>) -> Decision {
         if let Some(why) = self.refused(b, path, allow) {
             return Decision {
@@ -351,6 +384,11 @@ impl Rules {
                 list: List::Default,
             };
         }
+        self.by_layers(path)
+    }
+
+    /// What the three layers' lists say of PATH, the refusals that no layer lifts aside.
+    fn by_layers(&self, path: &str) -> Decision {
         let chars: Vec<char> = path.chars().collect();
         let mut ignore: Option<(Layer, &Pat)> = None;
         let mut no_embed: Option<(Layer, &Pat)> = None;

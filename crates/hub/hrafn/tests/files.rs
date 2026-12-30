@@ -42,6 +42,72 @@ fn run(b: &saman::Blocking, dir: &Path, cfg: &Config) -> std::io::Result<Vec<Lis
     list(b, dir, &GitCli, cfg, &all)
 }
 
+/// What a search says it did not read: rule-left files, and for a chosen folder or name the dot and gitignored ones.
+/// A file on the deny list or with a secret-looking name changes nothing in it.
+#[test]
+fn left_out_says_nothing_of_a_private_file() {
+    use hrafn::files::{LeftOut, Looked, PathGlobs, left_out};
+    saman::block_on_current(async {
+        crate::on_class(|b| {
+            let deny = |_: &saman::Blocking, p: &str| p != "private.lock" && p != "sub/.private";
+            let ask = |dir: &Path, path: Option<&str>, named: &[&str], nothing: bool| {
+                let globs: Vec<String> = path.iter().map(|p| (*p).to_owned()).collect();
+                let paths = PathGlobs::new(&globs, &[]);
+                let named: Vec<String> = named.iter().map(|n| (*n).to_owned()).collect();
+                let asked = Looked {
+                    paths: &paths,
+                    named: &named,
+                    nothing,
+                    include_ignored: false,
+                    ignored_dir: &|b, n| hrafn::is_ignored_dir(b, dir, Path::new(n)),
+                };
+                left_out(b, dir, &GitCli, &Config::default(), &deny, &asked).unwrap()
+            };
+            let none = LeftOut::default();
+            let rules = LeftOut {
+                rules: true,
+                ignored: false,
+            };
+            let ignored = LeftOut {
+                rules: false,
+                ignored: true,
+            };
+            let private = repo(
+                b,
+                &[
+                    ("a.rs", "fn a() {}\n"),
+                    (".gitignore", "build/\n"),
+                    ("private.lock", "x\n"),
+                    ("sub/.env", "x\n"),
+                    ("sub/.private", "x\n"),
+                    ("sub/a.rs", "fn a() {}\n"),
+                ],
+            );
+            let d = private.path();
+            assert_eq!(ask(d, None, &[], true), none);
+            assert_eq!(ask(d, Some("sub/"), &[], true), none);
+            for name in ["private.lock", "sub/.env", "sub/.private", "gone.lock"] {
+                assert_eq!(ask(d, Some(name), &[name], true), none, "{name}");
+            }
+            eitri::replace_file(b, &d.join("Cargo.lock"), b"x\n").unwrap();
+            eitri::fs::create_dir_all(b, d.join("build")).unwrap();
+            eitri::replace_file(b, &d.join("build/out.txt"), b"x\n").unwrap();
+            assert_eq!(ask(d, None, &[], true), rules);
+            // a hit: only what the caller names is looked at
+            assert_eq!(ask(d, None, &[], false), none);
+            assert_eq!(ask(d, Some("Cargo.lock"), &["Cargo.lock"], false), rules);
+            assert_eq!(ask(d, Some("sub/"), &[], true), none);
+            assert_eq!(
+                ask(d, Some("build/out.txt"), &["build/out.txt"], true),
+                ignored
+            );
+            assert_eq!(ask(d, Some("build"), &["build"], true), ignored);
+            assert_eq!(ask(d, Some(".gitignore"), &[".gitignore"], true), ignored);
+        })
+        .await;
+    });
+}
+
 /// Task 36 Wave B. The globs a query narrows its files with: include, exclude, comma lists, the depth rules.
 #[test]
 fn path_globs_include_exclude_and_comma_lists() {

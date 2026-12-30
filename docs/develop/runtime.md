@@ -1804,6 +1804,10 @@ One engine for every mode, over one snapshot:
   the user only with `include_ignored`. The wire's `search/query` is always an agent's admission. The gitignored files
   pass the admission's refusal too (`hrafn::files::ignored_admitted`, `Rules::out_whatever`): one on the hub's
   deny-list, inside a nested repository or with a newline in its name never answers, whatever the query asks.
+  `QueryAnswer::left_out` says what was not read (`rules`, `ignored`), and only for an answer with no results or a file
+  that `include` names (`hrafn::files::left_out`, `muninn` `methods/left_out.rs`): git lists the files at that moment,
+  so nothing is stored that can go stale, and a private file is out before anything is counted. A normal answer runs
+  no part of it.
 - **Exact search** (`hrafn::exact`). `scan(snapshot, root, door, allow, query)` runs `grep-regex` and `grep-searcher` over
   the visible files of one snapshot (and the gitignored ones with `include_ignored`), in path order. A file's bytes
   count only when their git blob id is the snapshot's; the door is asked once for the others (git's conversions), and
@@ -2355,7 +2359,10 @@ hub's clock) without one, and started again, once, when it dies inside a request
   50 ms). The scope (`code`, which holds tests below it, `tests`, `docs`, `all`) filters by file class. `auto`, the
   agents' `search` with no scope, ranks the lists once and cuts two groups out of them, code (as `code`, byte for
   byte) and docs; `hrafn::query::mix` keeps the first k code hits, then 3 docs, or as many as fill k. A path, glob or
-  git scope cuts each group of the top 100 before `mix`; the reranker orders the code group only. Every answer has the
+  git scope (`Extra::paths`), and the scopes `tests` and `docs`, go before every limit: `query.rs` finds the chunks
+  that they keep first and makes every list of those alone, and at most 2,000 of them (`SMALL`) are compared whole.
+  The default scopes cut after the lists; when that leaves nothing though the lists had hits, the question is ranked
+  again among the scope's files. The reranker orders the code group only. Every answer has the
   lag line.
   A query reads indexes and small tables, never the `chunk` table (its rows hold their text): the lag's counts run on
   `chunk_embed`, name prefixes on `symbol_name_nc` (`like` ignores case, so the index has the same collation), path

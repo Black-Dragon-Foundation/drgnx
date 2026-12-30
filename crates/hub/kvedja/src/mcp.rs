@@ -541,6 +541,7 @@ fn render_marked(
             a.moved.join(", ")
         ));
     }
+    out.push_str(&left_out_lines(&a.left_out));
     if !a.exact.is_empty() && !a.hits.is_empty() {
         out.push('\n');
     }
@@ -809,6 +810,19 @@ impl Tool<SearchCtx> for Search {
             }
         })
     }
+}
+
+/// The lines that say what a search did not read ([`w::QueryAnswer::left_out`]): none for an answer that says nothing.
+fn left_out_lines(left_out: &[w::LeftOut]) -> String {
+    left_out
+        .iter()
+        .map(|l| match l {
+            w::LeftOut::Rules => "not searched: files that rules leave out (`why` on a path names the rule)\n",
+            w::LeftOut::Ignored => {
+                "not searched: dot paths and gitignored files (`include_ignored: true` searches them)\n"
+            }
+        })
+        .collect()
 }
 
 /// The line of an answer that found nothing: PLAIN, or that it is not known and why (a language with no grammar here, an
