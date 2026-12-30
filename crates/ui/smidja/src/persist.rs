@@ -232,6 +232,7 @@ impl Draft {
             for t in &win.bottom.tabs {
                 let tab = &self.tabs[t];
                 let st = SnapTab {
+                    id: *t,
                     r: tab.r.clone(),
                     preview: false,
                     kind: tab.kind.clone(),
@@ -363,6 +364,7 @@ fn read_tab(w: &[Option<String>]) -> Result<SnapTab, Refusal> {
         x => return refuse(format!("unknown ref `{x}`")),
     };
     Ok(SnapTab {
+        id: TabId::default(),
         r,
         preview,
         kind: s(w, 2)?,

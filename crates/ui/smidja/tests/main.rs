@@ -8,6 +8,7 @@ mod decl;
 mod drag;
 mod focus;
 mod fold;
+mod keep;
 mod kit;
 mod layout;
 mod multi;

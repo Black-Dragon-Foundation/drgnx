@@ -37,6 +37,8 @@ pub enum MoveTarget {
 /// A tab in a snapshot: its ref and how it looked.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SnapTab {
+    /// Its id: a tab that is made again has it when no other tab has it.
+    pub id: TabId,
     pub r: Ref,
     pub preview: bool,
     pub kind: String,
@@ -368,18 +370,7 @@ impl Draft {
                 .collect();
             SnapGroup {
                 active: active.and_then(|a| ids.iter().position(|x| *x == a)),
-                tabs: ids
-                    .iter()
-                    .map(|t| {
-                        let tab = &self.tabs[t];
-                        SnapTab {
-                            r: tab.r.clone(),
-                            preview: tab.preview,
-                            kind: tab.kind.clone(),
-                            title: tab.title.clone(),
-                        }
-                    })
-                    .collect(),
+                tabs: ids.iter().map(|t| self.snap_tab(*t)).collect(),
             }
         };
         fn conv(n: &Node, f: &dyn Fn(GroupId) -> SnapGroup) -> SnapNode {
@@ -411,6 +402,18 @@ impl Draft {
             bottom_visible: win.bottom.visible,
             bottom_height: win.bottom.height,
             chrome_hidden: win.chrome_hidden,
+        }
+    }
+
+    /// The tab T as a snapshot has it.
+    pub(crate) fn snap_tab(&self, t: TabId) -> SnapTab {
+        let tab = &self.tabs[&t];
+        SnapTab {
+            id: t,
+            r: tab.r.clone(),
+            preview: tab.preview,
+            kind: tab.kind.clone(),
+            title: tab.title.clone(),
         }
     }
 
@@ -537,12 +540,7 @@ impl Draft {
             }
             return Some(t);
         }
-        Some(self.new_tab(
-            st.r.clone(),
-            st.preview,
-            Some(st.kind.clone()),
-            Some(st.title.clone()),
-        ))
+        Some(self.tab_again(st))
     }
 
     /// Take a tab out of a group's lists, leaving the group (even empty) in place.
@@ -949,15 +947,9 @@ impl Draft {
         }
         self.push_undo(wi);
         for t in self.groups[&g].tabs.clone() {
-            let r = self.tabs[&t].r.clone();
+            self.keep_closed(wi, t);
             self.detach(g, t);
             self.tabs.remove(&t);
-            self.windows[wi].closed_tabs.push(r);
-        }
-        let cap = self.defaults.closed_cap;
-        let c = &mut self.windows[wi].closed_tabs;
-        while c.len() > cap {
-            c.remove(0);
         }
         if self.windows[wi].center.tree.leaves().len() > 1 {
             self.remove_group(wi, g);

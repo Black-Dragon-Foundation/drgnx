@@ -18,6 +18,7 @@ pub mod drag;
 pub mod focus;
 pub mod fold;
 pub mod intent;
+pub mod keep;
 pub mod layout;
 pub mod model;
 pub mod multi;
@@ -36,7 +37,8 @@ pub use drag::{Card, CardId, Cards, Drag, DropCommand, Over, Zone};
 pub use focus::{BottomRef, Dir, FocusTarget, Vis};
 pub use fold::{FOLD_CELLS, FOLD_PX, FoldTable};
 pub use intent::{Allowed, How, Intent, OpenOpts, TabFields, Target, allowed};
-pub use layout::{Dir4, LayoutSnapshot, MoveTarget, Side};
+pub use keep::KeptLayout;
+pub use layout::{Dir4, LayoutSnapshot, MoveTarget, Side, SnapGroup, SnapNode, SnapTab};
 pub use model::{
     Attention, Axis, Draft, Focus, Fold, Group, GroupId, Node, Origin, OsWindow, Overlay,
     OverlayId, OverlayKind, PlaceState, Rect, Ref, Refusal, Region, Selection, SideFold, Source,

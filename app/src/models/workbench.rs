@@ -14,7 +14,8 @@ use std::sync::Arc;
 use smidja::model::{Bottom, Center, Left, Parked, Right, SavedLayout};
 use smidja::{
     Attention, Change, Draft, Focus, Fold, GroupId, LayoutSnapshot, Node, OsWindow, Overlay, Parts,
-    PlaceState, Ref, Rest, Selection, TabId, TempLayout, WinId, WinSize, WindowEdge, WorkbenchRead,
+    PlaceState, Ref, Rest, Selection, SnapTab, TabId, TempLayout, WinId, WinSize, WindowEdge,
+    WorkbenchRead,
 };
 use tafl::{Engine, Formula, InstanceKey, List, Obj, Origin, Rd, Stage};
 
@@ -88,7 +89,7 @@ tafl::model! {
         pub overlays: Keep<Vec<Overlay>>,
         pub toasts: Keep<Vec<Overlay>>,
         pub layout_undo: Keep<Vec<LayoutSnapshot>>,
-        pub closed_tabs: Keep<Vec<Ref>>,
+        pub closed_tabs: Keep<Vec<SnapTab>>,
         pub place_state: Keep<BTreeMap<String, PlaceState>>,
         pub program_marks: Keep<Vec<Ref>>,
         pub output_counts: Keep<BTreeMap<String, u64>>,
