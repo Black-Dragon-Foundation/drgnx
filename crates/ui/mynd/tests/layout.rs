@@ -461,6 +461,40 @@ fn a_text_with_a_most_width_breaks_at_the_row_that_is_narrower() {
     .unwrap();
 }
 
+// Proves: code that wraps keeps its blanks (an indent is a part of a change that the user allows), and prose does not.
+#[test]
+fn code_that_wraps_keeps_its_blanks_and_prose_does_not() {
+    saman::entry(|b| {
+        let high = |style: mynd::Style| {
+            let words = format!("a{}b", " ".repeat(60));
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            let text = words.clone();
+            docs.register("page", move |ui, _| {
+                ui.label(&text)
+                    .style(style)
+                    .wrap()
+                    .width(mynd::Size::Fill(1.0));
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "page", Args::new(), at(200.0, 300.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let boxes = docs.boxes(docs.root(i).expect("a root"));
+            let one = boxes.iter().find(|x| x.text == words);
+            one.expect("the words").rect.h.0
+        };
+        let (code, prose) = (high(mynd::Style::SmallCode), high(mynd::Style::Label));
+        assert!(
+            code > 1.5 * prose,
+            "two lines of code, one of prose: {code} {prose}"
+        );
+    })
+    .unwrap();
+}
+
 // Proves: the second part of a row stands beside the name, and the others at the end. In a narrow row the one that may go
 // is gone first, then the name is cut, and 60 px stay free.
 #[test]
