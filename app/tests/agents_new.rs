@@ -250,8 +250,7 @@ fn a_send_before_the_draft_is_read_sends_all_that_was_typed(b) {
         t.app.queue_key(1, key);
     }
     assert_eq!(t.app.agents_draft("a"), None, "its text is not read yet");
-    t.turn();
-    assert_eq!(t.asked("agents/send")["params"]["text"], "go");
+    assert_eq!(t.asked_later("agents/send")["params"]["text"], "go");
     t.until("the next message", |app| app.agents_draft("a").is_some_and(|d| d.ends_with('x')));
     assert_eq!(t.stub.waiting("agents/send"), 0);
     t
