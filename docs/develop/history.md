@@ -104,8 +104,12 @@ file was private, so it is asked for each lost text. With no hub, the request wa
 - A new pack is judged with the packs before it, up to 512 changes and whole packs, and each older pack that changes is
   written again. A damaged pack is not written again.
 - Each reader masks what it reads, so also the records that are still in the journal and the packs that an older drgnx
-  wrote give no such secret. The bytes of an older pack stay on the disk until a new save of the file writes that pack
-  again, or the history of the file is deleted.
+  wrote give no such secret.
+- The owner masks those older packs one time, at its first start (`history/old.rs`): a file's folder at a time, after
+  each job that waits, so nothing waits for the pass. A pack is replaced whole and only when it changes, so a stop at any
+  point loses nothing, and the next start goes through the folders again. When every pack was read and written, the
+  folder's lock file says `masked`, and no later start reads them for this. A damaged pack stays as it is, and the
+  log names it: it can still hold a secret.
 - Known limits: a secret of which a part is more than 512 characters from the change, or more than 512 changes or 8 MiB
   back in the packs; letters typed by hand after a gap; the last short line of a key block typed by hand; the first three
   letters of a key that were typed before more than 500,000 other characters changed elsewhere.
