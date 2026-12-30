@@ -430,6 +430,7 @@ fn a_field_in_the_middle_gives_way_to_the_parts_beside_it() {
                     ui.label("end").width(Lp(80.0));
                 })
                 .gap(Lp(10.0))
+                .height(Lp(38.0))
                 .centre()
                 .middle();
                 Ok(())

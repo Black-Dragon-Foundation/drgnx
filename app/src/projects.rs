@@ -180,6 +180,7 @@ fn field(ui: &mut Ui, words: State<String>) {
                 .group(NAME)
                 .autofocus()
                 .plain()
+                .head()
                 .width(Size::Fill(1.0));
         })
         .pad(Pad::xy(size::S2, 0.0))
