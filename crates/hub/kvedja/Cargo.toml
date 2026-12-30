@@ -62,11 +62,11 @@ tempfile.workspace = true  # the doctor's question to the editor: a cache folder
 
 # the end of the hub's systemd unit (`unit_end`): the user manager's `UnitRemoved` signal
 [target.'cfg(target_os = "linux")'.dependencies]
-zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy"] }
 
 # a user manager on a socket pair (`unit_end`'s tests)
 [target.'cfg(target_os = "linux")'.dev-dependencies]
-zbus = { version = "6.9", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
+zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy", "service", "p2p"] }
 
 [dev-dependencies]
 urdr = { path = "../urdr", version = "0.1.0", features = ["test-hooks", "test-support"] }  # `Tx::for_test`: the graph tests' write; `open_fixture`
