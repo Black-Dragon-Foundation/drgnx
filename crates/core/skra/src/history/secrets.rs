@@ -235,6 +235,18 @@ impl Text {
             }
         }
         self.touch(&near[split.saturating_sub(before + 1)..]);
+        if gone {
+            self.touch_back(&near);
+        }
+    }
+
+    /// What went before a masked character without a blank is a part of its secret too: a key can go from its end, and
+    /// a write can stop when only that end is masked.
+    fn touch_back(&mut self, view: &[usize]) {
+        for i in (1..view.len()).rev() {
+            let on = self.cells[view[i]].secret && part(self.cells[view[i - 1]].ch);
+            self.cells[view[i - 1]].secret |= on;
+        }
     }
 
     /// What goes on from a masked character without a blank is a part of its secret: one half can be masked and the
@@ -292,8 +304,9 @@ impl Text {
         self.goes_on = goes_on;
     }
 
-    /// Keeps only the characters within [`SPAN`] of a masked one, of a start of a pattern and of the last change: of the
-    /// others, those that are in the text become what no entry showed, and those that went are gone.
+    /// Keeps only the characters within [`SPAN`] of a masked one that is in the text, of a start of a pattern and of the
+    /// last change: of the others, those that are in the text become what no entry showed, and those that went are gone.
+    /// A masked character that went is taken already, and a file that is written again and again keeps no old secret.
     fn forget(&mut self) {
         self.take_marks();
         let cursor = self.left.len();
@@ -364,6 +377,14 @@ impl Text {
         }
         starts(&mut now, &mut anchor);
         starts(&mut gone, &mut anchor);
+        for (i, item) in all.iter().enumerate() {
+            if let Item::Cell(c) = *item
+                && self.cells[c].gone()
+                && self.cells[c].secret
+            {
+                anchor[i] = false;
+            }
+        }
         for i in [cursor.saturating_sub(1), cursor] {
             if let Some(a) = anchor.get_mut(i) {
                 *a = true;
@@ -822,6 +843,21 @@ mod tests {
         let mut d = opened("x");
         d.edit(1, 0, &key());
         no_key(&d.masked());
+    }
+
+    #[test]
+    fn a_key_that_goes_from_its_end_after_a_stopped_write_is_masked() {
+        let key = key();
+        let mut d = opened(&key);
+        for at in (0..key.len()).rev() {
+            d.edit(at, 1, "");
+        }
+        // the older pack was written with its masks, the newer one was not
+        let mut kept = d.masked();
+        kept.truncate(13);
+        kept.extend_from_slice(&d.entries[13..]);
+        mask(&mut kept, None);
+        no_key(&kept);
     }
 
     #[test]

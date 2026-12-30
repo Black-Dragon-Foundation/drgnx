@@ -94,9 +94,9 @@ file was private, so it is asked for each lost text. With no hub, the request wa
 - Each character that a change puts in or takes out is followed at its place, across saves and packs. After each change,
   the text round it is judged, over line ends, and also the text that was taken out there. A text that is put in or
   taken out is judged by itself too. What goes on from a masked character without a blank is masked too, and in a key
-  block each next line of 16 or more letters.
-- The work is bounded. Above 500,000 characters that are followed, only those near a masked one, a start of a secret or
-  the last change stay. The walk back over the packs ends at 512 changes or 8 MiB of them. A change above 1 MiB is not
+  block each next line of 16 or more letters. In what was taken out, what stands before it without a blank is too.
+- The work is bounded. Above 500,000 characters that are followed, only those near a masked one in the text, a start of
+  a secret or the last change stay. The walk back over the packs ends at 512 changes or 8 MiB of them. A change above 1 MiB is not
   followed.
 - When a saved text holds a secret, a start of one (`AKIA`, `-----BEGIN `) near a new change is enough.
 - A change that is not kept (a gap) ends what is followed. After a gap for a secret, what is typed without a blank where
