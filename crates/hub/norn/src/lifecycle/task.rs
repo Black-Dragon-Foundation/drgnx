@@ -822,6 +822,30 @@ pub fn transition(
     }
 }
 
+/// Refused when E has a part that is not closed: it names them.
+fn parts_closed(tx: &Tx<'_>, e: &Ent) -> Result<(), Refused> {
+    let mut stmt = tx
+        .sql()
+        .prepare(
+            "select c.id from link l join entity c on c.n = l.dst where l.src = ?1 and l.kind = 'parent_of' \
+             and l.tx_to = ?2 and c.retired_tx is null \
+             and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') order by c.n",
+        )
+        .map_err(urdr::graph::WriteError::from)?;
+    let open = stmt
+        .query_map((e.n, urdr::graph::schema::SENTINEL), |r| r.get(0))
+        .and_then(Iterator::collect::<Result<Vec<String>, _>>)
+        .map_err(urdr::graph::WriteError::from)?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    Err(Refused::Store(urdr::graph::WriteError::Refused(format!(
+        "{} has open parts: {}; finish, drop or move them first",
+        e.id,
+        open.join(", ")
+    ))))
+}
+
 /// What [`write`] answers: the new state and the task's version, or (with an expected version that is stale) the
 /// conflict, nothing written.
 #[derive(Debug)]
@@ -1154,6 +1178,15 @@ pub(crate) fn write(
         };
     }
     let targets = super::exit(EXITS, "task", from.word(), event.word())?;
+    // a parent with open parts is not closed by an agent, by no door
+    if matches!(caller.class, Class::Agent | Class::Ext)
+        && matches!(
+            event,
+            Event::Complete | Event::Close { .. } | Event::Split { .. } | Event::Stop { .. }
+        )
+    {
+        parts_closed(tx, e)?;
+    }
     let actor = caller.actor.clone();
     let mut lease: Option<Lease> = None;
     let mut assignee: Option<Option<String>> = None;

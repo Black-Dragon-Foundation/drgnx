@@ -29,7 +29,7 @@ use norn::project;
 use norn::scope::{self, Caller, Reach, StoreScope};
 use norn::store::CoordError;
 use norn::tracker::notices::notices_unread;
-use norn::tracker::{self, TaskAnswer, TaskOp};
+use norn::tracker::{self, TaskAnswer, TaskOp, tree};
 use norn::trust::{Authored, authored};
 use norn::write::meta;
 use norn::write::notes::{NewNote, add as add_note};
@@ -430,6 +430,11 @@ impl<'a> Look<'a> {
                         o.insert(field.into(), a);
                     }
                 }
+                // a type is a text of somebody: framed, with its own author
+                let word = authored_data(self.conn, e, "type")?;
+                if let Some(w) = &word {
+                    o.insert("type".into(), json!(w));
+                }
                 if let Some(p) = e.priority {
                     o.insert("priority".into(), json!(p));
                 }
@@ -447,21 +452,8 @@ impl<'a> Look<'a> {
                     if let Some(b) = authored_json(self.conn, e, "body")? {
                         o.insert("body".into(), b);
                     }
-                    if let Some(acc) = e.data.get("acceptance").and_then(Value::as_str) {
-                        let mut tmp = e.clone();
-                        tmp.body = Some(acc.to_owned());
-                        // the writer of the acceptance itself, not of the task's last change: with no key, nothing
-                        // changed it since the task was made
-                        let by = e
-                            .field_tx
-                            .get("data.acceptance")
-                            .copied()
-                            .unwrap_or(e.created_tx);
-                        tmp.field_tx.insert("body".into(), by);
-                        o.insert(
-                            "acceptance".into(),
-                            authored_json(self.conn, &tmp, "body")?.unwrap_or(Value::Null),
-                        );
+                    if let Some(acc) = authored_data(self.conn, e, "acceptance")? {
+                        o.insert("acceptance".into(), json!(acc));
                     }
                 }
                 let status = e.status.as_deref().unwrap_or("-");
@@ -471,9 +463,42 @@ impl<'a> Look<'a> {
                 }
                 line.push(' ');
                 line.push_str(&shown);
+                if let Some(w) = &word {
+                    line.push_str(" type: ");
+                    line.push_str(&w.render());
+                }
                 Ok(Some((Value::Object(o), line)))
             }
         }
+    }
+
+    /// The parents of E, the top first (the nearest [`ABOVE_MAX`]; the others, and those the caller may not read, are
+    /// counted), and the line that names them.
+    pub fn above(&self, e: &Ent) -> Result<(Vec<Value>, usize, Option<String>), urdr::SqliteError> {
+        let all = tree::above(self.conn, e.n)?;
+        let skip = all.len().saturating_sub(ABOVE_MAX);
+        let (mut out, mut names, mut more) = (Vec::new(), Vec::new(), skip);
+        for p in &all[skip..] {
+            if self.seen(p) == Seen::Hidden {
+                more += 1;
+                continue;
+            }
+            let title = authored(self.conn, p, "title")?;
+            names.push(title.as_ref().map(Authored::render).unwrap_or_default());
+            let mut one = json!({"id": p.id, "kind": p.kind, "title": title});
+            if let Some(w) = authored_data(self.conn, p, "type")? {
+                one["type"] = json!(w);
+            }
+            out.push(one);
+        }
+        let line = (!all.is_empty()).then(|| {
+            let more = match more {
+                0 => String::new(),
+                n => format!("({n} more) › "),
+            };
+            format!("this is a part of: {more}{}", names.join(" › "))
+        });
+        Ok((out, more, line))
     }
 
     /// The current links of E (both ways) whose other end the caller may see, at most [`LIST_MAX`] and how many were
@@ -538,6 +563,27 @@ impl<'a> Look<'a> {
         }
         Ok(out)
     }
+}
+
+/// The most parents that a task's view names.
+const ABOVE_MAX: usize = 20;
+
+/// The text of E's `data` key KEY with the author of that key, not of the task's last change (with no writer of the
+/// key, nothing changed it since the task was made).
+fn authored_data(
+    conn: &Connection,
+    e: &Ent,
+    key: &str,
+) -> Result<Option<Authored>, urdr::SqliteError> {
+    let Some(text) = e.data.get(key).and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut tmp = e.clone();
+    tmp.body = Some(text.to_owned());
+    let by = e.field_tx.get(&format!("data.{key}")).copied();
+    tmp.field_tx
+        .insert("body".into(), by.unwrap_or(e.created_tx));
+    authored(conn, &tmp, "body")
 }
 
 /// The offset a `cursor` names (`o:N`); none is 0.
@@ -608,6 +654,9 @@ struct TaskReadArgs {
     assignee: Option<String>,
     /// find, ready: tasks with all these labels
     labels: Option<Vec<String>>,
+    /// find: only this type
+    #[serde(rename = "type")]
+    word: Option<String>,
     /// ready: at most this many (up to 50)
     limit: Option<i64>,
     /// find, ready, mine: the `next_cursor` of the page before
@@ -661,6 +710,7 @@ async fn task_read(coord: &Coord, who: &Identity, a: TaskReadArgs) -> Result<Ans
                 status: a.status,
                 assignee: a.assignee,
                 labels: a.labels.unwrap_or_default(),
+                word: a.word.map(|w| w.to_lowercase()),
             };
             kept
                 .read(coord.db(), move |c, kept| find(c, &caller, now, kept, &q, offset, detail))
@@ -763,6 +813,19 @@ fn get(
         }
     }
     let full = look.seen(&e) == Seen::Full;
+    if full {
+        let (above, more, line) = look.above(&e)?;
+        if let Some(line) = line {
+            text.push(line);
+            view["above"] = json!(above);
+            view["above_more"] = json!(more);
+        }
+        let (done, all) = tree::below(c, e.n)?;
+        if all > 0 {
+            text.push(format!("parts below: {done} of {all} done"));
+            view["below"] = json!({"done": done, "all": all});
+        }
+    }
     let mut links = vec![e.id.clone()];
     if full && (detail == Some(true) || include.iter().any(|i| i == "links")) {
         let (ls, hidden) = look.links(&e)?;
@@ -896,6 +959,8 @@ struct FindQ {
     status: Option<String>,
     assignee: Option<String>,
     labels: Vec<String>,
+    /// In small letters.
+    word: Option<String>,
 }
 
 /// Live entities in SCOPE with text and no vector: how far the vectors are behind for this caller (another
@@ -962,7 +1027,11 @@ fn find(
             continue;
         }
         let have = tracker::labels_of(&e);
-        if !q.labels.iter().all(|l| have.contains(l)) {
+        if !q.labels.iter().all(|l| have.contains(l))
+            || q.word
+                .as_ref()
+                .is_some_and(|w| tree::type_of(&e).map(str::to_lowercase).as_ref() != Some(w))
+        {
             continue;
         }
         let Some(v) = look.view(&e, detail)? else {
@@ -1015,8 +1084,13 @@ struct TaskWriteArgs {
     status: Option<String>,
     /// create; label uses add, remove
     labels: Option<Vec<String>>,
-    /// create: the parent task
+    /// create: the parent task; move: the new parent (empty: the top)
     parent: Option<String>,
+    /// create, update: the task's type, a short word (empty: none)
+    #[serde(rename = "type")]
+    word: Option<String>,
+    /// move: the tasks to move (1 to 500)
+    ids: Option<Vec<String>>,
     /// handoff, reassign: an agent's id, or user
     to: Option<String>,
     /// release, handoff, reassign, complete: done and left
@@ -1055,7 +1129,17 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, Fail> {
     let op = a.op.clone();
     let op = op.as_str();
     let id = || need(a.id.clone(), "id", op);
-    Ok(match op {
+    let made = match op {
+        "move" => TaskOp::Move {
+            moves: need(a.ids.clone(), "ids", op)?
+                .into_iter()
+                .map(|id| tree::MoveOne {
+                    id,
+                    parent: a.parent.clone().filter(|p| !p.is_empty()),
+                    from: None,
+                })
+                .collect(),
+        },
         "create" => TaskOp::Create {
             title: need(a.title.clone(), "title", op)?,
             body: a.body.clone(),
@@ -1142,9 +1226,16 @@ fn task_op(a: TaskWriteArgs) -> Result<TaskOp, Fail> {
         },
         other => {
             return Err(Fail::args(format!(
-                "op is create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label or tools, not {other:?}"
+                "op is create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label, move or tools, not {other:?}"
             )));
         }
+    };
+    Ok(match a.word {
+        Some(word) if matches!(op, "create" | "update") => TaskOp::Typed {
+            op: Box::new(made),
+            word,
+        },
+        _ => made,
     })
 }
 
@@ -1153,7 +1244,7 @@ struct TaskWrite;
 impl RichTool for TaskWrite {
     type Args = TaskWriteArgs;
     const NAME: &'static str = "task_write";
-    const DESCRIPTION: &'static str = "Change your project's tasks: create, update (ver), claim (lease), heartbeat, release, handoff, reassign, split, complete, link, unlink, label. Answers {id, title, ver, lease?}, a conflict (re-read, retry) or a refusal saying what next";
+    const DESCRIPTION: &'static str = "Change your project's tasks: create, update (ver), claim (lease), heartbeat, release, handoff, reassign, split, complete, link, unlink, label, move. Answers {id, title, ver, lease?}, a conflict (re-read, retry) or a refusal saying what next";
 
     fn run<'a>(
         &'a self,
@@ -1260,6 +1351,37 @@ fn task_answer(a: &TaskAnswer, caller: &Caller, tx: i64, project: Option<String>
                 links: Vec::new(),
             }
         }
+        TaskAnswer::Moved { moved, gained } => {
+            let lines: Vec<String> = moved
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{} (was under {})",
+                        m.id,
+                        m.from.as_deref().unwrap_or("none")
+                    )
+                })
+                .collect();
+            Answer {
+                text: format!("moved: {}", lines.join(", ")),
+                structured: json!({"moved": {"moved": moved, "gained": gained}}),
+                links: moved.iter().map(|m| m.id.clone()).collect(),
+            }
+        }
+        // only the user sets several tasks at once
+        TaskAnswer::Set { set } => Answer {
+            text: format!("set: {} tasks", set.len()),
+            structured: json!({"set": set}),
+            links: set.iter().map(|m| m.id.clone()).collect(),
+        },
+        TaskAnswer::SetConflict { conflicts } => Answer {
+            text: format!(
+                "conflict: {} fields changed; nothing was written",
+                conflicts.len()
+            ),
+            structured: json!({"set_conflict": {"count": conflicts.len()}}),
+            links: Vec::new(),
+        },
         TaskAnswer::Proposed { card } => Answer {
             text: format!(
                 "proposed: the user closes this task (card {card}); go on with other work"
@@ -1282,6 +1404,8 @@ async fn task_write(coord: &Coord, who: &Identity, a: TaskWriteArgs) -> Result<A
     let named: Vec<String> = [&a.id, &a.src, &a.dst, &a.parent]
         .into_iter()
         .flatten()
+        .chain(a.ids.iter().flatten())
+        .filter(|id| !id.is_empty())
         .cloned()
         .collect();
     if !named.is_empty() {
@@ -1581,6 +1705,9 @@ async fn brief(coord: &Coord, who: &Identity, tasks: bool) -> Result<(String, Va
                         && let Some((v, l)) = look.view(&e, false)?
                     {
                         lines.push(format!("yours: {l}"));
+                        if let (_, _, Some(above)) = look.above(&e)? {
+                            lines.push(format!("  {above}"));
+                        }
                         mine.push(v);
                     }
                 }

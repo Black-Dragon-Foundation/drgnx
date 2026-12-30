@@ -52,6 +52,9 @@ pub struct FindParams {
     pub labels: Option<Bounded<Vec<Label>, 16>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<ProjectName>,
+    /// Only tasks of this type (large and small letters are equal).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub word: Option<Label>,
     /// How many tasks at most: 1 to [`FIND_MAX_LIMIT`]; [`PAGE`] when not given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<u32>,
@@ -97,6 +100,52 @@ pub enum Op {
     Tools,
     /// A note about the task (`note` is its text).
     Note,
+    /// Put tasks, each with all below it, under another parent or at the top (`moves`).
+    Move,
+    /// Fields of several tasks in one act, all or nothing (`items`).
+    Set,
+}
+
+/// The most tasks one `move` or `set` takes.
+pub const MANY_MAX: usize = 500;
+
+/// One task of a `move`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MoveParam {
+    pub id: EntityId,
+    /// The new parent; none: to the top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<EntityId>,
+    /// The parent that the caller saw (empty: at the top); another one now refuses the move.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Bounded<String, 4352>>,
+}
+
+/// One task of a `set`: the fields that are given are written.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetParam {
+    pub id: EntityId,
+    /// The version that the caller read: a field is a conflict only when it changed since.
+    pub ver: i64,
+    /// Empty: no type.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub word: Option<Label>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add: Option<Bounded<Vec<Label>, 32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove: Option<Bounded<Vec<Label>, 32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acceptance: Option<Text>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<Status>,
 }
 
 /// How a split goes: the parts as children (default), or in the task's place.
@@ -129,6 +178,15 @@ pub struct WriteParams {
     pub labels: Option<Bounded<Vec<Label>, 32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acceptance: Option<Text>,
+    /// Create, update: the task's type, a short word (empty: none).
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub word: Option<Label>,
+    /// Move: 1 to 500 tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moves: Option<Bounded<Vec<MoveParam>, 500>>,
+    /// Set: 1 to 500 tasks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub items: Option<Bounded<Vec<SetParam>, 500>>,
     /// Create: the new task's parent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<EntityId>,
@@ -166,8 +224,9 @@ pub struct WriteParams {
     pub cwd: Option<AbsPath>,
 }
 
-/// `tasks/write`'s answer: `{id, title, ver, lease?, parts?}` when done, else one of `{conflict: {id, ver,
-/// changed_since, next}}`, `{lease_lost: {by, how, tx, note, next}}` or `{proposed: {card}}`.
+/// `tasks/write`'s answer: `{id, title, ver, lease?, parts?, tx}` when done, `{moved: {moved, gained?}, tx}` for a
+/// move, `{set: {set}, tx}` for a set, else one of `{conflict: {id, ver, changed_since, next}}`, `{set_conflict:
+/// {conflicts}}`, `{lease_lost: {by, how, tx, note, next}}` or `{proposed: {card}, tx}`.
 pub type WriteAnswer = Value;
 
 fn invalid(path: &str, message: String) -> Error {
@@ -217,6 +276,8 @@ fn check_write(p: &WriteParams) -> Result<(), Error> {
             need(p.id.is_some(), "id")?;
             need(p.note.is_some(), "note")
         }
+        Op::Move => need(p.moves.as_ref().is_some_and(|v| !v.is_empty()), "moves"),
+        Op::Set => need(p.items.as_ref().is_some_and(|v| !v.is_empty()), "items"),
         Op::Link | Op::Unlink => {
             need(p.src.is_some(), "src")?;
             need(p.kind.is_some(), "kind")?;
@@ -268,13 +329,13 @@ pub(crate) fn methods() -> Vec<Method> {
             "tasks/find", TasksFind(FindParams) -> TaskList,
             size: Paged { default: PAGE, max: FIND_MAX_LIMIT },
             classes: [User], writes: false,
-            doc: "tasks by words (full text), status, assignee, labels and project, 50 a page (limit, cursor; next and remaining in the answer)",
+            doc: "tasks by words (full text), status, assignee, labels, type and project, 50 a page (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "tasks/write", TasksWrite(WriteParams) -> WriteAnswer,
             size: Small,
             classes: [User], writes: true,
-            doc: "one tracker operation as the user (create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label, tools, note): done, a conflict with what changed, a lost lease, or a close proposal",
+            doc: "one tracker operation as the user (create, update, claim, heartbeat, release, handoff, reassign, split, complete, link, unlink, label, tools, note, move, set): done, a conflict with what changed, a lost lease, or a close proposal",
             check: check_write,
         ),
     ]
