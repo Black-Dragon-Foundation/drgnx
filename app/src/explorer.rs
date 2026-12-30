@@ -865,8 +865,8 @@ impl Explorer {
     }
 
     /// An answer of the hub. One that a newer request has passed is dropped. The answer for the project's own folder says
-    /// the project's branch, which this gives back: its name (empty with none) and the commits ahead and behind.
-    pub(crate) fn answered(&mut self, t: &Told) -> Option<(String, u64, u64)> {
+    /// the project's branch, which this gives back (nothing in it in a folder of no repository).
+    pub(crate) fn answered(&mut self, t: &Told) -> Option<Branch> {
         if self.asked.get(&t.dir) != Some(&t.ask) {
             return None;
         }
@@ -874,11 +874,7 @@ impl Explorer {
         if t.dir != self.root || t.result.is_err() {
             return None;
         }
-        let on = t.branch.clone().unwrap_or_default();
-        // a checkout with no branch has no name to show, and nothing that it follows
-        Some(on.branch.map_or_else(Default::default, |name| {
-            (name, on.ahead.into(), on.behind.into())
-        }))
+        Some(t.branch.clone().unwrap_or_default())
     }
 
     /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is

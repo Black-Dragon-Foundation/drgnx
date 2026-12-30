@@ -4015,9 +4015,9 @@ row: the editor owns the open folders, the order it shows and its compact folder
   `ignored`, `untracked`, `added`, `renamed`, `modified`, `deleted` or `conflict`. A file has its own mark; a folder its
   own when it is ignored or untracked, else the strongest mark of what is inside it; what an ignored or untracked folder
   holds takes the folder's mark; a folder that is a repository of its own is that repository's to mark.
-  - **The branch.** With `repo` the answer has `head`: `{branch?, ahead, behind}`, from the same read of git. A checkout of
-    a commit has no `branch`; a folder of no repository, and one whose repository was not read yet, has no `head`. A switch
-    of the branch, a commit or a fetch that changes one of the three is told as a change of the marks is. The editor lists
+  - **The branch.** With `repo` the answer has `head`: `{branch?, commit?, ahead, behind}`, from the same read of git. A
+    checkout of a commit has no `branch`, and `commit` is the start of it (7 characters; on a branch there is none); a folder of no repository, and one whose repository was not read yet, has no `head`. A switch
+    of the branch, a commit or a fetch that changes one of these is told as a change of the marks is. The editor lists
     the project's own folder all the time, and its status bar shows the `head` of that listing.
   - **Which repository.** The innermost one that holds `dir`: the nearest folder, `dir` or one above it, that holds a
     `.git`. So a project that is a subfolder of a repository has marks too.

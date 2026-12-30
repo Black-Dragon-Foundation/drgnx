@@ -75,6 +75,9 @@ pub struct Head {
     /// None: a commit is checked out, and no branch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+    /// The start of the commit that is checked out with no branch; none on a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
     pub ahead: u32,
     pub behind: u32,
 }

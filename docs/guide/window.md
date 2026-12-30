@@ -7,8 +7,8 @@ you, and the window's buttons.
 - **The search field** opens the card of files, commands and the groups File, Edit, View and so on
   ([the palette](palette.md)). A narrow window has a shorter field, and in the end only its icon.
 - The branch of the project stands in the status bar, with the commits that it is ahead and behind. It follows a switch in
-  a terminal, and a linked worktree shows its own branch. A folder with no git, and a checkout of a commit with no branch,
-  show none.
+  a terminal, and a linked worktree shows its own branch. A checkout of a commit with no branch shows the start of the
+  commit, and a folder with no git shows nothing there.
 - A right click on most parts of the window opens [a menu](menus.md).
 
 ## Move it, and change its size

@@ -37,6 +37,8 @@ tafl::model! {
         /// The branch that the project is on (empty: none is known), and how many commits it is ahead of and behind the
         /// one it follows.
         pub branch: String,
+        /// The start of the commit that is checked out with no branch (else empty).
+        pub commit: String,
         pub ahead: u64,
         pub behind: u64,
         pub errors: u64,

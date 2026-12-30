@@ -644,7 +644,7 @@ impl App {
             Some(name) if !self.shows_start(os) => name,
             _ => String::new(),
         };
-        let (branch, ahead, behind) = match empty {
+        let on = match empty {
             true => Default::default(),
             false => self.branch.clone(),
         };
@@ -665,9 +665,10 @@ impl App {
                 ..TitleRow::default()
             },
             status: StatusBar {
-                branch,
-                ahead,
-                behind,
+                branch: on.branch.unwrap_or_default(),
+                commit: on.commit.unwrap_or_default(),
+                ahead: on.ahead.into(),
+                behind: on.behind.into(),
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date
@@ -1106,8 +1107,13 @@ impl App {
     /// The project is on branch NAME, AHEAD and BEHIND commits from the one it follows: a made state of a picture or of a
     /// test.
     #[doc(hidden)]
-    pub fn made_branch(&mut self, name: &str, ahead: u64, behind: u64) {
-        self.branch = (name.to_owned(), ahead, behind);
+    pub fn made_branch(&mut self, name: &str, ahead: u32, behind: u32) {
+        self.branch = runstav::methods::explorer::Head {
+            branch: Some(name.to_owned()),
+            commit: None,
+            ahead,
+            behind,
+        };
         self.sync_chrome();
         self.all_dirty();
     }

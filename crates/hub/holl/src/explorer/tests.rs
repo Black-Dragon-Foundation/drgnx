@@ -246,16 +246,21 @@ fn the_status_of_git_says_the_branch() {
     let head = |out: &str| marks::parse(out.replace('\n', "\0").as_bytes()).head;
     let on = |name: &str, ahead, behind| Head {
         branch: Some(name.to_owned()),
+        commit: None,
         ahead,
         behind,
     };
-    let oid = "# branch.oid 1234\n# branch.head ";
+    let oid = "# branch.oid 3f2a91c0d4\n# branch.head ";
     let follows = "fix/a b\n# branch.upstream origin/fix\n# branch.ab +12 -3\n? new\n";
     assert_eq!(head(&format!("{oid}{follows}")), on("fix/a b", 12, 3));
     assert_eq!(head(&format!("{oid}main\n")), on("main", 0, 0));
     let first = "# branch.oid (initial)\n# branch.head main\n";
     assert_eq!(head(first), on("main", 0, 0));
-    assert_eq!(head(&format!("{oid}(detached)\n")), Head::default());
+    let commit = Head {
+        commit: Some("3f2a91c".to_owned()),
+        ..Head::default()
+    };
+    assert_eq!(head(&format!("{oid}(detached)\n")), commit);
 }
 
 /// The branch of a listed folder with the real git: a switch, a commit that is checked out and a branch again are each
@@ -309,6 +314,8 @@ fn a_listing_says_the_branch_and_follows_it() {
         becomes(&work, Some("next"));
         git(&work, &["checkout", "-q", "--detach"]);
         becomes(&work, None);
+        let commit = head(&work).and_then(|h| h.commit);
+        assert_eq!(commit.map(|c| c.len()), Some(7));
         git(&linked, &["switch", "-q", "main"]);
         becomes(&linked, Some("main"));
         assert_eq!(head(&plain), None, "no repository holds it");

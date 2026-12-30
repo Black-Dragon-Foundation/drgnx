@@ -169,9 +169,9 @@ pub struct App {
     pub(crate) active_drag: Option<crate::drag::Active>,
     /// The last press on a file's text or on the title row in each window ([`crate::drag`]).
     pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
-    /// The branch that the status bar shows, and how many commits it is ahead and behind (empty: none). The hub's
-    /// answer for the project's own folder says it ([`App::explorer_told`]), again after each change of it.
-    pub(crate) branch: (String, u64, u64),
+    /// The branch that the status bar shows, or the commit with no branch, and how many commits it is ahead and behind. The
+    /// hub's answer for the project's own folder says it ([`App::explorer_told`]), again after each change of it.
+    pub(crate) branch: runstav::methods::explorer::Head,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
@@ -849,6 +849,12 @@ impl App {
     /// How many saves are on the pool, their receipts not landed.
     pub fn saves_pending(&mut self) -> usize {
         self.docs.documents().saves_pending()
+    }
+
+    /// Wait for the saves on the pool. The messages that say so are not taken: for a test.
+    #[doc(hidden)]
+    pub fn settle_saves(&mut self) {
+        self.docs.documents().settle_saves(&self.notices);
     }
 
     /// The state of the text DOC, for a test.

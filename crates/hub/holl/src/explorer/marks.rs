@@ -15,8 +15,8 @@ const IGNORED_LIMIT: usize = 20_000;
 /// A repository's status.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Status {
-    /// The branch it is on, and how far that is from the one it follows. Not the commit: a commit that changes no mark
-    /// and no count changes nothing that an editor shows.
+    /// The branch it is on, and how far that is from the one it follows. The commit only with no branch: on a branch, a
+    /// commit that changes no mark and no count changes nothing that an editor shows.
     pub head: Head,
     /// Each changed path (relative to the repository, no trailing slash) with its mark.
     pub marks: BTreeMap<String, Mark>,
@@ -47,11 +47,18 @@ fn after_fields(entry: &str, n: usize) -> Option<&str> {
     Some(rest)
 }
 
-/// HEAD has what the RECORD `# branch.…` says. A checkout of a commit has no branch, and a branch that follows none has no
-/// record of the counts.
+/// How much of a commit's name is shown.
+const SHA: usize = 7;
+
+/// HEAD has what the RECORD `# branch.…` says; git says the commit before the branch. A checkout of a commit has no branch,
+/// and a branch that follows none has no record of the counts.
 fn branch(head: &mut Head, record: &str) {
-    if let Some(name) = record.strip_prefix("# branch.head ") {
-        head.branch = (name != "(detached)").then(|| name.to_owned());
+    if let Some(commit) = record.strip_prefix("# branch.oid ") {
+        head.commit = commit.get(..SHA).map(str::to_owned);
+    } else if let Some(name) = record.strip_prefix("# branch.head ") {
+        if name != "(detached)" {
+            (head.branch, head.commit) = (Some(name.to_owned()), None);
+        }
     } else if let Some(counts) = record.strip_prefix("# branch.ab +") {
         let counts = counts.split_once(" -");
         let read = |n: &str| n.parse().unwrap_or(0);

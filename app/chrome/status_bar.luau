@@ -33,11 +33,13 @@ end
 
 ui.present("StatusBar", function(ui, s)
   ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
-    -- the branch: only a long name is cut, and it goes after the file's words
-    ui.when(function() return s.branch ~= "" end, function(ui)
-      ui.switch(function() return s.branch .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
+    -- the branch, or the commit that is checked out with none: only a long name is cut, and it goes after the file's words
+    ui.when(function() return s.branch ~= "" or s.commit ~= "" end, function(ui)
+      ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
         local ahead, behind = ui.field(s, "ahead"), ui.field(s, "behind")
-        local label, moved = "Branch " .. ui.field(s, "branch"), {}
+        local name, commit = ui.field(s, "branch"), ui.field(s, "commit")
+        local label, moved = "Branch " .. name, {}
+        if commit ~= "" then name, label = commit, "No branch, commit " .. commit end
         for _, way in ipairs({ { ahead, "↑", " ahead" }, { behind, "↓", " behind" } }) do
           if way[1] > 0 then
             moved[#moved + 1] = way[2] .. way[1]
@@ -46,7 +48,7 @@ ui.present("StatusBar", function(ui, s)
         end
         seg(ui, { drop = 13, role = "group", label = label, tag = "branch" }, function(ui)
           ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })
-          ui.text(ui.field(s, "branch"), { style = "small", cut = true, most = 200 })
+          ui.text(name, { style = "small", cut = true, most = 200 })
           if #moved > 0 then ui.text(table.concat(moved, " "), { style = "small", colour = "subtle" }) end
         end)
       end)

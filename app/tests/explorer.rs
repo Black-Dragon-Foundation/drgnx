@@ -585,7 +585,8 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
 }
 
 // Proves: the status bar shows the branch that the listing of the project's own folder says, and follows it: another
-// branch, a checkout with none, and a folder of no repository. A listing of another folder and one that fails say nothing.
+// branch, the commit of a checkout with none, and nothing in a folder of no repository. A listing of another folder and one
+// that fails say nothing.
 fn the_status_bar_shows_the_branch_that_the_hub_says(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
@@ -625,8 +626,11 @@ fn the_status_bar_shows_the_branch_that_the_hub_says(b) {
     assert!(text.contains("fix/the-row") && !text.contains("\u{2191}"), "{text}");
     let failed = becomes(&mut stub, &mut app, None);
     assert!(failed.is_some_and(|text| text.contains("fix/the-row")), "the last one stays");
-    let none = json!({"ahead": 0, "behind": 0});
-    assert_eq!(becomes(&mut stub, &mut app, Some(on(none))), None, "a commit is checked out");
+    let none = json!({"commit": "3f2a91c", "ahead": 0, "behind": 0});
+    let text = becomes(&mut stub, &mut app, Some(on(none))).expect("a commit is checked out");
+    assert!(text.contains("3f2a91c") && !text.contains("fix/the-row"), "{text}");
+    let says = app.role_and_name_of(1, "branch").map(|(_, name)| name);
+    assert_eq!(says.as_deref(), Some("No branch, commit 3f2a91c"));
     let again = json!({"branch": "main", "ahead": 0, "behind": 0});
     assert!(becomes(&mut stub, &mut app, Some(on(again))).is_some());
     let plain = tree(&[], &["a.rs"]);
