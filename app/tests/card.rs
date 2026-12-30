@@ -7,7 +7,7 @@ use drgnx::palette::Mode;
 use lykill::{KeyCode, KeyEvent, Named};
 
 use crate::common;
-use crate::cursor::{at, keys, start_of};
+use crate::cursor::{at, in_file, keys, start_of};
 use crate::explorer::pool;
 use crate::pane::read_done;
 use crate::thumb::views;
@@ -241,7 +241,7 @@ fn a_narrow_window_has_one_list() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        let (stub, mut app, file) = crate::cursor::in_file(b, &rt, dir.path(), TWO);
+        let (stub, mut app, file) = in_file(b, &rt, dir.path(), TWO);
         for (os, scale120) in [(2, 120), (3, 150), (4, 180), (5, 210)] {
             app.add_window(os, (400, 600), scale120);
             common::configure(&mut app, os, (400, 600));

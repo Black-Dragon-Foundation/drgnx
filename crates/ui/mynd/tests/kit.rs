@@ -595,6 +595,48 @@ fn a_modal_card_has_the_modal_ring_and_its_head_field_none() {
     }
 }
 
+// Proves: the caret of an empty field in the head of a card does not touch the first letter of its hint.
+#[test]
+fn the_hint_of_a_head_field_has_room_for_the_caret() {
+    let (prims, _, t) = drawn(|ui| {
+        let q = ui.state("q", String::new());
+        ui.input(q).head().hint("Filter").autofocus();
+    });
+    let ink = t.colour(Token::Fg).to_argb();
+    let caret = prims.iter().find_map(|p| match p {
+        Prim::Quad { rect, fill, .. } if rect.w == 1 && *fill == ink => Some(rect.x),
+        _ => None,
+    });
+    let hint = prims.iter().find_map(|p| match p {
+        Prim::Text { run, .. } => Some(run.x),
+        _ => None,
+    });
+    let room = hint.expect("the hint") - caret.expect("the caret");
+    assert!((6..=10).contains(&room), "{room}");
+}
+
+// Proves: the mark at the left of a block is 2 px wide and as high as the block, in its own colour.
+#[test]
+fn a_mark_at_the_left_is_two_px_wide() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.row(|ui| {
+            ui.label("File");
+        })
+        .width(Lp(100.0))
+        .height(Lp(26.0))
+        .mark_left(Token::Accent);
+    });
+    let accent = t.colour(Token::Accent).to_argb();
+    let at = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Ring { argb, width: 2, .. } if *argb == accent));
+    let at = at.expect("the mark");
+    let Prim::Clip { rect, .. } = &prims[at - 1] else {
+        panic!("the mark is a whole ring: {prims:?}");
+    };
+    assert_eq!((rect.w, rect.h), (2, 26));
+}
+
 // Proves: a text that is cut in the middle keeps its first and its last letters, and is whole where it fits.
 #[test]
 fn a_text_cut_in_the_middle_keeps_its_end() {

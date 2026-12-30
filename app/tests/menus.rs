@@ -162,7 +162,8 @@ run!(
     cut_with_nothing_selected_says_why,
     TWO,
     |b, rt, app, file| {
-        right_click(&mut app, b, 1, end_of(views(&mut app)[0], 1));
+        let place = end_of(views(&mut app)[0], 1);
+        right_click(&mut app, b, 1, place);
         assert!(!runs(&app, "Cut") && !runs(&app, "Copy") && runs(&app, "Paste"));
         let said =
             |app: &App, what: &str| app.menu_boxes(1).iter().filter(|x| x.text == what).count();

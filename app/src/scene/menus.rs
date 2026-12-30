@@ -81,10 +81,6 @@ pub(super) fn size(name: &str) -> Option<(i32, i32)> {
     })
 }
 
-fn refused(why: smidja::Refusal) -> villa::Error {
-    villa::Error::refused(why.to_string())
-}
-
 fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
     app.sync_clipboard(b);
     app.sync_agents();
@@ -292,7 +288,7 @@ fn menu(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa
                 .find(|x| x.rect.x.0 > 260.0 && Some(x.text.as_str()) == words.as_deref())
                 .ok_or_else(|| villa::Error::internal("The scene has no second tab."))?;
             let at = (on.rect.x.0 + 20.0, 60.0);
-            right_click(b, app, theme, at, "Close the others")?;
+            right_click(b, app, theme, at, "Copy path")?;
         }
         "keyboard" => {
             app.docs.documents().focus_list(WINDOW, "explorer");

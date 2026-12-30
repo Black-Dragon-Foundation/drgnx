@@ -66,6 +66,10 @@ fn named_keys_carry_shift() {
         KeyEvent::from_skel(&press(0xffc9, 0)).map(|k| k.key),
         Some(KeyCode::Named(Named::F(12)))
     );
+    assert_eq!(
+        KeyEvent::from_skel(&press(0xff67, 0)).map(|k| k.key),
+        Some(KeyCode::Named(Named::Menu))
+    );
 }
 
 #[test]
