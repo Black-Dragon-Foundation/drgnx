@@ -123,6 +123,17 @@ fn an_agent_writes_no_md_file_into_a_folder_of_records() {
             assert!(out.contains("work op=note"), "{command}: {out}");
         }
 
+        // a program that no hook can read: the file it left is told after the command, and stays
+        let bash = json!({"tool_name": "Bash", "session_id": "s-rec", "cwd": proj,
+            "tool_input": {"command": "python3 make_plan.py"}});
+        let out = deny_of(b, &root, &proj, "pre-bash", &bash);
+        assert!(!out.contains("deny"), "{out}");
+        eitri::fs::write(b, proj.join("docs/plans/made.md"), "# Plan\n").unwrap();
+        let out = deny_of(b, &root, &proj, "post-bash", &bash);
+        assert!(out.contains("made.md"), "{out}");
+        assert!(out.contains("work op=plan_write"), "{out}");
+        assert!(eitri::fs::is_file(b, proj.join("docs/plans/made.md")));
+
         // the user's grant opens the folder, to the hook and to `change`
         let a = call(
             &mut c,

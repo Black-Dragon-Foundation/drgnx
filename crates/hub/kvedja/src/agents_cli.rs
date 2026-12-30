@@ -24,6 +24,7 @@ use crate::agents_kit::hook::{self, Context, Exempt, Served};
 use crate::agents_kit::late;
 use crate::agents_kit::log::{self, Entry};
 use crate::agents_kit::setup::{self, Kind, Scope, Setup};
+use crate::agents_kit::strays;
 use crate::client::{Client, Wait};
 
 pub const USAGE: &str = "usage: drgnx agents hook pre-bash|post-bash|pre-edit|post-edit|pre-monitor|pre-grep|pre-mcp|stop|session-end|session-start|prompt|pre-compact [--kind claude|opencode] [--project DIR] [--record DIR]\n\
@@ -705,13 +706,7 @@ fn records_refusal(
     session: &str,
     files: impl IntoIterator<Item = String>,
 ) -> Option<Done> {
-    let mut actors: Vec<String> = events::agent_pids()
-        .iter()
-        .map(|pid| format!("ext:{kind}:{pid}"))
-        .collect();
-    if !session.is_empty() {
-        actors.push(session.to_owned());
-    }
+    let actors = actors_of(kind, session);
     for file in files {
         if !Path::new(&file)
             .extension()
@@ -883,6 +878,115 @@ fn setting<T: DeserializeOwned>(c: &mut dyn Calls, key: &str, project: &Path) ->
     })
 }
 
+/// What the stop asks the agent to record (`agents.hook-stop-decisions`, and what it learned).
+fn stop_asks(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    state: &Path,
+    project: &Path,
+    session: &str,
+    input: &Value,
+) -> villa::Result<Done> {
+    let listed: Vec<String> = setting(c, "agents.hook-stop-decisions", project)?;
+    let transcript = input["transcript_path"].as_str().unwrap_or_default();
+    if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
+        return Ok(Done::allow());
+    }
+    let text = eitri::fs::read_to_string(b, transcript)?;
+    let counted = |kind: &str| -> (PathBuf, u64) {
+        let stamp = events::stamp_path(state, kind, session);
+        let n = eitri::fs::read_to_string(b, &stamp)
+            .ok()
+            .and_then(|t| t.trim().parse().ok())
+            .unwrap_or(0);
+        (stamp, n)
+    };
+    let (stamp, was) = counted("stop");
+    let (capture_stamp, was_captured) = counted("capture");
+    let decisions = events::stop(input, &text, was).map(|(n, _)| n);
+    let capture = events::capture(input, &text, was_captured);
+    if decisions.is_none() && capture.is_none() {
+        return Ok(Done::allow());
+    }
+    let mut fired = Vec::new();
+    for (path, n, word) in [
+        (&stamp, decisions, "stop-asked"),
+        (&capture_stamp, capture, "capture-asked"),
+    ] {
+        if let Some(n) = n {
+            if let Some(dir) = path.parent() {
+                eitri::fs::create_dir_all(b, dir)?;
+            }
+            eitri::fs::write(b, path, n.to_string())?;
+            fired.push(word.to_owned());
+        }
+    }
+    Ok(Done {
+        rule: fired[0].clone(),
+        fired,
+        out: Some(events::stop_block(decisions.is_some(), capture.is_some())),
+    })
+}
+
+/// The record folders of the repositories of DIRS, as the hub holds the setting; a repository that names none is left out.
+fn record_folders(b: &saman::Blocking, c: &mut dyn Calls, dirs: &[&Path]) -> Vec<strays::Folders> {
+    strays::tops(b, dirs)
+        .into_iter()
+        .filter_map(|top| {
+            let folders: Vec<String> = setting(c, "agents.record-folders", &top).ok()?;
+            (!folders.is_empty()).then_some(strays::Folders { top, folders })
+        })
+        .collect()
+}
+
+/// What a session is told of the md files that a command left in a record folder ([`strays`]); STOP: at the stop. The
+/// hub says which files the agent may not write. With no answer, nothing is told and the next look finds them again.
+fn stray_words(
+    b: &saman::Blocking,
+    c: &mut dyn Calls,
+    kind: &str,
+    session: &str,
+    at: &Path,
+    all: &[strays::Folders],
+    stop: bool,
+) -> Option<String> {
+    let mut was = strays::State::load(b, at)?;
+    let seen = strays::look(b, all);
+    let found = if stop {
+        was.at_stop(&seen)
+    } else {
+        was.after(&seen)
+    };
+    let found = strays::without_git_writes(b, all, was.since(), found);
+    let mut told = Vec::new();
+    if !found.is_empty() {
+        let mirrors = live_mirrors(c).ok()?;
+        for file in found.into_iter().filter(|f| !mirrors.contains(f)) {
+            let asked = json!({"path": file, "actors": actors_of(kind, session)});
+            let answer = c.guard("records/write-refusal", asked).ok()?;
+            if let Some(why) = answer["why"].as_str() {
+                told.push((file, why.to_owned()));
+            }
+        }
+    }
+    let files: Vec<PathBuf> = told.iter().map(|(f, _)| f.clone()).collect();
+    was.took(seen, &files, stop);
+    annall::done(was.save(b, at), "the hook's list of files");
+    (!told.is_empty()).then(|| strays::words(&told))
+}
+
+/// The ids by which the hub knows the agent of KIND that makes a call.
+fn actors_of(kind: &str, session: &str) -> Vec<String> {
+    let mut actors: Vec<String> = events::agent_pids()
+        .iter()
+        .map(|pid| format!("ext:{kind}:{pid}"))
+        .collect();
+    if !session.is_empty() {
+        actors.push(session.to_owned());
+    }
+    actors
+}
+
 /// The mirrors of the hub's records that are not detached (`records/mirrors`).
 fn live_mirrors(c: &mut dyn Calls) -> villa::Result<Vec<PathBuf>> {
     let v = c.guard("records/mirrors", json!({}))?;
@@ -1006,11 +1110,22 @@ fn handle_with(
             let (mut v, mut out) = hook::decide(input, &cx);
             // a write into a folder that holds only records outranks every other verdict on the command
             let mut written = hook::written_files(cmd, cwd, &cx);
+            written.extend(hook::copied_files(cmd, cwd, &cx));
             if v.rule == "deny-edit" {
                 written.extend(v.paths.iter().map(|p| p.to_string_lossy().into_owned()));
             }
             if let Some(done) = records_refusal(c, kind, session, written) {
                 return Ok(done);
+            }
+            // what the record folders hold before the command, so that post-bash sees what any program left there
+            let all = record_folders(b, c, &[Path::new(cwd), project]);
+            if !all.is_empty() && !session.is_empty() {
+                let at = events::stamp_path(&state, "records", session);
+                let background = input["tool_input"]["run_in_background"].as_bool() == Some(true);
+                let since = u64::try_from(now_ms() / 1000).unwrap_or_default();
+                let was = strays::State::load(b, &at);
+                let now = strays::State::before(was, strays::look(b, &all), since, background);
+                annall::done(now.save(b, &at), "the hook's list of files");
             }
             // a refusal stands only for files Hrafn holds: ask about the files the command searches
             if out.is_some() {
@@ -1091,6 +1206,14 @@ fn handle_with(
                     });
             }
             annall::done(events::touch(b, &stamp), "the hook's edit stamp");
+            let all = record_folders(b, c, &[Path::new(cwd), project]);
+            let at = events::stamp_path(&state, "records", session);
+            if !all.is_empty()
+                && let Some(words) = stray_words(b, c, kind, session, &at, &all, false)
+            {
+                done.fired.push("tell-records".into());
+                done.out = Some(json!({"decision": "block", "reason": words}).to_string());
+            }
             Ok(done)
         }
         HookEvent::PreEdit => {
@@ -1267,6 +1390,20 @@ fn handle_with(
                     });
             }
             annall::done(events::touch(b, &stamp), "the hook's edit stamp");
+            // a plan written outside the record folders: a hint, never a refusal
+            if input["tool_input"]["content"]
+                .as_str()
+                .is_some_and(strays::reads_as_plan)
+                && events::edited_path(input).is_some_and(|f| f.ends_with(".md"))
+                && !record_folders(b, c, &[project]).is_empty()
+            {
+                done.fired.push("hint-plan".into());
+                done.out = Some(events::context_output(
+                    "PostToolUse",
+                    "This file reads as a plan. A plan is a record of the hub, not a file: write it with `work \
+                     op=plan_write`, and progress with `work op=note`.",
+                ));
+            }
             Ok(done)
         }
         HookEvent::PreMonitor => {
@@ -1293,45 +1430,27 @@ fn handle_with(
             Ok(Done::of(v, out))
         }
         HookEvent::Stop => {
-            let listed: Vec<String> = setting(c, "agents.hook-stop-decisions", project)?;
-            let transcript = input["transcript_path"].as_str().unwrap_or_default();
-            if session.is_empty() || transcript.is_empty() || !events::stop_asked(input, &listed) {
-                return Ok(Done::allow());
-            }
-            let text = eitri::fs::read_to_string(b, transcript)?;
-            let counted = |kind: &str| -> (PathBuf, u64) {
-                let stamp = events::stamp_path(&state, kind, session);
-                let n = eitri::fs::read_to_string(b, &stamp)
-                    .ok()
-                    .and_then(|t| t.trim().parse().ok())
-                    .unwrap_or(0);
-                (stamp, n)
+            let all = record_folders(b, c, &[Path::new(cwd), project]);
+            let at = events::stamp_path(&state, "records", session);
+            let stray = match all.is_empty() {
+                true => None,
+                false => stray_words(b, c, kind, session, &at, &all, true),
             };
-            let (stamp, was) = counted("stop");
-            let (capture_stamp, was_captured) = counted("capture");
-            let decisions = events::stop(input, &text, was).map(|(n, _)| n);
-            let capture = events::capture(input, &text, was_captured);
-            if decisions.is_none() && capture.is_none() {
-                return Ok(Done::allow());
-            }
-            let mut fired = Vec::new();
-            for (path, n, word) in [
-                (&stamp, decisions, "stop-asked"),
-                (&capture_stamp, capture, "capture-asked"),
-            ] {
-                if let Some(n) = n {
-                    if let Some(dir) = path.parent() {
-                        eitri::fs::create_dir_all(b, dir)?;
-                    }
-                    eitri::fs::write(b, path, n.to_string())?;
-                    fired.push(word.to_owned());
-                }
-            }
-            Ok(Done {
-                rule: fired[0].clone(),
-                fired,
-                out: Some(events::stop_block(decisions.is_some(), capture.is_some())),
-            })
+            let asked = stop_asks(b, c, &state, project, session, input);
+            let Some(words) = stray else {
+                return asked;
+            };
+            let mut done = asked.unwrap_or_else(|_| Done::allow());
+            let reason = done
+                .out
+                .as_deref()
+                .and_then(|o| serde_json::from_str::<Value>(o).ok())
+                .and_then(|v| v["reason"].as_str().map(|asks| format!("{words} {asks}")))
+                .unwrap_or(words);
+            done.rule = "tell-records".into();
+            done.fired.push("tell-records".into());
+            done.out = Some(json!({"decision": "block", "reason": reason}).to_string());
+            Ok(done)
         }
         HookEvent::SessionEnd => {
             let mut done = Done::allow();
@@ -1624,6 +1743,12 @@ pub(crate) fn run_setup(
             (Scope::Project(p), code)
         }
     };
+    if !remove
+        && let Scope::Project(p) = &scope
+        && let Some(note) = records_note(b2, env, p, Duration::from_secs(5))
+    {
+        annall::out_line(&note);
+    }
     let s = Setup {
         kind,
         scope,
@@ -1681,6 +1806,25 @@ pub(crate) fn run_setup(
         }
         Err(e) => fail(&e),
     }
+}
+
+/// The line for the user when the project of DIR keeps records as files and `agents.record-folders` names no folder
+/// (`agents setup` and `doctor` print it); none with no hub to say what the setting is.
+pub fn records_note(
+    b: &saman::Blocking,
+    env: &Env,
+    dir: &Path,
+    within: Duration,
+) -> Option<String> {
+    let top = strays::tops(b, &[dir]).pop()?;
+    let mut c = Client::user(b, env, within).ok()?;
+    let asked = json!({"key": "agents.record-folders", "project": top});
+    let v = c.call("settings/get", asked, within).ok()?;
+    v["value"]
+        .as_array()
+        .is_some_and(Vec::is_empty)
+        .then(|| strays::unguarded(b, &top))
+        .flatten()
 }
 
 /// The repositories inside PROJECT the hub serves, each with its server; none, with a note, when the hub does not

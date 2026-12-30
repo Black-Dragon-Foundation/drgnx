@@ -294,6 +294,203 @@ fn serving(_s: &Sandbox, code: &Path) -> FakeHub {
         .answering("agents/can-answer", json!({"answers": true}))
 }
 
+/// A real repository `records` in the sandbox whose `docs/plans` holds one committed file, and a hub whose setting
+/// names that folder and that refuses every write there.
+fn records_of(b: &saman::Blocking, s: &Sandbox) -> (PathBuf, FakeHub) {
+    let top = s.dir.path().join("records");
+    eitri::fs::create_dir_all(b, top.join("docs/plans")).unwrap();
+    eitri::fs::write(b, top.join("docs/plans/old.md"), "# Old\n").unwrap();
+    in_git(b, &top, &["init", "-q"]);
+    in_git(b, &top, &["add", "-A"]);
+    in_git(b, &top, &["commit", "-q", "-m", "one"]);
+    let hub = serving(s, &top)
+        .answering(
+            "settings/get:agents.record-folders",
+            json!({"value": ["docs/plans"]}),
+        )
+        .answering(
+            "records/write-refusal",
+            json!({"why": "Use `work op=plan_write`."}),
+        );
+    (top, hub)
+}
+
+/// git in DIR; a commit is dated long ago, so that no command of the test made it.
+fn in_git(b: &saman::Blocking, dir: &Path, args: &[&str]) {
+    git_dated(b, dir, Some("2000-01-01T00:00:00"), args);
+}
+
+fn git_dated(b: &saman::Blocking, dir: &Path, committed: Option<&str>, args: &[&str]) {
+    let mut git = stofn::proc::Command::new("git");
+    git.arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args);
+    if let Some(date) = committed {
+        git.env("GIT_COMMITTER_DATE", date);
+    }
+    assert!(git.status(b).unwrap().success(), "git {args:?}");
+}
+
+/// One shell call of the session in TOP: the hook before it, DOES, and the hook after it. What the second one says.
+fn shell_call(
+    b: &saman::Blocking,
+    s: &Sandbox,
+    hub: &mut FakeHub,
+    top: &Path,
+    background: bool,
+    does: impl FnOnce(),
+) -> String {
+    let input = json!({"tool_name": "Bash", "session_id": "s1", "cwd": top,
+        "tool_input": {"command": "python3 make.py", "run_in_background": background}});
+    run(b, s, hub, HookEvent::PreBash, input.clone()).unwrap();
+    does();
+    let d = run(b, s, hub, HookEvent::PostBash, input).unwrap();
+    d.out.unwrap_or_default()
+}
+
+fn at_stop(b: &saman::Blocking, s: &Sandbox, hub: &mut FakeHub, top: &Path) -> String {
+    let input = json!({"session_id": "s1", "cwd": top, "stop_hook_active": false});
+    let d = run(b, s, hub, HookEvent::Stop, input).unwrap();
+    d.out.unwrap_or_default()
+}
+
+// [D] a fake hub
+#[test]
+fn a_file_that_any_program_left_in_a_record_folder_is_told_after_the_command() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let (top, mut hub) = records_of(b, &s);
+        let put = |name: &str, text: &str| {
+            eitri::fs::write(b, top.join("docs/plans").join(name), text).unwrap();
+        };
+        let out = shell_call(b, &s, &mut hub, &top, false, || put("new.md", "x\n"));
+        assert!(out.contains("\"decision\":\"block\""), "{out}");
+        assert!(out.contains("work op=plan_write"), "{out}");
+        assert!(eitri::fs::is_file(b, top.join("docs/plans/new.md")));
+        // the stop tells it once more while it is there, and then no more
+        let out = at_stop(b, &s, &mut hub, &top);
+        assert!(out.contains("work op=plan_write"), "{out}");
+        assert_eq!(at_stop(b, &s, &mut hub, &top), "");
+        // a committed file that the command changed, and one that it wrote and committed at once
+        let out = shell_call(b, &s, &mut hub, &top, false, || {
+            put("old.md", "# Changed\n")
+        });
+        assert!(out.contains("block"), "{out}");
+        let out = shell_call(b, &s, &mut hub, &top, false, || {
+            put("kept.md", "x\n");
+            in_git(b, &top, &["add", "-A"]);
+            git_dated(b, &top, None, &["commit", "-q", "-m", "two"]);
+        });
+        assert!(out.contains("block"), "{out}");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn the_users_editor_the_hubs_copies_and_git_give_no_notice() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let (top, hub) = records_of(b, &s);
+        let mirror = top.join("docs/plans/mirror.md");
+        let mut hub = hub.answering(
+            "records/mirrors",
+            json!({"mirrors": [{"path": mirror, "state": "clean"}]}),
+        );
+        let put = |name: &str| {
+            eitri::fs::write(b, top.join("docs/plans").join(name), "x\n").unwrap();
+        };
+        assert_eq!(shell_call(b, &s, &mut hub, &top, false, || ()), "");
+        // the user's editor, between two commands
+        put("by-hand.md");
+        assert_eq!(shell_call(b, &s, &mut hub, &top, false, || ()), "");
+        assert_eq!(at_stop(b, &s, &mut hub, &top), "");
+        // a copy that the hub writes
+        let out = shell_call(b, &s, &mut hub, &top, false, || put("mirror.md"));
+        assert_eq!(out, "");
+        // a checkout that brings a file
+        in_git(b, &top, &["add", "-A"]);
+        in_git(b, &top, &["commit", "-q", "-m", "two"]);
+        in_git(b, &top, &["rm", "-q", "docs/plans/old.md"]);
+        in_git(b, &top, &["commit", "-q", "-m", "three"]);
+        let out = shell_call(b, &s, &mut hub, &top, false, || {
+            in_git(b, &top, &["checkout", "-q", "HEAD~1"]);
+        });
+        assert_eq!(out, "");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_file_that_a_background_command_writes_late_is_told_at_the_stop() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let (top, mut hub) = records_of(b, &s);
+        assert_eq!(shell_call(b, &s, &mut hub, &top, true, || ()), "");
+        eitri::fs::write(b, top.join("docs/plans/late.md"), "x\n").unwrap();
+        let out = at_stop(b, &s, &mut hub, &top);
+        assert!(out.contains("work op=plan_write"), "{out}");
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_copy_or_a_move_into_a_record_folder_is_refused_before_it_runs() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let (top, mut hub) = records_of(b, &s);
+        for command in [
+            "cp x.md docs/plans/y.md",
+            "mv x.md docs/plans/",
+            "cd docs && install -m 644 ../x.md plans",
+            "ln -t docs/plans x.md",
+            "dd if=x of=docs/plans/z.md",
+        ] {
+            let input = json!({"tool_name": "Bash", "session_id": "s1", "cwd": top,
+                "tool_input": {"command": command}});
+            let d = run(b, &s, &mut hub, HookEvent::PreBash, input).unwrap();
+            assert_eq!(d.rule, "deny-records", "{command}");
+        }
+    })
+    .unwrap();
+}
+
+// [D] a fake hub
+#[test]
+fn a_plan_written_as_a_file_gets_a_hint_and_an_empty_setting_is_named() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let (top, mut hub) = records_of(b, &s);
+        let mut write = |content: &str| {
+            let input = json!({"tool_name": "Write", "session_id": "s1", "cwd": top,
+                "tool_input": {"file_path": s.dir.path().join("notes.md"), "content": content}});
+            let d = handle_with(
+                b,
+                &mut hub,
+                &s.env,
+                HookEvent::PostEdit,
+                "claude",
+                &top,
+                &input,
+            );
+            d.unwrap().out.unwrap_or_default()
+        };
+        assert!(write("# X\n\n### Task 1: do\n").contains("work op=plan_write"));
+        assert!(write("- [ ] a\n- [ ] b\n- [ ] c\n").contains("work op=plan_write"));
+        assert_eq!(write("# Notes\n\n- one\n"), "");
+        let note = strays::unguarded(b, &top).unwrap();
+        assert!(
+            note.contains("agents.record-folders") && note.contains("docs/plans"),
+            "{note}"
+        );
+        assert_eq!(strays::unguarded(b, s.dir.path()), None);
+    })
+    .unwrap();
+}
+
 /// The sandbox's repository with its two files.
 fn repository(b: &saman::Blocking, s: &Sandbox) -> PathBuf {
     let code = s.dir.path().join("code");
