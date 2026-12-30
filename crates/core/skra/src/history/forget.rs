@@ -370,7 +370,8 @@ fn of_journal(records: Vec<Record>, needle: &str) -> (Vec<Entry>, bool) {
         match record {
             Record::Step(s) => entries.push(Entry::Step(s)),
             Record::Event(ev) | Record::Applied(ev) => entries.push(Entry::Other(ev)),
-            Record::Disk(d) => {
+            Record::Disk(record) => {
+                let d = record.disk;
                 let of_edits = |t: &str| has(t.as_bytes(), needle);
                 whole |= d.edits.iter().any(|e| of_edits(&e.del) || of_edits(&e.ins));
                 entries.extend(d.step.map(Entry::Step));

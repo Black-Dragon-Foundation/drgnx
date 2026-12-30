@@ -182,6 +182,26 @@ pub struct Head {
     pub commit: Option<String>,
 }
 
+/// What git did when a document with unsaved text took a text of its file that may be of the branch that git goes to: git
+/// writes the files first, then its index, and `HEAD` last, so `HEAD` may still say the branch before. A restart after a
+/// crash in that time needs it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct GitAtWork {
+    /// git held the lock of its index.
+    pub works: bool,
+    /// The length and the time (seconds and nanoseconds since 1970) of git's index, when the file was not newer than it:
+    /// git may have written the file.
+    pub index: Option<(u64, u64, u32)>,
+}
+
+/// A [`Disk`] as a journal holds it.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct DiskRecord {
+    pub disk: Disk,
+    /// None: `HEAD` said the branch of the text, or the record is of an editor that did not say it.
+    pub git: Option<GitAtWork>,
+}
+
 /// The file of a document has another text, which the document took: what it had before is not needed any more.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Disk {
@@ -281,7 +301,7 @@ pub enum Record {
     Whole(Whole),
     /// The editor's journal only: the document took another text that the file has ([`Disk`]). It is no unsaved text, and
     /// it sets nothing aside.
-    Disk(Box<Disk>),
+    Disk(Box<DiskRecord>),
     /// The editor's journal only: the last record of a segment the writer has left. A reader moves on only at it.
     End,
 }
@@ -491,7 +511,8 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             put_git(out, w.head.as_ref());
             put_var(out, w.time_ms);
         }
-        Record::Disk(d) => {
+        Record::Disk(record) => {
+            let d = &record.disk;
             put_head(out, KIND_DISK);
             put_var(out, d.doc.0);
             put_binding(out, d.path.as_deref());
@@ -504,6 +525,16 @@ pub fn encode(r: &Record, out: &mut Vec<u8>) {
             out.push(u8::from(d.clean));
             put_git(out, d.head.as_ref());
             put_var(out, d.time_ms);
+            // last, and only when there is something to say: a record without it is read as before
+            if let Some(git) = &record.git {
+                out.push(u8::from(git.works));
+                out.push(u8::from(git.index.is_some()));
+                if let Some((len, secs, nanos)) = git.index {
+                    put_var(out, len);
+                    put_var(out, secs);
+                    put_var(out, u64::from(nanos));
+                }
+            }
         }
         Record::End => put_head(out, KIND_END),
     }
@@ -902,20 +933,34 @@ fn decode_body(r: &mut Reader<'_>, kind: u8, red: bool) -> Option<Record> {
             head: r.git()?,
             time_ms: r.var()?,
         })),
-        KIND_DISK => Some(Record::Disk(Box::new(Disk {
-            doc: DocId(r.var()?),
-            path: r.binding()?,
-            step: match r.u8()? {
-                0 => None,
-                1 => Some(decode_step(r)?),
-                _ => return None,
-            },
-            file: r.take(32)?.try_into().ok()?,
-            edits: edits_of(r)?,
-            clean: r.u8()? != 0,
-            head: r.git()?,
-            time_ms: r.var()?,
-        }))),
+        KIND_DISK => {
+            let disk = Disk {
+                doc: DocId(r.var()?),
+                path: r.binding()?,
+                step: match r.u8()? {
+                    0 => None,
+                    1 => Some(decode_step(r)?),
+                    _ => return None,
+                },
+                file: r.take(32)?.try_into().ok()?,
+                edits: edits_of(r)?,
+                clean: r.u8()? != 0,
+                head: r.git()?,
+                time_ms: r.var()?,
+            };
+            let git = if r.i < r.b.len() {
+                let works = r.u8()? != 0;
+                let index = match r.u8()? {
+                    0 => None,
+                    1 => Some((r.var()?, r.var()?, u32::try_from(r.var()?).ok()?)),
+                    _ => return None,
+                };
+                Some(GitAtWork { works, index })
+            } else {
+                None
+            };
+            Some(Record::Disk(Box::new(DiskRecord { disk, git })))
+        }
         KIND_END => Some(Record::End),
         _ => None,
     }

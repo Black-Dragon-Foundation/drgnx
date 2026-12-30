@@ -29,7 +29,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use crate::event::{
-    Disk, DocId, Event, EventId, Head, Op, Record, Whole, WriterId, content_hash, content_hash_of,
+    Disk, DiskRecord, DocId, Event, EventId, GitAtWork, Head, Op, Record, Whole, WriterId,
+    content_hash, content_hash_of,
 };
 use crate::segment::{Segment, Told, Trouble, has_boundary};
 use crate::step::{Step, StepEdit};
@@ -420,17 +421,17 @@ fn read_inner(
                 }
                 // with nothing unsaved the file's new text is what the next events stand on, as after a `Base`; else the
                 // step is one more change of the unsaved text
-                Record::Disk(d) if d.clean => out.marks.push(Mark {
+                Record::Disk(d) if d.disk.clean => out.marks.push(Mark {
                     at: out.events.len(),
                     segment: num,
                     offset: off,
                     what: MarkWhat::Base {
-                        hash: d.file,
-                        path: d.path,
+                        hash: d.disk.file,
+                        path: d.disk.path,
                     },
                 }),
                 Record::Disk(d) => {
-                    for (i, ev) in d.step.iter().flat_map(Step::events).enumerate() {
+                    for (i, ev) in d.disk.step.iter().flat_map(Step::events).enumerate() {
                         out.events.push(ev);
                         out.at.push((num, off + i as u64));
                     }
@@ -752,7 +753,7 @@ impl Journal {
                 _ => (0, Some(ev.id)),
             },
             Record::Step(s) => (bytes(&s.edits), Some(s.last())),
-            Record::Disk(d) => (bytes(&d.edits), d.step.as_ref().map(Step::last)),
+            Record::Disk(d) => (bytes(&d.disk.edits), d.disk.step.as_ref().map(Step::last)),
             _ => (0, None),
         };
         cur.typed = cur.typed.map(|n| n.saturating_add(typed));
@@ -777,12 +778,23 @@ impl Journal {
     /// Queues `d`: the document took another text of the file, `text`. Never waits on the disk. A journal that keeps nothing
     /// of its file's text ([`Keep::Nothing`]) says only the hash of it.
     pub fn append_disk(&self, b: &saman::Blocking, d: Disk, text: TextOf) -> villa::Result<()> {
+        self.append_disk_at_work(b, DiskRecord { disk: d, git: None }, text)
+    }
+
+    /// [`Journal::append_disk`] for a text that git may have written before it said its branch.
+    pub fn append_disk_at_work(
+        &self,
+        b: &saman::Blocking,
+        record: DiskRecord,
+        text: TextOf,
+    ) -> villa::Result<()> {
         let _turn = self.step.enter(b);
-        saman::lock(&self.cur).head.clone_from(&d.head);
+        saman::lock(&self.cur).head.clone_from(&record.disk.head);
         let bare = saman::lock(&self.cur).owed.is_some();
-        if !(bare && d.clean) {
-            return self.queue(b, &Record::Disk(Box::new(d)));
+        if !(bare && record.disk.clean) {
+            return self.queue(b, &Record::Disk(Box::new(record)));
         }
+        let d = record.disk;
         self.put_base(b, d.doc, d.file, d.path.as_deref())?;
         let mut cur = saman::lock(&self.cur);
         cur.last = d.step.as_ref().map(Step::last).or(cur.last);
@@ -1233,7 +1245,7 @@ impl Journal {
                         }
                         Record::Whole(w) => merge_seqs(&mut next, &w.seqs),
                         Record::Disk(d) => {
-                            let last = d.step.as_ref().map(Step::last);
+                            let last = d.disk.step.as_ref().map(Step::last);
                             merge_seqs(&mut next, last.map(|l| (l.writer, l.seq + 1)).as_slice());
                         }
                         Record::Base { .. }
@@ -1433,7 +1445,7 @@ impl Journal {
                     let here = match item?.1 {
                         Record::Event(ev) | Record::Applied(ev) => ev.id == id,
                         Record::Step(s) => in_step(&s),
-                        Record::Disk(d) => d.step.as_ref().is_some_and(in_step),
+                        Record::Disk(d) => d.disk.step.as_ref().is_some_and(in_step),
                         _ => false,
                     };
                     if here {
@@ -1578,7 +1590,7 @@ pub(crate) fn path_in(record: &Record) -> Option<PathBuf> {
     match record {
         Record::Base { path, .. } | Record::Text { path, .. } => path.clone(),
         Record::Whole(w) => w.path.clone(),
-        Record::Disk(d) => d.path.clone(),
+        Record::Disk(d) => d.disk.path.clone(),
         _ => None,
     }
 }
@@ -1793,6 +1805,8 @@ pub struct Taken {
     pub edits: Vec<StepEdit>,
     /// The first event of the step that the document's own text took of it.
     pub step: Option<EventId>,
+    /// git may have written the text before it said its branch.
+    pub git: Option<GitAtWork>,
 }
 
 /// The unsaved text that a journal started again with.
@@ -1922,7 +1936,8 @@ impl Fold {
     }
 
     /// The document took another text of the file.
-    fn disk(&mut self, num: u32, d: Disk) {
+    fn disk(&mut self, num: u32, record: DiskRecord) {
+        let DiskRecord { disk: d, git } = record;
         let first = d.step.as_ref().map(|s| s.first);
         if let Some(step) = d.step {
             self.took(num, step);
@@ -1947,6 +1962,7 @@ impl Fold {
             file: d.file,
             edits: d.edits,
             step: first,
+            git,
         });
     }
 

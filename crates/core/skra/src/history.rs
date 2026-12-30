@@ -230,7 +230,8 @@ impl Committed {
         match record {
             Record::Step(s) => self.pending.push((goes, Entry::Step(s))),
             Record::Event(e) | Record::Applied(e) => self.pending.push((goes, Entry::Other(e))),
-            Record::Disk(d) => {
+            Record::Disk(record) => {
+                let d = record.disk;
                 let branch = name_of(d.head.as_ref());
                 self.pending.push((
                     goes,
