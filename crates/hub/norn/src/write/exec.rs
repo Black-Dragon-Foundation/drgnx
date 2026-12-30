@@ -1,5 +1,5 @@
 //! The exec writer (agent system part 1, Task 4): a job (a command the hub runs for an agent or the user) is an
-//! entity of kind `exec`, id `exec:<prefix>-<5 base36>`, status `running` until [`finish`].  A session or task that
+//! entity of kind `exec`, id `exec:<prefix>-<10 base36>`, status `running` until [`finish`].  A session or task that
 //! waits on it has a `waits_on` link to it (made by the waiter's own writer, checked by [`crate::kinds`]).
 
 use crate::store::{CoordError, WTx};

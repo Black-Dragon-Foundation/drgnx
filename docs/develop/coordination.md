@@ -252,8 +252,9 @@ lease, parts}`, `Conflict {id, ver, changed_since, next}`, `LeaseLost {by, how, 
 lease writes nothing: `op_or_roll_back` keeps its answer aside and rolls the request back, so not even a tx row
 commits, and the caller answers with the kept answer.
 
-- **A tracker task** is an entity of kind `task`, origin `recorded`, id `task:<pp>-<5 base36>` (`pp`: the first two
-  letters of its project's first alias), in its creator's project (a caller without a project makes none, the user
+- **A tracker task** is an entity of kind `task`, origin `recorded`, id `task:<pp>-<10 base36>` (`pp`: the first two
+  letters of its project's first alias; a record made before 0.1.0's ten digits keeps its five, and no code reads
+  the length), in its creator's project (a caller without a project makes none, the user
   included: `tasks/write` passes the project), with `data {labels?, acceptance?, tracker_tools?, lease_end?}`. The
   ops: `create` (optionally under a `parent`), `update` (title, body, priority, acceptance, status), `claim`,
   `heartbeat`, `release`, `handoff`, `reassign`, `split`, `complete`, `link`, `unlink`, `label` and, user only,

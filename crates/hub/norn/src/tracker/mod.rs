@@ -3,7 +3,7 @@
 //! tasks behind the user's grant — and the agents affected get notices (docs/develop/coordination.md, "The
 //! tracker").
 //!
-//! A tracker task is an entity of kind `task`, origin `recorded`, id `task:<prefix>-<5 base36>`, in its project, with
+//! A tracker task is an entity of kind `task`, origin `recorded`, id `task:<prefix>-<10 base36>`, in its project, with
 //! `data {labels?, acceptance?, tracker_tools?, lease_end?}` and no `data.job` (a job's task is `task:JOB#N`, the job
 //! runner's: call 5). Every op is one tx (the caller's) and one `event` of kind `task`; [`op`] runs it, [`ops`] holds
 //! one function per op, [`notices`] says who is told.
@@ -772,7 +772,11 @@ pub(crate) fn writable_task_with(
     Ok(e)
 }
 
-/// A new id `KIND:<prefix>-<5 base36>`: the prefix is the first two letters of PROJECT's first alias (`xx` without
+/// The random digits of a new id: enough that two hubs that never met give no equal id. An older id has five digits
+/// and stays as it is; nothing reads the length.
+const SUFFIX_DIGITS: usize = 10;
+
+/// A new id `KIND:<prefix>-<10 base36>`: the prefix is the first two letters of PROJECT's first alias (`xx` without
 /// one), the suffix random; an id already taken is drawn again.
 pub fn new_id(tx: &Tx<'_>, kind: &str, project: Option<i64>) -> Result<String, WriteError> {
     let slug: Option<String> = match project {
@@ -802,7 +806,7 @@ pub fn new_id(tx: &Tx<'_>, kind: &str, project: Option<i64>) -> Result<String, W
         h.write_i64(tx.id());
         h.write_u32(attempt);
         h.write_u128(nanos);
-        let id = format!("{kind}:{prefix}-{}", base36(h.finish(), 5));
+        let id = format!("{kind}:{prefix}-{}", base36(h.finish(), SUFFIX_DIGITS));
         if entity::by_id(tx.sql(), &id)?.is_none() {
             return Ok(id);
         }
