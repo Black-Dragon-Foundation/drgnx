@@ -394,6 +394,16 @@ async fn a_long_run_of_open_brackets_shows_no_colour_and_asks_no_query(tok) {
     assert_eq!(h.query_work(), 0);
 }
 
+async fn the_heavy_parts_of_a_text_are_not_carried_onto_the_text_read_again(tok) {
+    let b = Buffer::from_bytes("[".repeat(20_000).as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the brackets").await;
+    let again = Buffer::from_bytes("[".repeat(40_000).as_bytes());
+    h.replaced(&again);
+    assert!(h.spans(25_000..29_000).is_empty());
+    assert_eq!(h.query_work(), 0);
+}
+
 async fn a_mistake_in_a_long_json_file_keeps_its_colours(tok) {
     let text = format!("{{\"a\": [{}1, }}]}}\n", "1,".repeat(100_000));
     let b = Buffer::from_bytes(text.as_bytes());

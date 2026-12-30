@@ -195,6 +195,18 @@ run!(
         // the arrow back goes to the groups
         keys(&mut app, b, &["left", "up"]);
         assert_eq!(group(&app), "File");
+        // a command is in the group of its menu
+        for _ in 0..all.len() {
+            if group(&app) != "Agents" {
+                keys(&mut app, b, &["down"]);
+            }
+        }
+        assert_eq!(group(&app), "Agents");
+        let agents = words(&app);
+        assert!(
+            agents.iter().any(|w| *w == "Earlier conversations"),
+            "{agents:?}"
+        );
         keys(&mut app, b, &["escape"]);
         assert_eq!(app.palette_mode(1), None);
         common::type_keys(&mut app, b, 1, "x");

@@ -1497,6 +1497,9 @@ run!(
         common::turn(&mut app, b, 1);
         assert_ne!(app.pane_state(&file), Some("ready"));
         assert!(app.window_rows(1).is_empty());
+        // another file, which the start does not read, is read meanwhile: a read that did not wait had as long
+        shows(b, &rt, &mut app, &at.file("one", "c.txt"));
+        assert_ne!(app.pane_state(&file), Some("ready"));
         gate.release();
         ready(b, &rt, &mut app, &file);
         drop(app);
