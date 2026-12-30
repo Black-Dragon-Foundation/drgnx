@@ -888,7 +888,8 @@ pub fn unpacked(bytes: &[u8]) -> villa::Result<Vec<u8>> {
     Ok(zstd::stream::decode_all(bytes)?)
 }
 
-fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
+/// The entries of the pack at `path`, as they are on the disk.
+pub fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
     let bytes = match eitri::fs::read_capped(b, path, MOST) {
         Ok(bytes) => bytes,
         // removed by the owner since the folder was listed
