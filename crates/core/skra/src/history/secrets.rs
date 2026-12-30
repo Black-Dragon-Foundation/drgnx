@@ -3,8 +3,9 @@
 
 use std::collections::HashSet;
 
-use super::{Entry, MASK, Why};
+use super::{CHANGE_BYTES, Entry, MASK, Why};
 use crate::event::Op;
+use crate::step::Step;
 
 /// The most characters on each side of a change that are looked at for the start of a secret.
 const NEAR: usize = 128;
@@ -14,6 +15,8 @@ const SPAN: usize = 512;
 const PASSED: usize = 4096;
 /// How far after a secret a change still goes on with it, when a part of it was not kept.
 const REACH: usize = 64;
+/// Above this many characters that are followed, those far from every secret and from the last change are forgotten.
+const CELLS: usize = 500_000;
 
 /// A character that a secret without a blank is made of.
 fn part(ch: char) -> bool {
@@ -24,6 +27,7 @@ fn part(ch: char) -> bool {
 type Place = (usize, usize, usize);
 
 /// A character that entries put into the text or took out of it.
+#[derive(Clone, Copy)]
 struct Cell {
     ch: char,
     ins: Option<Place>,
@@ -56,6 +60,13 @@ struct Text {
     at: usize,
     /// Where a secret ended when a change after it was not kept: what is typed there goes on with it.
     goes_on: Option<usize>,
+    /// The characters of the entries that are secrets, of what was put in and of what was taken out.
+    ins: HashSet<Place>,
+    del: HashSet<Place>,
+    /// Above this many cells the next forget comes.
+    next: usize,
+    /// The most cells that were followed at one time.
+    peak: usize,
 }
 
 impl Text {
@@ -102,6 +113,7 @@ impl Text {
     /// The `len` characters at the place go; `took` is what they were.
     fn delete(&mut self, len: usize, took: &str, place: (usize, usize), secret: bool) {
         let mut chars = took.chars();
+        let mut mine = Vec::new();
         let mut k = 0;
         while k < len {
             let next = self.right.pop();
@@ -133,11 +145,24 @@ impl Text {
                 self.cells.len() - 1
             };
             self.left.push(Item::Cell(c));
+            mine.push(c);
             k += 1;
+        }
+        // alone too: what stood beside it can hide the start of a secret
+        self.mark_alone(took, &mine);
+    }
+
+    /// Marks the secrets that `text` holds by itself; `cells` are its characters.
+    fn mark_alone(&mut self, text: &str, cells: &[usize]) {
+        for span in spans_of(text) {
+            for &c in cells.get(span).unwrap_or_default() {
+                self.cells[c].secret = true;
+            }
         }
     }
 
     fn insert(&mut self, put: &str, place: (usize, usize), secret: bool) -> usize {
+        let first = self.cells.len();
         let mut added = 0;
         for (k, ch) in put.chars().enumerate() {
             self.cells.push(Cell {
@@ -150,6 +175,8 @@ impl Text {
             added += 1;
         }
         self.at += added;
+        let mine: Vec<usize> = (first..self.cells.len()).collect();
+        self.mark_alone(put, &mine);
         added
     }
 
@@ -238,22 +265,123 @@ impl Text {
         }
     }
 
-    /// Takes what is marked, and follows nothing of the text any more.
-    fn harvest(&mut self, ins: &mut HashSet<Place>, del: &mut HashSet<Place>) {
+    /// Takes what is marked.
+    fn take_marks(&mut self) {
         for cell in self.cells.iter().filter(|c| c.secret) {
-            ins.extend(cell.ins);
-            del.extend(cell.del);
+            self.ins.extend(cell.ins);
+            self.del.extend(cell.del);
         }
-        *self = Text::default();
+    }
+
+    /// Takes what is marked, and follows nothing of the text any more.
+    fn end(&mut self) {
+        self.take_marks();
+        self.cells.clear();
+        self.left.clear();
+        self.right.clear();
+        self.at = 0;
+        self.goes_on = None;
     }
 
     /// A change that is not kept for its secret: what was followed ends, and the secret that was just typed goes on.
-    fn drop_secret(&mut self, ins: &mut HashSet<Place>, del: &mut HashSet<Place>) {
+    fn drop_secret(&mut self) {
         let (last, _) = self.round(1, 0, false);
         let ends = last.first().is_some_and(|&c| self.cells[c].secret);
         let goes_on = if ends { Some(self.at) } else { self.goes_on };
-        self.harvest(ins, del);
+        self.end();
         self.goes_on = goes_on;
+    }
+
+    /// Keeps only the characters within [`SPAN`] of a masked one, of a start of a pattern and of the last change: of the
+    /// others, those that are in the text become what no entry showed, and those that went are gone.
+    fn forget(&mut self) {
+        self.take_marks();
+        let cursor = self.left.len();
+        let mut all = std::mem::take(&mut self.left);
+        all.extend(std::mem::take(&mut self.right).into_iter().rev());
+        let keep = self.near(&all, cursor);
+        let cells = std::mem::take(&mut self.cells);
+        let mut right = Vec::new();
+        for (i, item) in all.into_iter().enumerate() {
+            let side = if i < cursor {
+                &mut self.left
+            } else {
+                &mut right
+            };
+            let hole = match item {
+                Item::Cell(c) if keep[i] => {
+                    self.cells.push(cells[c]);
+                    side.push(Item::Cell(self.cells.len() - 1));
+                    continue;
+                }
+                Item::Cell(c) if cells[c].gone() => continue,
+                Item::Cell(_) => 1,
+                Item::Hole(n) => n,
+            };
+            match side.last_mut() {
+                Some(Item::Hole(n)) => *n += hole,
+                _ => side.push(Item::Hole(hole)),
+            }
+        }
+        right.reverse();
+        self.right = right;
+    }
+
+    /// Which of `all` are within [`SPAN`] of what a later change can need; the last change is before `all[cursor]`.
+    fn near(&self, all: &[Item], cursor: usize) -> Vec<bool> {
+        let mut anchor = vec![false; all.len()];
+        // the text of now, and what went at one place, each with the place of each character
+        let mut now = (String::new(), Vec::new());
+        let mut gone = (String::new(), Vec::new());
+        let starts = |(text, places): &mut (String, Vec<usize>), anchor: &mut [bool]| {
+            let (mut from, mut chars, mut counted) = (0, 0, 0);
+            while let Some(found) = stig::secret::start(&text[from..]) {
+                let byte = from + found;
+                chars += text[counted..byte].chars().count();
+                counted = byte;
+                anchor[places[chars]] = true;
+                from = byte + 1;
+            }
+            text.clear();
+            places.clear();
+        };
+        for (i, item) in all.iter().enumerate() {
+            let Item::Cell(c) = *item else {
+                starts(&mut now, &mut anchor);
+                starts(&mut gone, &mut anchor);
+                continue;
+            };
+            let cell = &self.cells[c];
+            anchor[i] |= cell.secret;
+            let side = if cell.gone() {
+                &mut gone
+            } else {
+                starts(&mut gone, &mut anchor);
+                &mut now
+            };
+            side.0.push(cell.ch);
+            side.1.push(i);
+        }
+        starts(&mut now, &mut anchor);
+        starts(&mut gone, &mut anchor);
+        for i in [cursor.saturating_sub(1), cursor] {
+            if let Some(a) = anchor.get_mut(i) {
+                *a = true;
+            }
+        }
+        let mut keep = anchor.clone();
+        let mut reach = |i: usize, left: &mut usize| {
+            if anchor[i] {
+                *left = SPAN + 1;
+            }
+            keep[i] |= *left > 0;
+            *left = left.saturating_sub(1);
+        };
+        let mut left = 0;
+        (0..all.len()).for_each(|i| reach(i, &mut left));
+        left = 0;
+        (0..all.len()).rev().for_each(|i| reach(i, &mut left));
+        keep
     }
 
     /// Marks what goes on with the secret before a change that was not kept: `added` characters came at `at`, and
@@ -292,14 +420,34 @@ impl Text {
     ) {
         self.seek(at);
         self.delete(gone, took, place, flags.0);
-        let added = self.insert(put, place, flags.1);
-        self.follow_secret(at, gone, added);
+        // before the new text stands in front of what went
         if gone > 0 {
             self.judge(gone, gone, true, dropped);
         }
+        let added = self.insert(put, place, flags.1);
+        self.follow_secret(at, gone, added);
         // also after a deletion: what stood apart stands together now
         self.judge(added, 0, false, dropped);
+        self.peak = self.peak.max(self.cells.len());
     }
+
+    /// Forgets what is far, when too much is followed; the next time from what is left.
+    fn bound(&mut self, limit: usize) {
+        if self.cells.len() > self.next.max(limit) {
+            self.forget();
+            self.next = self.cells.len() + limit / 8;
+        }
+    }
+}
+
+/// The characters of `text` that are secrets by themselves, as ranges.
+fn spans_of(text: &str) -> Vec<std::ops::Range<usize>> {
+    if stig::secret::start(text).is_none() {
+        return Vec::new();
+    }
+    let chars = |byte: usize| text[..byte].chars().count();
+    let spans = stig::secret::spans(text).into_iter();
+    spans.map(|s| chars(s.start)..chars(s.end)).collect()
 }
 
 /// `text` with [`MASK`] at each character that `places` names; none when it names none.
@@ -313,67 +461,96 @@ fn covered(text: &str, places: &HashSet<Place>, entry: usize, edit: usize) -> Op
         .enumerate()
         .map(|(k, c)| {
             let hit = places.contains(&(entry, edit, k));
-            some |= hit;
+            some |= hit && c != MASK;
             if hit { MASK } else { c }
         })
         .collect();
     some.then_some(out)
 }
 
-/// Writes [`MASK`] over every character of `entries` that is a part of a secret. `dropped`: the entries from this one on
-/// are of a text that holds a secret and are not kept.
-pub(super) fn mask(entries: &mut [Entry], dropped: Option<usize>) {
+/// Writes [`MASK`] over every character of `entries` that is a part of a secret, and says which entry is the first that
+/// it changed. `dropped`: the entries from this one on are of a text that holds a secret and are not kept.
+pub(super) fn mask(entries: &mut [Entry], dropped: Option<usize>) -> Option<usize> {
+    pass(entries, dropped, CELLS).0
+}
+
+/// [`mask`] with `limit` cells before a forget; also the most cells that it followed.
+fn pass(entries: &mut [Entry], dropped: Option<usize>, limit: usize) -> (Option<usize>, usize) {
     let mut text = Text::default();
-    let (mut ins, mut del) = (HashSet::new(), HashSet::new());
     // the hash of the text that the last entry with one says
     let mut known = None;
     for (i, e) in entries.iter().enumerate() {
         let dropped = dropped.is_some_and(|from| i >= from);
         match e {
+            // too large to follow (the owner keeps a gap for it): each of its texts is judged by itself
+            Entry::Step(s) if too_large(s) => {
+                text.end();
+                for (j, e) in s.edits.iter().enumerate() {
+                    let del = spans_of(&e.del).into_iter().flatten();
+                    text.del.extend(del.map(|k| (i, j, k)));
+                    let ins = spans_of(&e.ins).into_iter().flatten();
+                    text.ins.extend(ins.map(|k| (i, j, k)));
+                }
+            }
             Entry::Step(s) => {
                 for (j, e) in s.edits.iter().enumerate() {
                     let gone = (e.del.chars().count(), e.del.as_str());
                     text.change(e.at, gone, &e.ins, (i, j), e.secret, dropped);
+                    text.bound(limit);
                 }
             }
             Entry::Other(ev) => match &ev.op {
                 Op::Insert { pos, text: put, .. } => {
                     text.change(*pos, (0, ""), put, (i, 0), (false, false), dropped);
+                    text.bound(limit);
                 }
                 Op::Delete {
                     pos,
                     len,
                     text: took,
                     ..
-                } => text.change(*pos, (*len, took), "", (i, 0), (false, false), dropped),
+                } => {
+                    text.change(*pos, (*len, took), "", (i, 0), (false, false), dropped);
+                    text.bound(limit);
+                }
                 _ => {}
             },
             Entry::Saved { hash, .. } | Entry::Moved { hash, .. } => known = Some(*hash),
             Entry::Base { hash, .. } => {
                 if known.is_some_and(|k| k != *hash) {
-                    text.harvest(&mut ins, &mut del);
+                    text.end();
                 }
                 known = Some(*hash);
             }
             // a change that was not kept: what follows it is judged alone
             Entry::Gap {
                 why: Why::Secret, ..
-            } => text.drop_secret(&mut ins, &mut del),
-            Entry::Gap { .. } => text.harvest(&mut ins, &mut del),
+            } => text.drop_secret(),
+            Entry::Gap { .. } => text.end(),
         }
     }
-    text.harvest(&mut ins, &mut del);
-    for (i, e) in entries.iter_mut().enumerate() {
+    text.end();
+    let Text { ins, del, peak, .. } = text;
+    let marked = ins.iter().chain(&del).map(|p| p.0).min();
+    let mut changed: Option<usize> = None;
+    for (i, e) in entries
+        .iter_mut()
+        .enumerate()
+        .skip(marked.unwrap_or(usize::MAX))
+    {
+        let mut now = false;
         match e {
             Entry::Step(s) => {
                 for (j, e) in s.edits.iter_mut().enumerate() {
                     if let Some(masked) = covered(&e.del, &del, i, j) {
                         e.del = masked;
                         e.secret.0 = true;
+                        now = true;
                     }
                     if let Some(masked) = covered(&e.ins, &ins, i, j) {
                         e.ins = masked;
                         e.secret.1 = true;
+                        now = true;
                     }
                 }
             }
@@ -381,18 +558,30 @@ pub(super) fn mask(entries: &mut [Entry], dropped: Option<usize>) {
                 Op::Insert { text, .. } => {
                     if let Some(masked) = covered(text, &ins, i, 0) {
                         *text = masked;
+                        now = true;
                     }
                 }
                 Op::Delete { text, .. } => {
                     if let Some(masked) = covered(text, &del, i, 0) {
                         *text = masked;
+                        now = true;
                     }
                 }
                 _ => {}
             },
             _ => {}
         }
+        if now {
+            changed = changed.or(Some(i));
+        }
     }
+    (changed, peak)
+}
+
+/// A step that is not kept for its size.
+pub(super) fn too_large(s: &Step) -> bool {
+    let bytes: usize = s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum();
+    bytes > CHANGE_BYTES
 }
 
 #[cfg(test)]
@@ -400,7 +589,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
-    use crate::step::{Step, StepEdit, StepKind};
+    use crate::step::{StepEdit, StepKind};
     use crate::{DocId, Event, EventId, Version, WriterId};
 
     /// A text and the steps that made it.
@@ -597,64 +786,194 @@ mod tests {
         no_key(&d.masked());
     }
 
+    /// A file that had `text` at the open: no entry shows it.
+    fn opened(text: &str) -> Doc {
+        Doc {
+            chars: text.chars().collect(),
+            entries: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_key_that_a_paste_replaces_is_masked() {
+        let mut d = opened(&format!("k = {}", key()));
+        d.edit(4, 20, "something else");
+        no_key(&d.masked());
+    }
+
+    #[test]
+    fn a_key_on_a_line_that_the_disk_changes_is_masked() {
+        let mut d = opened(&format!("k = {}\n", key()));
+        d.edit(0, d.chars.len(), "k = nothing\n");
+        no_key(&d.masked());
+    }
+
+    #[test]
+    fn a_key_is_masked_after_a_letter_before_it_came_and_went() {
+        let mut d = opened(&format!("k = {}", key()));
+        d.edit(4, 0, "x");
+        d.edit(4, 1, "");
+        d.edit(4, 20, "");
+        no_key(&d.masked());
+    }
+
+    #[test]
+    fn a_key_that_is_pasted_after_a_letter_is_masked() {
+        let mut d = opened("x");
+        d.edit(1, 0, &key());
+        no_key(&d.masked());
+    }
+
+    #[test]
+    fn the_cells_of_a_file_rewritten_many_times_stay_under_the_bound() {
+        let (size, limit) = (50_000, 50_000);
+        let text = |n: usize| {
+            let line = format!("line {} of words\n", n % 10);
+            format!("k = {}\n{}", key(), line.repeat(size / line.len()))
+        };
+        let mut d = opened(&text(0));
+        for n in 1..=100 {
+            d.edit(0, d.chars.len(), &text(n));
+        }
+        let (_, peak) = pass(&mut d.entries, None, limit);
+        // one change takes out a text and puts one in
+        assert!(peak <= limit + 2 * (size + 30), "{peak}");
+        no_key(&d.entries);
+    }
+
     #[derive(Clone, Debug)]
     enum Does {
         Key,
+        Paste(usize),
         Wrong,
         Word(u8),
+        Far(u8),
+        Agent(u8),
         Remove,
+        Replace,
+        ReplacedByAgent,
+        RemoveByLetter,
+        Gap,
     }
 
     fn does() -> impl Strategy<Value = Does> {
         prop_oneof![
             6 => Just(Does::Key),
+            1 => (2usize..8).prop_map(Does::Paste),
             1 => Just(Does::Wrong),
-            3 => any::<u8>().prop_map(Does::Word),
+            2 => any::<u8>().prop_map(Does::Word),
+            1 => any::<u8>().prop_map(Does::Far),
+            1 => any::<u8>().prop_map(Does::Agent),
             1 => Just(Does::Remove),
+            1 => Just(Does::Replace),
+            1 => Just(Does::ReplacedByAgent),
+            1 => Just(Does::RemoveByLetter),
+            1 => Just(Does::Gap),
         ]
     }
 
-    fn word(d: &mut Doc, n: u8) {
+    fn letter(n: u8) -> String {
         let c = if n.is_multiple_of(5) {
             ' '
         } else {
             char::from(b'a' + n % 26)
         };
-        d.edit(d.chars.len(), 0, &c.to_string());
+        c.to_string()
+    }
+
+    impl Doc {
+        fn agent_puts(&mut self, at: usize, text: &str) {
+            self.chars.splice(at..at, text.chars());
+            self.entries.push(other(Op::Insert {
+                doc: DocId(1),
+                pos: at,
+                text: text.into(),
+            }));
+        }
+
+        fn agent_takes(&mut self, at: usize, len: usize) {
+            let text = self.chars.drain(at..at + len).collect();
+            self.entries.push(other(Op::Delete {
+                doc: DocId(1),
+                pos: at,
+                len,
+                text,
+            }));
+        }
+    }
+
+    /// A key at the start of a file, then a line of words and more lines: the key is in the file at the open or comes
+    /// in typed or pasted, and can be replaced or removed.
+    fn story(at_open: bool, does: &[Does]) -> Doc {
+        let key = key();
+        let mut d = opened(&format!("{}\n ", if at_open { key.as_str() } else { "" }));
+        // the characters of the key, or of what replaced it, before the line end
+        let mut head = if at_open { key.len() } else { 0 };
+        let mut left = !at_open;
+        let mut removed = false;
+        d.edit(d.chars.len(), 0, &"ab cd ef gh\n".repeat(120));
+        for does in does {
+            // a start of less than four letters is no start yet: nothing moves far away from it
+            let near = left && head < 4;
+            let whole = !removed && head == key.len();
+            match *does {
+                Does::Key if left && head < key.len() => {
+                    d.edit(head, 0, &key[head..=head]);
+                    head += 1;
+                }
+                Does::Paste(n) if left && head < key.len() => {
+                    let to = (head + n).min(key.len());
+                    d.edit(head, 0, &key[head..to]);
+                    head = to;
+                }
+                Does::Wrong if left && head < key.len() => {
+                    d.edit(head, 0, "7");
+                    d.edit(head, 1, "");
+                }
+                Does::Word(n) => d.edit(head + 2, 0, &letter(n)),
+                Does::Far(n) if !near => d.edit(d.chars.len(), 0, &letter(n)),
+                Does::Agent(n) if !near => d.agent_puts(d.chars.len(), &letter(n)),
+                Does::Remove if !near => d.edit(d.chars.len() - 1, 1, ""),
+                Does::Replace if whole => {
+                    d.edit(0, head, "zz");
+                    (head, left, removed) = (2, false, true);
+                }
+                Does::ReplacedByAgent if whole => {
+                    d.agent_takes(0, head);
+                    d.agent_puts(0, "zz");
+                    (head, left, removed) = (2, false, true);
+                }
+                Does::RemoveByLetter if whole => {
+                    for at in (0..head).rev() {
+                        d.edit(at, 1, "");
+                    }
+                    (head, left, removed) = (0, false, true);
+                }
+                Does::Gap if head == 0 || head == key.len() || removed => {
+                    d.entries.push(Entry::Gap {
+                        time_ms: 0,
+                        why: Why::TooLarge,
+                    });
+                }
+                _ => {}
+            }
+        }
+        if left && head < key.len() {
+            d.edit(head, 0, &key[head..]);
+        }
+        d
     }
 
     proptest! {
-        /// A key among other typing, taken into packs in pieces, with a stop between the writes of two packs.
+        /// A key among other changes, taken into packs in pieces, with a stop between the writes of two packs.
         #[test]
         fn a_planted_key_is_in_nothing_that_is_taken(
+            at_open in any::<bool>(),
             does in prop::collection::vec(does(), 0..60),
             cuts in prop::collection::vec(1usize..12, 1..20),
             stop in 0usize..20,
         ) {
-            let key: Vec<char> = key().chars().collect();
-            let mut d = Doc::default();
-            // the words stand on a line of their own, which starts with a blank
-            d.edit(0, 0, "\n ");
-            let mut typed = 0;
-            for does in does {
-                match does {
-                    Does::Key if typed < key.len() => {
-                        d.edit(typed, 0, &key[typed].to_string());
-                        typed += 1;
-                    }
-                    Does::Wrong if typed < key.len() => {
-                        d.edit(typed, 0, "7");
-                        d.edit(typed, 1, "");
-                    }
-                    Does::Word(n) => word(&mut d, n),
-                    Does::Remove if d.chars.len() > typed + 2 => d.edit(d.chars.len() - 1, 1, ""),
-                    _ => word(&mut d, 1),
-                }
-            }
-            while typed < key.len() {
-                d.edit(typed, 0, &key[typed].to_string());
-                typed += 1;
-            }
+            let d = story(at_open, &does);
             let mut kept: Vec<Entry> = Vec::new();
             let mut rest = d.entries.as_slice();
             for (i, &n) in cuts.iter().chain(std::iter::repeat(&12)).enumerate() {
@@ -675,7 +994,11 @@ mod tests {
                 kept = all;
             }
             no_key(&kept);
-            no_key(&d.masked());
+            let (mut few, mut all) = (d.entries.clone(), d.entries.clone());
+            pass(&mut few, None, 16);
+            pass(&mut all, None, usize::MAX);
+            no_key(&all);
+            prop_assert_eq!(&few, &all);
             // a reader masks what was taken once more
             let mut again = kept.clone();
             mask(&mut again, None);

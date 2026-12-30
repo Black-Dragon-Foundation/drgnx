@@ -931,6 +931,8 @@ fn write_pack(b: &saman::Blocking, path: &Path, entries: &[Entry]) -> villa::Res
 /// How many entries of the packs before the new ones are looked at, at least: a secret that was typed key by key, with
 /// saves between, begins that far back at most.
 const BACK: usize = 512;
+/// The walk back ends also after this many bytes of entries.
+const BACK_BYTES: usize = 8 << 20;
 
 /// Masks the secrets of `new`, which follow `old`; `old` too, when a secret is complete only with `new`. `dropped`:
 /// `new` is of a text that holds a secret and is not kept. A step of `new` that is too large becomes a gap. Whether
@@ -939,25 +941,23 @@ const BACK: usize = 512;
 /// The one place that says what of a history is a secret: the owner asks it for what it writes into the packs, and each
 /// reader for what it reads.
 fn masked(old: Vec<Entry>, new: Vec<Entry>, dropped: bool) -> (bool, Vec<Entry>, Vec<Entry>) {
-    let before = old.clone();
     let at = old.len();
     let mut all = old;
     all.extend(new);
-    secrets::mask(&mut all, dropped.then_some(at));
+    // before the pass: it follows no text of a change that is not kept
     for e in all.iter_mut().skip(at) {
-        let Entry::Step(s) = e else {
-            continue;
-        };
-        let bytes: usize = s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum();
-        if bytes > CHANGE_BYTES {
+        if let Entry::Step(s) = e
+            && secrets::too_large(s)
+        {
             *e = Entry::Gap {
                 time_ms: s.time_ms,
                 why: Why::TooLarge,
             };
         }
     }
+    let changed = secrets::mask(&mut all, dropped.then_some(at));
     let new = all.split_off(at);
-    (all != before, all, new)
+    (changed.is_some_and(|first| first < at), all, new)
 }
 
 struct Owner {
@@ -1173,15 +1173,16 @@ impl Owner {
         let packs = packs_in(b, &folder)?;
         let mut no = packs.last().map_or(1, |(no, _)| *no);
         // the last pack, and as many before it as a secret that was typed key by key can begin in
-        let (mut first, mut count) = (packs.len(), 0);
+        let (mut first, mut count, mut bytes) = (packs.len(), 0, 0);
         let mut read = Vec::new();
-        while first > 0 && count < BACK {
+        while first > 0 && count < BACK && bytes < BACK_BYTES {
             // a pack that does not read whole ends the walk back, and stays as it is
             let Ok((entries, true)) = read_pack(b, &packs[first - 1].1) else {
                 break;
             };
             first -= 1;
             count += entries.len();
+            bytes += entries.iter().map(size_of_entry).sum::<usize>();
             read.push(entries);
         }
         // the changes go into a new pack when the last one is damaged
