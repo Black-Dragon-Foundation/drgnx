@@ -98,9 +98,22 @@ impl Rope {
     /// The first-paint snapshot of a mapped original: pieces are indexed from the start until `rows` complete lines
     /// are resolvable; the rest stays pending until [`Rope::index_rest`].
     pub fn first_paint(orig: Arc<Original>, rows: u32) -> villa::Result<Rope> {
+        Rope::paint_from(orig, 0, rows)
+    }
+
+    /// [`Rope::first_paint`] of the part that starts at the byte FROM, the start of a line. With a FROM above 0 the text
+    /// before it is never there, so the rope stays pending and is only for a look until the whole is read.
+    pub(crate) fn paint_from(orig: Arc<Original>, from: usize, rows: u32) -> villa::Result<Rope> {
         let len = orig.len();
+        let starts =
+            from == 0 || (from < len && orig.read(from - 1..from, |b| b == b"\n".as_slice())?);
+        if !starts {
+            return Err(villa::Error::invalid(
+                "No line of the file starts at this byte.",
+            ));
+        }
         let mut items = Vec::new();
-        let (mut at, mut lines) = (0usize, 0usize);
+        let (mut at, mut lines) = (from, 0usize);
         while at < len && lines <= rows as usize {
             let end = orig.read(at..len.min(at + PIECE + 4), |b| {
                 ceil_boundary(b, PIECE.min(b.len()))
@@ -115,7 +128,7 @@ impl Rope {
             at = end;
         }
         orig.check()?;
-        let pending = (at < len).then_some(at);
+        let pending = (at < len || from > 0).then_some(at);
         Ok(Rope::of(Tree::from_items(items), Some(orig), pending))
     }
 
@@ -123,9 +136,13 @@ impl Rope {
     /// empty row follows it. The bytes from there on are pending. A part with no line end stays as it is (one very long
     /// line). Only before an edit: the entries are then ranges of the original.
     pub(crate) fn end_at_a_line(&mut self) -> villa::Result<()> {
-        let (Some(_), Some(orig)) = (self.pending, self.orig.clone()) else {
+        let (Some(upto), Some(orig)) = (self.pending, self.orig.clone()) else {
             return Ok(());
         };
+        // the end of the file is there
+        if upto >= orig.len() {
+            return Ok(());
+        }
         let mut items = self.tree.items();
         let Some(i) = items.iter().rposition(|item| item.sum.lines > 0) else {
             return Ok(());

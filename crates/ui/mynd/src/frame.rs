@@ -95,6 +95,7 @@ impl Documents {
             .collect();
         for pass in 0..MAX_PASSES {
             self.sync(e);
+            self.start_lists(e, window);
             let mut p = Pass::new(&self.tree, &mut self.lay, e, fonts, cache, &scale);
             p.run(b2, &mine);
             let windows = std::mem::take(&mut p.windows);

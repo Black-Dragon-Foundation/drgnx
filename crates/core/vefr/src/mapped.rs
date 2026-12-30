@@ -32,8 +32,20 @@ impl Buffer {
     /// For a view that only reads, as
     /// [`Buffer::open_mapped_view`].
     pub fn open_mapped_head(b: &saman::Blocking, path: &Path, rows: u32) -> villa::Result<Buffer> {
+        Buffer::open_mapped_part(b, path, 0, rows)
+    }
+
+    /// [`Buffer::open_mapped_head`] of the part that starts at the byte FROM, which must be the start of a line: what a
+    /// view shows of a large file when it opens far from the start. The text before FROM is not in it, so its first line
+    /// is not that of the file.
+    pub fn open_mapped_part(
+        b: &saman::Blocking,
+        path: &Path,
+        from: usize,
+        rows: u32,
+    ) -> villa::Result<Buffer> {
         let orig = Arc::new(Original::open_growing(b, path)?);
-        let mut rope = Rope::first_paint(orig, rows)?;
+        let mut rope = Rope::paint_from(orig, from, rows)?;
         rope.end_at_a_line()?;
         Ok(Buffer::from_rope(rope))
     }

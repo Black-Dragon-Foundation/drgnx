@@ -706,7 +706,7 @@ fields!(Spot { line, col, byte });
 pub struct Explorer {
     pub open: Vec<Path>,
     pub chosen: Option<Path>,
-    /// How far it is scrolled, in logical pixels.
+    /// The row at the top, from 0, and the part of it that is over the top.
     pub scroll: f32,
     pub changed_only: bool,
 }
@@ -780,12 +780,15 @@ pub struct History {
     pub mode: u8,
     /// The rows whose single changes show.
     pub open: Vec<Step>,
+    /// The user's place in the text of the file, which is under it.
+    pub under: Option<Place>,
 }
 fields!(History {
     file,
     chosen,
     mode,
     open,
+    under,
 });
 
 /// A row of the history.

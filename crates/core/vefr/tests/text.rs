@@ -290,6 +290,38 @@ fn the_head_of_a_file_ends_with_a_whole_line() {
     .unwrap();
 }
 
+/// A part of a mapped file starts at the line whose byte is given, and at no other place.
+#[test]
+fn a_part_of_a_file_starts_at_the_byte_of_a_line() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = sb.home().join("lines.txt");
+        let text: String = (0..50_000).map(|i| format!("line {i}\n")).collect();
+        eitri::fs::write(b, &path, &text).expect("write");
+        let from = text.find("line 30000\n").expect("the line");
+        let part = Buffer::open_mapped_part(b, &path, from, 200).expect("the part");
+        let bytes = String::from_utf8(part.rope().to_vec().expect("bytes")).expect("text");
+        assert!(bytes.starts_with("line 30000\nline 30001\n"));
+        assert!(bytes.lines().count() >= 200 && !bytes.ends_with('\n'));
+        assert!(part.rope().is_pending(), "the text before it is missing");
+        // the last lines: all that is there, and still only a part
+        let from = text.find("line 49998\n").expect("the line");
+        let part = Buffer::open_mapped_part(b, &path, from, 200).expect("the end");
+        assert_eq!(
+            part.rope().to_vec().expect("bytes"),
+            b"line 49998\nline 49999\n"
+        );
+        assert!(part.rope().is_pending());
+        for not in [from + 1, text.len(), text.len() + 5] {
+            assert!(
+                Buffer::open_mapped_part(b, &path, not, 200).is_err(),
+                "{not} is the start of no line"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// A view of a file that only reads accepts what is added to it; a shorter file is a changed one.
 #[test]
 fn a_view_of_a_file_that_grows_is_not_stale() {

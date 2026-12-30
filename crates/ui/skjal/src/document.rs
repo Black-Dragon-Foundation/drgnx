@@ -182,6 +182,15 @@ pub struct Document {
     probe: Option<Probe>,
     /// The git head that the text of the file was read or saved at.
     head: Option<Head>,
+    /// Where in the file the text begins: not at its start for a part of a large file.
+    begins: Begins,
+}
+
+/// The place in its file where the text of a document begins.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Begins {
+    pub line: usize,
+    pub byte: u64,
 }
 
 /// The numbers of each writer's events that a document has, as runs of numbers: a writer's events of one document have
@@ -721,6 +730,34 @@ impl Document {
         ))
     }
 
+    /// [`Document::view_head`] of the lines from AT on, for a view that opens far from the start. AT must be the start of a
+    /// line; the caller knows that it is, as the file did not change since the line was counted.
+    pub fn view_part(
+        b: &saman::Blocking,
+        path: &Path,
+        real: &Path,
+        at: Begins,
+        rows: u32,
+    ) -> villa::Result<Document> {
+        let from = usize::try_from(at.byte)
+            .map_err(|_| villa::Error::invalid("The file is not so long."))?;
+        let buffer = Buffer::open_mapped_part(b, real, from, rows)?;
+        buffer.rope().check()?;
+        let mut doc = Document::of_file(path, buffer, Some(ReadOnlyWhy::Mapped), None);
+        doc.begins = at;
+        Ok(doc)
+    }
+
+    /// Where in its file the text begins.
+    pub fn begins(&self) -> Begins {
+        self.begins
+    }
+
+    /// The last event of the text in its journal.
+    pub fn last_event(&self) -> Option<EventId> {
+        self.last_journaled
+    }
+
     /// A read-only document that is the file PATH with the text TEXT: nothing is read (a made-up state of a picture).
     pub fn made(path: &Path, text: &str) -> Document {
         Document::view_bytes(path, text.as_bytes())
@@ -780,6 +817,7 @@ impl Document {
             trouble: None,
             probe: None,
             head: None,
+            begins: Begins::default(),
         }
     }
 

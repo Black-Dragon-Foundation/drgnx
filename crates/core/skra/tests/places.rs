@@ -82,6 +82,10 @@ fn inside(root: &str, first: u64) -> Inside {
             step(What::Commit("abc123".into())),
             step(What::Deleted),
         ],
+        under: match place(7) {
+            Kept::Text(place) => Some(place),
+            _ => None,
+        },
     };
     let extension = Kept::Extension {
         id: "org.example.tree".into(),

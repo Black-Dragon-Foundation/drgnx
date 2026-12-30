@@ -24,6 +24,7 @@ mod motion;
 mod nav;
 mod paste;
 mod picture;
+mod place;
 mod preview;
 mod rows;
 
@@ -85,12 +86,8 @@ pub(crate) struct Pane {
     pub wheel_rest: f32,
     /// What the last good draw stood on: what a text that is read again is found by.
     pub kept: Option<nav::Kept>,
-    /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
-    /// is read. A scroll, a click or another jump ends it.
-    pub target: Option<(usize, usize)>,
-    /// The line that is to be in the view at its next frame: a jump of a view that no frame drew yet, so that nobody knows
-    /// how many rows it has.
-    pub first: Option<usize>,
+    /// Where the view is to be, for what cannot be done yet. A scroll, a click or a jump of the user ends it.
+    pub start: Option<Start>,
     /// The column that Up and Down keep for each cursor, in the order of the cursors, set by the first of them; any other
     /// move and a press end them.
     pub goal: Vec<u32>,
@@ -106,6 +103,21 @@ pub(crate) struct Pane {
     pub through: Option<preview::Through>,
     /// The text is two texts in one, and how its lines are drawn.
     pub looks: Option<std::sync::Arc<picture::Looks>>,
+}
+
+/// Where a view goes when it can.
+#[derive(Clone, Debug)]
+pub(crate) enum Start {
+    /// A jump to a line.
+    Jump {
+        /// The line and column that the text does not reach yet: a part of a huge file shows while its whole is read.
+        to: Option<(usize, usize)>,
+        /// The line that is to be in the view at its next frame: no frame drew the view yet, so nobody knows how many rows
+        /// it has.
+        line: Option<usize>,
+    },
+    /// The place of an earlier time, while only a part of the text is there ([`Documents::start_at`]).
+    Place(Box<skra::places::Place>),
 }
 
 /// What a view's last frame drew, logical px.
@@ -188,6 +200,8 @@ pub(crate) struct Texts {
     pub colour: Option<Highlighting>,
     /// Each document's highlighting, made at its first draw. It follows its buffer's `local_version`.
     pub highlights: HashMap<DocId, Highlighter>,
+    /// What the first parse of a text has until it ends ([`crate::Documents::guard_parse`]).
+    pub guards: HashMap<DocId, Vec<skuggsja::highlight::Guard>>,
     /// The models of closed views, for the next ones: the engine keeps a model for its life.
     pub spare: Vec<Obj<ViewModel>>,
     /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
@@ -219,6 +233,7 @@ impl Texts {
             save_wake: None,
             colour: None,
             highlights: HashMap::new(),
+            guards: HashMap::new(),
             spare: Vec::new(),
             copied: None,
         }
@@ -402,6 +417,21 @@ impl Documents {
         self.text.colour = Some(h);
     }
 
+    /// GUARD is dropped when the first parse of document DOC has ended, or when there is none, or it began already.
+    pub fn guard_parse(&mut self, doc: DocId, guard: skuggsja::highlight::Guard) {
+        if !self.text.highlights.contains_key(&doc) {
+            self.text.guards.entry(doc).or_default().push(guard);
+        }
+    }
+
+    /// The guards of the parses that did not start go: of document DOC, or of all with none.
+    pub fn drop_guards(&mut self, doc: Option<DocId>) {
+        match doc {
+            Some(doc) => drop(self.text.guards.remove(&doc)),
+            None => self.text.guards.clear(),
+        }
+    }
+
     /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they
     /// are there, and the next frame draws them.
     pub fn colours_wait(&self) -> bool {
@@ -423,6 +453,7 @@ impl Documents {
     pub fn close_text(&mut self, doc: DocId) -> Option<Document> {
         let old = self.text.store.remove_doc(doc);
         self.text.highlights.remove(&doc);
+        self.text.guards.remove(&doc);
         let st = self.text.store.state();
         let spare = &mut self.text.spare;
         self.text.panes.retain(|_, p| {
@@ -470,8 +501,7 @@ impl Documents {
                 reveal: None,
                 wheel_rest: 0.0,
                 kept: None,
-                target: None,
-                first: None,
+                start: None,
                 goal: Vec::new(),
                 mark: false,
                 many: many::Many::default(),

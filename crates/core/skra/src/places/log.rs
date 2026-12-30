@@ -157,9 +157,26 @@ impl PlacesLog {
         now: &Whole,
         sync: bool,
     ) -> villa::Result<()> {
-        let full = self.groups > GROUPS_MOST && self.groups > self.whole;
-        let Some(mut file) = self.file.take().filter(|_| !full) else {
+        if self.wants_whole() {
             return self.anew(b, now);
+        }
+        self.append(b, changes, sync)
+    }
+
+    /// Whether the next write must be a new file ([`PlacesLog::anew`]).
+    pub fn wants_whole(&self) -> bool {
+        self.file.is_none() || (self.groups > GROUPS_MOST && self.groups > self.whole)
+    }
+
+    /// [`PlacesLog::write`] behind the groups of the file, which must be there.
+    pub fn append(
+        &mut self,
+        b: &saman::Blocking,
+        changes: &[Change],
+        sync: bool,
+    ) -> villa::Result<()> {
+        let Some(mut file) = self.file.take() else {
+            return Err(villa::Error::internal("The places have no file."));
         };
         let mut bytes = Vec::new();
         frame(&group(changes), &mut bytes);

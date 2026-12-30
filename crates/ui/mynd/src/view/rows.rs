@@ -29,7 +29,7 @@ use super::many::cursors_word;
 use super::nav;
 use super::picture;
 use super::preview;
-use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Texts};
+use super::{Deco, Drawn, Gutter, Pane, Seen, Source, Start, Texts};
 use crate::block::{BlockId, BlockName, Kind};
 use crate::items::{Emit, Placed};
 use crate::layout::LpRect;
@@ -594,6 +594,7 @@ impl Emit<'_> {
             names,
             colour,
             highlights,
+            guards,
             ..
         } = &mut *self.text;
         let (me, names) = (st.me, &*names);
@@ -604,6 +605,9 @@ impl Emit<'_> {
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
         let numbers = gutter_of != Gutter::None;
+        // the text can be a part of a large file, from a later line on: until the whole is there no bar can say where it is
+        let first_number = gutter_of.first() + doc.begins().line;
+        let is_part = doc.begins().line > 0;
         // the gutter is as wide as the look's, or as the last line's number needs; with a closed fold it has a chevron
         let folds = numbers && !view.folds.ranges(buf)?.is_empty();
         let (number_gap, number_least, chevrons) = if folds {
@@ -612,7 +616,7 @@ impl Emit<'_> {
             (NUMBER_GAP, NUMBER_WIDTH, 0.0)
         };
         let gutter = if numbers {
-            let last = buf.lines() + gutter_of.first() - 1;
+            let last = buf.lines() + first_number - 1;
             let digits = last.to_string().len() as f32;
             let number = (digits * cell_px).ceil() as i32 + Lp(number_gap).to_px(s).0;
             let before = Lp(GUTTER_BAR + chevrons).to_px(s).0;
@@ -640,19 +644,27 @@ impl Emit<'_> {
         let hl: &dyn Highlights = match colour {
             Some(c) if doc.language.0 != "text" => {
                 let h = highlights.entry(view.doc).or_insert_with(|| {
-                    Highlighter::start_waking(
+                    let guard = guards.remove(&view.doc);
+                    Highlighter::start_guarded(
                         buf,
                         &doc.language.0,
                         &c.grammars,
                         &c.pool,
                         c.limit,
                         Some(c.wake.clone()),
+                        guard.map(|g| Box::new(g) as skuggsja::highlight::Guard),
                     )
                 });
                 h.sync(buf);
                 h
             }
-            _ => &NoHighlights,
+            _ => {
+                // a text of no language has no parse
+                if doc.language.0 == "text" {
+                    guards.remove(&view.doc);
+                }
+                &NoHighlights
+            }
         };
         // the user's own, the main one first
         let own = view.cursors.get(me, buf).unwrap_or_default();
@@ -673,7 +685,8 @@ impl Emit<'_> {
                 cursor,
             });
         }
-        let thumb = if bar > 0 && total > fit {
+        let bars = bar > 0 && total > fit && !is_part;
+        let thumb = if bars {
             thumb_high(r.h, Lp(THUMB_LEAST).to_px(s).0, fit, total)
         } else {
             0
@@ -689,11 +702,15 @@ impl Emit<'_> {
             height: r.h as f32 / eff,
             thumb: thumb as f32 / eff,
             px: 1.0 / eff,
-            bar_x: (bar > 0 && total > fit).then(|| (r.x + r.w) as f32 / eff),
+            bar_x: bars.then(|| (r.x + r.w) as f32 / eff),
         });
         // the line that the view had to go to before it was drawn: how high it is is known now. The place is set and the
         // rows are drawn from there, so no frame shows another one
-        if let Some(line) = p.first.take() {
+        let line = match &mut p.start {
+            Some(Start::Jump { line, .. }) => line.take(),
+            Some(Start::Place(_)) | None => None,
+        };
+        if let Some(line) = line {
             p.reveal.get_or_insert(view.scroll.left_col);
             let to = p.map.as_ref().and_then(|map| {
                 let (row, top) = (map.row_of_line(line), map.row_of_line(top_line));
@@ -1354,7 +1371,7 @@ impl Emit<'_> {
                 _ if !numbers || !first => None,
                 (_, Some(looks)) => looks.number(line.buffer_line),
                 (Some(t), None) => t.number(text, line.buffer_line),
-                (None, None) => Some(line.buffer_line + gutter_of.first()),
+                (None, None) => Some(line.buffer_line + first_number),
             };
             let number = number.map(|n| n.to_string());
             texts.push((line, row_r, number, first));
@@ -1367,7 +1384,7 @@ impl Emit<'_> {
         };
         // where the cursors are in the whole text, on the scroll bar: one line for those that would be on one another
         let mut marks: Vec<i32> = Vec::new();
-        if bar > 0 && total > fit && own.len() > 1 {
+        if bars && own.len() > 1 {
             let high = Lp(MARK_HIGH).to_px(s).0.max(1);
             for head in &heads {
                 let row = map
@@ -1393,7 +1410,7 @@ impl Emit<'_> {
         };
         // one mark for each block of lines from the disk
         let mut came_marks: Vec<i32> = Vec::new();
-        if bar > 0 && total > fit {
+        if bars {
             let high = Lp(CAME_MARK.1).to_px(s).0.max(1);
             for c in doc.came_some(usize::try_from(r.h / high).unwrap_or(0)) {
                 let rows = rows_now(c.rows);
@@ -1405,7 +1422,7 @@ impl Emit<'_> {
         }
         // one mark for each place of a picture
         let mut look_marks: Vec<(i32, Token)> = Vec::new();
-        if let Some(looks) = looks.as_ref().filter(|_| bar > 0 && total > fit) {
+        if let Some(looks) = looks.as_ref().filter(|_| bars) {
             let high = Lp(picture::MARK_HIGH).to_px(s).0.max(1);
             for (lines, colour) in &looks.marks {
                 let middle = lines.start + lines.len() / 2;
@@ -1493,7 +1510,7 @@ impl Emit<'_> {
                 && line.chars.start == buf.len_chars();
         }
         self.preview_word(b, name, &bands, &at_rows)?;
-        if bar > 0 && total > fit {
+        if bars {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let high = thumb_high(track.h, Lp(THUMB_LEAST).to_px(s).0, fit, total);
             let room = track.h - high;

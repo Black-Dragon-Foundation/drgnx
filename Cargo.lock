@@ -7443,7 +7443,6 @@ dependencies = [
  "skra",
  "stig",
  "stund",
- "toml 0.9.12+spec-1.1.0",
  "vefr",
  "villa",
 ]
