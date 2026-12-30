@@ -216,6 +216,11 @@ waits for its row. The next command of the user, or keys that went to another pa
 meanwhile is kept in the order of the keys (`Draft::early`), goes into the text when it is there, and a send that was pressed
 goes last. No key is dropped and none goes to a file.
 
+When the field goes first (another project opens, or the editor ends), the kept keys go into the draft's journal off the UI
+thread, in the same queue as the reads: after the read that was asked before, and before a later one. A send that was
+pressed is not sent then, and its text stays in the field. At the end of the editor, `App::keep_unsaved` waits for it.
+Each read has a number (`Draft::reads`), so the answer of a read that was asked before is not taken for a new one.
+
 **Earlier conversations** come from two questions: `agents/conversation/list` (drgnx's own) and `agents/history/search` (those
 of Claude Code and Codex). The hub leaves the sessions that drgnx ran out of the second one, so none is there twice. The methods
 are the user's: an agent's call is refused. A delete sends the number that the question named, and the hub refuses it when the

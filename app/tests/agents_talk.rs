@@ -44,6 +44,18 @@ fn typed(t: &mut Bench, os: u64, text: &str) {
     common::type_keys(&mut t.app, b, os, text);
 }
 
+/// The conversation of the agent "a" opens and "early" is typed for its field while the read of its journal waits. The
+/// file IO goes on when the caller waits on what is answered.
+fn typed_before_the_read(t: &mut Bench) -> std::sync::Arc<std::sync::Barrier> {
+    let hold = t.app.hold_io();
+    t.press(1, "agent.focus");
+    t.press(1, "agent.open");
+    t.until("the conversation", |app| app.agents_reads(1));
+    typed(t, 1, "early");
+    assert_eq!(t.app.agents_draft("a"), None, "the journal is not read yet");
+    hold
+}
+
 fn draft(t: &Bench, session: &str) -> String {
     t.app.agents_draft(session).unwrap_or_default()
 }
@@ -232,6 +244,44 @@ fn a_draft_is_there_after_a_restart_and_in_the_other_window(b) {
     let mut t = Bench::over(b, app, stub, rt, dir);
     t.until("the text of before", |app| app.agents_draft("a").as_deref() == Some(all.as_str()));
     assert_eq!(t.app.unsaved_tabs(), Vec::<String>::new());
+    t
+}
+
+// Proves: letters that are typed while the journal of a message is read are in the message after a quit.
+fn letters_typed_before_a_message_is_read_are_kept_over_a_quit(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    let hold = typed_before_the_read(&mut t);
+    hold.wait();
+    t.app.keep_unsaved(b).unwrap();
+    let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
+    let Bench { app, stub, rt, dir, .. } = t;
+    drop(app);
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, WIDE);
+    app.open_now(b, &root).unwrap();
+    let mut t = Bench::over(b, app, stub, rt, dir);
+    t.says("1 running");
+    open(&mut t, 1);
+    t.until("the letters", |app| app.agents_draft("a").as_deref() == Some("early"));
+    t
+}
+
+// Proves: letters that are typed while the journal of a message is read are in the message after the window showed
+// another project, also when the user comes back before the read has answered.
+fn letters_typed_before_a_message_is_read_are_kept_over_another_project(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    let hold = typed_before_the_read(&mut t);
+    let other = t.dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
+    hold.wait();
+    t.app.open_now(b, &other).unwrap();
+    t.app.open_now(b, &root).unwrap();
+    t.says("1 running");
+    open(&mut t, 1);
+    t.until("the letters", |app| app.agents_draft("a").as_deref() == Some("early"));
     t
 }
 

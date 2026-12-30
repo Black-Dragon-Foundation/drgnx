@@ -419,11 +419,13 @@ impl App {
     /// The journals hold on the disk what was typed so far. The run loop calls it before the editor ends. A save that
     /// still runs when the windows went without the user's word ends first, or its time does.
     pub fn keep_unsaved(&mut self, b: &saman::Blocking) -> villa::Result<()> {
+        let early = self.keep_early(b, SAVE_ENDS);
         let docs = self.docs.documents();
         if self.unsaved.closing.is_none() {
             docs.settle_saves_within(&self.notices, SAVE_ENDS);
         }
-        docs.store().sync_journals(b)
+        docs.store().sync_journals(b)?;
+        early
     }
 
     /// The titles of the tabs that say their file is not saved, for a test.
