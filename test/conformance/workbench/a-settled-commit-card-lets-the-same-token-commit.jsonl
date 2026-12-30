@@ -25,6 +25,6 @@
 {"do": "send", "conn": "c", "json": {"id": 11, "method": "cards/settle", "params": {"card": "$c2", "choice": "allow"}}}
 {"do": "expect", "conn": "c", "json": {"id": 11, "result": {"settled": true}}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7", "message": "fix the third line"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files", "src/a.rs", "git commit"]}}]}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files", "git commit"]}}]}}, "within_ms": 20000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[2]]}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(sed -n 3p src/a.rs)\" = THREE && test \"$(git log -1 --format=%s)\" = \"fix the third line\""], "expect_code": 0}

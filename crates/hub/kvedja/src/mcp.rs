@@ -10,8 +10,8 @@
 //!
 //! - **Arguments:** `query` (a question or a name), `scope` (`code` by default, `tests`, `docs`, `all`), `limit` (1 to 50,
 //!   10 by default; a `limit` over an op's maximum gives the maximum, and the answer says so).
-//! - **`worktree`** (every question tool): the absolute path of a worktree `git worktree list` names for the pinned
-//!   root. The question then goes to that worktree, whose view the hub answers from. The `code` tool of an outside agent
+//! - **`worktree`** (every question tool): the folder name or the absolute path of a worktree `git worktree list` names
+//!   for the pinned root. The question then goes to that worktree, whose view the hub answers from. The `code` tool of an outside agent
 //!   also takes the main checkout or a worktree of a project the hub indexes (`search/list`) whose main checkout lies
 //!   inside the agent's folder ([`SearchCtx::home`]); `path` and every other op then resolve against it. Any other path is
 //!   refused, so the agent still cannot ask about another project or read outside its folder.
@@ -24,7 +24,6 @@
 use hefill::handle::Checkout;
 use mimir::Fail;
 use mimir::{ArgsError, BoxFuture, Tool, ToolResult};
-use muninn::search::checkout::{in_repository, place};
 use runstav::methods::search as w;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -32,9 +31,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 mod short;
+mod worktree;
 pub use short::{
     OutlineView, Wanted, fresh_line, render_outline, render_outline_view, render_words,
 };
+pub use worktree::checkout_of_worktree;
+use worktree::{view_root, worktree_ok};
 
 /// The hub methods an MCP tool may call: reading the index, `search/list` and `search/status`, and `search/files` (file
 /// names ranked, answered with no view). Pausing, resuming, stopping and deleting an index are the user's (Hrafn
@@ -219,8 +221,10 @@ pub struct SearchCtx {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
-    #[serde(default)]
     query: Option<String>,
+    /// The short form of `query` with `mode: text`.
+    #[serde(default)]
+    text: Option<String>,
     /// Several words at once, each answered under its own (instead of `query`).
     #[serde(default)]
     any: Option<Vec<String>>,
@@ -335,166 +339,16 @@ impl ToolScope {
 
 /// The `worktree` argument every tool takes, for its schema.
 fn worktree_schema() -> Value {
-    json!({"type": "string", "maxLength": 500, "description": "pass your worktree when you work in one: the absolute path of a worktree `git worktree list` names for this project, or (in `code`) of the main checkout or a worktree of a registered project nested in your folder; the answer is that worktree's, its uncommitted and branch changes over the base"})
+    json!({"type": "string", "maxLength": 500, "description": "pass your worktree when you work in one: its folder name (or absolute path), of a worktree of this project, or (in `code`) of a registered project nested in your folder; the answer is that worktree's"})
 }
 
 /// The `handles` argument of the tools whose rows can carry handles.
 fn handles_schema() -> Value {
     json!({"type": "boolean", "description": "end each row with its handle, for change"})
 }
-/// The shape of a `worktree` argument: an absolute path with no `..` part, 1 to 500 characters. Whether this project
-/// has such a worktree is [`view_root`]'s question.
-fn worktree_ok(w: &Option<String>) -> Result<(), ArgsError> {
-    match w {
-        Some(p)
-            if p.is_empty()
-                || p.len() > 500
-                || !p.starts_with('/')
-                || p.contains('\0')
-                || p.split('/').any(|c| c == "..") =>
-        {
-            Err(arg_err("worktree", WORKTREE_RULE))
-        }
-        _ => Ok(()),
-    }
-}
-
-const WORKTREE_RULE: &str = "an absolute path (no ..) of a worktree that `git worktree list` names for this project, or (for the `code` tool) of the main checkout or a worktree of a registered project inside your folder (the hub indexes it: `code op=index`)";
-
-/// The worktree of PINNED's repository that GIVEN is, by its real name; None when GIVEN is none (another repository, a
-/// plain folder, a subfolder, a folder that is gone). Read from git's files ([`place`]), so a question runs no git;
-/// git's own list is asked only where the files of a repository do not say.
-fn listed_worktree(b: &saman::Blocking, pinned: &Path, given: &Path) -> Option<PathBuf> {
-    let want = eitri::fs::canonicalize(b, given).ok()?;
-    let pinned = eitri::fs::canonicalize(b, pinned).ok()?;
-    if want == pinned {
-        return Some(want);
-    }
-    let found = match (place(b, &want), place(b, &pinned)) {
-        (Some(it), Some(ours)) => {
-            // a main checkout is the pinned repository's own, never another folder that names its git folder
-            it.top == want && it.common == ours.common && (it.main != want || it.main == ours.main)
-        }
-        // a bare repository has no `.git` of its own: its worktrees name it, wherever they are
-        (Some(it), None) if it.common == pinned => it.top == want,
-        (it, ours) => {
-            let unsure = |found: bool, at: &Path| !found && in_repository(b, at);
-            (unsure(it.is_some(), &want) || unsure(ours.is_some(), &pinned))
-                && git_worktrees(b, &pinned).contains(&want)
-        }
-    };
-    found.then_some(want)
-}
-
-/// The main checkout and the worktrees of the repository of AT, as `git worktree list` names them, the main one first;
-/// none when git says nothing of AT.
-fn git_worktrees(b: &saman::Blocking, at: &Path) -> Vec<PathBuf> {
-    let out = stofn::proc::Command::new("git")
-        .arg("-C")
-        .arg(at)
-        .args(["worktree", "list", "--porcelain"])
-        .env("GIT_OPTIONAL_LOCKS", "0")
-        .output(b);
-    let Ok(out) = out else { return Vec::new() };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.strip_prefix("worktree "))
-        .filter_map(|p| eitri::fs::canonicalize(b, p).ok())
-        .collect()
-}
-
-/// The main checkout of the repository that GIVEN is a worktree of, and GIVEN by its real name; None when GIVEN is no
-/// worktree of a repository or its main checkout is not inside HOME.
-fn nested_worktree(b: &saman::Blocking, home: &Path, given: &Path) -> Option<(PathBuf, PathBuf)> {
-    let want = eitri::fs::canonicalize(b, given).ok()?;
-    let home = eitri::fs::canonicalize(b, home).ok()?;
-    let main = match place(b, &want) {
-        Some(found) => (found.top == want).then_some(found.main)?,
-        // the files do not say: the folder's `.git` entry claims a repository, and git is asked in that one only, and
-        // only when it lies inside HOME; never in the folder that is judged
-        None => {
-            let (_, common) = stofn::gitdirs::git_dirs(b, &want)?;
-            let main = match common.parent() {
-                Some(main) if common.ends_with(".git") => main.to_path_buf(),
-                _ => common,
-            };
-            let main = eitri::fs::canonicalize(b, main).ok()?;
-            (main.starts_with(&home) && git_worktrees(b, &main).contains(&want)).then_some(main)?
-        }
-    };
-    main.starts_with(home).then_some((main, want))
-}
-
-/// Whether the hub indexes the project whose main checkout is MAIN (`search/list` names it): asked at each call, never
-/// kept.
-async fn indexed(ctx: &SearchCtx, main: PathBuf) -> Result<bool, Fail> {
-    if let Some(known) = ctx.backend.indexed(&main).await {
-        return Ok(known);
-    }
-    let list = ctx.backend.call("search/list", json!({})).await?;
-    let roots: Vec<PathBuf> = list["roots"]
-        .as_array()
-        .map(|r| {
-            r.iter()
-                .filter_map(|r| r["root"].as_str().map(PathBuf::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    eykt::clock::blocking(move |b| {
-        let Ok(want) = eitri::fs::canonicalize(b, &main) else {
-            return false;
-        };
-        roots
-            .iter()
-            .any(|r| eitri::fs::canonicalize(b, r).is_ok_and(|c| c == want))
-    })
-    .await
-    .map_err(|e| Fail::failed(e.to_string()))
-}
-
-/// The root a tool answers for: the pinned root, or WORKTREE when `git worktree list` of the pinned root names it, or
-/// (the `code` tool: [`SearchCtx::home`]) when it is the main checkout or a worktree of a project the hub indexes whose
-/// main checkout lies inside the agent's folder. This is the one place that says which roots a session may read: an
-/// agent still cannot ask about another project or a folder outside its own. The hub gives a linked worktree's
-/// questions its overlay's view.
-async fn view_root(ctx: &SearchCtx, worktree: Option<&str>) -> Result<PathBuf, Fail> {
-    let Some(w) = worktree else {
-        return Ok(ctx.root.clone());
-    };
-    let (pinned, given) = (ctx.root.clone(), PathBuf::from(w));
-    let own = given.clone();
-    let listed = eykt::clock::blocking(move |b| listed_worktree(b, &pinned, &own))
-        .await
-        .map_err(|e| Fail::failed(e.to_string()))?;
-    if let Some(listed) = listed {
-        return Ok(listed);
-    }
-    if let Some(home) = ctx.home.clone() {
-        let found = eykt::clock::blocking(move |b| nested_worktree(b, &home, &given))
-            .await
-            .map_err(|e| Fail::failed(e.to_string()))?;
-        if let Some((main, worktree)) = found
-            && indexed(ctx, main).await?
-        {
-            return Ok(worktree);
-        }
-    }
-    Err(arg_err("worktree", WORKTREE_RULE).into())
-}
-
-/// The checkout that the `worktree` argument W names for CTX, judged and refused as every `code` question judges it.
-pub async fn checkout_of_worktree(ctx: &SearchCtx, w: &str) -> villa::Result<PathBuf> {
-    worktree_ok(&Some(w.to_owned())).map_err(|e| villa::Error::invalid(e.to_string()))?;
-    view_root(ctx, Some(w))
-        .await
-        .map_err(|e| villa::Error::invalid(e.to_string()))
-}
 
 fn decode(args: &Value) -> Result<Args, ArgsError> {
-    let a: Args = serde_path_to_error::deserialize(args).map_err(|e| {
+    let mut a: Args = serde_path_to_error::deserialize(args).map_err(|e| {
         let path = e.path().to_string();
         ArgsError {
             path: if path == "." {
@@ -505,6 +359,18 @@ fn decode(args: &Value) -> Result<Args, ArgsError> {
             message: e.into_inner().to_string(),
         }
     })?;
+    if let Some(text) = a.text.take() {
+        if a.query.is_some()
+            || a.any.is_some()
+            || !matches!(a.mode, None | Some(w::QueryMode::Text))
+        {
+            return Err(arg_err(
+                "text",
+                "text is query with mode text: give no query, any or other mode",
+            ));
+        }
+        (a.query, a.mode) = (Some(text), Some(w::QueryMode::Text));
+    }
     let text_of_one = |q: &str| !q.trim().is_empty() && q.len() <= 2000;
     match (&a.query, &a.any) {
         (Some(q), None) if text_of_one(q) => {}
@@ -594,7 +460,7 @@ const EXACT_SHOWN: usize = 200;
 /// The tool's text answer of the user's CLI: the exact group first, as `path:line: text` in path and line order, then
 /// the ranked hits.
 pub fn render(a: &w::QueryAnswer) -> String {
-    render_marked(a, None, None, true)
+    render_marked(a, None, None, true, None)
 }
 
 /// What a renderer ends a hit with: the handle of each range that has a hash, for the checkout of the call.
@@ -634,26 +500,34 @@ pub fn notice_line(notice: Option<&str>) -> String {
 /// [`render`] as an agent gets it: short, with each ranked hit ending in its handle, where HASHES has the hash of its
 /// lines.
 pub fn render_at(a: &w::QueryAnswer, marks: Marks<'_>) -> String {
-    render_marked(a, marks, None, false)
+    render_marked(a, marks, None, false, None)
 }
 
 /// The text of [`render_at`]; with LINE_HASHES, each exact line carries the hash of its text, and the window of its
 /// place where HASHES has the line (`path:line@hash: text`), which `change replace` takes as the proof that the line is
-/// the one shown. FULL is the user's answer ([`render`]).
+/// the one shown. FULL is the user's answer ([`render`]). An agent's lines with no hash stand under one line with their
+/// file's path, none for the path NAMED.
 fn render_marked(
     a: &w::QueryAnswer,
     marks: Marks<'_>,
     lines_for: Option<&Checkout>,
     full: bool,
+    named: Option<&str>,
 ) -> String {
     let mut out = if a.hits.is_empty() && a.exact.is_empty() {
         nothing(&a.view, "no results")
     } else {
         caution(&a.view)
     };
+    let mut last = "";
     for e in a.exact.iter().take(EXACT_SHOWN) {
-        let place = exact_place(e, marks, lines_for);
-        out.push_str(&format!("{place}: {}{}\n", e.text, source_mark(e.source)));
+        if full || lines_for.is_some() {
+            let place = exact_place(e, marks, lines_for);
+            out.push_str(&format!("{place}: {}{}\n", e.text, source_mark(e.source)));
+        } else {
+            short::heading(&mut out, &mut last, &e.path, named);
+            out.push_str(&short::hit_row(e));
+        }
     }
     if a.exact.len() > EXACT_SHOWN {
         out.push_str(&format!(
@@ -819,8 +693,14 @@ async fn words_call(ctx: &SearchCtx, a: &Args, root: &Path) -> ToolResult {
         hashes.extend(hashes_for(ctx, lines_for.is_some(), &answer.view, root, ranges).await);
     }
     let marks = lines_for.map(|at| (at, &hashes));
+    let place = |e: &w::ExactHit| exact_place(e, marks, lines_for);
     ToolResult::Ok {
-        text: render_words(&answers, wanted, |e| exact_place(e, marks, lines_for)),
+        text: render_words(
+            &answers,
+            wanted,
+            lines_for.map(|_| &place as &dyn Fn(&w::ExactHit) -> String),
+            a.path.as_deref(),
+        ),
         structured: None,
     }
 }
@@ -846,6 +726,7 @@ impl Tool<SearchCtx> for Search {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "a question, or the name of a function, macro or variable"},
+                "text": {"type": "string", "description": "every exact hit of this: instead of query with mode text"},
                 "any": {"type": "array", "items": {"type": "string", "minLength": 1, "maxLength": 200}, "minItems": 1, "maxItems": 20, "description": "instead of query: several words, each with its own exact matches (mode text, or regex)"},
                 "answer": {"type": "string", "enum": ["lines", "files", "count"], "description": "of the exact matches: the lines (default with any), file:count, or counts alone"},
                 "handles": {"type": "boolean", "description": "end each hit with its handle, and each exact line with the hash that change replace takes"},
@@ -914,7 +795,13 @@ impl Tool<SearchCtx> for Search {
                     let at = ctx.handles.as_ref().filter(|_| handles);
                     let hashes = hashes_for(ctx, handles, &answer.view, &root, ranges).await;
                     ToolResult::Ok {
-                        text: render_marked(&answer, at.map(|at| (at, &hashes)), at, false),
+                        text: render_marked(
+                            &answer,
+                            at.map(|at| (at, &hashes)),
+                            at,
+                            false,
+                            a.path.as_deref(),
+                        ),
                         structured: serde_json::to_value(&answer).ok(),
                     }
                 }
@@ -997,28 +884,42 @@ fn symbols_text(a: &w::SymbolsAnswer, marks: Marks<'_>, full: bool) -> String {
     out
 }
 
-/// A line per definition, its signature below; its doc line is cut unless FULL.
+/// The user's form (FULL): a line per definition, its signature below. An agent's: `path:A-B signature in Owner`, with
+/// no doc line.
 fn symbol_lines(out: &mut String, symbols: &[w::SymbolHit], marks: Marks<'_>, full: bool) {
-    let most = if full { usize::MAX } else { short::DOC_SHOWN };
     for s in symbols {
-        out.push_str(&format!(
-            "{}:{}-{}  {}  {}{}{}{}{}\n",
-            s.path,
-            s.line_start,
-            s.line_end,
-            s.kind,
-            s.name,
-            s.container
-                .as_ref()
-                .map_or(String::new(), |c| format!("  in {c}")),
-            s.doc1
-                .as_ref()
-                .map_or(String::new(), |d| format!("  — {}", short::cut_to(d, most))),
-            source_mark(s.source),
-            handle_tail(marks, &s.path, Some(&s.name), s.line_start, s.line_end)
-        ));
-        if !s.sig.is_empty() {
-            out.push_str(&format!("    {}\n", s.sig));
+        let owner = s.container.as_deref();
+        if full {
+            out.push_str(&format!(
+                "{}:{}-{}  {}  {}{}{}{}\n",
+                s.path,
+                s.line_start,
+                s.line_end,
+                s.kind,
+                s.name,
+                owner.map_or(String::new(), |c| format!("  in {c}")),
+                s.doc1
+                    .as_ref()
+                    .map_or(String::new(), |d| format!("  — {d}")),
+                source_mark(s.source),
+            ));
+            if !s.sig.is_empty() {
+                out.push_str(&format!("    {}\n", s.sig));
+            }
+        } else {
+            let what = match s.sig.is_empty() {
+                true => format!("{} {}", s.kind, s.name),
+                false => s.sig.clone(),
+            };
+            out.push_str(&format!(
+                "{}:{}-{} {what}{}{}{}\n",
+                s.path,
+                s.line_start,
+                s.line_end,
+                owner.map_or(String::new(), |c| format!(" in {c}")),
+                source_mark(s.source),
+                handle_tail(marks, &s.path, Some(&s.name), s.line_start, s.line_end)
+            ));
         }
     }
 }
@@ -1267,7 +1168,7 @@ impl Tool<SearchCtx> for OutlineTool {
             "type": "object",
             "properties": {
                 "path": {"type": "string", "minLength": 1, "maxLength": 500, "description": "a file of this project, relative to its root"},
-                "docs": {"type": "boolean", "description": "add each definition's first doc line; true by default"},
+                "docs": {"type": "boolean", "description": "add each definition's first doc line"},
                 "base": base_schema(),
                 "fresh": {"type": "boolean", "description": "accepted as for read: an outline is always the full one"},
                 "members": {"type": "boolean", "description": "fields, variants and imports as rows of their own"},
@@ -1294,7 +1195,7 @@ impl Tool<SearchCtx> for OutlineTool {
                 Ok(r) => r,
                 Err(e) => return ToolResult::Err(e),
             };
-            let mut params = json!({"root": root, "path": a.path, "docs": a.docs.unwrap_or(true)});
+            let mut params = json!({"root": root, "path": a.path, "docs": a.docs.unwrap_or(false)});
             if let Some(b) = a.base {
                 params["base"] = json!(b);
             }
@@ -1405,7 +1306,12 @@ fn usage_lines(
     if usages.is_empty() {
         out.push_str(&nothing(&fresh.view, "no usages"));
     }
+    let mut last = "";
     for u in usages {
+        if marks.is_none() && !u.text.is_empty() && u.text.len() == u.lines.len() {
+            short::usage_rows(out, &mut last, u, name);
+            continue;
+        }
         let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
         out.push_str(&format!(
             "{}:{}  in {}  ×{}  [lines {}]{}{}\n",
@@ -2723,17 +2629,75 @@ impl Tool<SearchCtx> for Capped {
 #[serde(deny_unknown_fields)]
 struct ReadArgs {
     path: Option<String>,
+    /// Several reads in one call, each a `path` or `path:A-B`.
+    paths: Option<Vec<String>>,
     lines: Option<String>,
     symbol: Option<String>,
     handle: Option<String>,
     fresh: Option<bool>,
     full: Option<bool>,
+    numbers: Option<bool>,
     worktree: Option<String>,
 }
 
+/// The most files and ranges of one `read`.
+const READS: usize = 10;
+
+/// S, `PATH` or `PATH:A-B`, as the path and the lines that it names.
+fn path_and_lines(s: &str) -> (&str, Option<&str>) {
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
+    match s.rsplit_once(':') {
+        Some((path, lines))
+            if lines
+                .split_once('-')
+                .is_some_and(|(a, b)| digits(a) && digits(b)) =>
+        {
+            (path, Some(lines))
+        }
+        _ => (s, None),
+    }
+}
+
+fn read_path_ok(key: &str, path: &str) -> Result<(), ArgsError> {
+    match rel_ok(path) {
+        true => Ok(()),
+        false => Err(arg_err(
+            key,
+            "a file of this project, relative to its root (no leading /, no ..)",
+        )),
+    }
+}
+
+fn read_lines_ok(key: &str, lines: &str) -> Result<(), ArgsError> {
+    let range = lines
+        .split_once('-')
+        .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)));
+    match range.is_some_and(|(s, e)| s >= 1 && e >= s) {
+        true => Ok(()),
+        false => Err(arg_err(key, "A-B: line numbers from 1, A not after B")),
+    }
+}
+
 fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
-    let a: ReadArgs = decode_as(args)?;
+    let mut a: ReadArgs = decode_as(args)?;
     worktree_ok(&a.worktree)?;
+    if let Some(list) = &a.paths {
+        if a.path.is_some() || a.symbol.is_some() || a.lines.is_some() || a.handle.is_some() {
+            return Err(arg_err(
+                "paths",
+                "paths alone: no path, symbol, lines or handle",
+            ));
+        }
+        if !(1..=READS).contains(&list.len()) {
+            return Err(arg_err("paths", "1 to 10 of path or path:A-B"));
+        }
+        for item in list {
+            let (path, lines) = path_and_lines(item);
+            read_path_ok("paths", path)?;
+            lines.map_or(Ok(()), |l| read_lines_ok("paths", l))?;
+        }
+        return Ok(a);
+    }
     if let Some(h) = &a.handle {
         if a.path.is_some() || a.symbol.is_some() || a.lines.is_some() {
             return Err(arg_err(
@@ -2744,18 +2708,19 @@ fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
         if hefill::handle::Handle::parse(h).is_none() {
             return Err(arg_err(
                 "handle",
-                "a handle as an earlier answer gave it (H:path:A-B@hash)",
+                "a handle as an earlier answer gave it (H:path:A-B@hash or path@A-B proof)",
             ));
         }
         return Ok(a);
     }
-    if let Some(p) = &a.path
-        && !rel_ok(p)
+    if a.lines.is_none()
+        && let Some(path) = &a.path
+        && let (file, Some(lines)) = path_and_lines(path)
     {
-        return Err(arg_err(
-            "path",
-            "a file of this project, relative to its root (no leading /, no ..)",
-        ));
+        (a.path, a.lines) = (Some(file.to_owned()), Some(lines.to_owned()));
+    }
+    if let Some(p) = &a.path {
+        read_path_ok("path", p)?;
     }
     if let Some(s) = &a.symbol {
         if a.lines.is_some() {
@@ -2771,12 +2736,7 @@ fn decode_read(args: &Value) -> Result<ReadArgs, ArgsError> {
         return Err(arg_err("path", "give a path, a symbol or a handle"));
     }
     if let Some(l) = &a.lines {
-        let range = l
-            .split_once('-')
-            .and_then(|(s, e)| Some((s.parse::<u32>().ok()?, e.parse::<u32>().ok()?)));
-        if !range.is_some_and(|(s, e)| s >= 1 && e >= s) {
-            return Err(arg_err("lines", "A-B: line numbers from 1, A not after B"));
-        }
+        read_lines_ok("lines", l)?;
     }
     Ok(a)
 }
@@ -2790,20 +2750,24 @@ impl Tool<SearchCtx> for Read {
     }
 
     fn description(&self) -> &'static str {
-        "Read lines of a file, a symbol or a handle. The answer ends with the range's handle. A large range of several \
-         definitions answers folded (signatures, one line for each body, no handle); `full` sends every line."
+        "Read lines of a file (`path: \"src/x.rs:1-20\"`; `paths: [..]` for several), a symbol or a handle: the lines \
+         as the file has them (`numbers` puts a number on each), then `@A-B PROOF`, which change takes as `at: \
+         \"PATH@A-B PROOF\"`. A large range of several definitions answers folded (signatures, one line for each body, \
+         no proof); `full` sends every line."
     }
 
     fn input_schema(&self) -> Value {
         json!({
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "a file, relative to the project"},
+                "path": {"type": "string", "description": "a file, relative to the project, or file:A-B"},
+                "paths": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": READS, "description": "instead of path: several of file or file:A-B"},
                 "lines": {"type": "string", "description": "A-B: the lines of the file (with `path`)"},
                 "symbol": {"type": "string", "description": "a definition's name (with `path` to name its file)"},
                 "handle": {"type": "string", "description": "a handle (H:…) of an earlier answer"},
                 "fresh": {"type": "boolean", "description": "you lost an earlier answer"},
                 "full": {"type": "boolean", "description": "every line, also of a large range"},
+                "numbers": {"type": "boolean", "description": "a number on each line"},
                 "worktree": worktree_schema()
             },
             "additionalProperties": false
@@ -2824,32 +2788,57 @@ impl Tool<SearchCtx> for Read {
                 Ok(r) => r,
                 Err(e) => return ToolResult::Err(e),
             };
-            let params = strip_nulls(json!({
-                "root": root,
-                "session": ctx.session,
-                "path": a.path,
-                "lines": a.lines,
-                "symbol": a.symbol,
-                "handle": a.handle,
-                "fresh": a.fresh,
-                // folded unless every line was asked for
-                "fold": (!a.full.unwrap_or(false)).then_some(true),
-            }));
-            match ctx.backend.call("search/read", params).await {
-                Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {
-                    Ok(answer) => ToolResult::Ok {
-                        // a line of its own, after the lines of the file
-                        text: match answer.notice.as_deref() {
-                            Some(n) => format!("{}\n\n{}", answer.text, notice_line(Some(n))),
-                            None => answer.text,
-                        },
-                        structured: None,
-                    },
-                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
-                },
-                Err(e) => ToolResult::Err(e),
+            let one = |path: Option<&str>, lines: Option<&str>| {
+                strip_nulls(json!({
+                    "root": root,
+                    "session": ctx.session,
+                    "path": path,
+                    "lines": lines,
+                    "symbol": a.symbol,
+                    "handle": a.handle,
+                    "fresh": a.fresh,
+                    // folded unless every line was asked for
+                    "fold": (!a.full.unwrap_or(false)).then_some(true),
+                    "numbers": a.numbers,
+                }))
+            };
+            let Some(list) = &a.paths else {
+                return read_one(ctx, one(a.path.as_deref(), a.lines.as_deref())).await;
+            };
+            // each under its own name; one that is refused says so there and the others are read
+            let mut out = Vec::with_capacity(list.len());
+            for item in list {
+                let (path, lines) = path_and_lines(item);
+                let text = match read_one(ctx, one(Some(path), lines)).await {
+                    ToolResult::Ok { text, .. } => text,
+                    ToolResult::Err(e) => e.to_string(),
+                    other => return other,
+                };
+                out.push(format!("== {item}\n{}", text.trim_end()));
+            }
+            ToolResult::Ok {
+                text: out.join("\n"),
+                structured: None,
             }
         })
+    }
+}
+
+/// The answer of `search/read` with PARAMS, its notice after it.
+async fn read_one(ctx: &SearchCtx, params: Value) -> ToolResult {
+    match ctx.backend.call("search/read", params).await {
+        Ok(v) => match serde_json::from_value::<w::ReadAnswer>(v) {
+            Ok(answer) => ToolResult::Ok {
+                // a line of its own, after the lines of the file
+                text: match answer.notice.as_deref() {
+                    Some(n) => format!("{}\n\n{}", answer.text, notice_line(Some(n))),
+                    None => answer.text,
+                },
+                structured: None,
+            },
+            Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
+        },
+        Err(e) => ToolResult::Err(e),
     }
 }
 

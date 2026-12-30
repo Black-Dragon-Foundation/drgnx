@@ -125,7 +125,7 @@ impl Problem {
     }
 
     /// Whether the text before the change had it too.
-    fn old(&self) -> bool {
+    pub(super) fn old(&self) -> bool {
         matches!(self, Problem::Parse { old: true, .. })
     }
 
@@ -195,9 +195,6 @@ impl Verdict {
             }
         } else {
             by_reason(&mut out, "not checked", &self.not_checked, counted);
-            for part in &self.not_set {
-                out.push_str(&format!("{part}: not set\n"));
-            }
             let what = "not confirmed by the Rust parser";
             by_reason(&mut out, what, &self.unconfirmed, counted);
         }

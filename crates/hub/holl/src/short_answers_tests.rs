@@ -109,6 +109,18 @@ fn read(
     end: u32,
     fold: Option<&[hefill::fold::Def]>,
 ) -> String {
+    read_as(path, text, start, end, fold, false)
+}
+
+/// [`read`], with NUMBERS on each line.
+fn read_as(
+    path: &str,
+    text: &str,
+    start: u32,
+    end: u32,
+    fold: Option<&[hefill::fold::Def]>,
+    numbers: bool,
+) -> String {
     let target = hefill::read::Target {
         path: path.to_owned(),
         symbol: None,
@@ -121,6 +133,7 @@ fn read(
         whole: true,
         at: Some(&main),
         fold,
+        numbers,
     };
     hefill::read::read(&[], &target, text, asked, None, 1, 40)
         .unwrap_or_else(|e| panic!("{e:?}"))
@@ -159,9 +172,7 @@ fn words(table: &mut Table, path: &str, text: &str, word: &str, wanted: kvedja::
         kvedja::mcp::Wanted::Lines => "search lines",
         _ => "search count",
     };
-    let new = kvedja::mcp::render_words(&[(word.to_owned(), answer)], wanted, |e| {
-        format!("{}:{}", e.path, e.line)
-    });
+    let new = kvedja::mcp::render_words(&[(word.to_owned(), answer)], wanted, None, None);
     table.add(kind, &old, &new);
 }
 
@@ -350,7 +361,7 @@ fn the_ranges_that_a_folded_read_names_give_each_line_once() {
         while let Some((from, to)) = queue.pop() {
             reads += 1;
             assert!(reads < 2000, "{path}: the ranges do not end at {from}-{to}");
-            for line in read(path, text, from, to, Some(&defs)).lines() {
+            for line in read_as(path, text, from, to, Some(&defs), true).lines() {
                 if let Some(range) = named(line) {
                     assert_ne!(range, (from, to), "{path}: {line}");
                     queue.push(range);

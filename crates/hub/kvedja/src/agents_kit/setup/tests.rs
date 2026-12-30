@@ -205,3 +205,33 @@ fn claude_gets_a_hook_that_counts_drgnx_calls() {
     assert!(crate::agents_cli::HookEvent::parse("pre-mcp").is_some());
     assert!(CLAUDE_HOOKS.contains(&("PreToolUse", Some("mcp__drgnx__.*"), "pre-mcp")));
 }
+
+/// Every session reads these texts before its first call: each one and their sum have a most, so that a text does not
+/// grow without a look at its cost. The tool schemas have their own (`verk`).
+#[test]
+fn the_texts_that_a_session_starts_with_stay_small() {
+    let skills: usize = TEXTS
+        .iter()
+        .chain(PROCESS)
+        .map(|t| t.name.len() + t.description().len())
+        .sum();
+    let sizes = [
+        (
+            "the server's instructions",
+            mimir::server::INSTRUCTIONS.len(),
+            320,
+        ),
+        ("the block of CLAUDE.md", names_block().len(), 750),
+        (
+            "the hook's start text",
+            crate::agents_kit::events::BOOTSTRAP.len(),
+            340,
+        ),
+        ("the skills' names and descriptions", skills, 3600),
+    ];
+    for (what, size, most) in sizes {
+        assert!(size <= most, "{what}: {size} bytes, at most {most}");
+    }
+    let sum: usize = sizes.iter().map(|(_, size, _)| size).sum();
+    assert!(sum <= 4800, "the start texts: {sum} bytes {sizes:?}");
+}

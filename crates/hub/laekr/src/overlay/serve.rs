@@ -69,6 +69,8 @@ pub struct Call<'a> {
     pub tool: &'a str,
     pub op: &'a str,
     pub args: Value,
+    /// The name of the checkout, for the line of a write of a call that did not name it.
+    pub named: Option<String>,
 }
 
 /// CALL, made by BY.
@@ -80,6 +82,7 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         tool,
         op,
         args,
+        named,
     } = call;
     let Some(key) = session else {
         return refused("a change belongs to a session, and this call has none");
@@ -98,11 +101,18 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         None if tool == "tx" && matches!(op, "status" | "discard") => String::new(),
         None => return refused(format!("{} is on no branch the hub knows", root.display())),
     };
+    let mut args = args;
+    let write = match Write::take(tool, &mut args) {
+        Ok(write) => write,
+        Err(why) => return refused(why),
+    };
     let seat = Seat {
         key,
         root,
         branch,
         checkout,
+        made: Default::default(),
+        token: write.as_ref().and_then(|w| w.token.clone()),
     };
     // a commit that no call runs any more is ended before this one reads the state
     if let Err(e) = svc.overlay_settle(&seat).await {
@@ -113,7 +123,7 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
     let done = match (tool, op) {
         ("change", "edit") => edit(f, &svc, &seat, &args, shared).await,
         ("change", "patch") => patch(f, &svc, &seat, &args).await,
-        ("change", "replace") => replace(f, &svc, &seat, &args, shared).await,
+        ("change", "replace") => replace(f, by, &svc, &seat, &args, shared).await,
         ("change", "rename") => rename(f, &svc, &seat, &args, shared).await,
         ("change", "imports") => imports(f, &svc, &seat, &args).await,
         ("change", "signature") => signature(f, &svc, &seat, &args, shared).await,
@@ -135,7 +145,210 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         ("tx", "status") => status(&svc, &seat).await,
         _ => return refused(format!("{tool} has no op {op}")),
     };
-    done.unwrap_or_else(|e| refused(e.to_string()))
+    let answer = done.unwrap_or_else(|e| refused(e.to_string()));
+    match write {
+        Some(write) if !answer.refused => {
+            write_now(f, by, &svc, &seat, answer, write.message, named).await
+        }
+        _ => answer,
+    }
+}
+
+/// `commit: true` of a `change`: the call checks and writes what it changed, and nothing else.
+struct Write {
+    /// The token of a refusal: the overlay held exactly its texts, so this call may write them with its correction.
+    token: Option<String>,
+    message: Option<String>,
+}
+
+impl Write {
+    /// Takes `commit`, `token` and `message` out of the arguments of TOOL.
+    fn take(tool: &str, args: &mut Value) -> Result<Option<Write>, String> {
+        let Some(args) = args.as_object_mut().filter(|_| tool == "change") else {
+            return Ok(None);
+        };
+        let commit = match args.remove("commit") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => b,
+            Some(_) => return Err("commit: true or false".to_owned()),
+        };
+        let mut text = |key: &str| match args.remove(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s)),
+            Some(_) => Err(format!("{key}: a text")),
+        };
+        let (token, message) = (text("token")?, text("message")?);
+        if !commit && (token.is_some() || message.is_some()) {
+            return Err("token and message go with commit: true".to_owned());
+        }
+        Ok(commit.then_some(Write { token, message }))
+    }
+}
+
+/// ANSWER of a `change` that asked to be written: the check and the commit of exactly the texts that this call left,
+/// by the same two steps as `tx check` and `tx commit`. Where one of them says no before a file is written, the change
+/// stays in the overlay and the answer says why.
+async fn write_now(
+    f: &dyn Host,
+    by: By,
+    svc: &Service,
+    seat: &Seat,
+    mut answer: WorkbenchAnswer,
+    message: Option<String>,
+    named: Option<String>,
+) -> WorkbenchAnswer {
+    // the line of a write starts with its word; no other text of the answer is looked at
+    let in_named = |line: String| match &named {
+        Some(name) => line.replacen("written: ", &format!("written in {name}: "), 1),
+        None => line,
+    };
+    let made = saman::lock(&seat.made).take();
+    let Some(made) = made else {
+        answer
+            .text
+            .push_str("\nnothing to write: the call changed no file");
+        return answer;
+    };
+    match write_made(f, by, svc, seat, &made, message).await {
+        Ok(rest) => match &made.plain {
+            // the call did what it asked: its own words, the other files that went with them, and what the commit said
+            Some(plain) => answer.text = in_named(written_line(plain, &made.also(), &rest)),
+            None => {
+                let paths: Vec<&str> = made.texts.keys().map(String::as_str).collect();
+                answer.text.push('\n');
+                answer
+                    .text
+                    .push_str(&in_named(written_line(&paths.join(", "), &[], &rest)));
+            }
+        },
+        Err((why, written)) => {
+            answer.refused = true;
+            answer.text.push('\n');
+            if !written {
+                answer
+                    .text
+                    .push_str("the change is in your overlay and is NOT written: ");
+            }
+            answer.text.push_str(&why);
+        }
+    }
+    // a token whose check saw other texts lets nothing through: its other files stay where they are, and that is said
+    if seat.token.is_some() && made.allowed.is_empty() {
+        answer.text.push_str(
+            "\nthe token did not fit any more: its check saw other texts, so its other files are not written",
+        );
+    }
+    answer
+}
+
+/// `written: WHAT`, with the files of ALSO that the call did not change itself and REST (the commit, the notices).
+pub(super) fn written_line(what: &str, also: &[&str], rest: &str) -> String {
+    let also = match also {
+        [] => String::new(),
+        files => format!(
+            "; also written, as the check of the token saw them: {}",
+            files.join(", ")
+        ),
+    };
+    format!("written: {what}{also}{rest}")
+}
+
+/// An error of the hub itself does not say whether a file was written: WHY, and how to look.
+pub(super) fn not_known(why: &str) -> String {
+    format!(
+        "{why}\nit is not known if the files are written: compare the disk with your change, then `tx op=status`"
+    )
+}
+/// What the commit of MADE said after its count of files; else why nothing is written, and whether files are or can
+/// be on the disk all the same.
+async fn write_made(
+    f: &dyn Host,
+    by: By,
+    svc: &Service,
+    seat: &Seat,
+    made: &super::Touched,
+    message: Option<String>,
+) -> Result<String, (String, bool)> {
+    let kept = |why: String| (why, false);
+    if let Some(why) = earlier(made) {
+        return Err(kept(why));
+    }
+    let paths: Vec<String> = made.texts.keys().cloned().collect();
+    let verdict = verdict_of(f, svc, seat, Some(paths.clone()))
+        .await
+        .map_err(|e| kept(e.to_string()))?
+        .map_err(kept)?;
+    if let Some(why) = stands(made, &verdict) {
+        return Err(kept(why));
+    }
+    let mut args = serde_json::json!({"token": verdict.token});
+    if let Some(message) = message {
+        args["message"] = serde_json::json!(message);
+    }
+    let (done, written) = commit_of(f, by, svc, seat, &args)
+        .await
+        .map_err(|e| (not_known(&e.to_string()), true))?;
+    if done.refused {
+        return Err((done.text, written));
+    }
+    let mut rest = done
+        .text
+        .strip_prefix(&format!("committed {} files", paths.len()))
+        .unwrap_or("")
+        .to_owned();
+    if !verdict.not_checked.is_empty() || !verdict.unconfirmed.is_empty() {
+        rest.push_str("; not checked");
+    }
+    Ok(rest)
+}
+
+/// Why MADE is not written for what the overlay held before the call: a file of it, but the ones that its token lets it
+/// write, had a change that this call did not make, and no write takes that change with it.
+pub(super) fn earlier(made: &super::Touched) -> Option<String> {
+    let held: Vec<&str> = made
+        .held
+        .iter()
+        .filter(|(path, _)| !made.allowed.contains(*path))
+        .map(|(_, what)| what.as_str())
+        .collect();
+    (!held.is_empty()).then(|| {
+        format!(
+            "your overlay already held a change of {} from an earlier call (it can be of another agent of your \
+             session), and this call's text is in the overlay beside it. When that change is not yours, leave the \
+             draft as it is and wait or ask. `tx op=commit` writes BOTH: `tx op=check args={args}` gives the token \
+             for `tx op=commit` with the same `paths` and `worktree`. `tx op=discard args={args}` drops your change \
+             and also the earlier one in these files",
+            held.join("; "),
+            args = own_files(made.touched.iter(), made),
+        )
+    })
+}
+
+/// The arguments of a `tx` call about FILES of MADE and no other.
+fn own_files<'a>(files: impl Iterator<Item = &'a String>, made: &super::Touched) -> Value {
+    serde_json::json!({"paths": files.collect::<Vec<_>>(), "worktree": made.worktree})
+}
+
+/// Why VERDICT does not let MADE be written: the check saw other texts than the ones that the call left, or it found a
+/// problem that was not there before.
+pub(super) fn stands(made: &super::Touched, verdict: &super::check::Verdict) -> Option<String> {
+    // the check is of the overlay as it is now: another call of the same session can have changed a file since
+    if spor::overlay::overlay_hash(&made.texts) != verdict.token {
+        let paths: Vec<&str> = made.texts.keys().map(String::as_str).collect();
+        return Some(format!(
+            "another call changed {} while this one ran: read it again, then `tx op=check args={}`, and `tx \
+             op=commit` with its token and the same `paths` and `worktree`",
+            paths.join(", "),
+            own_files(made.texts.keys(), made)
+        ));
+    }
+    verdict.problems.iter().any(|p| !p.old()).then(|| {
+        format!(
+            "{}correct it, and send the change with commit: true and token: {}",
+            verdict.text(),
+            verdict.token
+        )
+    })
 }
 
 /// `tx/holds`: whether the file of P is in an overlay of one of the processes of P's agent kind (`ext:KIND:PID[-HASH]`).
@@ -184,6 +397,7 @@ pub async fn wire(
     p: WorkbenchParams,
     checkout: Checkout,
 ) -> Result<WorkbenchAnswer, Error> {
+    let write = (p.commit, p.token.clone(), p.message.clone());
     // the tool's own arguments: the keys that this op takes
     let args = match op {
         "edit" => serde_json::json!({"changes": p.changes.unwrap_or_default()}),
@@ -201,7 +415,7 @@ pub async fn wire(
                     a[key] = serde_json::json!(v);
                 }
             }
-            for (key, value) in [("word", p.word), ("partial", p.partial)] {
+            for (key, value) in [("word", p.word), ("partial", p.partial), ("show", p.show)] {
                 if let Some(v) = value {
                     a[key] = serde_json::json!(v);
                 }
@@ -241,6 +455,18 @@ pub async fn wire(
         "check" | "discard" => serde_json::json!({"paths": p.paths}),
         _ => serde_json::json!({}),
     };
+    let mut args = args;
+    if tool == "change" {
+        let (commit, token, message) = write;
+        if let Some(commit) = commit {
+            args["commit"] = serde_json::json!(commit);
+        }
+        for (key, value) in [("token", token), ("message", message)] {
+            if let Some(value) = value {
+                args[key] = serde_json::json!(value);
+            }
+        }
+    }
     let root = PathBuf::from(&p.root);
     if !root.is_absolute() {
         return Err(
@@ -254,6 +480,7 @@ pub async fn wire(
         tool,
         op,
         args,
+        named: None,
     };
     Ok(serve(f, By::User, call).await)
 }
@@ -265,19 +492,31 @@ async fn check(
     args: &Value,
 ) -> villa::Result<WorkbenchAnswer> {
     let only = paths_of(args)?;
+    Ok(match verdict_of(f, svc, seat, only).await? {
+        Ok(verdict) => ok(verdict.text()),
+        Err(why) => refused(why),
+    })
+}
+
+/// The check of the overlay of SEAT (of the files ONLY of it), or why the door keeps a file of it out.
+async fn verdict_of(
+    f: &dyn Host,
+    svc: &Service,
+    seat: &Seat,
+    only: Option<Vec<String>>,
+) -> villa::Result<Result<super::check::Verdict, String>> {
     let commands = Commands {
         format: f.settings().workbench_format_command(),
         rules: f.settings().workbench_file_rules_command(),
         dir: Some(seat.root.clone()),
     };
     if let Err(why) = door_of_files(f, svc, seat, only.as_deref()).await {
-        return Ok(refused(why));
+        return Ok(Err(why));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
-    let verdict = svc
-        .overlay_check(seat, f.parser_set(), commands, unsaved, only)
-        .await?;
-    Ok(ok(verdict.text()))
+    svc.overlay_check(seat, f.parser_set(), commands, unsaved, only)
+        .await
+        .map(Ok)
 }
 
 async fn discard(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
@@ -331,12 +570,17 @@ fn need_hash(lines: &mut Lines, shared: bool) {
 
 async fn replace(
     f: &dyn Host,
+    by: By,
     svc: &Service,
     seat: &Seat,
     args: &Value,
     shared: bool,
 ) -> villa::Result<WorkbenchAnswer> {
-    let mut replace = super::replace::from_args(args)?;
+    // the user sees each changed line; an agent asks for them with `show`
+    let mut args = args.clone();
+    let asked = args.as_object_mut().and_then(|o| o.remove("show"));
+    let show = by == By::User || asked.and_then(|s| s.as_bool()) == Some(true);
+    let mut replace = super::replace::from_args(&args)?;
     for place in &mut replace.places {
         need_hash(&mut place.lines, shared);
     }
@@ -358,7 +602,22 @@ async fn replace(
     let done = svc
         .overlay_replace(seat, replace, f.parser_set(), seen)
         .await?;
-    Ok(ok(done.text() + &note))
+    if show {
+        return Ok(ok(done.text() + &note));
+    }
+    if done.moved.is_empty()
+        && let Some(made) = saman::lock(&seat.made).as_mut()
+    {
+        let mut plain = format!(
+            "{} matches replaced: {}\n",
+            done.files.values().sum::<usize>(),
+            done.counts()
+        );
+        done.notes(&mut plain);
+        plain.push_str(&note);
+        made.plain = Some(plain.trim_end().to_owned());
+    }
+    Ok(ok(done.counts_text() + &note))
 }
 
 /// What an op of an agent may look at in a worktree.
@@ -535,6 +794,9 @@ async fn patch(
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let (out, changes) = svc.overlay_patch(seat, patch).await?;
+    if let Some(made) = saman::lock(&seat.made).as_mut() {
+        made.plain = plain_of(&out, &seat.checkout);
+    }
     Ok(answer(&changes, out, &unsaved, &seat.checkout))
 }
 
@@ -553,8 +815,62 @@ async fn outcomes(
         return Ok(refused(why));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
+    // unsaved text counts as the file's text, and nothing is written under it
+    if let Some((i, why)) = hefill::apply::on_unsaved(&changes, &unsaved.texts) {
+        return Ok(refused(format!(
+            "nothing of this call is written: correct the refused changes and send the whole call again\n{}. {why}",
+            i + 1
+        )));
+    }
     let out = svc.overlay_edit(seat, changes.clone()).await?;
+    if let Some(made) = saman::lock(&seat.made).as_mut() {
+        made.plain = plain_of(&out, &seat.checkout);
+    }
     Ok(answer(&changes, out, &unsaved, &seat.checkout))
+}
+
+/// The one line of the changes OUT that went in as they were asked: the proof of each new range, `PATH@A-B PROOF`, with
+/// the lines that were replaced where their count is another one; none when one was refused, moved, or has lines that
+/// the agent must see.
+pub(super) fn plain_of(out: &[Outcome], checkout: &Checkout) -> Option<String> {
+    let mut each: Vec<(String, Vec<String>)> = Vec::new();
+    let mut cuts = false;
+    for o in out {
+        let Outcome::In {
+            handle,
+            moved: None,
+            replaced: None,
+            short,
+            was,
+            inside,
+            ..
+        } = o
+        else {
+            return None;
+        };
+        cuts |= inside;
+        let said = match handle.end >= handle.start {
+            true => checkout.short_line(Some(&handle.path), handle, *short),
+            false => handle.path.clone(),
+        };
+        let was = was.map(|(a, b)| match a == b {
+            true => a.to_string(),
+            false => format!("{a}-{b}"),
+        });
+        match each.iter_mut().find(|(proof, _)| *proof == said) {
+            Some((_, all)) => all.extend(was),
+            None => each.push((said, was.into_iter().collect())),
+        }
+    }
+    let each: Vec<String> = each
+        .into_iter()
+        .map(|(proof, was)| match was.is_empty() {
+            true => proof,
+            false => format!("{proof} (was {})", was.join(", ")),
+        })
+        .collect();
+    let note = if cuts { hefill::apply::INSIDE } else { "" };
+    (!each.is_empty()).then(|| format!("{}{note}", each.join(", ")))
 }
 
 /// The answer to CHANGES with their outcomes OUT: all of them went in, or the call is refused and none did.
@@ -575,12 +891,32 @@ fn answer(
             _ => format!("{}. {}", i + 1, o.line(checkout)),
         })
         .collect();
-    let lines = lines.join("\n");
+    let mut lines = lines.join("\n");
     if none {
         refused(format!(
             "nothing of this call is written: correct the refused changes and send the whole call again\n{lines}"
         ))
     } else {
+        // the proof of each range that a text place was in, once, for the next change there
+        let mut proofs: Vec<String> = Vec::new();
+        for o in &out {
+            if let Outcome::In {
+                handle,
+                places: Some(_),
+                short,
+                ..
+            } = o
+            {
+                let proof = checkout.short_line(Some(&handle.path), handle, *short);
+                if !proofs.contains(&proof) {
+                    proofs.push(proof);
+                }
+            }
+        }
+        for proof in proofs {
+            lines.push('\n');
+            lines.push_str(&proof);
+        }
         ok(lines)
     }
 }
@@ -619,6 +955,19 @@ async fn commit(
     seat: &Seat,
     args: &Value,
 ) -> villa::Result<WorkbenchAnswer> {
+    commit_of(f, by, svc, seat, args)
+        .await
+        .map(|(answer, _)| answer)
+}
+
+/// [`commit`], with whether a refusal left files on the disk, or can have left them.
+async fn commit_of(
+    f: &dyn Host,
+    by: By,
+    svc: &Service,
+    seat: &Seat,
+    args: &Value,
+) -> villa::Result<(WorkbenchAnswer, bool)> {
     let Some(token) = args.get("token").and_then(Value::as_str) else {
         return Err(villa::Error::invalid(
             "token: the token that `tx check` gave",
@@ -632,32 +981,35 @@ async fn commit(
     let files = match svc.overlay_token_files(seat, token).await? {
         Ok(files) => files,
         Err(why) => {
-            return not_committed(svc, seat, why).await;
+            return Ok((not_committed(svc, seat, why).await?, false));
         }
     };
     if let Some(mut said) = paths_of(args)? {
         said.sort();
         said.dedup();
         if said != files {
-            return Ok(refused(format!(
-                "nothing is written: this token is of the files {}, and commit writes what check saw; run tx check with these paths",
-                files.join(", ")
-            )));
+            return Ok((
+                refused(format!(
+                    "nothing is written: this token is of the files {}, and commit writes what check saw; run tx check with these paths",
+                    files.join(", ")
+                )),
+                false,
+            ));
         }
     }
     // at the door again (the deny list may have changed), then the user's matrix
     if let Err(why) = door_of_files(f, svc, seat, Some(&files)).await {
-        return Ok(refused(format!("nothing is written: {why}")));
+        return Ok((refused(format!("nothing is written: {why}")), false));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     if by == By::Agent {
         if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
-            return not_committed(svc, seat, why).await;
+            return Ok((not_committed(svc, seat, why).await?, false));
         }
         if let Err(why) =
             super::door::commit(f, &seat.key, &seat.root, &files, message.as_deref(), token).await
         {
-            return Ok(refused(format!("nothing is written: {why}")));
+            return Ok((refused(format!("nothing is written: {why}")), false));
         }
     }
     let git_commit = message.map(|m| (m, f.shell_env().clone()));
@@ -688,32 +1040,34 @@ async fn commit(
                         done.stayed.join(", ")
                     )
                 };
-                ok(format!(
-                    "committed {} files: {}{git}{stayed}{notice}",
-                    done.files.len(),
-                    done.files.join(", ")
-                ))
+                let said = ok(format!(
+                    "committed {} files{git}{stayed}{notice}",
+                    done.files.len()
+                ));
+                (said, true)
             }
             // the files are on the disk: they are reported as an edit, and the answer says that they are not committed
             Err(why @ Refusal::GitFailed { .. }) => {
                 if let Refusal::GitFailed { files, .. } = &why {
                     report_edit(f, seat, files).await;
                 }
-                refused(refusal_words(&why, true, "", &[]))
+                (refused(refusal_words(&why, true, "", &[])), true)
             }
             // the files are or can be on the disk: they are reported as an edit, and the answer names them
             Err(why @ (Refusal::Unsure { .. } | Refusal::NotRecorded { .. })) => {
                 if let Refusal::Unsure { files, .. } | Refusal::NotRecorded { files, .. } = &why {
                     report_edit(f, seat, files).await;
                 }
-                refused(refusal_words(&why, true, "", &[]))
+                (refused(refusal_words(&why, true, "", &[])), true)
             }
             Err(why) => {
                 // the files that were written before another one failed are edits all the same
+                let mut on_disk = false;
                 if let Refusal::NotWritten { written, .. } = &why {
+                    on_disk = !written.is_empty();
                     report_edit(f, seat, written).await;
                 }
-                not_committed(svc, seat, why).await?
+                (not_committed(svc, seat, why).await?, on_disk)
             }
         },
     )
@@ -757,7 +1111,8 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         // the files are or can be on the disk
         Refusal::Unsure { .. } | Refusal::NotRecorded { .. } => {
             return format!(
-                "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`."
+                "{why}. The overlay can still hold these files: compare the disk, then `tx check` or `tx discard`, each \
+                 with `paths` of your own files."
             );
         }
         Refusal::NotWritten { .. } if !still.is_empty() => {
@@ -769,7 +1124,8 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         }
         Refusal::NotWritten { written, .. } if !written.is_empty() => {
             let rest = if kept {
-                "`tx check` again for the files that were not written, which your overlay still holds."
+                "`tx check` again for the files that were not written, which your overlay still holds. Give it `paths`: \
+                 your own files."
             } else {
                 "The overlay is empty."
             };
@@ -783,7 +1139,7 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         Refusal::StaleToken => "",
         Refusal::Running => "Wait for it to end: `tx status` shows when.",
         Refusal::Unsaved { .. } | Refusal::NotKnown { .. } | Refusal::NotWritten { .. } => {
-            "Then `tx check` again."
+            "Then `tx check` again. Give it `paths`: your own files."
         }
     };
     let said = format!("nothing is committed: {why}. Your overlay is kept. {way}");

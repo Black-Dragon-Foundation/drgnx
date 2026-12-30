@@ -402,7 +402,7 @@ fn files_keeps_to_the_pinned_root_and_its_worktrees() {
     assert!(matches!(r, ToolResult::Err(_)), "another folder is refused");
     assert!(saman::lock(&b.seen).is_empty(), "the hub was not asked");
     assert!(checks("files", json!({"query": "x", "worktree": "/p/../q"})).is_err());
-    assert!(checks("files", json!({"query": "x", "worktree": "rel"})).is_err());
+    assert!(checks("files", json!({"query": "x", "worktree": "a/rel"})).is_err());
 }
 
 /// [Doc A §7] Every op of the `code` tool is named in the guide's search page, and each answers with a search tool.
@@ -523,6 +523,44 @@ fn read_names_one_target_and_refuses_the_rest() {
     }
 }
 
+/// `path:A-B` is the path and its lines, `paths` reads several under their own names, and `text` is every exact hit of
+/// a word.
+#[test]
+fn the_short_forms_of_a_call_ask_the_same_as_the_long_ones() {
+    let b = Rec::new(vec![("search/read", json!({"text": "x\n"}))]);
+    drop(run_code(
+        &b,
+        "read",
+        json!({"path": "src/a.rs:3-9"}),
+        true,
+        None,
+    ));
+    let (_, params) = only(&b);
+    assert_eq!(params["path"], json!("src/a.rs"), "{params}");
+    assert_eq!(params["lines"], json!("3-9"), "{params}");
+    let b = Rec::new(vec![("search/read", json!({"text": "x\n"}))]);
+    let both = run_code(
+        &b,
+        "read",
+        json!({"paths": ["a.rs:1-2", "b.rs"]}),
+        true,
+        None,
+    );
+    assert_eq!(text(both), "== a.rs:1-2\nx\n== b.rs\nx");
+    for args in [
+        json!({"paths": []}),
+        json!({"paths": ["../x"]}),
+        json!({"paths": ["a.rs:9-3"]}),
+        json!({"paths": ["a.rs"], "path": "b.rs"}),
+        json!({"path": "a.rs:9-3"}),
+    ] {
+        assert!(checks_code("read", args.clone()).is_err(), "{args}");
+    }
+    assert!(checks("search", json!({"text": "word"})).is_ok());
+    assert!(checks("search", json!({"text": "word", "query": "word"})).is_err());
+    assert!(checks("search", json!({"text": "word", "mode": "regex"})).is_err());
+}
+
 #[test]
 fn a_symbol_hit_ends_with_a_handle_that_read_accepts() {
     let answer = json!({
@@ -542,7 +580,7 @@ fn a_symbol_hit_ends_with_a_handle_that_read_accepts() {
     let first = t.lines().next().unwrap();
     assert_eq!(
         first,
-        "src/widget.rs:2-4  function  make_widget  — Makes a widget.  H:src/widget.rs#make_widget:2-4@0000000007d4"
+        "src/widget.rs:2-4 pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4"
     );
     // the handle is the text form that `read` takes back
     let token = first.rsplit(' ').next().unwrap();
@@ -593,7 +631,9 @@ fn an_outline_entry_a_usage_and_a_ranked_hit_end_with_their_handles() {
         None,
     ));
     assert!(
-        t.contains("\n2-4  function  pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4\n"),
+        t.contains(
+            "\n2-4 pub fn make_widget() -> Widget  H:src/widget.rs#make_widget:2-4@0000000007d4\n"
+        ),
         "{t}"
     );
     let usages = json!({
@@ -684,6 +724,7 @@ fn an_exact_line_of_an_agents_search_carries_the_hash_of_the_line() {
         None,
         Some(&hefill::handle::Checkout::main()),
         false,
+        None,
     );
     assert!(
         t.starts_with("a.rs:1@7692c3: one\nb.rs:2@3fc4cc: two  [overlay]\n"),
@@ -710,7 +751,7 @@ fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
     .unwrap();
     let t = render_at(&query, None);
     assert!(
-        t.starts_with("a.rs:1: one  [overlay]\nb.rs:2: two  [not saved]\nc.rs:3: three\n"),
+        t.starts_with("a.rs\n1:one  [overlay]\nb.rs\n2:two  [not saved]\nc.rs\n3:three\n"),
         "{t}"
     );
     let symbols: w::SymbolsAnswer = serde_json::from_value(json!({
@@ -721,7 +762,7 @@ fn an_answer_marks_the_lines_of_a_text_that_is_not_the_disk() {
     }))
     .unwrap();
     let t = render_symbols_at(&symbols, None);
-    assert!(t.contains("a.rs:1-2  function  f  [overlay]\n"), "{t}");
+    assert!(t.contains("a.rs:1-2 fn f()  [overlay]\n"), "{t}");
     let outline: w::OutlineAnswer = serde_json::from_value(json!({
         "path": "b.rs", "lang": "rust", "entries": [], "source": "unsaved",
         "fresh": {"files_pending": 0, "view": view()}
@@ -852,10 +893,10 @@ fn status_and_why_take_a_worktree() {
         assert!(checks(tool, args.clone()).is_ok(), "{tool}: {args}");
     }
     for (tool, args) in [
-        ("index_status", json!({"worktree": "p-wt"})),
+        ("index_status", json!({"worktree": "p/wt"})),
         ("index_status", json!({"worktree": "/p/../x"})),
         ("index_status", json!({"other": 1})),
-        ("why", json!({"path": "a.rs", "worktree": "rel"})),
+        ("why", json!({"path": "a.rs", "worktree": "a/rel"})),
     ] {
         assert!(checks(tool, args.clone()).is_err(), "{tool}: {args}");
     }
@@ -1484,7 +1525,7 @@ fn an_outline_counts_the_fields_in_the_row_of_their_type() {
     ]);
     assert_eq!(
         render_outline_at(&answer, None),
-        "src/a.rs (rust)\n3-3  struct  pub struct Frame (2 fields)\n7-7  enum  enum Kind (1 variant)\n\
+        "src/a.rs (rust)\n3 pub struct Frame (2 fields)\n7 enum Kind (1 variant)\n\
          and 1 use (`members: true` lists them)\n"
     );
     let all = OutlineView {
@@ -1492,8 +1533,8 @@ fn an_outline_counts_the_fields_in_the_row_of_their_type() {
         within: None,
     };
     let t = render_outline_view(&answer, None, all);
-    assert!(t.contains("\n  4-4  field  a: u8\n"), "{t}");
-    assert!(t.contains("1-1  use  use std::fmt;\n"), "{t}");
+    assert!(t.contains("\n 4 field a: u8\n"), "{t}");
+    assert!(t.contains("\n1 use std::fmt;\n"), "{t}");
 }
 
 /// The doc line of a row is cut, and a long outline counts what is inside its impls; `within` opens one.
@@ -1507,7 +1548,7 @@ fn a_long_outline_closes_its_impls_and_within_opens_one() {
     );
     let answer = outline_of(entries);
     let t = render_outline_at(&answer, None);
-    assert!(t.contains("\n2-2  impl  impl Frame (200 methods)\n"), "{t}");
+    assert!(t.contains("\n2 impl Frame (200 methods)\n"), "{t}");
     assert!(!t.contains("fn m7()"), "{t}");
     assert!(t.contains("`within: \"Frame\"` opens one"), "{t}");
     let doc = t.lines().nth(1).unwrap().split("  — ").nth(1).unwrap();
@@ -1542,7 +1583,7 @@ fn rows_have_no_handles_until_they_are_asked_for() {
         true,
         None,
     ));
-    assert_eq!(t, "src/a.rs (rust)\n2-2  function  fn f()\n");
+    assert_eq!(t, "src/a.rs (rust)\n2 fn f()\n");
     assert!(saman::lock(&b.asked).is_empty());
 }
 
@@ -1574,21 +1615,25 @@ fn a_search_for_words_answers_lines_files_or_counts() {
         ),
         ("beta".to_owned(), answer(Vec::new())),
     ];
-    let place = |e: &w::ExactHit| format!("{}:{}", e.path, e.line);
     assert_eq!(
-        render_words(&words, Wanted::Lines, place),
-        "== alpha\na.rs:1: x\na.rs:4: x\nb.rs:2: x\n== beta\nno results\n"
+        render_words(&words, Wanted::Lines, None, None),
+        "== alpha\na.rs\n1:x\n4:x\nb.rs\n2:x\n== beta\nno results\n"
+    );
+    // the path that the call named has no line of its own
+    assert_eq!(
+        render_words(&words[..1], Wanted::Lines, None, Some("a.rs")),
+        "1:x\n4:x\nb.rs\n2:x\n"
     );
     assert_eq!(
-        render_words(&words, Wanted::Files, place),
+        render_words(&words, Wanted::Files, None, None),
         "== alpha\na.rs:2\nb.rs:1\n== beta\nno results\n"
     );
     assert_eq!(
-        render_words(&words, Wanted::Count, place),
+        render_words(&words, Wanted::Count, None, None),
         "alpha: 3 lines in 2 files\nbeta: 0 lines in 0 files\n"
     );
     assert_eq!(
-        render_words(&words[..1], Wanted::Count, place),
+        render_words(&words[..1], Wanted::Count, None, None),
         "3 lines in 2 files\n"
     );
 }
@@ -1607,7 +1652,6 @@ fn a_search_for_words_says_what_it_does_not_show() {
         }))
         .unwrap()
     };
-    let place = |e: &w::ExactHit| format!("{}:{}", e.path, e.line);
     let mut unsaved = exact("a.rs", 1);
     unsaved["source"] = json!("unsaved");
     let words = [(
@@ -1615,26 +1659,26 @@ fn a_search_for_words_says_what_it_does_not_show() {
         answer(vec![unsaved, exact("b.rs", 2)], true, json!([])),
     )];
     assert_eq!(
-        render_words(&words, Wanted::Files, place),
+        render_words(&words, Wanted::Files, None, None),
         "a.rs:1  [not saved]\nb.rs:1\n"
     );
     assert_eq!(
-        render_words(&words, Wanted::Count, place),
+        render_words(&words, Wanted::Count, None, None),
         "2 lines in 2 files  [not saved]\n"
     );
     // nothing found in an index that is not complete is not a count of none
     let lags = json!([{"why": "base-pass", "files": [], "more": 0}]);
     let none = [("x".to_owned(), answer(Vec::new(), false, lags))];
     assert!(
-        render_words(&none, Wanted::Count, place).starts_with("not known: "),
+        render_words(&none, Wanted::Count, None, None).starts_with("not known: "),
         "{}",
-        render_words(&none, Wanted::Count, place)
+        render_words(&none, Wanted::Count, None, None)
     );
     let cut = [(
         "x".to_owned(),
         answer(vec![exact("a.rs", 1)], false, json!([])),
     )];
-    let said = render_words(&cut, Wanted::Count, place);
+    let said = render_words(&cut, Wanted::Count, None, None);
     assert!(
         said.starts_with("at least 1 lines in 1 files\nnot complete: "),
         "{said}"
@@ -1642,7 +1686,7 @@ fn a_search_for_words_says_what_it_does_not_show() {
     // the files of the lines that are not listed
     let many: Vec<Value> = (1..=205).map(|i| exact("a.rs", i)).collect();
     let many = [("x".to_owned(), answer(many, true, json!([])))];
-    let said = render_words(&many, Wanted::Lines, place);
+    let said = render_words(&many, Wanted::Lines, None, None);
     assert!(
         said.contains("… 5 more matching lines in 1 files"),
         "{said}"

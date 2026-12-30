@@ -16,6 +16,7 @@ pub mod hold;
 pub mod memory;
 pub mod proc;
 pub mod stall;
+pub mod tokens;
 
 pub use hold::{Hold, hold, wait_for};
 pub use stall::StallCheck;

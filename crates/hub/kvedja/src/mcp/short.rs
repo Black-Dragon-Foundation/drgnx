@@ -13,6 +13,105 @@ pub(super) const DOC_SHOWN: usize = 80;
 const SIG_SHOWN: usize = 160;
 /// An outline with more rows than this shows its impls, traits and modules closed.
 const OUTLINE_ROWS: usize = 150;
+/// The most characters of a matching line, and how many of them stand before the hit when it is cut.
+const LINE_SHOWN: usize = 200;
+const BEFORE_HIT: usize = 60;
+
+/// TEXT, a matching line, with no leading spaces. A line of more than [`LINE_SHOWN`] characters is cut around the hit,
+/// which starts at byte COL of TEXT: each cut side is marked with `…`.
+pub(super) fn around(text: &str, col: u32) -> String {
+    let trimmed = text.trim_start();
+    let count = trimmed.chars().count();
+    if count <= LINE_SHOWN {
+        return trimmed.to_owned();
+    }
+    let at = (col as usize).saturating_sub(text.len() - trimmed.len());
+    let hit = trimmed.char_indices().take_while(|(i, _)| *i < at).count();
+    let from = hit.saturating_sub(BEFORE_HIT).min(count - LINE_SHOWN);
+    let shown: String = trimmed.chars().skip(from).take(LINE_SHOWN).collect();
+    format!(
+        "{}{shown}{}",
+        if from > 0 { "…" } else { "" },
+        if from + LINE_SHOWN < count { "…" } else { "" }
+    )
+}
+
+/// The line with PATH before the rows of its file, once for each run of them; none for the path NAMED, which the call
+/// gave.
+pub(super) fn heading<'a>(
+    out: &mut String,
+    last: &mut &'a str,
+    path: &'a str,
+    named: Option<&str>,
+) {
+    if *last != path {
+        *last = path;
+        if named != Some(path) {
+            out.push_str(path);
+            out.push('\n');
+        }
+    }
+}
+
+/// `LINE:text` of an exact hit, under the path line of its file.
+pub(super) fn hit_row(e: &w::ExactHit) -> String {
+    format!(
+        "{}:{}{}\n",
+        e.line,
+        around(&e.text, e.col),
+        source_mark(e.source)
+    )
+}
+
+/// The rows of the uses of NAME in one file under its path line: `LINE:text`, the definition around the first of them,
+/// and how many uses there are beyond the lines shown.
+pub(super) fn usage_rows<'a>(out: &mut String, last: &mut &'a str, u: &'a w::Usage, name: &str) {
+    heading(out, last, &u.path, None);
+    let mut of = u.enclosing.as_deref();
+    for (line, text) in u.lines.iter().zip(&u.text) {
+        let col = text.find(name).unwrap_or(0) as u32;
+        out.push_str(&format!(
+            "{line}:{}{}",
+            around(text, col),
+            source_mark(u.source)
+        ));
+        if let Some(of) = of.take() {
+            out.push_str(&format!("  in {of}"));
+        }
+        out.push('\n');
+    }
+    let rest = (u.n as usize).saturating_sub(u.lines.len());
+    if rest > 0 {
+        // the step to them, once in an answer
+        let step = match out.contains("more uses in this file:") {
+            true => String::new(),
+            false => format!(
+                ": code op=search {{text: \"{name}\", path: \"{}\"}}",
+                u.path
+            ),
+        };
+        out.push_str(&format!("… {rest} more uses in this file{step}\n"));
+    }
+}
+
+/// Whether SIG says what KIND it is.
+fn says_kind(sig: &str, kind: &str) -> bool {
+    let words: &[&str] = match kind {
+        "function" | "method" => &["fn", "def", "func", "function"],
+        "module" => &["mod", "module", "namespace"],
+        "constant" => &["const", "static"],
+        "macro" => &["macro_rules!", "macro"],
+        // a Markdown heading shows its `#`
+        "heading" if sig.starts_with('#') => return true,
+        other => {
+            return sig
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == other);
+        }
+    };
+    sig.split(|c: char| !(c.is_alphanumeric() || c == '!' || c == '_'))
+        .any(|w| words.contains(&w))
+}
 
 /// S, cut to MOST characters with `…` when it is longer.
 pub(super) fn cut_to(s: &str, most: usize) -> String {
@@ -206,13 +305,18 @@ pub fn render_outline_view(
     for i in rows {
         let e = &entries[i];
         let shown = cut_to(if e.sig.is_empty() { &e.name } else { &e.sig }, SIG_SHOWN);
+        let kind = match says_kind(&shown, &e.kind) {
+            true => String::new(),
+            false => format!("{} ", e.kind),
+        };
+        let end = match e.line_end > e.line_start {
+            true => format!("-{}", e.line_end),
+            false => String::new(),
+        };
         out.push_str(&format!(
-            "{}{}-{}  {}  {}{}{}{}\n",
-            "  ".repeat(e.depth as usize),
+            "{}{}{end} {kind}{shown}{}{}{}\n",
+            " ".repeat(e.depth as usize),
             e.line_start,
-            e.line_end,
-            e.kind,
-            shown,
             counts
                 .get(&Some(i))
                 .map_or(String::new(), |c| format!(" ({})", counted(c))),
@@ -258,12 +362,14 @@ pub enum Wanted {
 const WORD_LINES: usize = 200;
 
 /// The answer of a search for each of WORDS in turn (each with its exact matches), as WANTED says: the matching lines,
-/// the files with their count of matching lines, or the counts alone. PLACE writes the place of one line. A text that is
-/// not the disk's is named in each form, and an answer that is not complete says so.
+/// the files with their count of matching lines, or the counts alone. The lines of one file stand under one line with its
+/// path (none for the path NAMED); PLACE, for a caller that needs a proof on each line, writes each line's whole place
+/// instead. A text that is not the disk's is named in each form, and an answer that is not complete says so.
 pub fn render_words(
     words: &[(String, w::QueryAnswer)],
     wanted: Wanted,
-    place: impl Fn(&w::ExactHit) -> String,
+    place: Option<&dyn Fn(&w::ExactHit) -> String>,
+    named: Option<&str>,
 ) -> String {
     let mut out = String::new();
     for (_, a) in words {
@@ -318,13 +424,20 @@ pub fn render_words(
                     out.push_str(&format!("{path}:{n}{marks}\n"));
                 }
             } else {
+                let mut last = "";
                 for e in lines.iter().take(WORD_LINES) {
-                    out.push_str(&format!(
-                        "{}: {}{}\n",
-                        place(e),
-                        e.text,
-                        source_mark(e.source)
-                    ));
+                    match place {
+                        Some(place) => out.push_str(&format!(
+                            "{}: {}{}\n",
+                            place(e),
+                            e.text,
+                            source_mark(e.source)
+                        )),
+                        None => {
+                            heading(&mut out, &mut last, &e.path, named);
+                            out.push_str(&hit_row(e));
+                        }
+                    }
                 }
                 if lines.len() > WORD_LINES {
                     let rest = &lines[WORD_LINES..];
@@ -403,4 +516,17 @@ pub fn render_outline(a: &w::OutlineAnswer) -> String {
     }
     end_structural(&mut out, &a.fresh, a.notice.as_deref(), true);
     out
+}
+
+#[cfg(test)]
+mod cut_tests {
+    #[test]
+    fn a_cut_line_always_shows_the_hit() {
+        for hit in [0, 70, 300, 640] {
+            let text = format!("   {}HIT{}", "a".repeat(hit), "b".repeat(700 - hit));
+            let shown = super::around(&text, hit as u32 + 3);
+            assert!(shown.contains("HIT"), "at {hit}: {shown}");
+            assert!(shown.chars().count() <= super::LINE_SHOWN + 2, "{shown}");
+        }
+    }
 }

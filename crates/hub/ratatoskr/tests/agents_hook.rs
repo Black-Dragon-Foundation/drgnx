@@ -262,6 +262,10 @@ fn the_org_hooks_cases_judge_as_before() {
         ("allow-unknown", "awk 'length($2) > 300' $S/fixture.tsv".into()),
         ("deny-heredoc", "cat > tooling/x.sh <<EOF\necho\nEOF".into()),
         ("allow", "cat > .claude/tmp/x.sh <<EOF\necho\nEOF".into()),
+        // a `cd` of the same command names where a relative file is
+        ("allow", "cd /tmp/s && cat > x.sh <<EOF\necho\nEOF".into()),
+        ("allow", "cd $S; cat > x.sh <<EOF\necho\nEOF".into()),
+        ("deny-heredoc", "cd tooling && cat > x.sh <<EOF\necho\nEOF".into()),
     ];
     let bad: Vec<String> = cases
         .iter()
@@ -332,7 +336,7 @@ fn a_refusal_names_the_exact_call() {
     let m = message(&v, &cx);
     assert!(
         m.contains("mcp__drgnx__code op=symbols args={\"names\":[\"alpha\",\"beta\"]")
-            && m.contains(&format!("\"worktree\":\"{W}\"")),
+            && m.contains("\"worktree\":\"runners-a3b\""),
         "several names: one symbols call with the worktree: {m}"
     );
     let one = message(
@@ -340,9 +344,9 @@ fn a_refusal_names_the_exact_call() {
         &cx,
     );
     assert!(
-        one.contains(&format!(
-            "mcp__drgnx__code op=symbols args={{\"name\":\"alpha\",\"match\":\"exact\",\"worktree\":\"{ORG}/drgnx\"}}"
-        )),
+        one.contains(
+            "mcp__drgnx__code op=symbols args={\"name\":\"alpha\",\"match\":\"exact\",\"worktree\":\"drgnx\"}"
+        ),
         "a repository inside the project is not the session's own: the call names it as the worktree: {one}"
     );
     // the project's own folder is the session's own repository: no worktree
@@ -781,8 +785,9 @@ fn a_grep_over_code_is_refused_with_the_search_call_that_answers_it() {
         ..org(&["runners-a3b"])
     };
     let ask = |cmd: &str| message(&judge(cmd, Path::new(ORG), &cx), &cx);
-    let call =
-        |args: &str| format!("mcp__drgnx__code op=search args={{{args},\"worktree\":\"{W}\"}}");
+    let call = |args: &str| {
+        format!("mcp__drgnx__code op=search args={{{args},\"worktree\":\"runners-a3b\"}}")
+    };
     for (cmd, args) in [
         (
             "grep -rlF create_dir_all app crates",
@@ -1426,7 +1431,7 @@ fn the_native_grep_is_judged_as_the_shells_grep_and_a_glob_is_allowed() {
     let out = out.expect("a refusal prints a deny");
     assert!(out.contains("\"permissionDecision\":\"deny\""), "{out}");
     assert!(
-        out.contains("mcp__drgnx__code op=search") && out.contains(W),
+        out.contains("mcp__drgnx__code op=search") && out.contains("runners-a3b"),
         "{out}"
     );
     // the default is a file list; the call asks for the same
@@ -1506,7 +1511,7 @@ fn a_read_of_a_rust_file_is_refused_with_the_same_range_as_code_read() {
         out.contains("mcp__drgnx__code op=read")
             && out.contains("crates/x/src/lib.rs")
             && out.contains("40-60")
-            && out.contains(W),
+            && out.contains("runners-a3b"),
         "{out}"
     );
     // the whole file: no lines in the call

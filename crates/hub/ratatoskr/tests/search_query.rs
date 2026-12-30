@@ -283,7 +283,7 @@ fn mcp_search_answers_with_lag_line() {
                 .unwrap();
             assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
             let text = text_of(&r);
-            assert!(text.starts_with("core/hub.el:"), "{text}");
+            assert!(text.starts_with("core/hub.el\n"), "{text}");
             let last = text.trim_end().lines().last().unwrap();
             assert!(
                 last.starts_with(
@@ -324,7 +324,7 @@ fn mcp_text_search_prints_no_vectors_line_and_takes_a_path() {
                 .unwrap();
             assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
             let text = text_of(&r);
-            assert!(text.starts_with("core/hub.el:"), "{text}");
+            assert!(text.starts_with("core/hub.el\n"), "{text}");
             assert!(!text.contains("vectors:"), "{text}");
             assert!(!text.contains("no embedding model answered"), "{text}");
             // a folder with no match: no results; the folder that holds it: found
@@ -343,7 +343,7 @@ fn mcp_text_search_prints_no_vectors_line_and_takes_a_path() {
                 .await
                 .unwrap();
             assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
-            assert!(text_of(&r).starts_with("core/hub.el:"), "{}", text_of(&r));
+            assert!(text_of(&r).starts_with("core/hub.el\n"), "{}", text_of(&r));
             // the auto mode names its reason, whichever it is
             let r = client
                 .call_tool(ask(json!({"query": "drgnx-hub-call"})))
@@ -392,8 +392,8 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .map(String::as_str)
         .collect();
     // query, scope, k, worktree, the exact modes' mode, case, word, include_ignored and lang, and since Task 36 base,
-    // include, exclude, git_scope and git_base, since B1 path, then any, answer and handles
-    assert_eq!(keys.len(), 18, "{schema}");
+    // include, exclude, git_scope and git_base, since B1 path, then any, answer and handles, then text
+    assert_eq!(keys.len(), 19, "{schema}");
     assert!(
         !keys.contains(&"root") && keys.contains(&"path"),
         "{schema}"
@@ -414,7 +414,7 @@ fn mcp_search_is_pinned_to_the_jobs_root() {
         .await
         .unwrap();
     assert!(
-        text_of(&mine_hit).starts_with("core/timer.el:"),
+        text_of(&mine_hit).starts_with("core/timer.el\n"),
         "{}",
         text_of(&mine_hit)
     );
@@ -475,7 +475,7 @@ fn session_gets_the_search_server_and_keeps_it_over_a_restart() {
                 )
                 .await
                 .unwrap();
-            assert!(text_of(&r).starts_with("core/json.el:"), "{}", text_of(&r));
+            assert!(text_of(&r).starts_with("core/json.el\n"), "{}", text_of(&r));
             client.cancel().await.unwrap();
             second.end(b);
             hub.end(b);
@@ -1038,7 +1038,7 @@ fn an_mcp_query_with_a_worktree_answers_from_its_view() {
                 json!({"query": "drgnx-branch-only", "scope": "all", "worktree": wt})
             );
             assert!(!failed, "{text}");
-            assert!(text.starts_with("core/branch.el:"), "{text}");
+            assert!(text.starts_with("core/branch.el\n"), "{text}");
             // nothing lags, so the answer has no view line; the file of the branch shows which checkout answered
             assert!(!text.contains("differ from the base"), "{text}");
             let (failed, text) = tool!(
@@ -1107,7 +1107,7 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
             other.to_string_lossy().into_owned(),
             plain.to_string_lossy().into_owned(),
             dotdot,
-            "proj-wt".to_string(),
+            "proj-none".to_string(),
             wt.join("nope").to_string_lossy().into_owned(),
         ] {
             let (failed, text) = tool!(
@@ -1117,7 +1117,8 @@ fn an_mcp_worktree_outside_the_repository_is_refused() {
             );
             assert!(failed, "{bad}: {text}");
             assert!(
-                text.starts_with("worktree: ") && text.contains("git worktree list"),
+                (text.starts_with("worktree: ") && text.contains("git worktree list"))
+                    || text.contains("no checkout is named"),
                 "{bad}: {text}"
             );
             assert!(!text.contains("secret.el"), "{bad}: {text}");
@@ -1156,7 +1157,7 @@ fn an_mcp_query_without_a_worktree_answers_as_before() {
             assert!(!text.contains("worktree:"), "{text}");
             let (failed, text) = tool!(client, "search", json!({"query": "drgnx-hub-call"}));
             assert!(!failed, "{text}");
-            assert!(text.starts_with("core/hub.el:"), "{text}");
+            assert!(text.starts_with("core/hub.el\n"), "{text}");
             client.cancel().await.unwrap();
             hub.end(b);
         })
@@ -1362,7 +1363,7 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
                 json!({"query": "zebrafinch", "mode": "text", "include_ignored": true})
             );
             assert!(!failed, "{text}");
-            assert!(text.contains("build/ok.txt:1:"), "{text}");
+            assert!(text.contains("build/ok.txt\n1:"), "{text}");
             assert!(
                 !text.contains("notes.txt") && !text.contains("private"),
                 "{text}"
@@ -1393,12 +1394,13 @@ fn the_mcp_search_tool_takes_a_mode() {
                 json!({"query": "drgnx-hub-call", "mode": "text"})
             );
             assert!(!failed, "{text}");
-            let lines: Vec<&str> = text.lines().take(2).collect();
+            let lines: Vec<&str> = text.lines().take(3).collect();
             assert_eq!(
                 lines,
                 [
-                    "core/hub.el:1: ;;; core/hub.el --- drgnx-hub-call",
-                    "core/hub.el:3: (defun drgnx-hub-call (arg)"
+                    "core/hub.el",
+                    "1:;;; core/hub.el --- drgnx-hub-call",
+                    "3:(defun drgnx-hub-call (arg)"
                 ],
                 "{text}"
             );

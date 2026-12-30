@@ -46,6 +46,10 @@ What each CLI gets:
 | Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
 | Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
+Every session of an agent reads these texts, so they are short. The server's instructions are two sentences. The block
+of Claude Code names the skills (Claude Code shows their descriptions itself); the block of opencode and Zed holds each
+description.
+
 - **One server.** Setup writes one MCP server, `drgnx` (`drgnx mcp-bridge --outside`). Its tool `code` answers about
   the code of the folder the agent works in (a linked worktree asks its project's index; a repository nested in the
   folder, which the hub indexes, is asked with its root or a worktree as `worktree`, an absolute path): the `op` is `search`,
@@ -171,12 +175,12 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | the write call (below) |
-| a heredoc written into one (a redirect or `tee` outside the heredoc's body, quotes and comments) | `deny-heredoc` | the write call (below) |
+| a heredoc written into one (a redirect or `tee` outside the heredoc's body, quotes and comments; a relative file is in the folder that a `cd` of the same command named) | `deny-heredoc` | the write call (below) |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_update`, `work op=records_write` or `work op=plan_write` |
-| an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit args={changes: [{handle, lines: "A-B", new}]}` and the `code op=read` that gives the handle; one call changes many places and files; then `tx op=check` and `tx op=commit` |
-| an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
+| an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit args={changes: [{at: "PATH@A-B PROOF", from, to, new}]}` with the `code op=read` whose last line is the proof; one call changes many places and files; then `tx op=check` and `tx op=commit`, with `paths` of your own files |
+| an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` of that file first, with `paths`; a discard drops each agent's unwritten change of it; this outranks every other verdict |
 
 - **The write call.** A refusal of a shell write names what the edit hook does with an edit of the files that the rule
   guards, for this agent: `change op=edit` for the first file that the edit hook refuses; else Edit and Write (a file

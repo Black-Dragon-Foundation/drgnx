@@ -707,10 +707,10 @@ impl Hub for ToolHub {
                         .or_insert_with(|| serde_json::Value::String(w.clone()));
                 }
                 // the handles of the answer are of the checkout that the question is about
-                let asked = args
-                    .get("worktree")
-                    .and_then(|w| w.as_str())
-                    .map_or_else(|| home.clone(), std::path::PathBuf::from);
+                let asked = match args.get("worktree").and_then(|w| w.as_str()) {
+                    None => home.clone(),
+                    Some(w) => crate::workbench::tree::asked_checkout(&f, &home, w).await,
+                };
                 // git answered about the caller's folder and its worktree already
                 let known = asked == home
                     || worktree.as_deref().map(std::path::Path::new) == Some(asked.as_path());

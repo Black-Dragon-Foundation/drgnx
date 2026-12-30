@@ -104,14 +104,13 @@ fn the_token_is_the_overlay_hash() {
     assert_ne!(other.token, v.token);
 }
 
-/// A command with no setting says so in the verdict, and the verdict is not clean by silence.
+/// A command with no setting is not part of the answer: the verdict keeps its name for the callers that show it.
 #[test]
-fn a_check_with_no_format_or_rule_command_says_not_set() {
+fn a_check_with_no_format_or_rule_command_leaves_it_out_of_the_text() {
     let v = one("src/a.rs", ONE, TWO);
     assert_eq!(v.not_set, ["format-command", "file-rules-command"], "{v:?}");
     let t = v.text();
-    assert!(t.contains("format-command: not set"), "{t}");
-    assert!(t.contains("file-rules-command: not set"), "{t}");
+    assert!(!t.contains("not set"), "{t}");
 }
 
 /// A set format command runs over the changed file's text: a text it would change is a problem on the changed line, and the

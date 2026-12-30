@@ -29,8 +29,10 @@ A **handle** names a range of a file's text: `H:src/a.rs:3-42@0123456789ab` (a r
 `H:src/a.rs#alpha:3-42@0123456789ab` (a definition). The numbers are the first and the last line, and the last part is
 the first 12 hex characters of the SHA-256 of the range's bytes, then `.K.` and the hex characters of the range's window
 (16 of them; 8 when K is 3, where the two halves of the window are the same number).
-The answer of `code op=read` ends with the handle of its range, and `code op=read args={handle}` reads it. The rows of
-`search`, `symbols`, `outline` and `usages` end with their handles only with `handles: true`.
+The answer of `code op=read` is the lines of the range as the file has them (`numbers: true` puts a number on each),
+then one line `@3-42 0123456789ab.3.…`: the range and the **proof**. With the path in front, `src/a.rs@3-42 0123…`,
+it names the range to `change` (and to `code op=read args={handle}`); a read by a name writes the path itself. The rows
+of `search`, `symbols`, `outline` and `usages` end with their handles only with `handles: true`.
 
 **What each part of a handle protects:** the path and the line numbers say the place that was shown; the hash of the
 range says that its lines still hold the text that was seen; `.K.WINDOW` says that it is the same place among equal
@@ -39,8 +41,9 @@ worktree changes no other.
 
 **A large read is folded.** A range of more than 12,000 bytes that does not lie inside one definition answers the
 signatures, the first doc line, the small items, and one line for each long body (its lines and size). A document
-(Markdown, Org) answers its headings and the first line of each section. Such an answer has **no handle**, so no change
-can name lines that the agent did not see: read a body by `lines` or `symbol` for one. `full: true` sends every line.
+(Markdown, Org) answers its headings and the first line of each section. Such an answer has **no proof**, so no change
+can name lines that the agent did not see: read a body by `lines` or `symbol` for one. Each run of its lines starts
+with `@A-B`. `full: true` sends every line.
 A range inside one definition is never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest.
 Only the lines that were sent are recorded as seen.
 **A handle names the place that was shown, not a text at a line number.** The window is the range with K lines on each
@@ -92,18 +95,42 @@ last rows. A range sent `workbench.seen-max-calls` calls ago or more (default 40
 An agent does not write to the disk. Its changes go into its **overlay**: one fork of the editing model for each agent
 session and worktree. The files on the disk stay as they are until a commit. While a file is
 in an overlay, the agent's own edit of it is refused (the hook of an outside agent, and the file requests of a session
-that drgnx runs): commit or discard first.
+that drgnx runs): commit or discard that file first, with `paths`.
 
-- **`change`** puts changes into the overlay. Op `edit` takes `changes`: each one names its place and gives the `new`
-  text. The place is `{handle, lines: "A-B"}` (those lines of the handle's range), `{handle, after: N}` (new lines after
-  line N of its range), `{handle}` (all of its range), `{path, after: 0}` (at the start of a file) or
-  `{path, create: true}` (a new file). `lines` and `after` are the file's line numbers, as `code op=read` shows them; a
-  line outside the handle's range is refused. The handle proves all of its range: when one of its lines changed, the
-  place is refused with the current handle, also when the part you named did not change. Several changes of one call
-  can name parts of one handle; they are judged against the text as the call found it, and parts that overlap are
-  refused. The answer gives a handle of the whole range you held, as the call leaves it, so the next change needs no
-  read. Op `patch` takes a patch in the form of git (`--- a/FILE`, `+++ b/FILE`, hunks after `@@`) or with
-  `*** Update File: FILE` and `*** Add File: FILE`. The context lines find the place, and the line numbers after `@@` are
+- **The proof of a read** is its last line, `@A-B CODE`: 12 characters for the text of the lines, the lines around
+  them, the checkout and the path. A call with it names those lines, also when lines added above moved them. It is
+  refused when the text changed, when the same text now stands where other lines are around it, when it stands in two
+  places (the answer names them), and for another checkout or path (the answer says which `worktree` to pass). A range
+  whose text stands twice in the file gets the longer proof `HASH.K.WINDOW` (above), which is also accepted.
+- **`change`** puts changes into the overlay. Op `edit` takes `changes`, or the keys of ONE change as its `args`: that
+  one is checked and written at once (`commit: false` keeps it in the overlay). A change with no proof of a line
+  (`create`, `after: 0`, a patch) that writes and names no `worktree` is refused when the project has more than one
+  checkout; the answer of a write with no `worktree` then names the checkout. Each change names its place and gives
+  the `new` text. After a read, the place is `at` (`PATH@A-B PROOF`, the path and the last line of the read) with one
+  of:
+  - `from` and `to`: the first and the last line of the place, whole and with their spaces; `from` alone takes its own
+    lines. A text that stands more than once in the range is refused with the lines where it stands (two lines may name
+    a place). `from` alone on the first line of a body, with a whole new body, is refused: give `to`.
+  - `old`: a text (a part of a line, or more) that stands once in the range; `new` takes its place.
+  - `after`: a line of the range (or its number); the new lines go below it.
+  - `lines: "A-B"`: those lines of the range, in the file's line numbers. Nothing: all of the range.
+  - `edits: [...]`: several of these places of one `at`, in one entry.
+
+  **A small change with no read.** `{path, old, new}` names no proof: `old` must stand exactly once in the whole file
+  and has at most 40 lines. A text that stands in more places is refused with their lines; one that is not there is
+  refused too, so of two agents that change the same text the second one finds it gone. A match inside a longer name is
+  said. Text that your editor holds and has not saved counts as the text of the file, and nothing is written under it.
+  A file that you may not see is refused the same way whether it holds the text or not. There is no form of this for a
+  whole file or for all places: that is `replace`.
+  A handle (`H:…`) of a search, symbols, outline or usages answer stands for `at`, with `lines` or `after`, or alone.
+  With no read: `{path, after: 0}` (the start of a file) and `{path, create: true}` (a new file). The proof covers all
+  of its range: when one of its lines changed, the place is refused, also when the part you named did not change. A
+  range that lines added above moved is followed, for a place by its text. Several changes of one call can name parts
+  of one range; they are judged against the text as the call found it, and parts that overlap are refused. The answer
+  says where each place was and where it is now (`7-9 -> 7-10`), then the proof of each range as the call leaves it,
+  so the next change needs no read (with `commit: true` it is the one line below). New lines end as the lines that they
+  replace, `\r\n` or `\n`. Op `patch` takes a patch in the form of
+  git (`--- a/FILE`, `+++ b/FILE`, hunks after `@@`) or with
   not read. It changes and adds files; it does not remove or rename one. Each change has its own outcome line
   (`1. in H:…` or `1. refused (…)`). **A call is made whole or not at all:** when one change is refused, nothing of the
   call is written, the answer is an error that says so, and the other changes read `not made`. Send the whole call
@@ -178,7 +205,7 @@ that drgnx runs): commit or discard first.
 **A large read is folded.** A range of more than 12,000 bytes that covers several definitions answers the signatures,
 the first doc line, the small items, and one line for each long body and each further run of doc lines (its lines and
 size). A document (Markdown, Org) answers its headings and the first line of each section. Such an answer has **no
-handle**, so no change can name lines that the agent did not see: read a body by `lines` or `symbol` for one.
+proof**, so no change can name lines that the agent did not see: read a body by `lines` or `symbol` for one.
 `full: true` sends every line. A range inside one definition (with the doc lines above it) or inside one section is
 never folded; past 24,000 bytes it is cut, and `more: lines A-B` names the rest. Each range that a folded answer names
 leads to its text. Only the lines that were sent are recorded as seen.
@@ -241,6 +268,18 @@ leads to its text. Only the lines that were sent are recorded as seen.
   - **What it does not check.** A file of another type (TOML, Luau, Markdown, JSON), a deleted file, or a language
     whose grammar is not installed is `not checked: … (why)`. The last line is `no problems` only when every file was
     read and nothing was found. Otherwise it is `no problems found, but not every file was checked`, or `no check ran`.
+- **One call: `change` with `commit: true`.** Each op of `change` takes `commit: true`: it edits, checks and writes in
+  one call, with an optional `message`. It writes only the files that this call changed, and only the texts that its
+  own check saw. It writes nothing when your overlay already held a change of one of these files from an earlier call,
+  when another call changes one of them while this one runs, or when the check finds a new problem. The change stays in
+  the overlay then, and the answer says why. After a new problem the answer gives a `token`: correct the text and send
+  that change with `commit: true` and `token`, and the other files of the token are written with it and named in the
+  answer. The separate calls `tx check` and `tx commit` stay. When the call did what was asked, the answer is one line,
+  `written: PATH@A-B CODE`, which is the proof of the new lines for the next change. `(was C-D)` says which lines were
+  replaced when their count is another one; a git commit and its notices follow; `not checked` says that a file was
+  not read by every check. A refusal after a file was written (a git hook that says no) says that the files are on the
+  disk. `replace` answers the count of each file, where the old text still stands as a word, and the matches that are
+  a part of a longer name; `show: true` lists each changed line.
 - **`tx commit`** takes the `token`, and an optional `message`. It writes the files of the token and no other; the
   other files stay in the overlay. (`paths`, when given, must name the same files.) It writes only when the texts of
   those files are the ones `check` saw, and each file on the disk is as it was when the overlay first touched it, or
@@ -264,13 +303,13 @@ leads to its text. Only the lines that were sent are recorded as seen.
     `tx check` sees only a file that stayed in the overlay.
 - **`tx rebase`** applies the overlay again on the disk's text now (a three-way merge by lines). A file that meets a change
   of the disk on the same lines keeps the overlay text, and the overlay is `diverged` for that file until a `tx rebase`
-  merges it or `tx discard` drops it: to make the change again on the disk's new text, discard the file first. The
+  merges it or `tx discard` with `paths` of the file drops it: to make the change again on the disk's new text, discard the file first. The
   answer of `tx rebase` says so. A
   `diverged` overlay still commits a token of files that the disk did not change.
 - **`tx discard`** ends the overlay and drops its texts; with `paths`, only those files leave it. **`tx status`** names
   its state and its files. A name in `paths` that the overlay does not hold is refused. While a commit of the overlay
   runs, a discard is refused. When the commit's end cannot be recorded, the answer names the files that were or can be
-  written: compare them with the disk, then use `tx check` or `tx discard`. A list of files over 1,000 bytes in
+  written: compare them with the disk, then use `tx check` or `tx discard` with `paths` of your own files. A list of files over 1,000 bytes in
   `tx check` is a count; `tx status` names them.
 
 **All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`

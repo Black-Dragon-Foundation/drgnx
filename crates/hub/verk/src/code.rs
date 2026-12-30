@@ -22,11 +22,11 @@ pub const OPS: [&str; 15] = [
 /// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
 /// arguments, then the rules of use.
 const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
-- search: query, mode (text, regex, name, pattern), scope, path, limit; exact matches first, then code and a few [docs]; several words: any, answer (files, count)
+- search: text (every hit) or query, mode (regex, name, pattern), scope, path, limit; several words: any, answer (files, count)
 - files: query (a file name's words)
 - symbols: name or names, match, kind, path: where it is defined
 - outline: path: a file's definitions or headings, with lines; members, within
-- read: path and lines \"A-B\", or symbol, or handle; large ranges are folded unless full
+- read: path \"src/x.rs:1-20\" (paths: several), symbol, or handle; large ranges are folded unless full
 - map: the project's main definitions
 - usages: name: every use
 - commits: history by symbol, path or text
@@ -37,7 +37,7 @@ const DESCRIPTION: &str = "Search this project's code, docs and plans from its i
 - at: file, line: the definition there
 - bases: branches for git_scope
 - searches: your saved searches
-Pass `worktree` (absolute path) in args when you work in a worktree. Rows carry handles only with handles. Use search before grep (any + answer for grep -l and -c); Read only the range outline or symbols gives. Grep stays right for docs and git-ignored files.";
+Pass `worktree` (its folder name) in args when you work in a worktree. Rows carry handles only with handles. Use search before grep (any + answer for grep -l and -c); Read only the range outline or symbols gives. Grep stays right for docs and git-ignored files.";
 
 /// The `code` tool.
 struct Code;
@@ -75,7 +75,7 @@ impl Tool<Ctx> for Code {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": super::change::with_help(&OPS)},
-                "args": {"type": "object", "description": "the op's arguments (the list gives the main ones); every op takes `worktree`, an absolute path; `path` names a file, folder or glob"}
+                "args": {"type": "object", "description": "the op's arguments (the list gives the main ones); every op takes `worktree` (folder name or absolute path); `path` names a file, folder or glob"}
             },
             "required": ["op"],
             "additionalProperties": false

@@ -1,3 +1,7 @@
+# - a heredoc into a file of a folder that a `cd` of the same command named, outside the project, was refused; it is
+#   judged in that folder now (the last rows).
+allow	cd /tmp/scratch && cat > probe.py <<'EOF'
+allow	cd /tmp/scratch; cat >> notes.txt <<EOF
 # The shell commands one project's agents ran in a day that its first search-and-edit hook judged, with the verdict
 # that hook gave each (tests/agents_hook.rs replays them). One command per line: VERDICT, a tab, the command run in
 # /w/org (a folder the hub serves, its repository /w/org/drgnx and that repository's worktrees). Personal paths are

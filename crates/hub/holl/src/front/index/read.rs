@@ -38,6 +38,7 @@ pub(crate) enum At {
 pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer, Error> {
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
+    let numbers = p.numbers.unwrap_or(false);
     let (target, limit) = target_of(f, &p).await?;
     let file = text_of(f, p.session.as_deref(), &root, &target.path).await?;
     // after the read, so the list that decides is the one in force when the text is there
@@ -77,6 +78,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
                             whole,
                             at: at.as_ref(),
                             fold: defs.as_deref(),
+                            numbers,
                         },
                         limit,
                         max_calls,
@@ -101,6 +103,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
                 whole: true,
                 at: at.as_ref(),
                 fold: defs.as_deref(),
+                numbers,
             },
             limit,
             1,

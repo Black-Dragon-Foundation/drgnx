@@ -12,7 +12,7 @@ const SMALL_FN: u32 = 8;
 /// A definition that is no function (a table, a long constant) of more lines than this is folded too.
 const SMALL_OTHER: u32 = 60;
 /// The fewest lines that are worth one line in their place.
-const WORTH: u32 = 4;
+const WORTH: u32 = 6;
 /// How far below its first line a signature's end is looked for.
 const SIG_LINES: u32 = 8;
 
@@ -241,7 +241,7 @@ fn signature_end(lines: &[&str], d: &Def) -> u32 {
         .unwrap_or(d.start)
 }
 
-/// The doc comment lines after the first of each run of three or more.
+/// The doc comment lines after the first of each long run of them.
 fn extra_doc_lines(lines: &[&str], start: u32, end: u32, hidden: &mut Vec<Hidden>) {
     let doc = |n: u32| {
         lines.get(n as usize - 1).is_some_and(|l| {
@@ -258,8 +258,8 @@ fn extra_doc_lines(lines: &[&str], start: u32, end: u32, hidden: &mut Vec<Hidden
             while n < end && doc(n + 1) && !covered(n + 1, hidden) {
                 n += 1;
             }
-            // one line costs less than the line that would name it
-            if n > from {
+            // a short run costs less than the line that would name it
+            if n + 1 - from >= WORTH {
                 extra.push(Hidden {
                     from,
                     to: n,
