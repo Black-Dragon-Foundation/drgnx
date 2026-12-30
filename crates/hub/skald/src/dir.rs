@@ -5,10 +5,35 @@ use std::path::{Path, PathBuf};
 
 use crate::check::{Claims, Problem, ProblemKind, Source, check, p};
 use crate::highlights;
-use crate::manifest::{Manifest, read};
+use crate::manifest::{Manifest, PackError, extension_of, read, read_extension};
 
 /// The manifest's file in a pack folder.
 pub const MANIFEST: &str = "pack.toml";
+/// The file that names the parts of an extension folder.
+pub const EXTENSION: &str = "extension.toml";
+
+/// The language manifest of the folder DIR: of its `extension.toml` and the part it names, or of a lone `pack.toml`.
+pub fn manifest_of(b: &saman::Blocking, dir: &Path) -> Result<Manifest, PackError> {
+    let unread = |file: &str, e: std::io::Error| PackError {
+        path: Some(file.to_owned()),
+        message: format!("{file}: {e}"),
+    };
+    if eitri::fs::symlink_metadata(b, dir.join(EXTENSION)).is_err() {
+        let part = eitri::fs::read(b, dir.join(MANIFEST)).map_err(|e| unread(MANIFEST, e))?;
+        return read(&part);
+    }
+    let top = eitri::fs::read(b, dir.join(EXTENSION)).map_err(|e| unread(EXTENSION, e))?;
+    let named = extension_of(&top)?
+        .parts
+        .language
+        .filter(|p| crate::check::safe_rel(p))
+        .ok_or_else(|| PackError {
+            path: Some("parts.language".into()),
+            message: "extension.toml names no language part inside its folder".into(),
+        })?;
+    let part = eitri::fs::read(b, dir.join(&named)).map_err(|e| unread(&named, e))?;
+    read_extension(&top, &part)
+}
 
 #[derive(Debug)]
 pub struct Report {
@@ -91,22 +116,24 @@ fn file(
 
 pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claims) -> Report {
     let mut problems = Vec::new();
-    let manifest = match file_bytes(b, dir) {
+    let manifest = match manifest_of(b, dir) {
         Err(e) => {
-            problems.push(p(ProblemKind::Missing, MANIFEST, e));
+            let missing = e.path.as_deref().is_some_and(|f| {
+                [MANIFEST, EXTENSION].contains(&f)
+                    && eitri::fs::symlink_metadata(b, dir.join(f)).is_err()
+            });
+            problems.push(p(
+                if missing {
+                    ProblemKind::Missing
+                } else {
+                    ProblemKind::Schema
+                },
+                e.path.clone().unwrap_or_else(|| MANIFEST.into()),
+                e.message,
+            ));
             None
         }
-        Ok(bytes) => match read(&bytes) {
-            Err(e) => {
-                problems.push(p(
-                    ProblemKind::Schema,
-                    e.path.clone().unwrap_or_else(|| MANIFEST.into()),
-                    e.message,
-                ));
-                None
-            }
-            Ok(m) => Some(m),
-        },
+        Ok(m) => Some(m),
     };
     walk(b, dir, dir, &mut problems, 0);
     if let Some(m) = &manifest {
@@ -144,8 +171,4 @@ pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claim
         }
     }
     Report { manifest, problems }
-}
-
-fn file_bytes(b: &saman::Blocking, dir: &Path) -> Result<Vec<u8>, String> {
-    eitri::fs::read(b, dir.join(MANIFEST)).map_err(|e| format!("{MANIFEST}: {e}"))
 }

@@ -601,6 +601,57 @@ impl Layer {
     }
 }
 
+/// The addresses `http://…` and `https://…` that stand as they are in the part PART of a text: the Markdown grammar
+/// has no node for them, only for one between `<` and `>` and for the target of a link.
+fn bare_links(
+    part: Range<usize>,
+    rope: &Rope,
+    (bytes, chars): (&Range<usize>, &Range<usize>),
+    before: &Before,
+    out: &mut Vec<(Range<usize>, Token)>,
+) {
+    let (from, to) = (part.start.max(bytes.start), part.end.min(bytes.end));
+    if from >= to {
+        return;
+    }
+    let text = rope.bytes_in(from..to).unwrap_or_default();
+    let mut at = 0;
+    while let Some(found) = text[at..].windows(4).position(|w| w == b"http") {
+        let start = at + found;
+        at = start + 4;
+        let rest = &text[at..];
+        let scheme = if rest.starts_with(b"s://") {
+            4
+        } else if rest.starts_with(b"://") {
+            3
+        } else {
+            continue;
+        };
+        // inside a code span it is code
+        if start > 0 && text[start - 1] == b'`' {
+            continue;
+        }
+        let stop = |c: &u8| *c <= b' ' || matches!(c, b'<' | b'>' | b'"' | b'`');
+        let mut end = at + scheme;
+        end += text[end..]
+            .iter()
+            .position(stop)
+            .unwrap_or(text.len() - end);
+        while end > at + scheme && b".,;:!?)]}'".contains(&text[end - 1]) {
+            end -= 1;
+        }
+        if end == at + scheme {
+            continue;
+        }
+        let now = before.now(rope.char_of_offset(from + start)..rope.char_of_offset(from + end));
+        let (s, e) = (now.start.max(chars.start), now.end.min(chars.end));
+        if s < e {
+            out.push((s..e, Token::Const));
+        }
+        at = end;
+    }
+}
+
 /// The byte ranges of the parts of TREE where a node has a run of more than [`RUN_MOST`] children with no name. Only an
 /// error has such a run: a list of a grammar is a balanced tree, and its items have names. So the walk enters only what
 /// has an error, and it calls itself nowhere.
@@ -839,6 +890,7 @@ impl Highlights for Highlighter {
             {
                 let root = tree.root_node();
                 whole &= inline.paint(root, rope, at, &before, &self.work, &mut out);
+                bare_links(root.byte_range(), rope, at, &before, &mut out);
             }
         }
         if !whole {
@@ -872,65 +924,31 @@ pub fn token_for(name: &str) -> Option<Token> {
 
 /// The built-in packs' `highlights.scm`, as `(pack, text)`.
 pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
-    macro_rules! queries {
-        ($($p:literal),* $(,)?) => {
-            vec![$(($p, include_str!(concat!("../../../../packs/", $p, "/queries/highlights.scm")))),*]
-        };
-    }
-    queries![
-        "c",
-        "cpp",
-        "csharp",
-        "css",
-        "dart",
-        "dockerfile",
-        "elixir",
-        "go",
-        "haskell",
-        "html",
-        "java",
-        "javascript",
-        "json",
-        "kotlin",
-        "lua",
-        "markdown",
-        "php",
-        "python",
-        "ruby",
-        "rust",
-        "shell",
-        "sql",
-        "swift",
-        "terraform",
-        "toml",
-        "tsx",
-        "typescript",
-        "yaml",
-        "zig",
-    ]
+    skald::builtin::manifests()
+        .iter()
+        .filter_map(|m| {
+            let source = skald::builtin::file(&m.pack, "queries/highlights.scm")?;
+            Some((m.pack.as_str(), source))
+        })
+        .collect()
 }
 
-/// The grammar a pack's language is parsed with.
+/// The grammar a pack's language is parsed with: the first its manifest names.
 pub fn grammar_of(pack: &str) -> &str {
-    match pack {
-        "csharp" => "c-sharp",
-        "dockerfile" => "containerfile",
-        "shell" => "bash",
-        other => other,
-    }
+    skald::builtin::get(pack)
+        .and_then(|m| m.grammars.first())
+        .map_or(pack, |g| g.name.as_str())
 }
 
-/// The second grammar of a pack's language, with its query, when it has one.
+/// The second grammar of a pack's language, with its query, when it has one: `GRAMMAR-inline` and
+/// `queries/highlights-inline.scm`.
 pub fn inline_of(pack: &str) -> Option<(&'static str, &'static str)> {
-    match pack {
-        "markdown" => Some((
-            "markdown-inline",
-            include_str!("../../../../packs/markdown/queries/highlights-inline.scm"),
-        )),
-        _ => None,
-    }
+    let m = skald::builtin::get(pack)?;
+    let inline = format!("{}-inline", m.grammars.first()?.name);
+    let name = m.grammars.iter().find(|g| g.name == inline)?.name.as_str();
+    let source = skald::builtin::file(pack, "queries/highlights-inline.scm")?;
+    Some((name, source))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

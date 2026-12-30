@@ -1,11 +1,6 @@
 # csharp: a built-in language pack (docs/develop/packs.md)
-pack = "csharp"
 schema = 1
-version = "1"
-name = "C#"
 summary = "C# language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["cs"]

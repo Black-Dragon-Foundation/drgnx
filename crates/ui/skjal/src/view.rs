@@ -11,6 +11,8 @@ use crate::cursors::Cursors;
 pub struct Scroll {
     pub top_line: usize,
     pub left_col: usize,
+    /// The rows of the top line that are above the view: only a wrapped line has more than one.
+    pub top_sub: usize,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -153,6 +155,8 @@ pub struct View {
     pub scroll: Scroll,
     pub folds: Folds,
     pub wrap: Wrap,
+    /// The wrap that the user chose for this view; none: as the settings say for its language.
+    pub chosen_wrap: Option<Wrap>,
     /// The writer this pane follows: its scroll tracks that writer's main cursor.
     pub follow: Option<WriterId>,
 }
@@ -165,6 +169,7 @@ impl View {
             scroll: Scroll::default(),
             folds: Folds::default(),
             wrap: Wrap::default(),
+            chosen_wrap: None,
             follow: None,
         }
     }

@@ -186,11 +186,11 @@ fn targets_of(
                 out.push(t);
             }
         };
-        if lang == Lang::Text {
+        if lang == Lang::TEXT {
             if head
                 .files
                 .get(&ch.path)
-                .is_some_and(|(_, l)| *l == Lang::Text)
+                .is_some_and(|(_, l)| *l == Lang::TEXT)
             {
                 add((ch.path.clone(), String::new()));
             }
@@ -247,7 +247,7 @@ fn stratum_of(head: &Head, targets: &[(String, String)]) -> &'static str {
         "tests"
     } else if all(&|c, _| c == Class::Docs) {
         "docs"
-    } else if all(&|_, l| l == Lang::Text) {
+    } else if all(&|_, l| l == Lang::TEXT) {
         "config"
     } else if paths.len() >= 2 {
         "cross-file"

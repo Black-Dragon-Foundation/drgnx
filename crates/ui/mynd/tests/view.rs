@@ -17,10 +17,10 @@ use glitnir::prim::Prim;
 use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
 use mot::Token;
-use mynd::view::{Deco, Ranged, TextPos, ViewModel};
+use mynd::view::{Deco, Motion, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
-    TextEv, Ui, Wheel, WindowFrame,
+    TextEv, Ui, Wheel, WindowFrame, WrapRule,
 };
 use skjal::{Document, ExcerptPos, Excerpts, Sel};
 use skra::{DocId, WriterId};
@@ -1037,6 +1037,126 @@ fn a_text_that_is_read_again_keeps_its_colours_while_it_is_parsed() {
             let kept = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
             assert!(kept.iter().any(|r| r.0 == kw), "{kept:?}");
         });
+    })
+    .unwrap();
+}
+
+/// The column where End brings the cursor of view V, from the start of the text.
+fn end_col(docs: &mut Documents, e: &mut Engine, v: Obj<ViewModel>) -> usize {
+    docs.move_cursor(e, v, Motion::DocStart, false);
+    docs.move_cursor(e, v, Motion::LineEnd, false);
+    docs.view_cursor(v).expect("a cursor").1
+}
+
+#[test]
+fn a_file_wraps_as_the_rule_says_for_its_language_and_as_the_user_turns_it() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.set_wrap_rule(WrapRule {
+            all: false,
+            languages: vec!["markdown".into()],
+        });
+        let long = "word ".repeat(100);
+        let mut d = document(b2, &sb, "a.md", &long);
+        d.language = skjal::LanguageId("markdown".into());
+        let doc = docs.open_text(d);
+        let (i, v) = editor(&mut docs, &mut e, doc, 400.0, 300.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(400.0)).height(Lp(300.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let row = end_col(&mut docs, &mut e, v);
+        assert!(row < long.len(), "End stops at the row's end: {row}");
+        assert_eq!(row % 5, 4, "a row ends after a word: {row}");
+        docs.move_cursor(&mut e, v, Motion::LineEnd, false);
+        assert_eq!(docs.view_cursor(v).map(|c| c.1), Some(long.len()));
+
+        assert_eq!(docs.toggle_wrap(v), Some(false));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(end_col(&mut docs, &mut e, v), long.len());
+        assert_eq!(docs.toggle_wrap(v), Some(true));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(end_col(&mut docs, &mut e, v), row);
+    })
+    .unwrap();
+}
+
+#[test]
+fn two_views_of_one_file_wrap_each_at_its_own_width() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.set_wrap_rule(WrapRule {
+            all: true,
+            languages: Vec::new(),
+        });
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &"word ".repeat(100)));
+        let wide = docs.open_view(&mut e, doc).expect("a view");
+        let (i, narrow) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+            ui.view(v).width(Lp(300.0)).height(Lp(200.0));
+            ui.view(wide).width(Lp(700.0)).height(Lp(200.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let narrow_end = end_col(&mut docs, &mut e, narrow);
+        let wide_end = end_col(&mut docs, &mut e, wide);
+        assert!(narrow_end < wide_end, "{narrow_end} {wide_end}");
+        // one view stops to wrap, the other goes on
+        assert_eq!(docs.toggle_wrap(narrow), Some(false));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(end_col(&mut docs, &mut e, narrow), 500);
+        assert_eq!(end_col(&mut docs, &mut e, wide), wide_end);
+    })
+    .unwrap();
+}
+
+/// The thumbs of the bar at the lower edge among PRIMS: 12 px less 3 px on each side.
+fn side_thumbs(prims: &[Prim]) -> Vec<Rect> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Quad { rect, .. } if rect.h == 6 && rect.w >= 24 => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_wider_than_its_view_has_a_bar_at_the_lower_edge_that_moves_the_text() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let long = format!("short\n{}\n", "x".repeat(500));
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &long));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        let drawn = |docs: &mut Documents, e: &mut Engine, w: &mut common::Win| {
+            side_thumbs(&content_prims(&frame(b2, docs, e, w, 1.0, &[i])))
+        };
+        let first = drawn(&mut docs, &mut e, &mut w);
+        let [thumb] = first[..] else {
+            panic!("one bar: {first:?}");
+        };
+        assert!(thumb.y >= 600 - 12, "at the lower edge: {thumb:?}");
+
+        assert!(docs.wheel(&mut e, 1, (Lp(100.0), Lp(100.0)), Wheel::SideCols(40.0)));
+        let moved = drawn(&mut docs, &mut e, &mut w);
+        assert!(moved[0].x > thumb.x, "{moved:?}");
+
+        // a press on the track takes the thumb there, and a drag takes it back
+        let y = Lp(594.0);
+        let (view, grab) = docs.press_bar(1, (Lp(700.0), y)).expect("the bar");
+        let far = drawn(&mut docs, &mut e, &mut w)[0].x;
+        assert!(far > moved[0].x, "{far}");
+        assert!(docs.drag_thumb(view, grab, (Lp(0.0), y)));
+        assert_eq!(drawn(&mut docs, &mut e, &mut w)[0].x, thumb.x);
+
+        // wrapped, the text has nothing to the side
+        assert_eq!(docs.toggle_wrap(v), Some(true));
+        assert_eq!(drawn(&mut docs, &mut e, &mut w), []);
     })
     .unwrap();
 }

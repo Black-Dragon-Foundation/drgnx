@@ -1,11 +1,6 @@
 # dockerfile: a built-in language pack (docs/develop/packs.md)
-pack = "dockerfile"
 schema = 1
-version = "1"
-name = "Dockerfile"
 summary = "Dockerfile and Containerfile language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["dockerfile", "containerfile"]

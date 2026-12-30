@@ -11,7 +11,6 @@
 //!   Emacs Lisp's takes every symbol but keywords, `&` markers, `nil` and the special forms and core macros.
 //! - Org, Markdown and text have none. A name shorter than 2 characters is dropped.
 
-use super::ts::Kind;
 use std::collections::{BTreeMap, HashSet};
 use tree_sitter::{CaptureQuantifier, Node, Query, QueryCursor, StreamingIterator, Tree};
 
@@ -24,29 +23,6 @@ pub struct Ref {
     pub name: String,
     pub n: u32,
     pub lines: Vec<u32>,
-}
-
-/// KIND's pack's `queries/tags.scm`, compiled into the hub.
-pub(super) fn tags_source(kind: Kind) -> &'static str {
-    macro_rules! tags {
-        ($p:literal) => {
-            include_str!(concat!("../../../../../packs/", $p, "/queries/tags.scm"))
-        };
-    }
-    match kind {
-        Kind::Rust => tags!("rust"),
-        Kind::C => tags!("c"),
-        Kind::Cpp => tags!("cpp"),
-        Kind::Shell => tags!("shell"),
-        Kind::Python => tags!("python"),
-        Kind::JavaScript => tags!("javascript"),
-        Kind::TypeScript => tags!("typescript"),
-        Kind::Tsx => tags!("tsx"),
-        Kind::Go => tags!("go"),
-        Kind::Java => tags!("java"),
-        Kind::Csharp => tags!("csharp"),
-        Kind::Elisp => tags!("elisp"),
-    }
 }
 
 /// SOURCE (a `tags.scm`) against LANGUAGE with only its reference patterns left on.

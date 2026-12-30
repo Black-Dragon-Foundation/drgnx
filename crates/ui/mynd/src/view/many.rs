@@ -511,7 +511,7 @@ impl Documents {
             if t.sels.len() == 1 {
                 return (1, 0);
             }
-            let top = t.map.row_of_line(t.top);
+            let top = t.top_row();
             let left = u32::try_from(t.left).unwrap_or(u32::MAX);
             let width = (t.seen.width * t.rows.eff).round() as i32;
             let shows = |s: &Sel| {

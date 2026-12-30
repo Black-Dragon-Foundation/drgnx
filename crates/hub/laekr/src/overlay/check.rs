@@ -383,11 +383,11 @@ fn parse_problems(
 /// Why no parser read a file of LANG; PACK: the fetched pack that claims the file, when one does.
 fn no_parser_for(lang: Lang, pack: Option<&str>) -> String {
     match lang {
-        Lang::Text if pack.is_some() => format!(
+        Lang::TEXT if pack.is_some() => format!(
             "its grammar is the fetched pack `{}`, which this check does not use",
             pack.unwrap_or_default()
         ),
-        Lang::Org | Lang::Markdown | Lang::Notebook | Lang::Text => {
+        Lang::ORG | Lang::MARKDOWN | Lang::NOTEBOOK | Lang::TEXT => {
             "drgnx has no grammar for this file type".to_owned()
         }
         _ => format!("the {} grammar is not installed", lang.as_str()),
@@ -420,7 +420,7 @@ pub fn check(
         ran = true;
         problems.extend(parse);
         unconfirmed.extend(why.map(|why| (c.path.clone(), why.to_owned())));
-        if lang == Lang::Rust {
+        if lang == Lang::RUST {
             let near = changed_lines(c.before.as_deref(), after);
             for (line, name) in hrafn::resolve::unresolved(b, set, view, &c.path, after)? {
                 if near.contains(&line) {

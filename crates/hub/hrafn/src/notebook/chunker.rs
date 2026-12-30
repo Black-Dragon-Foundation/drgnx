@@ -10,10 +10,10 @@ use std::collections::BTreeMap;
 /// The pack language a notebook's language name means.
 fn lang_of(name: &str) -> Lang {
     match name {
-        "python" | "python3" | "ipython" => Lang::Python,
-        "c++" | "cpp" => Lang::Cpp,
-        "c#" | "csharp" => Lang::Csharp,
-        "bash" | "sh" | "shell" => Lang::Shell,
+        "python" | "python3" | "ipython" => Lang::parse("python"),
+        "c++" | "cpp" => Lang::parse("cpp"),
+        "c#" | "csharp" => Lang::parse("csharp"),
+        "bash" | "sh" | "shell" => Lang::parse("shell"),
         other => Lang::parse(other),
     }
 }
@@ -34,7 +34,7 @@ pub fn chunk(
     })
     .ok()?;
     let view = nb.view();
-    let notebook_lang = nb.language().map(|l| lang_of(&l)).unwrap_or(Lang::Text);
+    let notebook_lang = nb.language().map(|l| lang_of(&l)).unwrap_or(Lang::TEXT);
     let (mut chunks, mut symbols) = (Vec::<Chunk>::new(), Vec::<Symbol>::new());
     let mut refs: BTreeMap<String, (u32, Vec<u32>)> = BTreeMap::new();
     for (cell, at) in nb.cells().iter().zip(&view.cells) {
@@ -43,8 +43,8 @@ pub fn chunk(
         }
         let lang = match cell.kind {
             Kind::Code => notebook_lang,
-            Kind::Markdown => Lang::Markdown,
-            Kind::Raw => Lang::Text,
+            Kind::Markdown => Lang::MARKDOWN,
+            Kind::Raw => Lang::TEXT,
         };
         let vpath = format!("{path}#{}", cell.id);
         let (cs, ss, rs) = chunk_file_refs(b, set, &vpath, lang, generated, &cell.source, budget);

@@ -134,8 +134,8 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
         let path = "src/Cache.xcs";
         // before: a set with no fetched pack reads it as text, no symbols
         let bare = ParserSet::of_grammars(grammars(b));
-        assert_eq!(classify(path, text.as_bytes()).0, Lang::Text);
-        let before = chunk_file_refs(b, &bare, path, Lang::Text, false, text, BUDGET);
+        assert_eq!(classify(path, text.as_bytes()).0, Lang::TEXT);
+        let before = chunk_file_refs(b, &bare, path, Lang::TEXT, false, text, BUDGET);
         assert!(before.1.is_empty());
         let stamp0 = bare.stamp().to_owned();
 
@@ -143,8 +143,16 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
         let set = ParserSet::build(grammars(b), vec![fetched(b)], Arc::new(InProcess));
         assert_eq!(set.claims(path).map(|p| p.pack()), Some("csharpx"));
         assert!(set.claims("src/other.rs").is_none());
-        let (chunks, symbols, _) = chunk_file_refs(b, &set, path, Lang::Text, false, text, BUDGET);
-        let (c2, s2, _) = chunk_file_refs(b, &set, "Cache.cs", Lang::Csharp, false, text, BUDGET);
+        let (chunks, symbols, _) = chunk_file_refs(b, &set, path, Lang::TEXT, false, text, BUDGET);
+        let (c2, s2, _) = chunk_file_refs(
+            b,
+            &set,
+            "Cache.cs",
+            Lang::parse("csharp"),
+            false,
+            text,
+            BUDGET,
+        );
         let names = |v: &[hrafn::chunk::Symbol]| -> Vec<(String, String)> {
             v.iter().map(|s| (s.name.clone(), s.kind.clone())).collect()
         };
@@ -156,7 +164,8 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
         let probe = "class G { void M() { Foo(2); Foo(3); } }";
         let pack = set.fetched("csharpx").unwrap();
         let found = pack.find(b, "Foo($A)", probe).unwrap();
-        let pattern = hrafn::structural::Pattern::new(&set, Lang::Csharp, "Foo($A)", None).unwrap();
+        let pattern =
+            hrafn::structural::Pattern::new(&set, Lang::parse("csharp"), "Foo($A)", None).unwrap();
         assert_eq!(found, pattern.find(probe.as_bytes()).unwrap());
         assert_eq!(found.len(), 2);
         assert_eq!(found[1].captures.get("A").map(String::as_str), Some("3"));
@@ -190,14 +199,14 @@ fn a_fetched_packs_files_are_chunked_by_its_worker_and_read_as_text_when_it_cann
         // a worker that cannot run: the file is text again, said once per set with the reason
         let refused = ParserSet::build(grammars(b), vec![fetched(b)], Arc::new(Refuses));
         let (chunks, symbols, _) =
-            chunk_file_refs(b, &refused, path, Lang::Text, false, text, BUDGET);
+            chunk_file_refs(b, &refused, path, Lang::TEXT, false, text, BUDGET);
         assert!(symbols.is_empty());
         assert!(!chunks.is_empty(), "the file is still indexed, as text");
         drop(chunk_file_refs(
             b,
             &refused,
             path,
-            Lang::Text,
+            Lang::TEXT,
             false,
             text,
             BUDGET,

@@ -1,0 +1,10 @@
+# java: what every part of the extension shares (docs/develop/packs.md)
+schema = 1
+id = "java"
+name = "Java"
+version = "1"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+
+[parts]
+language = "pack.toml"

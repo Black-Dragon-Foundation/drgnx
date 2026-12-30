@@ -9,10 +9,10 @@
 
 use super::engine::Spec;
 use super::folds::FoldQuery;
-use super::registry::{grammar_name, pack_name, source};
-use super::ts::Kind;
+use super::refs;
+use super::registry::{self, grammar_name, pack_name, source};
 use super::worker::{Fetched, FetchedPack, Launch, Started, WorkerSpec};
-use super::{folds, refs};
+use crate::files::Lang;
 use skald::registry::{Grammars, Loaded, Missing};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -91,7 +91,7 @@ impl Launch for NoLaunch {
 impl ParserSet {
     /// The set of GRAMMARS (loaded by the caller) and the FETCHED packs, whose workers LAUNCH starts on first use.
     pub fn build(grammars: Grammars, fetched: Vec<Fetched>, launch: Arc<dyn Launch>) -> ParserSet {
-        let slots: Vec<Slot> = Kind::ALL
+        let slots: Vec<Slot> = registry::langs()
             .iter()
             .map(|k| Slot {
                 spec: OnceLock::new(),
@@ -135,13 +135,15 @@ impl ParserSet {
         self.version
     }
 
-    fn slot(&self, k: Kind) -> &Slot {
-        &self.slots[k as usize]
+    /// LANG's slot; none for a language that no built-in grammar reads.
+    fn slot(&self, lang: Lang) -> Option<&Slot> {
+        let i = registry::langs().iter().position(|l| *l == lang)?;
+        self.slots.get(i)
     }
 
     /// KIND's grammar, or none: the file then reads as text. The first miss of a pack is said.
-    pub(super) fn language(&self, k: Kind) -> Option<&Language> {
-        match &self.slot(k).grammar {
+    pub(super) fn language(&self, k: Lang) -> Option<&Language> {
+        match &self.slot(k)?.grammar {
             Ok(l) => Some(l.language()),
             Err(m) => {
                 self.say(pack_name(k), Unavailable::Grammar(m.clone()));
@@ -152,15 +154,17 @@ impl ParserSet {
 
     /// The loaded grammar called NAME (`rust`, `c-sharp`), kept open by the holder of the `Arc`.
     pub(crate) fn loaded(&self, name: &str) -> Option<Arc<Loaded>> {
-        let k = Kind::ALL.iter().find(|k| grammar_name(**k) == name)?;
-        self.slot(*k).grammar.as_ref().ok().cloned()
+        let k = registry::langs()
+            .iter()
+            .find(|k| grammar_name(**k) == name)?;
+        self.slot(*k)?.grammar.as_ref().ok().cloned()
     }
 
     /// KIND's chunking rules; none while its grammar or its `chunks.scm` is not there.
-    pub(super) fn spec(&self, k: Kind) -> Option<&Spec> {
+    pub(super) fn spec(&self, k: Lang) -> Option<&Spec> {
         let language = self.language(k)?;
         match self
-            .slot(k)
+            .slot(k)?
             .spec
             .get_or_init(|| super::registry::build_with(k, language))
         {
@@ -179,19 +183,19 @@ impl ParserSet {
     }
 
     /// KIND's reference query, when it has one that built.
-    pub(super) fn refs(&self, k: Kind) -> Option<&Query> {
+    pub(super) fn refs(&self, k: Lang) -> Option<&Query> {
         let language = self.language(k)?;
-        self.slot(k)
+        self.slot(k)?
             .refs
-            .get_or_init(|| refs::compile_tags(language, refs::tags_source(k)))
+            .get_or_init(|| refs::compile_tags(language, registry::tags_source(k)))
             .as_ref()
     }
 
     /// KIND's fold query, when it built (a pack whose `folds.scm` does not compile is said once and folds by indentation).
-    pub(super) fn folds(&self, k: Kind) -> Option<&FoldQuery> {
+    pub(super) fn folds(&self, k: Lang) -> Option<&FoldQuery> {
         let language = self.language(k)?;
-        match self.slot(k).folds.get_or_init(|| {
-            FoldQuery::folds(language, folds::folds_source(k)).map_err(|e| e.to_string())
+        match self.slot(k)?.folds.get_or_init(|| {
+            FoldQuery::folds(language, registry::folds_source(k)).map_err(|e| e.to_string())
         }) {
             Ok(q) => Some(q),
             Err(e) => {
@@ -237,16 +241,13 @@ impl ParserSet {
 
     /// Each built-in pack with whether its grammar is built here (else what is missing): what the doctor lists.
     pub fn packs(&self) -> Vec<(&'static str, Result<(), Missing>)> {
-        Kind::ALL
+        registry::langs()
             .iter()
-            .map(|k| {
+            .zip(&self.slots)
+            .map(|(k, slot)| {
                 (
                     pack_name(*k),
-                    self.slot(*k)
-                        .grammar
-                        .as_ref()
-                        .map(|_| ())
-                        .map_err(Clone::clone),
+                    slot.grammar.as_ref().map(|_| ()).map_err(Clone::clone),
                 )
             })
             .collect()
@@ -257,9 +258,8 @@ impl ParserSet {
     /// each fetched pack's turn, as a request does.
     pub fn unavailable(&self, b: &saman::Blocking) -> Vec<(String, Unavailable)> {
         let mut out = Vec::new();
-        for k in Kind::ALL {
+        for (&k, slot) in registry::langs().iter().zip(&self.slots) {
             let pack = pack_name(k).to_owned();
-            let slot = self.slot(k);
             let language = match &slot.grammar {
                 Ok(l) => l.language(),
                 Err(m) => {
@@ -280,7 +280,7 @@ impl ParserSet {
                 ));
             }
             if let Err(e) = slot.folds.get_or_init(|| {
-                FoldQuery::folds(language, folds::folds_source(k)).map_err(|e| e.to_string())
+                FoldQuery::folds(language, registry::folds_source(k)).map_err(|e| e.to_string())
             }) {
                 out.push((
                     pack,
@@ -302,24 +302,23 @@ impl ParserSet {
     /// Every built-in kind's `chunks.scm` and `folds.scm` compiled (a test checks each against its grammar): the pack
     /// and the first query that did not, or none.
     pub fn check_queries(&self) -> Vec<(&'static str, Result<(), String>)> {
-        Kind::ALL
+        registry::langs()
             .iter()
-            .map(|k| {
+            .zip(&self.slots)
+            .map(|(k, slot)| {
                 let r = match self.language(*k) {
                     None => Err("its grammar is not built".to_owned()),
                     Some(language) => {
-                        let spec = self
-                            .slot(*k)
+                        let spec = slot
                             .spec
                             .get_or_init(|| super::registry::build_with(*k, language))
                             .as_ref()
                             .map(|_| ())
                             .map_err(Clone::clone);
-                        let folds = self
-                            .slot(*k)
+                        let folds = slot
                             .folds
                             .get_or_init(|| {
-                                FoldQuery::folds(language, folds::folds_source(*k))
+                                FoldQuery::folds(language, registry::folds_source(*k))
                                     .map_err(|e| e.to_string())
                             })
                             .as_ref()
@@ -339,9 +338,9 @@ fn stamp_of(slots: &[Slot], fetched: &[FetchedPack]) -> (String, u64) {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(crate::files::LANG_RULES.to_le_bytes());
-    for (k, slot) in Kind::ALL.iter().zip(slots) {
+    for (k, slot) in registry::langs().iter().zip(slots) {
         let (manifest, chunks) = source(*k);
-        for part in [pack_name(*k), manifest, chunks, refs::tags_source(*k)] {
+        for part in [pack_name(*k), manifest, chunks, registry::tags_source(*k)] {
             h.update(part.as_bytes());
             h.update([0]);
         }

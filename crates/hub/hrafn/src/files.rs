@@ -28,25 +28,10 @@ pub enum Class {
     Docs,
 }
 
+/// A file's language: the name the index stores. A pack gives it (`[hrafn] lang`); Org, Markdown, notebooks and plain
+/// text are the core's own readers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Lang {
-    Elisp,
-    Rust,
-    C,
-    Cpp,
-    Shell,
-    Python,
-    JavaScript,
-    TypeScript,
-    Tsx,
-    Go,
-    Java,
-    Csharp,
-    Org,
-    Markdown,
-    Notebook,
-    Text,
-}
+pub struct Lang(&'static str);
 
 impl Class {
     pub fn as_str(self) -> &'static str {
@@ -59,50 +44,29 @@ impl Class {
 }
 
 impl Lang {
+    /// The one language whose names drgnx resolves and whose code it moves.
+    pub const RUST: Lang = Lang("rust");
+    pub const ORG: Lang = Lang("org");
+    pub const MARKDOWN: Lang = Lang("markdown");
+    pub const NOTEBOOK: Lang = Lang("notebook");
+    pub const TEXT: Lang = Lang("text");
+
     pub fn as_str(self) -> &'static str {
-        match self {
-            Lang::Elisp => "elisp",
-            Lang::Rust => "rust",
-            Lang::C => "c",
-            Lang::Cpp => "cpp",
-            Lang::Shell => "shell",
-            Lang::Python => "python",
-            Lang::JavaScript => "javascript",
-            Lang::TypeScript => "typescript",
-            Lang::Tsx => "tsx",
-            Lang::Go => "go",
-            Lang::Java => "java",
-            Lang::Csharp => "csharp",
-            Lang::Org => "org",
-            Lang::Markdown => "markdown",
-            Lang::Notebook => "notebook",
-            Lang::Text => "text",
-        }
+        self.0
     }
 
     /// The language a stored name (`as_str`) names; anything else is text.
     pub fn parse(name: &str) -> Lang {
-        const ALL: [Lang; 16] = [
-            Lang::Elisp,
-            Lang::Rust,
-            Lang::C,
-            Lang::Cpp,
-            Lang::Shell,
-            Lang::Python,
-            Lang::JavaScript,
-            Lang::TypeScript,
-            Lang::Tsx,
-            Lang::Go,
-            Lang::Java,
-            Lang::Csharp,
-            Lang::Org,
-            Lang::Markdown,
-            Lang::Notebook,
-            Lang::Text,
-        ];
-        ALL.into_iter()
-            .find(|l| l.as_str() == name)
-            .unwrap_or(Lang::Text)
+        [Lang::ORG, Lang::MARKDOWN, Lang::NOTEBOOK]
+            .into_iter()
+            .chain(crate::chunk::registry::langs().iter().copied())
+            .find(|l| l.0 == name)
+            .unwrap_or(Lang::TEXT)
+    }
+
+    /// The language of the pack that gives this name (`[hrafn] lang`): only the registry calls it.
+    pub(crate) const fn of_pack(name: &'static str) -> Lang {
+        Lang(name)
     }
 }
 
@@ -732,36 +696,26 @@ fn is_test(path: &str) -> bool {
     let mut comps: Vec<&str> = path.split('/').collect();
     let name = comps.pop().unwrap_or("");
     comps.iter().any(|c| *c == "test" || *c == "tests")
-        || name.ends_with("-test.el")
-        || name.ends_with("_test.rs")
+        || crate::chunk::registry::test_suffixes()
+            .iter()
+            .any(|s| name.ends_with(s))
 }
 
 fn lang_of(path: &str, head: &[u8]) -> Lang {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.').map(|(_, e)| e) {
-        Some("el") => Lang::Elisp,
-        Some("rs") => Lang::Rust,
-        Some("c") => Lang::C,
-        Some("h") => {
-            if looks_cpp(head) {
-                Lang::Cpp
+        Some("org") => Lang::ORG,
+        Some("md" | "markdown") => Lang::MARKDOWN,
+        Some("ipynb") => Lang::NOTEBOOK,
+        Some(ext) => {
+            let lang = crate::chunk::registry::of_extension(ext);
+            // a `.h` is C's, unless its text is C++
+            if ext == "h" && lang.as_str() == "c" && looks_cpp(head) {
+                Lang::parse("cpp")
             } else {
-                Lang::C
+                lang
             }
         }
-        Some("cc" | "cpp" | "cxx" | "hpp" | "hh" | "h++") => Lang::Cpp,
-        Some("sh" | "bash" | "zsh") => Lang::Shell,
-        Some("py" | "pyi") => Lang::Python,
-        Some("js" | "mjs" | "cjs" | "jsx") => Lang::JavaScript,
-        Some("ts" | "mts" | "cts") => Lang::TypeScript,
-        Some("tsx") => Lang::Tsx,
-        Some("go") => Lang::Go,
-        Some("java") => Lang::Java,
-        Some("cs") => Lang::Csharp,
-        Some("org") => Lang::Org,
-        Some("md" | "markdown") => Lang::Markdown,
-        Some("ipynb") => Lang::Notebook,
-        Some(_) => Lang::Text,
         None => shebang_lang(head),
     }
 }
@@ -836,30 +790,16 @@ pub const LANG_RULES: u32 = 4;
 /// How much of a `.h` the C++ test reads.
 const CPP_PROBE: usize = 64 * 1024;
 
-/// An extensionless file's language from its `#!` line.
+/// An extensionless file's language from its `#!` line: the first word whose base name a pack claims.
 fn shebang_lang(head: &[u8]) -> Lang {
     if !head.starts_with(b"#!") {
-        return Lang::Text;
+        return Lang::TEXT;
     }
     let line = head.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    let line = String::from_utf8_lossy(line);
-    if line.contains("emacs") {
-        return Lang::Elisp;
-    }
-    for w in line.split_whitespace() {
-        let base = w.rsplit('/').next().unwrap_or(w);
-        match base {
-            "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" => return Lang::Shell,
-            "node" | "nodejs" => return Lang::JavaScript,
-            _ if base.starts_with("python")
-                && base[6..].chars().all(|c| c.is_ascii_digit() || c == '.') =>
-            {
-                return Lang::Python;
-            }
-            _ => {}
-        }
-    }
-    Lang::Text
+    String::from_utf8_lossy(line)
+        .split_whitespace()
+        .find_map(|w| crate::chunk::registry::of_interpreter(w.rsplit('/').next().unwrap_or(w)))
+        .unwrap_or(Lang::TEXT)
 }
 
 /// A path's language and class as the file list gives them; HEAD is the first bytes of the file (for a `#!` line).
@@ -871,7 +811,7 @@ pub fn classify(path: &str, head: &[u8]) -> (Lang, Class) {
 fn class_of(path: &str, lang: Lang) -> Class {
     if is_test(path) {
         Class::Test
-    } else if matches!(lang, Lang::Org | Lang::Markdown)
+    } else if matches!(lang, Lang::ORG | Lang::MARKDOWN)
         || path.ends_with(".txt")
         || path.ends_with(".rst")
         || path.starts_with("docs/")

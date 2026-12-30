@@ -23,12 +23,12 @@ fn fixture(b: &saman::Blocking, name: &str) -> String {
 #[test]
 fn cpp_files_are_cpp_and_h_stays_c() {
     for path in ["a.cc", "a.cpp", "a.cxx", "a.hpp", "a.hh", "a.h++"] {
-        assert_eq!(classify(path, b"").0, Lang::Cpp, "{path}");
+        assert_eq!(classify(path, b"").0, Lang::parse("cpp"), "{path}");
     }
-    assert_eq!(classify("a.h", b"").0, Lang::C);
-    assert_eq!(classify("a.c", b"").0, Lang::C);
-    assert_eq!(Lang::Cpp.as_str(), "cpp");
-    assert_eq!(Lang::parse("cpp"), Lang::Cpp);
+    assert_eq!(classify("a.h", b"").0, Lang::parse("c"));
+    assert_eq!(classify("a.c", b"").0, Lang::parse("c"));
+    assert_eq!(Lang::parse("cpp").as_str(), "cpp");
+    assert_eq!(Lang::parse("cpp"), Lang::parse("cpp"));
 }
 
 /// A `.h` is C++ when its text says so (a class, a namespace, a template, a `::`, an extension-less standard include), else C: the
@@ -47,23 +47,23 @@ fn a_dot_h_is_cpp_when_its_text_is_and_c_otherwise() {
         "struct S {\nprivate:\n  int v;\n};\n",
         "int Cache::size() const;\n",
     ];
-    assert_eq!(classify("a.h", c_header.as_bytes()).0, Lang::C);
+    assert_eq!(classify("a.h", c_header.as_bytes()).0, Lang::parse("c"));
     for h in cpp_headers {
-        assert_eq!(classify("a.h", h.as_bytes()).0, Lang::Cpp, "{h}");
+        assert_eq!(classify("a.h", h.as_bytes()).0, Lang::parse("cpp"), "{h}");
     }
     // only a `.h` is judged by its text: `.c` stays C, `.cc` stays C++, whatever they hold
-    assert_eq!(classify("a.c", cpp_headers[0].as_bytes()).0, Lang::C);
-    assert_eq!(classify("a.cc", c_header.as_bytes()).0, Lang::Cpp);
+    assert_eq!(classify("a.c", cpp_headers[0].as_bytes()).0, Lang::parse("c"));
+    assert_eq!(classify("a.cc", c_header.as_bytes()).0, Lang::parse("cpp"));
     // the rule reads the whole file, not its first bytes: a long licence comment does not hide the class
     let long = format!("/*{}*/\nclass Late {{}};\n", "x".repeat(5000));
-    assert_eq!(classify("late.h", long.as_bytes()).0, Lang::Cpp);
+    assert_eq!(classify("late.h", long.as_bytes()).0, Lang::parse("cpp"));
     // and a C header chunks as C, a C++ header as C++ (symbols differ: a class is a symbol only in C++)
-    let (_, cs) = chunk_file(b, crate::set(b), "a.h", Lang::C, false, c_header, BUDGET);
+    let (_, cs) = chunk_file(b, crate::set(b), "a.h", Lang::parse("c"), false, c_header, BUDGET);
     assert!(cs.iter().all(|s| s.kind != "class"));
     let (_, ps) = chunk_file(b,
         crate::set(b),
         "b.h",
-        Lang::Cpp,
+        Lang::parse("cpp"),
         false,
         cpp_headers[2],
         BUDGET,
@@ -80,7 +80,7 @@ fn cpp_symbols_classes_templates_namespaces_methods_and_macros() {
             b,
             crate::set(b),
             "cache.cpp",
-            Lang::Cpp,
+            Lang::parse("cpp"),
             false,
             &text,
             BUDGET,
@@ -134,7 +134,7 @@ fn cpp_symbols_classes_templates_namespaces_methods_and_macros() {
 fn a_template_specializations_name_is_the_templates() {
     saman::entry(|b| {
     let text = "template <typename T>\nstruct Hash {};\n\ntemplate <>\nstruct Hash<int*> {\n  int v;\n};\n\ntemplate <typename P, typename D>\nclass Random<Ptr<P>*, D> {};\n";
-    let (_, symbols) = chunk_file(b, crate::set(b), "a.cc", Lang::Cpp, false, text, BUDGET);
+    let (_, symbols) = chunk_file(b, crate::set(b), "a.cc", Lang::parse("cpp"), false, text, BUDGET);
     let got: Vec<(&str, &str)> = symbols
         .iter()
         .map(|s| (s.name.as_str(), s.kind.as_str()))
@@ -150,7 +150,7 @@ fn a_template_specializations_name_is_the_templates() {
 fn cpp_references_are_calls_constructions_and_bases() {
     saman::entry(|b| {
     let text = "struct B : Base {\n  void f() {\n    bee(1);\n    obj.cee();\n    ns::dee();\n    new Eff(2);\n    gee<int>(3);\n  }\n};\n";
-    let (_, _, refs) = chunk_file_refs(b, crate::set(b), "a.cpp", Lang::Cpp, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(b, crate::set(b), "a.cpp", Lang::parse("cpp"), false, text, BUDGET);
     let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     names.sort();
     assert_eq!(names, ["Base", "Eff", "bee", "cee", "dee", "gee"]);
@@ -165,7 +165,7 @@ fn cpp_chunks_and_their_vector_keys_stay_as_designed() {
             b2,
             crate::set(b2),
             "cache.cpp",
-            Lang::Cpp,
+            Lang::parse("cpp"),
             false,
             &text,
             BUDGET,

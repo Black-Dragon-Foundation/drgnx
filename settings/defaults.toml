@@ -457,6 +457,18 @@ max = 2.0
 doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
+name = "editor.wrap"
+kind = "bool"
+default = false
+doc = "Wrap long lines in every file: a line that is wider than its view goes on in the next row. A change works at once."
+
+[[setting]]
+name = "editor.wrap-languages"
+kind = "list"
+default = ["markdown", "text"]
+doc = "The languages that wrap long lines when `editor.wrap` is off, by their pack names."
+
+[[setting]]
 name = "ui.scroll.wheel-lines"
 kind = "int"
 default = 5

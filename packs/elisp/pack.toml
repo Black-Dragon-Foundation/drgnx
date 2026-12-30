@@ -1,14 +1,10 @@
 # elisp: a built-in language pack (docs/develop/packs.md)
-pack = "elisp"
 schema = 1
-version = "1"
-name = "Emacs Lisp"
 summary = "Emacs Lisp language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["el"]
+shebangs = ["^emacs"]
 
 [[grammars]]
 name = "elisp"
@@ -22,3 +18,5 @@ required = true
 lang = "elisp"
 chunks = "queries/chunks.scm"
 docs = { members = ["docstring"], top = ["docstring"] }
+tests = ["-test.el"]
+helpers = ["lisp-forms"]

@@ -7,7 +7,6 @@
 //! Nidhogg's line model for the editor's own parser, so both sources give one file the same ranges.
 
 use super::parsers::ParserSet;
-use super::ts::Kind;
 use crate::Lang;
 use serde::{Deserialize, Serialize};
 use tree_sitter::{CaptureQuantifier, Query, QueryCursor, StreamingIterator, Tree};
@@ -151,29 +150,6 @@ pub fn one_a_line(mut folds: Vec<Fold>) -> Vec<Fold> {
     folds
 }
 
-/// The `queries/folds.scm` of each built-in kind's pack.
-pub(super) fn folds_source(kind: Kind) -> &'static str {
-    macro_rules! folds {
-        ($p:literal) => {
-            include_str!(concat!("../../../../../packs/", $p, "/queries/folds.scm"))
-        };
-    }
-    match kind {
-        Kind::Rust => folds!("rust"),
-        Kind::C => folds!("c"),
-        Kind::Cpp => folds!("cpp"),
-        Kind::Shell => folds!("shell"),
-        Kind::Python => folds!("python"),
-        Kind::JavaScript => folds!("javascript"),
-        Kind::TypeScript => folds!("typescript"),
-        Kind::Tsx => folds!("tsx"),
-        Kind::Go => folds!("go"),
-        Kind::Java => folds!("java"),
-        Kind::Csharp => folds!("csharp"),
-        Kind::Elisp => folds!("elisp"),
-    }
-}
-
 /// The fold ranges of TEXT of PATH (language LANG), by its pack's grammar in the set SET: here for a built-in pack, in its
 /// worker for a fetched one. None for a file no tree-sitter pack parses (Org, Markdown and plain text fold by the
 /// editor's own rules) or one that does not parse.
@@ -184,24 +160,11 @@ pub fn of_file(
     lang: Lang,
     text: &str,
 ) -> Option<Vec<Fold>> {
-    let kind = match lang {
-        Lang::Rust => Kind::Rust,
-        Lang::C => Kind::C,
-        Lang::Cpp => Kind::Cpp,
-        Lang::Shell => Kind::Shell,
-        Lang::Python => Kind::Python,
-        Lang::JavaScript => Kind::JavaScript,
-        Lang::TypeScript => Kind::TypeScript,
-        Lang::Tsx => Kind::Tsx,
-        Lang::Go => Kind::Go,
-        Lang::Java => Kind::Java,
-        Lang::Csharp => Kind::Csharp,
-        Lang::Elisp => Kind::Elisp,
-        Lang::Text => return set.claims(path)?.folds(b, text).ok(),
-        _ => return None,
-    };
-    let q = set.folds(kind)?;
-    let language = set.language(kind)?;
+    if lang == Lang::TEXT {
+        return set.claims(path)?.folds(b, text).ok();
+    }
+    let q = set.folds(lang)?;
+    let language = set.language(lang)?;
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(language).ok()?;
     let tree = parser.parse(text, None)?;
@@ -240,9 +203,10 @@ mod tests {
     fn a_tags_scm_folds_its_definitions() {
         saman::entry(|b| {
             let set = super::super::parsers::set_from_env(b);
-            let language = set.language(Kind::Rust).expect("the Rust grammar").clone();
-            let q = FoldQuery::from_tags(&language, super::super::refs::tags_source(Kind::Rust))
-                .unwrap();
+            let language = set.language(Lang::RUST).expect("the Rust grammar").clone();
+            let q =
+                FoldQuery::from_tags(&language, super::super::registry::tags_source(Lang::RUST))
+                    .unwrap();
             let text = "struct A {\n    x: i32,\n}\n\nfn f() {\n    g();\n}\n";
             let mut parser = tree_sitter::Parser::new();
             parser.set_language(&language).unwrap();
@@ -259,7 +223,7 @@ mod tests {
     fn a_fold_query_keeps_to_its_captures_and_predicates() {
         saman::entry(|b| {
         let set = super::super::parsers::set_from_env(b);
-        let rust = set.language(Kind::Rust).expect("the Rust grammar").clone();
+        let rust = set.language(Lang::RUST).expect("the Rust grammar").clone();
         let ok = r#"((function_item name: (identifier) @_n) @fold.test (#match? @_n "^test") (#not-eq? @_n "x"))
                     ((function_item name: (identifier) @_n) @fold (#any-of? @_n "a" "b") (#not-match? @_n "c"))"#;
         assert!(FoldQuery::folds(&rust, ok).is_ok());

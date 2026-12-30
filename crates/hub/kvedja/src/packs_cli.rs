@@ -442,20 +442,12 @@ fn load_check(
 
 /// The packs whose grammars `packs sync --builtin` builds when none is named: the ones the hub parses with, which the
 /// tests of every crate that parses code run against.
-const HUB_PACKS: [&str; 12] = [
-    "rust",
-    "c",
-    "cpp",
-    "shell",
-    "python",
-    "javascript",
-    "typescript",
-    "tsx",
-    "go",
-    "java",
-    "csharp",
-    "elisp",
-];
+fn hub_packs() -> impl Iterator<Item = &'static str> {
+    skald::builtin::manifests()
+        .iter()
+        .filter(|m| m.hrafn.as_ref().is_some_and(|h| h.chunks.is_some()))
+        .map(|m| m.pack.as_str())
+}
 
 /// The packs that a plain `packs install` adds to the hub's: the common documents and config files.
 const USUAL_PACKS: [&str; 5] = ["toml", "yaml", "json", "markdown", "dockerfile"];
@@ -467,7 +459,7 @@ const USUAL_PACKS: [&str; 5] = ["toml", "yaml", "json", "markdown", "dockerfile"
 fn sync_builtin(b: &saman::Blocking, out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
     let run = || -> villa::Result<()> {
         let names: Vec<String> = if packs.is_empty() {
-            HUB_PACKS.iter().map(|s| (*s).to_owned()).collect()
+            hub_packs().map(str::to_owned).collect()
         } else {
             packs.to_vec()
         };
@@ -769,11 +761,10 @@ fn install_into(
     // a lock this cannot keep is refused before anything is built
     let old = old_lock(b, &lock_file)?;
     let names: Vec<String> = if packs.is_empty() {
-        HUB_PACKS
-            .iter()
-            .chain(&USUAL_PACKS)
-            .filter(|p| !old.removed_packs.iter().any(|r| r == *p))
-            .map(|s| (*s).to_owned())
+        hub_packs()
+            .chain(USUAL_PACKS)
+            .filter(|p| !old.removed_packs.iter().any(|r| r == p))
+            .map(str::to_owned)
             .collect()
     } else {
         packs.to_vec()

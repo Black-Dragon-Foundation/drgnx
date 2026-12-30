@@ -149,7 +149,7 @@ fn the_worker_chunks_a_file_exactly_as_the_in_process_chunker_does() {
             b,
             &holl::parse_worker::test_set(b),
             "Cache.cs",
-            Lang::Csharp,
+            Lang::parse("csharp"),
             false,
             &text,
             BUDGET,
@@ -284,9 +284,12 @@ fn the_hub_finds_the_fetched_packs_by_their_records() {
         let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/csharp");
         let manifest = eitri::fs::read_to_string(b2, src.join("pack.toml"))
             .unwrap()
-            .replace("pack = \"csharp\"", "pack = \"csx\"")
             .replace("extensions = [\"cs\"]", "extensions = [\"xcs\"]");
         eitri::fs::write(b2, pack.join("pack.toml"), manifest).unwrap();
+        let extension = eitri::fs::read_to_string(b2, src.join("extension.toml"))
+            .unwrap()
+            .replace("id = \"csharp\"", "id = \"csx\"");
+        eitri::fs::write(b2, pack.join("extension.toml"), extension).unwrap();
         for f in ["chunks.scm", "tags.scm"] {
             eitri::fs::copy(
                 b2,
@@ -369,7 +372,7 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
         let found = w.find(b, "Foo($A)", PROBE_TEXT).unwrap();
         let own = hrafn::structural::Pattern::new(
             &holl::parse_worker::test_set(b),
-            Lang::Csharp,
+            Lang::parse("csharp"),
             "Foo($A)",
             None,
         )

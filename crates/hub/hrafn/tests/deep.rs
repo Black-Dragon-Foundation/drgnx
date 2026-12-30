@@ -43,7 +43,7 @@ pub(crate) fn chunks(path: &'static str, lang: Lang, text: String) -> usize {
 pub(crate) fn chunk_rust(n: usize) -> usize {
     chunks(
         "src/a.rs",
-        Lang::Rust,
+        Lang::RUST,
         format!("fn f(x: u8) {{ let _ = {}; }}\n", parens(n)),
     )
 }
@@ -97,7 +97,7 @@ pub(crate) fn move_before_deep_cfg(n: usize) -> bool {
 pub(crate) fn pattern_of(n: usize) -> Option<String> {
     let pattern = parens(n);
     hub_sized(move |b| {
-        Pattern::new(crate::set(b), Lang::Rust, &pattern, None)
+        Pattern::new(crate::set(b), Lang::RUST, &pattern, None)
             .err()
             .map(|e| e.to_string())
     })
@@ -108,7 +108,7 @@ pub(crate) fn pattern_of(n: usize) -> Option<String> {
 pub(crate) fn same_twice(n: usize) -> Option<usize> {
     let text = format!("fn g(x: u8) {{ f({0}, {0}); }}\n", parens(n));
     hub_sized(move |b| {
-        let p = Pattern::new(crate::set(b), Lang::Rust, "f($A, $A)", None).unwrap();
+        let p = Pattern::new(crate::set(b), Lang::RUST, "f($A, $A)", None).unwrap();
         p.find(text.as_bytes()).ok().map(|m| m.len())
     })
 }
@@ -117,7 +117,7 @@ pub(crate) fn same_twice(n: usize) -> Option<usize> {
 pub(crate) fn inline_names(n: usize) -> usize {
     let text = format!("fn f(x: u8) {{\n    let _ = {};\n}}\n", parens(n));
     hub_sized(move |b| {
-        let language = hrafn::structural::language(crate::set(b), Lang::Rust).unwrap();
+        let language = hrafn::structural::language(crate::set(b), Lang::RUST).unwrap();
         let mut parser = tree_sitter::Parser::new();
         parser.set_language(&language).unwrap();
         let tree = parser.parse(&text, None).unwrap();
@@ -140,7 +140,7 @@ fn a_deep_lisp_file_is_chunked() {
     // fewer levels than DEEP: a Lisp form takes time with the square of its depth (230 s at 30,000 in a debug build)
     let n = DEEP / 3;
     let text = format!("(defun a () {}{})\n", "(f ".repeat(n), ")".repeat(n));
-    assert!(chunks("a.el", Lang::Elisp, text) > 0);
+    assert!(chunks("a.el", Lang::parse("elisp"), text) > 0);
 }
 
 #[test]
@@ -175,7 +175,7 @@ fn a_pattern_that_compares_two_places_skips_a_deep_file() {
 fn a_plain_pattern_searches_a_deep_file() {
     let text = format!("fn g(x: u8) {{ h(1); let _ = {}; }}\n", parens(DEEP));
     let found = hub_sized(move |b| {
-        let p = Pattern::new(crate::set(b), Lang::Rust, "h($A)", None).unwrap();
+        let p = Pattern::new(crate::set(b), Lang::RUST, "h($A)", None).unwrap();
         p.find(text.as_bytes()).unwrap().len()
     });
     assert_eq!(found, 1);
@@ -190,12 +190,12 @@ fn inline_values_are_found_in_a_deep_function() {
 #[test]
 fn hostile_document_and_config_files_are_chunked() {
     let files = [
-        ("a.md", Lang::Markdown),
-        ("Dockerfile", Lang::Text),
-        ("a.json", Lang::Text),
-        ("a.jsonl", Lang::Text),
-        ("a.toml", Lang::Text),
-        ("a.yaml", Lang::Text),
+        ("a.md", Lang::MARKDOWN),
+        ("Dockerfile", Lang::TEXT),
+        ("a.json", Lang::TEXT),
+        ("a.jsonl", Lang::TEXT),
+        ("a.toml", Lang::TEXT),
+        ("a.yaml", Lang::TEXT),
     ];
     for (path, lang) in files {
         for unit in ["[", "{", "- ", "? ", "\"", "*a "] {

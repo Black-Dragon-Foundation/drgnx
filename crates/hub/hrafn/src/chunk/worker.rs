@@ -426,7 +426,7 @@ fn answer(
             if let Some(r) = too_big(id, &text) {
                 return r;
             }
-            match ts::chunk_with(None, spec, language, tags, &path, generated, &text, budget) {
+            match ts::chunk_with(&[], spec, language, tags, &path, generated, &text, budget) {
                 Some((chunks, symbols, refs)) => Reply::Chunked {
                     id,
                     chunks,

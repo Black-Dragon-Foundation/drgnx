@@ -169,6 +169,8 @@ impl App {
             };
             let line = usize::try_from(line - 1).unwrap_or(usize::MAX);
             docs.goto_line(&mut self.engine, view, line, 0);
+        } else if id == "view.toggle-wrap" {
+            docs.toggle_wrap(view);
         } else if id == "view.keep" {
             self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
                 .map_err(|r| villa::Error::refused(r.to_string()))?;
@@ -274,6 +276,16 @@ bod::command! {
     exposure: bod::Exposure::Palette,
     group: bod::Group::at(bod::Menu::Go, 1, 2).short("Go to line\u{2026}"),
     handler: |_cx, _args| Ok(json!({ "view": "goto-line" })),
+}
+
+bod::command! {
+    id: "view.toggle-wrap",
+    title: "Wrap long lines",
+    doc: "Wrap the long lines of the open file, or stop: a wrapped line goes on in the next row. The other files keep what the settings say.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 3, 4),
+    handler: |_cx, _args| Ok(json!({ "view": "toggle-wrap" })),
 }
 
 bod::command! {

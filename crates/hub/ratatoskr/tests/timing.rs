@@ -96,7 +96,7 @@ fn listed(path: String, text: &str) -> Listed {
         blob: format!("b{}", text.len()),
         path,
         class: Class::Code,
-        lang: Lang::Rust,
+        lang: Lang::RUST,
         generated: false,
         embed: true,
         size: text.len() as u64,
@@ -490,7 +490,7 @@ fn worktree_search_p95() {
                 hrafn::chunk::chunk_file(b,
                     &holl::parse_worker::test_set(b),
                     &path,
-                    Lang::Rust,
+                    Lang::RUST,
                     false,
                     &text,
                     hrafn::chunk::BUDGET,
@@ -611,9 +611,9 @@ fn checkout_files(b: &saman::Blocking) -> Vec<(String, PathBuf)> {
 
 fn lang_of(path: &str) -> (Lang, Class) {
     match path.rsplit('.').next() {
-        Some("el") => (Lang::Elisp, Class::Code),
-        Some("rs") => (Lang::Rust, Class::Code),
-        _ => (Lang::Markdown, Class::Docs),
+        Some("el") => (Lang::parse("elisp"), Class::Code),
+        Some("rs") => (Lang::RUST, Class::Code),
+        _ => (Lang::MARKDOWN, Class::Docs),
     }
 }
 

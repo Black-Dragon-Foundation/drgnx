@@ -1,11 +1,6 @@
 # javascript: a built-in language pack (docs/develop/packs.md)
-pack = "javascript"
 schema = 1
-version = "1"
-name = "JavaScript"
 summary = "JavaScript language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["js", "mjs", "cjs", "jsx"]

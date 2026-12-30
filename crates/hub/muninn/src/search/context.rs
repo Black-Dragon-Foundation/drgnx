@@ -39,7 +39,7 @@ pub fn defs(
         return None;
     }
     let (lang, _) = hrafn::classify(path, text.as_bytes());
-    if matches!(lang, Lang::Text | Lang::Org | Lang::Markdown) {
+    if matches!(lang, Lang::TEXT | Lang::ORG | Lang::MARKDOWN) {
         return None;
     }
     let (_, symbols) = chunk_file(b2, set, path, lang, false, text, BUDGET);

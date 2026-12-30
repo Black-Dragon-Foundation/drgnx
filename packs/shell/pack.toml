@@ -1,11 +1,6 @@
 # shell: a built-in language pack (docs/develop/packs.md)
-pack = "shell"
 schema = 1
-version = "1"
-name = "Shell"
 summary = "Shell language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["sh", "bash", "zsh"]
@@ -28,6 +23,7 @@ classic = "sh-mode"
 lang = "shell"
 chunks = "queries/chunks.scm"
 docs = { line = "#" }
+sigil = "µ"
 
 [inline]
 functions = ["function_definition"]

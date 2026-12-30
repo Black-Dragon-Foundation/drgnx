@@ -48,7 +48,7 @@ fn el(path: &str) -> Listed {
         path: path.into(),
         blob: format!("blob-{path}"),
         class: Class::Code,
-        lang: Lang::Elisp,
+        lang: Lang::parse("elisp"),
         generated: false,
         embed: true,
         size: 1,

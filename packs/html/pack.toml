@@ -1,11 +1,6 @@
 # html: a built-in language pack (docs/develop/packs.md)
-pack = "html"
 schema = 1
-version = "1"
-name = "HTML"
 summary = "HTML language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["html", "htm"]

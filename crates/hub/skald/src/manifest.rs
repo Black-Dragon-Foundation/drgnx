@@ -12,11 +12,15 @@ const MAX_BYTES: usize = 256 * 1024;
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// The pack's name (also its folder in the catalog).
+    /// The pack's name (also its folder in the catalog). `extension.toml` says it (`id`), and the other fields that all
+    /// parts share: a pack with no such file says them here.
+    #[serde(default)]
     pub pack: String,
     /// The manifest format; `SCHEMA`. (The formatter is `format`; this is `schema`.)
     pub schema: i64,
+    #[serde(default)]
     pub version: String,
+    #[serde(default)]
     pub name: String,
     pub summary: String,
     #[serde(default)]
@@ -39,10 +43,45 @@ pub struct Manifest {
     pub inline: Option<Inline>,
     #[serde(default)]
     pub requires: Requires,
+    #[serde(default)]
     pub license: String,
     #[serde(default)]
     pub maintainers: Vec<String>,
 }
+
+/// `extension.toml`: what all parts of an extension share. A key stands in it or in a part's file, never in both.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Extension {
+    /// The format; [`SCHEMA`].
+    pub schema: i64,
+    /// The extension's name, and its folder's.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub license: String,
+    #[serde(default)]
+    pub maintainers: Vec<String>,
+    /// The lowest drgnx version that reads it.
+    #[serde(default)]
+    pub needs: Option<String>,
+    pub parts: Parts,
+}
+
+/// The file of each part of an extension.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Parts {
+    /// The language part, a `pack.toml`.
+    #[serde(default)]
+    pub language: Option<String>,
+    /// An agent program (read by a later batch).
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+/// The keys that `extension.toml` owns, with their names in [`Manifest`].
+const SHARED: [&str; 5] = ["pack", "name", "version", "license", "maintainers"];
 
 /// Which files are the language's.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -318,6 +357,12 @@ pub struct Hrafn {
     pub sigil: Option<String>,
     #[serde(default)]
     pub helpers: Vec<Helper>,
+    /// The extensions the index reads as this language, when they are not all of `[files] extensions`.
+    #[serde(default)]
+    pub extensions: Option<Vec<String>>,
+    /// Endings of a file name that mark a test (`_test.rs`).
+    #[serde(default)]
+    pub tests: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
@@ -349,6 +394,8 @@ pub enum DocMember {
 pub enum Helper {
     JsCallbackBody,
     CDeclaratorName,
+    /// A form has no body field: its own child forms are its members.
+    LispForms,
 }
 
 /// Origin trails: ast-grep templates for a variable's declaration.
@@ -522,6 +569,60 @@ fn plain(message: impl Into<String>) -> PackError {
 /// The manifest in BYTES (`pack.toml`), every field known. The format version is checked (`schema` must be `SCHEMA`);
 /// the other rules are `check::check`'s.
 pub fn read(bytes: &[u8]) -> Result<Manifest, PackError> {
+    let m = read_part(bytes)?;
+    // a lone `pack.toml` (a pack of before `extension.toml`) says all of it itself
+    for (key, value) in [
+        ("pack", &m.pack),
+        ("version", &m.version),
+        ("name", &m.name),
+        ("license", &m.license),
+    ] {
+        if value.is_empty() {
+            return Err(plain(format!("pack.toml: missing field `{key}`")));
+        }
+    }
+    checked(m)
+}
+
+/// The language part PART of the extension whose `extension.toml` is EXTENSION: the manifest of the two. A key that
+/// `extension.toml` owns is refused in the part.
+pub fn read_extension(extension: &[u8], part: &[u8]) -> Result<Manifest, PackError> {
+    let e = extension_of(extension)?;
+    let table: toml::Table = std::str::from_utf8(part)
+        .ok()
+        .and_then(|t| toml::from_str(t).ok())
+        .unwrap_or_default();
+    if let Some(key) = SHARED.iter().find(|k| table.contains_key(**k)) {
+        return Err(PackError {
+            path: Some((*key).to_owned()),
+            message: "extension.toml holds this key: it must not stand in pack.toml too".into(),
+        });
+    }
+    let mut m = read_part(part)?;
+    m.pack = e.id;
+    m.name = e.name;
+    m.version = e.version;
+    m.license = e.license;
+    m.maintainers = e.maintainers;
+    checked(m)
+}
+
+/// The `extension.toml` in BYTES, every field known.
+pub fn extension_of(bytes: &[u8]) -> Result<Extension, PackError> {
+    let text = std::str::from_utf8(bytes).map_err(|e| plain(format!("extension.toml: {e}")))?;
+    let e: Extension = toml::from_str(text)
+        .map_err(|e| plain(format!("extension.toml: {}", with_line(text, &e))))?;
+    if e.schema != SCHEMA {
+        return Err(plain(format!(
+            "extension.toml: format {} needs a newer drgnx",
+            e.schema
+        )));
+    }
+    Ok(e)
+}
+
+/// The fields of BYTES (`pack.toml`), with no check of what must be there.
+fn read_part(bytes: &[u8]) -> Result<Manifest, PackError> {
     if bytes.len() > MAX_BYTES {
         return Err(plain(format!(
             "pack.toml holds {} bytes; the most is {MAX_BYTES}",
@@ -539,7 +640,7 @@ pub fn read(bytes: &[u8]) -> Result<Manifest, PackError> {
             message: with_line(text, &inner),
         }
     })?;
-    checked(m)
+    Ok(m)
 }
 
 /// E's message, after the line of TEXT it points at when it has a place.

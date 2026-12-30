@@ -22,10 +22,10 @@ fn fixture(b: &saman::Blocking, name: &str) -> String {
 
 #[test]
 fn cs_files_are_csharp() {
-    assert_eq!(classify("A.cs", b"").0, Lang::Csharp);
-    assert_eq!(classify("a.csx", b"").0, Lang::Text);
-    assert_eq!(Lang::Csharp.as_str(), "csharp");
-    assert_eq!(Lang::parse("csharp"), Lang::Csharp);
+    assert_eq!(classify("A.cs", b"").0, Lang::parse("csharp"));
+    assert_eq!(classify("a.csx", b"").0, Lang::TEXT);
+    assert_eq!(Lang::parse("csharp").as_str(), "csharp");
+    assert_eq!(Lang::parse("csharp"), Lang::parse("csharp"));
 }
 
 #[test]
@@ -36,7 +36,7 @@ fn csharp_symbols_types_members_and_namespaces() {
             b,
             crate::set(b),
             "Cache.cs",
-            Lang::Csharp,
+            Lang::parse("csharp"),
             false,
             &text,
             BUDGET,
@@ -77,7 +77,7 @@ fn csharp_symbols_types_members_and_namespaces() {
 fn csharp_references_are_calls_constructions_and_bases() {
     saman::entry(|b| {
     let text = "class B : Base, IFoo<int>, System.IDisposable, System.IEquatable<B> {\n  void F() {\n    Bee(1);\n    obj.Cee();\n    Dee<int>(3);\n    var e = new Eff(2);\n    var g = new Gen<int>();\n    var s = new System.Text.StringBuilder();\n    var l = new System.Collections.Generic.List<int>();\n  }\n}\n";
-    let (_, _, refs) = chunk_file_refs(b, crate::set(b), "a.cs", Lang::Csharp, false, text, BUDGET);
+    let (_, _, refs) = chunk_file_refs(b, crate::set(b), "a.cs", Lang::parse("csharp"), false, text, BUDGET);
     let mut names: Vec<&str> = refs.iter().map(|r| r.name.as_str()).collect();
     names.sort();
     assert_eq!(
@@ -107,7 +107,7 @@ fn csharp_chunks_and_their_vector_keys_stay_as_designed() {
             b2,
             crate::set(b2),
             "Cache.cs",
-            Lang::Csharp,
+            Lang::parse("csharp"),
             false,
             &text,
             BUDGET,

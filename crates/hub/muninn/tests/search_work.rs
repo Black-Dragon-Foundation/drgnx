@@ -143,7 +143,7 @@ async fn save(store: &CodeStore, saved: [u64; 3]) {
             path: (*path).into(),
             blob: format!("{path}-{n}"),
             class: hrafn::Class::Code,
-            lang: hrafn::Lang::Text,
+            lang: hrafn::Lang::TEXT,
             generated: false,
             embed: true,
             size: 1,

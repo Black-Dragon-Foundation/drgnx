@@ -32,4 +32,4 @@ pub mod state;
 
 pub use check::{Claims, Problem, ProblemKind, Source, check};
 pub use dir::{Report, check_dir};
-pub use manifest::{Manifest, PackError, read};
+pub use manifest::{Extension, Manifest, PackError, extension_of, read, read_extension};

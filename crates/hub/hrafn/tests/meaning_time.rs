@@ -94,7 +94,7 @@ fn listed(f: usize, parts: usize) -> Listed {
         path: path(f),
         blob: format!("b{f}"),
         class: Class::Code,
-        lang: Lang::Text,
+        lang: Lang::TEXT,
         generated: false,
         embed: true,
         size: text.len() as u64,
@@ -132,7 +132,7 @@ async fn differ(store: &CodeStore, tree: TreeId, f: usize, parts: usize) {
     let (size, at) = (t.len() as u64, p.clone());
     let (chunks, _) = crate::on_class(move |b| {
         let set = hrafn::chunk::ParserSet::text_only();
-        hrafn::chunk::chunk_file(b, &set, &at, Lang::Text, false, &t, hrafn::chunk::BUDGET)
+        hrafn::chunk::chunk_file(b, &set, &at, Lang::TEXT, false, &t, hrafn::chunk::BUDGET)
     })
     .await;
     let chunks = chunks

@@ -1,62 +1,18 @@
 //! The TOML readers: every built-in pack's `pack.toml` reads, with the fields only some packs carry; and the readers'
 //! refusals (a misspelt key, another schema, Lisp). test-pattern: pure (D): compiled-in texts, no file read.
 
+use crate::builtin::{self, FOLDERS};
 use crate::lock::{self, Lock, LockGrammar, LockPack};
-use crate::manifest::read;
-
-macro_rules! packs {
-    ($($p:literal),* $(,)?) => {
-        [$((
-            $p,
-            include_str!(concat!("../../../../packs/", $p, "/pack.toml")),
-        )),*]
-    };
-}
-
-const PACKS: [(&str, &str); 30] = packs![
-    "c",
-    "cpp",
-    "csharp",
-    "css",
-    "dart",
-    "dockerfile",
-    "elisp",
-    "elixir",
-    "go",
-    "haskell",
-    "html",
-    "java",
-    "javascript",
-    "json",
-    "kotlin",
-    "lua",
-    "markdown",
-    "php",
-    "python",
-    "ruby",
-    "rust",
-    "shell",
-    "sql",
-    "swift",
-    "terraform",
-    "toml",
-    "tsx",
-    "typescript",
-    "yaml",
-    "zig",
-];
+use crate::manifest::{read, read_extension};
 
 #[test]
 fn every_builtin_pack_reads_from_toml() {
-    for (name, toml) in PACKS {
-        let m = read(toml.as_bytes()).unwrap_or_else(|e| panic!("{name}: pack.toml: {e:?}"));
-        assert_eq!(m.pack, name);
+    for (name, _) in FOLDERS {
+        let m = builtin::get(name).unwrap_or_else(|| panic!("{name}: no manifest"));
+        assert_eq!(m.pack, *name);
     }
     // the fields only some packs carry are read
-    let has = |p: &str, f: &dyn Fn(&crate::Manifest) -> bool| {
-        let (_, toml) = PACKS.iter().find(|(n, _)| *n == p).unwrap();
-        f(&read(toml.as_bytes()).unwrap())
-    };
+    let has = |p: &str, f: &dyn Fn(&crate::Manifest) -> bool| f(builtin::get(p).unwrap());
     for p in ["kotlin", "swift", "zig"] {
         assert!(
             has(p, &|m| m
@@ -75,13 +31,15 @@ fn every_builtin_pack_reads_from_toml() {
 /// A pack author misspells a key: the reader names its path and its line, never a silent default.
 #[test]
 fn a_misspelt_pack_key_names_its_path_and_line() {
-    let (_, rust) = PACKS.iter().find(|(n, _)| *n == "rust").unwrap();
+    let top = builtin::file("rust", "extension.toml").unwrap().as_bytes();
+    let rust = builtin::file("rust", "pack.toml").unwrap();
+    let read_rust = |part: &str| read_extension(top, part.as_bytes());
     let line = rust
         .lines()
         .position(|l| l.starts_with("tree_sha256"))
         .unwrap()
         + 1;
-    let e = read(rust.replace("tree_sha256", "tree_sha265").as_bytes())
+    let e = read_rust(&rust.replace("tree_sha256", "tree_sha265"))
         .expect_err("a misspelt key is refused");
     assert!(
         e.path
@@ -92,7 +50,7 @@ fn a_misspelt_pack_key_names_its_path_and_line() {
     assert!(e.message.contains("tree_sha265"), "{e:?}");
     assert!(e.message.contains(&format!("line {line}")), "{e:?}");
     // another schema, and Lisp, are refused too
-    let e = read(rust.replace("schema = 1", "schema = 2").as_bytes()).expect_err("schema 2");
+    let e = read_rust(&rust.replace("schema = 1", "schema = 2")).expect_err("schema 2");
     assert_eq!(e.path.as_deref(), Some("schema"));
     assert!(read(b"(:pack \"x\")").is_err());
 }

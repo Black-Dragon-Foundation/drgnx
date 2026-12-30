@@ -28,14 +28,14 @@ struct File {
     generated: bool,
 }
 
-const fn file(path: &'static str, text: &'static str, class: Class) -> File {
+fn file(path: &'static str, text: &'static str, class: Class) -> File {
     File {
         path,
         text,
         class,
         lang: match class {
-            Class::Docs => Lang::Markdown,
-            _ => Lang::Elisp,
+            Class::Docs => Lang::MARKDOWN,
+            _ => Lang::parse("elisp"),
         },
         generated: false,
     }
@@ -732,7 +732,7 @@ fn one_key_in_two_files_is_one_hit() {
                 path: (*p).into(),
                 blob: format!("blob-{}", t.len()),
                 class: Class::Code,
-                lang: Lang::Elisp,
+                lang: Lang::parse("elisp"),
                 generated: false,
                 embed: true,
                 size: t.len() as u64,
@@ -884,7 +884,7 @@ fn an_unchanged_file_moves_no_hit() {
             path: "src/lib.rs".into(),
             blob: "b".into(),
             class: Class::Code,
-            lang: Lang::Rust,
+            lang: Lang::RUST,
             generated: false,
             embed: true,
             size: text.len() as u64,
@@ -1271,7 +1271,7 @@ fn a_file_with_no_grammar_is_searched_as_text() {
         )];
         assert_eq!(
             hrafn::classify(files[0].0, files[0].1.as_bytes()).0,
-            Lang::Text
+            Lang::TEXT
         );
         let (_dir, store, texts) = indexed_with(&files).await;
         let a = search(

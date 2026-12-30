@@ -33,7 +33,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use kvardi::Lp;
-use skjal::{Document, Excerpts, Sel};
+use skjal::{Document, Excerpts, Sel, Wrap};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
 use skuggsja::highlight::Highlighter;
@@ -47,7 +47,7 @@ pub use edit::Erase;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
 pub use motion::{Grip, Motion, Pointed, Press, Taken};
-pub use nav::ScrollBy;
+pub use nav::{BarGrab, ScrollBy};
 pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::{ViewIn, piece_id};
 
@@ -106,6 +106,8 @@ pub(crate) struct Pane {
     pub looks: Option<std::sync::Arc<picture::Looks>>,
     /// The row at the top of a view of words ([`ViewBlock::words`]): it is scrolled by its rows, not by its lines.
     pub down: u64,
+    /// The part of a column that a sideways scroll has not moved yet.
+    pub wheel_side: f32,
 }
 
 /// Where a view goes when it can.
@@ -145,6 +147,28 @@ pub(crate) struct Seen {
     pub px: f32,
     /// The left edge of the scroll bar, when the view has one.
     pub bar_x: Option<f32>,
+    /// The bar at the lower edge, when a line is wider than the view.
+    pub across: Option<Across>,
+}
+
+/// The bar at the lower edge of a view, logical px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Across {
+    /// Its top.
+    pub y: f32,
+    /// The columns of the widest line with one for the cursor after it, and those that the view shows.
+    pub cols: u32,
+    pub fit: u32,
+    /// How long its thumb is, and how wide a column is.
+    pub thumb: f32,
+    pub cell: f32,
+}
+
+impl Seen {
+    /// Whether the height Y is on the bar at the lower edge or under it.
+    pub fn on_across(&self, y: f32) -> bool {
+        self.across.is_some_and(|a| y >= a.y)
+    }
 }
 
 /// One excerpt set: its model and the store's number of it.
@@ -211,6 +235,25 @@ pub(crate) struct Texts {
     pub copied: Option<Taken>,
     /// How wide the letters of a text of words are, and for which scale and which fonts.
     pub letters: Option<((u32, u64), skuggsja::wrap::Words)>,
+    /// Which texts wrap their lines, unless the user chose for a view ([`crate::Documents::set_wrap_rule`]).
+    pub wrap: WrapRule,
+}
+
+/// Which texts wrap their long lines: every one, or those of the languages named.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrapRule {
+    pub all: bool,
+    pub languages: Vec<String>,
+}
+
+impl WrapRule {
+    fn of(&self, language: &str) -> Wrap {
+        if self.all || self.languages.iter().any(|l| l == language) {
+            Wrap::Soft
+        } else {
+            Wrap::Off
+        }
+    }
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -242,6 +285,7 @@ impl Texts {
             spare: Vec::new(),
             copied: None,
             letters: None,
+            wrap: WrapRule::default(),
         }
     }
 }
@@ -249,6 +293,59 @@ impl Texts {
 impl Default for Texts {
     fn default() -> Texts {
         Texts::over(crate::DocStore::new())
+    }
+}
+
+impl Texts {
+    /// The view of pane PANE wraps as the user chose for it, else as the rule says for its language. A view that starts
+    /// to wrap has nothing to the side.
+    pub(super) fn apply_wrap(&mut self, pane: Key) {
+        let Some(n) = self.panes.get(&pane).map(|p| p.n) else {
+            return;
+        };
+        let rule = &self.wrap;
+        self.store.update(|s| {
+            let crate::store::State { docs, views, .. } = s;
+            let Some(view) = views.get_mut(&n) else {
+                return;
+            };
+            let Ok(doc) = docs.get(view.doc) else {
+                return;
+            };
+            let want = view.chosen_wrap.unwrap_or_else(|| rule.of(&doc.language.0));
+            if view.wrap != want {
+                view.wrap = want;
+                view.scroll.top_sub = 0;
+            }
+            if want == Wrap::Soft {
+                view.scroll.left_col = 0;
+            }
+        });
+    }
+}
+
+impl Documents {
+    /// Which texts wrap their lines from now on; whether that changed.
+    pub fn set_wrap_rule(&mut self, rule: WrapRule) -> bool {
+        let changed = self.text.wrap != rule;
+        self.text.wrap = rule;
+        changed
+    }
+
+    /// The user turns the wrap of view V to what it is not; the new state.
+    pub fn toggle_wrap(&mut self, v: Obj<ViewModel>) -> Option<bool> {
+        let key = v.key();
+        self.text.apply_wrap(key);
+        let n = self.text.panes.get(&key)?.n;
+        let soft = self.text.store.state().view(n).ok()?.wrap == Wrap::Soft;
+        let next = if soft { Wrap::Off } else { Wrap::Soft };
+        self.text.store.update(|s| {
+            if let Some(view) = s.views.get_mut(&n) {
+                view.chosen_wrap = Some(next);
+            }
+        });
+        self.text.apply_wrap(key);
+        Some(!soft)
     }
 }
 
@@ -529,6 +626,7 @@ impl Documents {
                 rows: columns::Rows::default(),
                 reveal: None,
                 wheel_rest: 0.0,
+                wheel_side: 0.0,
                 kept: None,
                 start: None,
                 goal: Vec::new(),
@@ -586,6 +684,7 @@ impl Documents {
             text.spare.push(p.obj);
         }
         text.names = std::mem::take(&mut old.text.names);
+        text.wrap = std::mem::take(&mut old.text.wrap);
         text.saves = std::mem::take(&mut old.text.saves);
         text.save_wake = old.text.save_wake.clone();
         text.copied = old.text.copied.take();
