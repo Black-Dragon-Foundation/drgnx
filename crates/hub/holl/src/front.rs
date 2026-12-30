@@ -304,6 +304,7 @@ impl Front {
             stores: OnceLock::new(),
             shell_env: crate::shell_env::ShellEnv::default(),
             core: crate::agent_core::Core {
+                login_env: Default::default(),
                 agents,
                 outside,
                 budgets,

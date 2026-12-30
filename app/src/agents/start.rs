@@ -75,8 +75,12 @@ pub(crate) struct Chosen {
 /// Why the chosen agent does not start.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Problem {
-    /// Its program is not on this machine.
-    NotHere(String),
+    /// Its program is not on this machine: its name, the program, and why the hub did not read the login shell.
+    NotHere(String, Option<String>, Option<String>),
+    /// The hub still reads the login shell, so the program can be there.
+    Reading(String),
+    /// drgnx holds no key for its provider: its name and the provider's.
+    NoKey(String, String),
     /// It did not start: its name, its own words, and whether they say that nobody is signed in.
     Failed(String, String, bool),
     /// Nobody knows whether it started.
@@ -192,6 +196,22 @@ impl Starts {
         known.map_or(&[], |p| &p.profiles)
     }
 
+    /// Why the agent P cannot start, as the hub said it.
+    fn lacks(&self, p: &ProfileRow) -> Option<Problem> {
+        let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok())?;
+        let name = self.name(p);
+        match (&p.no_key, p.installed) {
+            (_, false) if known.reading => Some(Problem::Reading(name)),
+            (_, false) => Some(Problem::NotHere(
+                name,
+                p.program.clone(),
+                known.unread.clone(),
+            )),
+            (Some(provider), true) => Some(Problem::NoKey(name, provider.clone())),
+            (None, true) => None,
+        }
+    }
+
     fn folders(&self) -> &[StartFolder] {
         let known = self.known.as_ref().and_then(|k| k.list.as_ref().ok());
         known.map_or(&[], |p| &p.folders)
@@ -235,7 +255,13 @@ impl Starts {
     fn agent_words(&self, p: &ProfileRow) -> Chosen {
         let own = self.own_name(p).map(str::to_owned);
         let default = p.default.then(|| "default".to_owned());
+        let lacks = match (p.installed, &p.no_key) {
+            (false, _) => Some("not installed".to_owned()),
+            (true, Some(_)) => Some("no key".to_owned()),
+            (true, None) => None,
+        };
         let more = own.into_iter().chain(p.model.clone()).chain(default);
+        let more = more.chain(lacks);
         let more: Vec<String> = more.collect();
         Chosen {
             sign: p.sign.clone(),
@@ -390,7 +416,7 @@ pub(super) fn form(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
     .width(Size::Fill(1.0));
 }
 
-fn title(ui: &mut Ui, words: &'static str, above: f32) {
+pub(super) fn title(ui: &mut Ui, words: &'static str, above: f32) {
     ui.row(move |ui| {
         ui.label(words).style(Style::LabelStrong).colour(T::Muted);
     })
@@ -448,10 +474,27 @@ fn chooser(
 /// Why the chosen agent does not start, and what the user can do about it.
 fn says(ui: &mut Ui, problem: &Problem) {
     let (icon, tone, words) = match problem {
-        Problem::NotHere(name) => (
+        Problem::NotHere(name, program, unread) => {
+            let mut words = format!("{name} is not on this machine.");
+            if let Some(program) = program {
+                words.push_str(&format!(
+                    " drgnx starts it with the program {program}, which is not on your PATH."
+                ));
+            }
+            if let Some(why) = unread {
+                words.push_str(&format!(" Your login shell was not read: {why}."));
+            }
+            ("triangle-alert", Tone::Warn, words)
+        }
+        Problem::Reading(name) => (
             "triangle-alert",
             Tone::Warn,
-            format!("{name} is not on this machine."),
+            format!("drgnx still reads your login shell, to find {name}."),
+        ),
+        Problem::NoKey(name, provider) => (
+            "triangle-alert",
+            Tone::Warn,
+            format!("{name} cannot start: drgnx has no key for {provider}."),
         ),
         Problem::Failed(name, words, _) => (
             "circle-x",
@@ -472,7 +515,9 @@ fn says(ui: &mut Ui, problem: &Problem) {
         ),
     };
     let link = match problem {
-        Problem::NotHere(_) => Some(("How to install it", "agent.how-to-install")),
+        Problem::NotHere(..) => Some(("How to install it", "agent.how-to-install")),
+        Problem::Reading(_) => Some(("Try again", "agent.read-agents")),
+        Problem::NoKey(..) => None,
         Problem::Failed(_, _, true) => Some(("How to sign in", "agent.how-to-sign-in")),
         Problem::Unread(_) => Some(("Try again", "agent.read-agents")),
         Problem::Failed(..) | Problem::Unsure(_) => None,
@@ -676,8 +721,7 @@ impl App {
                 let signs = steps::asks_to_sign_in(words);
                 Some(Problem::Failed(name, words.clone(), signs))
             }
-            (None, None) if !p.installed => Some(Problem::NotHere(name)),
-            (None, None) => None,
+            (None, None) => starts.lacks(p),
         });
         let own = starts.folders().first();
         let own = own.zip(folder).is_some_and(|(o, f)| o.path == f.path);
@@ -692,7 +736,7 @@ impl App {
         page.start = Keep(StartButton {
             words: words.to_owned(),
             on: !away
-                && p.installed
+                && starts.lacks(p).is_none()
                 && folder.is_some()
                 && page.field > 0
                 && run.is_none_or(|r| r.unsure),
@@ -826,11 +870,12 @@ impl App {
         let starts = &self.team.starts;
         let p = starts.agent(os);
         let p = p.ok_or_else(|| invalid("The agents that can start are not read yet."))?;
-        if !p.installed {
+        if let Some(problem) = starts.lacks(p) {
             let name = starts.name(p);
-            return Err(villa::Error::invalid(format!(
-                "{name} is not on this machine."
-            )));
+            return Err(villa::Error::invalid(match problem {
+                Problem::NoKey(_, provider) => format!("drgnx has no key for {provider}."),
+                _ => format!("{name} is not on this machine."),
+            }));
         }
         let profile = p.name.clone();
         let folder = starts.folder(os).map(|f| f.path.clone());

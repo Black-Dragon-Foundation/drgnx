@@ -16,6 +16,15 @@ pub struct Served {
     pub failed: Vec<ServerDown>,
 }
 
+/// Where the hub's own read of the login shell is.
+#[derive(Default)]
+pub struct LoginState {
+    /// The first read is on its way: the search path can still grow.
+    pub first: bool,
+    /// Why the last read gave no variables.
+    pub unread: Option<String>,
+}
+
 /// A server, with its tool count where it is fixed.
 pub struct ServerUp {
     pub name: String,
@@ -39,6 +48,10 @@ pub trait Host: starf::host::Host {
     fn shell_env(&self) -> &stofn::shell_env::ShellEnv;
     /// The names of the provider keys' variables, which an editor's environment never sets.
     fn provider_key_envs(&self) -> Vec<String>;
+    /// Where the read of the login shell is, and a new read starts: this is an event that needs its programs.
+    fn login_env(&self) -> LoginState;
+    /// PROVIDERS, a chain in its order, when none of them can be used only because the hub holds no key; else nothing.
+    fn keyless(&self, providers: &[String]) -> Vec<String>;
     /// This hub, once it is in its `Arc` (a session keeps the cell; none before the hub serves).
     fn hub_cell(&self) -> &Arc<HubCell>;
     /// The projects' edit histories (none: the hub has no state folder).
@@ -108,6 +121,12 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn provider_key_envs(&self) -> Vec<String> {
         (**self).provider_key_envs()
+    }
+    fn login_env(&self) -> LoginState {
+        (**self).login_env()
+    }
+    fn keyless(&self, providers: &[String]) -> Vec<String> {
+        (**self).keyless(providers)
     }
     fn hub_cell(&self) -> &Arc<HubCell> {
         (**self).hub_cell()

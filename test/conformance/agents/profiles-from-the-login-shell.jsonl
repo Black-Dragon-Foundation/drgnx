@@ -1,0 +1,11 @@
+{"scenario": "agents/profiles-from-the-login-shell", "requires": ["v1", "test-hooks"], "doc": "A hub whose own PATH is bare reads the login shell itself, with no editor: the agent that only the shell's PATH has shows as installed in agents/profiles, and agents/start runs it."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/tools"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/login.sh", "mode": "755", "text": "#!/bin/sh\nPATH=$ROOT/tools:/usr/bin:/bin\nexport PATH\neval \"$4\"\n"}
+{"do": "write_file", "path": "$ROOT/tools/claude-agent-acp", "mode": "755", "text": "#!/bin/sh\nexec $MOCK acp --as claude\n"}
+{"do": "start", "hub": "h", "env": {"SHELL": "$ROOT/login.sh", "PATH": "/usr/bin:/bin"}}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "poll", "conn": "c", "json": {"id": 1, "method": "agents/profiles", "params": {}}, "expect": {"id": 1, "result": {"profiles": {"$contains": [{"name": "claude", "installed": true, "default": true}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}}

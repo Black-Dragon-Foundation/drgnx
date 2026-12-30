@@ -238,6 +238,27 @@ ai = "claude-openrouter"
 model = "deepseek/deepseek-v4-pro"
 doc = "Claude Code on DeepSeek through OpenRouter (OPENROUTER_API_KEY or auth-source for openrouter.ai; billed by OpenRouter)"
 
+[[agents.builtin-profiles]]
+name = "codex"
+command = ["codex-acp"]
+mode = "queue"
+provider = "codex"
+login = "user"
+doc = "Codex through codex-acp, on your own ChatGPT sign-in"
+
+[[agents.builtin-profiles]]
+name = "antigravity"
+command = ["agy", "acp"]
+mode = "queue"
+provider = "agy"
+doc = "Antigravity CLI, Google's own agent, on your own sign-in"
+
+[[agents.builtin-profiles]]
+name = "opencode"
+command = ["opencode", "acp"]
+mode = "queue"
+doc = "opencode, with its own configuration"
+
 # The default of every runtime setting: what the hub uses when no file sets it.
 
 [agents]

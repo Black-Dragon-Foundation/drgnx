@@ -44,6 +44,8 @@ pub(super) enum Side {
     New,
     /// The conversations that ended.
     Earlier,
+    /// The short page of the selected agent, which runs in a program of its own.
+    Outside,
 }
 
 pub(super) enum Open {
@@ -423,6 +425,7 @@ fn blank_page() -> Page {
         badge: String::new(),
         shown: false,
         drawer: false,
+        outside: Keep(None),
     }
 }
 
@@ -726,6 +729,10 @@ impl App {
             }
         }
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
+        // the agent of the page is gone
+        if v.side == Side::Outside && !away && !line.is_some_and(|l| l.row.outside) {
+            v.turn_to(Side::List);
+        }
         let mut page = self.agents_page(v, &lines, line, &stamp);
         // the card that had the keys is another one now, or none: the keys leave it, so no key answers the next one
         let key = |p: &Page| p.ask.0.as_ref().map(|c| c.key.clone());
@@ -860,6 +867,10 @@ impl App {
             },
             ..blank_page()
         };
+        if v.side == Side::Outside {
+            let seen = line.filter(|l| l.row.outside);
+            page.outside = Keep(seen.map(|l| super::outside::Seen::of(&l.row)));
+        }
         if now.away {
             let lists = v.side == Side::List && !lines.is_empty();
             page.away = match team.lost.filter(|_| lists) {

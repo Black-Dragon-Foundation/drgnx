@@ -70,6 +70,8 @@ impl Root {
             ("DRGNX_CONFIG_DIR".into(), p("h/c")),
             ("TMPDIR".into(), p("t")),
             ("RATATOSKR_SUPERVISOR".into(), "none".into()),
+            // no test hub reads the login shell of the machine that builds: a test that means to gives its own
+            ("SHELL".into(), "/bin/false".into()),
             ("DRGNX_TEST_POWER_ROOT".into(), p("q")),
             // the build machine's disk speed never holds tier 2 of a test hub (`urdr::pressure::NEVER_MOVED_VAR`)
             ("DRGNX_TEST_DISK_NEVER_MOVED".into(), "1".into()),

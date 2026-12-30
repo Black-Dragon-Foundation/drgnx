@@ -177,6 +177,8 @@ impl Root {
             ("DRGNX_CONFIG_DIR", dir("config")),
             ("TMPDIR", dir("tmp")),
             ("RATATOSKR_SUPERVISOR", "none".to_string()),
+            // no hub of a scenario reads the login shell of the machine that runs it: one that means to sets its own
+            ("SHELL", "/bin/false".to_string()),
             ("DRGNX_TEST_POWER_ROOT", dir("q")),
             // the hubs' stall detector writes here: [`stalls`] reads it, and a scenario whose hub stalled fails
             ("DRGNX_RATATOSKR_STALL_FILE", dir("stalls")),

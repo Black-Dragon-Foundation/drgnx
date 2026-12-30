@@ -295,6 +295,12 @@ pub struct Profiles {
     /// Of the project that was asked about: its own folder first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<StartFolder>,
+    /// The hub reads the login shell for the first time: a program can be there that this answer does not see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reading: bool,
+    /// Why the login shell gave no variables; none: it did, or no read has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unread: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -313,6 +319,12 @@ pub struct ProfileRow {
     pub default: bool,
     /// The program is on this machine.  Whether it can work is known only at a start.
     pub installed: bool,
+    /// The program that the profile starts, when it is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<String>,
+    /// The providers whose key the hub does not hold, when the agent can use no other: it does not start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_key: Option<String>,
 }
 
 /// `agents/forget`: the row leaves the list; its conversation stays.
