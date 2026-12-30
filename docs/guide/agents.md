@@ -257,7 +257,7 @@ of the one before. `drgnx agents hook stats
   `<state>/hub/agents-bridge.jsonl`, with the names only: no argument and no text. A session inside the hub is not
   counted there.
 - for the calls of agents outside drgnx, how many the hub joined to their agent (`joined`), and why it did not join the
-  others (`no number`, `no mark`, `no hooks`, `late`, `type mismatch`); what became of the marks the hook sent; and the
+  others (`no-number`, `no-mark`, `no-hooks`, `late`, `type-mismatch`); what became of the marks the hook sent; and the
   time the hook added to a call (median, 95 % and most).
 
 The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's

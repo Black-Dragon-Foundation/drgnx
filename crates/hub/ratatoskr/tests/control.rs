@@ -354,13 +354,10 @@ fn the_hook_and_the_bridge_join_a_call_to_its_agent() {
         bridge.handshake(b);
         let input_file = root.dir.path().join("t/hook-input.json");
         // the hook's process is a child of this one, as the bridge is: this process is their agent
-        let hook = |number: Option<String>| -> Duration {
-            let mut input = json!({"session_id": "s1", "cwd": proj, "tool_name": "mcp__drgnx__work"});
-            if let Some(number) = number {
-                input["tool_use_id"] = json!(number);
-            }
+        let hook = |number: String| {
+            let input = json!({"session_id": "s1", "cwd": proj, "tool_name": "mcp__drgnx__work",
+                "tool_use_id": number});
             eitri::fs::write(b, &input_file, input.to_string()).unwrap();
-            let asked = stund::real::instant();
             let child = Command::new(BIN)
                 .args(["agents", "hook", "pre-mcp", "--project"])
                 .arg(&proj)
@@ -376,18 +373,16 @@ fn the_hook_and_the_bridge_join_a_call_to_its_agent() {
             let out = child.wait_with_output().unwrap();
             assert_eq!(out.status.code(), Some(0));
             assert_eq!(String::from_utf8_lossy(&out.stdout), "");
-            asked.elapsed()
         };
-        let mut marked = Vec::new();
-        let mut bare = Vec::new();
         let mut listed = String::new();
         for i in 0..40u64 {
-            bare.push(hook(None));
             let number = format!("toolu_{i}");
-            marked.push(hook(Some(number.clone())));
-            bridge.send(json!({"jsonrpc": "2.0", "id": 10 + i, "method": "tools/call",
+            hook(number.clone());
+            bridge.send(
+                json!({"jsonrpc": "2.0", "id": 10 + i, "method": "tools/call",
                 "params": {"name": "work", "arguments": {"op": "agents"},
-                    "_meta": {"claudecode/toolUseId": number}}}));
+                    "_meta": {"claudecode/toolUseId": number}}}),
+            );
             listed = tool_text(&bridge.answer_in_time(b, (&hub, &root), 10 + i, FAILED_AFTER));
         }
         let state = root.dir.path().join("s/drgnx/hub");
@@ -404,17 +399,12 @@ fn the_hook_and_the_bridge_join_a_call_to_its_agent() {
             .iter()
             .filter(|l| l["what"] == "joined")
             .count();
-        assert!(sent > 0 && joined >= sent, "sent {sent}, joined {joined}: {hooked:?}");
+        assert!(
+            sent > 0 && joined >= sent,
+            "sent {sent}, joined {joined}: {hooked:?}"
+        );
         assert!(listed.contains("Claude 1"), "{listed}");
         hub.end(b);
-        marked.sort();
-        bare.sort();
-        let mut us: Vec<u64> = hooked.iter().filter_map(|l| l["mark_us"].as_u64()).collect();
-        us.sort();
-        panic!(
-            "MEASURE marked p50 {:?} p95 {:?}; bare p50 {:?} p95 {:?}; send_us p50 {} p95 {} max {}; sent {sent} joined {joined}",
-            marked[19], marked[37], bare[19], bare[37], us[us.len() / 2], us[us.len() * 95 / 100], us[us.len() - 1]
-        );
     })
     .unwrap();
 }
