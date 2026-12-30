@@ -374,7 +374,12 @@ fn looks(held: &Held, within: Option<&Within>, name: &str, works: bool) -> Vec<(
             let did = if denied { "denied" } else { "allowed" };
             Look::Step(Step {
                 mark: if denied { Mark::Off } else { Mark::Check },
-                verb: format!("{who} {did}"),
+                // "chat": the grant that the user gave with the button of this name
+                verb: if by == "chat" {
+                    "Allowed in this chat".to_owned()
+                } else {
+                    format!("{who} {did}")
+                },
                 name: rows::plain(title),
                 ..titled("", "", "", works)
             })

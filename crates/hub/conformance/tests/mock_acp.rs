@@ -570,6 +570,34 @@ fn ask_permission_says_the_option_it_got() {
     .unwrap();
 }
 
+/// What made the hub stop forwarding a lasting yes: an agent that gets `allow_always` asks no more. Claude Code does so
+/// for every edit (`acceptEdits`), Codex for the same call.
+#[test]
+fn a_lasting_yes_stops_the_agent_from_asking() {
+    saman::entry(|b| {
+        for (who, asks_the_second) in [("claude", 1), ("codex", 2)] {
+            let d = dir();
+            let mut a = Acp::start(b, &["--as", who]);
+            a.init(b);
+            let sid = a.new_session(b, d.path().to_str().unwrap(), json!({}));
+            a.allow = "allow_always";
+            a.prompt(b, &sid, "ask:write a.txt one");
+            a.prompt(b, &sid, "ask:write b.txt two");
+            let asked = a
+                .seen
+                .iter()
+                .filter(|m| m["method"] == "session/request_permission")
+                .count();
+            assert_eq!(asked, asks_the_second, "{who}");
+            assert!(
+                eitri::fs::present(b, d.path().join("b.txt")),
+                "{who} wrote it"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// An MCP server that answers `tools/call` with the tool's name and arguments echoed.
 const MCP: &str = r#"while read l; do case "$l" in *tools/call*) echo '{"jsonrpc":"2.0","id":2,"result":{"content":[{"type":"text","text":"ok:seen"}]}}';; *initialize*) echo '{"jsonrpc":"2.0","id":1,"result":{}}';; esac; done"#;
 

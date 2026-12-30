@@ -561,6 +561,19 @@ impl State {
         self.push(EntryType::Answered, rest);
     }
 
+    /// A grant of this chat allowed the request for TOOL: the line under its step says so.
+    pub(super) fn note_granted(&mut self, tool: Option<&Value>) {
+        let mut rest = Map::new();
+        let title = tool.and_then(|t| t.get("title")).and_then(Value::as_str);
+        rest.insert("title".into(), json!(title.unwrap_or_default()));
+        rest.insert("answer".into(), json!("allowed once"));
+        rest.insert("by".into(), json!("chat"));
+        if let Some(places) = tool.and_then(|t| t.get("locations")) {
+            rest.insert("locations".into(), places.clone());
+        }
+        self.push(EntryType::Answered, rest);
+    }
+
     /// The refusal of an answer to ID: who answered it and how, when the session remembers it.
     pub(super) fn no_such_request(&self, id: &RequestId) -> Error {
         let was = self

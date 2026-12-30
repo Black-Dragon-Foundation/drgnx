@@ -719,11 +719,11 @@ pub(crate) fn ask_reason(name: &str, ask: &RowRequest) -> String {
     let always = ask.options.iter().any(|o| o.kind == "allow_always");
     if always {
         format!(
-            "Outside its grant. \u{201c}In this chat\u{201d} means that {name} does not ask again for {} like this one.",
-            if ask.kind.as_deref() == Some("execute") {
-                "commands"
-            } else {
-                "steps"
+            "Outside its grant. \u{201c}In this chat\u{201d} means that {name} does not ask again for {}.",
+            match ask.kind.as_deref() {
+                Some("execute") => "the same command",
+                Some("edit" | "delete" | "move") => "file changes in the project folder",
+                _ => "the same step",
             }
         )
     } else if ask.options.iter().any(|o| o.kind == "allow_once") {

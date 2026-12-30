@@ -71,7 +71,13 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 "All lines shown".
 
 - **Allow once** allows it this time. `Ctrl Enter` does the same.
-- **Allow in this chat** also allows the same again in this chat.
+- **Allow in this chat** also allows the same again in this chat, without a question:
+  - for a command, exactly the same command, with the same text;
+  - for a change of a file, each later change of files in the project folder of this chat;
+  - for another step, exactly the same step.
+
+  Your rules still apply: a step that they forbid is refused. The conversation says "Allowed in this chat" under each
+  step that was allowed this way. It ends when the chat ends.
 - **Deny** does not allow it. `Esc` does the same.
 
 A question never takes the keys while you type. The two keys answer only while the card has the keys: after a click in it,

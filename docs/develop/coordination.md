@@ -1099,15 +1099,32 @@ step ids.
 
 ## Always grants (`fylgja/src/grants.rs`)
 
-An "Always" is the agent's own rule (the option `allow_always` of a permission request); the hub cannot read it back,
-so it writes down each one the user gives. A session's ledger holds a grant for the tool call's kind and a hash of its
-title (`always:<session>:<key>`); the same step again is the same grant. Each grant is also an Urdr record of kind
-`always`, written only as `("hub", Class::System)` (`norn::write::always`). `agents/grants {id}` lists a session's
-grants, revoked ones too. `agents/grants/revoke {id, grant}` marks one revoked and answers `{grant, agent_rule, restart}`:
-from then on a request matching it is held for the user even where the matrix allows (the user's Always, given again,
-lifts the revoke). No adapter takes a rule back today, so `agent_rule` is `kept` (`cleared` is reserved for one that
-does) and `restart` says that a restart of the session at its current step (a fork, which starts a new agent process)
-clears it; revoking a grant twice, or one the session never had, is `invalid-params`. Rows: `always/*`.
+"Allow in this chat" (the option `allow_always` of a permission request) is the hub's own grant. **The agent never
+gets `allow_always`**: it gets `allow_once` each time, so each later step still comes to the hub. An agent's own
+lasting rule did not ask again: Claude Code changed to `acceptEdits` and reported no mode, and Codex and Kimi Code
+kept an approval for the session, so the matrix did not see those steps and they had no record. A request that offers
+a lasting yes and no `allow_once` is refused, and the chat says so.
+
+A later request goes through the before-tool hooks and the matrix first. A grant answers only what the matrix would
+ask: a `never` wins, a row that must always ask still asks, and so does a request that offers no `allow_always` (the
+agent wants it asked each time). Then the step takes its tree as each allowed step does, so it has its record, and the
+conversation says "Allowed in this chat".
+
+What a grant covers is one function, `fylgja::grants::covers`:
+
+- a grant given on a change of a file (`edit`, `delete`, `move`) covers each later change of files inside the
+  session's folder by the agent's edit tools (every path of the call is inside it, with no `..`);
+- else the same request only: the kind and a hash of the command's whole text, or of the title and the input.
+
+A session's ledger holds each grant (`always:<session>:<key>`), and each is an Urdr record of kind `always`, written
+only as `("hub", Class::System)` (`norn::write::always`). A restart of the hub reads them back. The end of the session,
+and the delete of its conversation, retire them: a session that goes on later has none, and a new session or a fork
+never had them. Of an agent's lasting options the user sees one, named "Allow in this chat"; its other ones (a command
+prefix) promise more than the hub does and are left out. `agents/grants {id}` lists a session's grants, revoked ones
+too. `agents/grants/revoke {id, grant}` marks one revoked, at once, and answers `{grant, agent_rule: "cleared",
+restart: false}`: the agent has no rule of its own. From then on a step that it covered is held for the user even
+where the matrix allows, until a grant is given again. Revoking a grant twice, or one the session never had, is
+`invalid-params`. Rows: `always/*`.
 
 ## Take the wheel (`einherjar/src/wheel.rs`)
 

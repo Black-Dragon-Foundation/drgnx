@@ -172,7 +172,7 @@ pub fn outside_effective(e: &Effective, own_record: bool) -> Effective {
 }
 
 /// The rows capped at Ask: an Allow in any layer, column or override reads as Ask, so the user always sees the card.
-pub(crate) fn always_ask(a: Action) -> bool {
+pub fn always_ask(a: Action) -> bool {
     matches!(a, Action::BrowserPrivate)
 }
 

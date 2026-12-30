@@ -8,6 +8,18 @@ impl Session {
     /// will not run and its entry goes; allowed, the call's own updates carry it on (an id the agent has not reported
     /// is the request's own: its entry goes, the call left open).
     pub(super) fn settle(self: &Arc<Self>, p: Pending, answer: Option<String>) {
+        // the agent gets "allow once" whatever the user chose: "Allow in this chat" is the hub's grant, not its rule
+        let answer = answer.and_then(|a| {
+            let lasting = p
+                .options
+                .iter()
+                .any(|(id, k)| *id == a && k.starts_with("allow") && k != "allow_once");
+            if lasting {
+                pick_allow(&p.options)
+            } else {
+                Some(a)
+            }
+        });
         let allowed = answer.as_deref().is_some_and(|a| {
             p.options
                 .iter()
@@ -113,6 +125,16 @@ impl Session {
         // at once, an ask waits for the user.
         let s = self.clone();
         crate::clock::spawn("session:permission", async move {
+            // an agent with only a lasting yes gets none: it would not ask the hub again
+            if options.iter().any(|(_, k)| k == "allow_always") && pick_allow(&options).is_none() {
+                tracing::warn!(
+                    session = s.id,
+                    "a permission request offers no allow once: refused"
+                );
+                s.refused(req.get("toolCall"), NO_ALLOW_ONCE);
+                s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
+                return;
+            }
             if s.has_jobs() && is_wait_loop(req.get("toolCall")) {
                 let n = s.refuse_wait();
                 {
@@ -184,6 +206,18 @@ impl Session {
                 }
                 SeamHooks::Today | SeamHooks::Decide => {}
             }
+            // a grant of this chat answers what the matrix would ask; a request that offers no lasting yes is one that
+            // the agent wants asked each time
+            if options.iter().any(|(_, k)| k == "allow_always")
+                && pick_allow(&options).is_some()
+                && s.granted(req.get("toolCall"), action, &facts).await
+            {
+                lock(&s.state).note_granted(req.get("toolCall"));
+                s.changed();
+                s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
+                    .await;
+                return;
+            }
             let ctx = ActionCtx {
                 facts,
                 ..ActionCtx::of_session(&s.scopes, &s.id)
@@ -206,7 +240,9 @@ impl Session {
                 // a revoked Always makes the hub ask again, whatever the matrix says
                 Gate::Allow
                     if pick_allow(&options).is_some()
-                        && !s.grants.revoked_covers(req.get("toolCall")) =>
+                        && !s
+                            .grants
+                            .asks_again(&s.grant_step(req.get("toolCall")), &s.cwd) =>
                 {
                     s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
                         .await
@@ -224,9 +260,33 @@ impl Session {
         });
     }
 
-    /// The user gave this session an Always on a request for TOOL: the ledger and the hub's record of it.
-    pub(super) async fn record_always(&self, tool: Option<Value>, card: Option<i64>) {
-        let g = self.grants.record(&self.id, tool.as_ref(), card, now());
+    /// TOOL as a grant reads it: what the hooks see of the call, with its raw input.
+    pub(super) fn grant_step(&self, tool: Option<&Value>) -> crate::grants::Step {
+        let call = self.tool_call_info(tool);
+        crate::grants::Step {
+            kind: call.kind,
+            title: call.title,
+            input: call.input,
+            paths: call.paths,
+        }
+    }
+
+    /// Whether a grant of this chat answers the request for TOOL: one covers it, and the matrix would ask. A "never"
+    /// and a row that must always ask are not the grant's to answer.
+    async fn granted(
+        &self,
+        tool: Option<&Value>,
+        action: Action,
+        facts: &runstav::methods::matrix::Facts,
+    ) -> bool {
+        !norn::matrix::always_ask(action)
+            && self.grants.allows(&self.grant_step(tool), &self.cwd)
+            && self.dry_verdict(action, facts).await == runstav::methods::matrix::Verdict::Ask
+    }
+
+    /// The user gave this session an "Allow in this chat" on a request for STEP: the ledger and the hub's record of it.
+    pub(super) async fn record_always(&self, step: crate::grants::Step, card: Option<i64>) {
+        let g = self.grants.record(&self.id, &step, card, now());
         self.save_grant(&g).await;
     }
 
@@ -255,11 +315,7 @@ impl Session {
 
     /// Take grant ID back (`agents/grants/revoke`): the hub asks again for a matching request from now on.
     pub async fn revoke_grant(&self, id: &str) -> Result<runstav::methods::agents::Revoked, Error> {
-        let live = life::process(&self.cell.life()).is_some();
-        let (g, out) = self
-            .grants
-            .revoke(id, live)
-            .map_err(|e| invalid("grant", &e))?;
+        let (g, out) = self.grants.revoke(id).map_err(|e| invalid("grant", &e))?;
         self.save_grant(&g).await;
         Ok(out)
     }
@@ -276,6 +332,7 @@ impl Session {
         pair: bool,
     ) {
         // an editor never gets a tool call's raw input (a Write carries the file)
+        let asked = self.grant_step(req.get("toolCall"));
         let tool = req.get("toolCall").cloned().map(|mut t| {
             if let Some(o) = t.as_object_mut() {
                 o.remove("rawInput");
@@ -300,14 +357,11 @@ impl Session {
                     }
                 }),
             tool,
-            options: req
-                .get("options")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default(),
+            options: shown_options(req, pair),
         };
         let pending = Pending {
             request,
+            asked,
             card,
             public,
             options,
@@ -379,7 +433,7 @@ impl Session {
                             .iter()
                             .any(|(id, k)| id == o && k == "allow_always")
                 })
-                .map(|_| p.public.tool.clone());
+                .map(|_| p.asked.clone());
             let (card, taken) = (p.card, p.request);
             let turn = st.core().turn();
             let stepped = st.turn_step(TurnEvent::PermissionAnswered { request: taken });
@@ -392,8 +446,8 @@ impl Session {
         let taken = std::mem::take(&mut stepped.answered);
         let Some(card) = card else {
             // no card to answer (the store made none): the answer goes as it is
-            if let Some(tool) = always {
-                self.record_always(tool, None).await;
+            if let Some(step) = always {
+                self.record_always(step, None).await;
             }
             let mut pair = false;
             for p in taken {
@@ -427,8 +481,8 @@ impl Session {
         }
         let allowed = self.card_gate(card).await == Gate::Allow;
         // an Always that the matrix refused leaves no grant
-        if allowed && let Some(tool) = always {
-            self.record_always(tool, Some(card)).await;
+        if allowed && let Some(step) = always {
+            self.record_always(step, Some(card)).await;
         }
         for p in taken {
             let answer = p.option(allowed, option);
@@ -550,13 +604,42 @@ pub(super) fn pick_reject(options: &[(String, String)]) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
-/// The option that allows once (else any allowing one); none when the agent offered no way to say yes.
+/// The option that allows once: the only yes that an agent gets. None when it offers none.
 pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
     options
         .iter()
         .find(|(_, k)| k == "allow_once")
-        .or_else(|| options.iter().find(|(_, k)| k.starts_with("allow")))
         .map(|(id, _)| id.clone())
+}
+
+/// Why a request with a lasting yes and no "allow once" is refused, as the chat says it.
+const NO_ALLOW_ONCE: &str =
+    "the agent offers no allow once, and a lasting yes would stop it from asking";
+
+/// REQ's options as the user sees them. The one lasting yes is the hub's "Allow in this chat", whatever the agent
+/// calls it (a command prefix, "for this session"); its other lasting ones promise more than the hub does and are left
+/// out, and a pairing card has none.
+fn shown_options(req: &Value, pair: bool) -> Vec<Value> {
+    let mut lasting = pair;
+    let mut out = Vec::new();
+    for option in req
+        .get("options")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let mut option = option.clone();
+        if option.get("kind").and_then(Value::as_str) == Some("allow_always") {
+            if std::mem::replace(&mut lasting, true) {
+                continue;
+            }
+            if let Some(o) = option.as_object_mut() {
+                o.insert("name".into(), json!("Allow in this chat"));
+            }
+        }
+        out.push(option);
+    }
+    out
 }
 
 /// Whether COMMAND is one plain read: a single command from a short list (`ls`, `cat`, `head`, `tail`, `wc`, `rg`,

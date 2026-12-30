@@ -89,7 +89,7 @@ pub async fn load_grants(
     let read = db
         .read(move |c| {
             let mut q = c.prepare(
-                "select data from entity where kind = 'always' \
+                "select data from entity where kind = 'always' and retired_tx is null \
                  and substr(id, 1, length(?1)) = ?1 order by n",
             )?;
             let rows = q
@@ -107,6 +107,18 @@ pub async fn load_grants(
             tracing::warn!(sid, "the session's Always grants not read: {e}");
             Vec::new()
         }
+    }
+}
+
+/// Session SID ended, or its conversation is deleted: its grants go. A session that goes on later has none.
+pub async fn retire_grants(db: &norn::store::CoordDb, sid: &str) {
+    let s = sid.to_owned();
+    let meta = urdr::graph::TxMeta::new("hub", urdr::graph::Class::System, "agents/grants");
+    let done = db
+        .write(meta, move |tx| norn::write::always::retire_session(tx, &s))
+        .await;
+    if let Err(e) = done {
+        tracing::warn!(sid, "the session's grants not removed: {e:?}");
     }
 }
 

@@ -885,6 +885,7 @@ impl SessionCell {
         {
             tracing::warn!(sid = self.id, "an ended session's rows not removed: {e}");
         }
+        super::resume::retire_grants(&front.writer().db, &self.id).await;
         front.say().stopped(&self.id);
         // the session's socket closes here and nowhere else
         annall::done(front.mcp().close(&self.id).await, "session");
