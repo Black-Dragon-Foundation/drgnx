@@ -11,7 +11,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
-use std::os::fd::{AsFd as _, AsRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
@@ -226,7 +226,12 @@ impl<R: Rule> View<R> {
         self.judge(&self.asked(rel), now).await?;
         disk(move |_b: &saman::Blocking| {
             let mut names = Vec::new();
-            for entry in rustix::fs::Dir::read_from(&folder)? {
+            // the pinned folder is open for its path only: the names are read through a second open of the same folder
+            let flags = rustix::fs::OFlags::RDONLY
+                | rustix::fs::OFlags::DIRECTORY
+                | rustix::fs::OFlags::CLOEXEC;
+            let read = rustix::fs::openat(&folder, ".", flags, rustix::fs::Mode::empty())?;
+            for entry in rustix::fs::Dir::new(read)? {
                 let entry = entry?;
                 let name = entry.file_name().to_bytes();
                 if name == b"." || name == b".." {
