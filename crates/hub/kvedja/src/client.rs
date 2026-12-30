@@ -212,8 +212,10 @@ pub fn connect(b: &saman::Blocking, socket: &Path, within: Duration) -> villa::R
         }
         _ => {}
     }
-    let s = eitri::socket::connect_unix(b, socket)
-        .map_err(|e| villa::Error::io(format!("{}: {e}", socket.display())))?;
+    let s = eitri::socket::connect_unix_timeout(b, socket, within).map_err(|e| match e.kind() {
+        std::io::ErrorKind::TimedOut => villa::Error::timeout(GAVE_UP),
+        _ => villa::Error::io(format!("{}: {e}", socket.display())),
+    })?;
     s.set_write_timeout(Some(within))
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     Ok(s)
@@ -244,8 +246,11 @@ impl Ping {
 /// Does a hub answer `ping` on SOCKET?  (A v1 hub sends its challenge first; a v0 hub answers at once.)
 pub fn ping(b: &saman::Blocking, socket: &Path, within: Duration) -> Ping {
     let deadline = eykt::clock::real_now() + within;
-    let Ok(mut s) = connect(b, socket, within) else {
-        return Ping::Absent;
+    let mut s = match connect(b, socket, within) {
+        Ok(s) => s,
+        // something listens and takes no connection in time
+        Err(e) if e.kind() == villa::Kind::Timeout => return Ping::Silent,
+        Err(_) => return Ping::Absent,
     };
     if s.write_all(b"{\"id\":0,\"method\":\"ping\"}\n").is_err() {
         return Ping::Absent;
@@ -314,8 +319,10 @@ impl Client {
         let cap = paths::open_in_trusted(b, &dir, name_of(&cap_file))
             .and_then(|f| Cap::read_from(f, &cap_file))
             .map_err(|e| villa::Error::invalid(format!("cap {}: {e}", cap_file.display())))?;
-        let stream =
-            connect(b, socket, connect_within).map_err(|e| villa::Error::invalid(e.to_string()))?;
+        let stream = connect(b, socket, connect_within).map_err(|e| match e.kind() {
+            villa::Kind::Timeout => e,
+            _ => villa::Error::invalid(e.to_string()),
+        })?;
         let writer = stream.try_clone()?;
         let mut reader = BufReader::new(stream);
         // the challenge is the first line

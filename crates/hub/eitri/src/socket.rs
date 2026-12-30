@@ -31,6 +31,43 @@ pub fn connect_unix(_b: &Blocking, path: impl AsRef<Path>) -> io::Result<UnixStr
     UnixStream::connect(path)
 }
 
+/// [`connect_unix`], given up after WITHIN: a listener whose accept queue is full holds a connect for as long as it does
+/// not accept. The error of a wait that ran out is [`io::ErrorKind::TimedOut`].
+pub fn connect_unix_timeout(
+    _b: &Blocking,
+    path: impl AsRef<Path>,
+    within: Duration,
+) -> io::Result<UnixStream> {
+    use rustix::net::sockopt::{Timeout, set_socket_timeout};
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketType};
+    if within.is_zero() {
+        return Err(io::ErrorKind::TimedOut.into());
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let s = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        rustix::net::SocketFlags::CLOEXEC,
+        None,
+    )?;
+    // macOS has no such socket flag
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let s = {
+        let s = rustix::net::socket(AddressFamily::UNIX, SocketType::STREAM, None)?;
+        rustix::io::fcntl_setfd(&s, rustix::io::FdFlags::CLOEXEC)?;
+        s
+    };
+    // the limit of a send is that of a connect too
+    set_socket_timeout(&s, Timeout::Send, Some(within))?;
+    match rustix::net::connect(&s, &SocketAddrUnix::new(path.as_ref())?) {
+        Err(rustix::io::Errno::AGAIN) => Err(io::ErrorKind::TimedOut.into()),
+        other => {
+            other?;
+            Ok(UnixStream::from(s))
+        }
+    }
+}
+
 /// [`connect_unix`] for an async caller.
 pub async fn connect_unix_async(path: impl AsRef<Path>) -> io::Result<UnixStream> {
     let path = path.as_ref().to_path_buf();

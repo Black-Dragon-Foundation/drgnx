@@ -486,10 +486,20 @@ fn mark_params(kind: &str, input: &Value) -> Option<Value> {
 /// Sends the mark PARAMS to the hub at SOCKET within [`MARK_WITHIN`], and says what became of it. Nothing is printed and
 /// nothing changes the call: a hub that is not there, or slow, only loses the mark.
 fn send_mark(b: &saman::Blocking, socket: &Path, params: Value) -> &'static str {
-    let deadline = eykt::clock::real_now() + MARK_WITHIN;
-    let left = || deadline.saturating_duration_since(eykt::clock::real_now());
-    let sent = Client::user_waiting(b, socket, left(), &mut Wait::Until(deadline))
-        .and_then(|mut c| c.call("agents/hook-call", params, left()));
+    mark_by(b, socket, params, eykt::clock::real_now() + MARK_WITHIN)
+}
+
+/// [`send_mark`] with its one limit: the connect and every wait end at DEADLINE, and none starts after it.
+fn mark_by(
+    b: &saman::Blocking,
+    socket: &Path,
+    params: Value,
+    deadline: stund::real::Instant,
+) -> &'static str {
+    let left = deadline.saturating_duration_since(eykt::clock::real_now());
+    let mut wait = Wait::Until(deadline);
+    let sent = Client::user_waiting(b, socket, left, &mut wait)
+        .and_then(|mut c| c.call_waiting("agents/hook-call", params, &mut wait, &mut |_, _| {}));
     match sent {
         Ok(v) if v["bridge"].is_string() => "sent",
         Ok(_) => "dropped",
@@ -1702,23 +1712,76 @@ mod tests {
     use super::*;
     use crate::agents_kit::setup::Kind;
 
-    /// The call waits for its hook: a hub that takes the connection and never says a word costs it 100 ms and no more.
+    /// A private folder with the cap of a hub at `hub-x.sock`.
+    fn hub_dir(b: &saman::Blocking) -> (tempfile::TempDir, std::path::PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        crate::client::tests::private(b, d.path());
+        let socket = d.path().join("hub-x.sock");
+        eitri::fs::write(b, runstav::paths::cap_path(&socket), "ab".repeat(32)).unwrap();
+        (d, socket)
+    }
+
+    /// The call waits for its hook: a hub that takes the connection and never says a word costs it [`MARK_WITHIN`]. No
+    /// upper bound on the clock here: it would measure the load of the machine; the next test proves the limit.
     #[test]
-    fn a_hub_that_does_not_answer_ends_the_hook_in_100_ms() {
+    fn a_hub_that_does_not_answer_ends_the_hook_as_late() {
         saman::entry(|b| {
-            let d = tempfile::tempdir().unwrap();
-            crate::client::tests::private(b, d.path());
-            let socket = d.path().join("hub-x.sock");
-            eitri::fs::write(b, runstav::paths::cap_path(&socket), "ab".repeat(32)).unwrap();
+            let (_d, socket) = hub_dir(b);
             let _silent = eitri::socket::listen_unix(b, &socket).unwrap();
             let asked = eykt::clock::real_now();
             let said = send_mark(b, &socket, json!({}));
             let took = eykt::clock::real_now().saturating_duration_since(asked);
             assert_eq!(said, log::LATE);
-            assert!(
-                took >= MARK_WITHIN && took < Duration::from_millis(250),
-                "{took:?}"
+            assert!(took >= MARK_WITHIN, "{took:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn no_wait_of_a_mark_starts_after_its_deadline() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            crate::client::tests::private(b, d.path());
+            let (socket, _) = crate::client::tests::stub_at(
+                b,
+                d.path().join("hub-x.sock"),
+                None,
+                Duration::ZERO,
+                |v| {
+                    (v["method"] == "agents/hook-call")
+                        .then(|| vec![json!({"id": v["id"], "result": {"bridge": "b"}})])
+                },
             );
+            let now = eykt::clock::real_now();
+            // the hub answers at once: only the deadline can make the mark late
+            assert_eq!(mark_by(b, &socket, json!({}), now), log::LATE);
+            let far = now + Duration::from_secs(60);
+            assert_eq!(mark_by(b, &socket, json!({}), far), "sent");
+        })
+        .unwrap();
+    }
+
+    /// A hub that accepts nothing and whose queue is full holds a plain connect for ever. Linux: macOS refuses such a
+    /// connect at once.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_mark_to_a_hub_that_takes_no_connection_is_late() {
+        saman::entry(|b| {
+            let (_d, socket) = hub_dir(b);
+            let listener = eitri::socket::listen_unix(b, &socket).unwrap();
+            rustix::net::listen(&listener, 0).unwrap();
+            let mut queued = Vec::new();
+            loop {
+                match eitri::socket::connect_unix_timeout(b, &socket, Duration::from_millis(10)) {
+                    Ok(s) => queued.push(s),
+                    Err(e) => {
+                        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut, "{e}");
+                        break;
+                    }
+                }
+                assert!(queued.len() < 8, "the queue does not fill");
+            }
+            assert_eq!(send_mark(b, &socket, json!({})), log::LATE);
         })
         .unwrap();
     }

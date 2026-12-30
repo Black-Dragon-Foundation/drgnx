@@ -17,6 +17,9 @@ let tcp = eitri::socket::connect_tcp_timeout(b, &addr, within)?;
   non-blocking, so a runtime takes it (`tokio::net::UnixListener::from_std`). `bind_socket_async` does that last step.
 - `listen_unix`, `connect_unix`, `connect_tcp` and `connect_tcp_timeout` are the plain std calls with the token. Their
   streams and listeners are std types: the reads, writes and accepts on them are the caller's, on a thread that may wait.
+- `connect_unix_timeout(b, &path, within)` is for a caller with a deadline: a connect to a listener whose accept queue
+  is full waits for as long as the listener does not accept, and this one gives up with `TimedOut`. The hub's clients
+  (`kvedja::client`) connect with it.
 
 **Enforced by:** clippy's `disallowed-methods` on the four `std` paths. Owner: `eitri`, which sits under every crate
 that binds or connects (`norn` and `gleipnir` among them, which may not depend on `stofn`). Conformance:
