@@ -1906,6 +1906,8 @@ impl Front {
         if let Some(id) = id {
             out.push(answer_line_off(s.conn, Some(method.name), id, result, ignored).await);
         }
+        // after the answer is queued: what a large call freed goes back, and no caller waits for that
+        crate::service_child::give_back_if_grown().await;
         if let Some(line) = need_keys.and_then(|data| event_line("gateway/need-keys", data)) {
             out.push(line);
         }
@@ -2390,6 +2392,31 @@ mod tests {
             assert_eq!(heard[0]["event"], "notice");
             assert_eq!(heard[0]["data"]["key"], "child-down:t-front-child");
             assert_eq!(heard[0]["data"]["source"], "hub");
+            f.end_now().await;
+        })
+    }
+
+    /// The hub's own process gives its free pages back at the end of a call that found it much larger, once, and not
+    /// again at the end of a call after which it did not grow.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_end_of_a_call_gives_back_what_the_hub_grew_by() {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let f = front_on(dir.path()).await;
+            let mut s = Session::new(f.next_conn(), Socket::Main);
+            s.class = Class::User;
+            let out = Arc::new(Outbox::new(s.conn));
+            let ping = r#"{"id":1,"method":"ping"}"#;
+            f.line(&mut s, &out, ping).await;
+            // 96 MiB in small blocks, held: the private memory has grown past the limit
+            let held: Vec<Vec<u8>> = (0..24_576).map(|_| vec![1u8; 4096]).collect();
+            let before = draugr::heap::trims();
+            f.line(&mut s, &out, ping).await;
+            assert_eq!(draugr::heap::trims(), before + 1);
+            f.line(&mut s, &out, ping).await;
+            assert_eq!(draugr::heap::trims(), before + 1, "nothing grew since");
+            drop(held);
             f.end_now().await;
         })
     }

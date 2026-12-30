@@ -794,9 +794,10 @@ keep (`draugr::heap::Tally`). The names:
 | runners | `job queue` | the file listings of the unit jobs that have not ended |
 | runners | `job records` | what stays of ended jobs: their packed records and their facts |
 
-Each service trims its allocator at the end of a call when its private memory grew by 64 MiB since the last trim
-(`draugr::heap::trim_if_grown`): a large work gives its pages back at its own end, and a small call reads one status
-file.
+Each service and the hub itself trim their allocator at the end of a call when their private memory grew by 64 MiB
+since the last trim (`draugr::heap::trim_if_grown`): a large work gives its pages back at its own end, and a small
+call reads one status file. In the hub a call is a request of a connection, after its answer is queued, or a call of
+one of its tools (MCP). There is no timer: an idle hub does nothing.
 
 The grammars have no owner: a grammar is a library that the system maps from its file, so it is not in `in_use`.
 
