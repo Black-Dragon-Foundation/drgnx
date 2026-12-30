@@ -196,19 +196,26 @@ fn the_found_letters_have_the_accents_colour_and_no_box() {
         }
         assert_eq!((runs.len(), quads), (2, 0), "{theme}");
         let accent = t.colour(Token::Accent).to_argb();
+        let place = |g: &glitnir::text::PlacedGlyph| (i32::try_from(g.cluster).unwrap(), g.x);
         let places = |found: bool| -> Vec<(i32, i32)> {
             let run = runs.iter().find(|r| (r.color == accent) == found);
             let run = run.expect("the letters");
-            let place = |g: &glitnir::text::PlacedGlyph| (i32::try_from(g.cluster).unwrap(), g.x);
             run.glyphs.iter().map(place).collect()
         };
         let (found, rest) = (places(true), places(false));
         let at: Vec<i32> = found.iter().map(|g| g.0).collect();
         assert_eq!(at, [9, 10, 11, 12, 13], "{theme}");
         assert_eq!(found.len() + rest.len(), 23, "{theme}");
-        let wide = rest[1].1 - rest[0].1;
-        let mut all = found.iter().chain(&rest);
-        assert!(all.all(|(at, x)| *x == at * wide), "{theme}");
+        let (whole, ..) = drawn(theme, 1.0, |ui| {
+            ui.label("fn retry_after(headers)").style(mynd::Style::Code);
+        });
+        let whole = whole.iter().find_map(|p| match p {
+            Prim::Text { run, .. } => Some(run.glyphs.iter().map(place).collect::<Vec<_>>()),
+            _ => None,
+        });
+        let mut all: Vec<_> = found.iter().chain(&rest).copied().collect();
+        all.sort_unstable();
+        assert_eq!(Some(all), whole, "{theme}");
         assert!(!has_ring(&prims, accent, 1), "{theme}");
     }
 }

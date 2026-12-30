@@ -553,12 +553,13 @@ impl App {
         rows.collect()
     }
 
-    /// Whether QUERY finds a command that stands before the files.
-    pub(super) fn card_types_first(&self, query: &str) -> bool {
+    /// Whether QUERY finds a command that stands before the files, and that can run now in window OS.
+    pub(super) fn card_types_first(&mut self, os: u64, query: &str) -> bool {
         let text = query.trim().to_lowercase();
+        let now = self.card_now(os);
         let hit = |c: &Cmd| {
             let fits = |words: &str| fit(words, &text).is_some_and(|(fit, _)| fit <= Fit::Word);
-            c.first && (fits(&c.short) || fits(&c.title))
+            c.first && (fits(&c.short) || fits(&c.title)) && now.off(&c.id).is_none()
         };
         text.chars().count() >= FIRST_FROM
             && !is_path(&text)

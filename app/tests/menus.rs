@@ -258,6 +258,11 @@ run!(
         assert_eq!(texts(&app).len(), 2);
         choose(&mut app, b, "Delete");
         // the row of a deleted piece stays while its view shows, so that it can come back
+        until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
+            app.window_text(1).contains("Bring back")
+        });
+        assert_eq!(texts(&app), ["gamma"]);
         right_click(&mut app, b, 1, older);
         assert_eq!(words(&app), ["Bring back", "All commands\u{2026}"]);
         keys(&mut app, b, &["escape"]);

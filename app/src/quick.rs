@@ -219,24 +219,25 @@ impl App {
         }
         self.quick.answer = Some((asked, told.result.clone()));
         self.quick_sync();
-        if self.palette.at.is_none() || !self.quick.enter {
+        if self.palette.at.is_none() {
             return Changed::Nothing;
+        }
+        // the rows of an open card are other ones now
+        let filled = self.all_dirty();
+        if !self.quick.enter {
+            return filled;
         }
         // the answer for what is typed now, in this card and this project: no other runs
         let query = self.palette_query();
         let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
-            return Changed::Nothing;
+            return filled;
         };
         let Some(result) = self.quick.current(&root, &query) else {
-            return Changed::Nothing;
+            return filled;
         };
         let answered = result.is_ok();
         self.quick.enter = false;
         // the first row, or the one the user moved to while the answer was on its way, when the answer still has it
-        if answered {
-            self.card_enter(b)
-        } else {
-            Changed::Nothing
-        }
+        if answered { self.card_enter(b) } else { filled }
     }
 }

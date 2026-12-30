@@ -605,7 +605,8 @@ impl App {
             return false;
         }
         if !query.trim().is_empty() {
-            return !self.card_types_first(&query);
+            let at = self.palette.at;
+            return !at.is_some_and(|os| self.card_types_first(os, &query));
         }
         let p = &self.palette;
         let recent = p.at.is_some_and(|os| !self.recent_files(os).is_empty());

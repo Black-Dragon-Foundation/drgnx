@@ -289,11 +289,38 @@ fn an_error_is_not_kept_over_a_lost_link(b) {
     (stub, app, rt)
 }
 
+// Proves: when Save cannot run, Enter on its letters waits for the files and opens the first one, never one of an older
+// text.
+fn with_nothing_to_save_its_letters_wait_for_the_files(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["held.rs"]));
+    type_keys(&mut app, b, 1, "sav");
+    let second = asked(&rt, &mut stub);
+    key(&mut app, b, 1, named(Named::Enter));
+    assert!(!opened(&mut app, "held.rs"), "{}", app.window_text(1));
+    answer(b, &rt, &stub, &mut app, &second, &names(&["s.rs"]));
+    let third = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &third, &names(&["save.rs"]));
+    assert!(opened(&mut app, "save.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
 // Proves: the row that the user marked keeps its mark when the files of the typed text come, wherever it stands then.
 fn a_late_answer_does_not_change_the_marked_row(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();
-    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let (mut stub, mut app, root) = open(b, &rt, dir.path());
+    // a file shows, so there is something to save
+    let shown = root.join("shown.rs");
+    eitri::fs::write(b, &shown, "one\n").unwrap();
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["shown.rs"]));
+    key(&mut app, b, 1, named(Named::Enter));
+    crate::pane::read_done(b, &rt, &mut app, &shown);
+    common::press(&mut app, b, 1, "palette.quick-open", None);
     let first = asked(&rt, &mut stub);
     answer(b, &rt, &stub, &mut app, &first, &names(&["held.rs"]));
     type_keys(&mut app, b, 1, "sav");

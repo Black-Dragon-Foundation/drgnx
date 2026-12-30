@@ -645,11 +645,13 @@ fn the_menu_is_about_the_agent_under_the_pointer(b) {
     t
 }
 
-// Proves: "End" of the menu asks about the agent that was clicked, and ends that one.
+// Proves: "End" of the menu ends the agent that was clicked, and not the selected one.
 fn end_from_the_menu_ends_the_clicked_agent(b) {
-    let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &json!({}))];
+    // nothing runs in it, so there is no question
+    let idle = json!({"working": false});
+    let rows = [agent("a", "Claude", &idle), agent("c", "Codex", &idle)];
     let mut t = Bench::start(b, WIDE, &rows);
-    t.says("2 running");
+    t.until("the agents", |app| says(app, 1, "Codex"));
     t.stub.answer("agents/get", json!({"seq": 1, "session": {"id": "c"}}));
     t.secondary("Codex");
     t.choose("End\u{2026}");
