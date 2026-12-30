@@ -14,7 +14,7 @@ use kvardi::{Lp, Scale};
 use stafr::{Fonts, LineCache, Role as TextRole};
 use tafl::Engine;
 
-use super::text::{Piece, wrap_lines, wrap_runs};
+use super::text::{Piece, wrap_code, wrap_lines, wrap_runs};
 use super::{Anchor, Heights, Layout, LpRect};
 use crate::block::{Axis, BlockId, Flow, Ink, Kind, Size, Style, Tree};
 use crate::view::Texts;
@@ -576,7 +576,12 @@ impl<'a> Pass<'a> {
                     _ if !n.mods.wrap => Vec::new(),
                     Some(room) => {
                         let room = Lp(room).to_px(self.scale).0;
-                        wrap_lines(b2, self.fonts, role, &text, room, self.scale)
+                        let code = matches!(
+                            role,
+                            TextRole::Code | TextRole::CodeStrong | TextRole::SmallCode
+                        );
+                        let wrap = if code { wrap_code } else { wrap_lines };
+                        wrap(b2, self.fonts, role, &text, room, self.scale)
                     }
                     // its own width: one line, whatever the rounding to px gives the box
                     None => vec![text],

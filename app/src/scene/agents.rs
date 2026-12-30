@@ -87,6 +87,38 @@ pub(super) fn asks(name: &str, minutes: u32, commands: &[&str]) -> villa::Result
     agent(name, minutes, more)
 }
 
+/// The agent NAME asks for a change of LINES lines in a file.
+pub(super) fn asks_change(name: &str, lines: usize) -> villa::Result<AgentRow> {
+    let mut change = vec![
+        "  impl Retry {".to_owned(),
+        "      fn next(&mut self) {".to_owned(),
+        "\u{2212}         self.count = 0;".to_owned(),
+    ];
+    change.extend((1..=lines).map(|n| format!("+         self.count += {n};")));
+    let own = json!({
+        "id": 1, "title": "Edit src/retry.rs", "kind": "edit", "detail": "src/retry.rs",
+        "options": options(), "change": change,
+    });
+    agent(
+        name,
+        0,
+        json!({ "needs_you": true, "working": true, "requests": [own] }),
+    )
+}
+
+/// The agent NAME of a project chat asks to run COMMAND: the card says that the project is read-only for it.
+pub(super) fn asks_noted(name: &str, command: &str) -> villa::Result<AgentRow> {
+    let note = "This chat can read your project but not change it: a command that writes a file there fails.";
+    let own = json!({
+        "id": 1, "title": command, "kind": "execute", "options": options(), "note": note,
+    });
+    agent(
+        name,
+        0,
+        json!({ "needs_you": true, "working": true, "requests": [own] }),
+    )
+}
+
 /// The agent NAME asks QUESTION, with answers of its own.
 fn asks_own(name: &str, minutes: u32, question: &str) -> villa::Result<AgentRow> {
     let own = json!({ "id": 1, "title": question, "options": [
@@ -256,6 +288,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
                 .collect();
             vec![asks("Claude", 0, &[&command])?, codex?]
         }
+        "change" => vec![asks_change("Claude", 200)?, codex?],
         "thin" => vec![
             asks("Claude", 0, &[MIGRATE_LONG])?,
             codex?,
