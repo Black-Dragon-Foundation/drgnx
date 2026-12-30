@@ -768,7 +768,7 @@ impl Ui<'_> {
                 ui.row(|_| {})
                     .width(Size::Fill(done as f32))
                     .height(Lp(size::PROGRESS))
-                    .fill(Token::AccentFill)
+                    .fill(Token::Accent)
                     .round(Token::RChip);
             }
             if of > done {

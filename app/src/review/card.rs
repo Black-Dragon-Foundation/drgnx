@@ -570,6 +570,14 @@ fn btn(cmd: &'static str, words: &str, kind: Kind) -> Btn {
     }
 }
 
+/// The way out of a card that undid nothing yet.
+fn cancel() -> Btn {
+    Btn {
+        kind: Kind::Flat,
+        ..super::close("Cancel")
+    }
+}
+
 fn warns(lead: &str, rest: &str) -> Strip {
     Strip {
         sign: Sign::Icon("triangle-alert", Tone::Warn),
@@ -797,7 +805,7 @@ fn foot(card: Option<&Card>, run: Option<&UndoRun>, items: &[Item], on: usize, c
         }
         return foot;
     }
-    let buttons = vec![super::close("Cancel"), go(on, false, n == 1, ctx)];
+    let buttons = vec![cancel(), go(on, false, n == 1, ctx)];
     if n == 1 {
         return Foot {
             words: words("You can take the undo back."),
@@ -877,7 +885,11 @@ fn text_foot(item: &Item, run: Option<&UndoRun>, on: usize, ctx: &Ctx) -> Foot {
         Tick::On | Tick::Off => Some((item.tick == Tick::On, "Undo this file", "This file")),
         _ => None,
     };
-    let mut buttons = vec![super::close(if run.is_some() { "Close" } else { "Cancel" })];
+    let mut buttons = vec![if run.is_some() {
+        super::close("Close")
+    } else {
+        cancel()
+    }];
     if run.is_none() || on > 0 {
         buttons.push(go(on, again, false, ctx));
     }

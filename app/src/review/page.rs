@@ -492,18 +492,6 @@ fn strip(ui: &mut Ui, p: Obj<Page>, tab: u64, now: State<(usize, usize)>) {
             } else {
                 strip.narrow
             };
-            if let Some((done, of)) = strip.progress {
-                ui.row(move |ui| {
-                    ui.progress(done, of);
-                })
-                .pad(Pad {
-                    left: SIDE,
-                    top: size::S2,
-                    right: SIDE,
-                    bottom: size::S1,
-                })
-                .width(Size::Fill(1.0));
-            }
             let (sign, buttons) = (strip.sign, strip.buttons);
             ui.strip(move |ui| {
                 self::sign(ui, sign);
@@ -518,6 +506,18 @@ fn strip(ui: &mut Ui, p: Obj<Page>, tab: u64, now: State<(usize, usize)>) {
                 }
             })
             .width(Size::Fill(1.0));
+            if let Some((done, of)) = strip.progress {
+                ui.row(move |ui| {
+                    ui.progress(done, of);
+                })
+                .pad(Pad {
+                    left: SIDE,
+                    top: size::S2,
+                    right: SIDE,
+                    bottom: size::S1,
+                })
+                .width(Size::Fill(1.0));
+            }
         },
     );
 }

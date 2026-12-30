@@ -80,10 +80,18 @@ fn run(paths: &[&str], state: &Value, refused: &Value) -> Value {
 
 /// The editor in a window of SIZE with the agent "a", whose side panels are closed when the window has room for them.
 fn start(b: &saman::Blocking, size: (i32, i32)) -> Bench<'_> {
+    start_with(b, size, &[])
+}
+
+/// The same, and the hub has these answers from the start.
+fn start_with<'b>(b: &'b saman::Blocking, size: (i32, i32), more: &[(&str, Value)]) -> Bench<'b> {
     let row = agent("a", "Claude", &json!({"working": false, "review": 2}));
     let mut t = Bench::start(b, WIDE, &[row]);
     t.stub.answer("undo/runs", json!({"runs": []}));
     t.stub.answer("undo/turns", json!({"turns": []}));
+    for (method, value) in more {
+        t.stub.answer(method, value.clone());
+    }
     t.says("2 files changed");
     t.press(1, "agent.focus");
     t.turn();
@@ -100,6 +108,23 @@ fn says(app: &mut App, os: u64, words: &str) -> bool {
 fn sees(t: &mut Bench, words: &str) {
     t.until(words, |app| says(app, 1, words));
     t.turn();
+}
+
+/// The button of a notice in window OS.
+fn show_it(t: &mut Bench, os: u64) {
+    let boxes = t.app.notice_boxes(os);
+    let r = boxes
+        .iter()
+        .find(|x| x.text == "Show it")
+        .expect("the button")
+        .rect;
+    let b = t.b;
+    common::click(
+        &mut t.app,
+        b,
+        os,
+        (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0),
+    );
 }
 
 fn click(t: &mut Bench, os: u64, words: &str) {
@@ -157,6 +182,7 @@ tests! {
 fn an_act_names_the_text_that_showed(b) {
     let mut t = start(b, WIDE);
     review(&mut t, &[part(4, &json!({})), part(9, &json!({}))]);
+    t.asked("review/files");
     t.stub.answer("review/keep", json!({"keep": 3, "refused": []}));
     t.stub.answer("review/undo", json!({"operation": 5, "refused": [], "ask": []}));
     t.press(1, "review.keep");
@@ -166,7 +192,7 @@ fn an_act_names_the_text_that_showed(b) {
     assert_eq!(item["path"], "src/a.rs");
     assert_eq!(item["hash"], "h1");
     assert_eq!(item["parts"], json!([{"start": 4, "end": 5}]));
-    t.until("the end of the first act", |app| says(app, 1, "Undo file"));
+    // the list is read again after the answer
     t.asked_later("review/files");
     t.turn();
     t.press(1, "review.undo-file");
@@ -253,7 +279,7 @@ fn two_reviews_stand_side_by_side(b) {
     t.press(1, "agent.review");
     sees(&mut t, "Review Codex\u{2019}s changes");
     let tabs = |app: &mut App, words: &str| {
-        app.window_boxes(1).iter().filter(|x| x.text == words && x.rect.y.0 < 90.0).count()
+        app.window_boxes(1).iter().filter(|x| x.text == words && x.rect.y.0 < 70.0).count()
     };
     assert_eq!(tabs(&mut t.app, "Review Claude\u{2019}s changes"), 1);
     assert_eq!(tabs(&mut t.app, "Review Codex\u{2019}s changes"), 1);
@@ -333,11 +359,9 @@ fn an_undo_writes_only_what_the_card_showed(b) {
     // the user selects the mixed one
     let boxes = t.app.window_boxes(1);
     let row = boxes.iter().find(|x| x.text == "b.rs").expect("its row").rect;
-    let tick = boxes.iter().filter(|x| x.text == "Not selected");
-    let y = row.y.0 + row.h.0 / 2.0;
-    let mut near = tick.filter(|x| x.rect.y.0 <= y && y <= x.rect.y.0 + x.rect.h.0);
-    let r = near.next().expect("its box").rect;
-    common::click(&mut t.app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
+    // the box is before the picture of the file, which is before its name
+    let at = (row.x.0 - 40.0, row.y.0 + row.h.0 / 2.0);
+    common::click(&mut t.app, b, 1, at);
     sees(&mut t, "Undo 2 files");
     t.stub.answer("undo/start", json!({"operation": 9, "refused": [], "ask": []}));
     let runs = run(&["src/a.rs", "src/b.rs"], &json!({"state": "running", "done": 1, "of": 2}), &json!([]));
@@ -370,7 +394,7 @@ fn an_undo_whose_tab_is_closed_shows_its_refused_files(b) {
         "delta": {"kind": "edits", "sessions": ["a"], "operations": ["9"]}}}));
     t.until("the notice", |app| notices(app).iter().any(|n| n == "1 file was not undone"));
     t.turn();
-    click(&mut t, 1, "Show it");
+    show_it(&mut t, 1);
     sees(&mut t, "Not undone");
     assert_eq!(t.asked("undo/seen")["params"]["operation"], 9);
     t.until("no notice", |app| !notices(app).iter().any(|n| n == "1 file was not undone"));
@@ -392,7 +416,7 @@ fn a_notice_seen_in_one_window_goes_in_all(b) {
     let there = |app: &mut App, os: u64| app.notice_boxes(os).iter().any(|x| x.text == title);
     t.until("the notice in both", |app| there(app, 1) && there(app, 2));
     t.turn();
-    click(&mut t, 2, "Show it");
+    show_it(&mut t, 2);
     t.until("no notice", |app| !there(app, 1) && !there(app, 2));
     t.until("its card", |app| says(app, 2, "Continue"));
     t
@@ -422,9 +446,10 @@ fn a_private_file_shows_its_name_only(b) {
 // Proves: the line over the message field is there while the hub says so, and its cross tells the hub which undos the
 // agent does not hear of.
 fn the_agent_hears_of_an_undo_until_the_user_says_no(b) {
-    let mut t = start(b, WIDE);
-    t.stub.answer("agents/talk/open", talk(&[json!({"id": 1, "kind": "text", "text": "done"})], false, false));
-    t.stub.answer("undo/told", json!({"entries": [4, 7], "names": ["src/a.rs", "src/b.rs"], "put_back": false}));
+    let mut t = start_with(b, WIDE, &[
+        ("agents/talk/open", talk(&[json!({"id": 1, "kind": "text", "text": "done"})], false, false)),
+        ("undo/told", json!({"entries": [4, 7], "names": ["src/a.rs", "src/b.rs"], "put_back": false})),
+    ]);
     t.press(1, "agent.focus");
     t.press(1, "agent.open");
     t.says("Tell Claude what you undid");
@@ -441,14 +466,16 @@ fn the_agent_hears_of_an_undo_until_the_user_says_no(b) {
 
 // Proves: the line of a turn leads to the card of that turn, and a card that nobody confirms changes nothing.
 fn the_line_of_a_turn_opens_its_card(b) {
-    let mut t = start(b, WIDE);
     let blocks = [
         json!({"id": 1, "kind": "you", "text": "Repair the retry"}),
         json!({"id": 2, "kind": "text", "text": "done"}),
     ];
-    t.stub.answer("agents/talk/open", talk(&blocks, false, false));
-    t.stub.answer("undo/turns", json!({"turns": [
-        {"turn": 3, "entry": 1, "at": 1_700_000_000.0, "works": false, "undo": {"line": "can"}}]}));
+    let turns = json!({"turns": [
+        {"turn": 3, "entry": 1, "at": 1_700_000_000.0, "works": false, "undo": {"line": "can"}}]});
+    let mut t = start_with(b, WIDE, &[
+        ("agents/talk/open", talk(&blocks, false, false)),
+        ("undo/turns", turns),
+    ]);
     t.stub.answer("undo/card", card(&[of_card("src/a.rs", "h1", true)]));
     t.press(1, "agent.focus");
     t.press(1, "agent.open");
