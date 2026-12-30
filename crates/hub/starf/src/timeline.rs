@@ -793,11 +793,15 @@ mod tests {
                 .unwrap_err();
             state.not_taken("s1", "the tree before a write", &late);
             assert!(matches!(cell.finish(), Mark::Missed));
-            let told = out.take_lines();
-            assert_eq!(told.len(), 1);
-            assert!(told[0].contains("agents-snapshot-missed"), "{told:?}");
+            // only the take that waited too long is told: after its line the queue is empty
             state.not_taken("s1", "snapshot", &villa::Error::io("no git"));
-            assert!(out.take_lines().is_empty());
+            out.finish();
+            saman::block_on_current(async {
+                let told = out.next().await.expect("the notice");
+                assert!(told.contains("agents-snapshot-missed"), "{told}");
+                out.written(told.len());
+                assert_eq!(out.next().await, None);
+            });
         })
         .unwrap();
     }
