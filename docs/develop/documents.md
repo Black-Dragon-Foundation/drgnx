@@ -211,8 +211,9 @@ the file has (`OnDisk`) and what git had at that moment (`skjal::head`; it reads
 - **The step by the disk** is a `Disk` record in the journal before the text shows it, with only the changed parts. Its writer
   is the disk, so no undo of the user takes it back.
 - **git writes the files first and `HEAD` last.** So a text that came in before `HEAD` changed can be of the new branch. Then
-  the document takes that step out again and looks once more (`Took::LookAgain`). **Limit:** a crash between the two writes of
-  git, after the text came in, leaves the lines of the other branch in the text with no question. No text of the user is lost.
+  the document takes that step out again and looks once more (`Took::LookAgain`). A crash can come between the two writes of
+  git: the `Disk` record of such a text says what git did (`skra::GitAtWork`: its lock, or its index), and the restart does
+  the same as the running editor. A record of an editor before this has no such field, and is read as before.
 - **"Keep mine"** for the same lines (`Document::mine`, `document/choice.rs`) is the merge of the three texts with the user's
   side at each conflict: the lines that only the file changed come in. They are one step of the user in the `Disk` record,
   made by the command `file.keep-mine`. The file's text is the new base, and nothing is written until a save.

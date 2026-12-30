@@ -30,9 +30,9 @@ pub use checkpoint::{
     CHECKPOINT_EVERY, Checkpoint, DocIndex, IndexSource, file_stamp, write_checkpoint,
 };
 pub use event::{
-    Disk, DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, Head, Op, REDACTED, Record, Seal,
-    Snapshot, StreamId, TaskId, Version, Whole, WriterId, content_hash, content_hash_of, decode,
-    encode, redact_payload, text_span,
+    Disk, DiskRecord, DocId, Event, EventId, FLAG_REDACTED, FORMAT_VERSION, GitAtWork, Head, Op,
+    REDACTED, Record, Seal, Snapshot, StreamId, TaskId, Version, Whole, WriterId, content_hash,
+    content_hash_of, decode, encode, redact_payload, text_span,
 };
 pub use frame::{FRAME, frame, unframe};
 pub use journal::{

@@ -59,7 +59,7 @@ ships, reads or writes. The user's side is [docs/guide/settings.md](../guide/set
 
 ## The editor's settings (`app/src/settings.rs`)
 
-The editor's keys (`ui.zoom`, `ui.theme`, `keys.profile`, `font.<role>.family|size|weight|italic|line-height`) are `[[setting]]` tables in
+The editor's keys (`ui.zoom`, `ui.theme`, `ui.scroll.*`, `keys.profile`, `font.<role>.family|size|weight|italic|line-height`) are `[[setting]]` tables in
 `settings/defaults.toml`: a name, a kind (`bool`, `int`, `float`, `str`, `list`), a default, an optional `min` and `max`
 for a number, and a doc. `skipan::define_shipped` reads them, so the hub and the editor define the same keys from the same
 data. The font rows must equal `stafr::FontSettings::default()` (a test holds them).

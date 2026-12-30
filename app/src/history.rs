@@ -10,9 +10,10 @@ pub(crate) mod view;
 mod words;
 
 use std::path::Path;
+use std::sync::Arc;
 
 use skra::history::{History, Limits, Why};
-use tidindi::{DedupTag, Life, Notice, Notices};
+use tidindi::{DedupTag, Level, Life, Notice, Notices};
 
 use crate::frame::App;
 
@@ -43,6 +44,7 @@ impl App {
         history.set_rule(Box::new(move |path| {
             is_off(&settings, path).then_some(Why::Off)
         }));
+        say_damaged(history.clone(), self.notices.clone())?;
         self.history = Some(history);
         Ok(())
     }
@@ -58,6 +60,28 @@ impl App {
             history.end(b);
         }
     }
+}
+
+/// Names the damaged history files that the owner of HISTORY could not mask, when its pass over the old ones ends. The wait
+/// is on a thread of its own: no start waits for the pass.
+fn say_damaged(history: History, notices: Arc<Notices>) -> villa::Result<()> {
+    let started = saman::spawn_thread("app:old-history", move |b| {
+        for pack in history.masked_old(b) {
+            notices.post(Notice {
+                source: "history".into(),
+                level: Level::Warning,
+                title: "A file of the history is damaged".to_owned(),
+                text: format!(
+                    "{} stays as it is. It can hold an old secret.",
+                    pack.display()
+                ),
+                key: Some(DedupTag(format!("history:damaged:{}", pack.display()))),
+                ..Notice::default()
+            });
+        }
+    })?;
+    drop(started);
+    Ok(())
 }
 
 /// Whether SETTINGS keep the file PATH out of the history.

@@ -8,6 +8,7 @@
 //! says that they are on the disk. A reader reads the files with no lock: each pack is replaced whole.
 
 mod forget;
+mod old;
 mod secrets;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -230,7 +231,8 @@ impl Committed {
         match record {
             Record::Step(s) => self.pending.push((goes, Entry::Step(s))),
             Record::Event(e) | Record::Applied(e) => self.pending.push((goes, Entry::Other(e))),
-            Record::Disk(d) => {
+            Record::Disk(record) => {
+                let d = record.disk;
                 let branch = name_of(d.head.as_ref());
                 self.pending.push((
                     goes,
@@ -507,6 +509,8 @@ enum Job {
     Saved(PathBuf),
     Limits(Limits),
     Rule(Rule),
+    /// Told when the old packs are masked, with the damaged ones.
+    Masked(mpsc::Sender<Vec<PathBuf>>),
     End,
 }
 
@@ -570,11 +574,30 @@ impl History {
                 shared: seen,
                 cuts: Vec::new(),
                 cuts_unsaved: false,
+                lock,
+                old: None,
+                damaged: Vec::new(),
             };
-            if lock.is_some() {
+            if owner.lock.is_some() {
                 owner.open(b);
             }
-            while let Ok(job) = saman::recv(b, &todo) {
+            loop {
+                let job = if owner.old.is_some() {
+                    // a job that waits goes first: the pass over the old packs has a folder at a time
+                    match todo.try_recv() {
+                        Ok(job) => job,
+                        Err(mpsc::TryRecvError::Empty) => {
+                            owner.mask_next(b);
+                            continue;
+                        }
+                        Err(mpsc::TryRecvError::Disconnected) => break,
+                    }
+                } else {
+                    let Ok(job) = saman::recv(b, &todo) else {
+                        break;
+                    };
+                    job
+                };
                 if !owner.run(b, job) {
                     break;
                 }
@@ -679,6 +702,12 @@ impl History {
     pub fn renamed(&self, b: &saman::Blocking, from: &Path, to: &Path) -> bool {
         self.ask(b, |t| Job::Renamed(from.to_owned(), to.to_owned(), t))
             .unwrap_or(false)
+    }
+
+    /// Waits until the packs that an editor before the mask wrote are masked, and says which are damaged and stay as they
+    /// are. The owner does it at its first start, between its other jobs.
+    pub fn masked_old(&self, b: &saman::Blocking) -> Vec<PathBuf> {
+        self.ask(b, Job::Masked).unwrap_or_default()
     }
 
     /// Ends the thread after what is queued, and the lock goes.
@@ -902,7 +931,12 @@ fn read_pack(b: &saman::Blocking, path: &Path) -> villa::Result<(Vec<Entry>, boo
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
         Err(e) => return Err(e.into()),
     };
-    let bytes = unpacked(&bytes)?;
+    entries_of(&bytes)
+}
+
+/// The entries of the bytes of a pack, and whether they are all that it holds.
+fn entries_of(bytes: &[u8]) -> villa::Result<(Vec<Entry>, bool)> {
+    let bytes = unpacked(bytes)?;
     let mut at = 0;
     let mut entries = Vec::new();
     while let Some((payload, n)) = unframe(&bytes[at..]) {
@@ -968,6 +1002,12 @@ struct Owner {
     cuts: Vec<Cut>,
     /// The last write of the cuts failed.
     cuts_unsaved: bool,
+    /// The folder's lock; none when another program has it.
+    lock: Option<eitri::LockFile>,
+    /// The pass over the old packs; none when it ended.
+    old: Option<old::OldPacks>,
+    /// The packs that the pass found damaged.
+    damaged: Vec<PathBuf>,
 }
 
 impl Owner {
@@ -987,6 +1027,46 @@ impl Owner {
             self.said(&swept.map_err(villa::Error::from));
         }
         self.sweep(b);
+        if self.lock.as_ref().is_some_and(|lock| !old::done(lock)) {
+            self.old = Some(old::OldPacks {
+                left: self.folders(b),
+                failed: false,
+                told: Vec::new(),
+            });
+        }
+    }
+
+    /// The folder of each file that has a history.
+    fn folders(&self, b: &saman::Blocking) -> Vec<PathBuf> {
+        self.files(b)
+            .into_iter()
+            .map(|(folder, _)| folder)
+            .collect()
+    }
+
+    /// One step of the pass over the old packs: a folder, or its end.
+    fn mask_next(&mut self, b: &saman::Blocking) {
+        let Some(pass) = &mut self.old else {
+            return;
+        };
+        if let Some(folder) = pass.left.pop() {
+            let done = old::mask_folder(b, &folder, &mut self.damaged);
+            pass.failed |= done.is_err();
+            self.said(&done);
+            return;
+        }
+        let Some(pass) = self.old.take() else {
+            return;
+        };
+        if let Some(lock) = &self.lock
+            && !pass.failed
+        {
+            let said = old::say_done(b, lock);
+            self.said(&said);
+        }
+        for tell in pass.told {
+            drop(tell.send(self.damaged.clone()));
+        }
     }
 
     fn end_pauses(&mut self, now: u64) -> bool {
@@ -1080,6 +1160,13 @@ impl Owner {
             }
             Job::Renamed(from, to, tell) => {
                 let done = kept && self.renamed(b, &from, &to).is_ok();
+                // packs moved to another folder: the pass looks at each again
+                if self.old.is_some() {
+                    let left = self.folders(b);
+                    if let Some(pass) = &mut self.old {
+                        pass.left = left;
+                    }
+                }
                 tell.send(done).unwrap_or_default();
             }
             Job::Pause(on, at) => {
@@ -1109,6 +1196,10 @@ impl Owner {
                 }
             }
             Job::Rule(rule) => self.rule = rule,
+            Job::Masked(tell) => match &mut self.old {
+                Some(pass) => pass.told.push(tell),
+                None => drop(tell.send(self.damaged.clone())),
+            },
             Job::End => return false,
         }
         true

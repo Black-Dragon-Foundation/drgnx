@@ -7,13 +7,14 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use lykill::{KeyCode, KeyEvent, Named};
 use runstav::methods::agent_rows::{AgentRow, RowLife};
 use serde_json::{Value, json};
 use skjal::{Document, Unread, WhyUnread};
-use skra::{DocId, Journal};
+use skra::{DocId, Journal, WriterId};
 use tidindi::{Action, DedupTag, Level, Notice};
 
 use super::chat::Place;
@@ -49,8 +50,8 @@ enum Early {
 #[derive(Default)]
 struct Draft {
     doc: Option<DocId>,
-    /// Its journal is read.
-    reads: bool,
+    /// The number of the read of its journal that it waits for: the answer of an older one is not its text.
+    reads: Option<u64>,
     /// It had a text when the editor ended: until its journal is read, it counts as one that has.
     kept: bool,
     sending: Option<Sending>,
@@ -72,6 +73,8 @@ const LOST: &str = "agents:lost-draft:";
 #[derive(Default)]
 pub(super) struct Drafts {
     all: BTreeMap<String, Draft>,
+    /// The reads of journals so far.
+    read_count: u64,
     /// The messages of conversations that are gone, by session.
     pub lost: BTreeMap<String, Lost>,
 }
@@ -132,6 +135,57 @@ fn forget(b: &saman::Blocking, root: &Path, id: DocId) {
     }
 }
 
+/// TEXT with what was typed for it before it was there. A message that was to go (`Send`) stays in the field.
+fn typed_early(mut text: String, early: &[Early]) -> String {
+    for piece in early {
+        match piece {
+            Early::Text(more) => text.push_str(more),
+            Early::Back => {
+                text.pop();
+            }
+            Early::Send(_) => {}
+        }
+    }
+    text
+}
+
+/// The letters EARLY, typed by BY for a field that was not there yet, go into the journal of the draft ID under ROOT.
+fn keep_letters(
+    b: &saman::Blocking,
+    root: &Path,
+    id: DocId,
+    by: WriterId,
+    early: &[Early],
+) -> villa::Result<Option<Unread>> {
+    let (mut doc, unread) = restore(b, root, id)?;
+    let all = doc.buffer();
+    let del = all.len_chars();
+    let text = all.slice(0..del).to_string();
+    let ins = typed_early(text.clone(), early);
+    if ins != text {
+        doc.edit(b, by, vefr::Edit { at: 0, del, ins })?;
+        if let Some(trouble) = doc.trouble() {
+            return Err(villa::Error::unavailable(format!(
+                "The journal did not take the text: {trouble:?}"
+            )));
+        }
+        doc.sync_journal(b)?;
+    }
+    Ok(unread)
+}
+
+/// The notice of a message that stays in memory only, because of E.
+fn not_kept(e: &villa::Error) -> Notice {
+    Notice {
+        source: "agents".into(),
+        level: Level::Warning,
+        title: "Your message is not kept over a restart".to_owned(),
+        text: e.to_string(),
+        key: Some(DedupTag("agents:draft".to_owned())),
+        ..Notice::default()
+    }
+}
+
 /// Whether the agent ROW takes a message at all.
 pub(super) fn takes_text(row: &AgentRow) -> bool {
     !row.outside && !matches!(row.life, RowLife::Ended { .. })
@@ -151,7 +205,7 @@ impl App {
             return None;
         }
         let draft = self.team.drafts.all.entry(session.to_owned()).or_default();
-        if draft.doc.is_some() || draft.reads {
+        if draft.doc.is_some() || draft.reads.is_some() {
             return draft.doc;
         }
         let id = id_of(session);
@@ -161,13 +215,15 @@ impl App {
             draft.doc = Some(doc);
             return draft.doc;
         };
-        draft.reads = true;
+        self.team.drafts.read_count += 1;
+        let read = self.team.drafts.read_count;
+        draft.reads = Some(read);
         let root = runstav::paths::draft_journals_by(files);
         let session = session.to_owned();
         self.work_then(
             "app:agents-draft",
             move |b| restore(b, &root, id),
-            move |app, got| app.draft_read(&session, id, got),
+            move |app, got| app.draft_read(&session, (id, read), got),
         );
         None
     }
@@ -175,25 +231,19 @@ impl App {
     fn draft_read(
         &mut self,
         session: &str,
-        id: DocId,
+        (id, read): (DocId, u64),
         got: villa::Result<(Document, Option<Unread>)>,
     ) {
-        let Some(draft) = self.team.drafts.all.get_mut(session).filter(|d| d.reads) else {
-            // the project was closed meanwhile
+        let drafts = &mut self.team.drafts.all;
+        let Some(draft) = drafts.get_mut(session).filter(|d| d.reads == Some(read)) else {
+            // the project was closed meanwhile, or the field was read again since
             return;
         };
         let (doc, unread) = got.unwrap_or_else(|e| {
-            self.notices.post(Notice {
-                source: "agents".into(),
-                level: Level::Warning,
-                title: "Your message is not kept over a restart".to_owned(),
-                text: e.to_string(),
-                key: Some(DedupTag("agents:draft".to_owned())),
-                ..Notice::default()
-            });
+            self.notices.post(not_kept(&e));
             (Document::untitled(id), None)
         });
-        draft.reads = false;
+        draft.reads = None;
         draft.doc = Some(self.docs.documents().open_text(doc));
         if let Some(u) = unread {
             self.notices.post(crate::unsaved::unread(&u));
@@ -240,10 +290,94 @@ impl App {
                 ..Notice::default()
             });
         }
-        for draft in std::mem::take(&mut self.team.drafts.all).into_values() {
-            if let Some(doc) = draft.doc {
-                let doc = self.docs.documents().close_text(doc);
-                self.drop_later(Box::new(doc));
+        for (session, draft) in std::mem::take(&mut self.team.drafts.all) {
+            let closed: Option<Box<dyn std::any::Any + Send>> = match draft.doc {
+                Some(doc) => Some(Box::new(self.docs.documents().close_text(doc))),
+                None => None,
+            };
+            self.keep_letters_of(&session, draft.early, closed, None);
+        }
+    }
+
+    /// The letters EARLY of the field of SESSION, which goes, are written into its journal off this thread: after each
+    /// read that was asked before, and before each that is asked later. CLOSED, its document, goes first. DONE is told at
+    /// the end.
+    fn keep_letters_of(
+        &mut self,
+        session: &str,
+        early: Vec<Early>,
+        closed: Option<Box<dyn std::any::Any + Send>>,
+        done: Option<mpsc::Sender<()>>,
+    ) {
+        let files = self.unsaved.journals.as_deref();
+        let Some(files) = files.filter(|_| !early.is_empty()) else {
+            if let Some(closed) = closed {
+                self.drop_later(closed);
+            }
+            return;
+        };
+        let root = runstav::paths::draft_journals_by(files);
+        let id = id_of(session);
+        let by = self.docs.documents().user_writer();
+        self.work_then(
+            "app:agents-draft-early",
+            move |b| {
+                drop(closed);
+                let got = keep_letters(b, &root, id, by, &early);
+                // logged here: when the editor ends, no turn takes the answer
+                if let Err(e) = &got {
+                    tracing::warn!("letters of a message are not kept: {e}");
+                }
+                if let Some(done) = done {
+                    saman::delivered(done.send(()), "the end of the editor");
+                }
+                got
+            },
+            |app, got| match got {
+                Ok(Some(unread)) => drop(app.notices.post(crate::unsaved::unread(&unread))),
+                Ok(None) => {}
+                Err(e) => drop(app.notices.post(not_kept(&e))),
+            },
+        );
+    }
+
+    /// What was typed for message fields that are not there yet is in their journals: before the editor ends. A disk
+    /// that does not answer has WITHIN.
+    pub(crate) fn keep_early(
+        &mut self,
+        b: &saman::Blocking,
+        within: Duration,
+    ) -> villa::Result<()> {
+        self.run_early(b);
+        let waits: Vec<(String, Vec<Early>)> = self
+            .team
+            .drafts
+            .all
+            .iter_mut()
+            .filter(|(_, d)| d.doc.is_none() && !d.early.is_empty())
+            .map(|(session, d)| {
+                // a read on its way answers with the text of before: the field reads again
+                d.reads = None;
+                // the places keep it: a message that was not sent
+                d.kept |= d.early.iter().any(|e| matches!(e, Early::Text(_)));
+                (session.clone(), std::mem::take(&mut d.early))
+            })
+            .collect();
+        let (done, ended) = mpsc::channel();
+        for (session, early) in waits {
+            self.keep_letters_of(&session, early, None, Some(done.clone()));
+        }
+        drop(done);
+        // one answer for each, and then the channel's end
+        loop {
+            match saman::recv_timeout(b, &ended, within) {
+                Ok(()) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(villa::Error::timeout(
+                        "The journal of a message did not take its letters in time.",
+                    ));
+                }
             }
         }
     }
@@ -493,6 +627,8 @@ impl App {
 
     fn add_early(&mut self, b: &saman::Blocking, session: &str, early: Early) {
         let draft = self.team.drafts.all.entry(session.to_owned()).or_default();
+        // it has a text from now on: a restart reads it
+
         draft.early.push(early);
         self.run_early(b);
     }
@@ -509,25 +645,20 @@ impl App {
                 continue;
             };
             let mut text = self.draft_text(doc);
-            for piece in early {
-                match piece {
-                    Early::Text(more) => text.push_str(&more),
-                    Early::Back => {
-                        text.pop();
+            for pieces in early.split_inclusive(|p| matches!(p, Early::Send(_))) {
+                text = typed_early(text, pieces);
+                if let Some(&Early::Send(os)) = pieces.last() {
+                    self.put_draft(b, doc, &text);
+                    let form = session.starts_with(NEW);
+                    let (id, sent) = if form {
+                        ("agent.start", self.start_agent(os))
+                    } else {
+                        ("agent.send", self.send_draft(os, &session))
+                    };
+                    if let Err(e) = sent {
+                        self.command_failed_in(os, id, &e);
                     }
-                    Early::Send(os) => {
-                        self.put_draft(b, doc, &text);
-                        let form = session.starts_with(NEW);
-                        let (id, sent) = if form {
-                            ("agent.start", self.start_agent(os))
-                        } else {
-                            ("agent.send", self.send_draft(os, &session))
-                        };
-                        if let Err(e) = sent {
-                            self.command_failed_in(os, id, &e);
-                        }
-                        text = self.draft_text(doc);
-                    }
+                    text = self.draft_text(doc);
                 }
             }
             self.put_draft(b, doc, &text);
@@ -604,7 +735,8 @@ impl App {
             if !docs.contains(&id_of(session)) {
                 continue;
             }
-            draft.reads = true;
+            // no read has this number: the field stays closed until [`App::fields_again`]
+            draft.reads = Some(0);
             if let Some(doc) = draft.doc.take() {
                 closed.push(Box::new(self.docs.documents().close_text(doc)));
             }
@@ -629,7 +761,7 @@ impl App {
     pub(crate) fn fields_again(&mut self, docs: &[DocId]) {
         for (session, draft) in &mut self.team.drafts.all {
             if docs.contains(&id_of(session)) {
-                (draft.reads, draft.kept) = (false, false);
+                (draft.reads, draft.kept) = (None, false);
             }
         }
         self.team.revision += 1;
