@@ -341,6 +341,14 @@ impl App {
         );
     }
 
+    /// The places name each message whose letters wait for its field: before they are written without the drafts of
+    /// this editor, at a project change and at the end. Its agent can be gone when the places are read again.
+    pub(crate) fn keep_waiting(&mut self) {
+        for d in self.team.drafts.all.values_mut() {
+            d.kept |= d.early.iter().any(|e| matches!(e, Early::Text(_)));
+        }
+    }
+
     /// What was typed for message fields that are not there yet is in their journals: before the editor ends. A disk
     /// that does not answer has WITHIN.
     pub(crate) fn keep_early(
@@ -349,6 +357,7 @@ impl App {
         within: Duration,
     ) -> villa::Result<()> {
         self.run_early(b);
+        self.keep_waiting();
         let waits: Vec<(String, Vec<Early>)> = self
             .team
             .drafts
@@ -358,8 +367,6 @@ impl App {
             .map(|(session, d)| {
                 // a read on its way answers with the text of before: the field reads again
                 d.reads = None;
-                // the places keep it: a message that was not sent
-                d.kept |= d.early.iter().any(|e| matches!(e, Early::Text(_)));
                 (session.clone(), std::mem::take(&mut d.early))
             })
             .collect();
@@ -627,8 +634,6 @@ impl App {
 
     fn add_early(&mut self, b: &saman::Blocking, session: &str, early: Early) {
         let draft = self.team.drafts.all.entry(session.to_owned()).or_default();
-        // it has a text from now on: a restart reads it
-
         draft.early.push(early);
         self.run_early(b);
     }

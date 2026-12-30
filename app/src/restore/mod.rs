@@ -1043,6 +1043,7 @@ impl App {
         let ms = now_ms();
         let mut changes = Vec::new();
         let mut now = self.restore.writer.read(Whole::clone);
+        self.keep_waiting();
         for os in self.wins.keys().copied().collect::<Vec<_>>() {
             if self.root_at(os) == Some(root) {
                 self.restore.projects.remove(&os);
