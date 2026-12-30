@@ -49,10 +49,6 @@ pub(super) fn mask_folder(
         match entries_of(&bytes) {
             Ok((entries, true)) => run.push((pack, entries)),
             Ok((_, false)) | Err(_) => {
-                tracing::warn!(
-                    "the history pack {} is damaged: it stays as it is, and may hold a secret",
-                    pack.display()
-                );
                 damaged.push(pack);
                 mask_run(b, std::mem::take(&mut run))?;
             }
