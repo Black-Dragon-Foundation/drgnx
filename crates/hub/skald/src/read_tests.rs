@@ -9,7 +9,7 @@ use crate::manifest::{read, read_extension};
 fn every_builtin_pack_reads_from_toml() {
     for (name, _) in FOLDERS {
         let m = builtin::get(name).unwrap_or_else(|| panic!("{name}: no manifest"));
-        assert_eq!(m.pack, name);
+        assert_eq!(m.pack, *name);
     }
     // the fields only some packs carry are read
     let has = |p: &str, f: &dyn Fn(&crate::Manifest) -> bool| f(builtin::get(p).unwrap());
