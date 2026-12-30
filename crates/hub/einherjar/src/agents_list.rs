@@ -842,6 +842,7 @@ async fn erase(front: &dyn Host, sid: &str) -> Result<(), Error> {
         .await
         .map_err(internal)?
         .map_err(internal)?;
+    crate::session::retire_grants(&front.writer().db, sid).await;
     store::delete_session(db, sid).await.map_err(internal)
 }
 

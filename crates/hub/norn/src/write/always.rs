@@ -4,6 +4,7 @@
 
 use crate::store::{CoordError, WTx};
 use serde_json::Value;
+use urdr::graph::entity;
 use urdr::graph::guard::{self, Guard};
 use urdr::graph::tx::Class;
 
@@ -22,4 +23,25 @@ pub fn put(tx: &mut WTx<'_>, name: &str, data: Value) -> Result<String, CoordErr
         return Err(CoordError::Refused(HUB_ONLY.into()));
     }
     super::runners::put_record(tx, "always", name, data)
+}
+
+/// Retire each record of session SID: a chat that ended, or was deleted, keeps no grant.
+pub fn retire_session(tx: &mut WTx<'_>, sid: &str) -> Result<(), CoordError> {
+    let m = tx.meta();
+    if !(m.class == Class::System && m.actor == "hub") {
+        return Err(CoordError::Refused(HUB_ONLY.into()));
+    }
+    let prefix = format!("always:{sid}:");
+    let found = {
+        let mut q = tx.sql().prepare(
+            "select n from entity where kind = 'always' and retired_tx is null \
+             and substr(id, 1, length(?1)) = ?1",
+        )?;
+        q.query_map([&prefix], |r| r.get::<_, i64>(0))?
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    for n in found {
+        entity::retire(tx, n)?;
+    }
+    Ok(())
 }

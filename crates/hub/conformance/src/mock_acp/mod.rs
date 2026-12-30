@@ -155,6 +155,19 @@ struct Session {
     history: Vec<(u64, String)>,
     /// ACP v2: what runs in the background (the personality that speaks it).
     bg: Vec<v2::Item>,
+    /// What the client answered `allow_always` to ([`lasting_of`]): not asked again, as the real agents do.
+    lasting: HashSet<String>,
+}
+
+/// What an `allow_always` on a tool call of KIND and TITLE covers from then on. Claude Code changes to `acceptEdits`
+/// for a change of a file, so it covers every edit, and reports no mode (claude-agent-acp 0.93.0); Codex and Kimi Code
+/// keep the approval of the same call for the session.
+fn lasting_of(who: Kind, kind: &Value, title: &Value) -> String {
+    if who == Kind::Claude && kind == "edit" {
+        "edit".to_owned()
+    } else {
+        format!("{kind} {title}")
+    }
 }
 
 struct Agent {
@@ -489,6 +502,8 @@ impl Agent {
                     })
                 })
                 .collect(),
+            // an approval "for the session" is the process's: it is not kept with the conversation
+            lasting: HashSet::new(),
         })
     }
 
@@ -513,6 +528,7 @@ impl Agent {
             turns: 0,
             history: Vec::new(),
             bg: Vec::new(),
+            lasting: HashSet::new(),
         };
         self.sessions.insert(sid.clone(), session);
         self.personality_log(b, params);
@@ -1765,6 +1781,7 @@ impl Agent {
         };
         call.insert("toolCallId".into(), json!(tid));
         let full = Value::Object(call.clone());
+        let lasting = lasting_of(self.kind, &kind, &full["title"]);
         if fold != Fold::No {
             let mut update = call.clone();
             update.insert("sessionUpdate".into(), json!("tool_call"));
@@ -1778,6 +1795,14 @@ impl Agent {
         if panel::offers(&self.argv, "before-tool") && panel::vetoed(b, self, sid, full) {
             self.log("vetoed", kind);
             return "reject_once".to_owned();
+        }
+        if self
+            .sessions
+            .get(sid)
+            .is_some_and(|s| s.lasting.contains(&lasting))
+        {
+            self.log("permission", json!({"kind": kind, "answer": "not asked"}));
+            return "allow_not_asked".to_owned();
         }
         if fold == Fold::IdOnly {
             call.retain(|k, _| k == "toolCallId");
@@ -1797,6 +1822,11 @@ impl Agent {
                 .map(String::from)
                 .unwrap_or_else(|| "cancelled".into())
         });
+        if answer == "allow_always"
+            && let Some(s) = self.sessions.get_mut(sid)
+        {
+            s.lasting.insert(lasting);
+        }
         self.log("permission", json!({"kind": kind, "answer": answer}));
         answer
     }

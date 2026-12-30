@@ -172,7 +172,7 @@ pub fn outside_effective(e: &Effective, own_record: bool) -> Effective {
 }
 
 /// The rows capped at Ask: an Allow in any layer, column or override reads as Ask, so the user always sees the card.
-pub(crate) fn always_ask(a: Action) -> bool {
+pub fn always_ask(a: Action) -> bool {
     matches!(a, Action::BrowserPrivate)
 }
 
@@ -238,7 +238,21 @@ pub fn effective(layers: &[&Matrix], who: &Who) -> Effective {
             *c = capped(a, *c);
         }
     }
-    Effective { cells }
+    let mut e = Effective { cells };
+    if matches!(who.role, Some(Role::Manager | Role::Worker)) {
+        let run = tighter(e.cell(Action::CommandRun), e.cell(Action::CodeEdit));
+        e.cells.insert(Action::CommandRun, run);
+    }
+    e
+}
+
+/// A delegation that names `code.edit` and no `command.run` gives the commands that its edits give, within PARENT's.
+pub fn commands_with_edits(asked: &mut Effective, parent: Option<&Effective>) {
+    let Some(edit) = asked.cells.get(&Action::CodeEdit).copied() else {
+        return;
+    };
+    let run = parent.map_or(edit, |p| tighter(edit, p.cell(Action::CommandRun)));
+    asked.cells.entry(Action::CommandRun).or_insert(run);
 }
 
 /// The more restrictive of X and Y at every action (a delegated worker: its own cells, its delegation and its

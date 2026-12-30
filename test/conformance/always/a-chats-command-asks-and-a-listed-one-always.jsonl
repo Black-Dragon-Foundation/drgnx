@@ -1,0 +1,63 @@
+{"scenario": "always/a-chats-command-asks-and-a-listed-one-always", "requires": ["v1", "test-hooks"], "doc": "A chat's command asks and is not refused (the matrix row command.run). After Allow in this chat only the same command runs with no question. A command of the list that always asks offers allow once and deny only, also inside a list of commands. A matrix 'never' wins over the grant."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"cargo test\", \"rawInput\": {\"command\": \"cargo test\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "label": "a chat's command asks, with the chat choice", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:first", "title": "cargo test", "options": [{"kind": "allow_once"}, {"kind": "allow_always", "name": "Allow in this chat"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$first", "option": "allow_always"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "agent", "text": "permission: allow_once"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"cargo test\", \"rawInput\": {\"command\": \"cargo test\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "poll", "conn": "c", "label": "the same command asks no more", "json": {"id": 903, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 903, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "answered", "title": "cargo test", "answer": "allowed once", "by": "chat"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"git reset --hard\", \"rawInput\": {\"command\": \"git reset --hard\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "poll", "conn": "c", "label": "a command that throws work away: once or deny", "json": {"id": 904, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 904, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:reset", "title": "git reset --hard", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/permission", "params": {"id": "$sid", "request": "$reset", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 905, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 905, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"ls && sudo x\", \"rawInput\": {\"command\": \"ls && sudo x\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "poll", "conn": "c", "label": "each part of a list counts", "json": {"id": 906, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 906, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:sudo", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/permission", "params": {"id": "$sid", "request": "$sudo", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 907, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 907, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 20, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "command.run", "column": {"role": "chat"}, "verdict": "allow"}, {"action": "push.main", "column": {"role": "chat"}, "verdict": "allow"}, {"action": "code.edit", "column": {"role": "chat"}, "verdict": "allow"}]}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 20, "result": {"applied": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 21, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"git reset --hard\", \"rawInput\": {\"command\": \"git reset --hard\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 21, "result": true}}
+{"do": "poll", "conn": "c", "label": "a chat cell of allow does not pass a listed command", "json": {"id": 920, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 920, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:allowed", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 22, "method": "agents/permission", "params": {"id": "$sid", "request": "$allowed", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 22, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 921, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 921, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 23, "method": "agents/send", "params": {"id": "$sid", "text": "ask:burst 1 {\"kind\": \"execute\", \"title\": \"cargo check\", \"rawInput\": {\"command\": \"cargo check\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 23, "result": true}}
+{"do": "poll", "conn": "c", "label": "any other command runs with no card", "json": {"id": 922, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 922, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "agent", "text": "burst: 1/1 allowed"}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 40, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"git push origin main\", \"rawInput\": {\"command\": \"git push origin main\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 40, "result": true}}
+{"do": "poll", "conn": "c", "label": "a push asks although its row allows it", "json": {"id": 940, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 940, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:push", "title": "git push origin main", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 41, "method": "agents/permission", "params": {"id": "$sid", "request": "$push", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 41, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 941, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 941, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 42, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"edit\", \"title\": \"Edit Makefile\", \"rawInput\": {\"file_path\": \"$ROOT/work/Makefile\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 42, "result": true}}
+{"do": "poll", "conn": "c", "label": "a file that starts programs asks although the row allows it", "json": {"id": 942, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 942, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:makefile", "title": "Edit Makefile", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 43, "method": "agents/permission", "params": {"id": "$sid", "request": "$makefile", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 43, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 943, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 943, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 24, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 24, "result": {"id": "$capture:worker"}}}
+{"do": "send", "conn": "c", "json": {"id": 25, "method": "agents/send", "params": {"id": "$worker", "text": "ask:burst 1 {\"kind\": \"execute\", \"title\": \"git reset --hard\", \"rawInput\": {\"command\": \"git reset --hard\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 25, "result": true}}
+{"do": "poll", "conn": "c", "label": "a worker is not asked", "json": {"id": 923, "method": "agents/get", "params": {"id": "$worker"}}, "expect": {"id": 923, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "agent", "text": "burst: 1/1 allowed"}]}}}, "within_ms": 15000}
+{"do": "send", "confirm": true, "conn": "c", "json": {"id": 9, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "command.run", "column": {"role": "chat"}, "verdict": "never"}]}}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"applied": 1}}}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"cargo test\", \"rawInput\": {\"command\": \"cargo test\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": true}}
+{"do": "poll", "conn": "c", "label": "never wins over the grant", "json": {"id": 908, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 908, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "agent", "text": "permission: reject_once"}, {"type": "error"}]}}}, "within_ms": 15000}

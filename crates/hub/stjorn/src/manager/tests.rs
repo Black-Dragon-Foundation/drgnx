@@ -251,6 +251,13 @@ fn delegated_cells_round_trip_through_the_store() {
                 },
             ),
             (
+                Action::CommandRun,
+                Cell {
+                    verdict: Verdict::Never,
+                    limit: None,
+                },
+            ),
+            (
                 Action::Spend,
                 Cell {
                     verdict: Verdict::Allow,
@@ -272,7 +279,11 @@ fn delegated_cells_round_trip_through_the_store() {
             plan: None,
         }),
     };
-    assert_eq!(cells_from(&cells_json(&d)), Some(d));
+    assert_eq!(cells_from(&cells_json(&d)), Some(d.clone()));
+    // one kept with no `command.run` gives the commands that its edits give
+    let mut old = d.clone();
+    old.cells.cells.remove(&Action::CommandRun);
+    assert_eq!(cells_from(&cells_json(&old)), Some(d));
     // a lost one stays lost
     assert_eq!(
         cells_from(&cells_json(&Delegation::default())),

@@ -505,6 +505,98 @@ fn a_steps_row_carries_the_sessions_machine() {
     })
 }
 
+/// The calls whose operations a session's claim task ends.
+#[derive(Clone, Default)]
+struct Ends(Arc<Mutex<Vec<String>>>);
+
+impl crate::history::Operations for Ends {
+    fn begin<'a>(&'a self, _: crate::history::CallStart) -> hattr::host::Boxed<'a, ()> {
+        Box::pin(async {})
+    }
+    fn end<'a>(&'a self, call: crate::history::CallEnd) -> hattr::host::Boxed<'a, ()> {
+        Box::pin(async move { saman::lock(&self.0).push(call.call) })
+    }
+    fn note<'a>(
+        &'a self,
+        _: &'a dyn crate::host::Host,
+        _: &'a str,
+    ) -> hattr::host::Boxed<'a, Option<(Vec<u64>, String)>> {
+        Box::pin(async { None })
+    }
+    fn sent<'a>(&'a self, _: &'a str, _: Vec<u64>) -> hattr::host::Boxed<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+impl crate::history::EditHistory for Ends {
+    fn of_tree(
+        &self,
+        _: &saman::Blocking,
+        _: &std::path::Path,
+    ) -> Option<Arc<dyn crate::history::TreeHistory>> {
+        None
+    }
+    fn operations(&self) -> Option<Arc<dyn crate::history::Operations>> {
+        Some(Arc::new(self.clone()))
+    }
+}
+
+/// A call that began as a write and ends as a read still ends its operation, and one whose step never closes is ended
+/// with the claim task: an operation left open stops the record of its checkout.
+#[test]
+fn an_operation_ends_by_the_call_that_began_it() {
+    saman::block_on_current(async move {
+        let ends = Ends::default();
+        let ctx = StepCtx {
+            flow: Arc::default(),
+            session: "a1".into(),
+            task: None,
+            agent: "mock".into(),
+            provider: None,
+            cwd: PathBuf::new(),
+            acp: None,
+            machine: Arc::new(Mutex::new(crate::work::machines::LOCAL.to_string())),
+            history: Some(Arc::new(ends.clone())),
+        };
+        saman::lock(&ctx.flow.begun).extend(["c1".to_string(), "c2".to_string()]);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (claimed, _rows) = tokio::sync::mpsc::unbounded_channel();
+        let sent = tx.send(ClosedStep {
+            open: OpenStep {
+                class: StepClass::Tool,
+                start: 10.0,
+                tool: Some("Run".into()),
+                tool_kind: Some("read".into()),
+                tool_id: Some("c1".into()),
+                message_id: None,
+                key: 0,
+                mcp: false,
+                parent_tool: None,
+            },
+            end: 11.0,
+            turn_id: None,
+            tokens_in: 0,
+            tokens_out: 0,
+            cache_read: 0,
+            cache_write: 0,
+            cost: None,
+            detail: None,
+            command: None,
+            context: None,
+            before: None,
+            mark: None,
+            call_end: None,
+            diffs: Vec::new(),
+            earlier: Vec::new(),
+            cell: None,
+        });
+        assert!(sent.is_ok());
+        drop(tx);
+        claim_steps(rx, claimed, ctx, None).await;
+        assert_eq!(*saman::lock(&ends.0), ["c1", "c2"]);
+    })
+}
+
 #[test]
 fn closed_steps_reach_the_step_table_in_order_and_are_announced() {
     saman::block_on_current(async move {

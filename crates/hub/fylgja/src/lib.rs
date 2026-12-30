@@ -6,7 +6,7 @@
 //!   trusted;
 //! - [`config`]: the user's mode and model switches inside the provider's lock; [`explain`]: the facts behind each
 //!   chip of the agent panel;
-//! - [`grants`]: a session's Always ledger;
+//! - [`grants`]: a session's Always ledger; [`command`]: the commands that always ask;
 //! - [`queue`]: a session's prompt queue; [`transcript`]: its transcript and held queue on disk.
 //!
 //! None of it takes the hub's front; the hub reaches each under `agents::`.
@@ -19,6 +19,7 @@ mod settings {
     pub use hattr::*;
 }
 
+pub mod command;
 pub mod config;
 pub mod explain;
 pub mod grants;

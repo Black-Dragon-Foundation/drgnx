@@ -1099,15 +1099,43 @@ step ids.
 
 ## Always grants (`fylgja/src/grants.rs`)
 
-An "Always" is the agent's own rule (the option `allow_always` of a permission request); the hub cannot read it back,
-so it writes down each one the user gives. A session's ledger holds a grant for the tool call's kind and a hash of its
-title (`always:<session>:<key>`); the same step again is the same grant. Each grant is also an Urdr record of kind
-`always`, written only as `("hub", Class::System)` (`norn::write::always`). `agents/grants {id}` lists a session's
-grants, revoked ones too. `agents/grants/revoke {id, grant}` marks one revoked and answers `{grant, agent_rule, restart}`:
-from then on a request matching it is held for the user even where the matrix allows (the user's Always, given again,
-lifts the revoke). No adapter takes a rule back today, so `agent_rule` is `kept` (`cleared` is reserved for one that
-does) and `restart` says that a restart of the session at its current step (a fork, which starts a new agent process)
-clears it; revoking a grant twice, or one the session never had, is `invalid-params`. Rows: `always/*`.
+"Allow in this chat" (the option `allow_always` of a permission request) is the hub's own grant. **The agent never
+gets `allow_always`**: it gets `allow_once` each time, so each later step still comes to the hub. An agent's own
+lasting rule did not ask again: Claude Code changed to `acceptEdits` and reported no mode, and Codex and Kimi Code
+kept an approval for the session, so the matrix did not see those steps and they had no record. A request that offers
+a lasting yes and no `allow_once` is refused, and the chat says so.
+
+A later request goes through the before-tool hooks and the matrix first. A grant answers only what the matrix would
+ask: a `never` wins, a row that must always ask still asks, and so does a request that offers no `allow_always` (the
+agent wants it asked each time). Then the step takes its tree as each allowed step does, so it has its record, and the
+conversation says "Allowed in this chat".
+
+What a grant covers is one function, `fylgja::grants::covers`. It covers no command that always asks
+(`Step::always_asks`): one on the list of `fylgja::command` (pushes and publishes, other computers, administrator
+rights, installs, commands that throw work away, commands that run a text), one that its strict reader cannot read
+fully, or one whose request gives no command text. Such a request offers `allow_once` and one reject only, and an
+answer records no grant. The reader takes each word of each part as a possible program, so it can only err to "ask".
+In a chat (a session with no role is one) the list also comes before a hook's yes and before the matrix: a listed
+command gets a card even where the chat's `command.run` cell is `allow`. A manager and a worker run with nobody there:
+where the matrix says `allow`, there is no card.
+
+A grant also never covers a change of a file on the pair door's list (`einherjar/src/pair.rs`, `never_written`: `.git`,
+`.drgnx`, the agents' configuration, a CI or build file, a credential name), by its name or by where its links lead,
+nor of a path that leads out of the session's folder. That card offers `allow_once` and one reject only.
+
+- a grant given on a change of a file (`edit`, `delete`, `move`) covers each later change of files inside the
+  session's folder by the agent's edit tools (every path of the call is inside it, with no `..`);
+- else the same request only: the kind and a hash of the command's whole text, or of the title and the input.
+
+A session's ledger holds each grant (`always:<session>:<key>`), and each is an Urdr record of kind `always`, written
+only as `("hub", Class::System)` (`norn::write::always`). A restart of the hub reads them back. The end of the session,
+and the delete of its conversation, retire them: a session that goes on later has none, and a new session or a fork
+never had them. Of an agent's lasting options the user sees one, named "Allow in this chat"; its other ones (a command
+prefix) promise more than the hub does and are left out. `agents/grants {id}` lists a session's grants, revoked ones
+too. `agents/grants/revoke {id, grant}` marks one revoked, at once, and answers `{grant, agent_rule: "cleared",
+restart: false}`: the agent has no rule of its own. From then on a step that it covered is held for the user even
+where the matrix allows, until a grant is given again. Revoking a grant twice, or one the session never had, is
+`invalid-params`. Rows: `always/*`.
 
 ## Take the wheel (`einherjar/src/wheel.rs`)
 
@@ -1157,7 +1185,7 @@ delivery (`agents::wheel::tests`); the rows are `test/conformance/wheel/*` and t
 ## The permissions matrix
 
 `norn::matrix` (`crates/hub/norn/src/matrix/`) is the policy on the wire's vocabulary
-(`runstav::methods::matrix`). Rows are the 41 `Action`s (ids such as `agents.start`, `push.main`); columns are
+(`runstav::methods::matrix`). Rows are the 45 `Action`s (ids such as `agents.start`, `push.main`); columns are
 roles (manager, worker, chat), named agents and providers; a cell is `Allow`, `Ask` or `Never` with an optional
 limit (`amount` in a `Unit`).
 
@@ -1177,6 +1205,10 @@ limit (`amount` in a `Unit`).
   as the fixed "user only" checks were. The user changes any of them with the `agents.matrix` setting (a role's cell allows or
   blocks one; a named agent's or a provider's cell only tightens, as for every row). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
   did it: `user`, or `agent NAME (session SID)`.
+- **Commands:** `command.run` is a command that is not a plain read (`classify`, `einherjar/src/session/permission.rs`;
+  pushes and `git commit` keep their rows). Every preset says Ask for a chat. For a manager and a worker the cell is
+  never wider than `code.edit`: `effective` takes the tighter of the two, and a delegation that names `code.edit` only
+  gives the same commands (`commands_with_edits`). A session's `exec/start` is still checked as `code.edit`.
 - **Combination:** `effective(layers, who)` applies the layers in order (preset, user overrides, project, plan; a
   later layer replaces a cell), then takes the most restrictive of the columns that match the session: `Never >
   Ask > Allow`. A provider or agent column can tighten a role, never widen it. At the same verdict a limit beats
