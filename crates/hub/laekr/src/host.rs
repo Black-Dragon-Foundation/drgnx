@@ -15,6 +15,16 @@ pub trait Shown: Send + Sync {
         &'a self,
         paths: Vec<PathBuf>,
     ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>>;
+
+    /// [`Shown::privacy`] for the change tool in the worktree ROOT: while ROOT stands, a file in a folder that is not there
+    /// yet is judged by the nearest folder that is. Without it, the answer of [`Shown::privacy`].
+    fn privacy_below<'a>(
+        &'a self,
+        _root: PathBuf,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        self.privacy(paths)
+    }
 }
 
 /// What the edit history asks of the hub.
@@ -52,6 +62,13 @@ pub trait Host: einherjar::host::Host + Shown {
 }
 
 impl<H: Shown + ?Sized> Shown for Arc<H> {
+    fn privacy_below<'a>(
+        &'a self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        (**self).privacy_below(root, paths)
+    }
     fn privacy<'a>(
         &'a self,
         paths: Vec<PathBuf>,

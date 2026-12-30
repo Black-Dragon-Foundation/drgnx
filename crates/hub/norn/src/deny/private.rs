@@ -57,7 +57,16 @@ pub fn names(b: &saman::Blocking, path: &Path) -> std::io::Result<Vec<PathBuf>> 
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     };
-    let mut out = vec![truly(dir)?.unwrap_or_else(|| dir.to_path_buf()).join(name)];
+    // a folder that is not there yet is named from the nearest one that is, with its links resolved
+    let mut folder = dir.to_path_buf();
+    for at in dir.ancestors() {
+        if let Some(there) = truly(at)? {
+            let rest = dir.strip_prefix(at).unwrap_or(Path::new(""));
+            folder = there.components().chain(rest.components()).collect();
+            break;
+        }
+    }
+    let mut out = vec![folder.join(name)];
     out.extend(truly(path)?.filter(|p| *p != out[0]));
     Ok(out)
 }
