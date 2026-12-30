@@ -38,6 +38,9 @@ pub struct AgentList {
     /// `agents/start`'s request ids whose session is being made: a second start of one waits for the first.
     starting: Mutex<HashMap<String, watch::Receiver<()>>>,
     pub(crate) saved: session::talk::SavedTalks,
+    /// The files of each session with a change not reviewed, set by the one writer of the operation list
+    /// ([`AgentList::set_review`]).
+    review: Mutex<HashMap<String, u32>>,
 }
 
 /// One start's claim of its request id; its drop lets the next one look.
@@ -64,6 +67,25 @@ impl AgentList {
             )),
             "agents",
         );
+    }
+
+    /// SID has N files with a change not reviewed; its row changes when the number does.
+    pub fn set_review(&self, sid: &str, n: u32) {
+        let before = {
+            let mut review = saman::lock(&self.review);
+            if n == 0 {
+                review.remove(sid).unwrap_or(0)
+            } else {
+                review.insert(sid.to_owned(), n).unwrap_or(0)
+            }
+        };
+        if before != n {
+            self.changed([sid.to_owned()]);
+        }
+    }
+
+    fn review_of(&self, sid: &str) -> u32 {
+        saman::lock(&self.review).get(sid).copied().unwrap_or(0)
     }
 
     /// The rows IDS changed, came or left.
@@ -439,6 +461,7 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
         doing,
         waiting_on: waits.then(|| jobs.join(",")),
         files,
+        review: hub.list.review_of(sid),
         requests,
         queue: stored
             .queue
@@ -488,6 +511,7 @@ fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
                 doing: None,
                 waiting_on: None,
                 files: 0,
+                review: 0,
                 requests: Vec::new(),
                 queue: Vec::new(),
                 parent: None,

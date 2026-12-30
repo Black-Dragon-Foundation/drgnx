@@ -126,6 +126,24 @@ pub async fn serve(
     Ok(match p {
         Params::AgentsList(p) => arm!(answer(agents::session::list(f, c, p).await)),
         Params::AgentsRows(p) => arm!(answer(agents::agents_list::rows(f, p).await)),
+        p @ (Params::ReviewFilesOf(_)
+        | Params::ReviewFile(_)
+        | Params::ReviewKeep(_)
+        | Params::ReviewUnkeep(_)
+        | Params::ReviewUndo(_)
+        | Params::ReviewTakeBack(_)
+        | Params::ReviewKeptTexts(_)
+        | Params::ReviewKeptText(_)
+        | Params::UndoCard(_)
+        | Params::UndoStart(_)
+        | Params::UndoStop(_)
+        | Params::UndoContinue(_)
+        | Params::UndoState(_)
+        | Params::UndoRunsOf(_)
+        | Params::UndoSeen(_)
+        | Params::UndoTurns(_)
+        | Params::UndoTold(_)
+        | Params::UndoUntell(_)) => arm!(answer(laekr::review::serve(f, p).await)),
         Params::AgentsProfiles(_) => {
             arm!(answer(Ok(agents::agents_list::profiles(f).await)))
         }
