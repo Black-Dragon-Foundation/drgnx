@@ -12,7 +12,7 @@
 //! settings Claude Code took.  The adapter also runs `claude auth status` in the project's folder, outside the
 //! settings root, so the probe runs that too, as the adapter does.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -116,7 +116,7 @@ impl World {
 
     /// The child's whole environment: the made-up home, drgnx's address, closed proxies; with TOKEN a made-up login
     /// (without it, a helper of the settings is the only login there can be).
-    fn env(&self, token: bool, more: &[(&str, &str)]) -> draugr::env::Env {
+    fn env(&self, token: bool, more: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
         let own = format!("{}/drgnx", self.base);
         let mut set: Vec<(&str, &OsStr)> = vec![
             (stig::HOME_VAR, self.home.as_os_str()),
