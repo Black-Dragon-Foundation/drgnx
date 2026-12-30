@@ -15,6 +15,8 @@ pub struct StepFlow {
     pub(super) flight: Arc<crate::history::Flight>,
     /// The trees taken before the session's calls.
     pub(super) starts: Arc<crate::history::Starts>,
+    /// The calls whose operation was begun and not yet ended.
+    pub(super) begun: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Default for StepFlow {
@@ -25,6 +27,32 @@ impl Default for StepFlow {
             hub: None,
             flight: Arc::default(),
             starts: Arc::default(),
+            begun: Mutex::default(),
+        }
+    }
+}
+
+impl StepFlow {
+    /// Ends each operation that the session began and did not end: its process or its claim task is gone, and an
+    /// operation left open stops the record of its checkout.
+    pub(super) async fn end_begun(
+        &self,
+        history: Option<&Arc<dyn crate::history::EditHistory>>,
+        session: &str,
+    ) {
+        let Some(operations) = history.and_then(|h| h.operations()) else {
+            return;
+        };
+        let begun: Vec<String> = lock(&self.begun).drain().collect();
+        for call in begun {
+            operations
+                .end(crate::history::CallEnd {
+                    session: session.to_owned(),
+                    call,
+                    reports: Vec::new(),
+                    named: Vec::new(),
+                })
+                .await;
         }
     }
 }
@@ -568,6 +596,7 @@ impl super::Session {
                     command: kind == Some("execute"),
                 })
                 .await;
+            lock(&self.flow.begun).insert(call.to_owned());
         }
     }
 
@@ -657,19 +686,18 @@ pub async fn claim_steps(
     };
     let _attached = found.as_ref().map(|hub| hub.attach_agent(flight.clone()));
     while let Some(c) = rx.recv().await {
-        if let (true, Some(hub)) = (c.open.may_write(), &found) {
+        let claim = found.as_ref().filter(|_| c.open.may_write());
+        // the operation is ended by the id that began it, whatever kind the step has at its end
+        let ended = c
+            .open
+            .tool_id
+            .clone()
+            .filter(|id| lock(&ctx.flow.begun).remove(id));
+        if claim.is_some() || ended.is_some() {
             let named = named_rels(&ctx.cwd, &c).await;
             let reports = reports(&ctx.cwd, &c).await;
-            let cause = spor::Cause {
-                session: Some(ctx.session.clone()),
-                step: Some(c.open.key.to_string()),
-                task: ctx.task.clone(),
-                ..Default::default()
-            };
-            let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
-            let start = ctx.flow.starts.take(c.open.tool_id.as_deref());
             let operations = ctx.history.as_ref().and_then(|h| h.operations());
-            if let (Some(operations), Some(call)) = (operations, c.open.tool_id.clone()) {
+            if let (Some(operations), Some(call)) = (operations, ended) {
                 operations
                     .end(crate::history::CallEnd {
                         session: ctx.session.clone(),
@@ -679,33 +707,44 @@ pub async fn claim_steps(
                     })
                     .await;
             }
-            let r = crate::clock::blocking(move |b| {
-                hub.claim(
-                    b,
-                    crate::history::StepClaim {
-                        named: &named,
-                        reports: &reports,
-                        plain_git,
-                        sid: &sid,
-                        cause,
-                        end,
-                        start: start.as_ref(),
-                    },
-                )
-                .err()
-            })
-            .await;
-            if let Ok(Some(e)) = r {
-                tracing::info!(sid = ctx.session, "the step's files are not claimed: {e}");
+            if let Some(hub) = claim {
+                let cause = spor::Cause {
+                    session: Some(ctx.session.clone()),
+                    step: Some(c.open.key.to_string()),
+                    task: ctx.task.clone(),
+                    ..Default::default()
+                };
+                let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
+                let start = ctx.flow.starts.take(c.open.tool_id.as_deref());
+                let r = crate::clock::blocking(move |b| {
+                    hub.claim(
+                        b,
+                        crate::history::StepClaim {
+                            named: &named,
+                            reports: &reports,
+                            plain_git,
+                            sid: &sid,
+                            cause,
+                            end,
+                            start: start.as_ref(),
+                        },
+                    )
+                    .err()
+                })
+                .await;
+                if let Ok(Some(e)) = r {
+                    tracing::info!(sid = ctx.session, "the step's files are not claimed: {e}");
+                }
             }
         }
         flight
             .claimed
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if tx.send(c).is_err() {
-            return;
+            break;
         }
     }
+    ctx.flow.end_begun(ctx.history.as_ref(), &ctx.session).await;
 }
 
 /// The files step C named (its detail's path, its diffs' paths), relative to CWD; paths outside it are left out.
