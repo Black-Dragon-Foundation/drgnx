@@ -92,7 +92,8 @@ A chat asks before it runs a command that is not a plain read. In the permission
 (`command.run`), which you can set to never or to allow.
 
 Some commands always ask in a chat. Their card has **Allow once** and **Deny** only, also when you allowed the same
-text before, and also when you set the chat's row to allow. A manager and a worker run with nobody there, so for them
+text before, and also when you set the chat's row for commands or for pushes to allow. A change of one of the files
+above asks in the same way when you set the chat's row for file changes to allow. A manager and a worker run with nobody there, so for them
 the rules decide alone:
 
 - it sends or publishes something (`git push`, `cargo publish`), or goes to another computer (`ssh`, `curl`, `git

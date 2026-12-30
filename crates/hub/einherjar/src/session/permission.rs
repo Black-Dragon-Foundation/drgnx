@@ -169,11 +169,13 @@ impl Session {
                 return;
             }
             let (action, facts) = classify(req.get("toolCall"), s.cwd_trusted().await);
-            // in a chat the list of commands that always ask comes before a hook's yes and before the matrix; a
-            // manager and a worker run with nobody there, so the matrix decides for them
-            let listed_command = action == Action::CommandRun
-                && s.role() == norn::matrix::Role::Chat
-                && s.grant_step(req.get("toolCall")).always_asks();
+            // in a chat the list of commands and files that always ask comes before a hook's yes and before the
+            // matrix, whatever its row (a push has its own); a manager and a worker run with nobody there, so the
+            // matrix decides for them
+            let step = s.grant_step(req.get("toolCall"));
+            let listed_file = s.changes_a_listed_file(&step).await;
+            let listed = s.role() == norn::matrix::Role::Chat
+                && (listed_file || (action != Action::CodeRead && step.always_asks()));
             // the push gate: a job's push waits for one full run on each commit it sends (the matrix still decides
             // after)
             if matches!(action, Action::PushCi | Action::PushMain)
@@ -200,7 +202,7 @@ impl Session {
                 .await
             {
                 SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
-                    if !listed_command {
+                    if !listed {
                         s.allow_after_tree(turn, req.get("toolCall"), resp, option)
                             .await;
                         return;
@@ -246,11 +248,9 @@ impl Session {
                 }
                 // a revoked Always makes the hub ask again, whatever the matrix says
                 Gate::Allow
-                    if !listed_command
+                    if !listed
                         && pick_allow(&options).is_some()
-                        && !s
-                            .grants
-                            .asks_again(&s.grant_step(req.get("toolCall")), &s.cwd) =>
+                        && !s.grants.asks_again(&step, &s.cwd) =>
                 {
                     s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
                         .await
@@ -262,9 +262,6 @@ impl Session {
                         Gate::Ask(card) if card > 0 => Some(card),
                         _ => None,
                     };
-                    let listed_file = s
-                        .changes_a_listed_file(&s.grant_step(req.get("toolCall")))
-                        .await;
                     s.hold_permission(&req, options, resp, card, turn, Held::Step { listed_file })
                 }
             }
