@@ -51,6 +51,9 @@ pub struct Data {
     pub sessions: Vec<String>,
     /// For a take-back: it wrote over lines that changed since the undo, so its copy is a kept text.
     pub asked: bool,
+    /// For an undo: the lines that it replaced have a password or a key, so they are not here and it cannot be taken
+    /// back.
+    pub not_kept: bool,
     /// For an undo: it took the whole file, so its take-back writes the whole file from before.
     pub whole: bool,
     /// For an undo: no kept copy of it is shown, because its text has a password or a key.
@@ -680,7 +683,16 @@ impl Ops {
                     saved.push((p.path.clone(), e.writer.clone()));
                     own.push(p);
                 }
-                _ => own.push(p),
+                _ => {
+                    // a write that the log cannot name can have made it
+                    if p.proof == ReviewProof::OnlyStep
+                        && !named_by_call.contains(&p.path)
+                        && self.writes.unsure(&wt.join(&p.path), at)
+                    {
+                        p.proof = ReviewProof::During;
+                    }
+                    own.push(p);
+                }
             }
         }
         let paths = own;

@@ -113,6 +113,10 @@ pub struct ReviewPart {
     /// The operations that a yes to the question names (`also`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also: Vec<u64>,
+    /// The lines there now have a password or a key.  An undo does not keep them, so it cannot be taken back: say so
+    /// before the click.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_take_back: bool,
 }
 
 /// What happened to a file.
@@ -145,6 +149,8 @@ pub enum NoUndo {
     },
     /// The text of which the undo needs a copy has a password or a key in it.
     SecretText,
+    /// The undo replaced lines with a password or a key, which are not kept: it cannot be taken back.
+    NotKept,
     /// No state before the change.
     NoState,
     /// The checkout is on another branch.

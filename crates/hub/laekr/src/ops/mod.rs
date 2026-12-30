@@ -8,6 +8,7 @@
 //! test-pattern: real git in a temporary folder, no timer
 
 mod editor;
+pub use editor::{HubWrites, Writing};
 mod history;
 pub mod parts;
 mod query;
@@ -80,13 +81,15 @@ pub struct Ops {
     told: Told,
     /// The editor's journals, which say what was saved and what is not.
     journals: std::path::PathBuf,
-    writes: editor::HubWrites,
+    writes: Arc<editor::HubWrites>,
 }
 
 /// The hub's one list, opened at its first use, and the owner of its writes.
 pub struct Slot {
     ops: tokio::sync::OnceCell<Arc<Ops>>,
     turns: Ordered,
+    /// Lives as long as the hub, so that a write is noted before the list is open.
+    writes: Arc<editor::HubWrites>,
 }
 
 impl Default for Slot {
@@ -94,6 +97,7 @@ impl Default for Slot {
         Slot {
             ops: tokio::sync::OnceCell::new(),
             turns: Ordered::new("operations-turns"),
+            writes: Arc::default(),
         }
     }
 }
@@ -102,6 +106,12 @@ impl Slot {
     /// The owner of the writes, started in the hub's stop tree.
     pub fn start(&self, tree: &saman::tree::Tree) {
         self.turns.start(tree);
+    }
+
+    /// The hub, or a command of the user, writes PATH (a file, or files below a folder) while the answer lives: what
+    /// changed there in a step is not the step's alone.
+    pub fn writing(&self, path: &std::path::Path) -> Writing {
+        self.writes.writing(path)
     }
 
     /// The list, opened at its first use.
@@ -113,7 +123,10 @@ impl Slot {
         told: Told,
     ) -> villa::Result<Arc<Ops>> {
         self.ops
-            .get_or_try_init(|| Ops::open(stores, disks, trees, told, self.turns.clone()))
+            .get_or_try_init(|| {
+                let writing = (self.turns.clone(), self.writes.clone());
+                Ops::open(stores, disks, trees, told, writing)
+            })
             .await
             .cloned()
     }
@@ -132,7 +145,7 @@ impl Ops {
         disks: &urdr::disk::Disks,
         trees: Checkpoints,
         told: Told,
-        turns: Ordered,
+        (turns, writes): (Ordered, Arc<editor::HubWrites>),
     ) -> villa::Result<Arc<Ops>> {
         let (stores, disks) = (stores.clone(), disks.clone());
         let journals =
@@ -160,7 +173,7 @@ impl Ops {
             turns,
             told,
             journals,
-            writes: editor::HubWrites::default(),
+            writes,
         });
         ops.after_a_stop().await?;
         Ok(ops)
@@ -203,6 +216,12 @@ impl Ops {
         saman::spawn_blocking("test: a store ends", move |_b| store.shutdown())
             .await
             .expect("the store ends");
+    }
+
+    /// [`Slot::writing`], on the list that a test holds.
+    #[cfg(test)]
+    pub(crate) fn writing(&self, path: &std::path::Path) -> Writing {
+        self.writes.writing(path)
     }
 
     /// Tells that something of the operation OPERATION changed (0: of no one operation).

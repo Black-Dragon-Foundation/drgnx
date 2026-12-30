@@ -85,6 +85,12 @@ pub(super) fn wire(part: &Part, now: &[String]) -> ReviewPart {
         mixed: part.mixed,
         others: part.others.clone(),
         also: part.also.clone(),
+        no_take_back: match &part.old {
+            Old::Mode { .. } => false,
+            _ => {
+                stig::secret::content(slice(now, part.now.start, part.now.end).concat().as_bytes())
+            }
+        },
     }
 }
 
@@ -163,9 +169,9 @@ async fn seen(
     chosen: &(dyn Fn(&OpInfo) -> bool + Send + Sync),
 ) -> villa::Result<Vec<Seen>> {
     let private = private(front, checkout, &paths).await?;
+    let histories = ops.histories(checkout, paths.clone()).await?;
     let mut out = Vec::with_capacity(paths.len());
-    for (path, private) in paths.into_iter().zip(private) {
-        let history = ops.history(checkout, &path).await?;
+    for ((path, private), history) in paths.into_iter().zip(private).zip(histories) {
         let parts = history.parts(chosen);
         out.push(Seen {
             path,

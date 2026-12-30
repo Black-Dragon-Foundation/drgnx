@@ -124,6 +124,74 @@ pub fn blob(
     )
 }
 
+/// A blob as a read of many gives it: its id and its bytes.
+pub type Blob = (String, Vec<u8>);
+
+/// Each of WANTED (a tree and a path in it) of WORKTREE's shadow repository, read by one `cat-file --batch`: the blob's
+/// id and bytes.  None for one that the repository does not hold, and for a path with a line break, which the answer
+/// could not be read back from.
+pub fn blobs(
+    b: &saman::Blocking,
+    root: &Path,
+    worktree: &Path,
+    wanted: &[(&str, &str)],
+) -> villa::Result<Vec<Option<Blob>>> {
+    static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let ask: Vec<bool> = wanted.iter().map(|(_, p)| !p.contains('\n')).collect();
+    let mut lines = String::new();
+    for ((tree, path), _) in wanted.iter().zip(&ask).filter(|(_, ask)| **ask) {
+        lines.push_str(&format!("{tree}:{path}\n"));
+    }
+    if lines.is_empty() {
+        return Ok(vec![None; wanted.len()]);
+    }
+    let repo = repo_of(root, worktree);
+    let n = ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let asked = repo.join(format!("drgnx-batch-{}-{n}", std::process::id()));
+    let failed = |e: std::io::Error| villa::Error::io(format!("git cat-file: {e}"));
+    eitri::fs::write(b, &asked, lines.as_bytes()).map_err(failed)?;
+    let input = eitri::fs::open(b, &asked);
+    // the open descriptor keeps the bytes; the name is not needed
+    let removed = eitri::fs::remove_file(b, &asked);
+    let input = input.map_err(failed)?;
+    removed.map_err(failed)?;
+    let mut command = git_command(&repo, None, None);
+    command.args(["cat-file", "--batch"]);
+    let mut child = command
+        .spawn(
+            b,
+            crate::proc::Io::file(input),
+            crate::proc::Io::Pipe,
+            crate::proc::Io::Null,
+        )
+        .map_err(failed)?;
+    let mut out = Vec::new();
+    if let Some(mut stdout) = child.stdout.take() {
+        std::io::Read::read_to_end(&mut stdout, &mut out).map_err(failed)?;
+    }
+    if !child.wait().map_err(failed)?.success() {
+        return Err(villa::Error::invalid("git cat-file --batch failed"));
+    }
+    let mut rest = out.as_slice();
+    let mut answer = |ask: bool| -> Option<Blob> {
+        if !ask {
+            return None;
+        }
+        let end = rest.iter().position(|&c| c == b'\n')?;
+        let head = String::from_utf8_lossy(rest.get(..end)?).into_owned();
+        rest = rest.get(end + 1..)?;
+        // `<id> <type> <size>`, else `<what was asked> missing`
+        let mut words = head.rsplitn(3, ' ');
+        let size: usize = words.next()?.parse().ok()?;
+        let kind = words.next()?;
+        let id = words.next()?;
+        let bytes = rest.get(..size)?.to_vec();
+        rest = rest.get(size + 1..)?;
+        (kind == "blob").then(|| (id.to_owned(), bytes))
+    };
+    Ok(ask.iter().map(|&ask| answer(ask)).collect())
+}
+
 /// PATH's blob id in TREE of WORKTREE's shadow repository; none when TREE has no such file.
 pub fn blob_id(
     b: &saman::Blocking,

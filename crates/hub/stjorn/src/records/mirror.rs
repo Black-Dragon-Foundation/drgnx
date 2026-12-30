@@ -755,6 +755,9 @@ pub async fn edits(db: &CoordDb, path: &Path) -> villa::Result<Vec<Edit>> {
 
 // ---- the queue and the test seam ----
 
+/// Told of a file that a mirror's move wrote.
+pub type OnWrite = Box<dyn Fn(&Path) + Send + Sync>;
+
 /// What the mirrors keep beside their rows: the queue, and a test's hooks. [`super::Mirrors`] owns the one the hub
 /// holds (made once, where the hub starts the records side), and every move takes it as a parameter.
 #[derive(Clone, Default)]
@@ -778,6 +781,8 @@ pub struct Lane {
     deny: std::sync::OnceLock<SharedDeny>,
     /// The files that got a save beside them, of which the user has not heard yet ([`Lane::take_kept`]).
     kept: std::sync::Mutex<BTreeSet<PathBuf>>,
+    /// Who is told of each file that a move wrote ([`Lane::on_write`]).
+    wrote: std::sync::OnceLock<OnWrite>,
     #[cfg(any(test, feature = "test-support"))]
     hooks: std::sync::Mutex<Vec<(PathBuf, Step, HookFn)>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -790,6 +795,7 @@ impl Default for Lane {
             queue: saman::ordered::Ordered::new("records-mirrors"),
             deny: std::sync::OnceLock::new(),
             kept: std::sync::Mutex::default(),
+            wrote: std::sync::OnceLock::new(),
             #[cfg(any(test, feature = "test-support"))]
             hooks: std::sync::Mutex::default(),
             #[cfg(any(test, feature = "test-support"))]
@@ -811,6 +817,11 @@ impl Lane {
     pub fn start(&self, tree: &saman::tree::Tree, deny: SharedDeny) {
         annall::done(self.deny.set(deny).map_err(|_| "set twice"), "records");
         self.queue.start(tree);
+    }
+
+    /// Tells TO of each file that a move writes (set once).
+    pub fn on_write(&self, to: OnWrite) {
+        annall::done(self.wrote.set(to).map_err(|_| "set twice"), "records");
     }
 
     /// How many files got a save beside them since the last call.  The mirrors' worker asks after each move, and tells the
@@ -1230,6 +1241,9 @@ async fn write_render(
         Hidden::of(&p).swap_in(b)
     })
     .await??;
+    if let Some(told) = lane.wrote.get() {
+        told(path);
+    }
     reached(lane, path, Step::Swapped).await?;
     let (p, f) = (path.to_path_buf(), files);
     let (displaced, kept) =

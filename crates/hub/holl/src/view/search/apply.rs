@@ -342,6 +342,8 @@ async fn write_file(
     let changes = &f.core.views.greps.changes;
     let file = PathBuf::from(path);
     let _turn = f.pair.user_turn(&file).await;
+    // a replace of the user is not the change of an agent that is at work (the review)
+    let _writing = f.core.operations.writing(&file);
     let editor = match target(f, &file, open, set.conn) {
         Some(Err(why)) => return tally.skip_all(path, &edits, &why),
         Some(Ok(c)) => match ask_editor(f, c, set.id, &set.view, path, edits.clone(), tick).await {
