@@ -322,6 +322,9 @@ pub struct ProfileRow {
     /// The program that the profile starts, when it is not there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub program: Option<String>,
+    /// The agent's own program is there, and only `program`, which drgnx talks to it with, is not.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridged: bool,
     /// The providers whose key the hub does not hold, when the agent can use no other: it does not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_key: Option<String>,

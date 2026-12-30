@@ -153,9 +153,10 @@ fn of_the_shell(vars: Vec<(String, String)>) -> Vec<(String, String)> {
         .collect()
 }
 
-/// The variables of the login shell, read in FOLDER by a shell that starts with BASE, go into SHELL as `env/set` puts an
-/// editor's there ([`ShellEnv::set`]; KEY_ENVS are never taken). Whether SHELL changed; the error says why the shell
-/// gave none. It is killed at WITHIN, or once CANCEL is set.
+/// The `PATH` of the login shell, read in FOLDER by a shell that starts with BASE, goes into SHELL as `env/set` puts an
+/// editor's there ([`ShellEnv::set`]). Nothing else is taken: the hub reads this with no act of the user, and a secret
+/// can have any name. Whether SHELL changed; the error says why the shell gave none. It is killed at WITHIN, or once
+/// CANCEL is set.
 pub fn set_from_login(
     b: &saman::Blocking,
     base: &ShellEnv,
@@ -169,7 +170,8 @@ pub fn set_from_login(
         NotRead::Ended(why) | NotRead::Failed(why) => villa::Error::unavailable(why),
     })?;
     let before = shell.overlay();
-    shell.set(of_the_shell(vars), key_envs);
+    let path = of_the_shell(vars).into_iter().filter(|(k, _)| k == "PATH");
+    shell.set(path.collect(), key_envs);
     Ok(shell.overlay() != before)
 }
 
@@ -233,11 +235,12 @@ fn login_vars(
         .take()
         .ok_or_else(|| "the login shell has no output".to_owned())
         .and_then(|out| listen(out, cancel, end, within));
-    // a shell that printed everything ends at once, unless a logout file holds it
-    if said.is_ok()
+    // A shell that gave nothing is waited for, to say its status. One that printed everything is not: a logout file
+    // that hangs would hold the thread, and the hub's end, for the whole limit.
+    if matches!(said, Ok(None))
         && !draugr::exit::ends(pid, Some(end.remaining(Instant::now()))).unwrap_or(false)
     {
-        tracing::debug!("the login shell printed its variables and did not end");
+        tracing::debug!("the login shell closed its output and did not end");
     }
     // Whatever is still in its group was started for this read alone: left, one more would stay after each command. A
     // program that is meant to stay (an agent, a keyring) leaves the group as it starts, and is not reached.

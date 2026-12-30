@@ -363,8 +363,9 @@ it serves. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest 
   login shell (at start and on a reload of the shell environment) finds `PATH`
   changed and sends `env/set`. The hub also reads the login shell itself (`holl/src/login_env.rs`,
   `stofn::user_env::set_from_login`): when it starts, and again when `agents/profiles` is asked, in the background, as
-  `$SHELL -l -i` in the home folder. What it reads goes into the same overlay by the rules of `env/set`, so a hub that no
-  editor tells has the user's `PATH`. `agents/profiles` says that the first read is on its way (`reading`), or why the
+  `$SHELL -l -i` in the home folder. Only the `PATH` of what it reads goes into the same overlay, so a hub that no editor
+  tells has the user's `PATH`; no other variable is taken, because a secret can have any name and nobody asked for the
+  read. `agents/profiles` says that the first read is on its way (`reading`), or why the
   last one gave nothing (`unread`). The front serves `env/set` itself (`stofn/src/shell_env.rs`): the variables
   are an overlay in the hub's memory (`ShellEnv`), and every process the hub starts next (agent sessions, jobs, podman,
   git for plan runs) takes its environment from the process's with the overlay applied, so `PATH` is the login

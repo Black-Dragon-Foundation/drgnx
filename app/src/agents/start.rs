@@ -77,6 +77,8 @@ pub(crate) struct Chosen {
 pub(super) enum Problem {
     /// Its program is not on this machine: its name, the program, and why the hub did not read the login shell.
     NotHere(String, Option<String>, Option<String>),
+    /// The agent is on this machine, and the program that drgnx talks to it with is not: its name and the program.
+    NoBridge(String, String),
     /// The hub still reads the login shell, so the program can be there.
     Reading(String),
     /// drgnx holds no key for its provider: its name and the provider's.
@@ -202,6 +204,10 @@ impl Starts {
         let name = self.name(p);
         match (&p.no_key, p.installed) {
             (_, false) if known.reading => Some(Problem::Reading(name)),
+            (_, false) if p.bridged => Some(Problem::NoBridge(
+                name,
+                p.program.clone().unwrap_or_default(),
+            )),
             (_, false) => Some(Problem::NotHere(
                 name,
                 p.program.clone(),
@@ -230,11 +236,15 @@ impl Starts {
     /// The folder that the agent of the form of window OS works in.
     fn folder(&self, os: u64) -> Option<&StartFolder> {
         let all = self.folders();
-        let chosen = self.forms.get(&os).and_then(|f| f.folder.as_ref());
-        let chosen = chosen.and_then(|c| all.iter().find(|f| f.path == *c));
-        chosen
-            .or_else(|| all.iter().find(|f| f.last))
-            .or_else(|| all.first())
+        // a folder that was chosen and is not of the project stands for no other one
+        if let Some(chosen) = self.chosen_folder(os) {
+            return all.iter().find(|f| f.path == chosen);
+        }
+        all.iter().find(|f| f.last).or_else(|| all.first())
+    }
+
+    fn chosen_folder(&self, os: u64) -> Option<&str> {
+        self.forms.get(&os).and_then(|f| f.folder.as_deref())
     }
 
     /// The own name of the agent P, when another one starts the same program and the name says more than the program's.
@@ -256,6 +266,7 @@ impl Starts {
         let own = self.own_name(p).map(str::to_owned);
         let default = p.default.then(|| "default".to_owned());
         let lacks = match (p.installed, &p.no_key) {
+            (false, _) if p.bridged => p.program.as_ref().map(|one| format!("needs {one}")),
             (false, _) => Some("not installed".to_owned()),
             (true, Some(_)) => Some("no key".to_owned()),
             (true, None) => None,
@@ -486,6 +497,13 @@ fn says(ui: &mut Ui, problem: &Problem) {
             }
             ("triangle-alert", Tone::Warn, words)
         }
+        Problem::NoBridge(name, program) => (
+            "triangle-alert",
+            Tone::Warn,
+            format!(
+                "{name} is on this machine. drgnx needs the program {program} to talk to it, and it is not on your PATH."
+            ),
+        ),
         Problem::Reading(name) => (
             "triangle-alert",
             Tone::Warn,
@@ -515,7 +533,9 @@ fn says(ui: &mut Ui, problem: &Problem) {
         ),
     };
     let link = match problem {
-        Problem::NotHere(..) => Some(("How to install it", "agent.how-to-install")),
+        Problem::NotHere(..) | Problem::NoBridge(..) => {
+            Some(("How to install it", "agent.how-to-install"))
+        }
         Problem::Reading(_) => Some(("Try again", "agent.read-agents")),
         Problem::NoKey(..) => None,
         Problem::Failed(_, _, true) => Some(("How to sign in", "agent.how-to-sign-in")),
@@ -640,6 +660,15 @@ impl App {
             self.close_talk(os);
         }
         self.team.starts.again = true;
+        // a folder of before that is not one of the project's is not kept for a new form
+        let starts = &mut self.team.starts;
+        let lost = starts.chosen_folder(os).is_some_and(|c| {
+            let all = starts.folders();
+            !all.is_empty() && all.iter().all(|f| f.path != c)
+        });
+        if let Some(f) = starts.forms.get_mut(&os).filter(|_| lost) {
+            f.folder = None;
+        }
         if let Some(v) = self.team.views.get_mut(&os) {
             v.turn_to(Side::New);
         }
@@ -727,6 +756,10 @@ impl App {
         let own = own.zip(folder).is_some_and(|(o, f)| o.path == f.path);
         if own && page.problem.0.is_none() {
             page.hint = "It works in your folder. You see its changes at once.".to_owned();
+        }
+        let lost = starts.chosen_folder(os).filter(|_| folder.is_none());
+        if let Some(lost) = lost.filter(|_| !starts.folders().is_empty()) {
+            page.hint = format!("{lost} is not a folder of this project. Choose a folder.");
         }
         let words = match (run, failed) {
             (Some(r), _) if !r.unsure => "Starting\u{2026}",

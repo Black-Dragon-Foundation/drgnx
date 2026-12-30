@@ -628,6 +628,15 @@ async fn last_start(hub: &crate::Hub, project: &str) -> Option<(String, String)>
 /// `agents/profiles`: read from the settings, and for a project from its folders and its last session; no program is
 /// started.
 pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, Error> {
+    /// The agent's own program, when PROGRAM is one that drgnx talks to it with.
+    fn bridge_of(program: &str) -> Option<&'static str> {
+        match program.rsplit('/').next()? {
+            "claude-agent-acp" => Some("claude"),
+            "codex-acp" => Some("codex"),
+            _ => None,
+        }
+    }
+
     let (mut folders, mut last) = (Vec::new(), None);
     if let Some(folder) = p.project {
         let project = project_of(front, folder.as_str()).await;
@@ -655,19 +664,22 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
         .collect();
     let search = front.shell_env().var_os("PATH");
     let programs: Vec<Option<String>> = all.iter().map(|p| p.command.first().cloned()).collect();
-    let installed = crate::clock::blocking(move |b| {
+    let (installed, bridged): (Vec<bool>, Vec<bool>) = crate::clock::blocking(move |b| {
+        let found = |p: &str| {
+            if p.contains('/') {
+                eitri::fs::is_file(b, p)
+            } else {
+                crate::net::on_path(b, search.clone(), p).is_some()
+            }
+        };
         programs
             .iter()
             .map(|p| {
-                p.as_ref().is_some_and(|p| {
-                    if p.contains('/') {
-                        eitri::fs::is_file(b, p)
-                    } else {
-                        crate::net::on_path(b, search.clone(), p).is_some()
-                    }
-                })
+                let here = p.as_deref().is_some_and(found);
+                let own = p.as_deref().and_then(bridge_of);
+                (here, !here && own.is_some_and(found))
             })
-            .collect::<Vec<bool>>()
+            .unzip()
     })
     .await
     .unwrap_or_default();
@@ -692,8 +704,9 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
             .iter()
             .zip(installed)
             .zip(no_key)
+            .zip(bridged)
             .enumerate()
-            .map(|(i, ((p, installed), no_key))| ProfileRow {
+            .map(|(i, (((p, installed), no_key), bridged))| ProfileRow {
                 name: p.name.clone(),
                 word: names::base_of(p),
                 sign: names::sign_of(&names::base_of(p), &[]),
@@ -705,6 +718,7 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
                 default: i == default,
                 installed,
                 program: p.command.first().filter(|_| !installed).cloned(),
+                bridged,
                 no_key,
             })
             .collect(),

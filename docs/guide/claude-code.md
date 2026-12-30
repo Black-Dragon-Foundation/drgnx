@@ -19,7 +19,8 @@ A profile with an `ai` chain, such as `claude (OpenRouter)`, needs no sign-in to
 ## Install
 
 drgnx does not install Claude Code or `claude-agent-acp`. Install them as their makers say. The hub looks for
-`claude-agent-acp` in the folders of its `PATH`. When it is not there, "New agent" says that the agent is not installed.
+`claude-agent-acp` in the folders of the `PATH` of your login shell. When it is not there and `claude` is, "New agent"
+says that drgnx needs `claude-agent-acp` to talk to Claude.
 
 If the program is in another folder, give a profile its full path:
 
