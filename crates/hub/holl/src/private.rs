@@ -3,11 +3,11 @@
 //! When one of them gives no answer, the answer says so; it never calls such a file normal.
 
 use crate::front::Front;
+use norn::deny::{names, top_of, why_private};
 use runstav::methods::files::{Privacy, PrivateAnswer, PrivateParams};
 use runstav::wire::{Error, ErrorCode};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::Hash;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -70,30 +70,32 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
         return Ok(Vec::new());
     }
     // none: nobody knows now what the user keeps out
-    let denied = f.search.refusals(paths.clone()).await.ok();
+    let listed = f.search.refusals(paths.clone()).await.ok();
+    let known = listed.is_some();
     let asked = paths.clone();
     let questions = f.git_questions.clone();
-    let (named, git, gone) = crate::clock::blocking(move |b| {
-        let named: Vec<bool> = asked.iter().map(|p| secret_name(b, p)).collect();
+    let (denied, git, gone) = crate::clock::blocking(move |b| {
+        let listed = listed.unwrap_or_default();
+        let denied: Vec<bool> = asked
+            .iter()
+            .enumerate()
+            .map(|(i, p)| why_private(b, p, listed.get(i).cloned().flatten()).is_some())
+            .collect();
         let gone: Vec<bool> = asked.iter().map(|p| folder_gone(b, p)).collect();
-        (named, git_says(b, &questions, &asked), gone)
+        (denied, git_says(b, &questions, &asked), gone)
     })
     .await
     .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
-    let files = named
+    let files = denied
         .into_iter()
         .zip(git)
         .zip(gone)
-        .enumerate()
-        .map(|(i, ((named, git), gone))| {
-            let listed = denied
-                .as_ref()
-                .map(|d| d.get(i).is_some_and(Option::is_some));
-            if listed == Some(true) || named {
+        .map(|((denied, git), gone)| {
+            if denied {
                 Privacy::Denied
             } else if git == Git::Ignored {
                 Privacy::Ignored
-            } else if listed.is_none() || git == Git::NotKnown || gone {
+            } else if !known || git == Git::NotKnown || gone {
                 Privacy::NotKnown
             } else {
                 Privacy::Normal
@@ -107,55 +109,6 @@ pub(crate) async fn words(f: &Front, paths: Vec<PathBuf>) -> Result<Vec<Privacy>
 fn folder_gone(b: &saman::Blocking, path: &Path) -> bool {
     path.parent()
         .is_some_and(|dir| !dir.as_os_str().is_empty() && !eitri::fs::present(b, dir))
-}
-
-/// Whether PATH, as written or as [`names`] gives it (a link leads to its file), has the name of a secret file. Where a
-/// name is in a checkout, it is judged from the checkout's own folder.
-fn secret_name(b: &saman::Blocking, path: &Path) -> bool {
-    let mut all = vec![path.to_path_buf()];
-    all.extend(names(b, path).unwrap_or_default());
-    all.iter().any(|name| {
-        let whole = stig::secret::named(&name.to_string_lossy());
-        let file = name.file_name().unwrap_or_default().to_string_lossy();
-        let configured = stig::secret::CONFIGURED.contains(&file.to_lowercase().as_str());
-        let top = top_of(b, name);
-        let from = |dir: Option<&Path>| dir.and_then(|d| name.strip_prefix(d).ok());
-        match (from(top), from(top.and_then(Path::parent))) {
-            // from the checkout's top (an `auth.json` there), and with its folder (a tool's settings folder); the
-            // folders above that say nothing of a project's own data
-            (Some(rel), Some(with)) => {
-                [rel, with]
-                    .iter()
-                    .any(|p| stig::secret::named(&p.to_string_lossy()))
-                    || (whole && !configured)
-            }
-            // in no checkout: nothing says that it is a project's data
-            _ => whole || configured,
-        }
-    })
-}
-
-/// The nearest folder above NAME that holds a `.git`.
-fn top_of<'a>(b: &saman::Blocking, name: &'a Path) -> Option<&'a Path> {
-    name.ancestors()
-        .skip(1)
-        .find(|d| eitri::fs::present(b, d.join(".git")))
-}
-
-/// PATH as git may name it: in the true folder, and, when it is a link, the file that it leads to. An error when the disk
-/// does not say.
-fn names(b: &saman::Blocking, path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
-        return Ok(Vec::new());
-    };
-    let truly = |p: &Path| match eitri::fs::canonicalize(b, p) {
-        Ok(p) => Ok(Some(p)),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
-    };
-    let mut out = vec![truly(dir)?.unwrap_or_else(|| dir.to_path_buf()).join(name)];
-    out.extend(truly(path)?.filter(|p| *p != out[0]));
-    Ok(out)
 }
 
 /// What git says of each of PATHS, one question for each repository: the one of the nearest folder above the file that

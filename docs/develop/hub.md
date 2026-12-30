@@ -2492,6 +2492,10 @@ checkout read-only for it.
   allow: paired from the start), never the chat's `code.edit`; `chat.project-read` too; an absolute path inside the
   checkout, links resolved, never `.git/`, the protected agent-config paths, a CI or build file or a credential file.
   `pair::read_gate` (every hub-served read): `chat.project-read`, inside the checkout, never a credential file.
+  Before it, each read of a file's text for an agent (`read_file`, `fs/read_text_file`, of a project chat and of every
+  other session) asks `norn::deny::why_private`: a file with the name of a secret, or of the user's deny list, is
+  refused, also through a link. It is the rule of `files/private`, without git. While the deny list cannot be read,
+  nothing is read.
 - **A write** goes to the editor as `pair-apply` with a relative `ttl_ms` (2000) the editor counts from its arrival.
   `edit_file` travels as it is (the editor needs one match at apply time); `write_file` of an existing file needs a
   read the editor served to that session (`read_file`, `fs/read_text_file`), and is diffed into line hunks against it

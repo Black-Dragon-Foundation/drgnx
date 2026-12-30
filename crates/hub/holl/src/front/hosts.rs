@@ -211,6 +211,19 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn why_private<'a>(&'a self, path: PathBuf) -> Boxed<'a, villa::Result<Option<String>>> {
+        Box::pin(async move {
+            let listed = self
+                .search
+                .refusals(vec![path.clone()])
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))?;
+            let listed = listed.into_iter().next().flatten();
+            crate::clock::blocking(move |b| norn::deny::why_private(b, &path, listed))
+                .await
+                .map_err(|e| villa::Error::unavailable(e.to_string()))
+        })
+    }
     fn overlay_holds<'a>(&'a self, key: &'a str, path: &'a Path) -> Boxed<'a, bool> {
         Box::pin(async move {
             let Some(svc) = laekr::streams::service_of(self) else {

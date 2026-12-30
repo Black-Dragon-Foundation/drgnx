@@ -1,0 +1,31 @@
+{"scenario": "pair/a-chats-read-file-keeps-private-files-back", "requires": ["v1", "test-hooks"], "doc": "A project chat's read_file gives no text of a file of the user's deny list, also through a link, nor of a file with the name of a secret, and nothing while the deny list cannot be read. files/private says `denied` of the same files: one rule for both doors."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && cd $ROOT/project && echo mine-7731 > mine.txt && ln -s mine.txt link.txt && echo env-7731 > .env && echo public-7731 > notes.txt"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/project/mine.txt"}]}, "mode": "0600"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "files/private", "params": {"paths": ["$ROOT/project/mine.txt", "$ROOT/project/link.txt", "$ROOT/project/.env", "$ROOT/project/notes.txt"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"files": ["denied", "denied", "denied", "normal"]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/notes.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q public-7731 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/mine.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'mine.txt: .*, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/link.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'link.txt: .*, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/.env\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q '.env: a file with the name of a secret, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -q -e mine-7731 -e env-7731 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "text": "{not json", "mode": "0600"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "echo later-9999 > $ROOT/project/notes.txt"], "expect_code": 0, "retry_ms": 0}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/notes.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'notes.txt: not read: ' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -q later-9999 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 0}
