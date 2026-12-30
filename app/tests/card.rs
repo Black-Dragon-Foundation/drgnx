@@ -15,8 +15,8 @@ use crate::typing::{on_disk, run};
 
 const TWO: &str = "one\ntwo";
 /// The commands of the card that are in no group. Each only moves a cursor or a view, or types; acts on a thing that has
-/// its own place for it (an agent's row, a piece, a step, a strip, a question, the index); or opens a menu or the card. The
-/// page of all has them.
+/// its own place for it (an agent's row, a piece, a step, a strip, a question, the index, a change or a file of a review, the
+/// card of an undo); or opens a menu or the card. The page of all has them.
 const NO_GROUP: &[&str] = &[
     "agent.end",
     "agent.forget",
@@ -79,6 +79,15 @@ const NO_GROUP: &[&str] = &[
     "pack.refuse",
     "palette.file-menu",
     "palette.open",
+    "review.all",
+    "review.keep",
+    "review.keep-all",
+    "review.keep-file",
+    "review.not-reviewed",
+    "review.take-back",
+    "review.undo",
+    "review.undo-file",
+    "review.unkeep",
     "select.doc-end",
     "select.doc-start",
     "select.down",
@@ -93,6 +102,10 @@ const NO_GROUP: &[&str] = &[
     "select.word-left",
     "select.word-right",
     "strip.focus",
+    "undo.continue",
+    "undo.start",
+    "undo.stop",
+    "undo.take-back",
     "view.bottom",
     "view.keep",
     "view.page-down",

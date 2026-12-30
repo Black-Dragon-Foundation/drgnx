@@ -14,12 +14,12 @@ pub use log::{Found, PlacesLog, Read};
 pub use record::{
     Agent, Agents, Away, Basis, BottomSide, Change, Clipboard, Closed, Ended, Explorer, Frame,
     History, Id, Inside, Kept, Layout, LeftSide, Node, Panel, Path, Piece, Place, RANGES_MOST,
-    RightSide, Shape, Shows, Side, Size, Spot, Step, Tab, TabNo, VALUES_MOST, Value, What, Whole,
-    Window, WindowNo,
+    Review, RightSide, Shape, Shows, Side, Size, Spot, Step, Tab, TabNo, VALUES_MOST, Value, What,
+    Whole, Window, WindowNo,
 };
 
 /// The number of the format that this program writes. It reads the one before it too.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 /// So many projects are remembered.
 pub const PROJECTS_AWAY: usize = 50;
 /// So many windows of one project.

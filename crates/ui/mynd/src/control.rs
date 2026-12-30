@@ -79,6 +79,14 @@ impl Ui<'_> {
         b
     }
 
+    /// [`Ui::disc`] for the head of a page.
+    pub fn big_disc(&mut self, sign: &str, colour: Token) -> BlockRef<'_> {
+        let wide = size::big_disc(sign);
+        let mut b = self.disc(sign, colour);
+        b.width(Lp(wide)).height(Lp(size::BIG_DISC));
+        b
+    }
+
     /// A choice of several, named NAME: PARTS are each a command and its word, and ON computes which one is on.
     pub fn choice(
         &mut self,
@@ -228,6 +236,25 @@ impl Ui<'_> {
             .label(name)
             .press(cmd, arg)
             .control(Control::Check(on));
+        b
+    }
+
+    /// The box of a heading whose rows are chosen in part, as [`Ui::check_box`]: a bar stands in it.
+    pub fn part_box(&mut self, name: &str, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+        let mut b = self.row(|ui| {
+            ui.spacer();
+            ui.row(|_| {})
+                .width(Lp(size::MARK_BAR.0))
+                .height(Lp(size::MARK_BAR.1))
+                .fill(Token::OnAccent);
+            ui.spacer();
+        });
+        b.width(Lp(size::MARK))
+            .height(Lp(size::MARK))
+            .centre()
+            .label(name)
+            .press(cmd, arg)
+            .control(Control::Check(true));
         b
     }
 

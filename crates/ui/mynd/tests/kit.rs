@@ -1367,6 +1367,49 @@ fn a_list_is_as_high_as_its_rows_until_its_room_ends() {
     assert_eq!(under_a_list(40, Some(180.0)), 180.0);
 }
 
+// Proves: the picture of a row that the edge of its list cuts is cut there too, and a picture inside has no clip.
+#[test]
+fn a_picture_is_cut_at_the_edge_of_its_list() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 9);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, _| {
+                ui.row(|ui| {
+                    ui.icon(|_| mynd::Icon("info"))
+                        .width(Lp(16.0))
+                        .height(Lp(30.0));
+                })
+                .height(Lp(30.0));
+            })
+            .height(Lp(100.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let mut clip = None;
+        let mut cut = Vec::new();
+        for p in &prims {
+            match p {
+                Prim::Clip { rect, .. } => clip = Some(rect.y + rect.h),
+                Prim::Unclip { .. } => clip = None,
+                Prim::Sprite { at, .. } => cut.push((at.1, clip)),
+                _ => {}
+            }
+        }
+        // three whole rows, and ten px of the fourth one
+        assert!(cut.len() > 3, "{cut:?}");
+        assert!(cut[..3].iter().all(|c| c.1.is_none()), "{cut:?}");
+        assert_eq!(cut[3].1, Some(100), "{cut:?}");
+    })
+    .unwrap();
+}
+
 // Proves: each state has a dot of its own: only what runs has a halo, and what is off is a ring.
 #[test]
 fn a_dot_has_the_colour_of_its_state() {

@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use skra::places::{
     Agent, Agents, Away, Basis, BottomSide, Change, Clipboard, Closed, Ended, Explorer, FORMAT,
     Found, Frame, History, Id, Inside, Kept, Layout, LeftSide, Node, PROJECTS_AWAY, Panel,
-    Path as At, Piece, Place, PlacesLog, RightSide, Shape, Shows, Side, Size, Spot, Step, Tab,
-    TabNo, Value, WINDOWS_AWAY, What, Whole, Window, WindowNo,
+    Path as At, Piece, Place, PlacesLog, Review, RightSide, Shape, Shows, Side, Size, Spot, Step,
+    Tab, TabNo, Value, WINDOWS_AWAY, What, Whole, Window, WindowNo,
 };
 use skra::{DocId, EventId, WriterId, pieces::PieceId, refuse_writes_under};
 
@@ -142,6 +142,17 @@ fn inside(root: &str, first: u64) -> Inside {
                                     first + 2,
                                     page("clipboard", None),
                                     clip(Piece::Kept(PieceId([3; 16]))),
+                                ),
+                                tab(
+                                    first + 9,
+                                    page("review", Some("s-1")),
+                                    Kept::Review(Review {
+                                        chosen: Some("src/a.rs".into()),
+                                        groups: vec![(2, true), (4, false)],
+                                        all: true,
+                                        text: true,
+                                        top: 12,
+                                    }),
                                 ),
                                 tab(
                                     first + 3,

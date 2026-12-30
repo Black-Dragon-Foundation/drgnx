@@ -115,7 +115,9 @@ a new view needs its line in `touches`.
 The Agents panel keeps `tops`, the line at the top of each conversation, and `drafts`, the id of each message that is not sent. What
 comes back of them waits in `View::left` until the project is followed. A tab of a conversation keeps its one place in the same type,
 with one entry in `tops`. A tab whose agent is gone says that the conversation has ended. "New agent" and "Earlier conversations"
-keep nothing: the panel opens with its list. A page of the guide is `Page` of the kind `guide` in the store.
+keep nothing: the panel opens with its list. The review of an agent's changes keeps the selected file (not a private one), the row at
+the top of its changes, the groups that the user opened or closed, whether the reviewed changes show, and whether a narrow pane
+shows the text. The card of an undo keeps nothing: the hub has its undo. A page of the guide is `Page` of the kind `guide` in the store.
 
 ## The scenes
 

@@ -103,8 +103,11 @@ impl App {
 
     /// [`App::queue_key`] of a key that is HELD down, or not: the desktop sends a held one again and again.
     pub fn queue_key_of(&mut self, os: u64, ev: KeyEvent, held: bool) {
-        let seen = self.agents_seen(os);
-        let press = crate::agents::Press { seen, held };
+        let press = crate::agents::Press {
+            seen: self.agents_seen(os),
+            held,
+            review: self.review_seen(os),
+        };
         self.keys_in.push((os, Input::Key(ev, press)));
     }
 
@@ -305,7 +308,8 @@ impl App {
     /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
     /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
     /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
-    /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel.
+    /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel; `review`, the
+    /// review of an agent's changes has them, `reviewChange`, its text does, and `undoCard`, the card of an undo has them.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none() && !self.covered(os);
@@ -319,7 +323,8 @@ impl App {
         let history = self.past_at(os).is_some();
         let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
         let writes = view.is_some_and(|v| self.is_field(v));
-        let page = clipboard || forget || history;
+        let keys = self.review_keys(os);
+        let page = clipboard || forget || history || keys != crate::review::Keys::No;
         KeyContext::new()
             .with_flag(
                 "fileView",
@@ -331,6 +336,9 @@ impl App {
             .with_flag("clipboardEdit", free && edit)
             .with_flag("forget", free && forget)
             .with_flag("history", free && history)
+            .with_flag("review", free && keys.in_review())
+            .with_flag("reviewChange", free && keys == crate::review::Keys::Change)
+            .with_flag("undoCard", free && keys == crate::review::Keys::Card)
             .with_flag("agents", agents)
             .with_flag("agentAsk", agents && self.agents_ask_has_keys(os))
     }
@@ -429,6 +437,9 @@ impl App {
             return did;
         }
         if !listed && let Some(did) = self.past_key(b, os, ev) {
+            return did;
+        }
+        if !listed && let Some(did) = self.review_key(b, os, ev) {
             return did;
         }
         // the Agents panel, when it has the keys: its list, its question and its menu
@@ -682,7 +693,9 @@ impl App {
             }
             i if i.starts_with("forget.") => self.forget_act(os, i, None),
             i if i.starts_with("history.") => self.history_command(b, os, i),
+            "agent.undo" => self.undo_command(os, &args),
             i if i.starts_with("agent.") => self.agents_command(os, i, None),
+            i if crate::review::is_act(i) => self.review_act(os, i, None),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

@@ -2,7 +2,7 @@
 //!
 //! Kinds, places and their homes are data the hub and Lisp declare; the crate names none of them.
 
-use crate::model::{Draft, Version};
+use crate::model::{Draft, Ref, Version};
 
 /// What a view keeps for the next start, or why it keeps nothing. Each declaration of a view has one, with no default.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -22,8 +22,11 @@ pub enum Decl {
     TabKind {
         kind: String,
     },
+    /// `keyed`: the key of a page is a part of what it is, so a window can have a tab for each key. Without it a window has
+    /// one tab of the kind, and an open with another key changes that one.
     PageKind {
         kind: String,
+        keyed: bool,
         title: String,
         icon: String,
         place: Option<String>,
@@ -68,6 +71,7 @@ pub struct PanelDecl {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PageKind {
     pub kind: String,
+    pub keyed: bool,
     pub title: String,
     pub icon: String,
     pub place: Option<String>,
@@ -120,6 +124,28 @@ impl KindTable {
 
     pub fn page(&self, kind: &str) -> Option<&PageKind> {
         self.pages.iter().find(|p| p.kind == kind)
+    }
+
+    /// Whether A and B show the same thing: what an open, the one tab of a page and a layout that comes back match on. A
+    /// file's `at` and a buffer's name are not part of it. The key of a page is, when its kind is declared `keyed`.
+    pub fn same(&self, a: &Ref, b: &Ref) -> bool {
+        match (a, b) {
+            (Ref::File { path: a, .. }, Ref::File { path: b, .. }) => a == b,
+            (Ref::Buffer { id: a, .. }, Ref::Buffer { id: b, .. }) => a == b,
+            (
+                Ref::Page { page_kind, key },
+                Ref::Page {
+                    page_kind: other,
+                    key: with,
+                },
+            ) => {
+                page_kind == other
+                    && (key == with || !self.page(page_kind).is_some_and(|p| p.keyed))
+            }
+            (Ref::Session { id: a }, Ref::Session { id: b }) => a == b,
+            (Ref::Output { channel: a }, Ref::Output { channel: b }) => a == b,
+            _ => false,
+        }
     }
 
     pub fn place(&self, place: &str) -> Option<&Place> {
@@ -253,6 +279,7 @@ impl Draft {
             }
             Decl::PageKind {
                 kind,
+                keyed,
                 title,
                 icon,
                 place,
@@ -262,6 +289,7 @@ impl Draft {
             } => {
                 let p = PageKind {
                     kind,
+                    keyed,
                     title,
                     icon,
                     place,

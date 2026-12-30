@@ -221,7 +221,7 @@ impl Draft {
         let mut moved = Vec::new();
         for g in self.windows[wi].center.tree.leaves() {
             for t in self.groups[&g].tabs.clone() {
-                // a page kind the main window already shows stays parked: one per window (W3); so does a temporary
+                // a page that the main window already shows stays parked: one per window (W3); so does a temporary
                 // layout's tool tab, which belongs to its group until the tool ends
                 let dup_page = self.tabs[&t].r.is_page()
                     && self.find_in_center(main, &self.tabs[&t].r).is_some();

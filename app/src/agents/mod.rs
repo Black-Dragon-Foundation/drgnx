@@ -50,9 +50,10 @@ use chat::Place;
 use feed::{Ask, Feed, Taken};
 
 pub(crate) use act::Press;
-pub(crate) use chat::{Made, MadeInside, follow as follow_talks};
-pub(crate) use rows::made;
+pub(crate) use chat::{Made, MadeInside, WORKS, follow as follow_talks, last_turn};
+pub(crate) use rows::{clock, made};
 pub(crate) use start::Chooses;
+pub(crate) use view::{numbered, write_list};
 
 /// A question of an agent: its session, and the id of the request as the hub wrote it (JSON).
 pub(crate) type AskKey = (String, String);

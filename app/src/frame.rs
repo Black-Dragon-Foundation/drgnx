@@ -112,6 +112,9 @@ pub struct Win {
     /// The question of an agent in the same two frames: an answer is only for the one that is on the screen.
     pub(crate) ask_drawn: Option<crate::agents::AskKey>,
     pub(crate) ask_seen: Option<crate::agents::AskKey>,
+    /// The number of what the reviews showed in the same two frames ([`crate::review`]).
+    pub(crate) review_drawn: u64,
+    pub(crate) review_seen: u64,
 }
 
 impl Win {
@@ -293,6 +296,7 @@ pub struct App {
     pub(crate) copies: crate::clipboard::copies::Copies,
     /// The pages that delete a text (`app::forget`).
     pub(crate) forgets: crate::forget::Forgets,
+    pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
     /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
@@ -605,6 +609,7 @@ impl App {
             clip: Default::default(),
             copies: Default::default(),
             forgets: Default::default(),
+            reviews: Default::default(),
             past: Default::default(),
             team: Default::default(),
             menus,
@@ -1200,6 +1205,8 @@ impl App {
                 recent_seen: Vec::new(),
                 ask_drawn: None,
                 ask_seen: None,
+                review_drawn: 0,
+                review_seen: 0,
                 commits: 0,
                 configured: false,
                 states: 0,
@@ -1243,6 +1250,7 @@ impl App {
         self.end_composition(id);
         self.close_clipboards(id);
         self.close_forgets(id);
+        self.close_reviews(id);
         self.close_pasts(id);
         self.unbind_agents(id);
         self.end_view_drag(id);
@@ -1494,6 +1502,7 @@ impl App {
                     let shown = w.commits;
                     w.recent_seen.clone_from(&w.recent_drawn);
                     w.ask_seen.clone_from(&w.ask_drawn);
+                    w.review_seen = w.review_drawn;
                     self.docs.documents().shown(ev.window);
                     self.restore.shown(ev.window, shown);
                     let due = self.say_waits(ev.window, shown) || dirty;
@@ -1676,9 +1685,10 @@ impl App {
             return Ok(None);
         }
         let asks = self.agents_asks(id);
+        let review = self.reviews.revision();
         if let Some(w) = self.windows.get_mut(&id) {
             w.commits += 1;
-            w.ask_drawn = asks;
+            (w.ask_drawn, w.review_drawn) = (asks, review);
             w.recent_drawn = self.welcome.roots().to_vec();
             w.flight = Flight::Composing;
             // the picture answers the configure that it is drawn for; a later one is the next frame's
@@ -1783,7 +1793,13 @@ impl App {
             .get(&id)
             .ok_or_else(|| villa::Error::not_found("There is no such window."))?
             .size_px(scale.output);
-        self.frame_layers(b, id, size, scale, Some(theme))
+        let layers = self.frame_layers(b, id, size, scale, Some(theme))?;
+        // no compositor answers here: a scene's frame is seen as soon as it is made
+        let review = self.reviews.revision();
+        if let Some(w) = self.windows.get_mut(&id) {
+            (w.review_drawn, w.review_seen) = (review, review);
+        }
+        Ok(layers)
     }
 
     /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, and the
@@ -1800,6 +1816,7 @@ impl App {
                 // nothing of the picture changed, so what it holds is on the screen already
                 w.recent_seen.clone_from(&w.recent_drawn);
                 w.ask_seen.clone_from(&w.ask_drawn);
+                w.review_seen = w.review_drawn;
             }
         }
     }

@@ -473,9 +473,14 @@ fn a_field_of_words_grows_with_its_text() {
         let v = docs.open_words(&mut e, doc).expect("a view");
         docs.register("field", move |ui, _| {
             ui.column(move |ui| {
-                ui.composer(v, ("Message", "Tell it\u{2026}", "field"), |ui| {
-                    ui.label("bar");
-                });
+                ui.composer(
+                    v,
+                    ("Message", "Tell it\u{2026}", "field"),
+                    |_| {},
+                    |ui| {
+                        ui.label("bar");
+                    },
+                );
             });
             Ok(())
         });

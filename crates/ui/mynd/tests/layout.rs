@@ -602,6 +602,22 @@ fn strip_drawn(
     )
 }
 
+/// Words of several lines have room over and under them in a strip, also where they stand beside all of it.
+#[test]
+fn the_words_of_a_strip_do_not_touch_its_edges() {
+    saman::entry(|b| {
+        let (all, high) = strip_of(b, 900.0, |ui| {
+            ui.label("!").width(Lp(14.0));
+            ui.rich(&[(mynd::Ink::Plain, "one\ntwo\nthree".to_owned())])
+                .wrap();
+        });
+        let words = box_of(&all, "one").expect("the words");
+        assert!(words.h.0 > 40.0, "three lines: {words:?}");
+        assert_eq!((words.y.0, high), (6.0, words.h.0 + 12.0));
+    })
+    .unwrap();
+}
+
 /// A text that wraps is drawn in the lines that the layout gave it room for, at each scale: with none more, its last word
 /// would lie over what is below.
 #[test]

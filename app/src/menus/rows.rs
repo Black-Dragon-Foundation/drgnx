@@ -9,7 +9,7 @@ use serde_json::Value;
 use smidja::{Origin, TabId};
 use vefr::{Anchor, Bias};
 
-use crate::agents::Chooses;
+use crate::agents::{Chooses, WORKS};
 use crate::chooser::Purpose;
 use crate::clipboard::rows::RowId;
 use crate::explorer::path_of;
@@ -18,6 +18,7 @@ use crate::frame::{App, Changed};
 use crate::history::StepId;
 use crate::models::notices::COPY_PATH;
 use crate::palette::Mode;
+use crate::review::Pointed;
 
 /// The columns of a tab where blocks are found by their indent.
 const TAB: u32 = 4;
@@ -54,6 +55,10 @@ pub(crate) enum Target {
     /// An agent of the list, and the one of the conversation in a tab.
     Agent(String),
     Talk(u64),
+    /// A step of a conversation, by its session and its block.
+    Did(String, u64),
+    /// A change or a file of a review.
+    Changed(Pointed),
     /// An earlier conversation, by its session, and all of them.
     Kept(String),
     Shelf,
@@ -85,6 +90,8 @@ pub(crate) enum Place {
     Past,
     Agent,
     Talk,
+    Did,
+    Changed,
     Kept,
     Shelf,
     Agents,
@@ -111,6 +118,8 @@ impl Target {
             Target::Past(..) => Place::Past,
             Target::Agent(_) => Place::Agent,
             Target::Talk(_) => Place::Talk,
+            Target::Did(..) => Place::Did,
+            Target::Changed(_) => Place::Changed,
             Target::Kept(_) => Place::Kept,
             Target::Shelf => Place::Shelf,
             Target::Agents => Place::Agents,
@@ -379,6 +388,7 @@ const ACTS: &[Act] = &[
             "agent.take-over",
             "agent.give-back",
             "agent.resume",
+            "review.undo-all",
             "agent.end",
             "agent.forget",
         ],
@@ -396,6 +406,7 @@ const ACTS: &[Act] = &[
             "agent.take-over",
             "agent.give-back",
             "agent.resume",
+            "review.undo-all",
             "agent.end",
             "agent.forget",
         ],
@@ -404,6 +415,44 @@ const ACTS: &[Act] = &[
                 return Err(gone());
             };
             app.act_on_talk(os, id, tab)
+        },
+    },
+    Act {
+        place: Place::Did,
+        ids: &[
+            "agent.undo",
+            "agent.undo-turn",
+            "review.undo-all",
+            "edit.copy",
+        ],
+        run: |app, _, os, id, on| {
+            let Target::Did(session, block) = on else {
+                return Err(gone());
+            };
+            app.act_on_did(os, id, (session, *block))
+        },
+    },
+    Act {
+        place: Place::Changed,
+        ids: &[
+            "review.undo",
+            "review.keep",
+            "review.unkeep",
+            "review.take-back",
+            "review.undo-file",
+            "review.keep-file",
+            "review.select",
+            COPY,
+        ],
+        run: |app, _, os, id, on| {
+            let Target::Changed(on) = *on else {
+                return Err(gone());
+            };
+            if id == COPY {
+                let path = app.changed_facts(on).and_then(|f| f.path);
+                return Ok(app.copied_path(os, path.ok_or_else(gone)?));
+            }
+            app.act_on_changed(os, id, on)
         },
     },
     Act {
@@ -467,13 +516,15 @@ const ACTS: &[Act] = &[
     },
 ];
 
-/// The rows of ACTS on an agent: what ends it is a part of its own.
-fn agent_rows(acts: &[(&'static str, &'static str)]) -> Vec<Row> {
+/// The rows of ACTS on an agent: the undo of its work is a part of its own, and so is what ends it. WORKING: the agent works
+/// now, and no undo starts.
+fn agent_rows(acts: &[(&'static str, &'static str)], working: bool) -> Vec<Row> {
     let ends = |id: &str| matches!(id, "agent.end" | "agent.forget");
     let first = acts.iter().position(|(id, _)| ends(id));
     let rows = acts.iter().enumerate().map(|(i, (id, words))| {
-        let r = row(id, words);
-        if Some(i) == first && i > 0 {
+        let undoes = *id == "review.undo-all";
+        let r = row(id, words).off((undoes && working).then_some(WORKS));
+        if (undoes || Some(i) == first) && i > 0 {
             r.part()
         } else {
             r
@@ -587,8 +638,10 @@ impl App {
                 );
                 shows.then(|| forget.danger()).into_iter().collect()
             }
-            Target::Agent(agent) => agent_rows(&self.agent_acts(agent)),
-            Target::Talk(tab) => agent_rows(&self.talk_acts(*tab)),
+            Target::Agent(agent) => agent_rows(&self.agent_acts(agent), self.agent_works(on)),
+            Target::Talk(tab) => agent_rows(&self.talk_acts(*tab), self.agent_works(on)),
+            Target::Did(session, block) => self.did_rows(os, session, *block),
+            Target::Changed(on) => self.review_rows(*on),
             Target::Kept(session) => {
                 let acts = self.kept_acts(os, session).into_iter();
                 acts.map(|(id, words)| match id {
@@ -794,6 +847,37 @@ impl App {
                 .key(""),
             row("history.mode-compare", "Compare").part().key(""),
         ]
+    }
+
+    fn did_rows(&self, os: u64, session: &str, block: u64) -> Vec<Row> {
+        let Some(f) = self.did_facts(os, session, block) else {
+            return Vec::new();
+        };
+        let all = format!("Undo all of {}\u{2019}s work\u{2026}", f.name);
+        // the keys of these commands are about the last turn, or the selected text
+        vec![
+            row("agent.undo", "Undo this step\u{2026}")
+                .off(f.step)
+                .key(""),
+            row("agent.undo-turn", "Undo this turn\u{2026}")
+                .off(f.turn)
+                .key(""),
+            row("review.undo-all", &all).off(f.all).key(""),
+            row("edit.copy", "Copy").part().key(""),
+        ]
+    }
+
+    fn review_rows(&self, on: Pointed) -> Vec<Row> {
+        let Some(f) = self.changed_facts(on) else {
+            return Vec::new();
+        };
+        // the keys are about the change that the review points at
+        let acts = f.acts.into_iter();
+        let mut rows: Vec<Row> = acts
+            .map(|(id, words, off)| row(id, &words).off(off).key(""))
+            .collect();
+        rows.extend(f.path.map(|_| row(COPY, "Copy path").part()));
+        rows
     }
 
     /// The choices of the field OF in the form of window OS, each with what the card of the agent says after its name.

@@ -91,6 +91,8 @@ panel.
 - New text does not move what you read. A button says how much is newer, and goes to the end.
 - Earlier text comes when you scroll up.
 - A step that used a private file says so. Its text is not kept.
+- A turn that changed files has a line with "Undo…", and a line over the message field opens the review of all changes: see
+  [review and undo an agent's work](review.md).
 - When the agent says that you are not signed in, "How to sign in" opens the guide's page about it.
 - When the conversation ended, "Go on" under it starts its agent again, with all that was said.
 
@@ -125,6 +127,7 @@ possible now.
 | Take over | The agent stops after its step, and you work in its folder |
 | Give it back | The agent goes on, and gets your changes first |
 | Start again | Starts the program of the agent again, with the same chat, also after its end |
+| Undo its work… | Opens the card that shows what an undo of all its work does ([review and undo](review.md)) |
 | End | Ends the chat. When something still runs in it, you are asked first |
 | Remove from the list | Takes an ended agent out of the list. Its conversation stays |
 

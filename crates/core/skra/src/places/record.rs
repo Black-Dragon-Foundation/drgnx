@@ -605,6 +605,7 @@ pub enum Kept {
         version: u64,
         values: Vec<(String, Value)>,
     },
+    Review(Review),
 }
 kinds!(Kept {
     0 Nothing,
@@ -614,6 +615,7 @@ kinds!(Kept {
     4 Clipboard(view),
     5 History(view),
     6 Extension { id, version, values },
+    7 Review(view),
 });
 
 /// A value of a view of an extension. It has no free text and no free bytes.
@@ -769,6 +771,28 @@ pub enum Piece {
     Deleted(DocId, EventId),
 }
 kinds!(Piece { 1 Kept(id), 2 Deleted(doc, event) });
+
+/// The review of the changes of an agent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Review {
+    /// The path of the selected file, in the folder of the agent.
+    pub chosen: Option<PathBuf>,
+    /// The numbers of the groups that the user opened or closed, and whether each is open.
+    pub groups: Vec<(u8, bool)>,
+    /// The reviewed changes show too.
+    pub all: bool,
+    /// A page with no room for both shows the text, not the files.
+    pub text: bool,
+    /// The row at the top of the changes of the file, from 0.
+    pub top: u32,
+}
+fields!(Review {
+    chosen,
+    groups,
+    all,
+    text,
+    top,
+});
 
 /// A view of the history: of a file, or of the project.
 #[derive(Clone, Debug, Default, PartialEq)]

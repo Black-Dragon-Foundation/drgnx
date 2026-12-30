@@ -200,6 +200,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             )?,
         ],
         "many" => many()?,
+        "undomenu" => vec![codex?, agent("Claude", 12, json!({ "review": 13 }))?],
         "ended" | "menu" => vec![
             works("Codex", 3, "Running tests")?,
             works("opencode", 5, "Reading docs/protocol.md")?,
@@ -294,6 +295,7 @@ fn refused(why: smidja::Refusal) -> villa::Error {
 }
 
 pub(super) fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+    app.sync_reviews();
     app.sync_agents();
     app.sync_chrome();
     app.scene_frame(b, WINDOW, theme)?;
@@ -371,6 +373,7 @@ pub(super) fn draw(
     let picked = match scene {
         "need" | "states" | "took" | "drawer" => "Codex",
         "broken" => "Claude 2",
+        "undomenu" => "Claude",
         _ => "",
     };
     if !picked.is_empty() {
@@ -402,7 +405,7 @@ pub(super) fn draw(
         show(b, app, theme)?;
     }
     match scene {
-        "menu" => {
+        "menu" | "undomenu" => {
             app.run_id(b, WINDOW, "menu.open", serde_json::Value::Null);
         }
         "raise" => {

@@ -445,6 +445,7 @@ pub(crate) enum Act {
     TakeOver,
     GiveBack,
     StartAgain,
+    Undo,
     End,
     Remove,
 }
@@ -458,6 +459,7 @@ impl Act {
             Act::TakeOver => ("agent.take-over", "Take over"),
             Act::GiveBack => ("agent.give-back", "Give it back"),
             Act::StartAgain => ("agent.resume", "Start again"),
+            Act::Undo => ("review.undo-all", "Undo its work\u{2026}"),
             Act::End => ("agent.end", "End\u{2026}"),
             Act::Remove => ("agent.forget", "Remove from the list"),
         }
@@ -496,11 +498,17 @@ pub(crate) fn acts(row: &AgentRow, state: &RowState) -> Vec<Act> {
 }
 
 /// [`acts`] as the menu has them. An agent that ended has no field that leads to its conversation: the menu does, when the
-/// conversation is not open there already (READS).
+/// conversation is not open there already (READS). One that changed files has the undo of all of it, before the end.
 pub(crate) fn menu(row: &AgentRow, state: &RowState, reads: bool) -> Vec<Act> {
     let mut acts = acts(row, state);
     if matches!(state, RowState::Ended(_)) && !reads {
         acts.insert(0, Act::Read);
+    }
+    if row.review > 0 && !row.outside {
+        let last = acts
+            .iter()
+            .position(|a| matches!(a, Act::End | Act::Remove));
+        acts.insert(last.unwrap_or(acts.len()), Act::Undo);
     }
     acts
 }

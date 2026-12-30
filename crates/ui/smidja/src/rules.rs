@@ -146,7 +146,7 @@ fn check_state(rule: Rule, wb: &Draft) -> Result<(), RuleBroken> {
         }
         Rule::W3 => {
             for w in live(wb) {
-                let mut kinds = BTreeSet::new();
+                let mut pages: Vec<&Ref> = Vec::new();
                 for g in w.center.tree.leaves() {
                     let grp = &wb.groups[&g];
                     let previews: Vec<&TabId> =
@@ -155,16 +155,18 @@ fn check_state(rule: Rule, wb: &Draft) -> Result<(), RuleBroken> {
                         return broken(rule, format!("group {} has previews {previews:?}", g.0));
                     }
                     for t in &grp.tabs {
-                        if let Ref::Page { page_kind, .. } = &wb.tabs[t].r {
+                        let r = &wb.tabs[t].r;
+                        if let Ref::Page { page_kind, .. } = r {
                             if wb.tabs[t].preview {
                                 return broken(rule, format!("page {page_kind} is a preview"));
                             }
-                            if !kinds.insert(page_kind.clone()) {
+                            if pages.iter().any(|p| wb.kinds.same(p, r)) {
                                 return broken(
                                     rule,
                                     format!("page {page_kind} twice in window {}", w.id.0),
                                 );
                             }
+                            pages.push(r);
                         }
                     }
                 }
@@ -360,7 +362,7 @@ fn w10(before: &Draft, after: &Draft, step: &Step) -> Result<(), RuleBroken> {
         {
             continue;
         }
-        if !held.iter().any(|r| r.same(&t.r)) {
+        if !held.iter().any(|r| after.kinds.same(r, &t.r)) {
             return broken(Rule::W10, format!("{:?} lost by {step:?}", t.r));
         }
     }

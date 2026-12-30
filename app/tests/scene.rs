@@ -105,6 +105,13 @@ fn renders_at_s1_and_s2(n: usize) {
                     (420, 700)
                 } else if name.starts_with("forget") {
                     (900, 700)
+                } else if name.starts_with("review") {
+                    // the tile of the picture is the window
+                    match name.split('-').nth_back(1) {
+                        Some("half") => (620, 540),
+                        Some("narrow") => (420, 560),
+                        _ => (1000, 740),
+                    }
                 } else {
                     (1440, 900)
                 };

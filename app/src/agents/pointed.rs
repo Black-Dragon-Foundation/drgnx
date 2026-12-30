@@ -61,6 +61,16 @@ impl App {
         agent.map_or_else(Vec::new, |agent| self.acts_of(&agent, true))
     }
 
+    /// Whether the agent of ON works now.
+    pub(crate) fn agent_works(&self, on: &Target) -> bool {
+        let agent = match on {
+            Target::Agent(agent) => Some(agent.clone()),
+            Target::Talk(tab) => self.session_at(Place::Tab(*tab)),
+            _ => None,
+        };
+        agent.is_some_and(|a| self.agent_row(&a).is_some_and(|r| r.working))
+    }
+
     /// The command ID on the agent of the conversation in tab TAB, from window OS.
     pub(crate) fn act_on_talk(&mut self, os: u64, id: &str, tab: u64) -> villa::Result<Changed> {
         let chat = self.team.chats.get(Place::Tab(tab));

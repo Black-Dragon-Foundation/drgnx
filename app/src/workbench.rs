@@ -62,6 +62,7 @@ pub fn declarations() -> Vec<Decl> {
         // each window has its own, in a tab ([`crate::clipboard`])
         Decl::PageKind {
             kind: crate::clipboard::act::PAGE.into(),
+            keyed: false,
             title: "Clipboard".into(),
             icon: "clipboard".into(),
             place: None,
@@ -71,6 +72,7 @@ pub fn declarations() -> Vec<Decl> {
         },
         Decl::PageKind {
             kind: crate::forget::PAGE.into(),
+            keyed: false,
             title: "Delete a text".into(),
             icon: "trash-2".into(),
             place: None,
@@ -80,12 +82,35 @@ pub fn declarations() -> Vec<Decl> {
         },
         Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
+            keyed: false,
             title: "History".into(),
             icon: "history".into(),
             place: None,
             selects: None,
             view: None,
             keeps: Keeps::State(kept::HISTORY),
+        },
+        // one for each agent
+        Decl::PageKind {
+            kind: crate::review::REVIEW.into(),
+            keyed: true,
+            title: "Review".into(),
+            icon: "git-branch".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::State(kept::REVIEW),
+        },
+        // one for each step, turn or session
+        Decl::PageKind {
+            kind: crate::review::CARD.into(),
+            keyed: true,
+            title: "Undo agent\u{2019}s work".into(),
+            icon: "rotate-ccw".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows what an undo would do at the moment when it opened."),
         },
     ]
 }
@@ -197,6 +222,8 @@ pub(crate) fn install_documents(
     docs.present::<crate::forget::ForgetRow>();
     docs.present::<crate::history::page::HistoryRow>();
     docs.present::<crate::pane::CompareRow>();
+    docs.present::<crate::review::FileRow>();
+    docs.present::<crate::review::TextRow>();
 }
 
 impl App {
@@ -386,6 +413,9 @@ impl App {
         if let Some(tab) = self.past_at(os) {
             return Some((TabId(tab), true));
         }
+        if let Some(tab) = self.review_at(os) {
+            return Some((TabId(tab), true));
+        }
         if let Some(tab) = self.talk_at(os) {
             return Some((TabId(tab), true));
         }
@@ -419,6 +449,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
+        }
+        if let Some(tab) = tab.filter(|t| self.reviews.has(t.0)) {
+            return self.keys_to_review(os, tab.0);
         }
         if let Some(tab) = tab.filter(|t| self.talk_tabs().contains(&t.0)) {
             return self.keys_to_talk(tab.0);
@@ -882,12 +915,14 @@ impl App {
                     tracing::debug!("a notice was not dismissed: {e}");
                     return Changed::Nothing;
                 }
+                self.undo_notice_gone(tidindi::NoticeId(notice));
                 let done = match action.as_str() {
                     "file.open-unsaved" => self.open_unsaved(os),
                     "file.open-changed" => self.open_changed(os),
                     "file.show-kept" => self.show_kept(os),
                     "places.forget-now" => Ok(self.forget_places(&action)),
                     "agent.next-needs-you" => self.agents_command(os, &action, None),
+                    a if a.starts_with(crate::review::SHOW) => Ok(self.show_undo(os, a)),
                     "window.close" => Ok(self.shell_act(os, WindowAct::Close)),
                     a => match a.strip_prefix(OPEN_PROJECT) {
                         Some(root) => {
@@ -989,6 +1024,7 @@ impl App {
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
+            i if crate::review::is_act(i) => self.review_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }

@@ -30,6 +30,8 @@ use crate::link::Msg;
 pub(crate) struct Press {
     pub seen: Option<AskKey>,
     pub held: bool,
+    /// What the reviews and the undo cards showed then ([`crate::review`]).
+    pub review: u64,
 }
 
 fn invalid(why: &str) -> villa::Error {
@@ -141,6 +143,10 @@ impl App {
             | "agent.open-file" => {
                 self.chat_act(os, id, arg.as_ref())?;
             }
+            "agent.review" | "agent.told" | "agent.untell" | "agent.undo-turn"
+            | "agent.show-undo" | "agent.take-back" | "review.undo-all" => {
+                self.undo_act(os, id, arg)?;
+            }
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
             "agent.copy-draft" => {
                 let words = self.team.drafts.lost.clone();
@@ -223,7 +229,7 @@ impl App {
 
     /// The agent that a command in window OS with the object ARG is about: the one of the conversation in a tab, or the
     /// one that is selected in the panel.
-    fn agent_of(&self, os: u64, arg: Option<&AnyObj>) -> villa::Result<AgentRow> {
+    pub(super) fn agent_of(&self, os: u64, arg: Option<&AnyObj>) -> villa::Result<AgentRow> {
         let place = self.chat_at(os, arg);
         if place == Place::Dock(os) {
             return self.picked_agent(os);
@@ -844,6 +850,17 @@ impl App {
 
     /// A click at AT in window OS that is on nothing of what stands over the panel closes that; whether it did.
     pub(crate) fn agents_click_outside(&mut self, os: u64, at: (Lp, Lp)) -> Option<Changed> {
+        // what the message tells goes with a click beside it, which does what it does
+        let tells = self.open_names(os);
+        let docs = self.docs.docs();
+        let hit = docs.hit(os, at);
+        let on = |tag: &String| {
+            let mut blocks = hit.iter().flat_map(|h| &h.blocks);
+            blocks.any(|b| docs.tag(*b) == Some(tag))
+        };
+        if !tells.is_empty() && !tells.iter().any(on) {
+            self.close_names(os);
+        }
         let docs = self.docs.docs();
         let hit = docs.hit(os, at);
         if hit.is_none() && self.docs.drawer_root(os).is_some() {
@@ -1092,6 +1109,43 @@ agent_command!(
     "agent.copy-draft",
     "Copy the message that was not sent",
     "Put the text of a message on the clipboard whose conversation is gone.",
+    KeyOnly
+);
+agent_command!(
+    "agent.review",
+    "Review the agent\u{2019}s changes",
+    "Open the review of what the selected agent changed: look at each file, and keep or undo each change.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 2, 5).short("Review its changes")
+);
+agent_command!(
+    "agent.undo-turn",
+    "Undo the turn",
+    "Open the card that shows what an undo of this turn does.",
+    KeyOnly
+);
+agent_command!(
+    "agent.show-undo",
+    "Show the undo of the turn",
+    "Open the card of the undo that the line of the turn names.",
+    KeyOnly
+);
+agent_command!(
+    "agent.take-back",
+    "Take the undo of the turn back",
+    "Put the text that the undo of this turn took away into the files again. When later changes stand on it, you are asked first.",
+    KeyOnly
+);
+agent_command!(
+    "agent.told",
+    "Show what the agent hears of the undo",
+    "Show the names of the files that the next message to the agent names.",
+    KeyOnly
+);
+agent_command!(
+    "agent.untell",
+    "Do not tell the agent of the undo",
+    "The next message to the agent does not say what you undid until now.",
     KeyOnly
 );
 agent_command!(

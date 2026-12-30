@@ -8,6 +8,7 @@ fn declare_is_idempotent_and_bumps_version() {
     let v0 = wb.version();
     let d = Decl::PageKind {
         kind: "x".into(),
+        keyed: false,
         title: "X".into(),
         icon: "box".into(),
         place: None,
@@ -22,6 +23,7 @@ fn declare_is_idempotent_and_bumps_version() {
     assert_eq!(wb.kinds().pages.len(), 1);
     let v3 = wb.declare(Decl::PageKind {
         kind: "x".into(),
+        keyed: false,
         title: "X2".into(),
         icon: "box".into(),
         place: None,

@@ -496,6 +496,28 @@ command = "forget.back"
 keys = "escape"
 when = "forget"
 
+# The review of an agent's changes: the change that its text stands on, and all files that need no look.
+[[bind]]
+command = "review.keep"
+keys = "enter"
+when = "reviewChange"
+
+[[bind]]
+command = "review.undo"
+keys = "delete"
+when = "reviewChange"
+
+[[bind]]
+command = "review.keep-all"
+keys = "ctrl+enter"
+when = "review"
+
+# The card that shows what an undo of an agent's work does.
+[[bind]]
+command = "undo.start"
+keys = "ctrl+enter"
+when = "undoCard"
+
 # The older changes of a file, or of the selected lines. The same keys again go to the next older one.
 [[bind]]
 command = "history.open"

@@ -101,6 +101,20 @@ pub mod size {
             n => DISC_WIDE + DISC_MORE * (n - 2) as f32,
         }
     }
+    /// The disc in the head of a page.
+    pub const BIG_DISC: f32 = 20.0;
+    pub const BIG_DISC_WIDE: f32 = 28.0;
+
+    /// The width of a disc in the head of a page with the letters SIGN.
+    pub fn big_disc(sign: &str) -> f32 {
+        match sign.chars().count() {
+            0 | 1 => BIG_DISC,
+            n => BIG_DISC_WIDE + DISC_MORE * (n - 2) as f32,
+        }
+    }
+    /// The bar of a box that is on in part, and the line that says how far something is.
+    pub const MARK_BAR: (f32, f32) = (8.0, 2.0);
+    pub const PROGRESS: f32 = 4.0;
     /// The number on an icon button: its height, how far it stands out of the corner, and the room at its sides.
     pub const BADGE: f32 = 14.0;
     pub const BADGE_OUT: f32 = 1.0;
@@ -912,6 +926,85 @@ impl Ui<'_> {
             ui.spacer();
         });
         b.gap(Lp(size::S2));
+        b
+    }
+
+    /// [`Ui::centred_state`] with a TITLE over the SENTENCE, and what to do (ACTIONS) under it.
+    pub fn centred_end(
+        &mut self,
+        icon: &'static str,
+        title: &str,
+        sentence: &str,
+        actions: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let (title, sentence) = (title.to_owned(), sentence.to_owned());
+        let mut b = self.column(move |ui| {
+            ui.spacer();
+            ui.row(move |ui| {
+                ui.spacer();
+                ui.icon(move |_| Icon(icon))
+                    .width(Lp(size::STATE_ICON))
+                    .height(Lp(size::STATE_ICON))
+                    .colour(Token::Subtle);
+                ui.spacer();
+            })
+            .pad(Pad {
+                bottom: size::TREE_PAD,
+                ..Pad::default()
+            });
+            for (words, style, colour) in [
+                (title, Style::State, Token::Fg),
+                (sentence, Style::Label, Token::Muted),
+            ] {
+                ui.row(move |ui| {
+                    ui.spacer();
+                    ui.label(&words)
+                        .style(style)
+                        .colour(colour)
+                        .role(crate::Role::Status)
+                        .cut();
+                    ui.spacer();
+                });
+            }
+            ui.row(move |ui| {
+                ui.spacer();
+                actions(ui);
+                ui.spacer();
+            })
+            .pad(Pad {
+                top: size::CHOICE_PAD,
+                ..Pad::default()
+            });
+            ui.spacer();
+        });
+        b.gap(Lp(size::S1))
+            .pad(Pad::xy(size::S4, 0.0))
+            .width(Size::Fill(1.0))
+            .height(Size::Fill(1.0));
+        b
+    }
+
+    /// How far something is: DONE of OF, as a line.
+    pub fn progress(&mut self, done: u32, of: u32) -> BlockRef<'_> {
+        let done = done.min(of);
+        let mut b = self.row(move |ui| {
+            if done > 0 {
+                ui.row(|_| {})
+                    .width(Size::Fill(done as f32))
+                    .height(Lp(size::PROGRESS))
+                    .fill(Token::Accent)
+                    .round(Token::RChip);
+            }
+            if of > done {
+                ui.row(|_| {}).width(Size::Fill((of - done) as f32));
+            }
+        });
+        b.height(Lp(size::PROGRESS))
+            .width(Size::Fill(1.0))
+            .fill(Token::Control)
+            .ring_current()
+            .round(Token::RChip)
+            .label(&format!("{done} of {of}"));
         b
     }
 

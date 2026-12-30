@@ -67,6 +67,7 @@ fn a_plain_app_docks_two_panels_with_no_editor_names() {
     }
     d.declare(Decl::PageKind {
         kind: s("board"),
+        keyed: false,
         title: s("Board"),
         icon: s("board"),
         place: Some(s("beta")),

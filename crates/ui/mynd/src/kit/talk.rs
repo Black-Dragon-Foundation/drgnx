@@ -127,14 +127,17 @@ impl Ui<'_> {
 
     /// The field of a talk: the text of the view V of words, which says HINT while it is empty, over the row that BAR puts.
     /// TAG names the text for its host, and NAME for an assistive technology. The box shows that the text has the keys.
+    /// OVER puts what goes with the message, over its text.
     pub fn composer(
         &mut self,
         v: Obj<ViewModel>,
         (name, hint, tag): (&str, &str, &str),
+        over: impl FnOnce(&mut Ui),
         bar: impl FnOnce(&mut Ui),
     ) -> BlockRef<'_> {
         let (name, hint, tag) = (name.to_owned(), hint.to_owned(), tag.to_owned());
         let mut b = self.column(move |ui| {
+            over(ui);
             ui.view(v)
                 .words(size::COMPOSER_ROWS)
                 .hint(&hint)
@@ -153,6 +156,70 @@ impl Ui<'_> {
             .ring(Token::BorderStrong)
             .focus_within()
             .round(Token::RBtn);
+        b
+    }
+
+    /// What the talk brought, over its field: F puts its words and its button.
+    pub fn result_line(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.row(f);
+        b.pad(Pad {
+            left: size::CHOICE_PAD,
+            top: 0.0,
+            right: size::S1,
+            bottom: 0.0,
+        })
+        .gap(Lp(size::S2))
+        .height(Lp(size::MENU_ROW))
+        .width(Size::Fill(1.0))
+        .centre()
+        .ring(Token::Border)
+        .round(Token::RBtn);
+        b
+    }
+
+    /// Something that goes with the message, over its text: an ICON and WORDS, which run CMD, and a cross that takes it
+    /// away with DROP, whose name is NAME. Both are about ARG.
+    pub fn goes_with(
+        &mut self,
+        (icon, words): (&'static str, &str),
+        cmd: &str,
+        (name, drop): (&str, &str),
+        arg: Option<AnyObj>,
+    ) -> BlockRef<'_> {
+        let words = words.to_owned();
+        let (cmd, name, drop) = (cmd.to_owned(), name.to_owned(), drop.to_owned());
+        let mut b = self.row(move |ui| {
+            ui.row(move |ui| {
+                ui.icon(move |_| Icon(icon))
+                    .width(Lp(size::CHEVRON))
+                    .colour(Token::Muted);
+                ui.label(&words)
+                    .style(Style::Small)
+                    .colour(Token::Muted)
+                    .cut();
+            })
+            .gap(Lp(size::CHIP_GAP))
+            .height(Lp(size::CHIP))
+            .centre()
+            .press(&cmd, arg);
+            ui.icon_button(Icon("x"), &name, &drop)
+                .press(&drop, arg)
+                .width(Lp(size::KEY))
+                .height(Lp(size::KEY))
+                .glyph(size::GIT_MARK);
+        });
+        b.pad(Pad {
+            left: size::NOTICE_PAD,
+            top: 0.0,
+            right: size::CHOICE_GAP,
+            bottom: 0.0,
+        })
+        .gap(Lp(size::S1))
+        .height(Lp(size::CHIP))
+        .centre()
+        .fill(Token::Control)
+        .ring_current()
+        .round(Token::RChip);
         b
     }
 

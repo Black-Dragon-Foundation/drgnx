@@ -19,7 +19,10 @@ All commands, in groups such as File, Edit and View, are in the card of the sear
 | a piece of the [Clipboard](clipboard.md) | paste, replace, copy, edit, name, pin, show where it is from, delete |
 | a step of the [history](history.md) | go back to it, take it out, compare |
 | the file's name at the head of its history | forget the history of the file |
-| an [agent](agents-panel.md), also at the head of its conversation in the panel or in a tab | read its conversation, stop, take over, give back, end |
+| an [agent](agents-panel.md), also at the head of its conversation in the panel or in a tab | read its conversation, stop, take over, give back, undo its work, end |
+| a step of a conversation that changed files | undo the step, its turn, or all work of the agent; copy it ([review](review.md)) |
+| a change in a [review](review.md) | keep it, undo it, take that back |
+| a file in the list of a review | show its changes, keep or undo the file, copy its path |
 | an earlier conversation, in the list or at its head | open it, go on with it, delete it |
 | the head of the list of agents, and of the earlier conversations | the earlier conversations; delete all of them |
 | the agent and the folder in "New agent" | the agents and the folders that you can choose |

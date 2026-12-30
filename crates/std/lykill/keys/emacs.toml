@@ -609,6 +609,28 @@ command = "forget.previous"
 keys = "C-p"
 when = "forget"
 
+# The review of an agent's changes: the change that its text stands on, and all files that need no look.
+[[bind]]
+command = "review.keep"
+keys = "RET"
+when = "reviewChange"
+
+[[bind]]
+command = "review.undo"
+keys = "delete"
+when = "reviewChange"
+
+[[bind]]
+command = "review.keep-all"
+keys = "C-RET"
+when = "review"
+
+# The card that shows what an undo of an agent's work does.
+[[bind]]
+command = "undo.start"
+keys = "C-RET"
+when = "undoCard"
+
 # An undo of the newest change in the region only.
 [[bind]]
 command = "edit.undo-in-selection"

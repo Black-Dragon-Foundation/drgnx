@@ -169,7 +169,13 @@ impl<'b> Bench<'b> {
             let told = self
                 .rt
                 .block_on(async { stund::timeout(left, woken(app)).await });
-            assert!(told.is_ok(), "never {what}: {:?}", words(&self.app, 1));
+            assert!(
+                told.is_ok(),
+                "never {what}: {:?} in {} with {:?}",
+                words(&self.app, 1),
+                self.app.window_text(1),
+                notices(&mut self.app)
+            );
             self.app.poll_hub(self.b).expect("what the link told");
         }
     }
@@ -238,7 +244,7 @@ impl<'b> Bench<'b> {
     }
 
     /// The pointer goes to AT in window 1, and the secondary button goes DOWN there or up.
-    fn right(&mut self, at: (f32, f32), down: bool) {
+    pub fn right(&mut self, at: (f32, f32), down: bool) {
         let ev = |state| PointerEv {
             x: f64::from(at.0),
             y: f64::from(at.1),

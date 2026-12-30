@@ -78,7 +78,10 @@ impl App {
             }
             _ => {}
         }
-        found.ring = self.ring_of(&found.on, &blocks);
+        found.ring = match &found.on {
+            Target::Did(..) | Target::Changed(_) => self.docs.docs().acts_at(os, at),
+            on => self.ring_of(on, &blocks),
+        };
         Some(found)
     }
 
@@ -135,6 +138,10 @@ impl App {
             let at = row.and_then(|b| docs.placed(b)).map(|p| p.rect);
             return of_row(Target::Kept(session), row, at);
         }
+        if let Some(((session, block), row)) = self.did_with_keys(os) {
+            let at = self.docs.docs().placed(row).map(|p| p.rect);
+            return of_row(Target::Did(session, block), Some(row), at);
+        }
         if let Some((on, button)) = self.talk_with_keys(os) {
             let docs = self.docs.docs();
             let button = button.and_then(|b| docs.placed(b)).map(|p| p.rect);
@@ -144,6 +151,9 @@ impl App {
         let rect = |b: Option<BlockId>| b.and_then(|b| docs.placed(b)).map(|p| p.rect);
         if let Some((tab, piece, row)) = self.piece_with_keys(os) {
             return of_row(Target::Piece(tab, piece), row, rect(row));
+        }
+        if let Some((on, row)) = self.changed_with_keys(os) {
+            return of_row(Target::Changed(on), row, rect(row));
         }
         if let Some((tab, step, row)) = self.step_with_keys(os) {
             return of_row(Target::Step(tab, step), row, rect(row));
@@ -223,6 +233,12 @@ impl App {
         }
         if let Some(session) = self.kept_at(os, object) {
             return Some(Target::Kept(session));
+        }
+        if let Some((session, block)) = self.did_at(os, object) {
+            return Some(Target::Did(session, block));
+        }
+        if let Some(on) = self.changed_at(os, object) {
+            return Some(Target::Changed(on));
         }
         if let Some((tab, piece)) = self.piece_at(os, object) {
             return Some(Target::Piece(tab, piece));

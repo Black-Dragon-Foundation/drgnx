@@ -3,7 +3,7 @@
 //! each SVG element of an icon, as the files have it.  Generated from the look's icon set; drawn by
 //! [`super::mask`] with stroke 1.6, round caps and joins.  `file-plus`, `filter` and `list` are the approved look's
 //! drawings of the same Lucide icons (ISC), added by hand in the same shapes; the others are as the files have them.
-//! `arrow-left` and `at-sign` came later, from the same files.
+//! `arrow-left`, `at-sign` and `circle-help` came later, from the same files.
 
 use super::Shape as S;
 
@@ -123,6 +123,14 @@ pub(super) const ICONS: &[(&str, &[S])] = &[
     (
         "circle-dot",
         &[S::Circle(12.0, 12.0, 1.0), S::Circle(12.0, 12.0, 10.0)],
+    ),
+    (
+        "circle-help",
+        &[
+            S::Circle(12.0, 12.0, 10.0),
+            S::Path("M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"),
+            S::Path("M12 17h.01"),
+        ],
     ),
     (
         "circle-x",

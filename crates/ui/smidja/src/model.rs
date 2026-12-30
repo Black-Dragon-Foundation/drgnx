@@ -84,19 +84,6 @@ pub enum Ref {
 }
 
 impl Ref {
-    /// The same thing shown: what reveal-if-open, singletons and layout restores match on (a file's `at`, a buffer's
-    /// name and a page's key are not part of it).
-    pub fn same(&self, other: &Ref) -> bool {
-        match (self, other) {
-            (Ref::File { path: a, .. }, Ref::File { path: b, .. }) => a == b,
-            (Ref::Buffer { id: a, .. }, Ref::Buffer { id: b, .. }) => a == b,
-            (Ref::Page { page_kind: a, .. }, Ref::Page { page_kind: b, .. }) => a == b,
-            (Ref::Session { id: a }, Ref::Session { id: b }) => a == b,
-            (Ref::Output { channel: a }, Ref::Output { channel: b }) => a == b,
-            _ => false,
-        }
-    }
-
     pub fn is_page(&self) -> bool {
         matches!(self, Ref::Page { .. })
     }
@@ -541,7 +528,7 @@ impl Draft {
     pub(crate) fn find_in_center(&self, wi: usize, r: &Ref) -> Option<TabId> {
         self.center_tabs(wi)
             .into_iter()
-            .find(|t| self.tabs[t].r.same(r))
+            .find(|t| self.kinds.same(&self.tabs[t].r, r))
     }
 
     pub(crate) fn default_title(&self, r: &Ref) -> String {

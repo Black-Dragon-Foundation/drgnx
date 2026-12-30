@@ -6,6 +6,8 @@
 //! All of it is written at the end of a turn ([`App::sync_chats`]). While a place does not show, it holds nothing in the hub
 //! and has no blocks; where the user read is kept.
 
+mod undo;
+
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -27,7 +29,7 @@ use smidja::{How, OpenOpts, Origin, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine};
 
 use super::earlier::Past;
-use super::list;
+use super::list::{self, CodeLine};
 use super::rows::{self, RowState};
 use super::select::Said;
 use super::steps::{self, Content, Within};
@@ -39,6 +41,9 @@ use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
 use crate::models::Keep;
+use crate::review;
+
+pub(crate) use undo::{WORKS, last_turn};
 
 /// The bytes of an output that are read at a time.
 const OUTPUT: u64 = 64 << 10;
@@ -138,6 +143,8 @@ struct LinesOf {
     works: bool,
     stopped: Option<bool>,
     name: String,
+    /// The answer with the turns.
+    turns: u64,
 }
 
 /// The conversation in one place.
@@ -172,6 +179,9 @@ pub(super) struct Chat {
     field_of: Option<(String, DocId)>,
     info: Info,
     info_of: Option<(String, u64, bool)>,
+    /// The names that the next message tells the agent show.
+    names_open: bool,
+    names: Vec<(u64, Obj<CodeLine>)>,
     pub drawn: TalkPage,
 }
 
@@ -181,6 +191,7 @@ pub(super) struct Chats {
     all: BTreeMap<Place, Chat>,
     cores: Vec<Core>,
     lines: Vec<Obj<TalkLine>>,
+    names: Vec<Obj<CodeLine>>,
     /// The last number of a field: another view in it has another one.
     field: u64,
     /// Quick open asks for a file for the message in this place.
@@ -228,6 +239,8 @@ fn blank_page() -> TalkPage {
         foot: String::new(),
         go_on: false,
         asks: String::new(),
+        changed: 0,
+        tell: Keep(None),
     }
 }
 
@@ -238,6 +251,7 @@ impl Chats {
         }
         Core {
             lines: e.list::<TalkLine>(),
+            names: e.list::<CodeLine>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
             field: Rc::default(),
         }
@@ -317,6 +331,8 @@ impl Chat {
             field_of: None,
             info: Info::default(),
             info_of: None,
+            names_open: false,
+            names: Vec::new(),
             drawn: blank_page(),
         }
     }
@@ -537,6 +553,7 @@ impl App {
             return;
         };
         self.leave(&mut c);
+        self.sync_names(&mut c);
         self.set_field(&mut c, None);
         self.write_talk(&mut c, Vec::new());
         let page = c.core.page;
@@ -591,6 +608,7 @@ impl App {
         c.opened.clear();
         c.asks.clear();
         c.opened_rev += 1;
+        c.names_open = false;
     }
 
     /// The hub is told METHOD with PARAMS; nothing depends on its answer.
@@ -735,7 +753,13 @@ impl App {
         if open && let Some(row) = &row {
             self.ask_info(place, c, row);
         }
-        let page = self.talk_page(place, c, open, row.as_ref());
+        let mut page = self.talk_page(place, c, open, row.as_ref());
+        if let Some(row) = row.as_ref().filter(|_| c.talk.is_some()) {
+            self.undo_of_page(c, row, &mut page);
+        }
+        // the names are of a line that shows
+        c.names_open &= page.tell.0.is_some();
+        self.sync_names(c);
         let page = self.sync_field(c, page, row.as_ref());
         if page != c.drawn {
             c.drawn = page.clone();
@@ -863,6 +887,8 @@ impl App {
                 _ => None,
             })
         });
+        let turns = review::Want::Turns(talk.session.clone());
+        let turns = self.reviews.feed.peek(&turns);
         let of = LinesOf {
             revision: talk.revision,
             generation: talk.generation,
@@ -871,6 +897,7 @@ impl App {
             works: row.is_some_and(|r| r.working),
             stopped,
             name: row.map_or_else(|| "The agent".to_owned(), |r| r.name.clone()),
+            turns: turns.revision,
         };
         let same = c.lines_of.as_ref() == Some(&of);
         if !same {
@@ -879,7 +906,11 @@ impl App {
                 return false;
             };
             let lines = if open {
-                steps::lines(talk, &c.opened, &of.name, of.works)
+                let mut lines = steps::lines(talk, &c.opened, &of.name, of.works);
+                if let Some(turns) = turns.turns() {
+                    undo::add_turns(&mut lines, talk, &turns.turns);
+                }
+                lines
             } else {
                 steps::last(talk, of.works, of.stopped)
             };
@@ -1693,6 +1724,11 @@ impl App {
         };
         let c = self.team.chats.get(place).filter(|_| plain)?;
         let held = self.team.press.as_ref().is_some_and(|p| p.held);
+        // the names go first, whatever part of the conversation has the keys
+        if key == Named::Escape && !ev.shift && c.names_open {
+            self.close_names(os);
+            return Some(self.all_dirty());
+        }
         if !self.has_field_keys(c) {
             return None;
         }

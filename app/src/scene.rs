@@ -18,6 +18,7 @@ mod made;
 mod many;
 mod menus;
 mod restore;
+mod review;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -66,7 +67,7 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub const SCENES: [(&str, &str); 478] = [
+pub static SCENES: [(&str, &str); 538] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -464,6 +465,66 @@ pub const SCENES: [(&str, &str); 478] = [
     ("agents-panelmenu-dark", "dark"),
     ("agents-strip-narrow-dark", "dark"),
     ("agents-drawer-narrow-dark", "dark"),
+    ("agents-turns-dark", "dark"),
+    ("agents-stepmenu-dark", "dark"),
+    ("agents-undomenu-dark", "dark"),
+    ("agents-undostates-dark", "dark"),
+    ("agents-tell-dark", "dark"),
+    ("agents-told-dark", "dark"),
+    ("review-all-dark", "dark"),
+    ("review-special-dark", "dark"),
+    ("review-private-dark", "dark"),
+    ("review-later-half-dark", "dark"),
+    ("review-certain-half-dark", "dark"),
+    ("review-works-half-dark", "dark"),
+    ("review-undone-half-dark", "dark"),
+    ("review-kept-half-dark", "dark"),
+    ("review-finished-half-dark", "dark"),
+    ("review-changed-half-dark", "dark"),
+    ("review-away-half-dark", "dark"),
+    ("review-both-half-dark", "dark"),
+    ("review-other-half-dark", "dark"),
+    ("review-askcertain-half-dark", "dark"),
+    ("review-askforgood-half-dark", "dark"),
+    ("review-menu-half-dark", "dark"),
+    ("review-nothing-half-dark", "dark"),
+    ("review-reads-half-dark", "dark"),
+    ("review-list-narrow-dark", "dark"),
+    ("review-text-narrow-dark", "dark"),
+    ("review-card-dark", "dark"),
+    ("review-cardmany-dark", "dark"),
+    ("review-cardchanged-dark", "dark"),
+    ("review-cardopen-dark", "dark"),
+    ("review-cardtwo-half-dark", "dark"),
+    ("review-cardlater-half-dark", "dark"),
+    ("review-cardunsaved-half-dark", "dark"),
+    ("review-cardone-half-dark", "dark"),
+    ("review-cardforgood-half-dark", "dark"),
+    ("review-cardbranch-half-dark", "dark"),
+    ("review-cardreasons-half-dark", "dark"),
+    ("review-cardnothing-half-dark", "dark"),
+    ("review-cardcrash-half-dark", "dark"),
+    ("review-notice-half-dark", "dark"),
+    ("review-cardruns-half-dark", "dark"),
+    ("review-cardstopped-half-dark", "dark"),
+    ("review-cardopenone-half-dark", "dark"),
+    ("review-carderror-half-dark", "dark"),
+    ("review-carddisk-half-dark", "dark"),
+    ("review-cardsecret-half-dark", "dark"),
+    ("review-cardcommands-half-dark", "dark"),
+    ("review-cardback-half-dark", "dark"),
+    ("review-card-narrow-dark", "dark"),
+    ("review-cardonelong-narrow-dark", "dark"),
+    ("review-cardcrash-narrow-dark", "dark"),
+    ("review-cardchanged-narrow-dark", "dark"),
+    ("review-cardruns-narrow-dark", "dark"),
+    ("review-cardtwowhy-narrow-dark", "dark"),
+    ("review-carddisk-narrow-dark", "dark"),
+    ("review-cardsecret-narrow-dark", "dark"),
+    ("review-cardbranch-narrow-dark", "dark"),
+    ("review-cardsome-narrow-dark", "dark"),
+    ("review-cardsomefile-narrow-dark", "dark"),
+    ("review-cardcommands-narrow-dark", "dark"),
     ("title-400-dark", "dark"),
     ("title-480-dark", "dark"),
     ("title-960-dark", "dark"),
@@ -580,6 +641,9 @@ fn size_of(name: &str) -> (i32, i32) {
     }
     if name.starts_with("restore") {
         return restore::SIZE;
+    }
+    if name.starts_with("review") {
+        return review::size_of(name);
     }
     let low = match name.split('-').next() {
         Some("title") => Some(480),
@@ -786,6 +850,7 @@ pub fn render(
         "menu",
         "card",
         "restore",
+        "review",
         "kit",
     ]
     .iter()
@@ -845,6 +910,9 @@ pub fn render(
     }
     if name.starts_with("restore") {
         restore::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("review") {
+        review::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

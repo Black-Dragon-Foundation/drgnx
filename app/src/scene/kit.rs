@@ -172,6 +172,7 @@ fn controls(ui: &mut Ui) {
             for on in [false, true] {
                 ui.check_box(on, "Delete this one", "kit.check", None);
             }
+            ui.part_box("Some are chosen", "kit.check", None);
             for (name, colour) in [("Claude", T::A2), ("gemini", T::A3), ("an agent", T::A4)] {
                 ui.initial(name, colour);
             }
@@ -262,6 +263,7 @@ fn states(ui: &mut Ui) {
             let mark = crate::agents::mark(sign, number);
             ui.disc(&mark, crate::agents::identity(sign, number));
         }
+        ui.big_disc("C", T::A1);
         ui.icon_button(mynd::Icon("bot"), "Agents, 3 need you", "kit.again")
             .width(kvardi::Lp(size::NARROW_BUTTON))
             .height(kvardi::Lp(size::NARROW_BUTTON))
@@ -295,6 +297,8 @@ fn states(ui: &mut Ui) {
         )
         .width(Size::Fill(1.0));
     }
+    ui.section_title("How far something is");
+    ui.progress(18, 30);
     ui.section_title("A question, and what a program said");
     ui.ask_box(|ui| {
         ui.label("May this be done?").style(Style::LabelStrong);

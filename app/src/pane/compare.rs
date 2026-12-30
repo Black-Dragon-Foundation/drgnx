@@ -136,7 +136,7 @@ fn line(ui: &mut mynd::Ui, it: Obj<CompareRow>, kind: u64) {
 }
 
 /// A line as a row shows it: no line end, a tab as the room to its next stop, and no more than a pane can show.
-fn shown(line: &str) -> String {
+pub(crate) fn shown(line: &str) -> String {
     let line = line.strip_suffix('\n').unwrap_or(line);
     let line = line.strip_suffix('\r').unwrap_or(line);
     let mut out = String::new();

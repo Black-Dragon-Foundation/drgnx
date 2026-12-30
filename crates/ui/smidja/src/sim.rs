@@ -136,10 +136,10 @@ fn rand_ref(wb: &Draft, rng: &mut Rng) -> Ref {
         }
         3 => {
             let kinds: Vec<String> = wb.kinds.pages.iter().map(|p| p.kind.clone()).collect();
-            Ref::Page {
-                page_kind: rng.pick(&kinds).unwrap_or_else(|| "none".to_string()),
-                key: None,
-            }
+            let page_kind = rng.pick(&kinds).unwrap_or_else(|| "none".to_string());
+            let keyed = wb.kinds.page(&page_kind).is_some_and(|p| p.keyed);
+            let key = keyed.then(|| format!("k{}", rng.below(3)));
+            Ref::Page { page_kind, key }
         }
         4 => Ref::Session {
             id: format!("s{}", rng.below(3)),
