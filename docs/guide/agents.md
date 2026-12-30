@@ -119,7 +119,7 @@ changed entry as drift.
 | `session-start` | when the session starts | joins the hook session to the agent's bridge (`agents/hook-session`), has the hub open the search project of its folder (with no wait), and prints the memory brief into the agent's context (see [memory](memory.md)) |
 | `prompt` | when the user sends a prompt | prints what memory recalls for it |
 | `pre-compact` | before the agent compacts | records the transcript's end as the next recap's boundary |
-| `pre-mcp` | before a call of a drgnx tool | counts the call for `hook stats`; it judges nothing and asks the hub nothing |
+| `pre-mcp` | before a call of a drgnx tool | counts the call for `hook stats` and tells the hub which agent makes it (`agents/hook-call`); it judges nothing, prints nothing and waits at most 100 milliseconds for the hub (`agents setup` also sets `timeout: 1` on the entry) |
 
 **A hook refuses only when the named call can answer.** Before a refusal that names a call of the hub, the hook asks the
 hub (`agents/can-answer`) about these files. For an edit, the answer is yes when the agent's `change` and `tx commit`
@@ -256,6 +256,12 @@ of the one before. `drgnx agents hook stats
 - for each drgnx tool and op, the calls and the errors. The outside agent's bridge writes them to
   `<state>/hub/agents-bridge.jsonl`, with the names only: no argument and no text. A session inside the hub is not
   counted there.
+- for the calls of agents outside drgnx, how many the hub joined to their agent (`joined`), and why it did not join the
+  others (`no-number`, `no-mark`, `no-hooks`, `late`, `type-mismatch`); what became of the marks the hook sent; and the
+  time the hook added to a call (median, 95 % and most).
+- whether the records of those agents are sound, as the running hub reads them then (no name at two ids, no id with two
+  live processes, no helper with two ids); with no hub they are not checked. A helper's task claim links to the record
+  of its main agent.
 
 The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
 plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.

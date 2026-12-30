@@ -389,6 +389,40 @@ fn tabs_have_a_most_width_and_share_a_row_that_is_too_narrow() {
     .unwrap();
 }
 
+#[test]
+fn a_text_with_a_most_width_breaks_at_the_row_that_is_narrower() {
+    const WORDS: &str =
+        "If the file comes back, it opens here at the same place, and nothing of it is lost.";
+    saman::entry(|b| {
+        let words_at = |wide: f32| {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            docs.register("page", |ui, _| {
+                ui.row(|ui| {
+                    ui.column(|ui| {
+                        ui.label(WORDS).wrap();
+                    })
+                    .at_most(Lp(260.0));
+                });
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "page", Args::new(), at(wide, 300.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let boxes = docs.boxes(docs.root(i).expect("a root"));
+            let words = boxes.iter().find(|x| x.text == WORDS);
+            words.expect("the words").rect
+        };
+        let (wide, thin) = (words_at(1000.0), words_at(120.0));
+        assert!(wide.w.0 <= 260.01, "{wide:?}");
+        assert!(thin.w.0 <= 120.01, "{thin:?}");
+        assert!(thin.h.0 > wide.h.0, "more lines: {thin:?} {wide:?}");
+    })
+    .unwrap();
+}
+
 // Proves: the field of a row stands in its middle while there is room, and in a narrow row the parts at the end stay in it,
 // the one that may go is gone, the name is cut, and the field holds what its width has room for.
 #[test]

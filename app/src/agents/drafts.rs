@@ -51,6 +51,8 @@ struct Draft {
     doc: Option<DocId>,
     /// Its journal is read.
     reads: bool,
+    /// It had a text when the editor ended: until its journal is read, it counts as one that has.
+    kept: bool,
     sending: Option<Sending>,
     early: Vec<Early>,
 }
@@ -72,6 +74,11 @@ impl Drafts {
     pub(super) fn doc(&self, session: &str) -> Option<DocId> {
         self.all.get(session)?.doc
     }
+}
+
+/// The id of the document of the draft for SESSION.
+fn id_of(session: &str) -> DocId {
+    skra::doc_id_of(Path::new(&format!("agents-draft/{session}")))
 }
 
 /// The document of the draft ID with its text of before, from its journal under ROOT; and the journal that could not be
@@ -126,7 +133,7 @@ impl App {
         if draft.doc.is_some() || draft.reads {
             return draft.doc;
         }
-        let id = skra::doc_id_of(Path::new(&format!("agents-draft/{session}")));
+        let id = id_of(session);
         let Some(files) = self.unsaved.journals.as_deref() else {
             // an app that keeps no text
             let doc = self.docs.documents().open_text(Document::untitled(id));
@@ -169,6 +176,31 @@ impl App {
         draft.doc = Some(self.docs.documents().open_text(doc));
         if let Some(u) = unread {
             self.notices.post(crate::unsaved::unread(&u));
+        }
+    }
+
+    /// The document of each message that is not sent, by its session. The text of the form "New agent" is no message to one.
+    pub(super) fn drafts_kept(&self) -> Vec<(String, DocId)> {
+        let docs = self.docs.docs();
+        let has = |d: &Draft| match d.doc {
+            Some(doc) => docs
+                .text_doc(doc, |d| d.buffer().len_chars() > 0)
+                .unwrap_or(false),
+            None => d.kept,
+        };
+        let all = self.team.drafts.all.iter();
+        all.filter(|(session, d)| !session.starts_with(NEW) && has(d))
+            .map(|(session, _)| (session.clone(), id_of(session)))
+            .collect()
+    }
+
+    /// The messages DRAFTS were not sent when the editor ended: they are read now, so one whose agent is gone is not lost
+    /// without a word ([`App::end_drafts`]).
+    pub(super) fn drafts_back(&mut self, drafts: &[(String, DocId)]) {
+        for (session, _) in drafts {
+            let draft = self.team.drafts.all.entry(session.clone()).or_default();
+            draft.kept = true;
+            self.draft_doc(session);
         }
     }
 
@@ -341,7 +373,7 @@ impl App {
             return;
         };
         let root = runstav::paths::draft_journals_by(files);
-        let id = skra::doc_id_of(Path::new(&format!("agents-draft/{session}")));
+        let id = id_of(session);
         self.work_then(
             "app:agents-draft-end",
             move |b| {

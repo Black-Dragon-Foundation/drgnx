@@ -212,7 +212,7 @@ impl Starts {
         let more: Vec<String> = p.model.iter().cloned().chain(default).collect();
         Chosen {
             sign: p.sign.clone(),
-            number: colour(&p.sign),
+            number: 1,
             words: self.name(p),
             more: more.join(" \u{b7} "),
         }
@@ -248,18 +248,6 @@ impl Starts {
             }
             _ => Vec::new(),
         }
-    }
-}
-
-/// The colour of an agent with no number yet, by its letters: each known one keeps its own.
-pub(super) fn colour(sign: &str) -> u32 {
-    match sign {
-        "A" => 1,
-        "C" => 2,
-        "K" => 3,
-        "X" => 4,
-        "O" => 5,
-        _ => 6,
     }
 }
 
@@ -426,7 +414,7 @@ fn chooser(
                     c.words.as_str()
                 }
                 Some(c) => {
-                    ui.disc(&c.sign, super::identity(c.number));
+                    ui.disc(&c.sign, super::identity(&c.sign, c.number));
                     c.words.as_str()
                 }
                 None => "",

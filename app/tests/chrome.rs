@@ -13,7 +13,7 @@ use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerKind};
 use glitnir::prim::Prim;
 use skel::event::{ConfigureEv, Record, ShellEvent};
-use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
+use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis};
 
 pub(crate) const W: u64 = 7;
 const SEARCH: &str = "Search files and commands";
@@ -575,45 +575,6 @@ fn the_dock_with_a_view_in_it_is_resized_by_its_divider() {
         next_frame(b, &mut app);
         let now = app.cards(W)[0];
         assert!(now.w.0 > left.w.0 + 40.0, "{} then {}", left.w.0, now.w.0);
-    })
-    .unwrap();
-}
-/// A layout saved as text comes back through the one writer (an intent): the groups are the ones that were saved.
-#[test]
-fn a_persisted_layout_restores_through_the_one_writer() {
-    saman::entry(|b| {
-        let mut app = shown(b, (1440, 900));
-        let _dir = open_project(b, &mut app);
-        open(&mut app, "a.rs", How::Pin);
-        open(&mut app, "b.rs", How::Pin);
-        let g = app.group_ids(W)[0];
-        app.intent(W, |d, _| d.split(g, Side::Right, Origin::User))
-            .unwrap();
-        let saved = {
-            let m = app.models();
-            m.workbench.snapshot(m.engine).read().save(None)
-        };
-        assert!(saved.starts_with(smidja::persist::HEADER), "{saved}");
-        let groups = app.group_ids(W).len();
-        assert_eq!(groups, 2);
-        // a new editor reads the text
-        let mut other = shown(b, (1440, 900));
-        let _other_dir = open_project(b, &mut other);
-        assert_eq!(other.group_ids(W).len(), 1);
-        other
-            .intent(W, |d, _| {
-                d.restore_begin(load(&saved)?)?;
-                d.restore_tick();
-                Ok(())
-            })
-            .expect("the restore");
-        assert_eq!(other.group_ids(W).len(), groups);
-        next_frame(b, &mut other);
-        assert_eq!(
-            other.cards(W).len(),
-            4,
-            "the cards follow the restored groups"
-        );
     })
     .unwrap();
 }

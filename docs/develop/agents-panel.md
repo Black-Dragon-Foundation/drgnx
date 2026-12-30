@@ -179,6 +179,15 @@ blocks round the place where the user reads are held; a page is asked for when t
 blocks far from the view go. The view keeps the line at its top edge where it is when text comes, at any end. At the end of
 the conversation it follows the new text.
 
+**After a restart** a conversation is at the same line. The store has the number of the line at its top and the pixels over it
+(`Stand::kept`), never a text: for the panel one for each agent in the list, for a tab its own. The hub counts the blocks again
+when no view held the conversation, and the same conversation gives the same count, so the number holds without its epoch
+(`Talk::resume`). The panel opens with its list. The store also names the drafts that have a text; they are read at the start,
+and the notice of a draft without an agent comes then.
+
+**The colour of an agent** comes from `agents::identity`: each known program starts at a colour of its own, and its number counts
+up from there.
+
 **A draft** is a document, one for each session, with the id of `agents-draft/SESSION`. So it has the undo, the cursors and
 the journal of any other unsaved text, and two windows write in the same text. Its journal is in the folder `drafts` beside
 the journals of files, so no list of unsaved files names it. When the agent's row goes, the draft is closed, its journal
@@ -204,7 +213,7 @@ are the user's: an agent's call is refused. A delete sends the number that the q
 number is another one now.
 
 **The guide's pages** (`app/src/guide.rs`) are the files of `docs/guide`, which the build takes in. A page has a tab of its own
-(`Ref::Buffer` with the id `guide:NAME`), so the tab comes back after a restart. Its document is read only with the reason
+(`Ref::Buffer` with the id `guide:NAME`). After a restart the tab comes back at the top of the page that this editor has. Its document is read only with the reason
 `ReadOnlyWhy::Guide`. A page of an agent names the headings that the links go to, and a test looks for them.
 
 **A message is sent once.** Its request id is made from the session, the version of the draft and the text. When the

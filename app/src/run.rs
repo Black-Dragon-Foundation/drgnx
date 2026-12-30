@@ -2,10 +2,11 @@
 //! thread ([`Raster`]), presents the pictures the raster composed, and otherwise sleeps on the shell's and the raster's
 //! wake descriptors. There is no timer: with nothing changing, it never wakes.
 //!
-//! The first frame is drawn before anything else is waited on (no hub, no file, no font beyond the UI's). A frame is
-//! presented only whole: the app commits it complete, and its root layer's buffer changes in one `Window::commit`. A
-//! window waits for its frame callback only when that commit asked for one. The callback is what frees it: the shell's
-//! pacer says `FRAME_READY` then. Presentation feedback is statistics only.
+//! The first frame is drawn before anything else is waited on: no hub, no font beyond the UI's, and one file, the remembered
+//! places ([`crate::restore`]), which say the size of the window and its tabs. A frame is presented only whole: the app
+//! commits it complete, and its root layer's buffer changes in one `Window::commit`. A window waits for its frame callback
+//! only when that commit asked for one. The callback is what frees it: the shell's pacer says `FRAME_READY` then.
+//! Presentation feedback is statistics only.
 
 use crate::args::Args;
 use crate::chooser::Request;
@@ -30,7 +31,7 @@ use std::process::ExitCode;
 
 /// The size a window takes until the compositor gives it one (logical pixels): the approved look's. The shell keeps it
 /// inside the compositor's bounds.
-const DEFAULT_SIZE: (i32, i32) = (1440, 900);
+pub(crate) const DEFAULT_SIZE: (i32, i32) = (1440, 900);
 
 /// Run the editor: open the window, draw its first frame, then follow events until the last window closes.
 pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
@@ -49,6 +50,16 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let _log = annall::init(b, annall::LogConfig::default())?;
     // a detached editor has no terminal: a panic stays in the log
     annall::log_panics();
+    // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
+    let env = stig::Env::process().with_profile(stig::profile());
+    // one editor runs for each profile: a second start gives its path to it, and ends here
+    let mut first = match crate::single::start(b, &env, &args)? {
+        crate::single::Start::First(first) => first,
+        crate::single::Start::Second(second) => {
+            say_open(&mut { args.announce_window }, args.detach_output);
+            return second.finish();
+        }
+    };
     trace(Trace::ProcessStart);
     let fill = mot::Theme::builtin()
         .first()
@@ -61,8 +72,6 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let mut shell = Native::new(shell);
     // the hub link dials in the background: the first frame waits for nothing of it
     let pool = std::sync::Arc::new(saman::Executor::new(2)?);
-    // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
-    let env = stig::Env::process().with_profile(stig::profile());
     let hub = start_step("the hub link", || {
         let opts = hub_opts(b, args.no_ensure);
         Ok(erindi::Hub::open(b, &env, opts, &pool.handle()))
@@ -87,25 +96,28 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     app.watch_hub_version(own.as_deref());
     // no modal yet: a question is answered with its default (`index.delete` keeps the index) until the UI presents one
     app.set_ask(spurn::Ask::headless(pool.clone()));
+    // there is no window yet, so this may wait for the disk of the state folder and of the path that was named; it waits for
+    // nothing of the hub, and reads no file of a tab
+    let start = start_step("the places", || {
+        let dir = crate::single::folder(&runstav::paths::state_dir(&env));
+        app.start_places(b, &dir, args.path.as_deref())
+    })?;
     start_step("the grammars", || app.load_grammars(&env))?;
-    if let Some(path) = &args.path {
-        // opening is local: it waits for nothing of the hub. There is no window yet, so it may wait for the disk
-        start_step("the path", || app.open_now(b, path))?;
-    }
-    let title = app.title();
+    let size = start.size;
     let id = start_step("the window", || {
         shell.window(&WindowDesc {
-            w: DEFAULT_SIZE.0,
-            h: DEFAULT_SIZE.1,
-            title,
+            w: size.0,
+            h: size.1,
+            title: start.title,
             app_id: "drgnx".into(),
-            flags: 0,
+            flags: start.flags,
         })
     })?;
     // a window's scale is 1 until the compositor says otherwise
     let scale = shell.backend().window_scale(id).unwrap_or(120);
-    app.add_window(id, DEFAULT_SIZE, scale);
-    start_step("the named file", || app.open_named_file(id))?;
+    app.add_window(id, size, scale);
+    start_step("the named path", || app.begin_places(id))?;
+    app.take_calls_of(&mut first)?;
     shell
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?
@@ -228,6 +240,8 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Err(e) = app.keep_unsaved(b) {
         annall::log_error(&e);
     }
+    app.end_places(b);
+    app.end_calls();
     app.end_pieces(b);
     app.end_history(b);
     raster.end();
@@ -243,7 +257,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
 
 /// Say on stdout, once (ANNOUNCE), that the window is open: `drgnx` waits for this line to let the terminal go. With
 /// DETACH, leave its pipes then: what starts from here on must not inherit a pipe that it closed.
-fn say_open(announce: &mut bool, detach: bool) {
+pub(crate) fn say_open(announce: &mut bool, detach: bool) {
     if !std::mem::take(announce) {
         return;
     }
@@ -417,6 +431,7 @@ impl Desktop for ShellDesk<'_> {
             }
             WindowAct::Uncopy if ours => backend.selection_disown(clipboard),
             WindowAct::Uncopy => Ok(()),
+            WindowAct::Activate(token) => backend.window_activate(window, token.as_deref()),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }

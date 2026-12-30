@@ -36,6 +36,14 @@ pub(crate) struct Page {
 }
 
 impl Page {
+    /// What its tab shows.
+    pub(crate) fn tab(&self) -> Ref {
+        Ref::Buffer {
+            id: self.id.to_owned(),
+            name: format!("Guide: {} (read only)", self.name),
+        }
+    }
+
     /// The line of the part HELP of it (from 0); the first one when the page has no such part.
     fn line(&self, help: Help) -> usize {
         let heading = match help {
@@ -125,10 +133,7 @@ impl App {
         page: &'static Page,
         help: Help,
     ) -> villa::Result<()> {
-        let of = Ref::Buffer {
-            id: page.id.to_owned(),
-            name: format!("Guide: {} (read only)", page.name),
-        };
+        let of = page.tab();
         let opened = self.intent(os, |d, w| {
             d.open(w, of, How::Pin, OpenOpts::default(), Origin::User)
         });

@@ -1,0 +1,16 @@
+{"scenario": "workbench/hook-call-with-no-live-bridge-is-dropped", "requires": ["v1"], "doc": "agents/hook-call is the agent hook's mark of the drgnx call that one agent is about to make. With no live bridge of that kind among the hook's ancestors it answers no bridge and keeps nothing; an empty or longer-than-8 chain of ancestors and an empty call number are invalid-params at their keys."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [1, 2], "session": "s1", "tool_use_id": "toolu_1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"bridge": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [1], "session": "s1", "agent_id": "a1", "agent_type": "builder", "tool_use_id": "toolu_2"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"bridge": "$absent"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [], "session": "s1", "tool_use_id": "toolu_3"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "pids"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [1, 2, 3, 4, 5, 6, 7, 8, 9], "session": "s1", "tool_use_id": "toolu_4"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "pids"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/id-check", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"faults": []}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [1], "session": "s1", "tool_use_id": ""}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params", "path": "tool_use_id"}}}

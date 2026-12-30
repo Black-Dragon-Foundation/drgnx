@@ -142,6 +142,27 @@ fn claude_gets_its_servers_hook_skills_and_block_and_keeps_the_users_own() {
             format!("{BIN} agents hook pre-edit --kind claude --project {proj}"),
         ]
     );
+    // the hook that every drgnx call waits for is ended by the CLI after a second; no other hook has a limit
+    let limits: Vec<(String, Value)> = st["hooks"]["PreToolUse"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|e| e["hooks"].as_array().cloned().unwrap_or_default())
+        .filter(|h| !h["timeout"].is_null())
+        .map(|h| {
+            (
+                h["command"].as_str().unwrap_or("").to_owned(),
+                h["timeout"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        limits,
+        [(
+            format!("{BIN} agents hook pre-mcp --kind claude --project {proj}"),
+            json!(1)
+        )]
+    );
     // every other event has its entry, with the matcher of the tools it judges
     let entry = |agent_event: &str, event: &str| -> (Value, String) {
         let list = st["hooks"][agent_event].as_array().unwrap();

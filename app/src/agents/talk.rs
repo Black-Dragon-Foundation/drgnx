@@ -261,7 +261,7 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
                     ui.icon_button(Icon("arrow-left"), "Back to the agents", "agent.back");
                 }
                 if !who.sign.is_empty() {
-                    ui.disc(&who.sign, super::identity(who.number));
+                    ui.disc(&who.sign, super::identity(&who.sign, who.number));
                 }
                 ui.label(&who.name).style(Style::Strong).share(0.45);
                 let beside = if dock { &who.task } else { &who.state };

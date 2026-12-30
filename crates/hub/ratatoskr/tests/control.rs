@@ -333,6 +333,169 @@ fn hub_status_answers_while_every_worker_is_blocked() {
     .unwrap();
 }
 
+/// An outside agent of the kind `claude` with a hub: this process is the agent, so its bridge and its hooks are children
+/// of it.
+struct Agent {
+    root: Root,
+    proj: PathBuf,
+    hub: Hub,
+    bridge: Bridge,
+}
+
+impl Agent {
+    fn start(b: &saman::Blocking) -> Agent {
+        let root = Root::new(b);
+        let proj = root.dir.path().join("h/proj");
+        eitri::fs::create_dir_all(b, &proj).unwrap();
+        let init = Command::new("git")
+            .arg("-C")
+            .arg(&proj)
+            .args(["init", "-q"])
+            .status(b)
+            .unwrap();
+        assert!(init.success());
+        let mut hub = Hub::start(b, &root, 1);
+        hub.wait_ready(b, &root.socket(b));
+        let mut bridge = Bridge::start_as(b, &root, &proj, "claude");
+        bridge.handshake(b);
+        Agent {
+            root,
+            proj,
+            hub,
+            bridge,
+        }
+    }
+
+    /// One run of the hook `pre-mcp` for the call NUMBER (none: a CLI that numbers no call, so nothing is sent): how
+    /// long the process took.
+    fn hook(&self, b: &saman::Blocking, number: Option<&str>) -> Duration {
+        let mut input =
+            json!({"session_id": "s1", "cwd": self.proj, "tool_name": "mcp__drgnx__work"});
+        if let Some(number) = number {
+            input["tool_use_id"] = json!(number);
+        }
+        let input_file = self.root.dir.path().join("t/hook-input.json");
+        eitri::fs::write(b, &input_file, input.to_string()).unwrap();
+        let stdin = Io::file(eitri::fs::open(b, &input_file).unwrap());
+        let asked = stund::real::instant();
+        let child = Command::new(BIN)
+            .args(["agents", "hook", "pre-mcp", "--project"])
+            .arg(&self.proj)
+            .env_clear()
+            .envs(self.root.vars())
+            .spawn(b, stdin, Io::Pipe, Io::Null)
+            .unwrap();
+        let out = child.wait_with_output().unwrap();
+        let took = asked.elapsed();
+        assert_eq!(out.status.code(), Some(0));
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "");
+        took
+    }
+
+    /// The call `work op=agents` with NUMBER in its `_meta`, as the CLI sends it: the answer's text.
+    fn call(&mut self, b: &saman::Blocking, id: u64, number: &str) -> String {
+        self.bridge
+            .send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "work", "arguments": {"op": "agents"},
+                "_meta": {"claudecode/toolUseId": number}}}));
+        tool_text(
+            &self
+                .bridge
+                .answer_in_time(b, (&self.hub, &self.root), id, FAILED_AFTER),
+        )
+    }
+
+    fn lines(&self, b: &saman::Blocking, file: &str) -> Vec<Value> {
+        eitri::fs::read_to_string(b, self.root.dir.path().join("s/drgnx/hub").join(file))
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    }
+}
+
+/// The whole way of one agent's calls: its bridge, the hook that marks each call by its number, and the call with that
+/// number in its `_meta`. The hub joins each mark it got to its call and gives the agent a record.
+#[test]
+fn the_hook_and_the_bridge_join_a_call_to_its_agent() {
+    saman::entry(|b| {
+        let mut agent = Agent::start(b);
+        let mut listed = String::new();
+        for i in 0..40u64 {
+            let number = format!("toolu_{i}");
+            agent.hook(b, Some(&number));
+            listed = agent.call(b, 10 + i, &number);
+        }
+        let hooked = agent.lines(b, "agents-hook.jsonl");
+        let sent = hooked.iter().filter(|l| l["mark"] == "sent").count();
+        let joined = agent
+            .lines(b, "agents-marks.jsonl")
+            .iter()
+            .filter(|l| l["what"] == "joined")
+            .count();
+        assert!(
+            sent > 0 && joined >= sent,
+            "sent {sent}, joined {joined}: {hooked:?}"
+        );
+        assert!(listed.contains("Claude 1"), "{listed}");
+        agent.hub.end(b);
+    })
+    .unwrap();
+}
+
+/// What the mark adds to the hook's run: the hook with no number (it sends nothing, as before there were marks) against
+/// the hook with one, in alternate order.
+#[test]
+#[ignore = "timing: the_hook_adds_little_to_a_drgnx_call"]
+fn the_hook_adds_little_to_a_drgnx_call() {
+    saman::entry(|b| {
+        const PAIRS: u64 = 200;
+        let mut agent = Agent::start(b);
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for i in 0..PAIRS + 5 {
+            let number = format!("toolu_{i}");
+            let (old, new) = if i % 2 == 0 {
+                let old = agent.hook(b, None);
+                (old, agent.hook(b, Some(&number)))
+            } else {
+                let new = agent.hook(b, Some(&number));
+                (agent.hook(b, None), new)
+            };
+            agent.call(b, 10 + i, &number);
+            // the first ones warm the file cache
+            if i >= 5 {
+                before.push(old);
+                after.push(new);
+            }
+        }
+        let hooked = agent.lines(b, "agents-hook.jsonl");
+        let sent = hooked.iter().filter(|l| l["mark"] == "sent").count() as u64;
+        let mut send: Vec<u64> = hooked
+            .iter()
+            .filter_map(|l| l["mark_us"].as_u64())
+            .collect();
+        agent.hub.end(b);
+        before.sort();
+        after.sort();
+        send.sort();
+        let at = |all: &[Duration], percent: usize| all[all.len() * percent / 100];
+        annall::out_line(&format!(
+            "MEASURE hook of a drgnx call, {PAIRS} pairs: before median {:?} 95% {:?}; after median {:?} 95% {:?}; the send alone median {} us 95% {} us max {} us; sent {sent}",
+            at(&before, 50),
+            at(&before, 95),
+            at(&after, 50),
+            at(&after, 95),
+            send[send.len() / 2],
+            send[send.len() * 95 / 100],
+            send[send.len() - 1],
+        ));
+        assert!(sent >= PAIRS, "{sent} of {PAIRS} marks reached the hub");
+        assert!(at(&after, 50) <= at(&before, 50) + Duration::from_millis(5));
+        assert!(at(&after, 95) <= at(&before, 95) + Duration::from_millis(20));
+    })
+    .unwrap();
+}
+
 #[test]
 fn hub_stacks_returns_a_dump_path_during_a_stall() {
     saman::entry(|b| {

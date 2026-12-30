@@ -6,6 +6,17 @@ use serde_json::{Value, json};
 
 use super::*;
 
+#[test]
+fn the_first_agents_of_the_known_programs_have_five_colours() {
+    let signs = ["C", "X", "A", "O", "K"];
+    let colours: Vec<_> = signs.map(|s| crate::agents::identity(s, 1)).into();
+    for (i, colour) in colours.iter().enumerate() {
+        assert!(!colours[..i].contains(colour), "{}", signs[i]);
+    }
+    let second = crate::agents::identity("C", 2);
+    assert_ne!(second, colours[0]);
+}
+
 fn made(id: &str, more: Value) -> AgentRow {
     super::made(id, more).expect("a row of the hub")
 }

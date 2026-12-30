@@ -7,7 +7,7 @@
 //! and has no blocks; where the user read is kept.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use runstav::methods::agents::{ToolOutput, Transcript};
 use runstav::methods::files::Privacy;
 use serde_json::{Value, json};
 use skra::DocId;
+use skra::places::{self, Kept};
 use smidja::{How, OpenOpts, Origin, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine};
 
@@ -66,9 +67,27 @@ impl Place {
 /// Where the user reads: the line at the top, and its place in the list.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Stand {
-    epoch: u64,
+    /// None: an earlier run of the editor kept it ([`Talk::resume`]).
+    epoch: Option<u64>,
     number: u64,
     offset: Lp,
+}
+
+impl Stand {
+    /// As the store has it: two numbers.
+    fn kept(self) -> String {
+        format!("{}:{}", self.number, self.offset.0)
+    }
+
+    fn of_kept(text: &str) -> Option<Stand> {
+        let (number, offset) = text.split_once(':')?;
+        let offset: f32 = offset.parse().ok()?;
+        offset.is_finite().then_some(Stand {
+            epoch: None,
+            number: number.parse().ok()?,
+            offset: Lp(offset),
+        })
+    }
 }
 
 /// What the hub says of the session itself.
@@ -330,6 +349,13 @@ impl Chat {
         self.talk.as_ref().map(|t| t.session.as_str())
     }
 
+    /// Its conversations had TOPS when it was left.
+    fn put_tops(&mut self, tops: &[(String, String)]) {
+        let tops = tops.iter();
+        self.places
+            .extend(tops.filter_map(|(s, top)| Some((s.clone(), Stand::of_kept(top)?))));
+    }
+
     /// Where the user reads is kept for the next time.
     fn keep_stand(&mut self) {
         let Some(session) = self.now().map(str::to_owned) else {
@@ -418,7 +444,66 @@ impl App {
         talk::install(self.docs.documents(), name, &place.name(), &core);
         let mut chat = Chat::new(os, core);
         (chat.session, chat.shown) = (Some(session.to_owned()), true);
+        if let Some(Kept::Agents(kept)) = self.page_comes(tab) {
+            chat.put_tops(&kept.tops);
+        }
         self.team.chats.all.insert(place, chat);
+    }
+
+    /// What the conversation in tab TAB keeps: the line at its top. None: it is no conversation, or it stands at its end.
+    pub(crate) fn talk_kept(&self, tab: u64) -> Option<Kept> {
+        let place = Place::Tab(tab);
+        let c = self.team.chats.get(place)?;
+        let session = c.session.as_deref()?;
+        let top = self.top_of(place, c, session)?;
+        Some(Kept::Agents(places::Agents {
+            tops: vec![(session.to_owned(), top.kept())],
+            ..places::Agents::default()
+        }))
+    }
+
+    /// The line at the top of each conversation in the panel of window OS, but for those whose agent is gone.
+    pub(super) fn tops_kept(&self, os: u64) -> Vec<(String, String)> {
+        let place = Place::Dock(os);
+        let (Some(c), Some(feed)) = (self.team.chats.get(place), &self.team.feed) else {
+            return Vec::new();
+        };
+        let open = c.now().filter(|s| c.session.as_deref() == Some(*s));
+        let mut all: BTreeSet<&str> = c.places.keys().map(String::as_str).collect();
+        all.extend(open);
+        let there = |s: &&str| !feed.read() || feed.row(s).is_some();
+        let tops = all.into_iter().filter(there);
+        tops.filter_map(|s| Some((s.to_owned(), self.top_of(place, c, s)?.kept())))
+            .collect()
+    }
+
+    /// The conversations in the panel of window OS had TOPS when it was left.
+    pub(super) fn tops_back(&mut self, os: u64, tops: &[(String, String)]) {
+        if let Some(c) = self.team.chats.all.get_mut(&Place::Dock(os)) {
+            c.put_tops(tops);
+        }
+    }
+
+    /// Where the user reads in the conversation of SESSION, or where they read when they left it; none: at its end.
+    fn top_of(&self, place: Place, c: &Chat, session: &str) -> Option<Stand> {
+        let open = c.now() == Some(session) && c.session.as_deref() == Some(session);
+        if !open {
+            return c.places.get(session).copied();
+        }
+        c.restore.or_else(|| self.reads_at(place, c))
+    }
+
+    /// The line at the top of the list of PLACE, when it is not at its end.
+    fn reads_at(&self, place: Place, c: &Chat) -> Option<Stand> {
+        let talk = c.talk.as_ref()?;
+        let group = talk::talk(&place.name());
+        let a = self.docs.docs().place_in_list(c.os, &group)?;
+        let line = c.own.iter().find(|(_, o)| o.key() == a.key)?;
+        Some(Stand {
+            epoch: Some(talk.epoch()),
+            number: line.0,
+            offset: a.offset,
+        })
     }
 
     /// No tab of a conversation is known to show, until [`App::bind_talk`] says it.
@@ -479,8 +564,9 @@ impl App {
             };
             self.leave(&mut c);
             self.set_field(&mut c, None);
-            c.places.clear();
+            // a tab has one conversation, and keeps its place in it
             if matches!(place, Place::Dock(_)) {
+                c.places.clear();
                 (c.session, c.past) = (None, None);
             }
             self.team.chats.all.insert(place, c);
@@ -653,7 +739,9 @@ impl App {
     fn read_talk(&mut self, place: Place, c: &mut Chat, open: bool) {
         let group = talk::talk(&place.name());
         let connection = self.link.as_ref().and_then(Link::connection);
-        let docs = self.docs.docs();
+        if open && c.restore.is_none() && c.drawn.open {
+            c.stand = self.reads_at(place, c);
+        }
         let Some(talk) = &mut c.talk else {
             return;
         };
@@ -662,15 +750,6 @@ impl App {
             if let Some(s) = c.restore {
                 at = steps::block_of(s.number);
             } else if c.drawn.open {
-                let anchor = docs.place_in_list(c.os, &group);
-                let line = |a: &Anchor| c.own.iter().find(|(_, o)| o.key() == a.key);
-                c.stand = anchor.and_then(|a| {
-                    Some(Stand {
-                        epoch: talk.epoch(),
-                        number: line(&a)?.0,
-                        offset: a.offset,
-                    })
-                });
                 let first = talk.blocks.front().map(|b| b.id);
                 let block = |s: Stand| steps::block_of(s.number).or(first);
                 at = c.stand.and_then(block);
@@ -833,11 +912,12 @@ impl App {
             return;
         };
         let block = steps::block_of(s.number).unwrap_or(first);
-        if talk.epoch() == s.epoch && block < first && talk.earlier {
+        let same = s.epoch.is_none_or(|e| e == talk.epoch());
+        if same && block < first && talk.earlier {
             return;
         }
         c.restore = None;
-        if talk.epoch() != s.epoch {
+        if !same {
             return;
         }
         let lines = c.own.iter().filter(|(n, _)| *n != steps::EARLY);

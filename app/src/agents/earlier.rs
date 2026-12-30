@@ -21,7 +21,7 @@ use tafl::{AnyObj, Engine, List, State};
 use super::chat::Place;
 use super::list::{self, MenuLine};
 use super::view::{MenuOf, Open, Pick, Side, act_line, write_list};
-use super::{Got, Told, rows, start, talk};
+use super::{Got, Told, rows, talk};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
@@ -91,7 +91,7 @@ impl Kept {
         Kept {
             saved: Saved::Cli(s.provider, s.id.clone()),
             sign: sign.to_owned(),
-            number: start::colour(sign),
+            number: 1,
             name: name.to_owned(),
             title: rows::plain(&s.title),
             at: at.and_then(stund::parse_rfc3339).unwrap_or_default() as f64,
@@ -549,7 +549,7 @@ fn conversation(ui: &mut Ui, it: Obj<KeptLine>) {
                         return;
                     }
                     ui.row(move |ui| {
-                        ui.disc(&sign, super::identity(number));
+                        ui.disc(&sign, super::identity(&sign, number));
                         ui.label(&name).style(Style::LabelStrong);
                     })
                     .gap(Lp(size::S2))
@@ -915,7 +915,7 @@ impl App {
 
     /// The conversation that a command in window OS with the object ARG is about: the one that is read in the panel, else
     /// the one of the page.
-    fn kept_of(&mut self, os: u64, arg: Option<AnyObj>) -> villa::Result<Kept> {
+    fn saved_of(&mut self, os: u64, arg: Option<AnyObj>) -> villa::Result<Kept> {
         let read = self.team.chats.past_in(os).map(|p| p.kept.clone());
         let line = arg.filter(|a| a.downcast::<KeptLine>().is_some());
         if let Some(kept) = read.filter(|_| line.is_none()) {
@@ -979,7 +979,7 @@ impl App {
     /// The conversation of the line ARG, or the selected one, is read in the panel of window OS. One of an agent that is in
     /// the list is read there.
     pub(super) fn open_kept(&mut self, os: u64, arg: Option<AnyObj>) -> villa::Result<()> {
-        let kept = self.kept_of(os, arg)?;
+        let kept = self.saved_of(os, arg)?;
         if self.agents_away() {
             return Err(villa::Error::unavailable(NO_HUB));
         }
@@ -999,7 +999,7 @@ impl App {
         Ok(())
     }
 
-    /// The conversation goes on: the hub starts its agent with it. ARG is as in [`App::kept_of`], or the page of a
+    /// The conversation goes on: the hub starts its agent with it. ARG is as in [`App::saved_of`], or the page of a
     /// conversation that shows its end.
     pub(super) fn go_on(&mut self, os: u64, arg: Option<AnyObj>) -> villa::Result<()> {
         let place = self.chat_at(os, arg.as_ref());
@@ -1011,7 +1011,7 @@ impl App {
         let (saved, folder, here) = match of_list {
             Some(session) => (Saved::Own(session), String::new(), true),
             None => {
-                let kept = self.kept_of(os, arg)?;
+                let kept = self.saved_of(os, arg)?;
                 let feed = self.team.feed.as_ref();
                 let folder = kept.folder.clone().unwrap_or_default();
                 let here = match &kept.saved {
@@ -1096,7 +1096,7 @@ impl App {
 
     /// The user is asked before the conversation ARG, or the selected one, is deleted.
     pub(super) fn ask_delete(&mut self, os: u64, arg: Option<AnyObj>) -> villa::Result<()> {
-        let kept = self.kept_of(os, arg)?;
+        let kept = self.saved_of(os, arg)?;
         let Saved::Own(session) = &kept.saved else {
             return Err(villa::Error::invalid(
                 "This conversation is not drgnx's: delete it in its own program.",

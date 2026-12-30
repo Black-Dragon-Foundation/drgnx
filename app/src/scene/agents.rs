@@ -24,14 +24,13 @@ pub(super) const NOW: f64 = 1_800_000_000.0;
 pub(super) fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
     let (sign, number) = match name {
         "Antigravity" => ("A", 1),
-        "Claude" => ("C", 2),
-        "opencode" => ("O", 3),
-        "Codex 3" => ("X3", 3),
-        "Codex" => ("X", 4),
-        "Claude 5" => ("C5", 4),
-        "Claude 2" => ("C2", 5),
-        long if long.starts_with("Claude of") => ("C", 2),
-        _ => ("K", 6),
+        "opencode" => ("O", 1),
+        "Codex" => ("X", 1),
+        "Codex 3" => ("X", 3),
+        "Claude 2" => ("C", 2),
+        "Claude 5" => ("C", 5),
+        one if one.starts_with("Claude") => ("C", 1),
+        _ => ("K", 1),
     };
     let (task, branch) = match name {
         "Codex" => ("repair the retry", "fix/retry"),
@@ -228,19 +227,17 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             ];
             let some = (0..40u32).map(|n| {
                 let (name, sign) = PROGRAMS[n as usize % PROGRAMS.len()];
+                let number = n / PROGRAMS.len() as u32 + 1;
                 // the first one of a program has no number in its name
-                let of = match n as usize / PROGRAMS.len() {
-                    0 => (name.to_owned(), sign.to_owned()),
-                    more => (
-                        format!("{name} {}", more + 1),
-                        format!("{sign}{}", more + 1),
-                    ),
+                let of = match number {
+                    1 => name.to_owned(),
+                    more => format!("{name} {more}"),
                 };
                 works(name, n + 1, "Running tests").map(|r| AgentRow {
                     id: format!("run-{n:02}"),
-                    name: of.0,
-                    sign: of.1,
-                    number: n + 1,
+                    name: of,
+                    sign: sign.to_owned(),
+                    number,
                     ..r
                 })
             });

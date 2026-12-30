@@ -532,8 +532,9 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
 // list names those that only a click on their object runs and the folds that no view has; a command that is neither
 // handled nor listed fails here, and so does a listed one that is handled now.
 fn every_registered_command_is_one_the_app_handles(b) {
-    const NOT_BY_NAME: [&str; 15] = [
+    const NOT_BY_NAME: [&str; 18] = [
         "file.copy-path",
+        "file.find-moved",
         "file.move",
         "file.preview",
         "file.read-again",
@@ -546,8 +547,10 @@ fn every_registered_command_is_one_the_app_handles(b) {
         "fold.toggle",
         "notices.act",
         "notices.dismiss",
+        "places.open-all",
         "tab.activate",
         "tab.close",
+        "tab.open-held",
     ];
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();

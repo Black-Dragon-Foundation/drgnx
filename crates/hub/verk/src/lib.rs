@@ -127,6 +127,11 @@ pub trait Hub: Send + Sync {
     /// A coalesced `coord/notify`.
     fn notify(&self);
 
+    /// The agents outside drgnx that run now, as their records name them (`work op=agents`). The default: none.
+    fn outside_agents(&self) -> BoxFuture<'_, Vec<norn::write::agent_ids::Listed>> {
+        Box::pin(async { Vec::new() })
+    }
+
     /// The `settings/proposed` EVENT to the editor, and its `settings/confirm` waited for at most WAIT (none when
     /// WAIT is zero). The default (a hub with no editor link): no editor.
     fn propose(

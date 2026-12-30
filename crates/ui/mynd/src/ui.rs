@@ -300,7 +300,7 @@ impl BlockRef<'_> {
             m.share = Some(share);
         })
     }
-    /// A block with no width of its own that is in a row is at most MOST wide.
+    /// A block with no width of its own that is in a row is at most MOST wide, and never wider than the row.
     pub fn at_most(&mut self, most: Lp) -> &mut Self {
         self.mods(|m| m.at_most = Some(most))
     }

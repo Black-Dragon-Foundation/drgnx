@@ -644,6 +644,8 @@ impl App {
             "file.open-changed" => self.open_changed(os),
             "file.show-kept" => self.show_kept(os),
             "notices.copy-path" => self.copy_notice_path(os, None),
+            "places.forget" | "places.forget-now" => Ok(self.forget_places(id)),
+            "tab.open-closed" => self.open_closed(os),
             "strip.focus" | "file.compare" | "file.keep-mine" | "file.keep-disk"
             | "file.close-changed" | "file.look-again" | "file.go-back" => {
                 self.strip_command(os, id, None)

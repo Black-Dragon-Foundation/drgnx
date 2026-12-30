@@ -654,7 +654,7 @@ impl<'a> Pass<'a> {
                 _ => None,
             };
             size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
-            // no wider than the row either
+            // and never wider than the row: a text in it breaks its lines there
             let most = s.at_most.map(|m| c.w.map_or(m, |room| m.min(room)));
             if let Some(most) = most.filter(|m| w.is_none() && size[i].0 > *m) {
                 let w = Some(most);

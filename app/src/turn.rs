@@ -45,6 +45,7 @@ impl App {
                 self.run_keys(b)?,
                 self.run_palette(b),
                 self.run_start()?,
+                self.run_calls(),
             ];
             // a key, a row or a button asked: it is done in this turn, whatever ran the command
             for (window, act) in self.take_shell_acts() {
@@ -105,6 +106,7 @@ impl App {
         self.sync_titles(desk);
         // last: the turn may have moved the focus
         self.sync_text_input(desk);
+        self.keep_places();
         Ok(out)
     }
 }

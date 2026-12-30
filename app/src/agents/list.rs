@@ -551,7 +551,7 @@ fn agent_line(ui: &mut Ui, it: Obj<AgentLine>, wide: bool, (need, faded): (bool,
             ui.switch(
                 move |r| (it.sign(r), it.number(r)),
                 |ui, (sign, number)| {
-                    ui.disc(sign, super::identity(*number));
+                    ui.disc(sign, super::identity(sign, *number));
                 },
             );
             ui.text(move |r| it.name(r))
@@ -611,7 +611,7 @@ pub(super) fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
                     move |r| (it.sign(r), it.number(r)),
                     |ui, (sign, number)| {
                         if !sign.is_empty() {
-                            ui.disc(sign, super::identity(*number));
+                            ui.disc(sign, super::identity(sign, *number));
                         }
                     },
                 );

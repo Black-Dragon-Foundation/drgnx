@@ -188,13 +188,23 @@ fn private_tmp(env: &Env) -> String {
 /// `(drgnx-hub-socket)`: `$XDG_RUNTIME_DIR/drgnx/hub-HASH.sock` when that is a directory, else
 /// `<state>/hub/hub-HASH.sock`; over 103 bytes, `<tmp>/drgnx-hub-UID/hub-HASH.sock`.  HASH is sha1 of the data dir
 /// (with its trailing "/") cut to 8 hex.
-pub fn socket_path(b2: &saman::Blocking, env: &Env) -> PathBuf {
-    let data = data_dir(env);
-    let hex: String = Sha1::digest(data.as_os_str().as_bytes())
+pub fn socket_path(b: &saman::Blocking, env: &Env) -> PathBuf {
+    socket_of(b, env, "hub", &data_dir(env))
+}
+
+/// The socket of the one editor of ENV's state folder: `editor-HASH.sock`, beside the hub's ([`socket_path`]). HASH is made
+/// from the state folder, and each profile has a state folder of its own, so each profile has its own editor.
+pub fn editor_socket(b: &saman::Blocking, env: &Env) -> PathBuf {
+    socket_of(b, env, "editor", &state_dir(env))
+}
+
+/// The socket `KIND-HASH.sock`, HASH of the folder OF, by the rule of [`socket_path`].
+fn socket_of(b2: &saman::Blocking, env: &Env, kind: &str, of: &Path) -> PathBuf {
+    let hex: String = Sha1::digest(of.as_os_str().as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect();
-    let name = format!("hub-{}.sock", &hex[..8]);
+    let name = format!("{kind}-{}.sock", &hex[..8]);
     let path = match env
         .xdg(Xdg::Runtime)
         .filter(|r| eitri::fs::metadata(b2, r).is_ok_and(|m| m.is_dir()))

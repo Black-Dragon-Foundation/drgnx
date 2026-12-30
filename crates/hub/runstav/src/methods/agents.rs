@@ -1120,6 +1120,56 @@ pub struct HookSessionParams {
     /// The hook's process and its ancestors, nearest first (at most 8): the hub joins the first that is the agent process
     /// of a live bridge of this kind.
     pub pids: Vec<u32>,
+    /// A helper's id, when a helper's session starts (its compaction).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<Bounded<String, 128>>,
+    /// The `agent_type` of the session's start (`--agent`, or a helper's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<Bounded<String, 128>>,
+}
+
+/// Which agent makes a drgnx call: the hook `pre-mcp`, before the call starts.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookCallParams {
+    /// The agent CLI's kind (`claude`, `codex`, …).
+    pub kind: Bounded<String, 32>,
+    /// The hook's process and its ancestors, nearest first (at most 8).
+    pub pids: Vec<u32>,
+    /// The CLI's own session id (empty when the hook has none).
+    pub session: Bounded<String, 128>,
+    /// The id of the helper that makes the call; none for the main agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<Bounded<String, 128>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<Bounded<String, 128>>,
+    /// The number of the call, which the MCP request carries in its `_meta`.
+    pub tool_use_id: Bounded<String, 128>,
+}
+
+/// The bridge whose call the mark is for.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct HookCallAnswer {
+    /// The bridge identity (`ext:KIND:PID-HASH`); none when no ancestor is the agent process of a live bridge, and
+    /// then the mark is dropped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bridge: Option<String>,
+}
+
+/// What is wrong with the records of the agents outside drgnx.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdCheckAnswer {
+    /// One line for each fault: a name at two ids, an id with two live processes, a helper with two ids. Empty is right.
+    pub faults: crate::types::Capped<String, 256>,
+    /// The faults left out beyond the first 256.
+    #[serde(default, skip_serializing_if = "none_left")]
+    pub omitted: u64,
+}
+
+fn none_left(n: &u64) -> bool {
+    *n == 0
 }
 
 /// The agent session the hook session joined.
@@ -1132,7 +1182,18 @@ pub struct HookSessionAnswer {
 }
 
 fn check_hook_session(p: &HookSessionParams) -> Result<(), crate::wire::Error> {
-    if p.pids.is_empty() || p.pids.len() > 8 {
+    check_pids(&p.pids)
+}
+
+fn check_hook_call(p: &HookCallParams) -> Result<(), crate::wire::Error> {
+    if p.tool_use_id.0.is_empty() {
+        return Err(invalid("tool_use_id", "the call's number"));
+    }
+    check_pids(&p.pids)
+}
+
+fn check_pids(pids: &[u32]) -> Result<(), crate::wire::Error> {
+    if pids.is_empty() || pids.len() > 8 {
         return Err(invalid("pids", "1 to 8 process ids"));
     }
     Ok(())
@@ -1312,6 +1373,19 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: true,
             doc: "an outside agent CLI's hook session starts or ends (a hook's session-start and session-end): the hub joins it to the bridge of the agent process, the first of the hook's ancestors that is the agent of a live bridge of that kind; the answer is the bridge identity, or none",
             check: check_hook_session,
+        ),
+        method!(
+            "agents/hook-call", AgentsHookCall(HookCallParams) -> HookCallAnswer,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "the agent hook says which agent makes the drgnx call with this number (`pre-mcp`, before the call starts): the hub keeps it in memory for the bridge of the agent process until the call takes it; with no such bridge it is dropped",
+            check: check_hook_call,
+        ),
+        method!(
+            "agents/id-check", AgentsIdCheck(Empty) -> IdCheckAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "reads the records of the agents outside drgnx and names each fault: a name at two ids, an id with two live processes, a helper with two ids (`drgnx agents hook stats`)",
         ),
         method!(
             "agents/background-cancel", AgentsBackgroundCancel(BackgroundCancelParams) -> bool,

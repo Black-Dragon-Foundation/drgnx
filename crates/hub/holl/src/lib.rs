@@ -93,6 +93,8 @@
 
 pub mod abilities;
 pub mod agent_core;
+mod agent_ids;
+pub mod agent_marks;
 pub mod agents;
 pub use kvedja::bridge;
 pub use kvedja::{agents_cli, agents_kit, agents_run};

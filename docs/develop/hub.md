@@ -149,7 +149,10 @@ the open. The parts below the hub read the list through the port `stjorn::host::
     (its file and its birth time) with the one of that time, so another repository in the folder is identified again.
     Identify runs five git processes, one of them a walk of the history. An answer that git had no part in (`git_error`)
     is not kept.
-  - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
+  - `agents/hook-call` is the hook's mark of which agent makes a drgnx call, kept in memory until the call takes it
+  ([agent-tools.md](agent-tools.md), "Which agent makes a call").
+- `agents/id-check` is a read: the faults of the records of outside agents, for `drgnx agents hook stats`.
+- `agents/hook-session` has the search open the project of the session's folder, as an unanswered
     `Index::can_answer` does.
   A ratatoskr test counts the git processes of a whole `pre-edit` call: none.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions

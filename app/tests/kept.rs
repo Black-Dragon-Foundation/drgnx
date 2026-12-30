@@ -20,7 +20,7 @@ const NOT_KEPT: &str = "Your unsaved text is not protected";
 const CLOSES: &str = "The editor closes when the save ends";
 
 /// The one thread of the app's work pool is taken until the test waits on the barrier: a save stays on its way.
-fn hold_saves(app: &mut App) -> Arc<Barrier> {
+pub(crate) fn hold_saves(app: &mut App) -> Arc<Barrier> {
     let gate = Arc::new(Barrier::new(2));
     let held = gate.clone();
     app.models()
@@ -34,12 +34,12 @@ fn hold_saves(app: &mut App) -> Arc<Barrier> {
 }
 
 /// The app has taken the result of each save.
-fn saves_end(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+pub(crate) fn saves_end(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
     until_app(b, rt, app, |app| app.saves_pending() == 0);
 }
 
 /// The windows that the desktop was told to close.
-fn closed() -> Vec<u64> {
+pub(crate) fn closed() -> Vec<u64> {
     common::acts()
         .into_iter()
         .filter(|(_, act)| *act == WindowAct::Close)

@@ -87,8 +87,8 @@ const DAY: f64 = 86_400.0;
 
 /// What there is of earlier conversations in the scene SCENE.
 fn shelf(scene: &str) -> villa::Result<(Conversations, PastHits)> {
-    let claude = ("Claude", "C", 2);
-    let codex = ("Codex", "X", 4);
+    let claude = ("Claude", "C", 1);
+    let codex = ("Codex", "X", 1);
     // 16:20 and 11:02 of the day before
     let mut mine = vec![
         ours(

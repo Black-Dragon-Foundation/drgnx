@@ -16,6 +16,12 @@ pub enum Msg {
     Model(Box<glitnir::plan::CostModel>),
     /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
     Pane,
+    /// Another start of the editor called this one (`app::single`): the turn does what it asks.
+    Called,
+    /// The last work that held a token of the start ended (`app::restore`): what it read did no harm.
+    Proved(crate::restore::Of),
+    /// Something changed where the folder of a window's project was, which is not there (`app::restore`).
+    Folder(u64, std::path::PathBuf),
     /// The settings changed (a bus change of `settings`, or a write that could not be saved): read them again.
     Settings,
     /// The open project's index was read (`app::index`): the UI thread's `Held` decides if the read is the newer one.

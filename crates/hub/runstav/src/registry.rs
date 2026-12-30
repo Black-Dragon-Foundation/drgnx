@@ -493,6 +493,8 @@ mod tests {
                 // a past session resumed: a session starts
                 "agents/history/resume",
                 // a hook session joined to its agent's session: the runtime store gets a row
+                // the mark of a call: the runtime store's row of the session changes
+                "agents/hook-call",
                 "agents/hook-session",
                 "agents/huddle/start",
                 "agents/kill",

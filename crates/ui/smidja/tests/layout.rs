@@ -158,7 +158,7 @@ fn undo_restores_refs_and_skips_a_missing_one() {
         [file("a")],
         "a closed tab comes back, the killed buffer does not"
     );
-    assert!(wb.tab(a).is_none(), "made again from its ref");
+    assert!(wb.tab(a).is_some(), "it has its id again");
     wb.restore_previous_layout(w, U).unwrap();
     assert_eq!(wb.groups(w).len(), 1);
     assert_eq!(center_refs(&wb, w), [file("a")]);

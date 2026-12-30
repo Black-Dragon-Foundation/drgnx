@@ -96,6 +96,7 @@ impl Documents {
         for pass in 0..MAX_PASSES {
             self.sync(e);
             self.place_built_lists(window);
+            self.start_lists(e, window);
             let mut p = Pass::new(
                 &self.tree,
                 &mut self.lay,

@@ -60,11 +60,20 @@ fn key_of(row: &AgentRow, ask: &RowRequest) -> AskKey {
     (row.id.clone(), json!(ask.id).to_string())
 }
 
-/// The colour of the agent with NUMBER, in every place that shows it.
-pub(crate) fn identity(number: u32) -> mot::Token {
+/// The colour of the agent NUMBER of the program with the sign SIGN, in every place that shows it. Each known program starts
+/// at a colour of its own, so the first Claude and the first Codex are never the same.
+pub(crate) fn identity(sign: &str, number: u32) -> mot::Token {
     use mot::Token as T;
     const COLOURS: [mot::Token; 6] = [T::A1, T::A2, T::A3, T::A4, T::A5, T::A6];
-    COLOURS[(number.max(1) as usize - 1) % COLOURS.len()]
+    let first = match sign {
+        "A" => 0,
+        "C" => 1,
+        "O" => 2,
+        "X" => 3,
+        "K" => 5,
+        _ => 4,
+    };
+    COLOURS[(first + number.max(1) as usize - 1) % COLOURS.len()]
 }
 
 /// What the tasks of the panel tell the UI thread.

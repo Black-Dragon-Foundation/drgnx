@@ -54,6 +54,8 @@ tafl::model! {
         /// (`ok`, `warn` or `error`).
         pub gpu: String,
         pub gpu_tone: String,
+        /// What was remembered of the last run could not be read: one line says so.
+        pub damaged: bool,
         /// The keys of the two actions of the Start column, as they show (empty: none).
         pub open_key: String,
         pub palette_key: String,
@@ -207,6 +209,7 @@ impl Welcome {
                 away: String::new(),
                 gpu: String::new(),
                 gpu_tone: String::new(),
+                damaged: false,
                 open_key: String::new(),
                 palette_key: String::new(),
                 recent: list,
@@ -248,6 +251,12 @@ impl Welcome {
     pub fn state(&self, e: &mut Engine) -> Start {
         e.pull(self.now)
     }
+    /// The page says from now on that the start could not read what was open.
+    pub(crate) fn say_damaged(&self, e: &mut Engine) {
+        let start = self.start;
+        e.write(Origin::Model, |w| start.update(w, |m| m.damaged = true));
+    }
+
     /// The keys of the Start column's two actions are OPEN and PALETTE, as the keymap says them.
     pub fn set_keys(&self, e: &mut Engine, open: &str, palette: &str) {
         let now = self.state(e);

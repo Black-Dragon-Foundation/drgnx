@@ -23,6 +23,33 @@ impl Draft {
     /// A new OS window: one empty group, the left on the default place, the right on Detail.
     pub fn window_new(&mut self, monitor: &str, size: WinSize, scale: f32, tty: bool) -> WinId {
         let id = WinId(self.fresh());
+        self.window_of(id, monitor, size, scale, tty)
+    }
+
+    /// The window ID of an earlier run, as [`Draft::window_new`] makes a new one. A window that is there stays as it is.
+    pub fn window_again(
+        &mut self,
+        id: WinId,
+        monitor: &str,
+        size: WinSize,
+        scale: f32,
+        tty: bool,
+    ) -> WinId {
+        if self.window(id).is_some() {
+            return id;
+        }
+        self.ids_after(id.0);
+        self.window_of(id, monitor, size, scale, tty)
+    }
+
+    fn window_of(
+        &mut self,
+        id: WinId,
+        monitor: &str,
+        size: WinSize,
+        scale: f32,
+        tty: bool,
+    ) -> WinId {
         let g = self.new_group(Vec::new());
         let d = &self.defaults;
         let (lw, rw, bh) = if tty {

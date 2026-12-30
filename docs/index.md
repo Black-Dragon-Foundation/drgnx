@@ -39,7 +39,7 @@ One Cargo workspace:
 | `app/` | the editor binary |
 | `xtask/` | repository tasks |
 
-The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one store: [develop/workbench.md](develop/workbench.md).
+The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one store: [develop/workbench.md](develop/workbench.md). How the editor opens as it was left, and why one editor runs: [develop/restore.md](develop/restore.md).
 
 How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
@@ -60,6 +60,7 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (start an age
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
 [the window](guide/window.md) (the title row; move it, change its size);
 [projects](guide/projects.md) (`drgnx PATH`, `project.list`, `project.open`, `file.open`, the recent list);
+[remembered places](guide/remembered-places.md) (what comes back after a restart, `start.show`, `tab.open-closed`, `places.forget`);
 [the palette](guide/palette.md) (`palette.open`, `palette.quick-open`, the keys of the start page);
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
