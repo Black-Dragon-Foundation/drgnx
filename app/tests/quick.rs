@@ -321,8 +321,9 @@ fn a_late_answer_does_not_change_the_marked_row(b) {
     key(&mut app, b, 1, named(Named::Enter));
     crate::pane::read_done(b, &rt, &mut app, &shown);
     common::press(&mut app, b, 1, "palette.quick-open", None);
+    // no file of the empty text: such a row goes with the answer, and a mark on it cannot stay
     let first = asked(&rt, &mut stub);
-    answer(b, &rt, &stub, &mut app, &first, &names(&["held.rs"]));
+    answer(b, &rt, &stub, &mut app, &first, &names(&[]));
     type_keys(&mut app, b, 1, "sav");
     let second = asked(&rt, &mut stub);
     answer(b, &rt, &stub, &mut app, &second, &names(&[]));
