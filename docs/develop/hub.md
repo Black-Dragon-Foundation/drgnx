@@ -4099,7 +4099,8 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
 - `normal`: neither. A file in no repository is judged by the deny list and its name alone. A file whose folder is gone
-  is never `normal`.
+  is never `normal`. The change tool asks with the worktree that it works in: while that stands, a missing folder below
+  it is one that is not there yet, and the deny list and git judge the path by the folders that are.
 - `not-known`: the deny list or git gave no answer (a broken deny file, a repository that git cannot read, the limit of
   10 s), and nothing else says that the file is private. It never reads as `normal`.
 

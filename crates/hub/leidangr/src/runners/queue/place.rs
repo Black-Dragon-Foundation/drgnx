@@ -1751,9 +1751,10 @@ enum Placed {
     Wait(WaitReason),
 }
 
-/// The features a Linux runner offers a job of PROJECT: what its probe found, except `kvm`, `udmabuf` and
-/// `nested-containers`, plus the opt-ins ENABLED for `(feature, PROJECT)` (D2): `sandbox` always, `udmabuf` and `render`
-/// when the probe found the device or a GPU, `nested-containers` when the probe offers it, only on a `mine` runner.
+/// The features a Linux runner offers a job of PROJECT: what its probe found, except `kvm`, `udmabuf`, `fuse` and
+/// `nested-containers`, plus the opt-ins ENABLED for `(feature, PROJECT)` (D2): `sandbox` always, `udmabuf`, `fuse` and
+/// `render` when the probe found the device or a GPU, `nested-containers` when the probe offers it, only on a `mine`
+/// runner.
 /// `kvm` on a `mine` runner stays a probe fact for every project; on a `my-cloud` or `shared` one it needs the hub's
 /// opt-in for PROJECT **and** the runner's own, which its probe lists as `kvm-for:PROJECT` (its `runner.conf`).
 pub(super) fn advertised(
@@ -1767,7 +1768,7 @@ pub(super) fn advertised(
     let mut f: Vec<String> = probed
         .iter()
         .filter(|p| {
-            !matches!(p.as_str(), "kvm" | "udmabuf" | "nested-containers")
+            !matches!(p.as_str(), "kvm" | "udmabuf" | "fuse" | "nested-containers")
                 && !p.starts_with("kvm-for:")
                 // a debug session reaches into the job: only on a machine of the user's own
                 && (trust == RunnerTrust::Mine || p.as_str() != hofr::FEATURE_DEBUG_STREAM)
@@ -1784,6 +1785,7 @@ pub(super) fn advertised(
         for (feature, device) in [
             (Feature::Sandbox, None),
             (Feature::Udmabuf, Some("udmabuf")),
+            (Feature::Fuse, Some("fuse")),
             (Feature::Render, Some("gpu")),
             (Feature::Ptrace, None),
             // the runner's probe says it offers it (rootless, user namespaces, subuids, a new kernel, not turned off)

@@ -365,7 +365,7 @@ impl Probe {
     }
 
     /// The devices this user can open read-write, as placement features: `kvm` for `/dev/kvm`, `udmabuf` for
-    /// `/dev/udmabuf`, `gpu` for a DRM render node (`/dev/dri/renderD*`) of a real driver (not `vgem` or `vkms`, which
+    /// `/dev/udmabuf`, `fuse` for `/dev/fuse`, `gpu` for a DRM render node (`/dev/dri/renderD*`) of a real driver (not `vgem` or `vkms`, which
     /// only share buffers or draw in memory) or NVIDIA's `nvidiactl` with a `nvidiaN`. Names and permissions only:
     /// nothing is opened, so the probe stays cheap and offline. A job gets one only when the user opted in
     /// ([`super::podman::Feature`]).
@@ -383,6 +383,9 @@ impl Probe {
         }
         if usable(b, &dev.join("udmabuf")) {
             features.push("udmabuf".to_string());
+        }
+        if usable(b, &dev.join("fuse")) {
+            features.push("fuse".to_string());
         }
         features
     }
@@ -1896,6 +1899,9 @@ mod tests {
             assert_eq!(p.devices(b, &dev), ["kvm"]);
             node(&dev.join("udmabuf"));
             assert_eq!(p.devices(b, &dev), ["kvm", "udmabuf"]);
+            node(&dev.join("fuse"));
+            assert_eq!(p.devices(b, &dev), ["kvm", "udmabuf", "fuse"]);
+            eitri::fs::remove_file(b, dev.join("fuse")).unwrap();
             assert_eq!(p.render_node(b, &dev), None);
             node(&dev.join("dri/renderD130"));
             driver("renderD130", "i915");

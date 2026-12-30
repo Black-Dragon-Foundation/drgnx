@@ -491,7 +491,15 @@ pub fn why_missing(job: &Job, cands: &[Candidate], ctx: &PlaceCtx) -> Option<Str
                     .any(|x| x.starts_with("brew:") || x.starts_with("tool:")) =>
             {
                 let words: Vec<String> = f.iter().map(|x| feature_words(x)).collect();
-                lines.push(format!("{}: no {}", c.name, words.join(", ")));
+                let mut line = format!("{}: no {}", c.name, words.join(", "));
+                // a right that the user gives by hand: the line says how (a machine of the user's own alone)
+                if f.iter().any(|x| x == "fuse") && c.trust == RunnerTrust::Mine {
+                    line.push_str(&format!(
+                        " (where it has /dev/fuse: `drgnx runner feature {} fuse on --project {}`)",
+                        c.name, job.spec.project.0
+                    ));
+                }
+                lines.push(line);
             }
             _ => return None,
         }
@@ -788,6 +796,17 @@ mod tests {
         );
         desk.features = keys(&["gpu", "kvm"]);
         assert_eq!(why_missing(&j, &[desk.clone(), lap.clone()], &ctx()), None);
+        let mut mounts = job("m", Priority::P3, 0);
+        mounts.spec.features = keys(&["fuse"]);
+        let said = why_missing(&mounts, std::slice::from_ref(&desk), &ctx()).unwrap();
+        let turn_on = format!(
+            "drgnx runner feature desktop fuse on --project {}",
+            mounts.spec.project.0
+        );
+        assert!(
+            said.starts_with("desktop: no fuse") && said.contains(&turn_on),
+            "{said}"
+        );
         let mut benched = cand("desktop", RunnerTrust::Mine);
         benched.features = keys(&["kvm", "gpu"]);
         benched.state = RunnerState::Benched("x".into());
