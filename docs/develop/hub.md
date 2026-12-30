@@ -223,8 +223,13 @@ reads the two traits and refuses any other call.
 - **The entity embedder stays in the hub**, beside `work.db`. It asks the search for the vectors of a local model by the
   model's name (`Index::embed`); another model is an error, never vectors under the wrong name.
 - **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db` and
-  holds no line back as sent, because a session and its subagents ask under one key. It asks the search only where a
-  symbol is defined.
+  holds no line back as sent, because a session and its subagents ask under one key. With `fold` (the `code` tool sends
+  it unless the call says `full: true`), a range over `hefill::fold::FOLD_BYTES` is folded by `hefill::fold::shape`
+  from the file's definitions, parsed in the hub: signatures and one line for each long body, with no handle. It asks
+  the search only where a symbol is defined.
+- **The text of the `code` tool's answers** is made in `kvedja::mcp` (and `kvedja/src/mcp/short.rs`): handles only
+  with `handles: true`; an outline's fields as counts; footers only when the view lags or the vectors are not current.
+  The user's `drgnx search` prints the long forms (`render`, `render_outline`, and so on).
 
 ## The hub and its jobs
 
@@ -7129,7 +7134,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
   reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
   are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
-  such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
+  such an overlay `open` again. No timer ends an overlay. A change with `commit: true` (`serve`, `write_made`) is the
+  same change, check and commit in one call: it writes only what this call changed and its check saw, and a text that
+  another call of the session put in the overlay stays there. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
   `einherjar::host::Host::overlay_holds`. Before a refusal that names a call, the hook asks `agents/can-answer`
@@ -7140,6 +7147,15 @@ worktree).
     `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line
     (`hefill::handle::line_hash`, which the `search` tool writes on each exact line). A `path:line` place has none; the
     only other proof is the seen ledger (`laekr::host::Host::seen`), which records what `code read` sent and not what a search showed.
+  - **The short proof** (`hefill::handle`): a read ends with `PATH@A-B CODE`. CODE is 60 bits in 12 characters: 40 of
+    the number of the text of the lines and 20 of those lines with 3 lines on each side, mixed with a number of the
+    checkout tag and the path (SHA-256). A text that stands at another line than the read's is taken only when the lines
+    around it are the ones of the read. The front that knows the call's checkout (`holl::workbench::tree`) removes the
+    number of checkout and path and gives the workbench `=CODE`, which names a text and no checkout. So a proof of
+    another checkout or path names no text, and the front then says which checkout it is of. Lines that do not stand
+    once get the long handle. The long form stays accepted.
+  - **One edit** (`holl::workbench::tree::one_edit`): `change/edit` with the keys of one change as its args is that
+    change with `commit: true`.
   - **Rename** (`laekr::overlay::rename`, on `hrafn::resolve`): `def_at` names the definition on a line, `uses_of`
     lists every occurrence of its name in the project as proven or ambiguous (a file that does not hold the name is not
     parsed). No occurrence is left out: what no rule proves is listed. The resolver reads no types, so a method on a

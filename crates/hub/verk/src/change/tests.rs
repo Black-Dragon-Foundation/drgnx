@@ -52,7 +52,7 @@ fn a_key_that_the_op_does_not_take_is_refused_with_the_keys_it_takes() {
         (e.path.as_str(), e.message.as_str()),
         (
             "args.changes",
-            "unknown key: op=patch takes patch, worktree"
+            "unknown key: op=patch takes patch, commit, message, token, worktree"
         )
     );
 }

@@ -2,13 +2,22 @@
 //! before. [`read`] is pure (the ledger and the file's text in, the answer and what to record out); [`through`] runs it
 //! over the agent's ledger in the store: it judges, answers, and records what it sent, all in the caller's transaction.
 //!
-//! An answer is, in order: for each part of the range, its lines with line numbers (new), one line (unchanged since a
-//! call) or the diff (changed since a call); then `handle: H:…`, the handle of the whole range as it is now (left out when
-//! every part was unchanged: the lines say it); then `more: lines A-B` when the default cut the range.
+//! An answer is, in order: for each part of the range, its lines as the file has them (new; numbered on request), one
+//! line (unchanged since a call) or the diff (changed since a call); then `@A-B HASH…`, the range and the proof of the
+//! whole range as it is now (left out when every part was unchanged: the lines say it; `PATH@A-B HASH…` for a read by a
+//! name); then `more: lines A-B` when the default cut the range.
+//!
+//! A large range is answered folded where the caller asks for it ([`Asked::fold`], [`crate::fold`]): the lines that are
+//! sent are recorded, and no proof is given, so no change can name lines that the agent did not see.
 
-use crate::handle::{Checkout, Handle};
+use crate::fold::{self, Def, Piece, Shape};
+use crate::handle::{Checkout, Handle, Index};
 use crate::ledger::{Kind, Sent, diff, judge, lines, unchanged_text};
 use crate::seen::{Put, SeenEvent, SeenState, ledger_of, state_of, transition};
+
+/// What the last line of a folded answer says.
+pub const FOLDED: &str =
+    "folded (no proof): read a body by `lines` or `symbol`, or send `full: true` for every line";
 
 /// A range of a file that a read is about.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,7 +68,13 @@ pub fn read(
     now: u64,
     max_calls: u64,
 ) -> Result<Outcome, Failure> {
-    let Asked { fresh, at, .. } = asked;
+    let Asked {
+        fresh,
+        at,
+        fold: defs,
+        numbers,
+        ..
+    } = asked;
     let total = file.split_inclusive('\n').count() as u32;
     if t.start > total {
         return Err(Failure::Refused(format!(
@@ -69,10 +84,17 @@ pub fn read(
     }
     let wanted_end = t.end.min(total);
     // the default cut: only the lines that are sent are judged, and the rest is named
-    let end = match limit {
+    let mut end = match limit {
         Some(n) if n > 0 => wanted_end.min(t.start.saturating_add(n - 1)),
         _ => wanted_end,
     };
+    let shape = match defs {
+        Some(defs) => fold::shape(&t.path, file, t.start, end, defs),
+        None => Shape::Full,
+    };
+    if let Shape::Cut(last) = shape {
+        end = last;
+    }
     let sent = Target {
         symbol: if end == wanted_end {
             t.symbol.clone()
@@ -94,6 +116,23 @@ pub fn read(
     } else {
         None
     };
+    if let Shape::Folded { pieces, more } = shape {
+        let unchanged = !fresh
+            && parts
+                .iter()
+                .all(|p| matches!(p.kind, Kind::Unchanged { .. }));
+        if !unchanged {
+            let mut outcome = folded(&t.path, file, &pieces, numbers);
+            // past the fold's bound, or past the bound of the lines of one read
+            if let Some(from) = more.or((end < wanted_end).then_some(end + 1)) {
+                outcome
+                    .text
+                    .push_str(&format!("\nmore: lines {from}-{wanted_end}"));
+            }
+            outcome.lost = lost;
+            return Ok(outcome);
+        }
+    }
     let mut out: Vec<String> = Vec::new();
     let mut every_part_unchanged = !fresh;
     for p in &parts {
@@ -108,16 +147,22 @@ pub fn read(
             }
             _ => {
                 every_part_unchanged = false;
-                push_numbered(&mut out, file, p.start, p.end);
+                push_lines(&mut out, file, p.start, p.end, numbers);
             }
         }
     }
     let mut puts = Vec::new();
     if !every_part_unchanged {
         let handle = handle_of(&sent, file);
-        if let Some(at) = at {
-            out.push(format!("handle: {}", handle.text(at)));
-        }
+        // the one line that says the range: with the path when the caller asked by a name and does not know it
+        let path = t.symbol.as_ref().map(|_| sent.path.as_str());
+        out.push(match at {
+            Some(at) => {
+                let key = Index::new(file).short_key(sent.start, sent.end);
+                at.short_line(path, &handle, key)
+            }
+            None => format!("{}@{}-{}", path.unwrap_or_default(), sent.start, sent.end),
+        });
         puts.push(Put {
             text: lines(file, sent.start, sent.end),
             handle,
@@ -133,11 +178,49 @@ pub fn read(
     })
 }
 
-/// The lines START to END of FILE, each as `N: text`, onto OUT.
-fn push_numbered(out: &mut Vec<String>, file: &str, start: u32, end: u32) {
+/// The folded answer of PIECES: the lines that are sent, each run of them recorded as seen, and one line for each body.
+/// With no NUMBERS each run starts with `@A-B`, so that a place among the signatures is still known.
+fn folded(path: &str, file: &str, pieces: &[Piece], numbers: bool) -> Outcome {
+    let index = Index::new(file);
+    let (mut out, mut puts) = (Vec::new(), Vec::new());
+    for piece in pieces {
+        match *piece {
+            Piece::Lines(from, to) => {
+                if !numbers {
+                    out.push(format!("@{from}-{to}"));
+                }
+                push_lines(&mut out, file, from, to, numbers);
+                puts.push(Put {
+                    handle: index.handle(path, None, from, to),
+                    text: index.text(from, to),
+                });
+            }
+            Piece::Body { from, to, bytes } => out.push(format!(
+                "… {from}-{to} folded: {} lines, {:.1} KB",
+                to - from + 1,
+                bytes as f64 / 1000.0
+            )),
+        }
+    }
+    out.push(FOLDED.to_owned());
+    Outcome {
+        text: out.join("\n"),
+        puts,
+        lost: None,
+    }
+}
+
+/// The lines START to END of FILE onto OUT, as they are in the file (without their line ends); with NUMBERS each as
+/// `N: text`.
+fn push_lines(out: &mut Vec<String>, file: &str, start: u32, end: u32, numbers: bool) {
     let text = lines(file, start, end);
     for (n, line) in (start..).zip(text.split_inclusive('\n')) {
-        out.push(format!("{n}: {}", line.strip_suffix('\n').unwrap_or(line)));
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        out.push(match numbers {
+            true => format!("{n}: {line}"),
+            false => line.to_owned(),
+        });
     }
 }
 
@@ -149,8 +232,12 @@ pub struct Asked<'a> {
     /// More than one agent can ask under the key and the request does not say which, so every line of the range is
     /// answered ([`crate::ledger::may_serve_many`]).
     pub whole: bool,
-    /// The checkout that the answer's handle is for; none when it is not known, and the answer then names no handle.
+    /// The checkout that the answer's proof is for; none when it is not known, and the answer then has no proof.
     pub at: Option<&'a Checkout>,
+    /// The definitions of the file, for a caller that wants a large range folded; none: every line.
+    pub fold: Option<&'a [Def]>,
+    /// A number on each line.
+    pub numbers: bool,
 }
 
 /// [`read`] for the agent KEY, over its ledger in the store: the ledger is read, the read is judged, and what it sent is
@@ -196,6 +283,5 @@ pub fn through(
 pub fn handle_of(t: &Target, file: &str) -> Handle {
     Handle::in_file(&t.path, t.symbol.as_deref(), file, t.start, t.end)
 }
-
 #[cfg(test)]
 mod tests;

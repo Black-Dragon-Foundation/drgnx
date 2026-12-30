@@ -697,7 +697,9 @@ impl Hub for ToolHub {
                 Ok(found) => found.clone(),
                 Err(_) => (home.clone(), None),
             };
-            // the questions take a `worktree`; the two that list the indexes do not, and give no handle
+            // the questions take a `worktree`; the two that list the indexes do not, and give no handle. Why there is
+            // no handle is said only where the answer would have had one: a `read`, or `handles: true`.
+            let wants = op == "read" || args.get("handles").and_then(|h| h.as_bool()) == Some(true);
             let (mut handles, mut unknown) = (None, None);
             if !matches!(op.as_str(), "index" | "status") {
                 if let (Some(w), Some(o)) = (&worktree, args.as_object_mut()) {
@@ -705,10 +707,10 @@ impl Hub for ToolHub {
                         .or_insert_with(|| serde_json::Value::String(w.clone()));
                 }
                 // the handles of the answer are of the checkout that the question is about
-                let asked = args
-                    .get("worktree")
-                    .and_then(|w| w.as_str())
-                    .map_or_else(|| home.clone(), std::path::PathBuf::from);
+                let asked = match args.get("worktree").and_then(|w| w.as_str()) {
+                    None => home.clone(),
+                    Some(w) => crate::workbench::tree::asked_checkout(&f, &home, w).await,
+                };
                 // git answered about the caller's folder and its worktree already
                 let known = asked == home
                     || worktree.as_deref().map(std::path::Path::new) == Some(asked.as_path());
@@ -760,10 +762,12 @@ impl Hub for ToolHub {
             let tools = crate::search_mcp::code_tools();
             let answer = crate::search_mcp::code_op(&ctx, &tools, &op, args).await;
             match (answer, unknown) {
-                (mimir::ToolResult::Ok { text, structured }, Some(why)) => mimir::ToolResult::Ok {
-                    text: format!("{}\n\nno handles: {why}", text.trim_end()),
-                    structured,
-                },
+                (mimir::ToolResult::Ok { text, structured }, Some(why)) if wants => {
+                    mimir::ToolResult::Ok {
+                        text: format!("{}\n\nno handles: {why}", text.trim_end()),
+                        structured,
+                    }
+                }
                 (answer, _) => answer,
             }
         })

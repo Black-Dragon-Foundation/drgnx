@@ -46,6 +46,10 @@ What each CLI gets:
 | Zed, project | `.zed/settings.json` (`context_servers`) | none (Zed has no hooks) | `.agents/skills/drgnx-*/SKILL.md` | `AGENTS.md` |
 | Zed, `--user` | `~/.config/zed/settings.json` | none | `~/.agents/skills/` | none (Zed keeps your rules in its Rules Library) |
 
+Every session of an agent reads these texts, so they are short. The server's instructions are two sentences. The block
+of Claude Code names the skills (Claude Code shows their descriptions itself); the block of opencode and Zed holds each
+description.
+
 - **One server.** Setup writes one MCP server, `drgnx` (`drgnx mcp-bridge --outside`). Its tool `code` answers about
   the code of the folder the agent works in (a linked worktree asks its project's index; a repository nested in the
   folder, which the hub indexes, is asked with its root or a worktree as `worktree`, an absolute path): the `op` is `search`,
@@ -106,7 +110,7 @@ changed entry as drift.
 |---|---|---|
 | `pre-bash` | before a shell command | judges it by the rules below; a refusal names the call to make instead |
 | `pre-monitor` | before a Monitor | the wait rule only (a Monitor already runs in the background) |
-| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a file list or a count is allowed; a content search over code is refused); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
+| `pre-grep` | before a Grep, Glob or Read | judges a Grep as the shell's grep (a content search over code is refused, and a file list or a count that a `code` call asks the same way); a Glob lists names and is always allowed (`allow-glob`); a Read of a file that Hrafn holds is refused (`deny-read-file`) and names the `code op=read` call with the same lines (a file Hrafn does not hold is allowed) |
 | `pre-edit` | before an Edit, Write or NotebookEdit | refuses a file of the agent's overlay (`deny-overlay`), a mirror of the hub's records, and a file that Hrafn holds (`deny-edit-file`) |
 | `post-bash` | after a shell command | reports to the hub the files it changed outside the tools (`records/edited`), with a note when it was source |
 | `post-edit` | after an Edit or Write | reports the file (`records/edited`) |
@@ -163,7 +167,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 
 | The command | Refused as | The refusal names |
 |---|---|---|
-| a name or an exact string grepped over code (`grep -rn 'create_dir_all' crates`) | `deny-name` | `code op=usages` and `code op=symbols` for a name, `code op=search` for a string; a count or a file list (`grep -c`, `-l`) is allowed. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
+| a name or an exact string grepped over code, also to count or to list files (`grep -rn 'create_dir_all' crates`, `grep -rlF a app crates`) | `deny-name` | the `code op=search` call that asks the same: `query` or `any`, `mode`, `answer` (`files` for `-l`, `count` for `-c` of one file), `path` or `include`; for one name, its definition by `code op=symbols` too. With no such call, a list or a count goes through, and a grep for lines is told to use `grep -l`. A regex over code is refused with the same call in `mode: "regex"`. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
 | a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
 | a regex search over the project's files | `deny-regex` | `code op=search` with a question |
@@ -171,12 +175,12 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 | a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |
 | sed, awk or perl reading a project file | `deny-read` | Read |
 | sed or perl editing one in place | `deny-edit` | the write call (below) |
-| a heredoc written into one (a redirect or `tee` outside the heredoc's body, quotes and comments) | `deny-heredoc` | the write call (below) |
+| a heredoc written into one (a redirect or `tee` outside the heredoc's body, quotes and comments; a relative file is in the folder that a `cd` of the same command named) | `deny-heredoc` | the write call (below) |
 | a loop that sleeps, an `until` loop, a `while` loop that reads no stream, `read -t` as a timer, an interpreter's wait loop, `timeout … tail`, `tail --pid=$(pgrep …)`, a check started detached, `gh run watch` outside Monitor, a `sleep` chain | `deny-wait` | the check as the one `run_in_background` command, and Monitor for progress |
 | a build, a test or a compiler run on a machine that does not build (`agents.local-builds = "deny"`) | `deny-build` | the project's check command (`agents.check-command`) |
 | an Edit or Write of a mirror of the hub's records | `deny-mirror` | `work op=task_update`, `work op=records_write` or `work op=plan_write` |
-| an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit args={changes: [{handle, lines: "A-B", new}]}` and the `code op=read` that gives the handle; one call changes many places and files; then `tx op=check` and `tx op=commit` |
-| an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` first; this outranks every other verdict |
+| an Edit or Write of a file that Hrafn holds | `deny-edit-file` | `change op=edit args={changes: [{at: "PATH@A-B PROOF", from, to, new}]}` with the `code op=read` whose last line is the proof; one call changes many places and files; then `tx op=check` and `tx op=commit`, with `paths` of your own files |
+| an Edit or Write of a file that is in the agent's overlay ([the workbench](workbench.md)) | `deny-overlay` | `tx op=commit` or `tx op=discard` of that file first, with `paths`; a discard drops each agent's unwritten change of it; this outranks every other verdict |
 
 - **The write call.** A refusal of a shell write names what the edit hook does with an edit of the files that the rule
   guards, for this agent: `change op=edit` for the first file that the edit hook refuses; else Edit and Write (a file
@@ -185,9 +189,14 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
   `deny-mirror`, as an edit of it is.
 - **Files Hrafn does not hold.** Before the hook refuses a search of a file, it asks the hub (`search/why`) whether the
   index holds the file. A file that git ignores, that holds a secret or that is binary is not held: the search is allowed
-  (a local note, a build log). This needs an open index: without it, the rules of `agents/can-answer` alone decide. A folder counts as held, and a hub that answers with something else leaves the refusal in place. A hub that fails the question
+  (a local note, a build log). This needs an open index: without it, the rules of `agents/can-answer` alone decide. A
+  folder that has no file in the index's list of files (git ignores it) is not held either. A hub that answers with
+  something else leaves the refusal in place. A hub that fails the question about a file
   allows the search (there is no Hrafn to call instead).
-- **Allowed:** names and exact strings in docs, kb and plans, and a count or a file list over code. A command over files
+- **Allowed:** names and exact strings in docs, kb and plans; over code, `-L`, `-v` and a count of every line; and a
+  list or a count (`-l`, `-c`) that no `code` call asks the same way: with a flag such as `--include` or `-g`, a
+  revision of `git grep`, a pathspec, a shell variable, a pattern that the search's regex does not take, or a path
+  outside the root. A grep for lines of this kind is refused and says to use `grep -l`. A command over files
   no root covers is allowed too: only the project's folder and the repositories the hub serves (with their git
   worktrees) count.
 - **The wait rule** refuses a sleep chain in the foreground, and lets a bare `sleep` and a chain that already runs in the

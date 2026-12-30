@@ -24,18 +24,30 @@ pub const OPS: [&str; 7] = [
 ];
 
 /// The places of `change op=edit`, the one to use first.
-const PLACES: &str = "A change of edit: {handle, lines: \"A-B\", new} replaces those lines of a handle's range; also \
-{handle, new} (all of it), {handle, after: N, new}, {path, after: 0, new} and {path, create: true, new}. The handle is \
-that of a code answer; A, B and N are the file's line numbers. path:line and {path, lines} have no hash and are refused.";
+const PLACES: &str = "A small change of a text that you know needs no read: {path, old, new}, where old stands once in \
+the whole file and has at most 40 lines. For all else read first. A change of edit: {at, from, to, new}, where at is PATH@A-B PROOF (the file and the last line of a \
+code op=read) and from and to are the first and last line of the place, whole; also {at, old, new} (a text that stands \
+once in the range), {at, after, new} (a line, or its number), {at, lines: \"A-B\", new}, {at, new} (all of it), and \
+{at, edits: [...]} for several places. {path, after: 0, new} and {path, create: true, new} need no read; a handle (H:…) \
+of a search, symbols, outline or usages answer stands for at. path:line and {path, lines} have no hash and are refused. \
+One change needs no list: give its keys as the args, {at, old, new}; it is checked and written at once (commit: false \
+keeps it in the overlay). Several go in `changes`: [{...}, {...}].";
 
 /// The forms of the string arguments, and what a tool's ops do where the name does not say it: (tool, ops, one line).
 const FORMS: &[(&str, &[&str], &str)] = &[
     ("change", &["edit"], PLACES),
     (
         "change",
+        &OPS,
+        "commit: true checks and writes what this call changed, in this one call (message: a git commit too). It writes \
+         nothing where the check finds a new problem or your overlay already held a change of one of the files; to \
+         correct a refused one, send the correction with commit: true and the token of the refusal.",
+    ),
+    (
+        "change",
         &["replace"],
         "handles: a handle of a code answer (H:src/a.rs:3-9@…), path:line@hash (src/a.rs:12@1a2b3c) or path:all (every \
-         match in the file).",
+         match in the file). The answer counts the matches of each file; show: true lists the changed lines.",
     ),
     (
         "change",
@@ -92,7 +104,7 @@ impl Tool<Ctx> for Change {
                 "op": {"type": "string", "enum": with_help(&OPS)},
                 "args": {
                     "type": "object",
-                    "description": "op=help lists each op's arguments"
+                    "description": "changes|patch|handles|def|add; commit writes"
                 }
             },
             "required": ["op"],

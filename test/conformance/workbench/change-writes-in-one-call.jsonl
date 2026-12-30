@@ -1,0 +1,26 @@
+{"scenario": "workbench/change-writes-in-one-call", "requires": ["v1"], "doc": "`change` with `commit: true` edits, checks and writes in one call; one edit with no `changes` list does so by itself. It writes nothing when the overlay already held a change of the file from an earlier call, or when the check finds a new problem: the change stays in the overlay, and the answer says why."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/docs $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'one\\ntwo\\n' > docs/a.md && printf 'alpha\\nbeta\\n' > docs/b.md && printf 'fn x() {}\\n' > src/x.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "codex", "root": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "a", "argv": ["/bin/sh", "-c", "\"$1\" mcp-bridge --outside --kind codex --cwd \"$2\" <&0; exit $?", "sh", "$ROOT/bin/drgnx", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}, "cwd": "$ROOT/p"}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "docs/b.md", "after": 0, "new": "zero\n"}], "commit": true}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["written: docs/b.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"path": "docs/b.md", "after": 0, "new": "flat\n"}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["written: docs/b.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "docs/a.md", "after": 0, "new": "held\n"}]}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "docs/a.md", "after": 0, "new": "second\n"}], "commit": true}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["already held a change of docs/a.md", "NOT written"]}}], "isError": true}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"paths": ["docs/a.md"]}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"path": "src/x.rs", "after": 0, "new": "fn broken( {\n"}], "commit": true}}}}}
+{"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["parse error", "token: ", "NOT written"]}}], "isError": true}}, "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cat $ROOT/p/docs/a.md $ROOT/p/docs/b.md $ROOT/p/src/x.rs"], "expect_code": 0, "expect_stdout": "one\ntwo\nflat\nzero\nalpha\nbeta\nfn x() {}\n"}

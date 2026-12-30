@@ -133,7 +133,7 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::StaleToken => {
-                f.write_str("stale token: no check saw these texts, run `tx check` again")
+                f.write_str("stale token: no check saw these texts, run `tx check` again with `paths` of your own files")
             }
             Refusal::Unsaved { files } => write!(
                 f,

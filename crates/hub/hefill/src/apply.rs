@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::handle::{Checkout, Found as Place, Handle, Index, MAX_K, hash_of};
+use crate::handle::{Checkout, Found as Place, Handle, Index, MAX_K};
 use crate::ledger::{diff, numbered};
 
 /// What a change is about.
@@ -35,6 +35,10 @@ pub enum Target {
     Insert { path: String, after: u32 },
     /// A file that does not exist yet.
     NewFile { path: String },
+    /// A part of the range of HELD that its text names (`at`).
+    Text { held: Handle, find: Find },
+    /// The one place of the whole file where the text OLD stands, with no proof.
+    PathText { path: String, old: String },
 }
 
 /// One change: the new text for the target.
@@ -75,6 +79,42 @@ pub enum RefuseWhy {
     MovedUnsure(u32, u32),
     /// The text is at the first two lines and the handle's window at the last two ([`Place::Either`]).
     TwoPlaces(u32, u32, u32, u32),
+    /// No line of the range (these two lines) is what this argument names.
+    NotFound(&'static str, u32, u32),
+    /// What this argument names stands at each of these lines.
+    Many(&'static str, Vec<u32>),
+    /// `from` alone names the head of a body, and `new` brings a body.
+    HeadAlone,
+    /// The `old` of a [`Target::PathText`] is nowhere in the file.
+    NotInFile,
+    /// It stands at these lines: more than one place.
+    ManyInFile(Vec<u32>),
+    /// It has more than [`OLD_LINES`] lines.
+    OldTooLong,
+    /// It is empty.
+    OldEmpty,
+    /// The editor holds text of the file that is not saved.
+    UnsavedFile,
+}
+
+/// The most lines of the `old` of a change with no proof.
+pub const OLD_LINES: usize = 40;
+
+/// What names a place in the range of a [`Target::Text`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Find {
+    /// The whole range.
+    All,
+    /// The lines from FROM to TO (TO none: the lines of FROM), whole lines as the file has them.
+    Lines { from: String, to: Option<String> },
+    /// New lines after these lines.
+    After(String),
+    /// A text that stands once in the range: the new text takes its place.
+    Old(String),
+    /// The lines START to END of the file.
+    Numbers { start: u32, end: u32 },
+    /// New lines after this line of the file.
+    AfterLine(u32),
 }
 
 /// Names the refusal of a handle that is of UNSAVED text: of the outcomes of CHANGES that say the hash differs, those whose
@@ -84,7 +124,8 @@ pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String,
         let h = match &ch.at {
             Target::Handle(h)
             | Target::Within { held: h, .. }
-            | Target::WithinAfter { held: h, .. } => h,
+            | Target::WithinAfter { held: h, .. }
+            | Target::Text { held: h, .. } => h,
             _ => continue,
         };
         let Outcome::Refused {
@@ -101,11 +142,32 @@ pub fn name_unsaved(changes: &[Change], out: &mut [Outcome], unsaved: &[(String,
         let lines = split(&String::from_utf8_lossy(typed));
         let range = (h.start as usize).checked_sub(1).map(|s| s..h.end as usize);
         if let Some(these) = range.and_then(|r| lines.get(r))
-            && hash_of(&these.concat()) == h.text_hash()
+            && h.holds(&these.concat())
         {
             *why = RefuseWhy::Unsaved;
         }
     }
+}
+
+/// Why a change of `old` with no proof of CHANGES cannot be made while the editor holds the UNSAVED text of its file,
+/// which counts as the text of that file: the place of the change (from 0) and the words. None when no such file is
+/// unsaved.
+pub fn on_unsaved(changes: &[Change], unsaved: &[(String, Arc<[u8]>)]) -> Option<(usize, String)> {
+    changes.iter().enumerate().find_map(|(i, ch)| {
+        let Target::PathText { path, old } = &ch.at else {
+            return None;
+        };
+        let (_, typed) = unsaved.iter().find(|(p, _)| p == path)?;
+        let lines = split(&String::from_utf8_lossy(typed));
+        let why = match find_once(&lines, old, &ch.new) {
+            Ok(_) => RefuseWhy::UnsavedFile,
+            Err(why) => why,
+        };
+        Some((
+            i,
+            format!("{path}, as the editor holds it: {}", why.words()),
+        ))
+    })
 }
 
 /// What became of one change.
@@ -121,6 +183,16 @@ pub enum Outcome {
         /// The lines that the change replaced, with their numbers: of a place that moved, and of a text that stands
         /// elsewhere too.
         replaced: Option<String>,
+        /// Of a place that its text named: its lines before and after. HANDLE is then the range of the proof as the
+        /// call leaves it.
+        places: Option<Placed>,
+        /// The number of the text of HANDLE's lines for a short proof; none when they do not stand once.
+        short: Option<u64>,
+        /// The first and last line that the change replaced, when their count is not the count of the new lines: an
+        /// answer says it, so that more lines than meant are seen at once.
+        was: Option<(u32, u32)>,
+        /// The `old` of the change began or ended inside a longer name.
+        inside: bool,
     },
     /// The change did not go in. CURRENT is the handle of the lines now (for a stale handle), DIFF what changed since the
     /// text the agent was sent (when the hub still has it); for a place with no hash, the lines as they are.
@@ -129,6 +201,14 @@ pub enum Outcome {
         current: Option<Handle>,
         diff: Option<String>,
     },
+}
+
+/// The lines of a place before the call and of its new text after it (1-based, both in; a last line below the first is
+/// none).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Placed {
+    pub was: (u32, u32),
+    pub now: (u32, u32),
 }
 
 /// The lines of a handle and the lines where its text was.
@@ -170,22 +250,89 @@ impl RefuseWhy {
                 "the place of the handle is at lines {a}-{b} now, and that is not certain enough to follow: send the \
                  handle of that place"
             ),
+            RefuseWhy::NotFound(arg, a, b) => format!(
+                "`{arg}` is nowhere in lines {a}-{b}: it is the text of whole lines as the file has them (`old`: a part)"
+            ),
+            RefuseWhy::Many(arg, at) => {
+                let shown: Vec<String> = at.iter().take(10).map(u32::to_string).collect();
+                let rest = match at.len() {
+                    n @ 11.. => format!(" and {} more", n - 10),
+                    _ => String::new(),
+                };
+                format!(
+                    "`{arg}` stands at lines {}{rest}: give more lines of it (two lines may name a place), or `lines`",
+                    shown.join(", ")
+                )
+            }
+            RefuseWhy::HeadAlone => "`from` alone is the first line of a body and `new` brings a body, so the old body \
+                 would stay below it: give `to` (the last line of the body), or `old` to change only the line"
+                 .to_owned(),
+            RefuseWhy::NotInFile => "`old` is nowhere in the file: it is the text as the file has it, with its spaces".to_owned(),
+            RefuseWhy::ManyInFile(at) => {
+                let shown: Vec<String> = at.iter().take(10).map(u32::to_string).collect();
+                let rest = match at.len() {
+                    n @ 11.. => format!(" and {} more", n - 10),
+                    _ => String::new(),
+                };
+                format!(
+                    "`old` stands at lines {}{rest}: it must stand once, so give more of the text around it",
+                    shown.join(", ")
+                )
+            }
+            RefuseWhy::OldTooLong => format!(
+                "`old` is more than {OLD_LINES} lines: this form is for a small change; read the lines and send their proof \
+                 (`at`)"
+            ),
+            RefuseWhy::OldEmpty => "`old` is empty".to_owned(),
+            RefuseWhy::UnsavedFile => "it holds text of this file that is not saved: save or drop it first".to_owned(),
         }
     }
 }
 
 impl Outcome {
-    /// The one line (or the line and the diff) that tells the agent what became of the change.
+    /// The one line (or the line and the diff) that tells the agent what became of the change. A change of a place that
+    /// its text named says where it was and where its new lines are; who answers adds the proof of the range once for
+    /// each file.
     pub fn line(&self, at: &Checkout) -> String {
         match self {
+            Outcome::In {
+                places: Some(p),
+                moved,
+                replaced,
+                ..
+            } => {
+                let lines = |(a, b): (u32, u32)| match b.cmp(&a) {
+                    std::cmp::Ordering::Less => "nothing".to_owned(),
+                    std::cmp::Ordering::Equal => a.to_string(),
+                    std::cmp::Ordering::Greater => format!("{a}-{b}"),
+                };
+                let mut s = match p.was.1 < p.was.0 {
+                    true => format!("after {} -> {}", p.was.1, lines(p.now)),
+                    false => format!("{} -> {}", lines(p.was), lines(p.now)),
+                };
+                if let Some(Moved { was, now }) = moved {
+                    s.push_str(&format!(
+                        " (moved: lines {}-{} are now {}-{})",
+                        was.0, was.1, now.0, now.1
+                    ));
+                }
+                push_replaced(&mut s, replaced.as_deref());
+                s
+            }
             Outcome::In {
                 handle,
                 moved: None,
                 replaced,
+                was,
+                inside,
                 ..
             } => {
                 let mut s = format!("in {}", handle.text(at));
+                push_was(&mut s, *was);
                 push_replaced(&mut s, replaced.as_deref());
+                if *inside {
+                    s.push_str(INSIDE);
+                }
                 s
             }
             Outcome::In {
@@ -193,6 +340,7 @@ impl Outcome {
                 moved: Some(Moved { was, now }),
                 place,
                 replaced,
+                ..
             } => {
                 let mut s = format!(
                     "in {} (moved: lines {}-{} are now {}-{})",
@@ -229,6 +377,20 @@ fn push_replaced(s: &mut String, replaced: Option<&str>) {
         s.push_str("\nreplaced:\n");
         s.push_str(replaced);
     }
+}
+
+/// ` (was A-B)`: the lines that a change replaced, when it did not put as many back.
+pub fn push_was(s: &mut String, was: Option<(u32, u32)>) {
+    match was {
+        Some((a, b)) if a == b => s.push_str(&format!(" (was {a})")),
+        Some((a, b)) => s.push_str(&format!(" (was {a}-{b})")),
+        None => {}
+    }
+}
+
+/// The lines `start..end` (0-based, `end` out) that ADDED new lines replaced, when the counts differ.
+fn was_of(start: usize, end: usize, added: usize) -> Option<(u32, u32)> {
+    (end > start && end - start != added).then(|| (start as u32 + 1, end as u32))
 }
 
 /// The most lines of a place that moved that an outcome shows.
@@ -289,6 +451,50 @@ struct Edit {
     moved: Option<Moved>,
     /// [`Outcome::In`]'s replaced lines.
     replaced: Option<String>,
+    /// A place that its text names ([`Target::Text`]).
+    text: bool,
+    /// [`Outcome::In`]'s `inside`.
+    inside: bool,
+}
+
+/// What an answer says of a change whose `old` began or ended inside a longer name.
+pub const INSIDE: &str = "; `old` was inside a longer name";
+
+/// Whether C can be a part of a name.
+fn of_name(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// Where OLD stands in the whole of LINES, once: the lines that it covers (0-based, end out), their text with NEW in its
+/// place, and whether the match begins or ends inside a longer name.
+fn find_once(
+    lines: &[String],
+    old: &str,
+    new: &str,
+) -> Result<(usize, usize, String, bool), RefuseWhy> {
+    let old = old.replace("\r\n", "\n");
+    if old.is_empty() {
+        return Err(RefuseWhy::OldEmpty);
+    }
+    if old.strip_suffix('\n').unwrap_or(&old).split('\n').count() > OLD_LINES {
+        return Err(RefuseWhy::OldTooLong);
+    }
+    match place_in(lines, 0, lines.len(), &Find::Old(old.clone()), new) {
+        Ok((s, e, Some(text))) => {
+            let joined: String = lines.iter().map(|l| format!("{}\n", bare(l))).collect();
+            let cuts = |at: usize| {
+                joined[..at].chars().next_back().is_some_and(of_name)
+                    && joined[at..].chars().next().is_some_and(of_name)
+            };
+            let inside = joined
+                .find(&old)
+                .is_some_and(|at| cuts(at) || cuts(at + old.len()));
+            Ok((s, e, text, inside))
+        }
+        Ok(_) | Err(RefuseWhy::NotFound(..)) => Err(RefuseWhy::NotInFile),
+        Err(RefuseWhy::Many(_, at)) => Err(RefuseWhy::ManyInFile(at)),
+        Err(why) => Err(why),
+    }
 }
 
 /// A file as the call found it, and the changes accepted so far.
@@ -349,7 +555,10 @@ fn held_by(
         }
         Place::Gone if h.end as usize > n => return Err(Box::new(refused(RefuseWhy::PastEnd))),
         Place::Gone => RefuseWhy::HashDiffers,
-        Place::Several => RefuseWhy::Several,
+        Place::Several => match file.short_places(h.end + 1 - h.start, &h.hash) {
+            at if at.is_empty() => RefuseWhy::Several,
+            at => RefuseWhy::Many("the proof", at),
+        },
         Place::Repeats => RefuseWhy::Repeats,
     };
     let last = (h.end as usize).min(n) as u32;
@@ -473,11 +682,13 @@ pub fn apply_as(
         let path = match &ch.at {
             Target::Handle(h)
             | Target::Within { held: h, .. }
-            | Target::WithinAfter { held: h, .. } => h.path.as_str(),
+            | Target::WithinAfter { held: h, .. }
+            | Target::Text { held: h, .. } => h.path.as_str(),
             Target::Range { path, .. }
             | Target::Bare { path, .. }
             | Target::Insert { path, .. }
-            | Target::NewFile { path } => path.as_str(),
+            | Target::NewFile { path }
+            | Target::PathText { path, .. } => path.as_str(),
         };
         if outside(path) {
             out[i] = Some(refused(RefuseWhy::PathOutsideWorktree));
@@ -511,7 +722,41 @@ pub fn apply_as(
         let n = file.lines.len();
         let mut held = None;
         let mut moved = None;
+        let mut rewritten = None;
+        let mut inside = false;
         let (s, e) = match &ch.at {
+            Target::PathText { old, .. } => match find_once(&file.lines, old, &ch.new) {
+                Ok((from, end, text, cut)) => {
+                    (rewritten, inside) = (Some(text), cut);
+                    (from, end)
+                }
+                Err(why) => {
+                    out[i] = Some(refused(why));
+                    continue;
+                }
+            },
+            Target::Text { held: h, find } => match held_by(index, path, h, seen) {
+                Ok((_, _, Some(to)))
+                    if matches!(find, Find::Numbers { .. } | Find::AfterLine(_)) =>
+                {
+                    out[i] = Some(part_moved(index, path, h, to));
+                    continue;
+                }
+                Ok((s, e, to)) => match place_in(&file.lines, s, e, find, &ch.new) {
+                    Ok((from, end, new)) => {
+                        (held, moved, rewritten) = (Some((s, e)), to, new);
+                        (from, end)
+                    }
+                    Err(why) => {
+                        out[i] = Some(refused(why));
+                        continue;
+                    }
+                },
+                Err(refusal) => {
+                    out[i] = Some(*refusal);
+                    continue;
+                }
+            },
             Target::Handle(h) => match held_by(index, path, h, seen) {
                 Ok((s, e, to)) => {
                     moved = to;
@@ -595,24 +840,53 @@ pub fn apply_as(
             out[i] = Some(refused(RefuseWhy::RangeRemovedBy(prev.change)));
             continue;
         }
-        let mut new = new_lines(&ch.new);
+        let text = matches!(ch.at, Target::Text { .. });
+        // the new text of an `old` place is the lines around it with the change in them: it keeps what the lines had at
+        // their end
+        let ends_line = rewritten.is_none() && ch.new.ends_with('\n');
+        let mut new = new_lines(rewritten.as_deref().unwrap_or(&ch.new));
+        // new lines end as the lines that they replace (for an insert: as the line above): a file can have both ends,
+        // and its last line can have none, which says nothing
+        let ends = |i: usize| {
+            let line = file.lines.get(i).filter(|l| l.ends_with('\n'));
+            line.map(|l| l.ends_with("\r\n"))
+        };
+        let windows = match (s..e).filter_map(ends).reduce(|a, b| a && b) {
+            Some(windows) => windows,
+            None => ends(s.saturating_sub(1))
+                .or_else(|| ends(0))
+                .unwrap_or(false),
+        };
+        if windows {
+            for line in &mut new {
+                if line.ends_with('\n') && !line.ends_with("\r\n") {
+                    line.pop();
+                    line.push_str("\r\n");
+                }
+            }
+        }
         // a file with no line end at its end keeps that when its end changes, unless the new text has one
         if e == n
-            && !ch.new.ends_with('\n')
+            && !ends_line
             && file.lines.last().is_some_and(|l| !l.ends_with('\n'))
             && let Some(last) = new.last_mut()
         {
-            last.pop();
+            while last.ends_with('\n') || last.ends_with('\r') {
+                last.pop();
+            }
         }
         // a place that moved, or whose text stands elsewhere too, is shown as it was: the agent sees what it replaced
         let by_handle = matches!(
             ch.at,
             Target::Handle(_) | Target::Within { .. } | Target::WithinAfter { .. }
         );
+        // a place that its text names is shown only when the range moved: the agent named what it replaced
         let (from, to) = held.unwrap_or((s, e));
-        let replaced =
-            (handles && by_handle && e > s && (moved.is_some() || !index.alone(from, to - from)))
-                .then(|| place_of(&file.lines[s..e].concat(), s as u32 + 1));
+        let replaced = (handles
+            && e > s
+            && (by_handle && (moved.is_some() || !index.alone(from, to - from))
+                || text && moved.is_some()))
+        .then(|| place_of(&file.lines[s..e].concat(), s as u32 + 1));
         file.edits.push(Edit {
             change: i,
             start: s,
@@ -621,6 +895,8 @@ pub fn apply_as(
             held,
             moved,
             replaced,
+            text,
+            inside,
         });
     }
     drop(indexes);
@@ -638,13 +914,15 @@ pub fn apply_as(
         let mut placed_as: Vec<(&Edit, u32, u32)> = Vec::new();
         for edit in &file.edits {
             result.extend_from_slice(&file.lines[cursor.min(edit.start)..edit.start]);
-            // lines put after a last line with no line end do not join it
-            if edit.start == edit.end
-                && !edit.new.is_empty()
-                && let Some(last) = result.last_mut()
-                && !last.ends_with('\n')
-            {
-                last.push('\n');
+            // lines put after a last line with no line end do not join it; it gets the end of the line above
+            if edit.start == edit.end && !edit.new.is_empty() {
+                let above = result.iter().rev().find(|l| l.ends_with('\n'));
+                let windows = above.is_some_and(|l| l.ends_with("\r\n"));
+                if let Some(last) = result.last_mut()
+                    && !last.ends_with('\n')
+                {
+                    last.push_str(if windows { "\r\n" } else { "\n" });
+                }
             }
             let first = result.len() as u32 + 1;
             let last = result.len() as u32 + edit.new.len() as u32;
@@ -672,6 +950,10 @@ pub fn apply_as(
                     .moved
                     .map(|_| place_of(&index.text(first, last), first)),
                 replaced: edit.replaced.clone(),
+                places: None,
+                short: handles.then(|| index.short_key(first, last)).flatten(),
+                was: was_of(edit.start, edit.end, edit.new.len()),
+                inside: edit.inside,
             });
         }
         // a part of a handle's range answers with the whole range, which the next change can name
@@ -680,11 +962,26 @@ pub fn apply_as(
                 continue;
             };
             let (from, to) = (moved(&placed, s, false), moved(&placed, e, true));
+            let proof = handle_of(from as u32 + 1, to as u32);
             out[edit.change] = Some(Outcome::In {
-                handle: handle_of(from as u32 + 1, to as u32),
-                moved: None,
+                handle: proof,
+                moved: edit.moved,
                 place: None,
                 replaced: edit.replaced.clone(),
+                places: edit.text.then(|| {
+                    placed
+                        .iter()
+                        .find(|p| (p.0, p.1) == (edit.start, edit.end))
+                        .map_or_else(Placed::default, |p| Placed {
+                            was: (p.0 as u32 + 1, p.1 as u32),
+                            now: (p.2 as u32 + 1, p.3 as u32),
+                        })
+                }),
+                short: handles
+                    .then(|| index.short_key(from as u32 + 1, to as u32))
+                    .flatten(),
+                was: was_of(edit.start, edit.end, edit.new.len()),
+                inside: edit.inside,
             });
         }
         made.push((path, whole));
@@ -702,6 +999,12 @@ pub fn apply_as(
             moved: None,
             place: None,
             replaced: None,
+            places: None,
+            short: handles
+                .then(|| Index::new(&text).short_key(1, last))
+                .flatten(),
+            was: None,
+            inside: false,
         });
         made.push((path, text));
     }
@@ -709,6 +1012,173 @@ pub fn apply_as(
     out.into_iter()
         .map(|o| o.unwrap_or_else(|| refused(RefuseWhy::NoSuchFile)))
         .collect()
+}
+
+/// The lines of a place of a [`Target::Text`], as the file has them without their line ends.
+fn want(text: &str) -> Vec<&str> {
+    let text = text.strip_suffix('\n').unwrap_or(text);
+    text.split('\n')
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect()
+}
+
+/// LINE without its line end.
+fn bare(line: &str) -> &str {
+    let line = line.strip_suffix('\n').unwrap_or(line);
+    line.strip_suffix('\r').unwrap_or(line)
+}
+
+/// Each place in `lines[s..e]` where the lines WANT stand, as the first line's place in LINES.
+fn standing(lines: &[String], s: usize, e: usize, want: &[&str]) -> Vec<usize> {
+    (s..e)
+        .filter(|&i| {
+            i + want.len() <= e && want.iter().zip(&lines[i..]).all(|(w, l)| *w == bare(l))
+        })
+        .collect()
+}
+
+/// The one of FOUND (places of the argument ARG in the range), or why there is not one.
+fn one(found: Vec<usize>, arg: &'static str, range: (u32, u32)) -> Result<usize, RefuseWhy> {
+    match found.as_slice() {
+        [at] => Ok(*at),
+        [] => Err(RefuseWhy::NotFound(arg, range.0, range.1)),
+        many => Err(RefuseWhy::Many(
+            arg,
+            many.iter().map(|i| *i as u32 + 1).collect(),
+        )),
+    }
+}
+
+/// The opening brackets of S less its closing ones.
+fn balance(s: &str) -> i64 {
+    s.chars()
+        .map(|c| match c {
+            '{' | '(' | '[' => 1,
+            '}' | ')' | ']' => -1,
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Whether the lines FROM (of the file) are the head of a body and NEW brings a body of its own: replacing the head alone
+/// would leave the old body below the new one. A head opens more brackets than it closes, or ends in `:`; a body closes
+/// them in NEW, or is indented under its first line.
+fn head_alone(from: &[String], new: &str) -> bool {
+    let new_lines: Vec<&str> = new.lines().collect();
+    if new_lines.len() <= from.len() {
+        return false;
+    }
+    let head = from.concat();
+    if balance(&head) > 0 && balance(new) < balance(&head) {
+        return true;
+    }
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let first = new_lines.first().map_or(0, |l| indent(l));
+    bare(from.last().map_or("", String::as_str))
+        .trim_end()
+        .ends_with(':')
+        && new_lines
+            .iter()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .is_some_and(|l| indent(l) > first)
+}
+
+/// Where FIND puts a change in the lines `s..e` of a file (the range that the proof names), and the new text there.
+fn place_in(
+    lines: &[String],
+    s: usize,
+    e: usize,
+    find: &Find,
+    new: &str,
+) -> Result<(usize, usize, Option<String>), RefuseWhy> {
+    let range = (s as u32 + 1, e as u32);
+    match find {
+        Find::All => Ok((s, e, None)),
+        Find::Numbers { start, end } => {
+            if *start <= s as u32 || *end > e as u32 || end < start {
+                return Err(RefuseWhy::OutsideHandle(range.0, range.1));
+            }
+            Ok((*start as usize - 1, *end as usize, None))
+        }
+        Find::AfterLine(line) => {
+            if *line <= s as u32 || *line > e as u32 {
+                return Err(RefuseWhy::OutsideHandle(range.0, range.1));
+            }
+            Ok((*line as usize, *line as usize, None))
+        }
+        Find::Lines { from, to } => {
+            let from = want(from);
+            let first = one(standing(lines, s, e, &from), "from", range)?;
+            match to {
+                None => {
+                    let end = first + from.len();
+                    if head_alone(&lines[first..end], new) {
+                        return Err(RefuseWhy::HeadAlone);
+                    }
+                    Ok((first, end, None))
+                }
+                Some(to) => {
+                    let to = want(to);
+                    let ends = standing(lines, s, e, &to)
+                        .into_iter()
+                        .filter(|&p| p >= first && p + to.len() >= first + from.len())
+                        .collect();
+                    let last = one(ends, "to", range)?;
+                    Ok((first, last + to.len(), None))
+                }
+            }
+        }
+        Find::After(after) => {
+            let after = want(after);
+            let at = one(standing(lines, s, e, &after), "after", range)? + after.len();
+            Ok((at, at, None))
+        }
+        Find::Old(old) => {
+            let old = old.replace("\r\n", "\n");
+            let joined: String = lines[s..e]
+                .iter()
+                .map(|l| format!("{}\n", bare(l)))
+                .collect();
+            // the number of the line of `joined` that holds byte AT
+            let line_of = |at: usize| {
+                joined.as_bytes()[..at]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count()
+            };
+            let found: Vec<usize> = joined
+                .char_indices()
+                .map(|(i, _)| i)
+                .filter(|&i| joined[i..].starts_with(&old))
+                .collect();
+            let lines_found = found.iter().map(|&i| s + line_of(i)).collect::<Vec<_>>();
+            let at = match found.as_slice() {
+                [at] => *at,
+                [] => return Err(RefuseWhy::NotFound("old", range.0, range.1)),
+                _ => {
+                    return Err(RefuseWhy::Many(
+                        "old",
+                        lines_found.iter().map(|i| *i as u32 + 1).collect(),
+                    ));
+                }
+            };
+            let (first, last) = (line_of(at), line_of(at + old.len() - 1));
+            let start_of = |n: usize| {
+                joined
+                    .split_inclusive('\n')
+                    .take(n)
+                    .map(str::len)
+                    .sum::<usize>()
+            };
+            let text = format!(
+                "{}{new}{}",
+                &joined[start_of(first)..at],
+                &joined[at + old.len()..start_of(last + 1)]
+            );
+            Ok((s + first, s + last + 1, Some(text)))
+        }
+    }
 }
 
 /// The file a part of a patch names, and its lines.
@@ -1017,18 +1487,22 @@ pub fn edit_args_schema() -> serde_json::Value {
         "properties": {
             "changes": {
                 "type": "array",
-                "description": "applied in this order; a later handle moves by the earlier changes of the call",
+                "description": "applied in this order; all are judged against the text before the call",
                 "items": {
                     "type": "object",
                     "properties": {
-                        "handle": {"type": "string", "description": "the handle of a code answer: the proof that you saw its lines. Alone, its whole range is replaced"},
-                        "lines": {"type": "string", "description": "with handle: START-END, the part of the handle's range to replace, in the file's line numbers"},
-                        "after": {"type": "integer", "description": "with handle: new lines go after this line of its range, in the file's line numbers; with path: 0 only, at the start"},
-                        "path": {"type": "string", "description": "with create or after 0: the file"},
+                        "at": {"type": "string", "description": "PATH@A-B PROOF: the file and the last line of a read; alone, the whole range is replaced"},
+                        "edits": {"type": "array", "description": "with at: several places of that range, each {from,to,after,old,lines,new}", "items": {"type": "object"}},
+                        "from": {"type": "string", "description": "with at: the first line of the place, whole, with its spaces (more lines when it stands twice)"},
+                        "to": {"type": "string", "description": "with from: the last line of the place"},
+                        "old": {"type": "string", "description": "with path and no proof: a text that stands once in the whole file, of at most 40 lines, for a small change that you know; with at: once in the range. `new` replaces it"},
+                        "handle": {"type": "string", "description": "a handle of a code answer (H:…), instead of at"},
+                        "lines": {"type": "string", "description": "with at or handle: START-END, in the file's line numbers"},
+                        "after": {"description": "with at: a line of the range, or its number: new lines go after it; with path: 0 only, at the start"},
+                        "path": {"type": "string", "description": "with old, create or after 0: the file"},
                         "create": {"type": "boolean", "description": "a new file"},
-                        "new": {"type": "string", "description": "the new text; empty deletes the lines"}
+                        "new": {"type": "string", "description": "the new text; empty deletes"}
                     },
-                    "required": ["new"],
                     "additionalProperties": false
                 }
             }
@@ -1039,8 +1513,7 @@ pub fn edit_args_schema() -> serde_json::Value {
 }
 
 /// A correct call of `change op=edit`, for a refusal of one that has another form.
-const EDIT_CALL: &str =
-    r#"change op=edit args={"changes":[{"handle":"H:…","lines":"10-12","new":"the new lines\n"}]}"#;
+const EDIT_CALL: &str = r#"change op=edit args={"changes":[{"at":"src/a.rs@10-20 …","from":"the first line","to":"the last line","new":"the new lines\n"}]}"#;
 
 /// Why H, the `handle` of change N, is none, and the call that gives one.
 fn not_a_handle(n: usize, h: &str) -> String {
@@ -1060,19 +1533,127 @@ fn not_a_handle(n: usize, h: &str) -> String {
             let args = serde_json::json!({"path": path, "lines": lines});
             format!(
                 "change {n}: `{h}` is the place of a line that a search shows, not a handle. The answer of `code op=read \
-                 args={args}` (with the same `worktree`) ends in the handle for an edit"
+                 args={args}` (with the same `worktree`) ends in the proof for an edit"
             )
         }
         None => format!(
-            "change {n}: `{h}` is not a handle. The answer of `code op=read args={{\"path\":…,\"lines\":\"A-B\"}}` ends in the \
-             handle for an edit"
+            "change {n}: `{h}` is not a proof. The answer of `code op=read args={{\"path\":…,\"lines\":\"A-B\"}}` ends in \
+             `@A-B PROOF`: give `at` as the path and that line, `PATH@A-B PROOF`"
         ),
     }
 }
 
-/// The changes that the `args` of `change op=edit` name, in the order given. A change names exactly one place (`handle`
-/// alone or with `lines` or `after` for a part of it, or `path` with `lines`, `after` or `create`) and has its `new`
-/// text; any other key is an error that names it.
+/// `A-B` or `A` of a `lines` argument.
+fn range_of(n: usize, l: &str) -> villa::Result<(u32, u32)> {
+    let (a, b) = l.split_once('-').unwrap_or((l, l));
+    match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
+        (Ok(start), Ok(end)) => Ok((start, end)),
+        _ => Err(villa::Error::invalid(format!(
+            "change {n}: `lines` is START-END"
+        ))),
+    }
+}
+
+/// The keys of one place inside an `at`.
+const PLACE_KEYS: [&str; 6] = ["from", "to", "after", "old", "lines", "new"];
+
+/// The change of one place C of the range that HELD proves (change N of the call).
+fn at_change(
+    n: usize,
+    held: &Handle,
+    c: &serde_json::Map<String, serde_json::Value>,
+) -> villa::Result<Change> {
+    let bad = |m: String| villa::Error::invalid(format!("change {n}: {m}"));
+    let Some(new) = c.get("new").and_then(serde_json::Value::as_str) else {
+        return Err(bad("`new` is a string".into()));
+    };
+    let text = |k: &str| -> villa::Result<Option<String>> {
+        match c.get(k) {
+            None => Ok(None),
+            Some(v) => match v.as_str() {
+                Some(s) if !s.is_empty() => Ok(Some(s.to_owned())),
+                _ => Err(bad(format!("`{k}` is a text that is not empty"))),
+            },
+        }
+    };
+    let places: Vec<&str> = ["from", "after", "old", "lines"]
+        .into_iter()
+        .filter(|k| c.contains_key(*k))
+        .collect();
+    if places.len() > 1 || (c.contains_key("to") && places != ["from"]) {
+        return Err(bad(
+            "name one place: `from` (with `to`), `after`, `old` or `lines`".into(),
+        ));
+    }
+    let find = match places.first() {
+        None => Find::All,
+        Some(&"from") => Find::Lines {
+            from: text("from")?.unwrap_or_default(),
+            to: text("to")?,
+        },
+        Some(&"old") => Find::Old(text("old")?.unwrap_or_default()),
+        Some(&"after") => match c.get("after").and_then(serde_json::Value::as_u64) {
+            Some(line) => Find::AfterLine(line as u32),
+            None => Find::After(text("after")?.unwrap_or_default()),
+        },
+        Some(_) => {
+            let (start, end) = range_of(n, &text("lines")?.unwrap_or_default())?;
+            Find::Numbers { start, end }
+        }
+    };
+    Ok(Change {
+        at: Target::Text {
+            held: held.clone(),
+            find,
+        },
+        new: new.to_owned(),
+    })
+}
+
+/// The changes of the entry C that has `at` (change N of the call): one, or one for each of its `edits`.
+fn at_changes(
+    n: usize,
+    c: &serde_json::Map<String, serde_json::Value>,
+) -> villa::Result<Vec<Change>> {
+    let bad = |m: String| villa::Error::invalid(format!("change {n}: {m}"));
+    let at = c
+        .get("at")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let Some(held) = Handle::parse(at) else {
+        return Err(villa::Error::invalid(not_a_handle(n, at)));
+    };
+    let allowed: &[&str] = if c.contains_key("edits") {
+        &["at", "edits"]
+    } else {
+        &["at", "from", "to", "after", "old", "lines", "new"]
+    };
+    if let Some(k) = c.keys().find(|k| !allowed.contains(&k.as_str())) {
+        return Err(bad(format!("unknown key `{k}` with `at`")));
+    }
+    let Some(edits) = c.get("edits") else {
+        return Ok(vec![at_change(n, &held, c)?]);
+    };
+    let list = edits
+        .as_array()
+        .filter(|l| !l.is_empty())
+        .ok_or_else(|| bad("`edits` is a list that is not empty".into()))?;
+    list.iter()
+        .map(|e| {
+            let e = e
+                .as_object()
+                .ok_or_else(|| bad("each of `edits` is an object".into()))?;
+            if let Some(k) = e.keys().find(|k| !PLACE_KEYS.contains(&k.as_str())) {
+                return Err(bad(format!("unknown key `{k}` in `edits`")));
+            }
+            at_change(n, &held, e)
+        })
+        .collect()
+}
+
+/// The changes that the `args` of `change op=edit` name, in the order given. A change names exactly one place (`at` with
+/// `from`, `after`, `old` or `lines` for a part of its range; `handle` alone or with `lines` or `after`; or `path` with
+/// `lines`, `after` or `create`) and has its `new` text; any other key is an error that names it.
 pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>> {
     use serde_json::Value;
     let bad = |m: String| villa::Error::invalid(m);
@@ -1096,12 +1677,32 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
         let Some(c) = c.as_object() else {
             return Err(form(format!("change {n}: an object")));
         };
+        if c.contains_key("at") {
+            out.extend(at_changes(n, c)?);
+            continue;
+        }
+        // a small change of a text that the caller knows: no proof, the text stands once in the file
+        if c.contains_key("old") && c.contains_key("path") && !c.contains_key("handle") {
+            let text = |k: &str| c.get(k).and_then(Value::as_str).map(str::to_owned);
+            match (text("path"), text("old"), text("new"), c.len()) {
+                (Some(path), Some(old), Some(new), 3) => out.push(Change {
+                    at: Target::PathText { path, old },
+                    new,
+                }),
+                _ => {
+                    return Err(form(format!(
+                        "change {n}: `old` with no `at` takes `path`, `old` and `new`, all texts, and nothing else"
+                    )));
+                }
+            }
+            continue;
+        }
         if let Some(k) = c
             .keys()
             .find(|k| !["handle", "path", "lines", "after", "create", "new"].contains(&k.as_str()))
         {
             return Err(form(format!(
-                "change {n}: unknown key `{k}` (the request has no old text: the handle is the proof)"
+                "change {n}: unknown key `{k}` (`from`, `to` and `old` are places of an `at`)"
             )));
         }
         let Some(new) = c.get("new").and_then(Value::as_str) else {
@@ -1116,16 +1717,10 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
         let part = c.contains_key("handle") && c.contains_key("lines") != c.contains_key("after");
         if places != 1 + usize::from(part) || (part && c.contains_key("create")) {
             return Err(form(format!(
-                "change {n}: name one place: `handle` (with `lines` or `after` for a part of it), or `path` with `create` or `after`"
+                "change {n}: name one place: `at`, `handle` (with `lines` or `after` for a part of it), or `path` with \
+                 `create` or `after`"
             )));
         }
-        let range = |l: &str| {
-            let (a, b) = l.split_once('-').unwrap_or((l, l));
-            match (a.trim().parse::<u32>(), b.trim().parse::<u32>()) {
-                (Ok(start), Ok(end)) => Ok((start, end)),
-                _ => Err(bad(format!("change {n}: `lines` is START-END"))),
-            }
-        };
         let at = if let Some(h) = text("handle") {
             if path.is_some() {
                 return Err(bad(format!("change {n}: a handle has its own path")));
@@ -1134,7 +1729,7 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
                 return Err(bad(not_a_handle(n, h)));
             };
             if let Some(l) = c.get("lines") {
-                let (start, end) = range(l.as_str().unwrap_or_default())?;
+                let (start, end) = range_of(n, l.as_str().unwrap_or_default())?;
                 Target::Within { held, start, end }
             } else if let Some(after) = c.get("after") {
                 let Some(after) = after.as_u64() else {
@@ -1152,7 +1747,7 @@ pub fn changes_from_args(args: &serde_json::Value) -> villa::Result<Vec<Change>>
                 return Err(bad(format!("change {n}: `path` is needed")));
             };
             if let Some(l) = text("lines") {
-                let (start, end) = range(l)?;
+                let (start, end) = range_of(n, l)?;
                 Target::Range { path, start, end }
             } else if let Some(after) = c.get("after").and_then(Value::as_u64) {
                 Target::Insert {

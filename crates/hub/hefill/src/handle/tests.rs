@@ -62,6 +62,20 @@ fn a_text_that_is_no_handle_is_none() {
     assert!(Handle::parse(&sample().text(&MAIN)).is_some());
 }
 
+/// A window of three lines on each side has two equal halves: it is written once, and the form with both halves is
+/// still read.
+#[test]
+fn a_window_of_three_lines_is_written_once_and_the_long_form_is_still_read() {
+    let file = "a\nb\nc\nd\ne\nf\ng\nh\ni\n";
+    let proof = proof_of(file, 5, 5, "0123456789ab".to_owned());
+    let (_, tail) = proof.split_once('.').expect("a place");
+    let (k, window) = tail.split_once('.').expect("a window");
+    assert_eq!((k, window.len()), ("3", 8), "{proof}");
+    assert!(is_proof(&proof, 12), "{proof}");
+    assert!(is_proof(&format!("{proof}{window}"), 12), "{proof}");
+    assert_eq!(halves(window), halves(&format!("{window}{window}")));
+}
+
 mod cost;
 mod place;
 
@@ -100,6 +114,66 @@ fn an_answer_of_a_linked_checkout_ends_a_handle_and_a_place_with_the_tag_after_t
         assert_eq!(said, format!("{plain}~{tag}"));
         assert_eq!(untagged(&said), (plain.as_str(), Some(tag.as_str())));
     }
+}
+
+/// What a read of lines A to B of FILE ends with in the checkout AT, taken apart again by a call for the checkout BY.
+fn sent(file: &str, a: u32, b: u32, at: &Checkout, by: &Checkout) -> Handle {
+    let index = Index::new(file);
+    let handle = index.handle("src/a.rs", None, a, b);
+    let line = at.short_line(Some("src/a.rs"), &handle, index.short_key(a, b));
+    let code = line.rsplit(' ').next().unwrap_or_default();
+    assert_eq!(code.len(), SHORT_LEN, "{line}");
+    Handle::parse(&by.unsalt(&line).unwrap()).unwrap()
+}
+
+fn found(handle: &Handle, file: &str) -> Found {
+    Index::new(file).find(handle.start, handle.end, &handle.hash)
+}
+
+#[test]
+fn a_short_proof_names_its_lines_until_their_text_changes_or_stands_twice() {
+    let file = "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten\n";
+    let held = sent(file, 5, 6, &MAIN, &MAIN);
+    assert_eq!(found(&held, file), Found::At(5));
+    assert_eq!(found(&held, &format!("new\n{file}")), Found::At(6), "moved");
+    assert_eq!(found(&held, &file.replace("six", "SIX")), Found::Gone);
+    // the lines around changed and the lines themselves did not: the place is the one that was shown
+    assert_eq!(found(&held, &file.replace("four", "FOUR")), Found::At(5));
+    let twice = format!("{file}{file}");
+    assert_eq!(found(&held, &twice), Found::Several);
+    assert_eq!(Index::new(&twice).short_places(2, &held.hash), vec![5, 15]);
+    // lines that stand twice get the long proof
+    assert_eq!(Index::new(&twice).short_key(5, 6), None);
+}
+
+/// A short proof does not follow its text to a place that was not shown: another table of the same file.
+#[test]
+fn a_short_proof_does_not_follow_its_text_into_another_place() {
+    let file = "[a]\nenabled = true\n[b]\nenabled = false\n";
+    let held = sent(file, 2, 2, &MAIN, &MAIN);
+    let swapped = "[a]\nenabled = false\n[b]\nenabled = true\n";
+    // not followed: the refusal shows the line, and nothing is written
+    assert_eq!(found(&held, swapped), Found::Near(4));
+}
+
+#[test]
+fn a_short_proof_of_another_checkout_or_another_path_names_no_lines() {
+    let file = "one\ntwo\nthree\n";
+    let linked = Checkout::linked(checkout_tag("/work/p/.claude/worktrees/w"));
+    assert_eq!(
+        found(&sent(file, 2, 2, &linked, &linked), file),
+        Found::At(2)
+    );
+    assert_eq!(found(&sent(file, 2, 2, &linked, &MAIN), file), Found::Gone);
+    assert_eq!(found(&sent(file, 2, 2, &MAIN, &linked), file), Found::Gone);
+    let index = Index::new(file);
+    let handle = index.handle("src/a.rs", None, 2, 2);
+    let line = MAIN.short_line(Some("src/b.rs"), &handle, index.short_key(2, 2));
+    let other = Handle::parse(&MAIN.unsalt(&line).unwrap()).unwrap();
+    assert_eq!(found(&other, file), Found::Gone);
+    // the proof as it was written, with the checkout still in it, names none
+    let written = MAIN.short_line(Some("src/a.rs"), &handle, index.short_key(2, 2));
+    assert_eq!(found(&Handle::parse(&written).unwrap(), file), Found::Gone);
 }
 
 #[test]

@@ -564,10 +564,54 @@ pub fn describe(status: std::process::ExitStatus) -> String {
     }
 }
 
+/// The folder where the kernel tells of its processes (a test has a stand-in).
+const PROC: &str = "/proc";
+
+/// The processes that process PID started and that run now, from the folder PROC. Only Linux says so; elsewhere none.
+fn children(b: &saman::Blocking, proc: &Path, pid: u32) -> Vec<u32> {
+    let Ok(tasks) = eitri::fs::read_dir(b, proc.join(format!("{pid}/task"))) else {
+        return vec![];
+    };
+    tasks
+        .flatten()
+        .filter_map(|t| eitri::fs::read_to_string(b, t.path().join("children")).ok())
+        .flat_map(|text| {
+            text.split_whitespace()
+                .filter_map(|pid| pid.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect()
+}
+
+/// The programs that HUB started and that run now (an agent, a tool), and what these started, from the folder PROC. A
+/// child that runs the hub's own program is a service of it (or a child that has not become its program yet): it and what
+/// it started are not in the list.
+fn programs_of(b: &saman::Blocking, proc: &Path, hub: u32) -> Vec<u32> {
+    let program = |pid: u32| eitri::fs::read_link(b, proc.join(format!("{pid}/exe"))).ok();
+    let own = program(hub);
+    let mut next = children(b, proc, hub);
+    next.retain(|&pid| own.is_none() || program(pid) != own);
+    let mut found: Vec<u32> = vec![];
+    while let Some(pid) = next.pop() {
+        if !found.contains(&pid) {
+            found.push(pid);
+            next.extend(children(b, proc, pid));
+        }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// The programs that the hub of process HUB started and that run now ([`programs_of`]), for a failure that says what each
+/// waits on.
+pub fn programs(b: &saman::Blocking, hub: u32) -> Vec<u32> {
+    programs_of(b, Path::new(PROC), hub)
+}
+
 /// Whether any thread of process PID is in uninterruptible sleep (state `D`) now: blocked in the kernel on the disk,
-/// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (`/proc`); elsewhere no.
-pub fn blocked_on_disk(b: &saman::Blocking, pid: u32) -> bool {
-    let Ok(tasks) = eitri::fs::read_dir(b, format!("/proc/{pid}/task")) else {
+/// as a hub is while its writer waits on a busy disk's checkpoint.  Only Linux says so (the folder PROC); elsewhere no.
+fn blocked_on_disk(b: &saman::Blocking, proc: &Path, pid: u32) -> bool {
+    let Ok(tasks) = eitri::fs::read_dir(b, proc.join(format!("{pid}/task"))) else {
         return false;
     };
     tasks.flatten().any(|t| {
@@ -585,9 +629,9 @@ fn parse_run_delay(text: &str) -> Option<u64> {
 }
 
 /// Each thread's total run-queue delay (ns) of process PID now, by thread id: what a loaded host kept from a hub that
-/// wanted to run. Empty where `/proc` does not say (not Linux, or the process is gone).
-fn run_delays(b: &saman::Blocking, pid: u32) -> BTreeMap<u32, u64> {
-    let Ok(tasks) = eitri::fs::read_dir(b, format!("/proc/{pid}/task")) else {
+/// wanted to run. Empty where the folder PROC does not say (not Linux, or the process is gone).
+fn run_delays(b: &saman::Blocking, proc: &Path, pid: u32) -> BTreeMap<u32, u64> {
+    let Ok(tasks) = eitri::fs::read_dir(b, proc.join(format!("{pid}/task"))) else {
         return BTreeMap::new();
     };
     tasks
@@ -641,12 +685,19 @@ pub struct Deadline {
     /// The processes the wait depends on: the hub, and the helper or the children that the row waits for. The one set
     /// that a wait's window is the own time of (thread ids are machine-wide, so one map of delays serves all of them).
     pids: Vec<u32>,
+    /// The hub whose programs the wait depends on too ([`Deadline::of_hub`]). They are read at each look: an agent starts
+    /// and ends while the wait goes on.
+    hub: Option<u32>,
+    /// The folder where the kernel tells of its processes: [`PROC`], or a test's stand-in.
+    proc: PathBuf,
     /// The watched threads' run-queue delays at the last look.
     delays: BTreeMap<u32, u64>,
     /// The time of the last look, and what the window did not charge so far: the hub waited on its disk, or was kept
     /// from running. A failure names both (the window is the hub's own time; the machine's part is said, not hidden).
     last: Option<stund::real::Instant>,
     on_disk: Duration,
+    /// The part of `on_disk` in which only a program that the hub started waited on its disk, not the hub.
+    program_on_disk: Duration,
     not_run: Duration,
     /// The most disk time the window does not charge: [`DISK_WINDOWS`] windows.
     disk_cap: Duration,
@@ -704,9 +755,12 @@ impl Deadline {
         Deadline {
             budget: stund::Budget::new(within, SLICE),
             pids: pid.into_iter().collect(),
+            hub: None,
+            proc: PROC.into(),
             delays: BTreeMap::new(),
             last: None,
             on_disk: Duration::ZERO,
+            program_on_disk: Duration::ZERO,
             not_run: Duration::ZERO,
             disk_cap: within * DISK_WINDOWS,
             row_end: ROW_END.with(std::cell::Cell::get),
@@ -751,6 +805,14 @@ impl Deadline {
         d
     }
 
+    /// The window is the own time of the programs that HUB started too (none: no hub): a hub that answers a start with what
+    /// its agent said is idle while the agent's process waits on its disk (2026-12-29: a disk that stood still for 5 s was
+    /// charged to a hub that had done its part of `agents/start` in 7 ms).
+    pub fn of_hub(mut self, hub: Option<u32>) -> Deadline {
+        self.hub = hub;
+        self
+    }
+
     /// The processes the window is the own time of (read by the tests of the set).
     #[cfg(test)]
     pub fn pids(&self) -> &[u32] {
@@ -760,14 +822,30 @@ impl Deadline {
     /// The time left now (zero: the wait is over), looking at the watched processes: one blocked on its disk, or kept
     /// from running.
     pub fn left(&mut self, b: &saman::Blocking) -> Duration {
-        let blocked = self.pids.iter().any(|&pid| blocked_on_disk(b, pid));
-        let delays = (!self.pids.is_empty()).then(|| {
-            self.pids
-                .iter()
-                .flat_map(|&pid| run_delays(b, pid))
+        self.left_looked(b, stund::real::instant())
+    }
+
+    /// [`Deadline::left`] at NOW.
+    fn left_looked(&mut self, b: &saman::Blocking, now: stund::real::Instant) -> Duration {
+        let programs = self
+            .hub
+            .map(|hub| programs_of(b, &self.proc, hub))
+            .unwrap_or_default();
+        let on_disk = |pids: &[u32]| pids.iter().any(|&pid| blocked_on_disk(b, &self.proc, pid));
+        let own = on_disk(&self.pids);
+        let blocked = own || on_disk(&programs);
+        let pids = watched(None, self.pids.iter().chain(&programs).copied().map(Some));
+        let delays = (!pids.is_empty()).then(|| {
+            pids.iter()
+                .flat_map(|&pid| run_delays(b, &self.proc, pid))
                 .collect::<BTreeMap<_, _>>()
         });
-        self.left_seen(stund::real::instant(), blocked, delays)
+        let before = self.on_disk;
+        let left = self.left_seen(now, blocked, delays);
+        if !own {
+            self.program_on_disk += self.on_disk - before;
+        }
+        left
     }
 
     /// [`Deadline::left`] with what the hub showed at NOW: BLOCKED on its disk, and its threads' run-queue DELAYS (none:
@@ -807,11 +885,23 @@ impl Deadline {
         // the machine's part of the wait: the window counts the hub's own time, and the failure says how much was not
         match (self.on_disk.is_zero(), self.not_run.is_zero()) {
             (true, true) => said,
-            _ => format!(
-                "{said} of the hub's own time (not counted: {} ms the hub waited on its disk, {} ms the host kept it from running)",
-                self.on_disk.as_millis(),
-                self.not_run.as_millis()
-            ),
+            _ => {
+                let program = if self.program_on_disk.is_zero() {
+                    String::new()
+                } else {
+                    format!(
+                        "{} ms a program that it started waited on its disk, ",
+                        self.program_on_disk.as_millis()
+                    )
+                };
+                format!(
+                    "{said} of the hub's own time (not counted: {} ms the hub waited on its disk, {program}{} ms the host kept it from running)",
+                    self.on_disk
+                        .saturating_sub(self.program_on_disk)
+                        .as_millis(),
+                    self.not_run.as_millis()
+                )
+            }
         }
     }
 }
@@ -1077,9 +1167,10 @@ impl Conn {
         })
     }
 
-    /// The window of a wait on this connection: the own time of the hub it works with and of the child it talks to.
+    /// The window of a wait on this connection: the own time of the hub it works with, of the programs that the hub
+    /// started, and of the child it talks to.
     pub(crate) fn deadline(&self, within: Duration) -> Deadline {
-        Deadline::watching(within, watched(self.hub_pid, [self.child_pid()]))
+        Deadline::watching(within, watched(self.hub_pid, [self.child_pid()])).of_hub(self.hub_pid)
     }
 
     /// The pid of the child this connection talks to (none: a socket's connection).
@@ -1723,6 +1814,140 @@ mod tests {
         );
     }
 
+    /// A process of the stand-in process folder PROC: PID runs EXE on one thread, which is in STATE, and started CHILDREN.
+    fn process(
+        b: &saman::Blocking,
+        proc: &Path,
+        pid: u32,
+        (exe, state): (&str, char),
+        children: &str,
+    ) {
+        let task = proc.join(format!("{pid}/task/{pid}"));
+        if !eitri::fs::present(b, &task) {
+            eitri::fs::create_dir_all(b, &task).unwrap();
+            eitri::fs::symlink(b, exe, proc.join(format!("{pid}/exe"))).unwrap();
+        }
+        for (name, text) in [
+            ("stat", format!("{pid} (a name) {state} 1 1")),
+            ("schedstat", "0 0 0".to_string()),
+            ("children", children.to_string()),
+        ] {
+            eitri::fs::write(b, task.join(name), text).unwrap();
+        }
+    }
+
+    /// Looks at D every 100 ms from AT for FOR_MS, in the time that the test gives: the end, and the time left there.
+    fn looks(
+        b: &saman::Blocking,
+        d: &mut Deadline,
+        mut at: stund::real::Instant,
+        for_ms: u64,
+    ) -> (stund::real::Instant, Duration) {
+        let mut left = d.left_looked(b, at);
+        for _ in 0..for_ms / 100 {
+            at += Duration::from_millis(100);
+            left = d.left_looked(b, at);
+        }
+        (at, left)
+    }
+
+    /// The order of ls3t2 (2026-12-29): the hub started its agent and is idle, and the agent's process waits on a disk that
+    /// stands still for longer than the window. That time is not the hub's: the wait goes on, says whose disk it was, and
+    /// still ends when the agent has its disk back and says nothing.
+    #[test]
+    fn a_window_does_not_charge_the_disk_time_of_an_agent_that_the_hub_started() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let proc = d.path();
+            process(b, proc, 10, ("/bin/hub", 'S'), "30");
+            process(b, proc, 30, ("/bin/agent", 'D'), "");
+            let window = Duration::from_secs(5);
+            let mut wait = Deadline::watching(window, vec![10]).of_hub(Some(10));
+            wait.proc = proc.to_path_buf();
+            let (at, left) = looks(b, &mut wait, stund::real::instant(), 6000);
+            assert!(
+                !left.is_zero(),
+                "the agent's disk time was charged to the hub: {}",
+                wait.ended(window)
+            );
+            process(b, proc, 30, ("/bin/agent", 'S'), "");
+            let (_, left) = looks(b, &mut wait, at, 5100);
+            assert!(left.is_zero(), "{left:?}: an agent that says nothing");
+            let said = wait.ended(window);
+            assert!(
+                said.contains("0 ms the hub waited on its disk")
+                    && said.contains("6000 ms a program that it started waited on its disk"),
+                "{said}"
+            );
+        })
+        .unwrap();
+    }
+
+    /// An agent that stays on its disk ends the wait after two windows of disk time, as a hub does.
+    #[test]
+    fn an_agent_that_stays_on_its_disk_ends_the_wait_after_two_windows_of_disk_time() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let proc = d.path();
+            process(b, proc, 10, ("/bin/hub", 'S'), "30");
+            process(b, proc, 30, ("/bin/agent", 'D'), "");
+            let mut wait = Deadline::watching(Duration::from_secs(1), vec![10]).of_hub(Some(10));
+            wait.proc = proc.to_path_buf();
+            let (at, left) = looks(b, &mut wait, stund::real::instant(), 2000);
+            assert!(!left.is_zero(), "two windows are not charged");
+            let (_, left) = looks(b, &mut wait, at, 1200);
+            assert!(left.is_zero(), "{left:?}: the third one is");
+        })
+        .unwrap();
+    }
+
+    /// The programs of a hub are its agents and what these started. A service of the hub runs the hub's own program: its disk
+    /// time is charged, because it works for many callers and a hub that hangs must not hide behind it.
+    #[test]
+    fn a_hubs_programs_are_its_agents_and_not_its_services() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let proc = d.path();
+            process(b, proc, 10, ("/bin/hub", 'S'), "20 30");
+            process(b, proc, 20, ("/bin/hub", 'D'), "21");
+            process(b, proc, 21, ("/bin/git", 'D'), "");
+            process(b, proc, 30, ("/bin/agent", 'S'), "31");
+            process(b, proc, 31, ("/bin/tool", 'S'), "");
+            assert_eq!(programs_of(b, proc, 10), [30, 31]);
+            let mut wait = Deadline::watching(Duration::from_secs(1), vec![10]).of_hub(Some(10));
+            wait.proc = proc.to_path_buf();
+            let (_, left) = looks(b, &mut wait, stund::real::instant(), 1100);
+            assert!(left.is_zero(), "{left:?}: a service's disk time");
+        })
+        .unwrap();
+    }
+
+    /// The kernel's own folder says which programs a process started: the shell is the hub here, and `cat` its agent, which
+    /// answers a line once it runs.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_kernel_names_the_programs_that_a_process_started() {
+        saman::entry(|b| {
+            let mut hub = Command::new("sh")
+                .args(["-c", "exec 3<&0; cat <&3 & wait"])
+                .spawn(b, Io::Pipe, Io::Pipe, Io::Null)
+                .unwrap();
+            let mut to = hub.stdin.take().unwrap();
+            let mut from = BufReader::new(hub.stdout.take().unwrap());
+            to.write_all(b"here\n").unwrap();
+            to.flush().unwrap();
+            let mut line = String::new();
+            from.read_line(&mut line).unwrap();
+            assert_eq!(line, "here\n");
+            let programs = programs(b, hub.id());
+            // the end of its input ends `cat`, and then the shell
+            drop(to);
+            hub.wait().unwrap();
+            assert_eq!(programs.len(), 1, "{programs:?}");
+        })
+        .unwrap();
+    }
+
     /// The set of a wait's processes holds each once, in order, and skips what is not there.
     #[test]
     fn the_watched_set_is_the_hub_and_the_others_once_each() {
@@ -1869,7 +2094,7 @@ mod tests {
     #[test]
     fn a_missing_process_is_not_blocked_on_the_disk() {
         saman::entry(|b| {
-            assert!(!blocked_on_disk(b, u32::MAX));
+            assert!(!blocked_on_disk(b, Path::new(PROC), u32::MAX));
         })
         .unwrap();
     }

@@ -42,6 +42,32 @@ fn refused(files: &[(&str, &str)], args: Value) -> String {
     run(files, args).unwrap_err().to_string()
 }
 
+/// The short answer counts each file and says where the word still stands; only the long one shows the lines.
+#[test]
+fn the_short_answer_counts_each_file_and_says_where_the_word_still_stands() {
+    let files = [("a.rs", "let old = 1;\nlet bold = old;\nold();\n")];
+    let args = json!({"handles": ["a.rs:1"], "old": "old", "new": "new", "word": true});
+    let (_, done) = run(&files, args).unwrap();
+    assert_eq!(
+        done.counts_text(),
+        "replaced 1 matches in 1 files (in your overlay): a.rs 1\nthe old text still stands, not changed: a.rs:2, a.rs:3\n"
+    );
+    assert!(done.text().contains("a.rs:1 -"), "{}", done.text());
+}
+
+/// Without `word`, a match that cuts a longer name is said with its place: the counts alone would hide it.
+#[test]
+fn a_match_inside_a_longer_name_is_said_with_its_line() {
+    let files = [("a.rs", "let target = 1;\nlet x = get(target);\n")];
+    let args = json!({"handles": ["a.rs:all"], "old": "get", "new": "fetch"});
+    let (_, done) = run(&files, args).unwrap();
+    let said = done.counts_text();
+    assert!(
+        said.contains("2 of them inside a longer name: a.rs:1, a.rs:2"),
+        "{said}"
+    );
+}
+
 /// A glob place is each file that it matches: a file with no match is no error, a file outside it is not touched, and a
 /// file that the list also names by its path keeps that entry alone.
 #[test]
