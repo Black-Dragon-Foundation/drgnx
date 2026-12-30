@@ -244,7 +244,7 @@ impl Restore {
             self.agents.insert(os, kept.clone());
         }
         for t in inside.tabs() {
-            if t.view != Kept::Nothing {
+            if t.view != Kept::Nothing || t.held {
                 let (path, kept) = (layout::path_in(t, root), t.view.clone());
                 self.waits.insert(t.no.0, Waits { path, kept });
             }
@@ -302,8 +302,13 @@ impl Restore {
         self.reading.remove(&tab);
     }
 
-    /// Tab TAB shows another file now: nothing of the one before waits.
-    pub(crate) fn other_file(&mut self, tab: u64) {
+    /// Tab TAB shows the file PATH now, which is another one: nothing of the one before waits. What waits for PATH stays:
+    /// the folder of the project moved, and its tabs came along.
+    pub(crate) fn other_file(&mut self, tab: u64, path: Option<&Path>) {
+        let of = self.waits.get(&tab).and_then(|w| w.path.as_deref());
+        if of.is_some() && of == path {
+            return;
+        }
         self.waits.remove(&tab);
         self.pasts.remove(&tab);
         self.held.remove(&tab);

@@ -273,8 +273,9 @@ impl View {
         out
     }
 
-    /// The selection is on one of ITEMS: where it is now, or, when it is gone, the agent at its place.
-    fn settle(&mut self, items: &[(Pick, Option<usize>)]) {
+    /// The selection is on one of ITEMS: where it is now, or, when it is gone, the agent at its place. READ: the agents
+    /// are read; before that, the selection waits for them.
+    fn settle(&mut self, items: &[(Pick, Option<usize>)], read: bool) {
         let at = self
             .pick()
             .and_then(|p| items.iter().position(|(i, _)| i == p));
@@ -300,9 +301,10 @@ impl View {
                 self.select = true;
             }
             // the project has no agent now: the next one that comes is selected
-            None => {
+            None if read => {
                 self.picks.remove(&self.root);
             }
+            None => {}
         }
     }
 }
@@ -635,7 +637,8 @@ impl App {
             Rc::new(rows::in_order(feed.into_iter().flat_map(|f| f.rows())))
         });
         let lines = Rc::clone(lines);
-        if self.team.feed.as_ref().is_some_and(|f| f.read()) {
+        let read = self.team.feed.as_ref().is_some_and(|f| f.read());
+        if read {
             v.take_back(&lines);
         }
         if away || v.dialog.as_ref().is_some_and(|d| !self.team.still(d)) {
@@ -646,7 +649,7 @@ impl App {
             }
         }
         let items = v.items_of(&lines, lines.len() > after);
-        v.settle(&items);
+        v.settle(&items, read);
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
         let mut page = self.agents_page(v, &lines, line, &stamp);
         // the card that had the keys is another one now, or none: the keys go to the list, so no key answers the next one

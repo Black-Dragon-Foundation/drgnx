@@ -1746,7 +1746,7 @@ impl App {
             Some(t) if t.path != path => {
                 t.os = os;
                 let old = std::mem::replace(&mut t.path, path.clone());
-                self.restore.other_file(id);
+                self.restore.other_file(id, path.as_deref());
                 t.compare = None;
                 let (model, view) = (t.model, t.view.take());
                 if let Some(v) = view {

@@ -370,8 +370,10 @@ impl Draft {
                 .copied()
                 .filter(|t| Some(*t) != tool)
                 .collect();
+            let at = active.and_then(|a| ids.iter().position(|x| *x == a));
             SnapGroup {
-                active: active.and_then(|a| ids.iter().position(|x| *x == a)),
+                // a group with tabs shows one
+                active: at.or((!ids.is_empty()).then_some(0)),
                 tabs: ids.iter().map(|t| self.snap_tab(*t)).collect(),
             }
         };

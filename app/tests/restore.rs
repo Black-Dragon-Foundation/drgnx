@@ -60,7 +60,10 @@ impl Home {
         let stub = Wire::start(rt);
         stub.answer("explorer/list", tree(&["src"], &["a.txt", "b.txt"]));
         stub.answer("files/private", json!({ "files": ["normal"] }));
-        let agents = [agent("one", "Claude", &json!({"since": 10.0}))];
+        let agents = [
+            agent("one", "Claude", &json!({"since": 10.0})),
+            agent("three", "Gemini", &json!({"since": 20.0})),
+        ];
         let agents = json!({"instance": "i1", "version": 1, "rows": agents, "others": []});
         stub.answer("agents/rows", agents);
         let dir = eitri::fs::canonicalize(b, dir).unwrap();
@@ -344,6 +347,8 @@ run!(the_first_picture_of_a_text_is_at_its_place, |b, rt, at| {
         assert!(now.is_empty() || now == rows, "at another place: {now:?}");
         !now.is_empty()
     });
+    let words = app.window_text(1);
+    assert!(words.contains("Ln 5000, Col"), "the status bar: {words}");
     drop(app);
 });
 
@@ -832,6 +837,11 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             keys(app, b, &["ctrl+home", "shift+end", "ctrl+c"]);
             command(app, b, "clipboard.open");
             until(b, rt, app, |app| there(app, kind));
+            // a piece is on the disk when the hub said that its file is normal
+            until(b, rt, app, |app| {
+                let rows = app.pieces().rows();
+                rows.iter().all(|p| !app.pieces().asked(p.id))
+            });
             command(app, b, "clipboard.filter-copied");
         }
         "history" => {
@@ -842,6 +852,15 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             until(b, rt, app, |app| there(app, kind));
             keys(app, b, &["down"]);
             command(app, b, "history.mode-compare");
+            // the place under it is one in the saved file: the read after the save came
+            let saved = (numbered_lines(300).len() + SECRET.len() + 2) as u64;
+            until(b, rt, app, |app| {
+                let Kept::History(past) = kept_of(&app.places_now(), kind) else {
+                    return false;
+                };
+                let basis = past.under.map(|p| p.basis);
+                matches!(basis, Some(skra::places::Basis::File { size, .. }) if size == saved)
+            });
         }
         _ => return None,
     }
@@ -946,6 +965,7 @@ run!(
         until(b, &rt, &mut app, |app| {
             app.agents_boxes(1).iter().any(|x| x.text == "Codex")
         });
+        lifts(&mut app, b);
         let Kept::Agents(kept) = app.places_now().windows[0].inside.agents.clone() else {
             panic!("the panel keeps nothing");
         };
@@ -1050,9 +1070,28 @@ impl Life<'_> {
         self.written.push(now);
     }
 
+    /// One act that is written as one group.
+    fn one_group(&mut self, app: &mut App) {
+        let b = self.b;
+        self.turns += 1;
+        if self.rng.below(2) == 0 {
+            goto(app, b, 1 + self.rng.below(290) as u64);
+        } else {
+            common::configure(app, 1, (1100 + self.turns, 800));
+            common::turn(app, b, 1);
+        }
+        assert!(app.flush_places(b));
+        self.written.push(app.places_now());
+    }
+
     /// The editor ends in some way, and another one starts.
     fn again(&mut self, mut app: App) -> App {
-        let (b, files) = (self.b, self.at.bytes(self.b));
+        let b = self.b;
+        // what came from the hub since the last event is known too
+        lifts(&mut app, b);
+        assert!(app.flush_places(b));
+        self.written.push(app.places_now());
+        let files = self.at.bytes(b);
         let was = app.places_now();
         let way = self.rng.below(4);
         match way {
@@ -1066,7 +1105,7 @@ impl Life<'_> {
             _ => {
                 // the last write is cut
                 let grown = common_file(&files, || {
-                    self.event(&mut app);
+                    self.one_group(&mut app);
                     self.at.bytes(b)
                 });
                 app.keep_unsaved(b).unwrap();
