@@ -291,6 +291,16 @@ plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are on
 A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of
 a file on your deny list, also through a link. While drgnx cannot read your deny list, it reads no file for a chat.
 
+## What an agent's command can reach
+
+A command that an agent runs is in the same sandbox as the agent program. So it can read what that program reads to
+sign in, its login file among it, and it can reach the hosts that the program reaches, its provider among them. drgnx
+does not yet keep the two apart. Give an agent only work that you would trust with that account.
+
+A worker of a plan gets a tree with its own `.git`. That holds the history of the commit that the task starts from
+and nothing else of your repository: no other branch, tag, stash or remote. A chat works in your project folder and
+reads all of its repository.
+
 ## Trusted folders
 
 Git runs what a repository's own config names (`core.fsmonitor`, `diff.external`, the pager). So a chat's `git status`

@@ -142,6 +142,56 @@ async fn fresh_store(
     Ok(store)
 }
 
+/// The seed of the snapshot trees of RUN that start at BASE, under ROOT: a bare repository that holds what BASE
+/// reaches in REPO and nothing else of it (no other branch, tag, stash or loose object), because a task's tree is a copy
+/// of it and the task's agent reads all of that.  The seed and the commit BASE names (a job of `stores`).
+async fn seed_store(
+    ctx: &GitCtx,
+    root: &Path,
+    repo: &Path,
+    run: &str,
+    base: &str,
+) -> Result<(PathBuf, String), GitError> {
+    let commit = format!("{base}^{{commit}}");
+    let sha = ctx
+        .git_in(repo, &["rev-parse", "--verify", &commit])
+        .await?
+        .trim()
+        .to_owned();
+    let format = ctx
+        .git_in(repo, &["rev-parse", "--show-object-format"])
+        .await?;
+    let format = format!("--object-format={}", format.trim());
+    let short = sha.get(..12).unwrap_or(&sha);
+    let seed = root.join(format!("{run}.seed-{short}.git"));
+    let s = seed.to_string_lossy().into_owned();
+    // both may run again on a seed that is there, or half made
+    ctx.run(None, &["init", "-q", "--bare", &format, &s])
+        .await?;
+    let r = repo.to_string_lossy().into_owned();
+    ctx.git_in(
+        &seed,
+        &[
+            // version 2 gives any commit asked for by its name; the fetch leaves no file that names REPO
+            "-c",
+            "protocol.version=2",
+            "-c",
+            "gc.auto=0",
+            "-c",
+            "maintenance.auto=false",
+            "fetch",
+            "-q",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--update-shallow",
+            &r,
+            &sha,
+        ],
+    )
+    .await?;
+    Ok((seed, sha))
+}
+
 /// The hub's git for plan runs.
 pub struct HubGit {
     root: PathBuf,
@@ -781,7 +831,7 @@ impl HubGit {
             }
             TreeMode::Snapshot => {
                 let dot_git = path.join(".git").to_string_lossy().into_owned();
-                // the run's store is cloned or fetched, and copied to the tree, as one turn of `stores`
+                // the base's seed is made, and copied to the tree, as one turn of `stores`
                 let (ctx, root, from, name, want, at, copy_to) = (
                     self.ctx(),
                     self.root.clone(),
@@ -791,24 +841,32 @@ impl HubGit {
                     path.clone(),
                     dot_git.clone(),
                 );
-                self.stores
+                let sha = self
+                    .stores
                     .run(async move {
-                        let store = fresh_store(&ctx, &root, &from, &name).await?;
-                        ctx.git_in(&store, &["cat-file", "-e", &format!("{want}^{{commit}}")])
-                            .await?;
+                        let (seed, sha) = seed_store(&ctx, &root, &from, &name, &want).await?;
                         make_dir(&at)
                             .await
                             .map_err(|e| err("task_worktree", e.to_string()))?;
-                        reflink_copy(&store.to_string_lossy(), &copy_to).await
+                        reflink_copy(&seed.to_string_lossy(), &copy_to).await?;
+                        Ok::<_, GitError>(sha)
                     })
                     .await
                     .map_err(|e| err("task_worktree", e.to_string()))??;
+                // a base given by a ref's name keeps that one name in the tree
+                let named = self
+                    .git_in(repo, &["rev-parse", "--symbolic-full-name", base])
+                    .await?;
                 let g = format!("--git-dir={dot_git}");
                 self.run(None, &[&g, "config", "core.bare", "false"])
                     .await?;
+                if named.trim().starts_with("refs/") {
+                    self.run(None, &[&g, "update-ref", named.trim(), &sha])
+                        .await?;
+                }
                 self.run(
                     None,
-                    &[&g, "update-ref", &format!("refs/heads/{branch}"), base],
+                    &[&g, "update-ref", &format!("refs/heads/{branch}"), &sha],
                 )
                 .await?;
                 self.run(
