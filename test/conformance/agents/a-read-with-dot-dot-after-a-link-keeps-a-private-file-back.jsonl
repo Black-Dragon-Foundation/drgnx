@@ -1,0 +1,14 @@
+{"scenario": "agents/a-read-with-dot-dot-after-a-link-keeps-a-private-file-back", "requires": ["v1", "test-hooks"], "doc": "fs/read_text_file judges the path that it opens: with a link before a `..` the written path and the opened one differ, and a file of the deny list is not read."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/conf $ROOT/elsewhere && cd $ROOT/work && echo mine-7731 > conf/x.txt && echo open-4410 > open.txt && ln -s $ROOT/elsewhere a && ln -s conf b"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/work/conf/x.txt"}]}, "mode": "0600"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "fs:read open.txt\nfs:read a/../b/x.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q open-4410 $ROOT/work/fs-read.log && grep -q 'hidden from agents' $ROOT/work/fs-read.log"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -q mine-7731 $ROOT/work/fs-read.log $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 0}

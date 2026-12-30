@@ -567,6 +567,10 @@ fn write_tree(
     Ok((repo, tree))
 }
 
+/// The claim on the indexes of a shadow repository: the takes share it, and one [`prune`] holds it alone, because it
+/// collects objects that an index of a take can name. A file of the repository, so it holds between processes too.
+const INDEXES: &str = "indexes.lock";
+
 /// The tree of WORKTREE with the persistent index of KEY, written into the shadow repository REPO; the tree id.
 fn write_tree_in(
     b: &saman::Blocking,
@@ -577,6 +581,13 @@ fn write_tree_in(
     extra: &[String],
 ) -> villa::Result<String> {
     made(b, repo)?;
+    let claim = repo.join(INDEXES);
+    let _taking = match eitri::claim::take(b, &claim) {
+        // a collection runs: wait until it ends
+        Err(eitri::claim::ClaimError::Busy) => eitri::claim::hold(b, &claim),
+        taken => taken,
+    }
+    .map_err(|e| villa::Error::io(format!("{}: {e}", claim.display())))?;
     let index = repo.join(format!("index-{}", safe(key)));
     let new = quarantine(b, repo)?;
     let done = add_judged(b, repo, root, worktree, key, extra, (&index, &new));
@@ -1486,6 +1497,21 @@ pub fn size(b: &saman::Blocking, repos: &[PathBuf]) -> u64 {
     repos.iter().map(|r| size_of(b, r)).sum()
 }
 
+/// Every index of REPO goes: after a collection one can name objects that are gone, and then `git add` does not read
+/// an unchanged file again and no tree of that index is written any more. An index only saves work; the next take
+/// makes it.
+fn drop_indexes(b: &saman::Blocking, repo: &Path) {
+    let entries = eitri::fs::read_dir(b, repo).into_iter().flatten().flatten();
+    for entry in entries {
+        if entry.file_name().to_string_lossy().starts_with("index-") {
+            annall::done(
+                eitri::fs::remove_file(b, entry.path()),
+                "std::fs::remove_file",
+            );
+        }
+    }
+}
+
 /// Bring REPOS (a project's shadow repositories) under CAP bytes: the refs of FINISHED sessions (oldest first) go one
 /// session at a time, then the repositories are collected (`git gc --prune=now`).  A running session's refs are never
 /// removed: over the cap with no finished session left answers [`Pruned::Stop`].
@@ -1493,6 +1519,11 @@ pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[Strin
     if size(b, repos) <= cap {
         return Pruned::Fits;
     }
+    // a repository that is not there has no index and no lock
+    let _alone: Vec<eitri::claim::Claim> = repos
+        .iter()
+        .filter_map(|repo| eitri::claim::hold(b, &repo.join(INDEXES)).ok())
+        .collect();
     let mut gone = Vec::new();
     for sid in finished {
         let prefix = format!("refs/drgnx/s/{}/", safe(sid));
@@ -1550,6 +1581,7 @@ pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[Strin
                 git(b, repo, None, None, &["gc", "-q", "--prune=now"]),
                 "git",
             );
+            drop_indexes(b, repo);
         }
         if size(b, repos) <= cap {
             return Pruned::Freed(gone);
@@ -1792,6 +1824,33 @@ mod tests {
             let mut listed = listing(b, &repo_of(&root, &wt), &t);
             listed.sort_unstable();
             assert_eq!(listed, kept);
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_prune_leaves_no_index_of_objects_that_are_gone() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt) = (
+                Checkpoints::unguarded(d.path().join("cp")),
+                d.path().join("wt"),
+            );
+            eitri::fs::create_dir_all(b, &wt).unwrap();
+            eitri::fs::write(b, wt.join("a"), "one").unwrap();
+            // older than any index, so git takes the index's word for the file
+            eitri::fs::open(b, wt.join("a"))
+                .unwrap()
+                .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
+                .unwrap();
+            take(b, &root, &wt, "old", 1, &[]).unwrap();
+            // a tree that no ref holds, as the operations list's
+            write_tree(b, &root, &wt, "ops", &[]).unwrap();
+            let repos = vec![repo_of(&root, &wt)];
+            prune(b, &repos, 0, &["old".into()]);
+            eitri::fs::write(b, wt.join("c"), "two").unwrap();
+            let (repo, tree) = write_tree(b, &root, &wt, "ops", &[]).unwrap();
+            assert_eq!(listing(b, &repo, &tree), ["a", "c"]);
         })
         .unwrap();
     }

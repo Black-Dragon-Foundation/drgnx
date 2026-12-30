@@ -1,0 +1,15 @@
+{"scenario": "debug/trust-taken-back-during-the-pre-launch-task-starts-no-session", "requires": ["v1", "test-hooks"], "doc": "The user takes the trust back while a preLaunchTask runs: debug/start asks for trust and starts no session."}
+{"do": "start", "hub": "h"}
+{"do": "write_file", "path": "$ROOT/proj/.vscode/launch.json", "json": {"version": "0.2.0", "configurations": [{"type": "mocka", "request": "launch", "name": "App", "program": "a", "preLaunchTask": "wait"}]}}
+{"do": "write_file", "path": "$ROOT/proj/.vscode/tasks.json", "json": {"version": "2.0.0", "tasks": [{"label": "wait", "type": "shell", "command": "echo started > ${workspaceFolder}/started.txt; while [ ! -f ${workspaceFolder}/go.txt ]; do sleep 0.1; done"}]}}
+{"do": "write_file", "path": "$ROOT/a.json", "json": [{"expect": "initialize", "ok": {"supportsConfigurationDoneRequest": true}}, {"expect": "launch", "ok": {}}, {"event": "initialized"}, {"expect": "configurationDone"}, {"expect": "disconnect", "ok": {}}, {"die": true}]}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "connect", "conn": "f", "hub": "h"}
+{"do": "send", "conn": "f", "json": {"id": 1, "method": "agents/trust-folder", "params": {"path": "$ROOT/proj"}}}
+{"do": "expect", "conn": "f", "json": {"id": 1, "result": {"folders": ["$ROOT/proj/"]}}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/start", "params": {"root": "$ROOT/proj", "config": "launch:0", "adapters": [{"id": "mocka", "name": "Mock A", "types": ["mocka"], "find": {"path": "$HUB_BIN"}, "start": {"stdio": ["{program}", "debug-mock", "$ROOT/a.json"]}}]}}}
+{"do": "file", "path": "$ROOT/proj/started.txt", "contains": "started", "within_ms": 10000}
+{"do": "send", "conn": "f", "json": {"id": 3, "method": "agents/trust-folder", "params": {"path": "$ROOT/proj", "trusted": false}}}
+{"do": "expect", "conn": "f", "json": {"id": 3, "result": {"folders": []}}, "within_ms": 10000}
+{"do": "write_file", "path": "$ROOT/proj/go.txt", "json": {}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"needs": "trust", "session": "$absent"}}, "within_ms": 10000}
