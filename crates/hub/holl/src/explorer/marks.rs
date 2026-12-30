@@ -135,14 +135,88 @@ pub(crate) fn read(b: &saman::Blocking, root: &Path) -> villa::Result<Status> {
     Ok(parse(&out))
 }
 
+/// The mark that what the folder REL holds takes from REL or a folder above it that is ignored or untracked as a whole.
+fn inherited(status: &Status, rel: &str) -> Option<Mark> {
+    rel.match_indices('/')
+        .map(|(i, _)| &rel[..i])
+        .chain((!rel.is_empty()).then_some(rel))
+        .find_map(|p| match status.marks.get(p) {
+            Some(m @ (Mark::Ignored | Mark::Untracked)) => Some(*m),
+            _ => None,
+        })
+}
+
+/// What the mark MARK of a path gives the folder that holds it.
+fn rolled(mark: Mark) -> Option<Mark> {
+    match mark {
+        Mark::Ignored => None,
+        Mark::Untracked => Some(Mark::Added),
+        m => Some(m),
+    }
+}
+
+/// The strongest mark inside the folder DIR that is not ignored.
+fn inside(status: &Status, dir: &str) -> Option<Mark> {
+    let prefix = format!("{dir}/");
+    status
+        .marks
+        .range(prefix.clone()..)
+        .take_while(|(path, _)| path.starts_with(&prefix))
+        .filter_map(|(_, m)| rolled(*m))
+        .max()
+}
+
+/// The paths whose mark is not the same in BEFORE and AFTER.
+pub(crate) fn changed<'a>(before: &'a Status, after: &'a Status) -> Vec<&'a str> {
+    let other = |a: &'a Status, b: &'a Status| {
+        a.marks
+            .iter()
+            .filter(|(path, m)| b.marks.get(*path) != Some(*m))
+            .map(|(path, _)| path.as_str())
+    };
+    let mut paths: Vec<&str> = other(before, after).chain(other(after, before)).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    paths
+}
+
+/// Whether the marks of a listing of the folder REL (from the repository's top; the top itself: empty) are not the same
+/// with AFTER as with BEFORE, whose marks differ at the paths CHANGED.
+pub(crate) fn shows_other(before: &Status, after: &Status, changed: &[&str], rel: &str) -> bool {
+    let above = inherited(after, rel);
+    if inherited(before, rel) != above {
+        return true;
+    }
+    // an ignored or untracked folder gives its mark to all it holds, whatever is inside
+    if above.is_some() {
+        return false;
+    }
+    let prefix = if rel.is_empty() {
+        String::new()
+    } else {
+        format!("{rel}/")
+    };
+    let mut seen = BTreeSet::new();
+    changed
+        .iter()
+        .filter_map(|path| path.strip_prefix(&prefix))
+        .any(|below| match below.split_once('/') {
+            None => true,
+            Some((child, _)) => {
+                seen.insert(child) && {
+                    let dir = format!("{prefix}{child}");
+                    inside(before, &dir) != inside(after, &dir)
+                }
+            }
+        })
+}
+
 /// Each folder of SHOWN → the strongest mark inside it that is not ignored, `Added` for one holding untracked files.
 fn rollup(status: &Status, shown: &BTreeSet<String>) -> BTreeMap<String, Mark> {
     let mut out: BTreeMap<String, Mark> = BTreeMap::new();
     for (path, mark) in &status.marks {
-        let mark = match mark {
-            Mark::Ignored => continue,
-            Mark::Untracked => Mark::Added,
-            m => *m,
+        let Some(mark) = rolled(*mark) else {
+            continue;
         };
         let mut end = 0;
         while let Some(i) = path[end..].find('/') {
@@ -188,15 +262,7 @@ pub(crate) fn mark(
         .map(|e| at(&e.name))
         .collect();
     let folders = rollup(status, &shown);
-    // DIR itself, and each folder above it up to REPO, may be ignored or untracked as a whole
-    let inherited = rel
-        .match_indices('/')
-        .map(|(i, _)| &rel[..i])
-        .chain((!rel.is_empty()).then_some(rel.as_str()))
-        .find_map(|p| match status.marks.get(p) {
-            Some(m @ (Mark::Ignored | Mark::Untracked)) => Some(*m),
-            _ => None,
-        });
+    let inherited = inherited(status, &rel);
     for e in entries.iter_mut() {
         let path = at(&e.name);
         if e.folder && eitri::fs::present(b, dir.join(path_text::decode(&e.name)).join(".git")) {

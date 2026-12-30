@@ -296,8 +296,8 @@ impl Repos {
         true
     }
 
-    /// The read of the task ID of TOP ended with READ. When the marks or the branch differ from those before, each
-    /// watched folder of the repository is told, to be listed again.
+    /// The read of the task ID of TOP ended with READ. Each watched folder of the repository whose listing shows another
+    /// mark than before is told, to be listed again; all of them when the branch differs.
     pub(super) fn end(&self, top: &Path, id: u64, read: villa::Result<Status>) {
         let tell: BTreeSet<PathBuf> = {
             let mut entries = saman::lock(&self.entries);
@@ -317,7 +317,14 @@ impl Repos {
             if before == after {
                 return;
             }
-            entry.folders.keys().map(|(_, dir)| dir.clone()).collect()
+            let head = before.head != after.head;
+            let changed = marks::changed(&before, &after);
+            entry
+                .folders
+                .iter()
+                .filter(|(_, f)| head || marks::shows_other(&before, &after, &changed, &f.rel))
+                .map(|((_, dir), _)| dir.clone())
+                .collect()
         };
         for dir in tell {
             (self.tell)(&dir);

@@ -745,6 +745,8 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
 - **One owner.** `Explorer` keeps, for each open or kept folder, one `Listed` state: `Loading`, `Ready` (the entries and
   how many the folder holds) or `Failed` (the hub's reason). `Explorer::sync` is the only writer of the `List<File>` that
   the `explorer` document reads. One `File` model is used for files, folders and the notes that say a state.
+  New rows that stand together go into the list as one splice (`models::order`), so a folder of thousands of rows that
+  opens costs one pass over the list.
 - **Names that are not UTF-8.** The hub sends a name as path text (hub.md, "The Explorer's listing"). `File::path`,
   `Ref::File`, the `path` argument of `file.open`, `project.open` and `project.forget-recent`, and a `path` of
   `recent.toml` hold such text: decode it (`runstav::path_text::decode`) before it is a path, and encode a path

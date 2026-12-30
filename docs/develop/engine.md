@@ -28,6 +28,9 @@ The engine pushes dirty marks and pulls on demand (the Reactively colouring algo
   running.
 - Edges come from the reads of each run. They are reused when a re-run reads the same sources in the same order, so a
   steady re-run allocates nothing (`a_steady_rerun_allocates_nothing`).
+- A run that reads many cells and leaves the order of the last run (a first run, a row that came to a long list) looks
+  its reads up in a table, so its cost grows with the number of reads and not with their square
+  (`Stats::read_compares`, `a_formula_over_a_long_list_does_not_scan_its_reads`).
 - A **durable** state (theme, fonts, settings, scale; `Engine::durable`) makes every cell that reads only durable states
   durable too: other writes never revalidate it.
 

@@ -4025,8 +4025,9 @@ row: the editor owns the open folders, the order it shows and its compact folder
   - **Which repository.** The innermost one that holds `dir`: the nearest folder, `dir` or one above it, that holds a
     `.git`. So a project that is a subfolder of a repository has marks too.
   - **No wait.** The listing answers at once with the marks of the last status read (none before the first one). When a
-    read ends and the marks or the branch differ, the hub publishes the `folders` change of the bus store `explorer` for each watched
-    folder of that repository, and the editor lists them again. A listing without `watch` has marks only while another
+    read ends, the hub publishes the `folders` change of the bus store `explorer` for each watched folder of that repository
+    whose listing shows another mark than before (all of them when the branch differs), and the editor lists those again.
+    So a file that comes and goes in an ignored folder lists no other folder again. A listing without `watch` has marks only while another
     one watches a folder of the repository.
   - **One status, one watch.** The hub keeps one status for each repository with a watched folder, in memory only, for all
     connections; one thread alone reads it, so one read of a repository runs at a time. The read is the trusted, read-only
