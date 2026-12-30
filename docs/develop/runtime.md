@@ -1836,6 +1836,12 @@ One engine for every mode, over one snapshot:
   candidate lookup (the segments, each gram's postings with its rows, bytes and ids in the order read, the
   intersections, the `count(*)`, the names), and the scan (the walk of the snapshot's files, the candidate files' reads,
   the whole `scan_with`).
+  Two benchmarks of the agent ids run the same way, only on request:
+  `ten_thousand_agents_are_searched_in_five_ms` (the search for an agent's record among 10,000, at most 5 ms) and
+  `the_hook_adds_little_to_a_drgnx_call` (what the mark adds to the hook of a drgnx call, over 200 pairs of runs: at
+  most 5 ms in the median and 20 ms at 95 %). Each prints its figures in a `MEASURE` line:
+  `cargo test --release -p norn --lib ten_thousand_agents_are_searched_in_five_ms -- --ignored --nocapture` and
+  `cargo test --release -p ratatoskr --features test-hooks --test it -- --ignored --nocapture --test-threads 1 the_hook_adds_little_to_a_drgnx_call`.
 - **The planner** (`search/query`'s `mode`): `text`, `regex` and `pattern` (with `lang`) answer the exact group alone;
   `auto` and `name` (the text as a whole word) put it before the ranked hits; `meaning` is the ranked hits alone. Every
   answer has `epoch` and `complete` (never while a worktree seeds: the base answered), `exact` and `moved`.
