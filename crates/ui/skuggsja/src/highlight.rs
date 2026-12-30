@@ -872,65 +872,31 @@ pub fn token_for(name: &str) -> Option<Token> {
 
 /// The built-in packs' `highlights.scm`, as `(pack, text)`.
 pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
-    macro_rules! queries {
-        ($($p:literal),* $(,)?) => {
-            vec![$(($p, include_str!(concat!("../../../../packs/", $p, "/queries/highlights.scm")))),*]
-        };
-    }
-    queries![
-        "c",
-        "cpp",
-        "csharp",
-        "css",
-        "dart",
-        "dockerfile",
-        "elixir",
-        "go",
-        "haskell",
-        "html",
-        "java",
-        "javascript",
-        "json",
-        "kotlin",
-        "lua",
-        "markdown",
-        "php",
-        "python",
-        "ruby",
-        "rust",
-        "shell",
-        "sql",
-        "swift",
-        "terraform",
-        "toml",
-        "tsx",
-        "typescript",
-        "yaml",
-        "zig",
-    ]
+    skald::builtin::manifests()
+        .iter()
+        .filter_map(|m| {
+            let source = skald::builtin::file(&m.pack, "queries/highlights.scm")?;
+            Some((m.pack.as_str(), source))
+        })
+        .collect()
 }
 
-/// The grammar a pack's language is parsed with.
+/// The grammar a pack's language is parsed with: the first its manifest names.
 pub fn grammar_of(pack: &str) -> &str {
-    match pack {
-        "csharp" => "c-sharp",
-        "dockerfile" => "containerfile",
-        "shell" => "bash",
-        other => other,
-    }
+    skald::builtin::get(pack)
+        .and_then(|m| m.grammars.first())
+        .map_or(pack, |g| g.name.as_str())
 }
 
-/// The second grammar of a pack's language, with its query, when it has one.
+/// The second grammar of a pack's language, with its query, when it has one: `GRAMMAR-inline` and
+/// `queries/highlights-inline.scm`.
 pub fn inline_of(pack: &str) -> Option<(&'static str, &'static str)> {
-    match pack {
-        "markdown" => Some((
-            "markdown-inline",
-            include_str!("../../../../packs/markdown/queries/highlights-inline.scm"),
-        )),
-        _ => None,
-    }
+    let m = skald::builtin::get(pack)?;
+    let inline = format!("{}-inline", m.grammars.first()?.name);
+    let name = m.grammars.iter().find(|g| g.name == inline)?.name.as_str();
+    let source = skald::builtin::file(pack, "queries/highlights-inline.scm")?;
+    Some((name, source))
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

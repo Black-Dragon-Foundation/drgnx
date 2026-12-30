@@ -1,6 +1,7 @@
 # Language packs
 
-A language pack is a folder with one manifest, `pack.toml`, plus tree-sitter queries and test fixtures. It is data
+A language pack is the language part of an extension: a folder with `extension.toml` and one manifest, `pack.toml`,
+plus tree-sitter queries and test fixtures (see "The extension file" below). It is data
 that names programs: it contains no code, but it can name a language server, a formatter or a debug adapter that
 drgnx starts for you. The format and its rules live in the `skald` crate (`crates/hub/skald`); this page is the
 contributor reference. (The user pages arrive with the Extensions side of packs.)
@@ -8,7 +9,8 @@ contributor reference. (The user pages arrive with the Extensions side of packs.
 ## Layout
 
 ```
-pack.toml                the manifest (TOML data: nothing is evaluated)
+extension.toml           what all parts share: schema, id, name, version, license, maintainers, [parts]
+pack.toml                the manifest of the language part (TOML data: nothing is evaluated)
 queries/tags.scm         definitions, references, docs
 queries/chunks.scm       containers, wrappers, splits, cut points
 queries/inline.scm       optional "not a value" patterns for inline values
@@ -18,6 +20,19 @@ test/…                   fixtures and goldens
 README.md, LICENSE       shown as inert text
 ```
 
+## The extension file
+
+`extension.toml` holds what all parts of an extension share, and `[parts]` names the file of each part
+(`language = "pack.toml"`). A key stands in `extension.toml` or in a part's file, never in both. A folder with only
+`pack.toml` is still read.
+
+## A new built-in language
+
+A folder `packs/NAME/` and one line in `crates/hub/skald/src/builtin.rs` (`FOLDERS`). The index, the highlighting,
+folding, definitions, the language server and the debug adapters read it from the folder. What the index needs:
+`[files] extensions` and `shebangs`, `[hrafn] lang` and `chunks`, the grammar pin, and `queries/chunks.scm`,
+`tags.scm`, `folds.scm` and `highlights.scm`.
+
 ## The manifest
 
 One TOML file. Every key is known; a misspelt or unknown key is refused with its path and its line
@@ -25,13 +40,13 @@ One TOML file. Every key is known; a misspelt or unknown key is refused with its
 
 | Key | Meaning |
 |---|---|
-| `pack`, `schema`, `version`, `name`, `summary`, `license`, `maintainers` | identity. `schema` is the manifest format (1) |
+| `schema`, `summary` | `schema` is the manifest format (1). With no `extension.toml`, also `pack`, `version`, `name`, `license`, `maintainers` |
 | `[files]` | `extensions` (no dot), `names`, `shebangs` (regexps on the interpreter's base name), `mode_regexp` |
 | `[[grammars]]` | units keyed by language `name`. Pinned: `repo` (https), `commit` (40 hex), `tree_sha256` (64 hex), `src`; or referenced: `from_pack`. `required = true` must load before the mode is remapped |
 | `[mode]` | `generic = true` (with `indent = [["NODE", N], …]`), or `ts = "MODE"` with `builtin = true` (and `classic = "MODE"`), or `ts = "MODE"` with `package = "PKG"` |
 | `[[servers]]` | a language server: see "Language servers" below |
 | `[format]` | `formatter`, `command`, `standard`, `config_files` |
-| `[hrafn]` | `lang`, `tags`, `chunks`, `docs = { line, block, members, top }`, `sigil`, `helpers` (a closed set: `js-callback-body`, `c-declarator-name`) |
+| `[hrafn]` | `lang`, `tags`, `chunks`, `docs = { line, block, members, top }`, `sigil` (the character a structural pattern's `$` becomes), `helpers` (a closed set: `js-callback-body`, `c-declarator-name`, `lisp-forms`), `extensions` (when the index reads fewer than `[files]`), `tests` (file name endings of tests) |
 | `[origin]` | `decls`, ast-grep templates |
 | `[[adapters]]` | debug adapters, the schema of `etc/debug-adapters.toml` |
 | `[inline]` | `functions`, `loops`, `names`, `query` |
