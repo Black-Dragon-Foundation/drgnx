@@ -1910,7 +1910,7 @@ pub(super) fn sync_map(
     let Some(map) = p.map.as_mut() else {
         return Ok(());
     };
-    if map.version() != buf.local_version() {
+    if map.version() != buf.local_version() || map.wraps() != (view.wrap == skjal::Wrap::Soft) {
         map.sync(buf, view)?;
     }
     // the lines that are looked at: round the top of the view and round the cursor

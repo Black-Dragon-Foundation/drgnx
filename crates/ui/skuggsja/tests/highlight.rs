@@ -208,6 +208,24 @@ async fn markdown_has_the_colours_of_both_layers(tok) {
     assert_eq!(colour(&h, &b, "not"), Some(Token::Str), "a fence is one colour");
 }
 
+async fn markdown_colours_the_marks_of_a_list_and_a_bare_link(tok) {
+    let text = "- one https://example.org/a_b?c=1, then\n1. two (http://x.org).\n\n`https://code`\n";
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Markdown").await;
+    assert_eq!(colour(&h, &b, "-"), Some(Token::Kw), "a list mark");
+    assert_eq!(colour(&h, &b, "1."), Some(Token::Kw), "a number");
+    assert_eq!(
+        colour(&h, &b, "https://example.org/a_b?c=1"),
+        Some(Token::Const),
+        "a bare link"
+    );
+    assert_eq!(colour(&h, &b, ", then"), None, "the comma is not of the link");
+    assert_eq!(colour(&h, &b, "http://x.org"), Some(Token::Const));
+    assert_eq!(colour(&h, &b, ")."), None);
+    assert_eq!(colour(&h, &b, "code"), Some(Token::Str), "code stays code");
+}
+
 async fn an_open_star_in_one_paragraph_does_not_colour_the_next(tok) {
     let b = Buffer::from_bytes(b"one *open\n\nnext word* here\n");
     let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);

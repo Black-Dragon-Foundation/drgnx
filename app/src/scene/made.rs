@@ -360,7 +360,9 @@ pub(super) fn moves(name: &str) -> Vec<&'static str> {
 
 /// The text of the `file-markdown` and `file-pack` scenes.
 const GUIDE: &str = "# Aurora\n\nA *small* gateway with **one** reply for each request. Run `aurora serve`.\n\n## Start\n\n\
-- copy `aurora.toml`\n- read the [guide](docs/start.md)\n\n```sh\naurora serve --port 8080\n```\n";
+- copy `aurora.toml`\n- read the [guide](docs/start.md)\n\n```sh\naurora serve --port 8080\n```\n\n## Notes\n\n\
+1. The gateway keeps each request for a moment, so that a retry of the same request gets the same reply and nothing is done two times; the store is described at https://example.org/aurora/store.\n\
+2. See https://example.org/aurora, or ask.\n";
 
 /// The text of the `file-dockerfile` scenes.
 const DOCKERFILE: &str = "# The build of the gateway.\nFROM rust:1 AS build\nWORKDIR /src\nCOPY . .\n\
