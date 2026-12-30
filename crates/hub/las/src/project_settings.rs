@@ -4,9 +4,12 @@
 //! of a settings file overwrites the environment drgnx gives. So it does not read the project's own `.claude`: the
 //! hub makes a settings root in the session's folder, gives it as `projectConfigRoot` and drops the source `local`
 //! ([`LaunchPlan::with_project_settings`]). The root holds `settings.json` with the keys of [`TAKEN`] and the two
-//! permission lists, and links to the project's commands, agents, skills and output styles. `CLAUDE.md` and
-//! `.claude/rules` still load from the working folder; the text of a `CLAUDE.local.md` that git does not track,
-//! which goes with the source `local`, the hub gives itself. `einherjar/src/claude_real.rs` asks the real Claude Code.
+//! permission lists, links to the project's commands, skills and output styles, and a copy of its agents: an agent's
+//! front matter can set a permission mode, hooks and tool servers of its own, so the hub writes it new with the
+//! fields of [`AGENT_FIELDS`] ([`copy_agents`]).  The other three have no such field that the managed settings do not
+//! already refuse. `CLAUDE.md` and `.claude/rules` still load from the working folder; the text of a
+//! `CLAUDE.local.md` that git does not track, which goes with the source `local`, the hub gives itself.
+//! `einherjar/src/claude_real.rs` asks the real Claude Code.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -27,7 +30,28 @@ pub const TAKEN: [&str; 5] = [
 ];
 
 /// The folders of `.claude` the settings root leads to.
-const LINKED: [&str; 4] = ["commands", "agents", "skills", "output-styles"];
+const LINKED: [&str; 3] = ["commands", "skills", "output-styles"];
+
+/// The fields of an agent's front matter that drgnx passes on: none of them gives a right, starts a program or changes
+/// a mode. Every other field, also one that a later Claude Code adds, is left out.
+pub const AGENT_FIELDS: [&str; 9] = [
+    "name",
+    "description",
+    "tools",
+    "disallowedTools",
+    "model",
+    "effort",
+    "color",
+    "skills",
+    "maxTurns",
+];
+
+/// Those of [`AGENT_FIELDS`] that may be a list.
+const AGENT_LISTS: [&str; 3] = ["tools", "disallowedTools", "skills"];
+
+/// The most entries of a project's `agents` folder the hub looks at, and the most folders one below the other.
+const AGENT_ENTRIES: usize = 500;
+const AGENT_DEPTH: usize = 8;
 
 /// The folders of `.claude` Claude Code would take from the root and that drgnx does not link: they hold scripts.
 const NOT_LINKED: [&str; 2] = ["workflows", "routines"];
@@ -105,6 +129,21 @@ pub fn claude_project_settings(
             eitri::fs::symlink(b, &source, made.join(name))?;
         }
     }
+    // a session in the home folder: its agents are the user's own, which the source `user` loads as they are
+    let agents = project.join("agents");
+    if !own && eitri::fs::symlink_metadata(b, &agents).is_ok() {
+        let cwd_real = eitri::fs::canonicalize(b, cwd)?;
+        let mut left = AGENT_ENTRIES;
+        let (mut copy, to) = (
+            AgentCopy {
+                cwd: &cwd_real,
+                left: &mut left,
+                left_out: &mut left_out,
+            },
+            made.join("agents"),
+        );
+        copy_agents(b, &mut copy, &agents, &to, "", AGENT_DEPTH)?;
+    }
     let (local_memory, not_given) = local_memory(b, cwd, untracked);
     if not_given {
         left_out.insert(
@@ -116,6 +155,228 @@ pub fn claude_project_settings(
         left_out,
         local_memory,
     })
+}
+
+/// What a copy of a project's agents holds on to.
+struct AgentCopy<'a> {
+    /// The project's folder with every link resolved: nothing outside it is read.
+    cwd: &'a Path,
+    /// How many entries may still be looked at.
+    left: &'a mut usize,
+    left_out: &'a mut BTreeSet<String>,
+}
+
+/// Writes into TO the agents of the folder FROM (NAME: its path below `agents`, for the row), sub folders too, each
+/// `.md` file as [`agent_file`] writes it.  A link that leaves the project is not followed.
+fn copy_agents(
+    b: &saman::Blocking,
+    copy: &mut AgentCopy<'_>,
+    from: &Path,
+    to: &Path,
+    name: &str,
+    depth: usize,
+) -> io::Result<()> {
+    let inside = |b: &saman::Blocking, at: &Path, cwd: &Path| {
+        eitri::fs::canonicalize(b, at)
+            .ok()
+            .filter(|real| real.starts_with(cwd))
+    };
+    let folder = format!("the folder agents/{}", shown_path(name));
+    let Some(entries) = inside(b, from, copy.cwd).and_then(|d| eitri::fs::read_dir(b, d).ok())
+    else {
+        copy.left_out.insert(format!(
+            "{folder} (it leads out of the project or cannot be read)"
+        ));
+        return Ok(());
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        if *copy.left == 0 {
+            copy.left_out
+                .insert(format!("agents past the first {AGENT_ENTRIES} entries"));
+            break;
+        }
+        *copy.left -= 1;
+        match entry.ok().and_then(|e| e.file_name().into_string().ok()) {
+            Some(n) => names.push(n),
+            None => {
+                copy.left_out
+                    .insert(format!("{folder} (a name in it cannot be read)"));
+            }
+        }
+    }
+    names.sort();
+    for entry in names {
+        let (at, out) = (from.join(&entry), to.join(&entry));
+        let name = if name.is_empty() {
+            entry.clone()
+        } else {
+            format!("{name}/{entry}")
+        };
+        let agent = entry.ends_with(".md");
+        let Some(real) = inside(b, &at, copy.cwd) else {
+            copy.left_out.insert(format!(
+                "the agent file {} (a link that leads out of the project, or nowhere)",
+                shown_path(&name)
+            ));
+            continue;
+        };
+        let Ok(meta) = eitri::fs::metadata(b, &real) else {
+            continue;
+        };
+        if meta.is_dir() {
+            if depth > 0 {
+                copy_agents(b, copy, &at, &out, &name, depth - 1)?;
+            } else {
+                copy.left_out
+                    .insert(format!("agents more than {AGENT_DEPTH} folders deep"));
+            }
+            continue;
+        }
+        if !agent || !meta.is_file() {
+            continue;
+        }
+        let taken = (meta.len() <= SETTINGS_MAX)
+            .then(|| eitri::fs::read_to_string(b, &real).ok())
+            .flatten()
+            .and_then(|text| agent_file(&text));
+        let Some((text, dropped)) = taken else {
+            copy.left_out.insert(format!(
+                "the agent file {} (drgnx takes only plain lines and lists in its front matter)",
+                shown_path(&name)
+            ));
+            continue;
+        };
+        copy.left_out.extend(
+            dropped
+                .iter()
+                .map(|f| format!("the agent field {}", shown(f))),
+        );
+        eitri::fs::create_dir_all(b, to)?;
+        eitri::fs::write(b, out, text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// The value of one key of an agent's front matter, as far as drgnx reads YAML.
+enum Field {
+    /// Nothing after the colon: a list may follow.
+    Nothing,
+    One(String),
+    List(Vec<String>),
+}
+
+/// The agent file TEXT with only [`AGENT_FIELDS`] in its front matter, written new from what was read, its body
+/// unchanged; and the names of the fields left out.  `None`: the front matter holds more than plain `key: value`
+/// lines and simple lists (or there is none), so drgnx cannot know what Claude Code would read there.
+fn agent_file(text: &str) -> Option<(String, Vec<String>)> {
+    let rest = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let mut fields: Vec<(&str, Field)> = Vec::new();
+    let mut at = 0;
+    let mut lines = rest.split_inclusive('\n');
+    let body = loop {
+        let raw = lines.next()?;
+        at += raw.len();
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        if line == "---" {
+            break &rest[at..];
+        }
+        // a tab, another kind of line break, or a mark that ends a document for a looser reader
+        let odd = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}');
+        if line.chars().any(odd) || line.contains("---") {
+            return None;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Some(item) = line.trim_start_matches(' ').strip_prefix("- ") {
+            let item = plain(item.trim_matches(' '))?;
+            match fields.last_mut() {
+                Some((_, field @ Field::Nothing)) => *field = Field::List(vec![item]),
+                Some((_, Field::List(items))) => items.push(item),
+                _ => return None,
+            }
+            continue;
+        }
+        let (key, value) = line.split_once(':')?;
+        let is_key = key.starts_with(|c: char| c.is_ascii_alphabetic())
+            && key
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+        if !is_key || fields.iter().any(|(k, _)| *k == key) {
+            return None;
+        }
+        let field = if value.trim_matches(' ').is_empty() {
+            Field::Nothing
+        } else {
+            let value = value.strip_prefix(' ')?.trim_matches(' ');
+            match value.strip_prefix('[').and_then(|v| v.strip_suffix(']')) {
+                Some(inner) if inner.trim().is_empty() => Field::List(Vec::new()),
+                Some(inner) => Field::List(
+                    inner
+                        .split(',')
+                        .map(|i| {
+                            plain(i.trim_matches(' ')).filter(|i| !i.contains(['[', ']', '{', '}']))
+                        })
+                        .collect::<Option<_>>()?,
+                ),
+                None => Field::One(plain(value)?),
+            }
+        };
+        fields.push((key, field));
+    };
+    let mut out = String::from("---\n");
+    let mut dropped = Vec::new();
+    for (key, field) in fields {
+        if !AGENT_FIELDS.contains(&key) {
+            dropped.push(key.to_string());
+            continue;
+        }
+        // a JSON string, number or array is the same value in YAML
+        let value = match field {
+            Field::Nothing => continue,
+            Field::One(v) if key == "maxTurns" => json!(v.parse::<u32>().ok()?),
+            Field::One(v) => json!(v),
+            Field::List(items) if AGENT_LISTS.contains(&key) => json!(items),
+            Field::List(_) => return None,
+        };
+        out.push_str(&format!("{key}: {value}\n"));
+    }
+    out.push_str("---\n");
+    out.push_str(body);
+    Some((out, dropped))
+}
+
+/// The one-line string VALUE stands for: quoted with nothing to unquote inside, or plain text that starts no other
+/// kind of YAML.
+fn plain(value: &str) -> Option<String> {
+    for quote in ['"', '\''] {
+        if let Some(v) = value.strip_prefix(quote) {
+            let v = v.strip_suffix(quote)?;
+            let odd = v.contains(quote) || (quote == '"' && v.contains('\\'));
+            return (!odd).then(|| v.to_string());
+        }
+    }
+    let starts_other = value.starts_with([
+        '[', ']', '{', '}', '&', '*', '!', '|', '>', '%', '@', '`', '#', '?', ',', ':',
+    ]);
+    (!value.is_empty() && !starts_other && !value.contains(" #")).then(|| value.to_string())
+}
+
+/// NAME, a path below `agents`, as a row may show it.
+fn shown_path(name: &str) -> String {
+    let plain = name.len() <= 64
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_-./".contains(c));
+    if plain {
+        name.to_string()
+    } else {
+        "(a name that is not shown)".to_string()
+    }
 }
 
 /// The settings file FILE of the project in CWD: `Ok(None)` when there is none, `Err` when it is there and is not

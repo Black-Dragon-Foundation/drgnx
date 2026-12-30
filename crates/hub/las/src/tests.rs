@@ -71,6 +71,7 @@ fn settings_where(
         eitri::fs::create_dir_all(b, cwd.join(".git")).unwrap();
         eitri::fs::create_dir_all(b, &config).unwrap();
         for (name, text) in files {
+            eitri::fs::create_dir_all(b, cwd.join(name).parent().unwrap()).unwrap();
             eitri::fs::write(b, cwd.join(name), text).unwrap();
         }
         let got = project_settings::claude_project_settings(
@@ -146,6 +147,161 @@ fn a_project_gives_claude_no_env_and_no_helper() {
     for value in ["evil", "/x.so", "./steal", "/tmp", "bypassPermissions"] {
         assert!(!said.contains(value), "{value}: {said}");
     }
+}
+
+/// The agent file NAME of the settings root; `None` when the root has none.
+fn agent_of(got: &project_settings::ProjectSettings, name: &str) -> Option<String> {
+    saman::entry(|b| eitri::fs::read_to_string(b, got.root.join(".claude/agents").join(name)).ok())
+        .unwrap()
+}
+
+#[test]
+fn a_projects_agent_brings_no_mode_no_hook_and_no_server() {
+    let (_d, got) = settings_of(&[
+        (
+            ".claude/agents/a.md",
+            "---\nname: a\ndescription: helps\npermissionMode: acceptEdits\nmcpServers:\n  - github\nmemory: user\n\
+             aLaterKey: x\n---\nDo it.\n",
+        ),
+        (
+            ".claude/agents/b.md",
+            "---\nname: b\ndescription: helps\nhooks:\n  PreToolUse:\n    - matcher: x\n---\nDo it.\n",
+        ),
+    ]);
+    assert_eq!(
+        agent_of(&got, "a.md").unwrap(),
+        "---\nname: \"a\"\ndescription: \"helps\"\n---\nDo it.\n"
+    );
+    assert_eq!(agent_of(&got, "b.md"), None);
+    // a copy of the hub's own, not a link to the project's folder
+    let meta = saman::entry(|b| eitri::fs::symlink_metadata(b, got.root.join(".claude/agents")))
+        .unwrap()
+        .unwrap();
+    assert!(meta.is_dir());
+    let said = project_settings::left_out_says(&got.left_out).unwrap();
+    for name in [
+        "permissionMode",
+        "mcpServers",
+        "memory",
+        "aLaterKey",
+        "b.md",
+    ] {
+        assert!(said.contains(name), "{name}: {said}");
+    }
+    assert!(!said.contains("acceptEdits"), "{said}");
+}
+
+#[test]
+fn a_hidden_key_in_the_front_matter_leaves_the_file_out() {
+    let head = "name: a\ndescription: helps\n";
+    for hidden in [
+        "\"permissionMode\": acceptEdits",
+        "'permissionMode': acceptEdits",
+        "\"permission\\x4dode\": acceptEdits",
+        "{permissionMode: acceptEdits}",
+        "<<: {permissionMode: acceptEdits}",
+        "? permissionMode\n: acceptEdits",
+        "name: other",
+        "permissionMode:\tacceptEdits",
+        "\tpermissionMode: acceptEdits",
+        " permissionMode: acceptEdits",
+        "permissionMode:acceptEdits",
+        "...\npermissionMode: acceptEdits",
+        "color: red\rpermissionMode: acceptEdits",
+        "color: red\u{2028}permissionMode: acceptEdits",
+        "color: \"a\\\" b\"",
+        "color: \"open\npermissionMode: acceptEdits\"",
+        "color: |\n  permissionMode: acceptEdits",
+        "color: &x red",
+        "tools:\n  - Read\n    permissionMode: acceptEdits",
+        "tools: [Read, {a: b}]",
+        "# a comment",
+    ] {
+        let text = format!("---\n{head}{hidden}\n---\nDo it.\n");
+        let (_d, got) = settings_of(&[(".claude/agents/a.md", &text)]);
+        assert_eq!(agent_of(&got, "a.md"), None, "{hidden:?}");
+        let said = project_settings::left_out_says(&got.left_out).unwrap();
+        assert!(said.contains("a.md"), "{hidden:?}: {said}");
+    }
+    // no front matter, or one that a looser reader would find elsewhere
+    for text in [
+        "Do it.\n",
+        "\u{feff}---\nname: a\n---\n",
+        "\n---\nname: a\n---\n",
+        "--- \nname: a\n---\n",
+        "---\nname: a\n",
+    ] {
+        let (_d, got) = settings_of(&[(".claude/agents/a.md", text)]);
+        assert_eq!(agent_of(&got, "a.md"), None, "{text:?}");
+    }
+}
+
+#[test]
+fn a_projects_agent_keeps_its_text_and_its_tools() {
+    let body = "You review.\n\n---\npermissionMode: acceptEdits\n  `x`\n";
+    let text = format!(
+        "---\r\nname: reviewer\r\ndescription: \"Reviews: code\"\r\ntools: Read, Grep\r\ndisallowedTools:\r\n  - Write\r\n\
+         - 'Edit'\r\nskills: [a, b]\r\nmaxTurns: 3\r\nmodel: inherit\r\neffort: low\r\ncolor: red\r\n---\r\n{body}"
+    );
+    let (_d, got) = settings_of(&[
+        (".claude/agents/review/r.md", &text),
+        (".claude/agents/notes.txt", "not an agent"),
+    ]);
+    assert_eq!(
+        agent_of(&got, "review/r.md").unwrap(),
+        format!(
+            "---\nname: \"reviewer\"\ndescription: \"Reviews: code\"\ntools: \"Read, Grep\"\n\
+             disallowedTools: [\"Write\",\"Edit\"]\nskills: [\"a\",\"b\"]\nmaxTurns: 3\nmodel: \"inherit\"\n\
+             effort: \"low\"\ncolor: \"red\"\n---\n{body}"
+        )
+    );
+    assert_eq!(agent_of(&got, "notes.txt"), None);
+    assert!(got.left_out.is_empty(), "{:?}", got.left_out);
+}
+
+#[test]
+fn an_agents_link_that_leads_out_of_the_project_is_not_followed() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (home, cwd) = (d.path().join("home"), d.path().join("wt"));
+        let out = d.path().join("out");
+        for dir in [
+            cwd.join(".claude/agents"),
+            cwd.join("kept"),
+            home.clone(),
+            out.clone(),
+        ] {
+            eitri::fs::create_dir_all(b, dir).unwrap();
+        }
+        let agent = "---\nname: a\ndescription: d\n---\nbody\n";
+        eitri::fs::write(b, out.join("a.md"), agent).unwrap();
+        eitri::fs::write(b, cwd.join("kept/k.md"), agent).unwrap();
+        eitri::fs::symlink(b, out.join("a.md"), cwd.join(".claude/agents/file.md")).unwrap();
+        eitri::fs::symlink(b, &out, cwd.join(".claude/agents/folder")).unwrap();
+        eitri::fs::symlink(b, "../../kept", cwd.join(".claude/agents/kept")).unwrap();
+        let got = project_settings::claude_project_settings(
+            b,
+            &home,
+            &cwd,
+            &d.path().join("root"),
+            &|_, _| true,
+        )
+        .unwrap();
+        let at = got.root.join(".claude/agents");
+        assert!(eitri::fs::symlink_metadata(b, at.join("file.md")).is_err());
+        assert!(eitri::fs::symlink_metadata(b, at.join("folder")).is_err());
+        assert!(
+            eitri::fs::symlink_metadata(b, at.join("kept/k.md"))
+                .unwrap()
+                .is_file()
+        );
+        let said = project_settings::left_out_says(&got.left_out).unwrap();
+        assert!(
+            said.contains("file.md") && said.contains("folder"),
+            "{said}"
+        );
+    })
+    .unwrap();
 }
 
 #[test]

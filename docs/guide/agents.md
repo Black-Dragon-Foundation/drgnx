@@ -288,7 +288,12 @@ only `model`, `effortLevel`, `outputStyle`, `language`, `attribution` and the `d
 rules. The chat names what it left out, by name and without values. Put such values in your own
 `~/.claude/settings.json` or in the agent's profile.
 
-The project's `CLAUDE.md`, `.claude/rules`, commands, subagents, skills and output styles load as before. drgnx
+A project's subagent keeps only `name`, `description`, `tools`, `disallowedTools`, `model`, `effort`, `color`,
+`skills` and `maxTurns` of its front matter, so it has no permission mode, hooks or tool servers of its own. drgnx
+reads there only plain `key: value` lines and simple lists: a file with more (a block of text, a comment, a nested
+map) is not loaded, nor is a link that leads out of the project. The chat names both.
+
+The project's `CLAUDE.md`, `.claude/rules`, commands, skills and output styles load as before. drgnx
 hands Claude a `CLAUDE.local.md` only when git says that it does not track it: a tracked one came with the project,
 and in a folder with no repository git cannot say, so the chat names the file instead. Not loaded: `.claude/workflows` and `.claude/routines`, and the `.claude`
 folders of a folder above the one the chat works in. In a project's skill or command, `$CLAUDE_PROJECT_DIR` names
@@ -298,8 +303,8 @@ A Claude session starts only with claude-agent-acp 0.93.0 or later, because only
 settings out: not with another agent program or a wrapper that gives another name, and not with a profile that sets
 `CLAUDE_CODE_EXECUTABLE`.
 
-A Claude session starts in the mode that asks, also when the project's settings name another. A subagent can have a
-mode of its own that lets edits through. Claude still asks drgnx for each use of its edit tools and of `mkdir`,
+A Claude session starts in the mode that asks, also when the project's settings name another. A subagent of your own
+can have a mode that lets edits through. Claude still asks drgnx for each use of its edit tools and of `mkdir`,
 `touch`, `rm`, `rmdir`, `mv`, `cp` and `sed`, and your rules answer as they do for the main agent.
 
 ## Private files
