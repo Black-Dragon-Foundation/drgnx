@@ -336,6 +336,10 @@ fn rule_card(scene: &str) -> villa::Result<RuleCard> {
             card["command"] = Value::Null;
             card["rules"] = json!([]);
             card["only_this"] = json!([]);
+            card["notes"] = json!([
+                "After it, the change is in the review, with its undo.",
+                "An agent with its own copy of the project can also change files there.",
+            ]);
             card["places"] = json!([
                 {"path": "src/retry.rs", "label": "This file", "covers": []},
                 {"path": "src", "label": "src/", "covers": [

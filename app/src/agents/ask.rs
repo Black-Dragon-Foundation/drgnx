@@ -244,18 +244,6 @@ fn choosing(ui: &mut Ui, open: &Choosing) {
         if !open.project {
             return;
         }
-        for line in &open.covers {
-            muted(ui, line);
-        }
-        if let Some(exact) = open.exact {
-            let parts = [
-                ("agent.rule-wide", "All of these"),
-                ("agent.rule-exact", "Only this command"),
-            ];
-            ui.small_choice("How much the rule covers", &parts, move |_| {
-                usize::from(exact)
-            });
-        }
         if !open.places.is_empty() {
             let commands = [
                 "agent.rule-place-0",
@@ -268,6 +256,18 @@ fn choosing(ui: &mut Ui, open: &Choosing) {
                 .collect();
             let place = open.place;
             ui.small_choice("Which files the rule covers", &parts, move |_| place);
+        }
+        for line in &open.covers {
+            muted(ui, line);
+        }
+        if let Some(exact) = open.exact {
+            let parts = [
+                ("agent.rule-wide", "All of these"),
+                ("agent.rule-exact", "Only this command"),
+            ];
+            ui.small_choice("How much the rule covers", &parts, move |_| {
+                usize::from(exact)
+            });
         }
         for note in &open.notes {
             muted(ui, note);

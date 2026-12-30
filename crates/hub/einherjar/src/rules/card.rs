@@ -218,6 +218,8 @@ pub fn of_change(
             .unwrap_or(1)
             .saturating_sub(1),
     );
+    card.notes
+        .push("After it, the change is in the review, with its undo.".into());
     card.notes.push(ALSO_WRITES.into());
     let covered = rules.elsewhere.iter().any(|kept| {
         kept.stored.reach >= reach && kept.stored.rule.covers_change(b, &place, paths, moves)

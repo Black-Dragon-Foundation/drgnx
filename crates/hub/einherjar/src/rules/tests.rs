@@ -180,7 +180,7 @@ fn the_card_says_all_that_the_rule_lets_through() {
             covers.starts_with("These words stay: cargo test."),
             "{covers}"
         );
-        assert!(covers.contains("Can change: a name."), "{covers}");
+        assert!(covers.contains("Can change: a name; a number."), "{covers}");
         assert!(covers.contains("--no-default-features"), "{covers}");
         assert!(covers.contains(&w.alpha.display().to_string()), "{covers}");
         assert_eq!(
@@ -221,9 +221,14 @@ fn the_card_names_the_file_that_changed_since_the_yes() {
 fn the_card_of_another_copy_asks_for_this_copy() {
     saman::block_on_current(async {
         let w = world().await;
+        // two clones of one address are one project
+        let address = "https://example.invalid/alpha.git";
+        git(&w.alpha, &["remote", "add", "origin", address]).await;
         yes(&w, &w.alpha, "cargo test").await;
         git(&w.base, &["clone", "-q", "alpha", "beta"]).await;
-        let card = card_of(&w, &w.base.join("beta"), "cargo test").await;
+        let beta = w.base.join("beta");
+        git(&beta, &["remote", "set-url", "origin", address]).await;
+        let card = card_of(&w, &beta, "cargo test").await;
         assert_eq!(
             card.before.as_deref(),
             Some("You allow this in beta. Also in this copy?")

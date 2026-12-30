@@ -514,9 +514,8 @@ fn the_open_card_stays_inside_the_panel(b) {
         let mut t = Bench::start(b, size, &[]);
         t.stub.answer("agents/rules/card", card);
         t.becomes(&[asks_with_again("a")]);
-        t.press(1, "agent.focus");
-        t.press(1, "agent.next-needs-you");
         t.says("Claude wants to run a command");
+        t.press(1, "agent.next-needs-you");
         t.turn();
         t.asked("agents/rules/card");
         t.key(allow_again());
