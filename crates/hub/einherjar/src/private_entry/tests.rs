@@ -107,7 +107,8 @@ fn a_relative_name_with_no_folder_is_private() {
                 0,
                 entry(
                     EntryType::Tool,
-                    json!({"kind": "read", "title": "Read src/a.rs", "locations": [{"path": "src/a.rs"}],
+                    // the title names no path: the place alone says that nobody knows the file
+                    json!({"kind": "read", "title": "Read", "locations": [{"path": "src/a.rs"}],
                            "content": output("SECRETWORD")}),
                 ),
             )],

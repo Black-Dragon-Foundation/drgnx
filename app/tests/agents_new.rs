@@ -504,7 +504,10 @@ fn the_head_of_the_list_leads_to_both_and_esc_goes_back(b) {
 // Proves: the title row counts the agents that run in the project.
 fn the_title_row_says_how_many_agents_run(b) {
     let idle = agent("c", "Codex", &json!({"working": false}));
-    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({})), agent("d", "Kimi", &json!({})), idle.clone()]);
+    // an agent that ended is not one that runs
+    let ended = json!({"working": false, "life": {"state": "ended", "reason": {"why": "user-stop"}}});
+    let rows = [agent("a", "Claude", &json!({})), agent("d", "Kimi", &json!({})), idle.clone(), agent("e", "Pi", &ended)];
+    let mut t = Bench::start(b, WIDE, &rows);
     let chip = |app: &mut App, want: &str| {
         app.window_boxes(1).iter().any(|x| x.text == want && x.rect.y.0 < 38.0)
     };

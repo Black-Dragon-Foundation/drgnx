@@ -334,6 +334,8 @@ mod gestures {
                 assert_eq!(click(&mut app, b, LEFT, left, 0), []);
                 assert_eq!(click(&mut app, b, LEFT, right, 0), []);
             }
+            told(&mut app, b, NHSHELL_STATE_TILED_R);
+            assert_eq!(click(&mut app, b, LEFT, right, 0), []);
             let tiled = NHSHELL_STATE_TILED_L | NHSHELL_STATE_TILED_T | NHSHELL_STATE_TILED_B;
             told(&mut app, b, tiled);
             assert_eq!(click(&mut app, b, LEFT, left, 0), []);

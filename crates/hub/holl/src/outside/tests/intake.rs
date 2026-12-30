@@ -252,6 +252,18 @@ fn a_link_has_the_secret_name_of_the_file_that_it_leads_to() {
     });
 }
 
+/// A file in a folder that is gone, as of a removed worktree, is not known, never normal.
+#[test]
+fn a_file_of_a_folder_that_is_gone_is_not_known() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let w = world().await;
+        let _kept = w.search_keeps_out(&[]).await;
+        let path = w.root.join("removed/a.rs");
+        assert_eq!(w.f.private(vec![path]).await.unwrap(), [Privacy::NotKnown]);
+        w.f.end_now().await;
+    });
+}
+
 /// The folder of a checkout counts in the names of its files: a tool's own `auth.json` in a repository that is such a
 /// tool's settings folder is secret.
 #[test]

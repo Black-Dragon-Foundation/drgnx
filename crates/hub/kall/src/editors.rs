@@ -610,6 +610,10 @@ mod tests {
             let waiting = give();
             let req = asked().await;
             crate::clock::advance(Duration::from_secs(3600)).await;
+            for _ in 0..16 {
+                tokio::task::yield_now().await;
+            }
+            assert!(!waiting.is_finished(), "an hour of silence ends no give");
             assert!(e.wheel_saved(req, vec!["a.rs".into()]), "it still waits");
             let unsaved = Saved::Unsaved(vec!["a.rs".into()]);
             assert_eq!(waiting.await.unwrap(), unsaved);
