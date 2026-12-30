@@ -47,7 +47,7 @@ pub use edit::Erase;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
 pub use motion::{Grip, Motion, Pointed, Press, Taken};
-pub use nav::ScrollBy;
+pub use nav::{BarGrab, ScrollBy};
 pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::{ViewIn, piece_id};
 
@@ -106,6 +106,8 @@ pub(crate) struct Pane {
     pub looks: Option<std::sync::Arc<picture::Looks>>,
     /// The row at the top of a view of words ([`ViewBlock::words`]): it is scrolled by its rows, not by its lines.
     pub down: u64,
+    /// The part of a column that a sideways scroll has not moved yet.
+    pub wheel_side: f32,
 }
 
 /// Where a view goes when it can.
@@ -145,6 +147,28 @@ pub(crate) struct Seen {
     pub px: f32,
     /// The left edge of the scroll bar, when the view has one.
     pub bar_x: Option<f32>,
+    /// The bar at the lower edge, when a line is wider than the view.
+    pub across: Option<Across>,
+}
+
+/// The bar at the lower edge of a view, logical px.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Across {
+    /// Its top.
+    pub y: f32,
+    /// The columns of the widest line with one for the cursor after it, and those that the view shows.
+    pub cols: u32,
+    pub fit: u32,
+    /// How long its thumb is, and how wide a column is.
+    pub thumb: f32,
+    pub cell: f32,
+}
+
+impl Seen {
+    /// Whether the height Y is on the bar at the lower edge or under it.
+    pub fn on_across(&self, y: f32) -> bool {
+        self.across.is_some_and(|a| y >= a.y)
+    }
 }
 
 /// One excerpt set: its model and the store's number of it.
@@ -602,6 +626,7 @@ impl Documents {
                 rows: columns::Rows::default(),
                 reveal: None,
                 wheel_rest: 0.0,
+                wheel_side: 0.0,
                 kept: None,
                 start: None,
                 goal: Vec::new(),

@@ -36,7 +36,7 @@ impl Documents {
         blocks()
             .find_map(|(b, n)| match &n.kind {
                 Kind::Input { .. } => Some(Under::Text),
-                Kind::View(_) => Some(self.under_view(b, at.0)),
+                Kind::View(_) => Some(self.under_view(b, at)),
                 Kind::Button { .. } => Some(Under::Other),
                 _ if n.mods.press.is_some() => Some(match n.mods.style {
                     Style::Link | Style::LinkSmall => Under::Link,
@@ -52,12 +52,14 @@ impl Documents {
     }
 
     /// The place X of view block B: its text has the line numbers before it and the scroll bar after it.
-    fn under_view(&self, b: BlockId, x: Lp) -> Under {
+    fn under_view(&self, b: BlockId, (x, y): (Lp, Lp)) -> Under {
         let seen = self
             .view_at_block(b)
             .and_then(|v| self.text.panes.get(&v.key())?.seen);
         match seen {
-            Some(s) if x.0 >= s.x && s.bar_x.is_none_or(|bar| x.0 < bar) => Under::Text,
+            Some(s) if x.0 >= s.x && s.bar_x.is_none_or(|bar| x.0 < bar) && !s.on_across(y.0) => {
+                Under::Text
+            }
             _ => Under::Other,
         }
     }

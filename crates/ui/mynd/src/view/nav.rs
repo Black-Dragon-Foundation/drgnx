@@ -454,60 +454,149 @@ impl Documents {
         };
         self.end_target(v);
         if seen.bar_x.is_some_and(|x| at.0.0 >= x) {
-            self.hold_thumb(v, at.1);
+            self.hold_thumb(v, at, false);
+        } else if seen.on_across(at.1.0) {
+            self.hold_thumb(v, at, true);
         } else if let Some(c) = self.view_char_at(v, at) {
             self.put_cursor(e, v, c);
         }
         true
     }
 
-    /// A press of the primary button at AT in window WINDOW on the scroll bar of a view: the view has the focus, the
-    /// thumb is held, and it comes under the pointer when the press was beside it. The view, and how far under the
-    /// thumb's top the pointer holds it ([`Documents::drag_thumb`]); none when AT is on no scroll bar.
-    pub fn press_bar(&mut self, window: u64, at: (Lp, Lp)) -> Option<(Obj<ViewModel>, f32)> {
+    /// A press of the primary button at AT in window WINDOW on a scroll bar of a view: the view has the focus, the
+    /// thumb is held, and it comes under the pointer when the press was beside it. The view, and how its thumb is held
+    /// ([`Documents::drag_thumb`]); none when AT is on no scroll bar.
+    pub fn press_bar(&mut self, window: u64, at: (Lp, Lp)) -> Option<(Obj<ViewModel>, BarGrab)> {
         let (block, v) = self.view_under(window, at)?;
         let (_, seen) = self.seen(v.key())?;
-        seen.bar_x.filter(|x| at.0.0 >= *x)?;
+        let across = !seen.bar_x.is_some_and(|x| at.0.0 >= x);
+        if across && !seen.on_across(at.1.0) {
+            return None;
+        }
         self.inp.wanted.remove(&window);
         self.choose_block(window, block);
         self.end_target(v);
-        Some((v, self.hold_thumb(v, at.1)?))
+        Some((v, self.hold_thumb(v, at, across)?))
     }
 
-    /// The pointer at the height Y (window logical px) takes hold of view V's thumb; a thumb that is not there comes,
-    /// with its middle, to the pointer. The grab: how far under the thumb's top the pointer holds it, for
-    /// [`Documents::drag_thumb`].
-    fn hold_thumb(&mut self, v: Obj<ViewModel>, y: Lp) -> Option<f32> {
-        let (seen, top) = self.rows_now(v)?;
-        let last = seen.total.saturating_sub(seen.rows);
+    /// The bar of view V that is ACROSS, or the one at the side: its track, its thumb and where it stands.
+    fn bar(&mut self, v: Obj<ViewModel>, across: bool) -> Option<Bar> {
+        let (seen, top, left) = self.on_text(v, |t| (t.seen, t.top_row(), t.left))?;
+        Some(if across {
+            let a = seen.across?;
+            Bar {
+                start: seen.x,
+                track: seen.width,
+                thumb: a.thumb,
+                at: left as u64,
+                last: u64::from(a.cols.saturating_sub(a.fit)),
+                px: seen.px,
+            }
+        } else {
+            Bar {
+                start: seen.y,
+                track: seen.height,
+                thumb: seen.thumb,
+                at: top,
+                last: seen.total.saturating_sub(seen.rows),
+                px: seen.px,
+            }
+        })
+    }
+
+    /// The pointer at AT takes hold of a thumb of view V; a thumb that is not there comes, with its middle, to the
+    /// pointer.
+    fn hold_thumb(&mut self, v: Obj<ViewModel>, at: (Lp, Lp), across: bool) -> Option<BarGrab> {
+        let bar = self.bar(v, across)?;
+        let pointer = if across { at.0.0 } else { at.1.0 };
         // whether the pointer is on the thumb: where it is painted, at a whole device px
-        let room = ((seen.height - seen.thumb) / seen.px).round() as i32;
-        let under = y.0 - seen.y - super::rows::thumb_offset(room, top, last) as f32 * seen.px;
-        if under >= 0.0 && under < seen.thumb {
-            // the grab: from where the thumb's top is for this row, not rounded, so that a drag to the same height
+        let room = ((bar.track - bar.thumb) / bar.px).round() as i32;
+        let under =
+            pointer - bar.start - super::rows::thumb_offset(room, bar.at, bar.last) as f32 * bar.px;
+        if under >= 0.0 && under < bar.thumb {
+            // the grab: from where the thumb's start is for this row, not rounded, so that a drag to the same place
             // says the same row
-            let exact = (seen.height - seen.thumb) * (top.min(last) as f32 / last.max(1) as f32);
-            return Some(y.0 - seen.y - exact);
+            let exact =
+                (bar.track - bar.thumb) * (bar.at.min(bar.last) as f32 / bar.last.max(1) as f32);
+            let under = pointer - bar.start - exact;
+            return Some(BarGrab { under, across });
         }
-        let grab = seen.thumb / 2.0;
-        self.drag_thumb(v, grab, y);
+        let grab = BarGrab {
+            under: bar.thumb / 2.0,
+            across,
+        };
+        self.drag_thumb(v, grab, at);
         Some(grab)
     }
 
-    /// View V's thumb is held GRAB under its top by a pointer at the height Y (window logical px); whether the view
-    /// moved. The pointer may be anywhere, outside the window too: the thumb stays at its end.
-    pub fn drag_thumb(&mut self, v: Obj<ViewModel>, grab: f32, y: Lp) -> bool {
-        let Some((seen, _)) = self.rows_now(v) else {
+    /// A thumb of view V is held as GRAB says by a pointer at AT (window logical px); whether the view moved. The
+    /// pointer may be anywhere, outside the window too: the thumb stays at its end.
+    pub fn drag_thumb(&mut self, v: Obj<ViewModel>, grab: BarGrab, at: (Lp, Lp)) -> bool {
+        let Some(bar) = self.bar(v, grab.across) else {
             return false;
         };
-        let room = seen.height - seen.thumb;
+        let room = bar.track - bar.thumb;
         if room <= 0.0 {
             return false;
         }
-        let last = seen.total.saturating_sub(seen.rows) as f32;
-        let row = ((y.0 - seen.y - grab) / room * last).round();
-        self.scroll_to_row(v, row as i64)
+        let pointer = if grab.across { at.0.0 } else { at.1.0 };
+        let to = ((pointer - bar.start - grab.under) / room * bar.last as f32).round();
+        if !grab.across {
+            return self.scroll_to_row(v, to as i64);
+        }
+        let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
+            return false;
+        };
+        let to = (to.max(0.0) as u64).min(bar.last);
+        self.text.store.scroll_left(n, to as usize)
     }
+
+    /// A sideways wheel over view V: PX logical px and COLS columns; whether it moved.
+    pub(crate) fn wheel_across(&mut self, v: Obj<ViewModel>, px: f32, cols: f32) -> bool {
+        let Some(p) = self.text.panes.get_mut(&v.key()) else {
+            return false;
+        };
+        let Some(a) = p.seen.and_then(|s| s.across) else {
+            return false;
+        };
+        let all = p.wheel_side + cols + px / a.cell.max(1.0);
+        let whole = all.trunc();
+        p.wheel_side = all - whole;
+        let n = p.n;
+        let Some(left) = self
+            .text
+            .store
+            .state()
+            .view(n)
+            .ok()
+            .map(|v| v.scroll.left_col)
+        else {
+            return false;
+        };
+        // a cursor past the widest line that is known keeps the view where it is
+        let most = (a.cols.saturating_sub(a.fit) as usize).max(left);
+        let to = left.saturating_add_signed(whole as isize).min(most);
+        self.text.store.scroll_left(n, to)
+    }
+}
+
+/// How a pointer holds the thumb of a view's scroll bar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct BarGrab {
+    /// How far past the thumb's start the pointer holds it, logical px.
+    under: f32,
+    /// The bar is the one at the lower edge.
+    across: bool,
+}
+
+/// One scroll bar of a view, as a pointer reads it: logical px, and rows or columns.
+struct Bar {
+    start: f32,
+    track: f32,
+    thumb: f32,
+    at: u64,
+    last: u64,
+    px: f32,
 }
 
 impl crate::DocStore {

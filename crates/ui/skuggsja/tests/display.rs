@@ -223,6 +223,20 @@ proptest! {
     }
 }
 
+/// The widest line of a large file comes from the lines that are measured and those that show: no frame looks at each
+/// line.
+#[test]
+fn the_widest_line_of_a_large_file_is_found_with_no_look_at_each_line() {
+    let mut text = "short\n".repeat(100_000);
+    text.insert_str(6 * 50_000, &"w".repeat(300));
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut m = DisplayMap::new(&b, &view(), cfg()).expect("map");
+    assert_eq!(m.widest(&b, 0, 40), 5, "the lines at the top");
+    m.ensure(&b, 50_000, 40);
+    assert_eq!(m.widest(&b, 0, 40), 305);
+    assert!(m.copied() < 2_000, "{} chars", m.copied());
+}
+
 /// With wrap on a text of 100,000 lines costs the lines that are looked at: to open it, to type in it, and to change the
 /// width of its view.
 #[test]

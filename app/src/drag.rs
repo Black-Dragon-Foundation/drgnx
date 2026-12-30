@@ -35,7 +35,7 @@ pub(crate) enum Held {
     Thumb {
         view: Obj<ViewModel>,
         n: u64,
-        grab: f32,
+        grab: mynd::view::BarGrab,
     },
     /// The text of a file's view: the selection goes from what the press selected (`grip`) to the pointer, last seen
     /// at `at` (window px); a drag of columns has a selection in each row.
@@ -371,7 +371,7 @@ impl App {
                 if docs.view_number(view) != n {
                     return hovered;
                 }
-                let moved = docs.drag_thumb(view, grab, y);
+                let moved = docs.drag_thumb(view, grab, (x, y));
                 self.active_drag = Some(a);
                 if moved { self.dirty(os) } else { hovered }
             }

@@ -1082,6 +1082,56 @@ fn a_file_wraps_as_the_rule_says_for_its_language_and_as_the_user_turns_it() {
     .unwrap();
 }
 
+/// The thumbs of the bar at the lower edge among PRIMS: 12 px less 3 px on each side.
+fn side_thumbs(prims: &[Prim]) -> Vec<Rect> {
+    prims
+        .iter()
+        .filter_map(|p| match p {
+            Prim::Quad { rect, .. } if rect.h == 6 && rect.w >= 24 => Some(*rect),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_line_wider_than_its_view_has_a_bar_at_the_lower_edge_that_moves_the_text() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let long = format!("short\n{}\n", "x".repeat(500));
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &long));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        let drawn = |docs: &mut Documents, e: &mut Engine, w: &mut common::Win| {
+            side_thumbs(&content_prims(&frame(b2, docs, e, w, 1.0, &[i])))
+        };
+        let first = drawn(&mut docs, &mut e, &mut w);
+        let [thumb] = first[..] else {
+            panic!("one bar: {first:?}");
+        };
+        assert!(thumb.y >= 600 - 12, "at the lower edge: {thumb:?}");
+
+        assert!(docs.wheel(&mut e, 1, (Lp(100.0), Lp(100.0)), Wheel::SideCols(40.0)));
+        let moved = drawn(&mut docs, &mut e, &mut w);
+        assert!(moved[0].x > thumb.x, "{moved:?}");
+
+        // a press on the track takes the thumb there, and a drag takes it back
+        let y = Lp(594.0);
+        let (view, grab) = docs.press_bar(1, (Lp(700.0), y)).expect("the bar");
+        let far = drawn(&mut docs, &mut e, &mut w)[0].x;
+        assert!(far > moved[0].x, "{far}");
+        assert!(docs.drag_thumb(view, grab, (Lp(0.0), y)));
+        assert_eq!(drawn(&mut docs, &mut e, &mut w)[0].x, thumb.x);
+
+        // wrapped, the text has nothing to the side
+        assert_eq!(docs.toggle_wrap(v), Some(true));
+        assert_eq!(drawn(&mut docs, &mut e, &mut w), []);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_view_that_is_closed_gives_its_model_to_the_next_one() {
     saman::entry(|b2| {

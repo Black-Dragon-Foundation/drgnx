@@ -366,9 +366,24 @@ impl DisplayMap {
         }
     }
 
-    /// The chars of the widest line that is measured; 0 with wrap on, which has no line wider than the view.
-    pub fn widest(&self) -> u32 {
-        if self.wrap { 0 } else { self.counts.most() }
+    /// The columns of the widest line: of the lines that are measured (their chars, held by block, so that no frame
+    /// looks at each line) and of the ROWS rows from row FROM. 0 with wrap on, which has no line wider than the view.
+    pub fn widest(&self, buf: &Buffer, from: u64, rows: u64) -> u32 {
+        if self.wrap {
+            return 0;
+        }
+        let mut most = self.counts.most();
+        for row in from..(from + rows).min(self.display_lines()) {
+            let (line, _) = self.line_of_row(row);
+            let r = buf.line_chars(line).unwrap_or(0..0);
+            let cols = if r.len() > LONG_LINE {
+                u32::try_from(r.len()).unwrap_or(u32::MAX)
+            } else {
+                tabs::cols(&self.copy(buf, r), self.cfg.tab_width)
+            };
+            most = most.max(cols);
+        }
+        most
     }
 
     /// Where RAW, a line of the text, goes on in the next row.

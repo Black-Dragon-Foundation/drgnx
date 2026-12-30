@@ -23,7 +23,7 @@ use glitnir::layer::{Frame, LayerCommit, LayerKind};
 use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_MOD_SHIFT, NHSHELL_STATE_FULLSCREEN,
     NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
@@ -1609,7 +1609,7 @@ impl App {
             return Changed::Nothing;
         };
         let at = self.lp_at(os, at);
-        let notches = s.v120y != 0;
+        let notches = s.v120y != 0 || s.v120x != 0;
         let key = if notches { WHEEL_LINES } else { TOUCHPAD_SPEED };
         let factor = match self.settings.skipan().get::<f64>(key) {
             Ok(f) => f as f32,
@@ -1618,12 +1618,39 @@ impl App {
                 return Changed::Nothing;
             }
         };
-        let by = if notches {
-            mynd::Wheel::Rows(s.v120y as f32 / 120.0 * factor)
+        // a step of the wheel to the side moves twice as many columns as it moves lines
+        let (down, side) = if notches {
+            let steps = |v: i32| v as f32 / 120.0 * factor;
+            (
+                (s.v120y != 0).then(|| mynd::Wheel::Rows(steps(s.v120y))),
+                (s.v120x != 0).then(|| mynd::Wheel::SideCols(2.0 * steps(s.v120x))),
+            )
         } else {
-            mynd::Wheel::Px(self.scale_of(os).lp_len(s.dy).0 * factor)
+            let scale = self.scale_of(os);
+            let px = |v: f64| scale.lp_len(v).0 * factor;
+            (
+                (s.dy != 0.0).then(|| mynd::Wheel::Px(px(s.dy))),
+                (s.dx != 0.0).then(|| mynd::Wheel::SidePx(px(s.dx))),
+            )
         };
-        if !self.docs.documents().wheel(&mut self.engine, os, at, by) {
+        // with shift a step down is a step to the side, where the text under the pointer has lines to show there
+        let turned = match down {
+            Some(mynd::Wheel::Rows(n)) if self.mods & NHSHELL_MOD_SHIFT != 0 => {
+                Some(mynd::Wheel::SideCols(2.0 * n))
+            }
+            Some(mynd::Wheel::Px(px)) if self.mods & NHSHELL_MOD_SHIFT != 0 => {
+                Some(mynd::Wheel::SidePx(px))
+            }
+            _ => None,
+        };
+        let docs = self.docs.documents();
+        let mut moved = turned.is_some_and(|by| docs.wheel(&mut self.engine, os, at, by));
+        if !moved {
+            for by in [down, side].into_iter().flatten() {
+                moved |= docs.wheel(&mut self.engine, os, at, by);
+            }
+        }
+        if !moved {
             return Changed::Nothing;
         }
         // what is under the pointer moved

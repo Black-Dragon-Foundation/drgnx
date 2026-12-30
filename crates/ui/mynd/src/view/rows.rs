@@ -598,6 +598,18 @@ impl Emit<'_> {
 
     /// A view of the pane with key PANE: its rows, its backgrounds, and its overlay into float FLOAT. CARD is where the card
     /// that it is in stands.
+    /// The colour of a scroll bar's thumb.
+    fn thumb_ink(&self) -> u32 {
+        let mut ink = self.theme.colour(Token::Fg);
+        // high contrast: 45 % of the text's colour is 3:1 or more against the background
+        ink.a = if self.theme.current_rings() {
+            THUMB_ALPHA_HC
+        } else {
+            THUMB_ALPHA
+        };
+        ink.to_argb()
+    }
+
     fn view_rows(
         &mut self,
         b: &saman::Blocking,
@@ -712,6 +724,20 @@ impl Emit<'_> {
         let own = view.cursors.get(me, buf).unwrap_or_default();
         let caret = own.first().map(|s| s.head);
         sync_map(p, buf, view, cfg, caret)?;
+        // a line that is wider than the view takes the room of a bar at the lower edge
+        let cols = (r.w as f32 / cell_px).floor().max(1.0) as u32;
+        let wide = p
+            .map
+            .as_ref()
+            .map_or(0, |m| m.widest(buf, m.top_row(&view.scroll), fit + 1));
+        let sideways = numbers && wide > cols;
+        let high = Lp(BAR).to_px(s).0.min(r.h);
+        let r = if sideways {
+            Rect::new(Px(r.x), Px(r.y), Px(r.w), Px(r.h - high))
+        } else {
+            r
+        };
+        let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
         // the one scale of the scroll bar and of the marks on it: the rows of the display, where a fold is one
         let total = p.map.as_ref().map_or(1, DisplayMap::display_lines).max(1);
         // a view of words is scrolled by its rows: a paragraph can be higher than the view
@@ -736,7 +762,24 @@ impl Emit<'_> {
         } else {
             0
         };
+        let across = sideways.then(|| {
+            let all = wide.saturating_add(1);
+            let long = thumb_high(
+                r.w,
+                Lp(THUMB_LEAST).to_px(s).0,
+                u64::from(cols),
+                u64::from(all),
+            );
+            super::Across {
+                y: (r.y + r.h) as f32 / eff,
+                cols: all,
+                fit: cols,
+                thumb: long as f32 / eff,
+                cell: cell_px / eff,
+            }
+        });
         p.seen = Some(Seen {
+            across,
             rows: fit,
             total,
             line_h: lh as f32 / eff,
@@ -1565,6 +1608,24 @@ impl Emit<'_> {
                 && line.chars.start == buf.len_chars();
         }
         self.preview_word(b, name, &bands, &at_rows)?;
+        if let Some(a) = across {
+            let long = thumb_high(
+                r.w,
+                Lp(THUMB_LEAST).to_px(s).0,
+                u64::from(a.fit),
+                u64::from(a.cols),
+            );
+            let last = u64::from(a.cols.saturating_sub(a.fit));
+            let x = r.x + thumb_offset(r.w - long, left as u64, last);
+            let inset = Lp(BAR_INSET).to_px(s).0;
+            self.push_content(Prim::Quad {
+                id: piece_id(name, BAR_ROW, 4, 0),
+                rect: Rect::new(Px(x), Px(r.y + r.h + inset), Px(long), Px(high - 2 * inset))
+                    .intersect(&clip),
+                radius: Lp(THUMB_RADIUS).to_px_f32(s),
+                fill: self.thumb_ink(),
+            });
+        }
         if bars {
             let track = Rect::new(Px(r.x + r.w), Px(r.y), Px(bar), Px(r.h));
             let high = thumb_high(track.h, Lp(THUMB_LEAST).to_px(s).0, fit, total);
@@ -1573,19 +1634,12 @@ impl Emit<'_> {
             let top = top.min(last);
             let y = track.y + thumb_offset(room, top, last);
             let inset = Lp(BAR_INSET).to_px(s).0;
-            let mut ink = self.theme.colour(Token::Fg);
-            // high contrast: 45 % of the text's colour is 3:1 or more against the background
-            ink.a = if self.theme.current_rings() {
-                THUMB_ALPHA_HC
-            } else {
-                THUMB_ALPHA
-            };
             self.push_content(Prim::Quad {
                 id: piece_id(name, BAR_ROW, 0, 0),
                 rect: Rect::new(Px(track.x + inset), Px(y), Px(bar - 2 * inset), Px(high))
                     .intersect(&clip),
                 radius: Lp(THUMB_RADIUS).to_px_f32(s),
-                fill: ink.to_argb(),
+                fill: self.thumb_ink(),
             });
             let (wide, high) = (
                 Lp(CAME_MARK.0).to_px(s).0.max(1),

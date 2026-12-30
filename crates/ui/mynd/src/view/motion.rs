@@ -811,7 +811,7 @@ impl Documents {
         let (block, v) = self.view_under(window, at)?;
         // the map may be older than the text: the walk catches it up before the pointer is read
         let seen = self.on_text(v, |t| t.seen)?;
-        if seen.bar_x.is_some_and(|x| at.0.0 >= x) {
+        if seen.bar_x.is_some_and(|x| at.0.0 >= x) || seen.on_across(at.1.0) {
             return None;
         }
         let point = self.view_point(v, at)?;
