@@ -1077,7 +1077,7 @@ impl App {
         }
     }
 
-    /// The rows of text that window ID's views drew in the last frame (a test reads them).
+    /// The rows of code that window ID's views drew in the last frame, without the message fields (a test reads them).
     pub fn window_rows(&mut self, id: u64) -> Vec<String> {
         let Some(root) = self.docs.window_root(id) else {
             return Vec::new();

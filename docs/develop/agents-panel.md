@@ -179,6 +179,9 @@ blocks round the place where the user reads are held; a page is asked for when t
 blocks far from the view go. The view keeps the line at its top edge where it is when text comes, at any end. At the end of
 the conversation it follows the new text.
 
+**The title of its tab** is what the agent does, else the agent's name. `App::name_talks` writes it from the row of the agent, so a
+tab that is hidden has it too. The store never has it: after a restart the tab says "Conversation" until the agents are read.
+
 **After a restart** a conversation is at the same line. The store has the number of the line at its top and the pixels over it
 (`Stand::kept`), never a text: for the panel one for each agent in the list, for a tab its own. The hub counts the blocks again
 when no view held the conversation, and the same conversation gives the same count, so the number holds without its epoch
