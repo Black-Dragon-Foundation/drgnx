@@ -369,12 +369,42 @@ const DOCKERFILE: &str = "# The build of the gateway.\nFROM rust:1 AS build\nWOR
 RUN cargo build --release\n\nFROM debian:stable-slim\nENV PORT=8080\nCOPY --from=build /src/target/release/aurora /bin/\n\
 ENTRYPOINT [\"/bin/aurora\", \"serve\"]\n";
 
+/// The text of the `file-wide` scenes: a file of code with more lines than the view has rows, and one of them, near the
+/// end, wider than the view.
+fn wide() -> String {
+    let mut text = String::from("//! The routes of the gateway.\n\n");
+    for n in 0..56 {
+        text.push_str(&format!(
+            "const ROUTE_{n:02}: &str = \"/v1/routes/{n:02}\";\n"
+        ));
+    }
+    text.push_str(
+        "const EVERY: [&str; 12] = [ROUTE_00, ROUTE_01, ROUTE_02, ROUTE_03, ROUTE_04, ROUTE_05, ",
+    );
+    text.push_str("ROUTE_06, ROUTE_07, ROUTE_08, ROUTE_09, ROUTE_10, ROUTE_11]; // in the order of the table\n");
+    text.push_str("// the last line of the file\n");
+    text
+}
+
 /// The file in front of a `file-markdown`, `file-dockerfile` or `file-pack` scene NAME, and the hub's row of the
 /// Markdown pack of a `file-pack` one.
 fn documents(app: &mut App, name: &str) -> villa::Result<()> {
     let file = match name.split('-').nth(1) {
         Some("markdown" | "pack") => ("docs/guide.md", GUIDE),
         Some("dockerfile") => ("Dockerfile", DOCKERFILE),
+        Some("wide") => {
+            let text = wide();
+            open(app, "src/routes.rs", &text, smidja::How::Pin)?;
+            // at the end of the file, so that the picture has the last line and both bars
+            let (_, view) = app
+                .shown_view(1)
+                .ok_or_else(|| villa::Error::internal("The scene opened no file."))?;
+            let last = text.lines().count() - 1;
+            app.docs
+                .documents()
+                .goto_line(&mut app.engine, view, last, 0);
+            return Ok(());
+        }
         _ => return Ok(()),
     };
     open(app, file.0, file.1, smidja::How::Pin)?;

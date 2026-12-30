@@ -30,6 +30,7 @@ fn cfg() -> DisplayCfg {
         cell: Lp(8.0),
         last_empty: false,
         words: None,
+        hang: false,
     }
 }
 
@@ -220,6 +221,83 @@ proptest! {
             prop_assert!(p.row < m.display_lines().max(1), "row {} of {}", p.row, m.display_lines());
             prop_assert_eq!(m.to_buffer(&b, p), c, "char {} at {:?}", c, p);
         }
+    }
+}
+
+#[test]
+fn the_rows_of_a_list_item_or_a_quote_start_under_its_text() {
+    let cols = |n: f32| DisplayCfg {
+        width: Lp(cfg().cell.0 * n),
+        hang: true,
+        ..cfg()
+    };
+    let mut v = view();
+    v.wrap = Wrap::Soft;
+    for (mark, pad) in [
+        ("- ", 2),
+        ("* ", 2),
+        ("1. ", 3),
+        ("10. ", 4),
+        ("- [ ] ", 6),
+        ("> ", 2),
+        ("  - ", 4),
+        ("> - ", 4),
+    ] {
+        let line = format!("{mark}one two three four five six seven");
+        let b = Buffer::from_bytes(line.as_bytes());
+        let m = DisplayMap::new(&b, &v, cols(20.0)).expect("map");
+        assert!(m.display_lines() > 1, "{mark:?} wraps");
+        for row in 1..m.display_lines() {
+            let shown = m.line(&b, row);
+            assert_eq!(shown.pad, pad, "{mark:?}: {:?}", shown.text);
+        }
+        for c in 0..=b.len_chars() {
+            assert_eq!(m.to_buffer(&b, m.to_display(&b, c)), c, "{mark:?}");
+        }
+        assert_eq!(b.slice(0..b.len_chars()), line, "the text is as it was");
+    }
+    // a view too narrow for the mark and words gives the rows its whole width
+    let b = Buffer::from_bytes(b"- [ ] one two three four");
+    let m = DisplayMap::new(&b, &v, cols(10.0)).expect("map");
+    assert_eq!(m.line(&b, 1).pad, 0);
+    // a dash that starts no list, and a text of code, keep the indent alone
+    let b = Buffer::from_bytes(b"-one two three four five six seven");
+    let m = DisplayMap::new(&b, &v, cols(20.0)).expect("map");
+    assert_eq!(m.line(&b, 1).pad, 0);
+    let b = Buffer::from_bytes(b"- one two three four five six seven");
+    let code = DisplayCfg {
+        hang: false,
+        ..cols(20.0)
+    };
+    let m = DisplayMap::new(&b, &v, code).expect("map");
+    assert_eq!(m.line(&b, 1).pad, 0);
+}
+
+/// With a fold in a wrapped text each row is of one line, the rows of a line are one after the other, and the hidden
+/// lines have none.
+#[test]
+fn a_fold_in_a_wrapped_text_takes_all_rows_of_its_lines() {
+    let b = Buffer::from_bytes("one two three four five six\n".repeat(6).as_bytes());
+    let mut v = view();
+    v.wrap = Wrap::Soft;
+    let narrow = DisplayCfg {
+        width: Lp(cfg().cell.0 * 10.0),
+        ..cfg()
+    };
+    let open = DisplayMap::new(&b, &v, narrow).expect("map");
+    let each = open.row_of_line(1);
+    assert!(each > 1, "a line wraps: {each}");
+    let from = b.line_chars(1).expect("line").end;
+    let to = b.line_chars(3).expect("line").end;
+    v.folds.fold(&b, from, to);
+    let m = DisplayMap::new(&b, &v, narrow).expect("map");
+    // line 1 is the head of the fold, one row, and lines 2 and 3 are hidden
+    assert_eq!(m.display_lines(), open.display_lines() - 3 * each + 1);
+    assert_eq!(m.row_of_line(4), m.row_of_line(1) + 1);
+    for row in 0..m.display_lines() {
+        let (line, part) = m.line_of_row(row);
+        assert!(!(2..=3).contains(&line), "row {row} is of a hidden line");
+        assert_eq!(m.row_of_line(line) + part as u64, row);
     }
 }
 

@@ -58,6 +58,7 @@ fn cfg() -> DisplayCfg {
         cell: Lp(8.0),
         last_empty: false,
         words: None,
+        hang: false,
     }
 }
 

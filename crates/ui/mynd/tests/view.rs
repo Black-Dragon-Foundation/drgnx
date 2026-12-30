@@ -1082,6 +1082,35 @@ fn a_file_wraps_as_the_rule_says_for_its_language_and_as_the_user_turns_it() {
     .unwrap();
 }
 
+#[test]
+fn two_views_of_one_file_wrap_each_at_its_own_width() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.set_wrap_rule(WrapRule {
+            all: true,
+            languages: Vec::new(),
+        });
+        let doc = docs.open_text(document(b2, &sb, "a.txt", &"word ".repeat(100)));
+        let wide = docs.open_view(&mut e, doc).expect("a view");
+        let (i, narrow) = editor(&mut docs, &mut e, doc, 800.0, 600.0, move |ui, v| {
+            ui.view(v).width(Lp(300.0)).height(Lp(200.0));
+            ui.view(wide).width(Lp(700.0)).height(Lp(200.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let narrow_end = end_col(&mut docs, &mut e, narrow);
+        let wide_end = end_col(&mut docs, &mut e, wide);
+        assert!(narrow_end < wide_end, "{narrow_end} {wide_end}");
+        // one view stops to wrap, the other goes on
+        assert_eq!(docs.toggle_wrap(narrow), Some(false));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(end_col(&mut docs, &mut e, narrow), 500);
+        assert_eq!(end_col(&mut docs, &mut e, wide), wide_end);
+    })
+    .unwrap();
+}
+
 /// The thumbs of the bar at the lower edge among PRIMS: 12 px less 3 px on each side.
 fn side_thumbs(prims: &[Prim]) -> Vec<Rect> {
     prims

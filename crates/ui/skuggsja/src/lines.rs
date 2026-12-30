@@ -36,6 +36,8 @@ pub struct DisplayCfg {
     pub last_empty: bool,
     /// The text is words in letters of many widths: a wrapped line breaks between two words.
     pub words: Option<wrap::Words>,
+    /// The rows that continue a list item or a quote start under its text, as in Markdown.
+    pub hang: bool,
 }
 
 impl DisplayCfg {
@@ -390,7 +392,17 @@ impl DisplayMap {
     fn breaks(&self, raw: &str) -> Vec<usize> {
         match &self.cfg.words {
             Some(words) => words.breaks(raw, self.cfg.width.0),
-            None => wrap::breaks(raw, self.cols(), self.cfg.tab_width),
+            None => wrap::breaks_hung(raw, self.cols(), self.cfg.tab_width, self.pad_of(raw)),
+        }
+    }
+
+    /// The cells that the rows of the line RAW after the first are moved in.
+    fn pad_of(&self, raw: &str) -> u32 {
+        let (cols, tab_width) = (self.cols(), self.cfg.tab_width);
+        if self.cfg.hang {
+            wrap::hang(raw, cols, tab_width)
+        } else {
+            wrap::indent(raw, cols, tab_width)
         }
     }
 
@@ -575,6 +587,10 @@ impl DisplayMap {
             .as_ref()
             .filter(|(at, _)| r.start <= *at && *at <= r.end)
             .map(|(at, t)| (*at - r.start, t.chars().count()));
+        let indent = match self.cfg.words {
+            None if !rel_breaks.is_empty() => self.pad_of(&raw),
+            _ => 0,
+        };
         let (text, breaks) = match (&self.inlay, inlay) {
             (Some((_, t)), Some((rel, n))) => {
                 let byte = raw.char_indices().nth(rel).map_or(raw.len(), |(i, _)| i);
@@ -591,10 +607,6 @@ impl DisplayMap {
             _ => (raw, rel_breaks),
         };
         let total = text.chars().count();
-        let indent = match self.cfg.words {
-            None if !breaks.is_empty() => wrap::indent(&text, self.cols(), self.cfg.tab_width),
-            _ => 0,
-        };
         Shown {
             indent,
             start: r.start,

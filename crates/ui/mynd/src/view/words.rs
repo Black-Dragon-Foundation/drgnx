@@ -54,6 +54,7 @@ impl Texts {
             cell: Lp(words.ascii[usize::from(b'0' - b' ')]),
             last_empty: true,
             words: Some(words),
+            hang: false,
         }
     }
 

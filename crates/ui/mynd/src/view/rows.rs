@@ -692,6 +692,7 @@ impl Emit<'_> {
                 cell: Lp(cell_px / eff),
                 last_empty: super::last_empty(doc),
                 words: None,
+                hang: doc.language.0 == "markdown",
             },
         };
         // the colours of the text, or of the last text that was parsed, moved through the edits since

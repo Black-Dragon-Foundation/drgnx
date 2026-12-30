@@ -68,7 +68,7 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 546] = [
+pub static SCENES: [(&str, &str); 549] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -293,6 +293,9 @@ pub static SCENES: [(&str, &str); 546] = [
     ("file-markdown-dark", "dark"),
     ("file-markdown-light", "light"),
     ("file-markdown-hc", "high-contrast"),
+    ("file-wide-dark", "dark"),
+    ("file-wide-light", "light"),
+    ("file-wide-hc", "high-contrast"),
     ("file-dockerfile-dark", "dark"),
     ("file-dockerfile-light", "light"),
     ("file-dockerfile-hc", "high-contrast"),

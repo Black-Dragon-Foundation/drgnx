@@ -818,6 +818,7 @@ mod tests {
             cell: Lp(10.0),
             last_empty: true,
             words: None,
+            hang: false,
         };
         let map = DisplayMap::new(&buf, &view, cfg).expect("the map");
         let lines = buf.lines();
@@ -856,6 +857,7 @@ mod tests {
                     cell: Lp(10.0),
                     last_empty: true,
                     words: None,
+                    hang: false,
                 },
             )
             .expect("the map"),
