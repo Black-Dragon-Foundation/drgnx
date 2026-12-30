@@ -819,7 +819,7 @@ impl PlanHooks {
     ) -> Result<(), Error> {
         let tid = t.row.id.as_str();
         // judged first: the task's title is in the reviewer's prompt
-        let mut steps = Steps::of(front.runs());
+        let mut steps = Steps::of(front.as_ref());
         loop {
             match crate::brief::task_asked(front.as_ref(), tid).await {
                 Asked::Yes(()) => break,

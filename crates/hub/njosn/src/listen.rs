@@ -520,14 +520,18 @@ impl Shared {
     }
 
     fn valid(&self, id: u64) -> bool {
-        // SAFETY: an ioctl on our listener fd with a pointer to a u64.
-        unsafe {
-            libc::ioctl(
-                self.fd.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_ID_VALID as _,
-                &id as *const u64,
-            ) == 0
-        }
+        again_on_signal(|| {
+            // SAFETY: an ioctl on our listener fd with a pointer to a u64.
+            let r = unsafe {
+                libc::ioctl(
+                    self.fd.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_ID_VALID as _,
+                    &id as *const u64,
+                )
+            };
+            if r == 0 { Ok(()) } else { Err(errno()) }
+        })
+        .is_ok()
     }
 
     /// Answer `continue`: the kernel runs the call. `false`: the task went (a signal, an exit).
@@ -538,14 +542,22 @@ impl Shared {
             error: 0,
             flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
         };
-        // SAFETY: an ioctl on our listener fd with a struct seccomp_notif_resp.
-        unsafe {
-            libc::ioctl(
-                self.fd.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_SEND as _,
-                &resp as *const libc::seccomp_notif_resp,
-            ) == 0
-        }
+        self.send(&resp).is_ok()
+    }
+
+    /// `SECCOMP_IOCTL_NOTIF_SEND`, the errno of a refused answer.
+    fn send(&self, resp: &libc::seccomp_notif_resp) -> Result<(), i32> {
+        again_on_signal(|| {
+            // SAFETY: an ioctl on our listener fd with a struct seccomp_notif_resp.
+            let r = unsafe {
+                libc::ioctl(
+                    self.fd.as_raw_fd(),
+                    libc::SECCOMP_IOCTL_NOTIF_SEND as _,
+                    resp as *const libc::seccomp_notif_resp,
+                )
+            };
+            if r == 0 { Ok(()) } else { Err(errno()) }
+        })
     }
 
     /// The end of one notification: its answer time.
@@ -776,6 +788,19 @@ impl Shared {
 
 fn errno() -> i32 {
     io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// Make `call`, an ioctl that answers a notification or asks about one, again while a signal cut its wait. The kernel
+/// takes the listener's lock with `mutex_lock_interruptible` before it does anything (`seccomp_notify_send` and
+/// `seccomp_notify_id_valid` in `kernel/seccomp.c`) and then gives `EINTR`, which says nothing about the task. Taken as
+/// "the task went", the task got no answer and waited for ever.
+fn again_on_signal(mut call: impl FnMut() -> Result<(), i32>) -> Result<(), i32> {
+    loop {
+        match call() {
+            Err(libc::EINTR) => {}
+            got => return got,
+        }
+    }
 }
 
 /// One path of a call, read and resolved.
@@ -1121,15 +1146,7 @@ impl Shared {
             error: -errno,
             flags: 0,
         };
-        // SAFETY: an ioctl on our listener fd with a struct seccomp_notif_resp.
-        let r = unsafe {
-            libc::ioctl(
-                self.fd.as_raw_fd(),
-                libc::SECCOMP_IOCTL_NOTIF_SEND as _,
-                &resp as *const libc::seccomp_notif_resp,
-            )
-        };
-        if r != 0 {
+        if self.send(&resp).is_err() {
             // the task went meanwhile
             self.counts.aborted.fetch_add(1, Ordering::Relaxed);
         }
@@ -1420,6 +1437,19 @@ mod abort_tests {
     }
 
     // [D] a task that is no more in the table (another thread of its group exits) cannot be watched: that is a loss.
+    #[test]
+    fn an_answer_that_a_signal_cut_is_made_again() {
+        let mut calls = 0;
+        let got = super::again_on_signal(|| {
+            calls += 1;
+            if calls < 3 { Err(libc::EINTR) } else { Ok(()) }
+        });
+        assert_eq!((got, calls), (Ok(()), 3));
+        // every other errno is the answer
+        let got = super::again_on_signal(|| Err(libc::ENOENT));
+        assert_eq!(got, Err(libc::ENOENT));
+    }
+
     #[test]
     fn a_change_of_the_view_that_cannot_be_noted_is_a_loss() {
         saman::entry(|b| {

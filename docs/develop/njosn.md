@@ -44,7 +44,14 @@ condition when only some forms count (a `clone` that is not a thread, `newfstata
 
 `Listener::start(fd, Options, sink)` starts two answering threads on one fd (one at a time takes the receive). Per
 notification a thread does the receive, then between two `NOTIF_ID_VALID` checks the reads and the live resolution of
-the paths, then the answer, then the events. A call that goes away before the answer is counted as `aborted`.
+the paths, then the answer, then the events. A call that goes away before the answer is counted as `aborted`. An answer or a `NOTIF_ID_VALID` check that a
+signal cuts gives `EINTR` (the kernel takes the listener's lock with `mutex_lock_interruptible`, `kernel/seccomp.c`);
+it is made again, because `EINTR` says nothing about the task.
+
+**A listener that dies.** When the listener's fd closes, the kernel answers each notified call with `ENOSYS`. glibc
+ends a thread with a loop around the `exit` call (`nptl/pthread_create.c`), so under `CallSet::Reads` a thread that
+ends after that uses one core and never ends. Such a tree cannot run correctly any more: every open fails too. The
+runner therefore ends a traced job when its recorder dies (docs/develop/sleipnir.md, "The recorder").
 
 - **Reading.** A string, an `argv` or a socket address is read with `process_vm_readv` on the task's tid, one page at a
   time, never across a page that may be unmapped, at most 4096 bytes for a path. No `/proc/<pid>/mem` file is cached
@@ -202,5 +209,7 @@ its tasks against every signal but `SIGKILL`. `tests/red.rs` r25 and r25b show b
 ## Tests
 
 `tests/red.rs` runs real tasks under the filter (the test thread installs it on itself, so each task it makes is
-covered). `tests/conformance.rs` is the owner's side of the standard; the scanner rule is tested in
+covered). A test keeps the handle of a thread that installed a filter until the listener on its fd has started:
+glibc's `pthread_detach` of a thread that is already in its end waits for that end, and only the listener lets it
+happen (`r05b` forces that order). `tests/conformance.rs` is the owner's side of the standard; the scanner rule is tested in
 `xtask/tests/standards.rs`. The tests need a kernel with seccomp user notification; `r08` also needs user namespaces.

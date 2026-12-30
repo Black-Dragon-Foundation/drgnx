@@ -531,6 +531,19 @@ pub async fn build(
     sid: Option<&str>,
     for_agent: bool,
 ) -> Result<Brief, Error> {
+    under_one_list(front, task, sid, for_agent)
+        .await?
+        .ok_or_else(|| err(ErrorCode::NotAllowed, norn::deny::LIST_MOVED.to_owned()))
+}
+
+/// [`build`]; none when another list came in force while the brief of an agent was made, or the list gave no answer after
+/// it: the brief does not go then, and that is no refusal ([`dispatched`]).
+async fn under_one_list(
+    front: &dyn Host,
+    task: &str,
+    sid: Option<&str>,
+    for_agent: bool,
+) -> Result<Option<Brief>, Error> {
     let deny = for_agent
         .then(|| front.tools().graph().map(|g| g.deny.clone()))
         .flatten()
@@ -539,12 +552,9 @@ pub async fn build(
     if let Some((number, deny)) = deny
         && deny.moved_since(number).await
     {
-        return Err(err(
-            ErrorCode::NotAllowed,
-            norn::deny::LIST_MOVED.to_owned(),
-        ));
+        return Ok(None);
     }
-    Ok(brief)
+    Ok(Some(brief))
 }
 
 async fn assembled(
@@ -736,8 +746,10 @@ pub async fn dispatched(front: &dyn Host, task: &str, sid: Option<&str>) -> Aske
         Asked::No(why) => return Asked::No(why),
         Asked::NotNow(why) => return Asked::NotNow(why),
     }
-    match build(front, task, sid, true).await {
-        Ok(brief) => Asked::Yes(brief.text),
+    match under_one_list(front, task, sid, true).await {
+        Ok(Some(brief)) => Asked::Yes(brief.text),
+        // the same question has another answer as soon as the list holds still: who asks waits for the list's word
+        Ok(None) => Asked::NotNow(norn::deny::LIST_MOVED.to_owned()),
         // a read of the store or of a file that failed; every other error is about the task itself
         Err(e) if e.code == ErrorCode::Internal => {
             Asked::NotNow(format!("its brief cannot be read: {}", e.message))

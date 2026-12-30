@@ -315,17 +315,17 @@ fn run_gated<R: Send + 'static>(
     gate: Arc<Gate>,
     work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
 ) -> (Seen, R) {
+    let _watch = watch();
     saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (res_tx, res_rx) = mpsc::channel();
-        drop(
-            saman::spawn_thread("njosn-test-work", move |b| {
-                let fd = njosn::install(&install_opts(calls)).expect("install");
-                fd_tx.send(fd).expect("the fd");
-                res_tx.send(work(b)).expect("the result");
-            })
-            .unwrap(),
-        );
+        // kept until the listener has ended (see `run_hooked`)
+        let worker = saman::spawn_thread("njosn-test-work", move |b| {
+            let fd = njosn::install(&install_opts(calls)).expect("install");
+            fd_tx.send(fd).expect("the fd");
+            res_tx.send(work(b)).expect("the result");
+        })
+        .unwrap();
         let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
         let (tx, rx) = mpsc::sync_channel(0);
         let out = Arc::new(Mutex::new(Vec::new()));
@@ -375,6 +375,7 @@ fn run_gated<R: Send + 'static>(
             ended,
         };
         let r = saman::recv(b, &res_rx).expect("the work thread ended with a result");
+        assert!(saman::join(b, worker).is_ok());
         (seen, r)
     })
     .unwrap()
@@ -385,23 +386,76 @@ fn run<R: Send + 'static>(
     calls: CallSet,
     work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
 ) -> (Seen, R) {
+    run_hooked(calls, |_, _| {}, work)
+}
+
+/// Like `run`, with `spawned` called with the work thread's id directly after the thread was made, before the listener
+/// starts.
+///
+/// The work thread's handle is kept until the listener has ended, and is then joined. A drop of the handle is a
+/// `pthread_detach`, and glibc (2.34 and later, BZ #19951) does not return from the detach of a thread that is already in
+/// its end: it waits until the kernel has ended it. The first notified call of a work thread can be its own `exit`,
+/// which only this listener answers, so a drop before the listener starts was a deadlock.
+fn run_hooked<R: Send + 'static>(
+    calls: CallSet,
+    spawned: impl FnOnce(&saman::Blocking, u32),
+    work: impl FnOnce(&saman::Blocking) -> R + Send + 'static,
+) -> (Seen, R) {
+    let _watch = watch();
     saman::entry(|b| {
+        let (tid_tx, tid_rx) = mpsc::channel();
         let (fd_tx, fd_rx) = mpsc::channel();
         let (res_tx, res_rx) = mpsc::channel();
-        drop(
-            saman::spawn_thread("njosn-test-work", move |b| {
-                let fd = njosn::install(&install_opts(calls)).expect("install");
-                fd_tx.send(fd).expect("the fd");
-                res_tx.send(work(b)).expect("the result");
-            })
-            .unwrap(),
-        );
+        let worker = saman::spawn_thread("njosn-test-work", move |b| {
+            // SAFETY: the calling thread's own id.
+            tid_tx
+                .send(unsafe { libc::gettid() } as u32)
+                .expect("the tid");
+            let fd = njosn::install(&install_opts(calls)).expect("install");
+            fd_tx.send(fd).expect("the fd");
+            res_tx.send(work(b)).expect("the result");
+        })
+        .unwrap();
+        spawned(b, saman::recv(b, &tid_rx).expect("the work thread runs"));
         let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
         let seen = listen_until_end(b, fd);
         let r = saman::recv(b, &res_rx).expect("the work thread ended with a result");
+        assert!(saman::join(b, worker).is_ok());
         (seen, r)
     })
     .unwrap()
+}
+
+/// Wait until thread `tid` of this process is in its `exit` call, where it waits for a listener.
+fn wait_until_in_exit(b: &saman::Blocking, tid: u32) {
+    let path = format!("/proc/{}/task/{tid}/syscall", std::process::id());
+    let exit = format!("{} ", libc::SYS_exit);
+    while !proc_text(b, &path).starts_with(&exit) {
+        std::thread::yield_now();
+    }
+}
+
+/// The work thread is already in its `exit`, which the filter notifies, when the listener has not started: the helper
+/// must not wait for that thread before it starts the listener.
+#[test]
+fn r05b_a_work_thread_that_waits_in_exit_before_the_listener_starts_does_not_hang_the_helper() {
+    let (done, end) = mpsc::channel();
+    drop(
+        saman::spawn_thread("njosn-test-helper", move |_b| {
+            run_hooked(CallSet::Reads, wait_until_in_exit, |_b| {});
+            done.send(()).unwrap();
+        })
+        .unwrap(),
+    );
+    saman::entry(|b| {
+        // the bound is for the red alone: the green ends by the helper's own events
+        assert_eq!(
+            saman::recv_timeout(b, &end, Duration::from_secs(60)),
+            Ok(()),
+            "the helper did not end: it waits for its work thread, which waits for the listener"
+        );
+    })
+    .unwrap();
 }
 
 fn cstr(p: &str) -> CString {
@@ -711,7 +765,6 @@ fn r05_io_uring_setup_gives_enosys() {
 /// A grandchild whose parent exited has the nearest known ancestor as its parent.
 #[test]
 fn r13_an_orphan_gets_the_nearest_known_ancestor() {
-    let _watch = watch();
     let (seen, (child, grandchild)) = run(CallSet::Reads, |_b| {
         let mut ends = [0i32; 2];
         // SAFETY: a two-int buffer.
@@ -877,7 +930,6 @@ fn born_parent(seen: &Seen, tgid: u32) -> Option<u32> {
 /// grandchild keeps its parent when the child is killed after that call.
 #[test]
 fn r13b_a_fork_is_noted_before_the_child_can_make_its_next_call() {
-    let _watch = watch();
     let gate = orphan_gate();
     let held = gate.clone();
     let (seen, (child, grandchild)) =
@@ -894,7 +946,6 @@ fn r13b_a_fork_is_noted_before_the_child_can_make_its_next_call() {
 /// and `/proc` names the reaper as the grandchild's parent.
 #[test]
 fn r13c_the_children_are_read_before_the_exit_is_answered() {
-    let _watch = watch();
     let gate = orphan_gate();
     let held = gate.clone();
     let (seen, (child, grandchild)) =
@@ -911,7 +962,6 @@ fn r13c_the_children_are_read_before_the_exit_is_answered() {
 /// as complete without it.
 #[test]
 fn r13d_an_orphan_of_a_nested_task_stays_in_its_subscription() {
-    let _watch = watch();
     let gate = orphan_gate();
     let held = gate.clone();
     let (itx, irx) = mpsc::channel();
@@ -1254,32 +1304,32 @@ fn r06b_a_nested_install_holds_over_fifty_runs() {
 }
 
 fn r06_once() {
+    let _watch = watch();
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
         // the inner task goes on only when its supervisor listens: the outer sends nothing before the inner's hello, and
         // ends its streams when every task is gone (the hand-off of a real inner supervisor waits the same way)
         let (go_tx, go_rx) = mpsc::channel::<()>();
-        drop(
-            saman::spawn_thread("njosn-test-work", move |b| {
-                let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
-                fd_tx.send(fd).unwrap();
-                // a sibling that is outside the inner subtree
-                let sibling = saman::spawn_thread("njosn-test-b", |_b| {
-                    open_ro("/y");
-                })
-                .unwrap();
-                let a = saman::spawn_thread("njosn-test-a", move |b| {
-                    let fd = njosn::install(&install_opts(CallSet::Opens)).expect("inner install");
-                    inner_tx.send(fd).unwrap();
-                    saman::recv(b, &go_rx).expect("the inner supervisor listens");
-                    open_ro("/x");
-                })
-                .unwrap();
-                assert!(saman::join(b, sibling).is_ok() && saman::join(b, a).is_ok());
+        // kept until both listeners have ended (see `run_hooked`)
+        let work = saman::spawn_thread("njosn-test-work", move |b| {
+            let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
+            fd_tx.send(fd).unwrap();
+            // a sibling that is outside the inner subtree
+            let sibling = saman::spawn_thread("njosn-test-b", |_b| {
+                open_ro("/y");
             })
-            .unwrap(),
-        );
+            .unwrap();
+            let a = saman::spawn_thread("njosn-test-a", move |b| {
+                let fd = njosn::install(&install_opts(CallSet::Opens)).expect("inner install");
+                inner_tx.send(fd).unwrap();
+                saman::recv(b, &go_rx).expect("the inner supervisor listens");
+                open_ro("/x");
+            })
+            .unwrap();
+            assert!(saman::join(b, sibling).is_ok() && saman::join(b, a).is_ok());
+        })
+        .unwrap();
         let outer_fd = saman::recv(b, &fd_rx).unwrap();
         let (tx, rx) = mpsc::sync_channel(4096);
         let (mut collector, events) = collect(rx);
@@ -1301,6 +1351,7 @@ fn r06_once() {
             events: std::mem::take(&mut *saman::lock(&events)),
             ended,
         };
+        assert!(saman::join(b, work).is_ok());
         (outer, inner)
     })
     .unwrap();
@@ -1409,23 +1460,23 @@ fn r07b_an_unmarked_install_beside_a_subscription_is_a_typed_loss() {
 /// last one is gone.
 #[test]
 fn r23_wait_gone_waits_for_the_last_task() {
+    let _watch = watch();
     saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (up_tx, up_rx) = mpsc::channel::<()>();
         let (go_tx, go_rx) = mpsc::channel::<()>();
-        drop(
-            saman::spawn_thread("njosn-test-work", move |b| {
-                let fd = njosn::install(&install_opts(CallSet::Reads)).expect("install");
-                fd_tx.send(fd).expect("the fd");
-                let held = saman::spawn_thread("njosn-test-held", move |b| {
-                    up_tx.send(()).expect("up");
-                    saman::recv(b, &go_rx).expect("the go");
-                })
-                .unwrap();
-                saman::join(b, held).unwrap();
+        // kept until the listener has ended (see `run_hooked`)
+        let work = saman::spawn_thread("njosn-test-work", move |b| {
+            let fd = njosn::install(&install_opts(CallSet::Reads)).expect("install");
+            fd_tx.send(fd).expect("the fd");
+            let held = saman::spawn_thread("njosn-test-held", move |b| {
+                up_tx.send(()).expect("up");
+                saman::recv(b, &go_rx).expect("the go");
             })
-            .unwrap(),
-        );
+            .unwrap();
+            saman::join(b, held).unwrap();
+        })
+        .unwrap();
         let fd = saman::recv(b, &fd_rx).expect("the work thread installed the filter");
         let (tx, rx) = mpsc::sync_channel(4096);
         let (mut collector, _events) = collect(rx);
@@ -1442,6 +1493,7 @@ fn r23_wait_gone_waits_for_the_last_task() {
         );
         listener.join();
         assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        assert!(saman::join(b, work).is_ok());
     })
     .unwrap();
 }
@@ -1451,35 +1503,34 @@ fn r23_wait_gone_waits_for_the_last_task() {
 /// run.)
 #[test]
 fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
-    trace_on();
+    let _watch = watch();
     let (outer, inner) = saman::entry(|b| {
         let (fd_tx, fd_rx) = mpsc::channel();
         let (inner_tx, inner_rx) = mpsc::channel();
         // the task goes on only when its supervisor listens: the outer ends its streams when every task is gone, and a
         // task that ends before the supervisor's hello makes that hello fail (as in r06)
         let (go_tx, go_rx) = mpsc::channel::<()>();
-        drop(
-            saman::spawn_thread("njosn-test-work", move |b| {
-                let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
-                fd_tx.send(fd).unwrap();
-                let a = saman::spawn_thread("njosn-test-a", move |b| {
-                    let fd = njosn::install(&install_opts(CallSet::Opens))
-                        .expect("the hand-off install");
-                    inner_tx.send(fd).unwrap();
-                    saman::recv(b, &go_rx).expect("the inner supervisor listens");
-                    assert_eq!(
-                        njosn::install(&install_opts(CallSet::Opens))
-                            .err()
-                            .and_then(|e| e.raw_os_error()),
-                        Some(libc::EBUSY)
-                    );
-                    open_ro("/handoff");
-                })
-                .unwrap();
-                assert!(saman::join(b, a).is_ok());
+        // kept until both listeners have ended (see `run_hooked`)
+        let work = saman::spawn_thread("njosn-test-work", move |b| {
+            let fd = njosn::install(&install_opts(CallSet::Reads)).expect("outer install");
+            fd_tx.send(fd).unwrap();
+            let a = saman::spawn_thread("njosn-test-a", move |b| {
+                let fd =
+                    njosn::install(&install_opts(CallSet::Opens)).expect("the hand-off install");
+                inner_tx.send(fd).unwrap();
+                saman::recv(b, &go_rx).expect("the inner supervisor listens");
+                assert_eq!(
+                    njosn::install(&install_opts(CallSet::Opens))
+                        .err()
+                        .and_then(|e| e.raw_os_error()),
+                    Some(libc::EBUSY)
+                );
+                open_ro("/handoff");
             })
-            .unwrap(),
-        );
+            .unwrap();
+            assert!(saman::join(b, a).is_ok());
+        })
+        .unwrap();
         let outer_fd = saman::recv(b, &fd_rx).unwrap();
         let (tx, rx) = mpsc::sync_channel(4096);
         let (mut collector, events) = collect(rx);
@@ -1497,6 +1548,7 @@ fn r16_a_gleipnir_style_hand_off_is_unchanged_under_an_outer_recorder() {
         };
         let ended = outer.join();
         assert_ne!(collector.wait_blocking(), saman::tree::End::Panicked);
+        assert!(saman::join(b, work).is_ok());
         (
             Seen {
                 events: std::mem::take(&mut *saman::lock(&events)),
@@ -1598,6 +1650,7 @@ struct AfterSignal {
 /// restarts as a new notification. The wait for one of the two ends by the handler or the thread's state, never by a
 /// clock. The rest of the thread's calls (the restarted open, its exit) go to njosn's listener.
 fn signal_after_the_receive(opts: InstallOptions) -> AfterSignal {
+    let _watch = watch();
     static HANDLED: AtomicUsize = AtomicUsize::new(0);
     extern "C" fn handler(_: i32) {
         HANDLED.fetch_add(1, Ordering::AcqRel);

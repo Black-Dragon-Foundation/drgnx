@@ -287,14 +287,15 @@ pub async fn serve(
 }
 
 /// The free pages go back when the call that ended left the process much larger ([`draugr::heap::trim_if_grown`]), off
-/// the runtime's workers.
-async fn give_back_if_grown() {
+/// the runtime's workers. The event is the end of a call: in a service of each call of the hub, and in the hub itself of
+/// each call of a connection and of a tool.
+pub(crate) async fn give_back_if_grown() {
     match crate::clock::blocking(draugr::heap::trim_if_grown).await {
         Ok(Err(e)) if e.kind() != villa::Kind::Unavailable => {
-            tracing::warn!("the service's memory: {}", e.message());
+            tracing::warn!("the memory of this process: {}", e.message());
         }
         Ok(_) => {}
-        Err(e) => tracing::warn!("the service's memory: the trim did not run: {e}"),
+        Err(e) => tracing::warn!("the memory of this process: the trim did not run: {e}"),
     }
 }
 /// A service's `oom_score_adj`.

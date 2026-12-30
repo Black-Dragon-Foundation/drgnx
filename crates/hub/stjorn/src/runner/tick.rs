@@ -475,7 +475,7 @@ pub async fn start(
         return Ok(());
     };
     // judged first: the task's title and brief are the worker's prompt
-    let mut steps = Steps::of(runs);
+    let mut steps = Steps::of(front.as_ref());
     loop {
         match crate::brief::task_asked(front.as_ref(), tid).await {
             Asked::Yes(()) => break,
