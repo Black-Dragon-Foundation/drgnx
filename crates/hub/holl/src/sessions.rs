@@ -2024,7 +2024,10 @@ mod tests {
     }
 
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    impl Tool<()> for Arc<Grows> {
+    struct Shared(Arc<Grows>);
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    impl Tool<()> for Shared {
         fn name(&self) -> &str {
             "grows"
         }
@@ -2049,8 +2052,9 @@ mod tests {
             _args: serde_json::Value,
         ) -> mimir::BoxFuture<'a, mimir::ToolResult> {
             Box::pin(async move {
-                *saman::lock(&self.held) = (0..24_576).map(|_| vec![1u8; 4096]).collect();
-                self.inside
+                *saman::lock(&self.0.held) = (0..24_576).map(|_| vec![1u8; 4096]).collect();
+                self.0
+                    .inside
                     .store(draugr::heap::trims(), std::sync::atomic::Ordering::Relaxed);
                 mimir::ToolResult::Ok {
                     text: String::new(),
@@ -2066,7 +2070,7 @@ mod tests {
     fn the_end_of_a_tool_call_gives_back_what_it_grew_by() {
         saman::block_on_current(async {
             let grows = Arc::new(Grows::default());
-            let tool = GiveBack(Box::new(grows.clone()));
+            let tool = GiveBack(Box::new(Shared(grows.clone())));
             let before = draugr::heap::trims();
             tool.call(&(), serde_json::json!({})).await;
             assert_eq!(
