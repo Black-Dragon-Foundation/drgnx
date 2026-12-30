@@ -519,7 +519,7 @@ fn the_open_card_stays_inside_the_panel(b) {
         t.turn();
         t.asked("agents/rules/card");
         t.key(allow_again());
-        t.says("All chats and agents of aurora");
+        t.says("All chats and agents of aurora, also new ones.");
         t.key(named(Named::Down));
         t.says("Allow in this project");
         t.turn();
