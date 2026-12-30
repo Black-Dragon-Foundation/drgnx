@@ -488,6 +488,9 @@ fn a_secret_typed_one_key_for_each_save_is_in_no_pack() {
         let packed = bed.packed(b);
         assert!(!packed.is_empty());
         assert!(!packed.windows(4).any(|w| w == b"AKIA"));
+        // one key in each entry: the steps read one after the other must not say it either
+        let typed = bed.typed(b, &history);
+        assert!(!typed.contains("AKIA"), "{typed}");
         history.end(b);
     })
     .unwrap();
