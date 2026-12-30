@@ -10,13 +10,15 @@ use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use mynd::view::ViewModel;
-use mynd::{Obj, PastePlace, Taken};
+use mynd::{BlockId, Obj, PastePlace, Taken};
 use skra::DocId;
 use tidindi::{DedupTag, Level, Notice};
 
 use crate::clipboard::copies::{Before, hash};
+use crate::field_edit::{FIELD_MAX, one_line};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
+use crate::turn::Desktop;
 
 /// Reads the text that another program gives, on a thread that may wait.
 pub type ReadText = Box<dyn FnOnce(&saman::Blocking) -> villa::Result<String> + Send>;
@@ -77,7 +79,41 @@ struct Waiting {
 #[derive(Default)]
 pub(crate) struct Pastes {
     waiting: Vec<Waiting>,
+    fields: Vec<FieldWait>,
     last: u64,
+}
+
+/// A paste that a key asked for in a field: it goes into FIELD of window OS while that field has the keys.
+#[derive(Clone, Copy)]
+pub(crate) struct AskField {
+    pub os: u64,
+    pub field: BlockId,
+}
+
+/// A paste into a field whose text has not come.
+struct FieldWait {
+    number: u64,
+    ask: AskField,
+    got: mpsc::Receiver<villa::Result<Came>>,
+    _stop: Box<dyn Any>,
+}
+
+/// What READ gives, as a paste takes it: the last KILL goes in its place when the program still has the text that it had
+/// at the kill.
+fn newest_of(read: ReadText, secret: bool, kill: Option<(Arc<Taken>, Before)>) -> ReadCame {
+    Box::new(move |b: &saman::Blocking| {
+        let text = read(b)?;
+        // the read of what was there at the kill ends in each case: with that text, or with its offer
+        let before = kill.as_ref().and_then(|(_, before)| *before.wait());
+        Ok(match kill {
+            Some((kill, _)) if before == Some(hash(&text)) => Came::Kill(kill),
+            kill => Came::Text {
+                text,
+                secret,
+                older: kill.map(|k| k.0),
+            },
+        })
+    })
 }
 
 impl Pastes {
@@ -134,20 +170,7 @@ impl App {
             // the tab closes in this turn: nobody would see the text come
             Clip::Later { .. } if self.later.closes(view) => Ok(Changed::Nothing),
             Clip::Later { read, stop } => {
-                let read = move |b: &saman::Blocking| {
-                    let text = read(b)?;
-                    // the read of what was there at the kill ends in each case: with that text, or with its offer
-                    let before = kill.as_ref().and_then(|(_, before)| *before.wait());
-                    Ok(match kill {
-                        Some((kill, _)) if before == Some(hash(&text)) => Came::Kill(kill),
-                        kill => Came::Text {
-                            text,
-                            secret,
-                            older: kill.map(|k| k.0),
-                        },
-                    })
-                };
-                self.wait_for_text(ask, Box::new(read), stop)
+                self.wait_for_text(ask, newest_of(read, secret, kill), stop)
             }
         }
     }
@@ -206,16 +229,7 @@ impl App {
         let place = docs.paste_place(view)?;
         self.pastes.last += 1;
         let number = self.pastes.last;
-        let (tx, got) = mpsc::channel();
-        let post = self.post.clone();
-        let started = saman::spawn_thread("app:paste", move |b| {
-            // nobody takes it when the paste was given up
-            if tx.send(read(b)).is_ok() {
-                post.send(Msg::Pasted(number));
-            }
-        });
-        // the thread ends with the text, or with STOP
-        drop(started?);
+        let got = self.read_later(number, read)?;
         self.pastes.waiting.push(Waiting {
             number,
             os,
@@ -229,11 +243,149 @@ impl App {
         Ok(self.all_dirty())
     }
 
+    /// Read what another program has on a thread of its own; [`Msg::Pasted`] with NUMBER says that it came.
+    fn read_later(
+        &mut self,
+        number: u64,
+        read: ReadCame,
+    ) -> villa::Result<mpsc::Receiver<villa::Result<Came>>> {
+        let (tx, got) = mpsc::channel();
+        let post = self.post.clone();
+        let started = saman::spawn_thread("app:paste", move |b| {
+            // nobody takes it when the paste was given up
+            if tx.send(read(b)).is_ok() {
+                post.send(Msg::Pasted(number));
+            }
+        });
+        // the thread ends with the text, or with its stop
+        drop(started?);
+        Ok(got)
+    }
+
+    /// The paste that ASK says goes into its field: what a paste into a file would take, as one line. Another program's
+    /// text is read on a thread of its own, and what is typed goes on.
+    pub(crate) fn paste_into_field(
+        &mut self,
+        b: &saman::Blocking,
+        ask: AskField,
+        desk: &mut dyn Desktop,
+    ) -> Changed {
+        let done = match self.own_newest() {
+            Some(taken) => Ok(self.field_text(b, ask, &taken.text)),
+            None => desk.paste().and_then(|got| self.field_got(b, ask, got)),
+        };
+        done.unwrap_or_else(|e| self.command_failed("edit.paste", &e))
+    }
+
+    fn field_got(
+        &mut self,
+        b: &saman::Blocking,
+        ask: AskField,
+        got: Option<Pasted>,
+    ) -> villa::Result<Changed> {
+        let kill = self.copies.last_kill();
+        let Some(Pasted { clip, secret, ours }) = got else {
+            return Ok(match kill {
+                Some((kill, _)) => self.field_text(b, ask, &kill.text),
+                None => Changed::Nothing,
+            });
+        };
+        match clip {
+            Clip::Now(text) => {
+                let same = |before: &Before| before.get() == Some(&Some(hash(&text)));
+                if let Some((kill, before)) = &kill
+                    && (ours || same(before))
+                {
+                    return Ok(self.field_text(b, ask, &kill.text));
+                }
+                if !ours && !text.is_empty() {
+                    let secret = secret || self.private_field(ask.os);
+                    self.came_into_field(&text, secret, kill.as_ref().map(|k| &k.0));
+                }
+                Ok(self.field_text(b, ask, &text))
+            }
+            Clip::Later { read, stop } => {
+                self.pastes.last += 1;
+                let number = self.pastes.last;
+                let got = self.read_later(number, newest_of(read, secret, kill))?;
+                // one wait for each field: a second key asks again and takes the first one's place
+                self.pastes.fields.retain(|w| w.ask.field != ask.field);
+                self.pastes.fields.push(FieldWait {
+                    number,
+                    ask,
+                    got,
+                    _stop: stop,
+                });
+                Ok(Changed::Nothing)
+            }
+        }
+    }
+
+    /// TEXT goes into the field of ASK as one line, at the cursor or over the selection.
+    fn field_text(&mut self, b: &saman::Blocking, ask: AskField, text: &str) -> Changed {
+        if self.keys_field(ask.os) != Some(ask.field) {
+            return Changed::Nothing;
+        }
+        let docs = self.docs.docs();
+        let has = match docs.field_value(&self.engine, ask.field) {
+            Some(v) if !docs.field_selected(&self.engine, ask.field) => v.chars().count(),
+            _ => 0,
+        };
+        let (line, cut) = one_line(text, FIELD_MAX.saturating_sub(has));
+        if cut {
+            self.notices.post(Notice {
+                source: "editor".into(),
+                level: Level::Warning,
+                title: "Not all of the text was pasted".to_owned(),
+                text: format!(
+                    "A field takes {FIELD_MAX} characters by a paste. The rest was left out."
+                ),
+                key: Some(DedupTag("field:cut".to_owned())),
+                ..Notice::default()
+            });
+        }
+        if line.is_empty() {
+            return self.all_dirty();
+        }
+        self.hush(ask.os);
+        // the field gets it as it gets a typed text, also the field of a list that has the keys
+        self.field_input(b, ask.os, mynd::TextEv::Commit(line))
+    }
+
+    /// The text of paste NUMBER into a field came; it goes in only while that field still has the keys.
+    fn field_came(&mut self, b: &saman::Blocking, number: u64) -> Changed {
+        let Some(i) = self.pastes.fields.iter().position(|w| w.number == number) else {
+            return Changed::Nothing;
+        };
+        let w = self.pastes.fields.remove(i);
+        let Ok(came) = w.got.try_recv() else {
+            return Changed::Nothing;
+        };
+        if self.keys_field(w.ask.os) != Some(w.ask.field) {
+            return Changed::Nothing;
+        }
+        match came {
+            Ok(Came::Kill(kill)) => self.field_text(b, w.ask, &kill.text),
+            Ok(Came::Text {
+                text,
+                secret,
+                older,
+            }) => {
+                if !text.is_empty() {
+                    let secret = secret || self.private_field(w.ask.os);
+                    self.came_into_field(&text, secret, older.as_ref());
+                }
+                self.field_text(b, w.ask, &text)
+            }
+            Err(e) => self.command_failed("edit.paste", &e),
+        }
+    }
+
     /// The text of paste NUMBER came, or its program will not give it. The keys that waited for it go on.
     pub(crate) fn text_came(&mut self, b: &saman::Blocking, number: u64) -> Changed {
         let waiting = &mut self.pastes.waiting;
         let Some(i) = waiting.iter().position(|w| w.number == number) else {
-            return Changed::Nothing;
+            return self.field_came(b, number);
         };
         let w = waiting.remove(i);
         let docs = self.docs.documents();

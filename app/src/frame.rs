@@ -286,6 +286,8 @@ pub struct App {
     pub(crate) paste: Option<crate::paste::AskPaste>,
     /// The pastes whose text another program has not given yet (`app::paste`).
     pub(crate) pastes: crate::paste::Pastes,
+    /// The paste that a key in a field asked for: the turn asks the desktop for the text.
+    pub(crate) field_paste: Option<crate::paste::AskField>,
     /// The keys that wait for a paste before them (`app::held`).
     pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
@@ -606,6 +608,7 @@ impl App {
             private: Default::default(),
             paste: None,
             pastes: Default::default(),
+            field_paste: None,
             later: Default::default(),
             matches: Default::default(),
             pieces,

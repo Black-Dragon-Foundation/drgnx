@@ -601,11 +601,35 @@ impl App {
         ask: AskPaste,
         desk: &mut dyn Desktop,
     ) -> Changed {
-        let own = self.copies.chosen.clone();
-        match own.or_else(|| self.copies.newest_kill()) {
+        match self.own_newest() {
             Some(taken) => self.paste_kill(b, ask, &taken),
             None => self.paste_from(b, ask, desk.paste()),
         }
+    }
+
+    /// What a paste takes without the clipboard: the piece that `M-y` chose, or a kill that is newer than it.
+    pub(crate) fn own_newest(&self) -> Option<Arc<Taken>> {
+        let own = self.copies.chosen.clone();
+        own.or_else(|| self.copies.newest_kill())
+    }
+
+    /// The user copied or cut (HOW) TEXT in a field of window OS. PRIVATE: the text goes to the clipboard with the mark of
+    /// a secret and is no piece.
+    pub(crate) fn copied_field(
+        &mut self,
+        os: u64,
+        how: How,
+        text: String,
+        private: bool,
+    ) -> Changed {
+        let taken = Taken::of(vec![text], 0);
+        self.docs.documents().on_clipboard(&taken);
+        if private {
+            self.own_copy();
+            let text = Arc::from(taken.text.as_str());
+            return self.shell_act(os, WindowAct::CopyText { text, secret: true });
+        }
+        self.copied_from(os, how, Origin::Field, &taken)
     }
 
     /// A text with the hash SAME went in at the cursors of view VIEW in window OS; ROW is its row, when a list had it.
@@ -639,14 +663,25 @@ impl App {
         secret: bool,
         older: Option<&Arc<Taken>>,
     ) {
-        let kill = self.copies.kill.as_ref();
-        if kill.is_some_and(|k| older.is_some_and(|o| Arc::ptr_eq(o, &k.taken))) {
-            self.end_kill();
-        }
+        self.end_older(older);
         // the text of a private file is no piece, whoever wrote it
         let file = self.file_of_view(view);
         let secret = secret || file.as_deref().is_some_and(|p| self.copies.is_secret(p));
         self.outside_piece(text, secret, file);
+    }
+
+    /// [`App::came_in`] for a text that went into a field.
+    pub(crate) fn came_into_field(&mut self, text: &str, secret: bool, older: Option<&Arc<Taken>>) {
+        self.end_older(older);
+        self.outside_piece(text, secret, None);
+    }
+
+    /// OLDER is the kill that a text of another program is newer than: it is over.
+    fn end_older(&mut self, older: Option<&Arc<Taken>>) {
+        let kill = self.copies.kill.as_ref();
+        if kill.is_some_and(|k| older.is_some_and(|o| Arc::ptr_eq(o, &k.taken))) {
+            self.end_kill();
+        }
     }
 
     /// TEXT of another program goes to the pieces; INTO is the file that got it. One that is not kept now is no new copy at

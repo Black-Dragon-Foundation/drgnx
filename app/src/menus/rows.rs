@@ -27,6 +27,7 @@ pub(super) const ALL: &str = "palette.open";
 
 pub(crate) const NOTHING_SELECTED: &str = "Nothing is selected";
 pub(crate) const READ_ONLY: &str = "This file is read only.";
+const EMPTY_FIELD: &str = "The field is empty";
 
 /// The thing that was clicked, by what stays the same while its menu is open.
 #[derive(Clone, PartialEq, Debug)]
@@ -491,7 +492,13 @@ const ACTS: &[Act] = &[
     },
     Act {
         place: Place::Field,
-        ids: &["edit.paste-older"],
+        ids: &[
+            "edit.cut",
+            "edit.copy",
+            "edit.paste",
+            "edit.paste-older",
+            "select.all",
+        ],
         run: |app, b, os, id, on| {
             let Target::Field(field) = *on else {
                 return Err(gone());
@@ -667,11 +674,23 @@ impl App {
                 rows.retain(|r| r.to.as_ref() == Some(on));
                 return rows;
             }
-            // what it holds is only pasted into: a field has no selection
             Target::Field(field) => {
-                let there = self.docs.docs().placed(*field).is_some();
-                let older = row("edit.paste-older", "Paste an older piece\u{2026}");
-                return there.then_some(older).into_iter().collect();
+                let docs = self.docs.docs();
+                if docs.placed(*field).is_none() {
+                    return Vec::new();
+                }
+                // a field's selection is all of it or nothing (docs/guide/typing.md)
+                let selected = docs.field_selected(&self.engine, *field);
+                let nothing = (!selected).then_some(NOTHING_SELECTED);
+                let value = docs.field_value(&self.engine, *field);
+                let empty = value.is_none_or(|v| v.is_empty()).then_some(EMPTY_FIELD);
+                return vec![
+                    row("edit.cut", "Cut").off(nothing),
+                    row("edit.copy", "Copy").off(nothing),
+                    row("edit.paste", "Paste"),
+                    row("edit.paste-older", "Paste an older piece\u{2026}"),
+                    row("select.all", "Select all").part().off(empty),
+                ];
             }
             Target::Notice(notice) => self.notice_rows(*notice),
         };

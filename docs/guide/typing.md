@@ -19,8 +19,8 @@ there are.
 
 With the Emacs keys, `C-g` cancels as `escape` does: it closes a menu or the palette, ends a half-typed chord, ends the mark
 and goes back to one cursor. These keys have no Emacs key yet: open a folder (`ctrl+o`), keep a preview (`ctrl+k enter`),
-and scroll with no move of the cursor (`ctrl+up`, `ctrl+down`); their commands are in the palette. In the field of the
-palette, `C-y`, `C-k` and `C-SPC` do nothing, as `ctrl+v` does with the VS Code keys.
+and scroll with no move of the cursor (`ctrl+up`, `ctrl+down`); their commands are in the palette. The keys that work in a
+one-line field are [below](#in-a-field).
 
 | To | VS Code | Emacs |
 |---|---|---|
@@ -134,6 +134,29 @@ With the mouse: hold `alt` and click to add a cursor. Click a cursor in the same
   kept, also when you save it after the pause.
 - `history.forget-file` and `history.forget-project` delete the older changes of one file or of the project. The History
   opens and asks first; the keys are on "Keep it". The text of the files stays.
+
+## In a field
+
+The field of the palette, the filter of a view and the other one-line fields have these keys:
+
+| To | VS Code | Emacs |
+|---|---|---|
+| paste | `ctrl+v` | `C-y` |
+| select all of the field | `ctrl+a` | `C-x h` |
+| copy, cut what is selected | `ctrl+c`, `ctrl+x` | `M-w`, `C-w` |
+| delete the word before the cursor | `ctrl+backspace` | `M-backspace` |
+| take the last change back | `ctrl+z` | `C-/`, `C-x u` |
+| paste an older piece | `ctrl+shift+v` | `M-y` |
+
+- The cursor of a field stays at its end. A selection is all of the field: what you type or paste takes its place,
+  `backspace` deletes it, and a key that moves the cursor ends it. There is no selection of a part.
+- A pasted text goes in as one line: a line end and a tab become one blank, and other control characters go out. A paste
+  gives a field 4,096 characters at most, and a notice says when the rest was left out.
+- When another program gives its text late, the text goes in only if the same field still has the keys.
+- With nothing selected, `ctrl+c` does what else it does there: in the Clipboard it copies the piece.
+- There is no redo in a field. In the History, `ctrl+z` goes to an older change, as it does elsewhere in that view.
+- The right button on the filter of a view opens a menu with the same rows. The fields of the palette and of the small
+  list of older pieces have no menu.
 
 ## Input methods
 

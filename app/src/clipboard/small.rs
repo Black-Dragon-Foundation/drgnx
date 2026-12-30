@@ -377,8 +377,7 @@ impl App {
         if !row.has_text() {
             return Ok(Changed::Nothing);
         }
-        let line = row.text.trim_end_matches(['\r', '\n']).replace("\r\n", " ");
-        let line = line.replace(['\r', '\n'], " ");
+        let (line, _) = crate::field_edit::one_line(&row.text, crate::field_edit::FIELD_MAX);
         self.close_small(os);
         if !self.docs.docs().text_focused(os) {
             return Err(villa::Error::refused("The field is not there any more."));

@@ -97,6 +97,8 @@ pub(crate) struct Input {
     pub linked: Vec<BlockId>,
     /// Each field's composed text, with the byte offset of the input method's caret in it (none: it hides the caret).
     pub preedit: HashMap<BlockId, (String, Option<usize>)>,
+    /// Each field's selection and undo steps (`crate::field`), written by the field's one writer.
+    pub edits: HashMap<BlockId, crate::field::FieldEdits>,
     pub selection: HashMap<String, Key>,
     /// What is selected in the words of the list of a group in a window: where it began, and where it goes to
     /// ([`Documents::press_words`]). A window has one at most.
@@ -172,6 +174,10 @@ impl Documents {
         match ev {
             PointerEv::Down { window, at, button } => {
                 let block = self.hit(window, at).map(|h| h.blocks[0]);
+                // a click in a field ends its selection; the right button keeps it for the menu
+                if let Some(b) = block.filter(|_| button == Button::Primary) {
+                    self.field_unselect(b);
+                }
                 self.inp.press = Some(Press {
                     window,
                     at,
