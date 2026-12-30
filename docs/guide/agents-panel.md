@@ -58,14 +58,17 @@ again when it is back, and one agent starts, not two.
 
 ## When an agent cannot start
 
-drgnx installs no agent and signs in to none. When "New agent" says that an agent is not on this machine, it names the
-program that it starts. Install that program as its maker says, on the `PATH` of your login shell, or give the profile the
+drgnx installs no agent and signs in to none. Claude Code and Codex need a second program, which drgnx talks to them
+with: `claude-agent-acp` and `codex-acp`. When the agent is on your machine and that program is not, "New agent" says so
+and names the program. When "New agent" says that an agent is not on this machine, it names the program that it starts.
+Install that program as its maker says, on the `PATH` of your login shell, or give the profile the
 full path of the program.
 
 drgnx reads the `PATH` of your login shell itself, when the hub starts and each time you open "New agent". It does not
 wait for the read. A program that you install later is found with no restart. The shell is read in your home folder: a
 tool that `mise` or `asdf` sets for your whole account is found, and one that only a project's folder sets is not. When
-your login shell cannot be read, "New agent" says why. drgnx never takes a key or another secret from that shell.
+your login shell cannot be read, "New agent" says why. drgnx takes only the `PATH` from that shell and no other
+variable.
 
 An agent that needs a provider's key says "drgnx has no key for" and the provider. drgnx cannot take a key from you in
 the editor yet, so choose an agent that signs in by itself.
