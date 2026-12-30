@@ -2081,13 +2081,13 @@ else (Antigravity CLI, an agent without the capability) `summary`.
 
 A revert takes an agent's work back to one of its steps: the files, the decisions and the conversation as one record.
 
-**Switched off for now.** Until the new undo is built, the hub refuses `history/revert/preview`,
-`history/revert/apply`, `history/revert/hunk`, `history/take` and `history/redo` at `method` with the reason
-(`undo::old_undo_refusal`), as each could write an old text over a file. No file and no conversation is taken back;
-the user's files stay as they are. A hub with `test-hooks` serves them again when `DRGNX_TEST_OLD_UNDO` is set, for
-the tests of this code. The switch goes away with step 5 of the edit system, when the new undo replaces these
-methods. The text below says what the methods do when served. A revert that a crash cut short is still finished at
-start-up.
+**Switched off.** The hub refuses `history/revert/preview`, `history/revert/apply`, `history/revert/hunk`,
+`history/take` and `history/redo` at `method` with the reason (`undo::old_undo_refusal`), as each could write an old
+text over a file. No file and no conversation is taken back by them; the user's files stay as they are. An agent's
+changes are undone by the review and the undo card (`review/undo`, `undo/start`; [The review of an agent's changes,
+and undo](review.md)). A hub with `test-hooks` serves the old methods again when `DRGNX_TEST_OLD_UNDO` is set, for
+the tests of this code. The text below says what they do when served. A revert that a crash cut short is still
+finished at start-up.
 
 - **The methods** (`history::revert`, user only). `history/revert/preview {session, seq} | {decision}` answers the
   card: the files, the overlaps, the files merged with the user's later edits (`non_overlapping_files`), what the

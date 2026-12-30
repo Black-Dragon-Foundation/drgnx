@@ -56,6 +56,15 @@ The question starts on "Cancel". Another text that goes is kept in Kept texts.
 
 When the file changes while you look at it, your click or key changes nothing, and you see the new text.
 
+Also in the list:
+
+- "You deleted this file later": the review shows the file only with "All", and no undo brings it back. History does.
+- "N more files changed in this time, and drgnx does not know by whom": these files changed while the agent worked,
+  and no step of it names them. An agent that writes without asking first leaves no record, and neither does a program
+  of your own. drgnx does not see such changes in files that git ignores.
+
+Over a change, "You changed this file later" says that you changed other lines of the file. An undo leaves them.
+
 ## The undo of a step, a turn or all work
 
 "Undo…" at a turn, the menu of a step, "Undo its work…" in the menu of an agent, or "Undo all…" in the review opens a card.
@@ -67,7 +76,7 @@ which lines go and which come back.
 
 - **Undo N files** (`Ctrl Enter`) starts it. There is no second question: the card is the question.
 - **Stop** ends it after the file that it writes now. "Continue" goes on. It does not go on alone, also not after a restart.
-- **Take the undo back** puts the agent's text in again. A file with "cannot be taken back" is not selected, and the line over
+- **Take the undo back** puts the agent's text in again, file after file ("Putting back 2 of 5 files"). A file with "cannot be taken back" is not selected, and the line over
   the buttons says it when you select it: the text that goes looks like a password or key, and drgnx keeps no copy of it.
 - A file that changed after you opened the card is not selected any more. Look at it, and select it again.
 - A file that is open in another program, or that cannot be written, stays as it is. The others are done, and "Try again" is

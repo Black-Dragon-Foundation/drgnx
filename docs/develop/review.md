@@ -23,7 +23,13 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
   is mixed.
 - A take-back writes every place of the undo again, also after lines were added elsewhere in the file. If a later
   operation changed the lines that the undo wrote, `ask` names it first.
-- A private file gives no text. A file has no undo when the stored states hold no copy of it.
+- A private file gives no text. A file has no undo when the stored states hold no copy of it. A take-back does not
+  write a file that is private at that time (`private`).
+- A file that the agent changed and that another writer deleted later has no undo (`deleted-later`, with the writer;
+  `outside`: no record says who). Its row has no open part, so it shows only with `all`.
+- `later` of `review/file` and of a card's file is the first line that somebody changed after the chosen changes,
+  away from each chosen part. An undo leaves it.
+- `no-state` comes only from a step before which the hub could not read the project in time.
 - `review/undo` and `review/keep` name the parts of the whole session, as the review shows them. `undo/start` names
   the parts of its `choice`, as the card of that choice shows them: a later change of the same session is then another
   writer.
@@ -37,7 +43,7 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
 | `review/keep {session, items}` | mark parts as agreed |
 | `review/unkeep {keep}` | take a Keep back |
 | `review/undo {session, path, hash, parts, also, name?, with?}` | undo parts of a file; answers the undo's operation |
-| `review/take-back {operation, also?}` | take an undo back; `ask` names later operations first |
+| `review/take-back {operation, also?}` | take an undo back; `ask` names later operations first. It takes the whole operation back, not one part of it |
 | `review/kept-texts {path?}`, `review/kept-text {id}` | the texts that undos displaced |
 | `undo/card {session, choice}` | what an undo of a step, a turn or a session would do |
 | `undo/start {session, choice, files, also?}` | start it |
@@ -53,6 +59,10 @@ A step is named by the conversation entry where its call begins (the id of its b
 
 One record, owned by the hub, with one writer: `running {done, of}`, `stopped {done, of, why: you | crash | disk}`,
 `done {done, of}`. A hub that starts again turns `running` into `stopped {crash}`. It does not continue alone.
+
+A take-back of a running undo is a run of its own, with `takes_back`: it asks what it has to ask, then writes file
+after file, and can stop and go on as an undo does. `review/take-back` answers its operation. When it wrote a file,
+the undo that it took back counts no more. A take-back of one change of the review is done at once.
 
 An answer about a run also has its `choice` and its `files` in the order of the run, both from the run's own record.
 A file that is private at the moment of the read has `private`: a screen shows its name and "private file".
@@ -90,6 +100,19 @@ runner wrote back, and a record mirror. A file that one of them reached during a
 is `during`. A new door that writes into a checkout must do one of the two (`Ops::hub_wrote`, `Slot::writing`). The
 editor has no operation on the file tree yet. A step that was open when the hub ended is not recorded: its changes
 are from outside.
+
+## A write with no record
+
+The hub records a call when the agent asks for permission first, or when its adapter runs `_drgnx/before_tool`. A
+write with neither has no record: an agent in a mode that does not ask (accept edits, bypass, full access), and Codex
+for a call that needs no approval, as its managed hook runs the hooks and records nothing.
+
+The hub still sees that such a file changed: the next state of the folder differs from the last one, and it writes an
+`outside` operation. `ReviewFiles.unnamed` counts these files for a session: those between its first and its last
+recorded call, and those first seen after the last one, without the files that are in its review. The review says "N
+more files changed in this time, and drgnx does not know by whom". Limits: a change while a recorded call is open is
+that call's; files that git ignores are in no state; a session with no recorded call has no time to count in, and its
+review says that drgnx has no record.
 
 ## Permissions and links
 
@@ -133,7 +156,7 @@ that showed, and the later operations by the numbers that the question named. Th
 before the newest number does nothing, and a held key keeps and undoes nothing. `undo.stop` always works.
 
 **What cannot be taken back.** A part with `no_take_back` says it at its heading, its "Undo…" asks, and its file is not
-selected in the card. `review/files` has no mark for it, so the list does not say it.
+selected in the card. Its row in the review says "cannot be taken back" (`ReviewRow.no_take_back`).
 
 **The card** remembers the hash and the lines of each file as they were when it opened. A file with other ones goes to
 "Changed after you opened this card" and is not selected. It finds its undo again by itself: one of its choice that runs,

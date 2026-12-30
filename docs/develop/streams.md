@@ -351,8 +351,9 @@ of a task that holds it. The text the editor holds of a file is the stream's tex
   is a trunk's git branch in the repository of the request's `worktree`, or `stream:<id>`.
 - `history/op/hunks`, `history/provenance`: `take_hunks` of a record (or of every record of a session), each with its cause and
   the takes that took it back; provenance finds the take that wrote a line and names the session, task and conclusion.
-- The hub refuses the methods that write files back (`history/revert/*`, `history/take`, `history/redo`) until the new
-  undo is built (`docs/develop/hub.md`, "Revert to here").
+- The hub refuses the methods that write files back (`history/revert/*`, `history/take`, `history/redo`):
+  `docs/develop/hub.md`, "Revert to here". An agent's changes are undone from the hub's operation list
+  (`docs/develop/review.md`), which does not read the streams.
 - `history/revert/hunk`: the inverse of the hunk's events as the user's new take (`undo_group`), then the file written from
   the stream. Refused as stale when the disk is not what the stream holds; a conflict when a later writer's change met the
   chars. A file an editor holds open (its journal folder has the document) is reverted in the stream only, never on disk: the

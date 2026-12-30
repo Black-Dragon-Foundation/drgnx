@@ -538,6 +538,60 @@ fn a_notice_seen_in_one_window_goes_in_all(b) {
     t
 }
 
+// Proves: a take-back of one change that the hub asks about shows the question, also when its answer names no
+// operation.
+fn a_take_back_of_a_change_asks_the_question_of_the_hub(b) {
+    let mut t = start(b);
+    let undone = part(4, &json!({"state": {"state": "undone", "operation": 9}}));
+    t.stub.answer("review/files", files(&[row("src/a.rs", 1)]));
+    t.stub.answer("review/file", text("src/a.rs", "h1", &[undone]));
+    t.press(1, "agent.review");
+    sees(&mut t, "Take back");
+    t.stub.answer("review/take-back", json!({"refused": [], "ask": [40]}));
+    t.press(1, "review.take-back");
+    assert_eq!(t.asked("review/take-back")["params"]["operation"], 9);
+    sees(&mut t, "Take the undo back?");
+    t
+}
+
+// Proves: the take-back of a running undo is a run of its own, and the card says how far it is.
+fn a_take_back_of_a_card_says_how_far_it_is(b) {
+    let mut t = start(b);
+    undo_card(&mut t, &[of_card("src/a.rs", "h1", true), of_card("src/b.rs", "h1", true)], "Undo 2 files");
+    let paths = ["src/a.rs", "src/b.rs"];
+    let done = run(&paths, &json!({"state": "done", "done": 2, "of": 2}), &json!([]));
+    t.stub.answer("undo/start", json!({"operation": 9, "refused": [], "ask": []}));
+    t.stub.answer("undo/state", done);
+    t.key(ctrl_enter());
+    sees(&mut t, "Take the undo back");
+    let mut back = run(&paths, &json!({"state": "running", "done": 1, "of": 2}), &json!([]));
+    back["operation"] = json!(11);
+    back["takes_back"] = json!(9);
+    t.stub.answer("review/take-back", json!({"operation": 11, "refused": [], "ask": []}));
+    t.stub.answer("undo/state", back);
+    click(&mut t, 1, "Take the undo back");
+    sees(&mut t, "Putting back 1 of 2 files.");
+    t
+}
+
+// Proves: the list says which undo is for good and which file the user deleted later, and how many files changed with
+// no step that names them.
+fn the_list_says_what_a_click_cannot_undo_and_what_has_no_record(b) {
+    let mut t = start(b);
+    let mut good = row("src/a.rs", 1);
+    good["no_take_back"] = json!(true);
+    let mut gone = row("src/gone.rs", 0);
+    gone["no_undo"] = json!({"why": "deleted-later", "by": {"who": "you"}});
+    let mut all = files(&[good, gone, row("src/b.rs", 1)]);
+    all["unnamed"] = json!(3);
+    t.stub.answer("review/files", all);
+    t.stub.answer("review/file", text("src/a.rs", "h1", &[part(4, &json!({}))]));
+    t.press(1, "agent.review");
+    sees(&mut t, "cannot be taken back");
+    sees(&mut t, "3 more files changed in this time, and drgnx does not know by whom.");
+    t
+}
+
 // Proves: the text of a private file is not asked for, and the page says only its name.
 fn a_private_file_shows_its_name_only(b) {
     let mut t = start(b);

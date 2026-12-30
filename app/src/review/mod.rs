@@ -767,11 +767,18 @@ impl App {
             Of::Review(_) => (look(Want::Files(session.clone())), Got::default(), None),
             Of::Card(c) => {
                 let main = look(Want::Card(session.clone(), c.choice));
-                if let Some(card) = main.card() {
+                let turns = look(Want::Turns(session.clone()));
+                let run = c.run.map(|op| look(Want::Run(op)));
+                // a take-back that runs changes the files under the card: they count as seen when it ends
+                let puts_back = run.as_ref().is_some_and(|got| {
+                    got.run().is_none_or(|r| {
+                        r.takes_back.is_some() && !matches!(r.run, RunState::Done { .. })
+                    })
+                });
+                if let Some(card) = main.card().filter(|_| !puts_back) {
                     c.takes(card);
                 }
-                let turns = look(Want::Turns(session.clone()));
-                (main, turns, c.run.map(|op| look(Want::Run(op))))
+                (main, turns, run)
             }
         };
         let text = self.text_of(v, &main);

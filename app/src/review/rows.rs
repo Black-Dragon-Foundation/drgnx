@@ -250,7 +250,47 @@ pub(super) fn cannot(no: &NoUndo) -> End {
             signed("triangle-alert", Tone::Warn, "changed just now")
         }
         NoUndo::Io { .. } => signed("triangle-alert", Tone::Warn, "disk error"),
+        NoUndo::DeletedLater { by } => plain(&deleted_later(by)),
     }
+}
+
+/// What a row says of a file that another writer deleted after the agent.
+fn deleted_later(by: &ReviewWriter) -> String {
+    match by {
+        ReviewWriter::Outside => "deleted later".to_owned(),
+        w => format!("{} deleted this file later", writer(w)),
+    }
+}
+
+/// The line for the N files that changed with no step that names them; none when there are none.
+pub(super) fn unnamed(n: u32) -> Option<String> {
+    let files = match n {
+        0 => return None,
+        1 => "1 more file".to_owned(),
+        n => format!("{n} more files"),
+    };
+    Some(format!(
+        "{files} changed in this time, and drgnx does not know by whom."
+    ))
+}
+
+/// Over the text of a file that somebody changed later, on other lines than the agent's: an undo leaves them.
+pub(super) fn later_reason(by: &ReviewWriter) -> Reason {
+    let (lead, rest) = match by {
+        ReviewWriter::You => (
+            "You changed this file later.".to_owned(),
+            "An undo here does not touch your lines.",
+        ),
+        ReviewWriter::Agent { name, .. } => (
+            format!("{name} changed this file later."),
+            "An undo here does not touch those lines.",
+        ),
+        ReviewWriter::Outside => (
+            "This file was changed later.".to_owned(),
+            "An undo here does not touch those lines.",
+        ),
+    };
+    reason(Sign::Icon("info", Tone::Info), &lead, rest)
 }
 
 /// Whether nobody can take back an undo of one of PARTS: the lines there now look like a password or a key.
@@ -280,6 +320,9 @@ pub(super) fn mark(file: &CardFile, unsaved: bool) -> End {
     }
     if file.marks.not_certain || during(&file.parts) {
         return signed("circle-help", Tone::Warn, "not certain");
+    }
+    if file.later.is_some() {
+        return plain("later changes stay");
     }
     if file.kept > 0 {
         return plain(&stays(file.kept));
@@ -328,7 +371,13 @@ pub(super) fn review_end(row: &ReviewRow) -> End {
     if group_of(row) == Group::NotShown {
         return plain("private file");
     }
+    if let Some(NoUndo::DeletedLater { by }) = &row.no_undo {
+        return plain(&deleted_later(by));
+    }
     if row.open > 0 {
+        if row.no_take_back {
+            return signed("triangle-alert", Tone::Warn, FOR_GOOD);
+        }
         if row.marks.mixed && !row.marks.not_certain {
             return signed("triangle-alert", Tone::Warn, "same lines changed later");
         }
@@ -433,10 +482,19 @@ pub(super) fn cannot_reason(no: &NoUndo, name: &str, on: Option<&str>) -> Option
             "Its old place is taken.",
             "Another file has that name now. The undo does not touch it.",
         ),
+        // the hub records no old text only when it could not read the project before the step
         NoUndo::NoState => reason(
             info,
-            "There is no old text.",
+            "There is no old text: the project was not read in time.",
             "You can keep this change, but not undo it.",
+        ),
+        NoUndo::DeletedLater { by } => reason(
+            info,
+            &match by {
+                ReviewWriter::Outside => "This file was deleted later.".to_owned(),
+                w => format!("{} deleted this file later.", writer(w)),
+            },
+            "An undo does not bring it back. History does.",
         ),
         NoUndo::Private | NoUndo::NoCopy { .. } => reason(
             info,
@@ -525,6 +583,16 @@ pub(super) fn card_reasons(
             WARNS,
             &lead,
             "If you undo this file, the later change goes too. It stays in Kept texts.",
+        ));
+    }
+    if let Some(later) = file.later.as_ref().filter(|_| clash.is_none()) {
+        out.push(reason(
+            Sign::Icon("info", Tone::Info),
+            "Later changes stay.",
+            &format!(
+                "Line {} was changed after {name}. The undo does not touch it.",
+                later.line
+            ),
         ));
     }
     out.extend(for_good_reason(&file.parts));
@@ -641,6 +709,7 @@ mod tests {
             selected: true,
             parts,
             no_undo: None,
+            later: None,
             kept: 0,
             unsaved: false,
         }

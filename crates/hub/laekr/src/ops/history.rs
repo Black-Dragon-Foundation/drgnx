@@ -1,10 +1,10 @@
 //! One file's history out of the list, and its parts.
 
 use super::Ops;
-use super::parts::{self, Content, Entry, Parts};
+use super::parts::{self, Content, Entry, MODE, Parts};
 use super::record::{Data, TEXT_LIMIT, proof_of};
 use eykt::snapshot;
-use runstav::methods::review::{LineRange, ReviewProof, ReviewWriter};
+use runstav::methods::review::{LaterChange, LineRange, ReviewProof, ReviewWriter};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -182,6 +182,52 @@ impl FileHistory {
         parts::parts(&self.initial, &self.entries, &|op| {
             self.ops.get(&op).is_some_and(chosen)
         })
+    }
+
+    /// Who deleted the file after a change of SID's calls, when SID did not: an undo does not bring it back.
+    pub fn deleted_later(&self, sid: &str) -> Option<ReviewWriter> {
+        let mine = |op: u64| {
+            let of = self.ops.get(&op);
+            of.is_some_and(|o| o.kind == "call" && o.session == sid)
+        };
+        let mut changes = self.entries.iter().rev().filter(|e| {
+            // a Keep writes nothing
+            !matches!(e, Entry::Keep { .. })
+        });
+        let Some(Entry::Change(last)) = changes.next() else {
+            return None;
+        };
+        let before = changes.any(|e| matches!(e, Entry::Change(c) if mine(c.op)));
+        if last.after != Content::Absent || mine(last.op) || !before {
+            return None;
+        }
+        self.ops.get(&last.op).map(OpInfo::writer)
+    }
+
+    /// The first place that an operation which is not CHOSEN changed after the first chosen one, away from each of the
+    /// chosen PARTS.
+    pub fn later(&self, parts: &Parts, chosen: &dyn Fn(&OpInfo) -> bool) -> Option<LaterChange> {
+        let first = self
+            .ops
+            .values()
+            .filter(|o| chosen(o))
+            .map(|o| o.id)
+            .min()?;
+        let after = self.parts(&|o| {
+            o.id > first && !chosen(o) && matches!(o.kind.as_str(), "call" | "save" | "outside")
+        });
+        let apart = |a: LineRange, b: LineRange| a.end < b.start || b.end < a.start;
+        after
+            .parts
+            .iter()
+            .filter(|p| p.open() && p.now != MODE)
+            .filter(|p| parts.parts.iter().all(|c| apart(p.now, c.now)))
+            .find_map(|p| {
+                Some(LaterChange {
+                    line: p.now.start + 1,
+                    by: p.writers.last()?.clone(),
+                })
+            })
     }
 }
 
@@ -394,6 +440,9 @@ impl Ops {
         path: &str,
     ) -> villa::Result<i64> {
         let history = self.history(checkout, path).await?;
+        if history.deleted_later(sid).is_some() {
+            return Ok(0);
+        }
         let parts = history.parts(&|op| op.kind == "call" && op.session == sid);
         Ok(parts.parts.iter().filter(|p| p.open()).count() as i64)
     }
@@ -407,6 +456,27 @@ impl Ops {
             )?;
             let mut rows = st.query_map([sid], |r| r.get::<_, String>(0))?;
             Ok(rows.next().transpose()?.map(PathBuf::from))
+        })
+        .await
+    }
+
+    /// The paths that changed in the time of SID's calls in CHECKOUT with no step that names them: the changes from
+    /// outside between its first call and its last one, and the first ones seen after it.
+    pub(crate) async fn unnamed(&self, sid: &str, checkout: &Path) -> villa::Result<Vec<String>> {
+        let (sid, at) = (sid.to_owned(), checkout.to_string_lossy().into_owned());
+        self.read(move |c| {
+            let mut st = c.prepare(
+                "with calls as (select min(id) as first, max(id) as last from op
+                     where session = ?1 and checkout = ?2 and kind = 'call')
+                 select distinct path.path from path join op on op.id = path.op, calls
+                 where op.checkout = ?2 and op.kind = 'outside' and op.id > calls.first
+                 and (op.id < calls.last or op.id = (select min(id) from op
+                     where checkout = ?2 and kind = 'outside' and id > calls.last))",
+            )?;
+            let paths = st
+                .query_map((sid, at), |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(paths)
         })
         .await
     }

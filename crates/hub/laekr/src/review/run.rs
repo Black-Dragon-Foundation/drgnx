@@ -1,13 +1,13 @@
-//! The running undo: one record in the operation list, with one writer.  It goes on in its own task; a hub that ends
-//! leaves it stopped, and it goes on again only when the user says so.
+//! The running undo, and the running take-back of one: one record in the operation list each, with one writer.  It
+//! goes on in its own task; a hub that ends leaves it stopped, and it goes on again only when the user says so.
 
-use super::act::{Want, undo_one};
+use super::act::{Want, back_one, undo_one};
 use super::show::{choose, look};
 use super::{Shown, private};
-use crate::ops::Ops;
+use crate::ops::{Ops, Undone};
 use runstav::methods::review::{
-    FileRefusal, RunState, StartParams, StopWhy, TurnLine, TurnUndo, Turns, UndoAnswer, UndoChoice,
-    UndoRun, UndoRunFile, UndoRuns,
+    FileRefusal, NoUndo, RunState, StartParams, StopWhy, TurnLine, TurnUndo, Turns, UndoAnswer,
+    UndoChoice, UndoRun, UndoRunFile, UndoRuns,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -18,6 +18,9 @@ use std::sync::Arc;
 struct File {
     item: runstav::methods::review::ReviewItem,
     private: bool,
+    /// The undo of the file that a take-back takes back.
+    #[serde(default)]
+    undo: u64,
 }
 
 /// What the list keeps of a run.
@@ -33,6 +36,9 @@ struct Job {
     stop: bool,
     refused: Vec<FileRefusal>,
     taken_back: bool,
+    /// The run that this one takes back.
+    #[serde(default)]
+    takes_back: Option<u64>,
 }
 
 impl Job {
@@ -67,9 +73,59 @@ impl Job {
             run: self.run_state(),
             refused: self.refused.clone(),
             seen,
-            takes_back: None,
+            takes_back: self.takes_back,
         })
     }
+}
+
+/// Starts the take-back of the run OF, whose undos of single files are UNDOS; HIDDEN names those of a private file.
+/// The caller is a job of the list's writer and has asked what there was to ask.
+pub(super) async fn back_start(
+    ops: Arc<Ops>,
+    of: u64,
+    undos: &[Undone],
+    also: &[u64],
+    hidden: &[u64],
+) -> villa::Result<u64> {
+    let mut going = ops.jobs().await?.into_iter();
+    if let Some((id, ..)) =
+        going.rfind(|(_, _, job, _)| job.takes_back == Some(of) && !job.finished)
+    {
+        return Ok(id);
+    }
+    let (sid, job, _) = ops.job(of).await?;
+    let first = undos
+        .first()
+        .ok_or_else(|| villa::Error::not_found("there is no such undo"))?;
+    let files = undos
+        .iter()
+        .map(|u| File {
+            item: runstav::methods::review::ReviewItem {
+                path: u.path.clone(),
+                hash: None,
+                parts: Vec::new(),
+                name: None,
+            },
+            private: hidden.contains(&u.id),
+            undo: u.id,
+        })
+        .collect();
+    let back = Job {
+        checkout: PathBuf::from(&first.checkout),
+        choice: job.choice,
+        files,
+        also: also.to_vec(),
+        done: 0,
+        state: None,
+        finished: false,
+        stop: false,
+        refused: Vec::new(),
+        taken_back: false,
+        takes_back: Some(of),
+    };
+    let id = ops.new_job(&sid, &back).await?;
+    spawn(ops, sid, id);
+    Ok(id)
 }
 
 impl Ops {
@@ -177,6 +233,7 @@ impl Ops {
                 .map(|item| File {
                     item,
                     private: false,
+                    undo: 0,
                 })
                 .collect(),
             also: Vec::new(),
@@ -186,6 +243,7 @@ impl Ops {
             stop: false,
             refused: Vec::new(),
             taken_back: false,
+            takes_back: None,
         };
         self.new_job(sid, &job).await.expect("a run's record")
     }
@@ -213,6 +271,12 @@ async fn one_file(ops: &Ops, sid: &str, operation: u64) -> villa::Result<bool> {
     let Some(file) = job.files.get(job.done as usize).cloned() else {
         job.finished = true;
         ops.save(operation, &job).await?;
+        // a take-back that wrote a file: the undo counts no more
+        if let Some(of) = job.takes_back
+            && job.refused.len() < job.files.len()
+        {
+            ops.taken_back(of).await?;
+        }
         return Ok(false);
     };
     let want = Want {
@@ -223,8 +287,18 @@ async fn one_file(ops: &Ops, sid: &str, operation: u64) -> villa::Result<bool> {
         choice: &job.choice,
         private: file.private,
     };
-    match undo_one(ops, &job.checkout, &want).await {
-        Ok(Ok(_)) => {}
+    let done = match job.takes_back {
+        None => undo_one(ops, &job.checkout, &want)
+            .await
+            .map(|r| r.map(drop)),
+        Some(_) if file.private => Ok(Err(NoUndo::Private)),
+        Some(_) => match ops.undos().await?.into_iter().find(|u| u.id == file.undo) {
+            Some(undo) => back_one(ops, &job.checkout, &undo, &job.also).await,
+            None => Ok(Err(NoUndo::NoState)),
+        },
+    };
+    match done {
+        Ok(Ok(())) => {}
         Ok(Err(why)) => job.refused.push(FileRefusal {
             path: file.item.path.clone(),
             refused: why,
@@ -268,7 +342,11 @@ pub(super) async fn start(
             .files
             .into_iter()
             .zip(private)
-            .map(|(item, private)| File { item, private })
+            .map(|(item, private)| File {
+                item,
+                private,
+                undo: 0,
+            })
             .collect(),
         also: p.also,
         done: 0,
@@ -277,6 +355,7 @@ pub(super) async fn start(
         stop: false,
         refused: Vec::new(),
         taken_back: false,
+        takes_back: None,
     };
     let id = ops.new_job(&sid, &job).await?;
     spawn(ops.clone(), sid, id);
@@ -378,6 +457,8 @@ fn line(turn: u64, jobs: &[(u64, String, Job, bool)], sid: &str) -> Option<TurnU
     let (operation, _, job, _) = jobs.iter().rev().find(|(_, s, job, _)| {
         s == sid
             && !job.taken_back
+            // a take-back that ended says nothing of its own
+            && !(job.takes_back.is_some() && job.finished)
             && match job.choice {
                 UndoChoice::Turn { turn: t } => t == turn,
                 UndoChoice::Session => true,
