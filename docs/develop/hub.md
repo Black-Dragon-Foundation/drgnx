@@ -1832,6 +1832,17 @@ counts (lane V and the shell rows own it); the hub client knows nothing of the s
 
 ## Session start: lock, sandbox and matrix
 
+A Claude session never reads the project's own settings (`las::project_settings`): with the SDK their `env` and
+helper commands run with no trust question. At each start the hub writes `claude-project/.claude/` into the session's
+folder (read-only in the sandbox), with `settings.json` of the keys it takes and links to the project's commands,
+agents, skills and output styles, and gives it as `projectConfigRoot` with `settingSources` `user` and `project`. The
+plan's default is `user` alone, so a path that makes no root reads nothing of the project; when the root cannot be
+made, the session does not start. The text of a `CLAUDE.local.md` that `git ls-files` (the hub's safe call) says is
+not tracked goes with the writing style; with no answer it does not. The wrapper of shell steps stands also in the
+option `settings.env`, above the settings files. At `initialize` every program is refused that does not call itself
+`@agentclientprotocol/claude-agent-acp` 0.93.0 or later, and every one when the profile or the plan sets
+`CLAUDE_CODE_EXECUTABLE` (`las::project_settings::no_settings_root_reader`). The probe with the real program is `crates/hub/einherjar/src/claude_real.rs` (ignored tests).
+
 A session starts in this order (`einherjar/src/session.rs`): the matrix's cells for the session's columns, `lock::plan` (Claude's
 managed settings plus the deny/ask rules of the user's and the worktree's settings, Codex's `CODEX_CONFIG` and
 `INITIAL_AGENT_MODE=read-only`, Kimi Code's and DeepSeek Harness's hub-owned homes), then

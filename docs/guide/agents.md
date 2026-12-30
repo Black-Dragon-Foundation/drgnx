@@ -280,6 +280,24 @@ of the one before. `drgnx agents hook stats
 The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
 plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.
 
+## A project's Claude settings
+
+drgnx takes no environment values and no helper commands from a project's Claude settings (`.claude/settings.json`
+and `.claude/settings.local.json`), because a project that you downloaded could start a program with them. It takes
+only `model`, `effortLevel`, `outputStyle`, `language`, `claudeMdExcludes`, `attribution` and the `deny` and `ask`
+rules. The chat names what it left out, by name and without values. Put such values in your own
+`~/.claude/settings.json` or in the agent's profile.
+
+The project's `CLAUDE.md`, `.claude/rules`, commands, subagents, skills and output styles load as before. drgnx
+hands Claude a `CLAUDE.local.md` only when git says that it does not track it: a tracked one came with the project,
+and in a folder with no repository git cannot say, so the chat names the file instead. Not loaded: `.claude/workflows` and `.claude/routines`, and the `.claude`
+folders of a folder above the one the chat works in. In a project's skill or command, `$CLAUDE_PROJECT_DIR` names
+drgnx's copy of the settings and not your project.
+
+A Claude session starts only with claude-agent-acp 0.93.0 or later, because only that is known to keep these
+settings out: not with another agent program or a wrapper that gives another name, and not with a profile that sets
+`CLAUDE_CODE_EXECUTABLE`.
+
 ## Private files
 
 A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of
