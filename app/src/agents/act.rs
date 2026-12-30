@@ -16,10 +16,11 @@ use tidindi::{Action, DedupTag, Level, Notice};
 
 use super::ask::Item;
 use super::chat::Place;
+use super::earlier::Delete;
 use super::list;
 use super::rows::{self, Group, RowState};
-use super::view::{Open, Pick, limit_of};
-use super::{AskKey, Got, Told, Undo};
+use super::view::{Menu, MenuOf, Open, Pick, Side, limit_of};
+use super::{AskKey, Got, Told, Undo, drafts, earlier, start};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -55,8 +56,59 @@ impl App {
     ) -> villa::Result<Changed> {
         // an act is about what is selected and asked now
         self.sync_agents();
+        // the user does something else: a conversation that was to open does not come in between
+        self.team.expect.remove(&os);
         match id {
             "agent.focus" => self.show_agents(os)?,
+            "agent.new" => self.open_start(os)?,
+            "agent.start" => self.start_agent(os)?,
+            "agent.pick-agent" => self.open_field_menu(os, MenuOf::Profiles)?,
+            "agent.pick-folder" => self.open_field_menu(os, MenuOf::Folders)?,
+            "agent.read-agents" => self.read_profiles_again(),
+            "agent.earlier" => self.open_shelf(os)?,
+            "agent.read-earlier" => self.read_shelf_again(os),
+            "agent.more-earlier" => self.more_of_shelf(os),
+            "agent.open-earlier" => self.open_kept(os, arg)?,
+            "agent.go-on" => self.go_on(os, arg)?,
+            "agent.panel-menu" => self.open_panel_menu(os)?,
+            "agent.how-to-sign-in" | "agent.how-to-install" => {
+                let help = if id == "agent.how-to-install" {
+                    crate::guide::Help::Install
+                } else {
+                    crate::guide::Help::SignIn
+                };
+                let sign = self.sign_of(os, arg.as_ref());
+                self.open_guide(os, crate::guide::page_of(&sign), help)?;
+            }
+            "agent.delete-conversation" => self.ask_delete(os, arg)?,
+            "agent.delete-all-conversations" => {
+                let side = self.team.views.get(&os).map(|v| v.side);
+                if side != Some(Side::Earlier) || !self.agents_shown(os) {
+                    self.open_shelf(os)?;
+                }
+                self.ask_before_all(os);
+            }
+            "agent.delete-yes" | "agent.delete-here" | "agent.delete-all" => {
+                let what = match (self.close_question(os), id) {
+                    (Some(Open::Forget { session, .. }), "agent.delete-yes") => {
+                        Delete::One(session)
+                    }
+                    (Some(Open::ForgetAll { here, .. }), "agent.delete-here") => Delete::Here(here),
+                    (Some(Open::ForgetAll { all, .. }), "agent.delete-all") => Delete::All(all),
+                    _ => return Ok(self.all_dirty()),
+                };
+                self.delete(os, what)?;
+            }
+            // back from the form, or from the earlier conversations
+            "agent.back"
+                if !self.team.chats.reads(os)
+                    && self.chat_at(os, arg.as_ref()) == Place::Dock(os) =>
+            {
+                if let Some(v) = self.team.views.get_mut(&os) {
+                    v.turn_to(Side::List);
+                }
+                self.agents_home(os);
+            }
             "agent.next-needs-you" => return self.next_needs(os),
             "agent.show-project" => return self.show_other(os),
             "agent.connect" => self.say_connect(),
@@ -89,6 +141,7 @@ impl App {
             | "agent.open-file" => {
                 self.chat_act(os, id, arg.as_ref())?;
             }
+            "agent.menu" if self.menu_of_kept(os, arg.as_ref()) => {}
             "agent.menu" => match self.chat_at(os, arg.as_ref()) {
                 Place::Dock(_) => self.open_agent_menu(os)?,
                 tab => {
@@ -204,7 +257,8 @@ impl App {
         if self.agents_away() {
             return Err(villa::Error::unavailable("The hub is not connected."));
         }
-        let pick = self.team.views.get(&os).and_then(|v| v.pick());
+        let v = self.team.views.get(&os);
+        let pick = v.filter(|v| v.side == Side::List).and_then(|v| v.pick());
         let row = match (pick, &self.team.feed) {
             (Some(Pick::Agent(id)), Some(feed)) => feed.row(id),
             _ => None,
@@ -289,8 +343,54 @@ impl App {
             d.focus(w, right, Origin::User).map(|_| ())
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.team.chats.drop_past(os);
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.turn_to(Side::List);
+        }
         self.docs.documents().want_list(os, &list::panel(os));
         Ok(())
+    }
+
+    /// The agents that a window started or went on with, and that take a message now, are read there: while the keys of the
+    /// window are still in the panel, or nowhere.
+    pub(super) fn agents_expected(&mut self) {
+        let feed = self.team.feed.as_ref();
+        let here = |s: &str| {
+            let row = feed.and_then(|f| f.row(s));
+            row.is_some_and(drafts::takes_text)
+        };
+        let all = self.team.expect.iter();
+        let here: Vec<(u64, String)> = all
+            .filter(|(_, s)| here(s))
+            .map(|(os, s)| (*os, s.clone()))
+            .collect();
+        for (os, session) in here {
+            self.team.expect.remove(&os);
+            let stays = self.agents_have_keys(os) || self.docs.docs().focused(os).is_none();
+            if !stays || !self.agents_shown(os) {
+                continue;
+            }
+            match self.show_agent(os, &session) {
+                Ok(()) => self.open_talk(os, &session),
+                Err(e) => tracing::debug!("the conversation did not open: {e}"),
+            }
+        }
+    }
+
+    /// The letters of the agent that a link in window OS on the object ARG is about.
+    fn sign_of(&self, os: u64, arg: Option<&AnyObj>) -> String {
+        let place = self.chat_at(os, arg);
+        let past = self.team.chats.past_in(os);
+        if let Some(p) = past.filter(|_| place == Place::Dock(os)) {
+            return p.kept.sign.clone();
+        }
+        let side = self.team.views.get(&os).map(|v| v.side);
+        if place == Place::Dock(os) && side == Some(Side::New) {
+            return self.start_sign(os).unwrap_or_default();
+        }
+        let row = self.session_at(place);
+        let row = row.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        row.map(|r| r.sign.clone()).unwrap_or_default()
     }
 
     /// The panel of window OS shows with the agent SESSION selected.
@@ -386,33 +486,98 @@ impl App {
         if rows::menu(&row, &rows::row_state(&row), reads).is_empty() {
             return Err(invalid(NOTHING));
         }
-        let at = self.agent_menu_place(os).unwrap_or((0, 0));
-        let menu = list::menu(os);
-        if let Some(v) = self.team.views.get_mut(&os) {
-            (v.menu, v.dirty) = (Some(at), true);
-        }
-        let docs = self.docs.documents();
-        docs.clear_group(os, &menu);
-        docs.want_list(os, &menu);
+        let row = self.team.views.get(&os).and_then(|v| v.picked());
+        let row = row.map(|o| o.erase());
+        let row = row.filter(|_| !self.team.chats.reads(os));
+        self.open_menu(os, MenuOf::Agent, row.map(|r| (list::panel(os), r)));
         Ok(())
     }
 
-    /// Where the menu stands in the panel of window OS: at the end edge, a little under the selected row, or over it when
-    /// there is no room under it.
-    fn agent_menu_place(&self, os: u64) -> Option<(u32, u32)> {
-        let docs = self.docs.docs();
-        let tagged = |tag: &str| {
-            let blocks = docs.tagged(os, tag);
-            blocks.into_iter().next()
-        };
-        let whole = docs.placed(tagged(&list::whole(os))?)?.rect;
-        let x = (whole.w.0 - size::MENU - size::S3).max(0.0) as u32;
-        if self.team.chats.reads(os) {
-            // under the button in the head of the conversation
-            return Some((x, size::HEAD as u32));
+    /// The menu of the panel itself opens under its button: of the list, or of the earlier conversations.
+    fn open_panel_menu(&mut self, os: u64) -> villa::Result<()> {
+        let side = self.team.views.get(&os).map(|v| v.side);
+        match side.filter(|_| self.agents_shown(os) && !self.team.chats.reads(os)) {
+            Some(Side::List) => self.open_menu(os, MenuOf::Panel, None),
+            Some(Side::Earlier) => self.open_menu(os, MenuOf::Shelf, None),
+            _ => return Err(invalid("Show the agents first.")),
         }
-        let row = self.team.views.get(&os)?.picked()?;
-        let block = docs.item_block(tagged(&list::panel(os))?, row.key())?;
+        Ok(())
+    }
+
+    /// The menu of an earlier conversation opens in window OS: of the one that is read, or of the selected one. False: the
+    /// command on the object ARG is about neither.
+    fn menu_of_kept(&mut self, os: u64, arg: Option<&AnyObj>) -> bool {
+        if self.chat_at(os, arg) != Place::Dock(os) || !self.agents_shown(os) {
+            return false;
+        }
+        if self.team.chats.past_in(os).is_some() {
+            self.open_menu(os, MenuOf::Past, None);
+            return true;
+        }
+        let side = self.team.views.get(&os).map(|v| v.side);
+        if side != Some(Side::Earlier) {
+            return false;
+        }
+        if let Some(it) = self.picked_kept(os) {
+            self.open_menu(os, MenuOf::Kept, Some((earlier::group(os), it)));
+        }
+        true
+    }
+
+    /// The menu OF opens under its field in the form of window OS.
+    fn open_field_menu(&mut self, os: u64, of: MenuOf) -> villa::Result<()> {
+        let side = self.team.views.get(&os).map(|v| v.side);
+        if side != Some(Side::New) || self.team.starts.options(of).is_empty() {
+            return Err(invalid("There is nothing to choose from yet."));
+        }
+        let docs = self.docs.docs();
+        let rect = |tag: &str| {
+            let block = docs.tagged(os, tag).into_iter().next()?;
+            Some(docs.placed(block)?.rect)
+        };
+        let whole = rect(&list::whole(os));
+        let field = rect(&start::field_tag(os, of));
+        let y = whole
+            .zip(field)
+            .map(|(w, f)| f.bottom().0 - w.y.0 + size::S1);
+        let (x, y) = (
+            size::CHEVRON as u32,
+            y.unwrap_or(size::HEAD).max(0.0) as u32,
+        );
+        self.show_menu(os, Menu { x, y, of });
+        Ok(())
+    }
+
+    /// The menu OF opens in the panel of window OS: at ROW (the group of its list, and its object), or under the head.
+    fn open_menu(&mut self, os: u64, of: MenuOf, row: Option<(String, AnyObj)>) {
+        let (x, y) = self.menu_place(os, row).unwrap_or((0, 0));
+        self.show_menu(os, Menu { x, y, of });
+    }
+
+    fn show_menu(&mut self, os: u64, open: Menu) {
+        if let Some(v) = self.team.views.get_mut(&os) {
+            (v.menu, v.dirty) = (Some(open), true);
+        }
+        let menu = list::menu(os);
+        let docs = self.docs.documents();
+        docs.clear_group(os, &menu);
+        docs.want_list(os, &menu);
+    }
+
+    /// Where a menu stands in the panel of window OS: at the end edge, a little under ROW, or over it when there is no room
+    /// under it; with no ROW under the button in the head.
+    fn menu_place(&self, os: u64, row: Option<(String, AnyObj)>) -> Option<(u32, u32)> {
+        let docs = self.docs.docs();
+        let whole = docs.tagged(os, &list::whole(os)).into_iter().next()?;
+        let whole = docs.placed(whole)?.rect;
+        let x = (whole.w.0 - size::MENU - size::S3).max(0.0) as u32;
+        let Some((group, row)) = row else {
+            return Some((x, size::HEAD as u32));
+        };
+        let lists = docs.tagged(os, &group);
+        let block = lists
+            .into_iter()
+            .find_map(|b| docs.item_block(b, row.key()))?;
         let rect = docs.placed(block)?.rect;
         // as high as the most rows that a menu has
         let high = 3.0 * size::FIELD + 2.0 * size::S1;
@@ -443,8 +608,29 @@ impl App {
             let docs = self.docs.docs();
             docs.chosen_item(&mut self.engine, os, &list::menu(os))
         });
-        let v = self.team.views.get(&os).filter(|v| v.menu.is_some());
+        let v = self.team.views.get(&os);
         let at = v.zip(act).and_then(|(v, it)| v.act_at(it));
+        let of = v.and_then(|v| v.menu).map(|m| m.of);
+        match of {
+            None => return Ok(self.all_dirty()),
+            Some(MenuOf::Agent) => {}
+            Some(of) if of.of_field() => {
+                self.close_agent_menu(os);
+                if let Some(at) = at {
+                    self.pick_option(os, of, at);
+                }
+                self.sync_agents();
+                return Ok(self.all_dirty());
+            }
+            of => {
+                let lines = self.menu_lines(os, of, None);
+                self.close_agent_menu(os);
+                return match at.and_then(|at| lines.get(at)) {
+                    Some(l) => self.agents_command(os, &l.command, None),
+                    None => Ok(self.all_dirty()),
+                };
+            }
+        }
         let row = self.picked_agent(os)?;
         let acts = rows::menu(&row, &rows::row_state(&row), self.talk_is_open(&row.id));
         self.close_agent_menu(os);
@@ -712,6 +898,9 @@ impl App {
         os: u64,
         ev: KeyEvent,
     ) -> Option<Changed> {
+        if let Some(did) = self.early_key(b, os, ev) {
+            return Some(did);
+        }
         if let Some(tab @ Place::Tab(_)) = self.chat_with_keys(os) {
             return self.chat_key(b, os, tab, ev);
         }
@@ -727,12 +916,19 @@ impl App {
             _ => None,
         };
         let v = self.team.views.get(&os)?;
-        let (menu, dialog) = (v.menu.is_some(), v.dialog.is_some());
+        let (menu, dialog, side) = (v.menu.is_some(), v.dialog.is_some(), v.side);
         if !dialog
             && !menu
             && let Some(did) = self.chat_key(b, os, Place::Dock(os), ev)
         {
             return Some(did);
+        }
+        if !dialog && !menu && !self.team.chats.reads(os) {
+            match side {
+                Side::List => {}
+                Side::New => return self.start_key(b, os, ev),
+                Side::Earlier => return self.shelf_key(b, os, ev),
+            }
         }
         let answers = matches!(ev.key, KeyCode::Named(Named::Enter | Named::Escape));
         if held && answers {
@@ -848,6 +1044,13 @@ impl App {
         self.all_dirty()
     }
 
+    /// Whether a menu or a question lies over the panel of window OS, or a menu over a conversation in a tab.
+    pub(super) fn agents_covered(&self, os: u64) -> bool {
+        let v = self.team.views.get(&os);
+        v.is_some_and(|v| v.dialog.is_some() || v.menu.is_some())
+            || self.team.chats.menu_in(os).is_some()
+    }
+
     /// A click at AT in window OS that is on nothing of what stands over the panel closes that; whether it did.
     pub(crate) fn agents_click_outside(&mut self, os: u64, at: (Lp, Lp)) -> Option<Changed> {
         let docs = self.docs.docs();
@@ -895,6 +1098,12 @@ impl App {
     /// The secondary button went down at AT in window OS: the menu of the agent there opens. None: no agent is there.
     pub(crate) fn agents_secondary(&mut self, os: u64, at: (Lp, Lp)) -> Option<Changed> {
         let (cmd, arg) = self.docs.docs().press_at(os, at)?;
+        if cmd.0 == "agent.open-earlier" {
+            let it = arg?;
+            self.docs.documents().click_focus(&mut self.engine, os, at);
+            self.pick_kept(os, it);
+            return Some(self.agents_do(os, "agent.menu"));
+        }
         if cmd.0 != "agent.select" {
             return None;
         }
@@ -928,6 +1137,114 @@ agent_command!(
     "Go to the agents",
     "Show the agents of this project and give their list the keys. In a narrow window they come in a drawer over the file.",
     Palette
+);
+agent_command!(
+    "agent.new",
+    "New agent",
+    "Start an agent in this project: choose the agent and its folder, and write what it must do first.",
+    Palette
+);
+agent_command!(
+    "agent.earlier",
+    "Earlier conversations",
+    "Show the conversations that ended, of drgnx, Claude Code and Codex: read one, go on with it, or delete it.",
+    Palette
+);
+agent_command!(
+    "agent.delete-conversation",
+    "Delete the conversation",
+    "Delete the selected earlier conversation that drgnx saved. You are asked first.",
+    Palette
+);
+agent_command!(
+    "agent.delete-all-conversations",
+    "Delete all conversations",
+    "Delete all earlier conversations that drgnx saved, or those of this project. You are asked first, with their number.",
+    Palette
+);
+agent_command!(
+    "agent.start",
+    "Start the agent",
+    "Start the agent that the form says. While it starts, another press does nothing.",
+    KeyOnly
+);
+agent_command!(
+    "agent.pick-agent",
+    "Choose the agent",
+    "Show the agents that can start.",
+    KeyOnly
+);
+agent_command!(
+    "agent.pick-folder",
+    "Choose the folder",
+    "Show the folders of the project that a new agent can work in.",
+    KeyOnly
+);
+agent_command!(
+    "agent.read-agents",
+    "Read the agents that can start again",
+    "Ask the hub again which agents can start here.",
+    KeyOnly
+);
+agent_command!(
+    "agent.panel-menu",
+    "Show what you can do here",
+    "Open the menu of the panel, or the menu of all earlier conversations.",
+    KeyOnly
+);
+agent_command!(
+    "agent.open-earlier",
+    "Read the earlier conversation",
+    "Read the earlier conversation that was clicked, or the selected one.",
+    KeyOnly
+);
+agent_command!(
+    "agent.more-earlier",
+    "Show more conversations",
+    "Read more of the conversations of Claude Code and Codex.",
+    KeyOnly
+);
+agent_command!(
+    "agent.read-earlier",
+    "Read the conversations again",
+    "Ask the hub again for the earlier conversations.",
+    KeyOnly
+);
+agent_command!(
+    "agent.go-on",
+    "Go on with the conversation",
+    "Start the agent of an ended conversation again, with all that was said in it.",
+    KeyOnly
+);
+agent_command!(
+    "agent.how-to-sign-in",
+    "How to sign in",
+    "Open the page of the guide that says how you sign in to the agent.",
+    KeyOnly
+);
+agent_command!(
+    "agent.how-to-install",
+    "How to install it",
+    "Open the page of the guide that says how the agent comes to this machine.",
+    KeyOnly
+);
+agent_command!(
+    "agent.delete-yes",
+    "Delete it",
+    "Say yes to the question before a conversation is deleted.",
+    KeyOnly
+);
+agent_command!(
+    "agent.delete-here",
+    "Delete those of this project",
+    "Say yes to the question before all conversations are deleted, for this project only.",
+    KeyOnly
+);
+agent_command!(
+    "agent.delete-all",
+    "Delete all of them",
+    "Say yes to the question before all conversations are deleted, for all projects.",
+    KeyOnly
 );
 agent_command!(
     "agent.next-needs-you",

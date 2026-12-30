@@ -367,6 +367,26 @@ impl Ui<'_> {
         })
     }
 
+    /// A notice of one sentence, TEXT, that goes on in LINK: on its line, or under it when there is no room.
+    pub fn notice_link(
+        &mut self,
+        icon: &'static str,
+        tone: Tone,
+        text: &str,
+        link: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let text = text.to_owned();
+        self.notice_box(icon, tone, move |ui| {
+            ui.row(move |ui| {
+                ui.label(&text).style(Style::Label).wrap();
+                link(ui);
+            })
+            .gap(Lp(size::S1))
+            .width(Size::Fill(1.0))
+            .flow();
+        })
+    }
+
     fn notice_box(
         &mut self,
         icon: &'static str,

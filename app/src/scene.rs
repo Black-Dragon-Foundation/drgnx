@@ -7,6 +7,7 @@
 //! statement about the live window. [`SCENES`] names them.
 
 mod agents;
+mod agents_new;
 mod agents_talk;
 mod clipboard;
 mod disk;
@@ -61,7 +62,7 @@ use std::sync::{Arc, mpsc};
 /// more than fit, `projects-none` only the open one. A `kit` scene is every part of the kit in every state, with its name.
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
-pub const SCENES: [(&str, &str); 398] = [
+pub const SCENES: [(&str, &str); 412] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -441,6 +442,20 @@ pub const SCENES: [(&str, &str); 398] = [
     ("agents-talkthin-dark", "dark"),
     ("agents-tab-dark", "dark"),
     ("agents-tabask-dark", "dark"),
+    ("agents-marked-dark", "dark"),
+    ("agents-new-dark", "dark"),
+    ("agents-newmissing-dark", "dark"),
+    ("agents-newfailed-dark", "dark"),
+    ("agents-newpick-dark", "dark"),
+    ("agents-earlier-dark", "dark"),
+    ("agents-earliermenu-dark", "dark"),
+    ("agents-earlierone-dark", "dark"),
+    ("agents-earlierall-dark", "dark"),
+    ("agents-earlierfound-dark", "dark"),
+    ("agents-earliernone-dark", "dark"),
+    ("agents-earliermany-dark", "dark"),
+    ("agents-earlierread-dark", "dark"),
+    ("agents-panelmenu-dark", "dark"),
     ("agents-strip-narrow-dark", "dark"),
     ("agents-drawer-narrow-dark", "dark"),
     ("title-400-dark", "dark"),

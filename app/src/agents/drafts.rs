@@ -9,15 +9,19 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
+use lykill::{KeyCode, KeyEvent, Named};
 use runstav::methods::agent_rows::{AgentRow, RowLife};
 use serde_json::{Value, json};
 use skjal::{Document, Unread, WhyUnread};
 use skra::{DocId, Journal};
 use tidindi::{Action, DedupTag, Level, Notice};
 
+use super::chat::Place;
+use super::start::NEW;
 use super::{Got, Told};
 use crate::explorer::DEADLINE;
-use crate::frame::App;
+use crate::frame::{App, Changed};
+use crate::keys::typed;
 use crate::link::Msg;
 
 /// A message on its way.
@@ -33,12 +37,22 @@ pub(super) struct Sending {
     pub unsure: bool,
 }
 
+/// What the user typed for a field that was not there yet.
+#[derive(Clone, Debug, PartialEq)]
+enum Early {
+    Text(String),
+    Back,
+    /// The message goes: from this window.
+    Send(u64),
+}
+
 #[derive(Default)]
 struct Draft {
     doc: Option<DocId>,
     /// Its journal is read.
     reads: bool,
     sending: Option<Sending>,
+    early: Vec<Early>,
 }
 
 /// The drafts of the open project, by session.
@@ -168,7 +182,7 @@ impl App {
         }
     }
 
-    fn draft_text(&self, doc: DocId) -> String {
+    pub(super) fn draft_text(&self, doc: DocId) -> String {
         let docs = self.docs.docs();
         let text = docs.text_doc(doc, |d| {
             let all = d.buffer();
@@ -287,11 +301,7 @@ impl App {
                 let Some(doc) = doc else {
                     return;
                 };
-                // what the user wrote after it stays
-                let now = self.draft_text(doc);
-                if let Some(rest) = now.strip_prefix(&sent.raw) {
-                    self.put_draft(b, doc, rest.trim_start_matches('\n'));
-                }
+                self.take_out(b, doc, &sent.raw);
             }
             Err(e) => {
                 let ended = matches!(e.kind(), villa::Kind::Unavailable | villa::Kind::Timeout);
@@ -313,6 +323,138 @@ impl App {
                 }
                 self.command_failed_in(os, "agent.send", e);
             }
+        }
+    }
+
+    /// RAW, which the hub has, goes out of the field DOC. What the user wrote after it stays.
+    pub(super) fn take_out(&mut self, b: &saman::Blocking, doc: DocId, raw: &str) {
+        let now = self.draft_text(doc);
+        if let Some(rest) = now.strip_prefix(raw) {
+            self.put_draft(b, doc, rest.trim_start_matches('\n'));
+        }
+    }
+
+    /// RAW was the draft SESSION of a project that is not open now, and the hub has it: its journal keeps nothing, when that
+    /// is all of its text.
+    pub(super) fn forget_sent(&self, session: &str, raw: String) {
+        let Some(files) = self.unsaved.journals.as_deref() else {
+            return;
+        };
+        let root = runstav::paths::draft_journals_by(files);
+        let id = skra::doc_id_of(Path::new(&format!("agents-draft/{session}")));
+        self.work_then(
+            "app:agents-draft-end",
+            move |b| {
+                if Journal::held_elsewhere(b, &root, id)? {
+                    return Ok(());
+                }
+                let doc = Document::restore(b, &root, id, None)?;
+                let all = doc.buffer();
+                let same = all.slice(0..all.len_chars()) == *raw;
+                drop(doc);
+                if same {
+                    forget(b, &root, id);
+                }
+                Ok(())
+            },
+            |_, got| {
+                if let Err(e) = got {
+                    tracing::debug!("a message that was sent is still in its journal: {e}");
+                }
+            },
+        );
+    }
+
+    /// The draft whose field window OS is about to have: a command gave it the keys, and no frame has shown it with them.
+    fn draft_ahead(&self, os: u64) -> Option<(Place, String)> {
+        if self.palette.at.is_some() {
+            return None;
+        }
+        let wanted = self.docs.docs().wanted_view(os)?;
+        if let Some(key) = self.start_draft(wanted) {
+            return Some((Place::Dock(os), key));
+        }
+        let place = self.team.chats.place_of_field(wanted)?;
+        Some((place, self.session_at(place)?))
+    }
+
+    /// The key EV of window OS, when its keys are on their way to a message field that is not there yet: it is kept for the
+    /// field, in order. None: no field is on its way, or it is no key for a text.
+    pub(super) fn early_key(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        ev: KeyEvent,
+    ) -> Option<Changed> {
+        let (_, session) = self.draft_ahead(os)?;
+        let form = session.starts_with(NEW);
+        let held = self.team.press.as_ref().is_some_and(|p| p.held);
+        let early = match ev.key {
+            KeyCode::Named(Named::Enter) if !ev.alt && !ev.sup => {
+                let sends = if form { ev.ctrl } else { !ev.ctrl && !ev.shift };
+                match (sends, held) {
+                    (true, true) => return Some(Changed::Nothing),
+                    (true, false) => Early::Send(os),
+                    (false, _) if ev.ctrl => return None,
+                    (false, _) => Early::Text("\n".to_owned()),
+                }
+            }
+            KeyCode::Named(Named::Backspace) if !ev.ctrl && !ev.alt && !ev.sup => Early::Back,
+            _ => Early::Text(typed(&ev)?),
+        };
+        self.add_early(b, &session, early);
+        Some(self.all_dirty())
+    }
+
+    /// TEXT of an input method for window OS, as [`App::early_key`]. Whether a field that is on its way has it now.
+    pub(crate) fn early_text(&mut self, b: &saman::Blocking, os: u64, text: &str) -> bool {
+        let Some((_, session)) = self.draft_ahead(os) else {
+            return false;
+        };
+        self.add_early(b, &session, Early::Text(text.to_owned()));
+        true
+    }
+
+    fn add_early(&mut self, b: &saman::Blocking, session: &str, early: Early) {
+        let draft = self.team.drafts.all.entry(session.to_owned()).or_default();
+        draft.early.push(early);
+        self.run_early(b);
+    }
+
+    /// What was typed for a field before its text was read goes into the text, now that it is here.
+    pub(crate) fn run_early(&mut self, b: &saman::Blocking) {
+        let all = self.team.drafts.all.iter_mut();
+        let ready = all.filter(|(_, d)| d.doc.is_some() && !d.early.is_empty());
+        let ready: Vec<(String, Option<DocId>, Vec<Early>)> = ready
+            .map(|(s, d)| (s.clone(), d.doc, std::mem::take(&mut d.early)))
+            .collect();
+        for (session, doc, early) in ready {
+            let Some(doc) = doc else {
+                continue;
+            };
+            let mut text = self.draft_text(doc);
+            for piece in early {
+                match piece {
+                    Early::Text(more) => text.push_str(&more),
+                    Early::Back => {
+                        text.pop();
+                    }
+                    Early::Send(os) => {
+                        self.put_draft(b, doc, &text);
+                        let form = session.starts_with(NEW);
+                        let (id, sent) = if form {
+                            ("agent.start", self.start_agent(os))
+                        } else {
+                            ("agent.send", self.send_draft(os, &session))
+                        };
+                        if let Err(e) = sent {
+                            self.command_failed_in(os, id, &e);
+                        }
+                        text = self.draft_text(doc);
+                    }
+                }
+            }
+            self.put_draft(b, doc, &text);
         }
     }
 
@@ -346,7 +488,9 @@ impl App {
         let Some(feed) = self.team.feed.as_ref().filter(|f| f.read() && !away) else {
             return;
         };
-        let gone = |session: &str| !feed.row(session).is_some_and(takes_text);
+        // the message for a new agent is of no conversation
+        let gone =
+            |session: &str| !session.starts_with(NEW) && !feed.row(session).is_some_and(takes_text);
         let drafts = self.team.drafts.all.iter();
         let gone: Vec<(String, DocId)> = drafts
             // one on its way is not lost yet

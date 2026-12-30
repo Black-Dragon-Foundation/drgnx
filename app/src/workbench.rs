@@ -651,11 +651,11 @@ impl App {
                     String::new()
                 },
                 needs_you: attention,
+                agents: self.agents_running(),
                 listing: self.projects.at == Some(os),
                 searching: self.palette.at == Some(os),
                 maximised: self.windows.get(&os).is_some_and(Win::maximised),
                 quick_open_key: self.chord_of("palette.quick-open"),
-                ..TitleRow::default()
             },
             status: StatusBar {
                 branch,

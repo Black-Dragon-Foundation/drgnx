@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use smidja::{Region, Vis};
 
 use super::made::{COMPANION, MAIN, ROOT, open, ready};
-use super::{WINDOW, agents_talk};
+use super::{WINDOW, agents_new, agents_talk};
 use crate::agents::made;
 use crate::frame::App;
 use crate::project::Project;
@@ -141,7 +141,7 @@ fn many() -> villa::Result<Vec<AgentRow>> {
 
 /// The agents of the scene SCENE.
 fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
-    if let Some(rows) = agents_talk::rows(scene) {
+    if let Some(rows) = agents_talk::rows(scene).or_else(|| agents_new::rows(scene)) {
         return rows;
     }
     let codex = works("Codex", 3, "Editing src/gateway.rs");
@@ -368,7 +368,7 @@ pub(super) fn draw(
     }
     agents_talk::hold(app, scene)?;
     app.hold_made_agents(PathBuf::from(ROOT), answer(scene)?, NOW, away);
-    if agents_talk::draw(b, app, theme, scene)? {
+    if agents_talk::draw(b, app, theme, scene)? || agents_new::draw(b, app, theme, scene)? {
         return Ok(());
     }
     let picked = match scene {

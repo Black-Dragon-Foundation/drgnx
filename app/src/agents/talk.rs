@@ -68,6 +68,8 @@ pub(super) enum Look {
     Notice {
         words: String,
         error: bool,
+        /// The agent says that nobody is signed in: a link shows how.
+        sign_in: bool,
     },
     /// Lines of code, each in its runs: a comparison, or what a program said.
     Code(Arc<Vec<Runs>>),
@@ -94,6 +96,8 @@ pub(super) struct Who {
     pub task: String,
     /// What the agent does, for a tab, which has no list that says it.
     pub state: String,
+    /// It is an earlier conversation of no agent in the list; `task` says when it was.
+    pub past: bool,
 }
 
 /// What stands where the lines are, when there are none.
@@ -145,8 +149,9 @@ tafl::model! {
         pub send: Keep<Send>,
         /// The last message may not have come to the agent.
         pub unsure: bool,
-        /// What stands in the place of the field.
+        /// What stands in the place of the field, and whether a button there goes on with the conversation.
         pub foot: String,
+        pub go_on: bool,
         /// The agent of a tab asks the user something: the panel has the question.
         pub asks: String,
         /// Where the menu of a tab stands, while it is open.
@@ -267,7 +272,7 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
                 if !here {
                     ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away");
                 }
-                if dock {
+                if dock && !who.past {
                     ui.icon_button(
                         Icon("square"),
                         "Open the conversation in a tab",
@@ -277,7 +282,11 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
                 }
                 ui.icon_button(
                     Icon("ellipsis"),
-                    "What you can do with the agent",
+                    if who.past {
+                        "What you can do with the conversation"
+                    } else {
+                        "What you can do with the agent"
+                    },
                     "agent.menu",
                 )
                 .press("agent.menu", Some(p.erase()));
@@ -346,6 +355,7 @@ pub(super) fn read(ui: &mut Ui, core: &Core, name: &str) {
             b.label("The conversation")
                 .group(&tag)
                 .tag(&tag)
+                .thumb()
                 .width(Size::Fill(1.0))
                 .height(Size::Fill(1.0));
             below = Some(now);
@@ -541,6 +551,14 @@ pub(super) fn foot(ui: &mut Ui, core: &Core, name: &str, wide: bool) {
                     .colour(T::Muted)
                     .width(Size::Fill(1.0))
                     .cut();
+                ui.when(
+                    move |r| p.go_on(r),
+                    move |ui| {
+                        ui.button_any("agent.go-on", Some(p.erase()))
+                            .words("Go on")
+                            .small();
+                    },
+                );
             });
         },
     );
@@ -649,16 +667,26 @@ fn draw(ui: &mut Ui, look: &Look, it: AnyObj) {
         Look::Parting(words) => {
             ui.parting_line(words);
         }
-        Look::Notice { words, error: true } => {
-            let words = words.clone();
-            ui.notice_with("circle-x", Tone::Error, move |_| words.clone(), |_| {})
-                .width(Size::Fill(1.0));
+        Look::Notice {
+            words,
+            error: true,
+            sign_in,
+        } => {
+            ui.said_notice("circle-x", Tone::Error, words, |ui| {
+                if *sign_in {
+                    ui.label("How to sign in")
+                        .style(Style::Link)
+                        .press("agent.how-to-sign-in", Some(it));
+                }
+            })
+            .width(Size::Fill(1.0));
         }
         Look::Notice { words, .. } => {
-            ui.label(words)
+            ui.rich(&[(Ink::Plain, words.clone())])
                 .style(Style::Small)
                 .width(Size::Fill(1.0))
-                .wrap();
+                .wrap()
+                .selectable(0);
         }
         Look::Code(lines) => code(ui, lines),
         Look::More(words) => {
@@ -709,7 +737,8 @@ fn said(ui: &mut Ui, part: &Part) {
             ui.rich(runs)
                 .line_high(Lp(size::READ_LINE))
                 .width(Size::Fill(1.0))
-                .wrap();
+                .wrap()
+                .selectable(0);
         }
         Part::Words {
             runs,
@@ -730,7 +759,8 @@ fn said(ui: &mut Ui, part: &Part) {
                 ui.rich(&runs)
                     .line_high(Lp(size::READ_LINE))
                     .width(Size::Fill(1.0))
-                    .wrap();
+                    .wrap()
+                    .selectable(0);
             })
             .pad(Pad {
                 left: *deep as f32 * MARK,
@@ -739,8 +769,8 @@ fn said(ui: &mut Ui, part: &Part) {
             .width(Size::Fill(1.0));
         }
         Part::Code(lines) => {
-            let lines = lines.clone();
-            ui.code_box(move |_| lines.clone()).width(Size::Fill(1.0));
+            let line = |l: &String| vec![(Ink::Plain, l.clone())];
+            code(ui, &Arc::new(lines.iter().map(line).collect()));
         }
         Part::Rule => {
             ui.row(|_| {})
@@ -751,15 +781,49 @@ fn said(ui: &mut Ui, part: &Part) {
     }
 }
 
+/// The texts of LOOK that the user can select, each at the number that [`draw`] gives it. What an agent did is no text that
+/// it said: a step has none.
+pub(super) fn texts(look: &Look) -> Vec<String> {
+    let whole = |runs: &Runs| runs.iter().map(|(_, t)| t.as_str()).collect::<String>();
+    match look {
+        Look::You(part) | Look::Part(part) => match part.as_ref() {
+            Part::Words { runs, .. } => vec![whole(runs)],
+            Part::Code(lines) => lines.clone(),
+            Part::Rule => Vec::new(),
+        },
+        Look::Notice { words, .. } => vec![words.clone()],
+        Look::Code(lines) => lines.iter().map(whole).collect(),
+        Look::Blank | Look::Step(_) | Look::Parting(_) | Look::More(_) | Look::Early(_) => {
+            Vec::new()
+        }
+    }
+}
+
+/// What stands before the first text of LOOK and is copied with its start: the mark of a row of a list.
+pub(super) fn lead(look: &Look) -> String {
+    match look {
+        Look::Part(part) => match part.as_ref() {
+            Part::Words {
+                mark: Some(m),
+                deep,
+                ..
+            } if !m.is_empty() => format!("{}{m} ", "  ".repeat(*deep as usize)),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
 /// Lines of code with marks in them, in the kit's box of code.
 fn code(ui: &mut Ui, lines: &Arc<Vec<Runs>>) {
     let lines = Arc::clone(lines);
     ui.column(move |ui| {
-        for runs in lines.iter() {
+        for (i, runs) in lines.iter().enumerate() {
             ui.rich(runs)
                 .style(Style::SmallCode)
                 .width(Size::Fill(1.0))
-                .wrap();
+                .wrap()
+                .selectable(i);
         }
     })
     .pad(Pad::xy(size::S2, size::TREE_PAD))

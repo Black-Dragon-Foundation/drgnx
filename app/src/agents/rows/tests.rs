@@ -445,7 +445,7 @@ fn each_hold_has_a_line_of_its_own() {
     assert_eq!(notes(&one, &row_state(&one), None), Vec::new());
 }
 
-// Proves: a menu offers only what the hub takes in that state: an ended chat does not start again, and an agent of
+// Proves: a menu offers only what the hub takes in that state: an ended chat starts again or leaves the list, and an agent of
 // another program has nothing.
 #[test]
 fn the_menu_has_only_what_the_hub_takes() {
@@ -458,7 +458,10 @@ fn the_menu_has_only_what_the_hub_takes() {
         [Act::Stop, Act::TakeOver, Act::End]
     );
     assert_eq!(of(json!({ "life": { "state": "starting" } })), [Act::Stop]);
-    assert_eq!(of(ended_by(json!({ "why": "user-stop" }))), [Act::Remove]);
+    assert_eq!(
+        of(ended_by(json!({ "why": "user-stop" }))),
+        [Act::StartAgain, Act::Remove]
+    );
     assert_eq!(
         of(json!({ "life": { "state": "program-ended", "code": 1, "last": [] } })),
         [Act::StartAgain, Act::End]

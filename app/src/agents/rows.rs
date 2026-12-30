@@ -471,8 +471,8 @@ pub(crate) fn acts(row: &AgentRow, state: &RowState) -> Vec<Act> {
         RowState::ProgramEnded | RowState::DidNotStart { .. } | RowState::Closed(_) => {
             vec![Act::StartAgain, Act::End]
         }
-        // an ended session takes nothing more
-        RowState::Ended(_) => vec![Act::Remove],
+        // the hub starts an ended session again with its conversation
+        RowState::Ended(_) => vec![Act::StartAgain, Act::Remove],
     }
 }
 

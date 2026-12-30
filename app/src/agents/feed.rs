@@ -65,6 +65,8 @@ pub(crate) struct Feed {
     version: u64,
     rows: BTreeMap<String, AgentRow>,
     others: Vec<Elsewhere>,
+    /// The id that the hub's records have for the project.
+    project: Option<String>,
     /// All rows were read once.
     read: bool,
     /// Another number after each change of the rows.
@@ -86,6 +88,7 @@ impl Feed {
             version: 0,
             rows: BTreeMap::new(),
             others: Vec::new(),
+            project: None,
             read: false,
             revision: 0,
             wants: Wants::All,
@@ -97,6 +100,10 @@ impl Feed {
 
     pub(super) fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(super) fn project(&self) -> Option<&str> {
+        self.project.as_deref()
     }
 
     /// Whether the rows were read: before that, nobody knows if there is an agent.
@@ -202,6 +209,7 @@ impl Feed {
             self.rows.insert(row.id.clone(), row.clone());
         }
         self.others.clone_from(&answer.others);
+        self.project.clone_from(&answer.project);
         self.instance.clone_from(&answer.instance);
         self.version = answer.version;
         self.read = true;

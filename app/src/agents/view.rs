@@ -14,7 +14,7 @@ use tafl::{AnyObj, Engine, List, Model};
 
 use super::list::{self, AgentLine, Choice, CodeLine, Core, MenuLine, Page};
 use super::rows::{self, Group, Line, RowState};
-use super::{AskKey, Team, ask};
+use super::{AskKey, Team, ask, earlier};
 use crate::frame::{App, Changed};
 use crate::models::Keep;
 
@@ -33,6 +33,58 @@ pub(super) enum Pick {
     Heading(Group),
 }
 
+/// What the panel of a window shows while it shows no conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Side {
+    #[default]
+    List,
+    /// The form that starts an agent.
+    New,
+    /// The conversations that ended.
+    Earlier,
+}
+
+/// What the open menu is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum MenuOf {
+    /// The selected agent.
+    Agent,
+    Panel,
+    /// The two fields of the form: it stands under its field, as wide as it.
+    Profiles,
+    Folders,
+    /// The selected earlier conversation, all of them, and the one that is read.
+    Kept,
+    Shelf,
+    Past,
+}
+
+impl MenuOf {
+    pub(super) fn of_field(self) -> bool {
+        matches!(self, MenuOf::Profiles | MenuOf::Folders)
+    }
+
+    /// What a screen reader says for it.
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            MenuOf::Agent => "What you can do with the agent",
+            MenuOf::Panel => "What you can do here",
+            MenuOf::Profiles => "The agents that can start",
+            MenuOf::Folders => "The folders to work in",
+            MenuOf::Kept | MenuOf::Past => "What you can do with the conversation",
+            MenuOf::Shelf => "What you can do with all of them",
+        }
+    }
+}
+
+/// The open menu, and its place in the panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Menu {
+    pub x: u32,
+    pub y: u32,
+    pub of: MenuOf,
+}
+
 /// A question over the panel, and what it is about: it goes when that is not so any more.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Open {
@@ -44,14 +96,16 @@ pub(super) enum Open {
         session: String,
         limit: RowLimit,
     },
-}
-
-impl Open {
-    pub(super) fn session(&self) -> &str {
-        match self {
-            Open::End { session, .. } | Open::Raise { session, .. } => session,
-        }
-    }
+    /// A saved conversation is deleted, and what the question says of it.
+    Forget {
+        session: String,
+        says: String,
+    },
+    /// All saved conversations are, or those of the open project: how many each is.
+    ForgetAll {
+        all: u32,
+        here: u32,
+    },
 }
 
 /// What a panel was made from, beside what the user did in it.
@@ -83,8 +137,9 @@ pub(super) struct View {
     reveal: bool,
     /// The user did something in it.
     pub dirty: bool,
+    pub side: Side,
     pub dialog: Option<Open>,
-    pub menu: Option<(u32, u32)>,
+    pub menu: Option<Menu>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
     own: Vec<(u64, Obj<AgentLine>)>,
@@ -108,6 +163,7 @@ impl View {
             select: true,
             reveal: true,
             dirty: true,
+            side: Side::List,
             dialog: None,
             menu: None,
             items: Vec::new(),
@@ -130,6 +186,15 @@ impl View {
     pub(super) fn choose(&mut self, pick: Pick) {
         self.picks.insert(self.root.clone(), pick);
         (self.select, self.reveal, self.dirty) = (true, true, true);
+    }
+
+    /// The panel shows SIDE from now on, with nothing over it.
+    pub(super) fn turn_to(&mut self, side: Side) {
+        if self.side != side {
+            (self.dialog, self.menu) = (None, None);
+            (self.side, self.select, self.reveal) = (side, true, true);
+        }
+        self.dirty = true;
     }
 
     /// What the line of the object IT is.
@@ -281,11 +346,24 @@ pub(super) fn blank_act() -> MenuLine {
     MenuLine {
         words: String::new(),
         command: String::new(),
+        sign: String::new(),
+        number: 0,
+        more: String::new(),
+    }
+}
+
+/// A row of a menu: its command, and its words.
+pub(super) fn act_line((command, words): (&str, &str)) -> MenuLine {
+    MenuLine {
+        words: words.to_owned(),
+        command: command.to_owned(),
+        ..blank_act()
     }
 }
 
 fn blank_page() -> Page {
     Page {
+        side: Keep(Side::List),
         counts: String::new(),
         counts_narrow: String::new(),
         empty: false,
@@ -345,10 +423,10 @@ pub(super) fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> 
     (0..).zip(models).collect()
 }
 
-/// A stable number for a line: it keeps its object while it is in the list.
-fn number(pick: &Pick) -> u64 {
+/// A stable number for the line OF: it keeps its object while it is in the list.
+pub(super) fn number(of: &impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
-    pick.hash(&mut h);
+    of.hash(&mut h);
     h.finish()
 }
 
@@ -383,14 +461,19 @@ impl Team {
 
     /// Whether the question OPEN is still one.
     fn still(&self, open: &Open) -> bool {
-        let row = self.feed.as_ref().and_then(|f| f.row(open.session()));
-        row.is_some_and(|row| match open {
-            Open::End { .. } => !matches!(row.life, RowLife::Ended { .. }),
-            Open::Raise { limit, .. } => {
-                let now = limit_of(row).filter(|l| !self.is_raised(l));
+        let row = |session: &str| self.feed.as_ref().and_then(|f| f.row(session));
+        match open {
+            Open::End { session, .. } => {
+                row(session).is_some_and(|r| !matches!(r.life, RowLife::Ended { .. }))
+            }
+            Open::Raise { session, limit } => {
+                let now = row(session).and_then(limit_of);
+                let now = now.filter(|l| !self.is_raised(l));
                 now.is_some_and(|l| l.card == limit.card && l.limit == limit.limit)
             }
-        })
+            // the hub looks at the number again
+            Open::Forget { .. } | Open::ForgetAll { .. } => true,
+        }
     }
 }
 
@@ -405,17 +488,24 @@ impl App {
                 core
             }
         };
-        let talk = self.bind_dock(os);
-        list::install(self.docs.documents(), os, core, &talk);
+        let parts = list::Parts {
+            panel: core,
+            talk: self.bind_dock(os),
+            start: self.bind_start(os),
+            shelf: self.bind_shelf(os),
+        };
+        list::install(self.docs.documents(), os, &parts);
     }
 
     /// Window OS is gone: its models say nothing any more.
     pub(crate) fn unbind_agents(&mut self, os: u64) {
         self.close_talks(os);
+        self.unbind_start(os);
+        self.unbind_shelf(os);
         let Some(mut v) = self.team.views.remove(&os) else {
             return;
         };
-        self.write_agent_lists(&mut v, Vec::new(), None);
+        self.write_agent_lists(os, &mut v, Vec::new(), None);
         let core = v.core;
         self.engine.write(tafl::Origin::Model, |w| {
             core.page.update(w, |m| *m = blank_page());
@@ -425,6 +515,7 @@ impl App {
 
     /// The documents were made again: each panel is installed in the new ones.
     pub(crate) fn agents_again(&mut self) {
+        self.starts_again();
         let windows: Vec<u64> = self.team.views.keys().copied().collect();
         for os in windows {
             if let Some(v) = self.team.views.get_mut(&os) {
@@ -481,8 +572,11 @@ impl App {
         for os in windows {
             if let Some(mut v) = self.team.views.remove(&os) {
                 let other = self.sync_agents_of(os, &mut v, after, &mut lines);
+                let side = v.drawn.shown.then_some(v.side);
                 self.team.views.insert(os, v);
-                if other {
+                let start = self.sync_start(os, side == Some(Side::New));
+                let shelf = self.sync_shelf(os, side == Some(Side::Earlier));
+                if other || start || shelf {
                     let drawn = self.dirty(os);
                     if drawn.redraws() {
                         changed = drawn;
@@ -516,7 +610,7 @@ impl App {
         if v.root != root {
             v.root = root;
             (v.at, v.select, v.reveal, v.dirty) = (0, true, true, true);
-            (v.dialog, v.menu) = (None, None);
+            (v.dialog, v.menu, v.side) = (None, None, Side::List);
         }
         if !v.select {
             let docs = self.docs.docs();
@@ -550,7 +644,7 @@ impl App {
             let had = v.dialog.take().is_some();
             v.menu = v.menu.filter(|_| !away);
             if had {
-                self.agents_home(os);
+                self.agents_home_of(os, v.side);
             }
         }
         let items = v.items_of(&lines, lines.len() > after);
@@ -560,7 +654,7 @@ impl App {
         // the card that had the keys is another one now, or none: the keys leave it, so no key answers the next one
         let key = |p: &Page| p.ask.0.as_ref().map(|c| c.key.clone());
         if stamp.ask_keys && key(&page) != key(&v.drawn) {
-            self.agents_home(os);
+            self.agents_home_of(os, v.side);
             (stamp.ask_keys, page.ask_keys) = (false, false);
         }
         let now = self.agents_now();
@@ -583,7 +677,7 @@ impl App {
             models.push((number(pick), model));
         }
         v.items = items.into_iter().map(|(p, _)| p).collect();
-        self.write_agent_lists(v, models, line.filter(|_| !away));
+        self.write_agent_lists(os, v, models, line.filter(|_| !away));
         if std::mem::take(&mut v.select)
             && let Some(o) = v.picked()
         {
@@ -604,9 +698,30 @@ impl App {
         true
     }
 
-    /// The lists of V: MODELS are the lines, and LINE is the selected agent.
+    /// The rows of the menu OF in window OS (none: it is closed). LINE is the selected agent.
+    pub(super) fn menu_lines(
+        &mut self,
+        os: u64,
+        of: Option<MenuOf>,
+        line: Option<&Line>,
+    ) -> Vec<MenuLine> {
+        match of {
+            None | Some(MenuOf::Agent) => {
+                let reads = line.is_some_and(|l| self.talk_is_open(&l.row.id));
+                let acts = line.map(|l| rows::menu(&l.row, &l.state, reads));
+                let acts = acts.unwrap_or_default().into_iter();
+                acts.map(|a| act_line(a.command())).collect()
+            }
+            Some(MenuOf::Panel) => vec![act_line(("agent.earlier", "Earlier conversations"))],
+            Some(of) if of.of_field() => self.team.starts.options(of),
+            Some(of) => self.shelf_menu(os, of),
+        }
+    }
+
+    /// The lists of V in window OS: MODELS are the lines, and LINE is the selected agent.
     fn write_agent_lists(
         &mut self,
+        os: u64,
         v: &mut View,
         models: Vec<(u64, AgentLine)>,
         line: Option<&Line>,
@@ -622,15 +737,9 @@ impl App {
             words: a.words,
             command: a.command.to_owned(),
         });
-        let reads = line.is_some_and(|l| self.talk_is_open(&l.row.id));
-        let acts = line.map(|l| rows::menu(&l.row, &l.state, reads));
-        let acts = acts.unwrap_or_default().into_iter().map(|a| {
-            let (command, words) = a.command();
-            MenuLine {
-                words: words.to_owned(),
-                command: command.to_owned(),
-            }
-        });
+        let code: Vec<CodeLine> = code.collect();
+        let choices: Vec<Choice> = choices.collect();
+        let acts = self.menu_lines(os, v.menu.map(|m| m.of), line);
         let (code, choices, acts) = (numbered(code), numbered(choices), numbered(acts));
         let (e, spare, core) = (&mut self.engine, &mut self.team.spare, v.core);
         write_list(
@@ -688,6 +797,7 @@ impl App {
         let team = &self.team;
         let needs = lines.iter().filter(|l| l.group == Group::NeedYou).count();
         let mut page = Page {
+            side: Keep(v.side),
             shown: now.shown,
             badge: if needs == 0 || now.away {
                 String::new()
@@ -697,7 +807,8 @@ impl App {
             ..blank_page()
         };
         if now.away {
-            page.away = match team.lost.filter(|_| !lines.is_empty()) {
+            let lists = v.side == Side::List && !lines.is_empty();
+            page.away = match team.lost.filter(|_| lists) {
                 Some(at) => format!(
                     "Hub not connected. Agents keep running in the hub's jobs; this list is from {}.",
                     rows::clock(at)
@@ -720,7 +831,27 @@ impl App {
             };
             page.others = format!("{name}: {}{more}", need(u64::from(o.needs_you)));
         }
-        let Some(line) = line else {
+        page.menu = Keep(v.menu);
+        page.low = v.side == Side::List && v.items_of(lines, now.after < lines.len()).len() > 1;
+        page.dialog = Keep(v.dialog.as_ref().and_then(|open| {
+            Some(match open {
+                Open::End { items, .. } => ask::Dialog::End {
+                    name: line?.row.name.clone(),
+                    items: items.clone(),
+                },
+                Open::Raise { limit, .. } => {
+                    let (says, yes) = rows::raise_words(limit);
+                    ask::Dialog::Raise { says, yes }
+                }
+                Open::Forget { says, .. } => ask::Dialog::Forget { says: says.clone() },
+                Open::ForgetAll { all, here } => {
+                    let (says, here, all) = earlier::all_words(*all, *here);
+                    ask::Dialog::ForgetAll { says, here, all }
+                }
+            })
+        }));
+        // the rest is about the selected agent, which no other side has
+        let Some(line) = line.filter(|_| v.side == Side::List) else {
             return page;
         };
         let (row, state) = (&line.row, &line.state);
@@ -741,20 +872,9 @@ impl App {
         if let Some((_, words)) = team.gone.get(&row.id) {
             page.gone.clone_from(words);
         }
-        page.again = !matches!(state, RowState::Closed(_))
+        // an ended one starts again from its menu, or from its conversation
+        page.again = !matches!(state, RowState::Closed(_) | RowState::Ended(_))
             && rows::acts(row, state).contains(&rows::Act::StartAgain);
-        page.dialog = Keep(v.dialog.as_ref().map(|open| match open {
-            Open::End { items, .. } => ask::Dialog::End {
-                name: row.name.clone(),
-                items: items.clone(),
-            },
-            Open::Raise { limit, .. } => {
-                let (says, yes) = rows::raise_words(limit);
-                ask::Dialog::Raise { says, yes }
-            }
-        }));
-        page.low = v.items_of(lines, now.after < lines.len()).len() > 1;
-        page.menu = Keep(v.menu);
         page
     }
 

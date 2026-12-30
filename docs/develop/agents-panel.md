@@ -144,11 +144,14 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 | `rows.rs` | Pure: the state of a row, its words, dot, group, menu, notes, and the words of a question |
 | `view.rs` | `View`: what one window selected and opened, and the models that its documents draw |
 | `list.rs`, `ask.rs` | The layout: the list, the strip, the drawer; the card and the dialogs |
+| `start.rs` | `Starts`: the form of each window, the agents that can start, the start that runs for a project |
+| `earlier.rs` | `Shelves`: the page of earlier conversations of each window: its search, its lines, go on and delete |
 | `act.rs` | The commands, the keys and the clicks |
 | `talks.rs` | Pure: the blocks of one conversation that a view holds, the pages it asks for, and the news of the hub |
 | `words.rs`, `steps.rs` | Pure: the Markdown of a text as words with styles; a block as the lines that are drawn |
 | `talk.rs` | The layout of a conversation: its head, its lines, the queue line and the message field |
 | `chat.rs` | `Chats`: the open conversations by place, their scroll, their fields and what is opened in them |
+| `select.rs` | The text that is selected in a conversation: the pointer, the keys and the copy |
 | `drafts.rs` | `Drafts`: the text of the message fields and the message that is on its way |
 
 **The rows.** The UI thread is the one writer of `Feed`. The bus says which agents changed; one question at a time goes to
@@ -181,6 +184,29 @@ the journal of any other unsaved text, and two windows write in the same text. I
 the journals of files, so no list of unsaved files names it. When the agent's row goes, the draft is closed, its journal
 ends and a notice offers its text.
 
+**What the panel shows** is `View::side`: the list, the form or the earlier conversations. A conversation that is read is over
+all three, and "back" goes to the one it came from.
+
+**An agent is started once.** The request id is made from the project, the profile, the folder, the version of the draft and the
+text, so the same form gives the same id, in any window and after a lost connection. One start runs for a project at a time.
+The draft of a form is kept as `agents-draft/new/…`, one for each project. Its text goes at the hub's yes.
+
+**The conversation that opens by itself** (`Team::expect`): a window that started an agent, or went on with a conversation,
+waits for its row. The next command of the user, or keys that went to another part, end the wait.
+
+**Keys before the field is there.** A command sends the keys to a message field whose draft is still read. What is typed
+meanwhile is kept in the order of the keys (`Draft::early`), goes into the text when it is there, and a send that was pressed
+goes last. No key is dropped and none goes to a file.
+
+**Earlier conversations** come from two questions: `agents/conversation/list` (drgnx's own) and `agents/history/search` (those
+of Claude Code and Codex). The hub leaves the sessions that drgnx ran out of the second one, so none is there twice. The methods
+are the user's: an agent's call is refused. A delete sends the number that the question named, and the hub refuses it when the
+number is another one now.
+
+**The guide's pages** (`app/src/guide.rs`) are the files of `docs/guide`, which the build takes in. A page has a tab of its own
+(`Ref::Buffer` with the id `guide:NAME`), so the tab comes back after a restart. Its document is read only with the reason
+`ReadOnlyWhy::Guide`. A page of an agent names the headings that the links go to, and a test looks for them.
+
 **A message is sent once.** Its request id is made from the session, the version of the draft and the text. When the
 connection ends before the answer, the message is `unsure`: it is sent again with the same id on the next connection, and
 the hub takes an id once. The text goes out of the field only at the hub's yes, and what was written after it stays.
@@ -204,9 +230,13 @@ which one thing runs).
 The scenes of a conversation are in `app/src/scene/agents_talk.rs`: `talk`, `newer` (an old part, with text that came),
 `talkask` and `talktwo` (one and two questions), `failed`, `talkaway` (the hub is away), `past` (ended), `early` (an earlier
 page is on its way), `back` (a private file and a step back), `inside` (opened steps), `unread` (it cannot be read),
-`talkmenu`, `talkthin` (the narrowest dock), `tab` and `tabask`.
+`talkmenu`, `talkthin` (the narrowest dock), `tab`, `tabask` and `marked` (selected text).
+
+The scenes of the form and of the earlier conversations are in `app/src/scene/agents_new.rs`: `new`, `newmissing` (the agent is not
+installed), `newfailed` (the start failed), `newpick` (the list of agents), `earlier`, `earliermenu`, `earlierone` and
+`earlierall` (the two questions), `earlierfound` (a search), `earliernone` (nothing is found), `earliermany` (a long list, with a long
+title and one with no agent), `earlierread` (one of them is read) and `panelmenu`.
 
 ### Not there yet
 
-A new agent, the list of saved conversations, files that wait for a review, and marks of agents in other views. The text of a
-conversation cannot be selected.
+Files that wait for a review, marks of agents in other views, and an attachment in a message (see "Limits").

@@ -54,7 +54,7 @@ pub use layout::{Anchor, Heights, Hit, LpRect, Placed};
 pub use link::{LinkLine, Site};
 pub use markup::{Markup, Subject, override_file};
 pub use menu::Menu;
-pub use picked::Spot;
+pub use picked::{Spot, step_in};
 pub use present::{Commands, Present};
 pub use scroll::Wheel;
 pub use skuggsja::highlight::{HighlightOff, Told};

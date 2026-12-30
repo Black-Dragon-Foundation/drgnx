@@ -293,6 +293,8 @@ pub struct App {
     pub(crate) past: crate::history::view::Pasts,
     /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
     pub(crate) team: crate::agents::Team,
+    /// The pages of the guide that tabs show (`app::guide`).
+    pub(crate) guides: crate::guide::Guides,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -586,6 +588,7 @@ impl App {
             forgets: Default::default(),
             past: Default::default(),
             team: Default::default(),
+            guides: Default::default(),
         };
         app.check_recent();
         Ok(app)

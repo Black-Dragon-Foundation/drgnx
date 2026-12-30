@@ -77,6 +77,29 @@ pub(crate) fn end_of(piece: &Piece, words: &str) -> usize {
     piece.at + end
 }
 
+/// The place in TEXT one letter after byte AT, or before it (BACK); WORD: one word, with the blanks before it. None at the end
+/// of the text.
+pub fn step_in(text: &str, at: usize, back: bool, word: bool) -> Option<usize> {
+    let (before, after) = text.split_at_checked(at)?;
+    let rest = if back { before } else { after };
+    let mut words = rest.split_word_bounds();
+    let mut letters = rest.graphemes(true);
+    let blank = |w: &&str| w.trim().is_empty();
+    let mut n = 0;
+    while let Some(piece) = match (word, back) {
+        (true, true) => words.next_back(),
+        (true, false) => words.next(),
+        (false, true) => letters.next_back(),
+        (false, false) => letters.next(),
+    } {
+        n += piece.len();
+        if !word || !blank(&piece) {
+            break;
+        }
+    }
+    (n > 0).then(|| if back { at - n } else { at + n })
+}
+
 impl Documents {
     /// The texts of list LIST that can be selected and are in its view, from the top down, each with its row.
     fn words_in_view(&self, list: BlockId) -> Vec<(BlockId, Key, usize)> {

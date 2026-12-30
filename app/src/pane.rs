@@ -150,6 +150,8 @@ enum Shows {
 struct Tab {
     /// The file it shows; none for a tab of another kind.
     path: Option<PathBuf>,
+    /// The page of the guide it shows, when it is a tab of one.
+    guide: Option<&'static crate::guide::Page>,
     model: Obj<Source>,
     /// The tab's own view of the document: its scroll and cursors.
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
@@ -1386,6 +1388,14 @@ impl App {
                 Some(Ref::Session { id: session }) => {
                     self.bind_talk(id, os, &source_name(id), session);
                 }
+                Some(Ref::Buffer { id: buffer, .. }) => {
+                    self.bind_tab(id, os, None);
+                    let page = crate::guide::page(buffer);
+                    if let Some(t) = self.panes.tabs.get_mut(&id) {
+                        t.guide = page;
+                    }
+                    self.show_tab(id);
+                }
                 _ => self.bind_tab(id, os, path),
             }
         }
@@ -1396,13 +1406,18 @@ impl App {
         self.panes.tabs.get(&tab.0)?.view.get()
     }
 
-    /// The document of the file of tab TAB, once it is ready.
+    /// The page of the guide that tab TAB shows.
+    pub(crate) fn guide_of_tab(&self, tab: TabId) -> Option<&'static crate::guide::Page> {
+        self.panes.tabs.get(&tab.0)?.guide
+    }
+
+    /// The document of the file of tab TAB, once it is ready, or of its page of the guide.
     pub(crate) fn doc_of_tab(&self, tab: TabId) -> Option<DocId> {
-        match self
-            .panes
-            .files
-            .get(self.panes.tabs.get(&tab.0)?.path.as_ref()?)?
-        {
+        let t = self.panes.tabs.get(&tab.0)?;
+        if let Some(page) = t.guide {
+            return self.guide_text(page);
+        }
+        match self.panes.files.get(t.path.as_ref()?)? {
             File {
                 shows: Shows::Text(doc),
                 ..
@@ -1498,6 +1513,12 @@ impl App {
         self.panes.spare.push((t.model, t.rows));
         self.abandon_reads(|r| r.tab == Some(id));
         self.release(t.path);
+        if let Some(page) = t.guide {
+            let mut left = self.panes.tabs.values().filter_map(|t| t.guide);
+            if !left.any(|p| std::ptr::eq(p, page)) {
+                self.end_guide(page);
+            }
+        }
     }
 
     /// The one rule of a file's text and its read: they live together, while a tab of an open window shows the file.
@@ -1678,6 +1699,7 @@ impl App {
                 install(self.docs.documents(), id, model, view.clone(), rows.list);
                 let tab = Tab {
                     path: path.clone(),
+                    guide: None,
                     model,
                     view,
                     os,
@@ -1981,6 +2003,43 @@ impl App {
         }
     }
 
+    /// VIEW has a view of the text DOC, when it has none yet.
+    fn fill_view(&mut self, view: &Rc<Cell<Option<Obj<ViewModel>>>>, doc: DocId) {
+        if view.get().is_some() {
+            return;
+        }
+        let docs = self.docs.documents();
+        match docs.open_view(&mut self.engine, doc) {
+            Ok(v) => {
+                // the cursor starts at the first character: its line has a surface. After a restart it is where the last
+                // typing left it
+                let at = docs
+                    .text_doc(doc, |d| {
+                        let last = d.restored_carets().last()?;
+                        (last.head <= d.buffer().len_chars()).then_some(last.head)
+                    })
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                let me = docs.user_writer();
+                let sel = skjal::Sel {
+                    anchor: at,
+                    head: at,
+                };
+                if let Err(e) = docs.set_cursors(&mut self.engine, v, me, &[sel]) {
+                    tracing::warn!("the cursor of a view was not set: {e}");
+                }
+                if at != 0
+                    && let Some((line, col)) = docs.view_cursor(v)
+                {
+                    docs.goto_line(&mut self.engine, v, line, col);
+                }
+                view.set(Some(v));
+            }
+            Err(e) => tracing::warn!("a view of a file was not opened: {e}"),
+        }
+    }
+
     /// Tab ID's place says what its file is now.
     pub(crate) fn show_tab(&mut self, id: u64) {
         let Some(t) = self.panes.tabs.get(&id) else {
@@ -1988,9 +2047,17 @@ impl App {
         };
         let (model, view) = (t.model, t.view.clone());
         let compares = t.compare.as_ref().is_some_and(|c| c.shown);
+        let guide = t.guide;
         let file = t.path.as_ref().map(|p| self.panes.files.get(p));
         let (status, sentence) = match file {
-            None => (FAILED, NOT_A_FILE.to_owned()),
+            None => match guide {
+                Some(page) => {
+                    let doc = self.guide_doc(page);
+                    self.fill_view(&view, doc);
+                    (READY, String::new())
+                }
+                None => (FAILED, NOT_A_FILE.to_owned()),
+            },
             Some(
                 None
                 | Some(File {
@@ -2013,38 +2080,7 @@ impl App {
                 ..
             })) => {
                 let doc = *doc;
-                if view.get().is_none() {
-                    let docs = self.docs.documents();
-                    match docs.open_view(&mut self.engine, doc) {
-                        Ok(v) => {
-                            // the cursor starts at the first character: its line has a surface. After a restart it is
-                            // where the last typing left it
-                            let at = docs
-                                .text_doc(doc, |d| {
-                                    let last = d.restored_carets().last()?;
-                                    (last.head <= d.buffer().len_chars()).then_some(last.head)
-                                })
-                                .ok()
-                                .flatten()
-                                .unwrap_or(0);
-                            let me = docs.user_writer();
-                            let sel = skjal::Sel {
-                                anchor: at,
-                                head: at,
-                            };
-                            if let Err(e) = docs.set_cursors(&mut self.engine, v, me, &[sel]) {
-                                tracing::warn!("the cursor of a view was not set: {e}");
-                            }
-                            if at != 0
-                                && let Some((line, col)) = docs.view_cursor(v)
-                            {
-                                docs.goto_line(&mut self.engine, v, line, col);
-                            }
-                            view.set(Some(v));
-                        }
-                        Err(e) => tracing::warn!("a view of a file was not opened: {e}"),
-                    }
-                }
+                self.fill_view(&view, doc);
                 (READY, String::new())
             }
         };

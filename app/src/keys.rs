@@ -247,6 +247,7 @@ impl App {
         if self.paste.is_some() {
             return Ok(out);
         }
+        self.run_early(b);
         let mut waiting = std::mem::take(&mut self.keys_in).into_iter();
         while let Some((os, input)) = waiting.next() {
             match &input {
@@ -360,7 +361,7 @@ impl App {
     }
 
     /// EV is the one key of `edit.copy`, as it is over the text of a file.
-    fn copies(&self, ev: KeyEvent) -> bool {
+    pub(crate) fn copies(&self, ev: KeyEvent) -> bool {
         let cx = KeyContext::new().with_flag("fileView", true);
         let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
         matches!(at, Resolution::Command(id) if id == "edit.copy")
@@ -523,6 +524,11 @@ impl App {
     pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
         if matches!(text, TextEv::Commit(_)) && self.in_strip(os) {
             self.leave_strip(os);
+        }
+        if let TextEv::Commit(t) = &text
+            && self.early_text(b, os, t)
+        {
+            return self.all_dirty();
         }
         if let Some(view) = self.docs.docs().keys_view(os) {
             self.hush(os);

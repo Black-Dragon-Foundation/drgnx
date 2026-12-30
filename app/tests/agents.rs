@@ -126,7 +126,7 @@ impl<'b> Bench<'b> {
         self.version += 1;
         self.stub.answer(
             "agents/rows",
-            json!({"instance": "i1", "version": self.version, "rows": rows, "others": others}),
+            json!({"instance": "i1", "version": self.version, "project": "7", "rows": rows, "others": others}),
         );
     }
 

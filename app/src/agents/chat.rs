@@ -15,7 +15,7 @@ use std::sync::Arc;
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Named};
 use mynd::view::ViewModel;
-use mynd::{Anchor, Obj};
+use mynd::{Anchor, Obj, Spot};
 use runstav::methods::agent_rows::{AgentRow, RowHold, RowLife};
 use runstav::methods::agent_talk::{AgentTalk, BlockBody, Inside, Talk as WireTalk};
 use runstav::methods::agents::{ToolOutput, Transcript};
@@ -25,12 +25,14 @@ use skra::DocId;
 use smidja::{How, OpenOpts, Origin, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine};
 
+use super::earlier::Past;
 use super::list::{self, MenuLine};
 use super::rows::{self, RowState};
+use super::select::Said;
 use super::steps::{self, Content, Within};
 use super::talk::{self, Bare, Core, Look, Next, Send, TalkLine, TalkPage, Who};
 use super::talks::{Ask, Known, PAGE, Page, Talk, Want};
-use super::view::{Pick, blank_act, numbered, write_list};
+use super::view::{Pick, Side, act_line, blank_act, numbered, write_list};
 use super::{Got, Told, drafts};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
@@ -122,6 +124,8 @@ pub(super) struct Chat {
     pub core: Core,
     /// The session of a tab; and of a panel, the one whose conversation has the whole of it.
     session: Option<String>,
+    /// An earlier conversation in a panel: one that no agent of the list has.
+    past: Option<Past>,
     /// The tab is the one that its group shows.
     shown: bool,
     talk: Option<Talk>,
@@ -130,6 +134,8 @@ pub(super) struct Chat {
     /// The connection that it was asked for on.
     asked_on: Option<u64>,
     own: Vec<(u64, Obj<TalkLine>)>,
+    /// What each line of `own` shows.
+    looks: Vec<Look>,
     acts: Vec<(u64, Obj<MenuLine>)>,
     lines_of: Option<LinesOf>,
     opened: BTreeMap<u64, Within>,
@@ -204,6 +210,7 @@ fn blank_page() -> TalkPage {
         send: Keep(Send::default()),
         unsure: false,
         foot: String::new(),
+        go_on: false,
         asks: String::new(),
         menu: false,
     }
@@ -226,6 +233,40 @@ impl Chats {
         self.all.get(&place)
     }
 
+    /// The place whose field is to be in VIEW.
+    pub(super) fn place_of_field(&self, view: &Rc<Cell<Option<Obj<ViewModel>>>>) -> Option<Place> {
+        let mut all = self.all.iter();
+        let (place, _) = all.find(|(_, c)| Rc::ptr_eq(&c.core.field, view))?;
+        Some(*place)
+    }
+
+    /// The conversation that the panel of window OS reads when no agent of its list has it.
+    pub(super) fn past_in(&self, os: u64) -> Option<&Past> {
+        self.get(Place::Dock(os))?.past.as_ref()
+    }
+
+    /// The panel of window OS reads PAST from now on.
+    pub(super) fn read_past(&mut self, os: u64, past: Past) {
+        if let Some(c) = self.all.get_mut(&Place::Dock(os)) {
+            c.past = Some(past);
+        }
+    }
+
+    /// It reads none any more.
+    pub(super) fn drop_past(&mut self, os: u64) {
+        if let Some(c) = self.all.get_mut(&Place::Dock(os))
+            && c.past.take().is_some()
+        {
+            c.session = None;
+        }
+    }
+
+    /// The place whose lines have the group GROUP.
+    pub(super) fn place_of(&self, group: &str) -> Option<Place> {
+        let mut all = self.all.keys();
+        all.find(|p| talk::talk(&p.name()) == group).copied()
+    }
+
     /// Whether the conversation has the whole panel of window OS.
     pub(super) fn reads(&self, os: u64) -> bool {
         self.get(Place::Dock(os)).is_some_and(|c| c.drawn.open)
@@ -244,11 +285,13 @@ impl Chat {
             os,
             core,
             session: None,
+            past: None,
             shown: false,
             talk: None,
             holder: String::new(),
             asked_on: None,
             own: Vec::new(),
+            looks: Vec::new(),
             acts: Vec::new(),
             lines_of: None,
             opened: BTreeMap::new(),
@@ -265,6 +308,21 @@ impl Chat {
             drawn: blank_page(),
             title: String::new(),
         }
+    }
+
+    /// The texts of its lines that the user can select, from the top down.
+    pub(super) fn words(&self) -> Vec<Said> {
+        let lines = self.own.iter().zip(&self.looks);
+        let texts = lines.flat_map(|((_, o), look)| {
+            let (row, lead) = (o.key(), talk::lead(look));
+            let texts = talk::texts(look).into_iter().enumerate();
+            texts.map(move |(part, text)| Said {
+                at: Spot { row, part, at: 0 },
+                lead: lead.clone(),
+                text,
+            })
+        });
+        texts.collect()
     }
 
     /// The session that it shows now.
@@ -423,7 +481,7 @@ impl App {
             self.set_field(&mut c, None);
             c.places.clear();
             if matches!(place, Place::Dock(_)) {
-                c.session = None;
+                (c.session, c.past) = (None, None);
             }
             self.team.chats.all.insert(place, c);
         }
@@ -535,6 +593,12 @@ impl App {
             Place::Tab(_) => c.session.clone().filter(|_| c.shown),
             Place::Dock(os) => {
                 let v = self.team.views.get(&os).filter(|_| self.agents_shown(os))?;
+                if let Some(p) = &c.past {
+                    return Some(p.kept.saved.session());
+                }
+                if v.side != Side::List {
+                    return None;
+                }
                 let Some(Pick::Agent(id)) = v.pick() else {
                     return None;
                 };
@@ -787,6 +851,7 @@ impl App {
     }
 
     fn write_talk(&mut self, c: &mut Chat, lines: Vec<steps::Line>) {
+        c.looks = lines.iter().map(|(_, look, _)| look.clone()).collect();
         let models = lines.into_iter().map(|(number, look, gap)| {
             let look = Keep(look);
             (number, TalkLine { look, gap })
@@ -802,13 +867,7 @@ impl App {
     }
 
     fn write_acts(&mut self, c: &mut Chat, acts: Vec<rows::Act>) {
-        let acts = acts.into_iter().map(|a| {
-            let (command, words) = a.command();
-            MenuLine {
-                words: words.to_owned(),
-                command: command.to_owned(),
-            }
-        });
+        let acts = acts.into_iter().map(|a| act_line(a.command()));
         write_list(
             &mut self.engine,
             c.core.menu,
@@ -862,15 +921,33 @@ impl App {
         let away = self.agents_away();
         page.open = open;
         let known = self.team.feed.as_ref().is_some_and(|f| f.read());
+        let row = row.filter(|_| c.past.is_none());
         let Some(row) = row else {
-            page.who = Keep(Who {
-                name: "Conversation".to_owned(),
-                ..Who::default()
+            page.who = Keep(match &c.past {
+                Some(Past { kept, when }) => Who {
+                    sign: kept.sign.clone(),
+                    number: kept.number,
+                    // of one that nobody knows the agent of, its first words
+                    name: match kept.name.as_str() {
+                        "" => kept.title.clone(),
+                        name => name.to_owned(),
+                    },
+                    task: when.clone(),
+                    past: true,
+                    ..Who::default()
+                },
+                None => Who {
+                    past: true,
+                    name: "Conversation".to_owned(),
+                    ..Who::default()
+                },
             });
             page.bare = Keep(bare(talk));
             page.newer = newer(talk);
-            if known && !away {
-                page.foot = ENDED.to_owned();
+            if away {
+                page.away = "Hub not connected. You see what was read before.".to_owned();
+            } else if known {
+                (page.foot, page.go_on) = (ENDED.to_owned(), true);
             }
             return page;
         };
@@ -895,6 +972,7 @@ impl App {
                 name: row.name.clone(),
                 task,
                 state: rows::sentence(&state, None),
+                past: false,
             });
             page.bare = Keep(bare(talk));
             page.newer = newer(talk);
@@ -913,7 +991,7 @@ impl App {
                 );
             }
             if matches!(state, RowState::Ended(_)) {
-                page.foot = ENDED.to_owned();
+                (page.foot, page.go_on) = (ENDED.to_owned(), !away);
             }
         }
         if matches!(place, Place::Tab(_)) {
@@ -933,7 +1011,7 @@ impl App {
 
     /// PAGE with the field of C: a view of the draft for the agent ROW, when it takes a message.
     fn sync_field(&mut self, c: &mut Chat, mut page: TalkPage, row: Option<&AgentRow>) -> TalkPage {
-        let row = row.filter(|r| c.talk.is_some() && drafts::takes_text(r));
+        let row = row.filter(|r| c.talk.is_some() && c.past.is_none() && drafts::takes_text(r));
         let Some(row) = row else {
             self.set_field(c, None);
             return page;
@@ -1073,7 +1151,7 @@ impl App {
     /// Whether VIEW is the field of a message to an agent, which is no file.
     pub(crate) fn is_field(&self, view: Obj<ViewModel>) -> bool {
         let mut all = self.team.chats.all.values();
-        all.any(|c| c.core.field.get() == Some(view))
+        all.any(|c| c.core.field.get() == Some(view)) || self.team.starts.has_field(view)
     }
 
     /// The keys of window OS go to the conversation in tab TAB.
@@ -1103,7 +1181,28 @@ impl App {
         if self.team.chats.reads(os) {
             self.keys_to_chat(Place::Dock(os));
         } else {
-            self.docs.documents().want_list(os, &list::panel(os));
+            let side = self.team.views.get(&os).map(|v| v.side);
+            self.keys_to_side(os, side.unwrap_or_default());
+        }
+    }
+
+    /// [`App::agents_home`] while the view of window OS, which shows SIDE, is being written.
+    pub(super) fn agents_home_of(&mut self, os: u64, side: Side) {
+        if self.team.chats.reads(os) {
+            self.keys_to_chat(Place::Dock(os));
+        } else {
+            self.keys_to_side(os, side);
+        }
+    }
+
+    fn keys_to_side(&mut self, os: u64, side: Side) {
+        match side {
+            Side::List => self.docs.documents().want_list(os, &list::panel(os)),
+            Side::New => self.keys_to_start(os),
+            Side::Earlier => {
+                let group = super::earlier::group(os);
+                self.docs.documents().want_list(os, &group);
+            }
         }
     }
 
@@ -1324,11 +1423,13 @@ impl App {
     }
 
     /// The conversation of SESSION has the whole panel of window OS, and its field has the keys.
-    fn open_talk(&mut self, os: u64, session: &str) {
+    pub(super) fn open_talk(&mut self, os: u64, session: &str) {
         let place = Place::Dock(os);
         let Some(c) = self.team.chats.all.get_mut(&place) else {
             return;
         };
+        // the one that was read before it goes
+        c.past.take_if(|p| p.kept.saved.session() != session);
         if c.session.as_deref() != Some(session) {
             c.session = Some(session.to_owned());
             let stand = c.places.get(session).copied();
@@ -1350,18 +1451,19 @@ impl App {
         self.keys_to_chat(place);
     }
 
-    /// The list of agents is back in the panel of window OS, with the keys.
-    fn close_talk(&mut self, os: u64) {
+    /// The list that the conversation came from is back in the panel of window OS, with the keys.
+    pub(super) fn close_talk(&mut self, os: u64) {
         let Some(c) = self.team.chats.all.get_mut(&Place::Dock(os)) else {
             return;
         };
         c.keep_stand();
-        (c.session, c.restore) = (None, None);
+        (c.session, c.past, c.restore) = (None, None, None);
         // the steps under the list are the last ones
         if let Some(t) = c.talk.as_mut().filter(|t| t.later) {
             t.go_to_end();
         }
-        self.docs.documents().want_list(os, &list::panel(os));
+        let side = self.team.views.get(&os).map(|v| v.side);
+        self.keys_to_side(os, side.unwrap_or_default());
     }
 
     /// The conversation of SESSION in a tab of window OS, or the tab that has it already.
@@ -1495,6 +1597,11 @@ impl App {
         place: Place,
         ev: KeyEvent,
     ) -> Option<Changed> {
+        if !self.team.chats.get(place)?.menu
+            && let Some(did) = self.words_key(os, place, ev)
+        {
+            return Some(did);
+        }
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         let KeyCode::Named(key) = ev.key else {
             return None;
