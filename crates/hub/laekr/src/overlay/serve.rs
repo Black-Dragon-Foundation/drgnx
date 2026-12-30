@@ -126,8 +126,8 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
     // what the key was sent is no proof of what this caller saw: a place must carry its own
     let shared = by == By::Agent && hefill::ledger::may_serve_many(&seat.key);
     let done = match (tool, op) {
-        ("change", "edit") => edit(f, &svc, &seat, &args, shared).await,
-        ("change", "patch") => patch(f, &svc, &seat, &args).await,
+        ("change", "edit") => edit(f, by, &svc, &seat, &args, shared).await,
+        ("change", "patch") => patch(f, by, &svc, &seat, &args).await,
         ("change", "replace") => replace(f, by, &svc, &seat, &args, shared).await,
         ("change", "rename") => rename(f, &svc, &seat, &args, shared).await,
         ("change", "imports") => imports(f, &svc, &seat, &args).await,
@@ -577,6 +577,7 @@ async fn discard(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<Work
 
 async fn edit(
     f: &dyn Host,
+    by: By,
     svc: &Service,
     seat: &Seat,
     args: &Value,
@@ -598,7 +599,7 @@ async fn edit(
             }
         }
     }
-    outcomes(f, svc, seat, changes).await
+    outcomes(f, by, svc, seat, changes).await
 }
 
 /// A place of `replace`, or the `def` of another op, with no hash needs one when its caller's key is shared.
@@ -638,7 +639,12 @@ async fn replace(
             })?;
     }
     let paths: Vec<String> = replace.places.iter().map(|p| p.path.clone()).collect();
-    if let Err(why) = super::door::paths(f, &seat.root, paths).await {
+    if let Err(why) = super::door::paths(f, &seat.root, paths.clone()).await {
+        return Ok(refused(why));
+    }
+    if by == By::Agent
+        && let Err(why) = super::door::records(f, &seat.key, &seat.root, paths).await
+    {
         return Ok(refused(why));
     }
     let seen = f.seen(seat.key.clone()).await?;
@@ -823,6 +829,7 @@ async fn move_item(
 
 async fn patch(
     f: &dyn Host,
+    by: By,
     svc: &Service,
     seat: &Seat,
     args: &Value,
@@ -835,6 +842,11 @@ async fn patch(
     if let Err(why) = super::door::paths(f, &seat.root, patch.paths()).await {
         return Ok(refused(why));
     }
+    if by == By::Agent
+        && let Err(why) = super::door::records(f, &seat.key, &seat.root, patch.paths()).await
+    {
+        return Ok(refused(why));
+    }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     let (out, changes) = svc.overlay_patch(seat, patch).await?;
     if let Some(made) = saman::lock(&seat.made).as_mut() {
@@ -845,6 +857,7 @@ async fn patch(
 
 async fn outcomes(
     f: &dyn Host,
+    by: By,
     svc: &Service,
     seat: &Seat,
     changes: Vec<Change>,
@@ -854,7 +867,12 @@ async fn outcomes(
         .iter()
         .map(|c| super::target_path(&c.at).to_owned())
         .collect();
-    if let Err(why) = super::door::paths(f, &seat.root, paths).await {
+    if let Err(why) = super::door::paths(f, &seat.root, paths.clone()).await {
+        return Ok(refused(why));
+    }
+    if by == By::Agent
+        && let Err(why) = super::door::records(f, &seat.key, &seat.root, paths).await
+    {
         return Ok(refused(why));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
@@ -1054,6 +1072,10 @@ async fn commit_of(
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
     if by == By::Agent {
+        // at the door again: a grant may be gone, or the setting new
+        if let Err(why) = super::door::records(f, &seat.key, &seat.root, files.clone()).await {
+            return Ok((refused(format!("nothing is written: {why}")), false));
+        }
         if let Err(why) = svc.overlay_ready(seat, token, &unsaved).await? {
             return Ok((not_committed(svc, seat, why).await?, false));
         }

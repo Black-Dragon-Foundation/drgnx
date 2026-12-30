@@ -355,6 +355,22 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
         }
         "agents.hook-rules-off" => values.agents_hook_rules_off = de(v)?,
         "agents.hook-exempt" => values.agents_hook_exempt = de(v)?,
+        "agents.record-folders" => {
+            let folders: Vec<String> = de(v)?;
+            let below = |f: &String| {
+                let p = std::path::Path::new(f);
+                !f.is_empty()
+                    && p.components()
+                        .all(|c| matches!(c, std::path::Component::Normal(_)))
+            };
+            if !folders.iter().all(below) {
+                return Err(refused(
+                    "",
+                    "folders below the project, for example \"docs/plans\"",
+                ));
+            }
+            values.agents_record_folders = folders;
+        }
         "agents.hook-search" => {
             let s: String = de(v)?;
             if !["enforce", "relaxed"].contains(&s.as_str()) {
@@ -580,6 +596,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         },
         "agents.hook-rules-off" => json!(values.agents_hook_rules_off),
         "agents.hook-exempt" => json!(values.agents_hook_exempt),
+        "agents.record-folders" => json!(values.agents_record_folders),
         "agents.hook-search" => json!(values.agents_hook_search),
         "agents.local-builds" => json!(values.agents_local_builds),
         "agents.check-command" => json!(values.agents_check_command),
@@ -644,6 +661,8 @@ pub const PER_PROJECT: &[&str] = &[
     "agents.hook-rules-off",
     // a project's own logs and scratch files
     "agents.hook-exempt",
+    // which of a project's folders hold only records
+    "agents.record-folders",
     // a project's choice of the writing style its agents use
     "ai.writing-style",
 ];
@@ -1108,6 +1127,7 @@ mod tests {
                             "agents.hook-rules",
                             "agents.hook-rules-off",
                             "agents.hook-exempt",
+                            "agents.record-folders",
                             "work.integration-branches"
                         ]
                         .contains(&name),
@@ -1125,6 +1145,14 @@ mod tests {
             let s = settings(&r).await;
             let path = |e: runstav::wire::Error| e.path.unwrap();
             let bad = |list| async { s.set_overrides(None, list).await.err().unwrap() };
+            for folder in ["/abs", "../up", ""] {
+                let e = bad(vec![o("agents.record-folders", json!([folder]))]).await;
+                assert!(
+                    e.message.contains("below the project"),
+                    "{folder}: {}",
+                    e.message
+                );
+            }
             let e = bad(vec![
                 o("agents.default", json!("ok")),
                 o("agents.allow-unsandboxed", json!("yes")),

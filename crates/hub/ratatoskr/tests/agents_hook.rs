@@ -1694,7 +1694,7 @@ fn the_hooks_settings_ship_their_defaults() {
 }
 
 /// One hook call through the built binary: INPUT on its stdin, its exit code and what it printed.
-fn hook_call(
+pub(crate) fn hook_call(
     b: &saman::Blocking,
     root: &support::Root,
     proj: &Path,
@@ -1725,7 +1725,10 @@ fn hook_call(
 }
 
 /// A hub whose user settings file holds SETTINGS (TOML), and the project folder the hooks run in.
-fn hub_with(b: &saman::Blocking, settings: &str) -> (support::Root, PathBuf, support::Hub) {
+pub(crate) fn hub_with(
+    b: &saman::Blocking,
+    settings: &str,
+) -> (support::Root, PathBuf, support::Hub) {
     let root = support::Root::new(b);
     let proj = root.dir.path().join("h/proj");
     eitri::fs::create_dir_all(b, &proj).unwrap();

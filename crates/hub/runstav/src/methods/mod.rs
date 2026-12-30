@@ -353,6 +353,7 @@ params! {
     RecordsAdopt(records::AdoptParams),
     RecordsMirrors(Empty),
     RecordsSaved(records::SavedParams),
+    RecordsWriteRefusal(records::WriteRefusalParams),
     RecordsClaim(records::ClaimParams),
     RecordsRelease(records::ClaimParams),
     RecordsEdited(records::EditedParams),

@@ -213,6 +213,66 @@ fn an_edit_of_a_memory_file_becomes_a_record_write() {
 }).unwrap();
 }
 
+// [D] a fake hub
+#[test]
+fn a_write_into_a_folder_of_records_is_refused_as_the_hub_says() {
+    saman::entry(|b| {
+        let s = sandbox(b);
+        let code = repository(b, &s);
+        let plan = code.join("docs/plans/x.md");
+        let refusing = || {
+            serving(&s, &code).answering(
+                "records/write-refusal",
+                json!({"why": "Use `work op=plan_write`."}),
+            )
+        };
+        let bash = |command: &str| {
+            json!({"tool_name": "Bash", "session_id": "s1", "cwd": code,
+                   "tool_input": {"command": command}})
+        };
+        let mut hub = refusing();
+        for (event, input) in [
+            (HookEvent::PreEdit, edit_of(&s, &plan)),
+            (HookEvent::PreBash, bash("echo x > docs/plans/x.md")),
+            (HookEvent::PreBash, bash("echo x | tee docs/plans/x.md")),
+        ] {
+            let d = run(b, &s, &mut hub, event, input).unwrap();
+            assert_eq!(d.rule, "deny-records", "{:?}", d.fired);
+            assert!(d.out.unwrap().contains("work op=plan_write"));
+        }
+        let asked = hub.of("records/write-refusal");
+        assert_eq!(asked.len(), 3, "{:?}", hub.calls);
+        assert_eq!(asked[1]["path"], plan.to_str().unwrap());
+        assert!(
+            asked[0]["actors"]
+                .as_array()
+                .is_some_and(|a| a.contains(&json!("s1"))),
+            "{asked:?}"
+        );
+        // no md file is not asked about; a hub that fails the question refuses nothing
+        let mut hub = refusing();
+        let source = edit_of(&s, &code.join("src/local.rs"));
+        run(b, &s, &mut hub, HookEvent::PreEdit, source).unwrap();
+        run(
+            b,
+            &s,
+            &mut hub,
+            HookEvent::PreBash,
+            bash("echo x > src/local.rs"),
+        )
+        .unwrap();
+        assert!(
+            hub.of("records/write-refusal").is_empty(),
+            "{:?}",
+            hub.calls
+        );
+        let mut hub = serving(&s, &code).failing("records/write-refusal");
+        let d = run(b, &s, &mut hub, HookEvent::PreEdit, edit_of(&s, &plan)).unwrap();
+        assert_ne!(d.rule, "deny-records");
+    })
+    .unwrap();
+}
+
 /// A hub that serves the repository `code` inside the sandbox's project, with the settings the search rules read, and
 /// that says Hrafn holds `src/held.rs` and not `src/local.rs` (git ignores it).
 fn serving(_s: &Sandbox, code: &Path) -> FakeHub {

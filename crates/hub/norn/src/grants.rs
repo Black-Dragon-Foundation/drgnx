@@ -331,10 +331,12 @@ pub enum Access {
     Matrix,
     /// Write tasks under a project, a plan or a task, per operation ([`WRITE_OPS`]; [`create_task_write`]).
     TaskWrite,
+    /// Write md files in the folders that hold only records (`agents.record-folders`), for a project or every project.
+    EditRecords,
 }
 
 impl Access {
-    /// `read`, `edit-user-tasks`, `options` or `matrix`.
+    /// `read`, `edit-user-tasks`, `options`, `matrix`, `task-write` or `edit-records`.
     pub fn as_str(self) -> &'static str {
         match self {
             Access::Read => "read",
@@ -342,6 +344,7 @@ impl Access {
             Access::Options => "options",
             Access::Matrix => "matrix",
             Access::TaskWrite => "task-write",
+            Access::EditRecords => "edit-records",
         }
     }
 
@@ -352,6 +355,7 @@ impl Access {
             "options" => Some(Access::Options),
             "matrix" => Some(Access::Matrix),
             "task-write" => Some(Access::TaskWrite),
+            "edit-records" => Some(Access::EditRecords),
             _ => None,
         }
     }
@@ -374,7 +378,9 @@ fn fits(access: Access, what: &What) -> bool {
 fn who_fits(access: Access, who: &Who) -> bool {
     match who {
         Who::Plan(_) => access == Access::Matrix,
-        Who::Agent(_) | Who::Kind(_) | Who::AnyOutside => access == Access::TaskWrite,
+        Who::Agent(_) | Who::Kind(_) | Who::AnyOutside => {
+            matches!(access, Access::TaskWrite | Access::EditRecords)
+        }
         Who::Session(_) => true,
         Who::Project(_) | Who::Profile(_) => access != Access::Matrix,
     }
@@ -722,6 +728,7 @@ fn create_with(
             Access::TaskWrite => {
                 "a task-write grant opens a project, a plan or a task (and its descendants), never every project"
             }
+            Access::EditRecords => "an edit-records grant opens a project or every project (*)",
         }));
     }
     if !who_fits(access, &who) {
@@ -1046,6 +1053,42 @@ pub fn may_edit_user_task(
                 | What::OptionsGlobal
                 | What::OptionsProject
                 | What::Matrix { .. } => false,
+            }
+    }))
+}
+
+/// Whether one of ACTORS (the ids of one caller: its session, `ext:KIND:ID`) holds an active `edit-records` grant for
+/// PROJECT (an entity `n`; none for a folder of no project): one for it, or `*`. A grant for an outside agent's id
+/// covers that agent whether it is named with or without the last part of its id.
+pub fn may_edit_records(
+    conn: &Connection,
+    actors: &[String],
+    project: Option<i64>,
+    now: f64,
+) -> Result<bool, urdr::SqliteError> {
+    let same = |a: &str, id: &str| {
+        let longer = |x: &str, y: &str| x.strip_prefix(y).is_some_and(|r| r.starts_with('-'));
+        a == id || longer(a, id) || longer(id, a)
+    };
+    let who = |w: &Who| match w {
+        Who::Project(p) => project == Some(*p),
+        Who::Session(s) => actors.iter().any(|a| a == s),
+        Who::Agent(id) => actors.iter().any(|a| same(a, id)),
+        Who::Kind(kind) => actors.iter().any(|a| {
+            a.strip_prefix("ext:")
+                .is_some_and(|r| r.split(':').next() == Some(kind.as_str()))
+        }),
+        Who::AnyOutside => actors.iter().any(|a| a.starts_with("ext:")),
+        Who::Profile(_) | Who::Plan(_) => false,
+    };
+    Ok(live(conn)?.iter().any(|g| {
+        g.access == Access::EditRecords
+            && g.active(now)
+            && who(&g.who)
+            && match g.what {
+                What::Project(p) => project == Some(p),
+                What::All => true,
+                _ => false,
             }
     }))
 }
@@ -2523,6 +2566,39 @@ mod tests {
         assert_eq!(What::parse("*"), Some(What::All));
         assert_eq!(What::parse("task:9"), Some(What::Task(9)));
         assert_eq!(Who::parse("everyone"), None);
+    }
+
+    #[test]
+    fn edit_records_grants_open_a_project_to_the_named_agents_only() {
+        let (_d, _p, mut conn) = db();
+        let (a, b) = (project(&mut conn, "a"), project(&mut conn, "b"));
+        let actors = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let me = actors(&["ext:claude:7", "s1"]);
+        let other = actors(&["ext:codex:9"]);
+        let may = |conn: &Connection, who: &[String], p: i64| {
+            may_edit_records(conn, who, Some(p), NOW).unwrap()
+        };
+        assert!(!may(&conn, &me, a));
+        grant_access(
+            &mut conn,
+            Who::Agent("ext:claude:7-ab".into()),
+            What::Project(a),
+        );
+        assert!(may(&conn, &me, a));
+        assert!(!may(&conn, &me, b) && !may(&conn, &other, a));
+        assert!(!may(&conn, &actors(&["ext:claude:77"]), a));
+        grant_access(&mut conn, Who::Kind("codex".into()), What::All);
+        assert!(may(&conn, &other, b));
+        grant_access(&mut conn, Who::Session("s2".into()), What::All);
+        assert!(may(&conn, &actors(&["s2"]), b));
+        assert!(!may(&conn, &actors(&["s3"]), b));
+    }
+
+    fn grant_access(conn: &mut Connection, who: Who, what: What) {
+        write(conn, user(), |tx| {
+            create(tx, who, what, Access::EditRecords, None)
+        })
+        .unwrap();
     }
 
     #[test]

@@ -339,6 +339,7 @@
   "records/import": ["user"],
   "records/read": ["user"],
   "records/release": ["user"],
+  "records/write-refusal": ["user"],
   "records/resolve": ["user"],
   "records/saved": ["user"],
   "records/status": ["user"],

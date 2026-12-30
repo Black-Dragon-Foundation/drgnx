@@ -1122,6 +1122,14 @@ fn heredoc_writes(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
     if !cmd.contains("<<") {
         return Vec::new();
     }
+    let mut files = written_files(cmd, cwd, cx);
+    files.retain(|p| cx.guarded(p));
+    files
+}
+
+/// The files that CMD (run in CWD) writes by a redirect or `tee`, as absolute paths; a path the hook cannot know is left
+/// out.
+pub fn written_files(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
     let (code, mask) = shell_code(cmd);
     let word =
         |r: std::ops::Range<usize>| code[r].trim_matches(|c| c == '"' || c == '\'').to_owned();
@@ -1145,12 +1153,11 @@ fn heredoc_writes(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
                 .try_fold(cwd.to_owned(), |dir, (_, cd)| {
                     (!unknown(cd)).then(|| cx.norm(&dir, cd))
                 });
-            let p = match dir {
-                Some(dir) => cx.norm(&dir, &p),
-                None if p.starts_with('/') || p.starts_with('~') => cx.norm(cwd, &p),
-                None => return None,
-            };
-            cx.guarded(&p).then_some(p)
+            match dir {
+                Some(dir) => Some(cx.norm(&dir, &p)),
+                None if p.starts_with('/') || p.starts_with('~') => Some(cx.norm(cwd, &p)),
+                None => None,
+            }
         })
         .collect()
 }

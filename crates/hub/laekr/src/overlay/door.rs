@@ -103,6 +103,26 @@ pub(super) async fn paths(
     }
 }
 
+/// The rule of the folders that hold only records (`stjorn::records::only`) for what the agent KEY writes: each of PATHS
+/// (relative to ROOT). The user's own writes are never asked.
+pub(super) async fn records(
+    f: &dyn Host,
+    key: &str,
+    root: &Path,
+    paths: impl IntoIterator<Item = String>,
+) -> Result<(), String> {
+    let actors = [key.strip_prefix("session:").unwrap_or(key).to_owned()];
+    for path in paths.into_iter().filter(|p| !super::outside(p)) {
+        let why = stjorn::records::only::refusal(f, &root.join(path), &actors)
+            .await
+            .map_err(|e| e.message().to_owned())?;
+        if let Some(why) = why {
+            return Err(why);
+        }
+    }
+    Ok(())
+}
+
 /// The most files that a card's command names, and the most paths that its facts hold.
 const CARD_FILES: usize = 10;
 const CARD_PATHS: usize = 64;

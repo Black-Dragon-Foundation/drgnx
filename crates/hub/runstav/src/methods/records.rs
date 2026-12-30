@@ -473,6 +473,24 @@ pub struct Mirrors {
     pub mirrors: Vec<MirrorRow>,
 }
 
+/// `records/write-refusal`: may an agent write the file PATH (`agents.record-folders`)?
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRefusalParams {
+    pub path: AbsPath,
+    /// The ids of the agent that writes: its session, and `ext:KIND:PID` for each process above the caller.
+    #[serde(default)]
+    pub actors: Vec<String>,
+}
+
+/// Why the agent may not write the file; none: it may.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRefusal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
 /// `records/saved`: mirror files the user saved by hand (the editor's save, the user's own command).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -617,6 +635,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "every mirror from its row: the file, the entity it shows, its state (rendering, clean, applying, held, detached), why a held one waits, the digest of its last render",
+        ),
+        method!(
+            "records/write-refusal", RecordsWriteRefusal(WriteRefusalParams) -> WriteRefusal,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "why an agent may not write a file in a folder that holds only records (agents.record-folders), with the call to make instead; none when it may",
         ),
         method!(
             "records/saved", RecordsSaved(SavedParams) -> Mirrors,
