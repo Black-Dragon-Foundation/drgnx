@@ -7,6 +7,8 @@
 {"do": "write_file", "path": "$STATE/hub/transcripts/old1.jsonl", "mode": "600", "text": "{\"n\":0,\"entry\":{\"type\":\"user\",\"text\":\"hello\"}}\n{\"n\":1,\"entry\":{\"type\":\"tool\",\"id\":\"t1\",\"kind\":\"read\",\"title\":\"Read .env\",\"locations\":[{\"path\":\".env\"}],\"content\":[{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"OLDSECRET\"}}]}}\n"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/conversation/clean", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"count": 1, "applied": false, "files": [{"session": "old1", "steps": 1, "private": [".env"]}], "unreadable": []}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/conversation/clean", "params": {"apply": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "invalid-params", "data": {"kind": "count-changed", "count": 1}}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/conversation/clean", "params": {"apply": true, "count": 2}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params", "data": {"kind": "count-changed", "count": 1}}}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q OLDSECRET $STATE/hub/transcripts/old1.jsonl"], "expect_code": 0}
