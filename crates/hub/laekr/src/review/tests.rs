@@ -483,6 +483,26 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
 }
 
 #[test]
+fn a_file_that_held_a_secret_before_the_agent_has_no_undo_and_says_why() {
+    run_on(async {
+        let mut w = World::new().await;
+        let before = format!("{}one\n", secret_text());
+        w.put("c.txt", &before).await;
+        // the agent changes another line, so the secret stays; then takes it out
+        let kept = before.replace("one", "two");
+        w.call("s1", 1, "c.txt", Some(&kept)).await;
+        let card = w.card(UndoChoice::Session).await;
+        assert_eq!(card[0].no_undo, Some(NoUndo::SecretText), "{card:?}");
+        w.call("s1", 2, "c.txt", Some("two\n")).await;
+        let card = w.card(UndoChoice::Session).await;
+        assert_eq!(card[0].no_undo, Some(NoUndo::SecretText), "{card:?}");
+        let (op, refused) = w.undo("c.txt", true).await;
+        assert_eq!((op, refused), (None, Some(NoUndo::SecretText)));
+        assert_eq!(w.get("c.txt").await.unwrap(), "two\n");
+    });
+}
+
+#[test]
 fn a_take_back_refuses_a_change_that_its_question_did_not_name() {
     run_on(async {
         let mut w = World::new().await;

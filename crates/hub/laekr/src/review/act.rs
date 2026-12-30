@@ -112,6 +112,10 @@ pub(super) async fn recorded(
     now: &Content,
     bytes: &Option<Vec<u8>>,
 ) -> villa::Result<Option<bool>> {
+    // the disk was asked for this text when the history was read, and it has another one
+    if matches!(now, Content::Secret(_)) {
+        return Ok(Some(false));
+    }
     let Some(put) = put_of(ops, checkout, path, history, now).await? else {
         return Ok(None);
     };
@@ -221,7 +225,7 @@ async fn put_of(
     let id = match content {
         Content::Absent => return Ok(Some(Put::file(None))),
         Content::Text(t) => return Ok(Some(Put::file(Some(t.as_bytes().to_vec())))),
-        Content::Unknown => return Ok(None),
+        Content::Unknown | Content::Secret(_) => return Ok(None),
         Content::Whole(id) => id.clone(),
     };
     let link = id.starts_with("120000:");
@@ -329,7 +333,8 @@ async fn copy(
         return Ok(Err(NoUndo::SecretText));
     }
     let tree = ops.take_tree(checkout, sid, "copy").await?;
-    if let Some(bytes) = bytes {
+    // no state has a copy of a text with a secret: a write that needs none goes on
+    if let Some(bytes) = bytes.filter(|_| !secret) {
         let (trees, wt, tree_, path_) = (
             ops.trees().clone(),
             checkout.to_path_buf(),

@@ -79,6 +79,9 @@ The card has the files that change, each with a box. A file that needs a look fi
 be undone says why: a private file, a file on another branch, a file with a password in it, no old text. Select a file to see
 which lines go and which come back.
 
+drgnx keeps no copy of a file that has a password or a key in it, also when its name is an ordinary one. It can undo the
+lines that an agent added to such a file, but it cannot bring back an older text of it.
+
 - **Undo N files** (`Ctrl Enter`) starts it. There is no second question: the card is the question.
 - **Stop** ends it after the file that it writes now. "Continue" goes on. It does not go on alone, also not after a restart.
 - **Take the undo back** puts the agent's text in again, file after file ("Putting back 2 of 5 files"). A file with "cannot be taken back" is not selected, and the line over

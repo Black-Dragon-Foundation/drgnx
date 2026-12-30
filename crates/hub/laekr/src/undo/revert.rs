@@ -502,7 +502,7 @@ fn classify(
     for c in changes {
         let p = c.path.to_string_lossy().into_owned();
         if c.no_copy || !super::tree::restorable(&c.path, &[]) {
-            plan.skipped.push((c.path, "protected".into()));
+            plan.skipped.push((c.path.clone(), c.why_left()));
             continue;
         }
         if c.from_mode == 0o160000 || c.to_mode == 0o160000 {
@@ -804,7 +804,7 @@ fn write_files(
                     continue;
                 };
                 if c.no_copy || !crate::undo::tree::restorable(&rel, &[]) {
-                    skipped.push((rel, "protected".into()));
+                    skipped.push((rel, c.why_left()));
                     continue;
                 }
                 // a link is no text: the restore of the snapshots writes it, when it did not change since the preview
