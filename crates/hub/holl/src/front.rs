@@ -371,6 +371,7 @@ impl Front {
             self.core.records.start(&self.tree, graph.deny.clone());
         }
         self.core.predict.start(&self.tree);
+        self.core.operations.start(&self.tree);
     }
 
     /// The tasks that follow the open projects, until the hub's stop: the merge queue's refs, the checkouts that somebody

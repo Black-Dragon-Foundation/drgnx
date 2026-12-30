@@ -32,16 +32,19 @@ pub enum Kind {
     Search,
     /// The streams: the file, the folder of segments of each stream, and the key of the seals.
     Streams,
+    /// The operation list of the review and the undo.
+    Operations,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 6] = [
+    pub const ALL: [Kind; 7] = [
         Kind::Work,
         Kind::Jobs,
         Kind::Runtime,
         Kind::Decisions,
         Kind::Search,
         Kind::Streams,
+        Kind::Operations,
     ];
 
     /// The name of the store: of its file with no `.db`, and of its numbered folders.
@@ -53,6 +56,7 @@ impl Kind {
             Kind::Decisions => "decisions",
             Kind::Search => "search",
             Kind::Streams => "streams",
+            Kind::Operations => "operations",
         }
     }
 
@@ -297,6 +301,7 @@ impl Stores {
         };
         match (self.numbers.of[kind as usize], kind) {
             (0, Kind::Streams) => self.streams_home(),
+            (0, Kind::Operations) => base.join(kind.name()),
             (0, _) => base.clone(),
             (n, _) => base.join(NUMBERED).join(format!("{}.{n}", kind.name())),
         }
@@ -648,6 +653,7 @@ mod tests {
             "/state/hub/decisions.db",
             "/state/hub/search.db",
             "/state/hub/streams/streams.db",
+            "/state/hub/operations/operations.db",
         ];
         assert_eq!(files, want.map(PathBuf::from));
     }
@@ -724,7 +730,7 @@ mod tests {
         let said = some.to_string();
         assert_eq!(
             said,
-            "work=3,jobs=0,runtime=0,decisions=0,search=0,streams=12"
+            "work=3,jobs=0,runtime=0,decisions=0,search=0,streams=12,operations=0"
         );
         assert_eq!(said.parse::<Numbers>().unwrap(), some);
         let none = Numbers::WITHOUT_STATE_FILE;

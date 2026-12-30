@@ -1037,6 +1037,19 @@ migrations = ["crates/hub/muninn/src/search/kept.rs"]
 version = "the row's own body"
 restart = "read from the file; an install row of an earlier run that was cut off ends as failed at start"
 
+# operations.db: what each call of an agent did to the files of a checkout, and each Keep and undo; the states themselves are
+# trees of the checkouts' shadow repositories
+[[store]]
+name = "operations"
+owner = "laekr"
+class = "source"
+db = "operations.db"
+tables = ["op", "path", "review", "run", "untold", "counter"]
+writers = ["crates/hub/laekr/src/ops/record.rs", "crates/hub/laekr/src/ops/query.rs", "crates/hub/laekr/src/review/run.rs", "crates/hub/laekr/src/review/tell.rs"]
+migrations = ["crates/hub/laekr/src/ops/mod.rs"]
+version = "the newest operation's id"
+restart = "an open call ends as failed and a running undo as stopped by a crash"
+
 # decisions.db: what the user decided in the hub (the editor's settings sets, the budgets, the plugin approvals), kept across an
 # update that makes runtime.db again; each owner carries over once what runtime.db held
 [[store]]

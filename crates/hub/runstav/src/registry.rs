@@ -588,6 +588,18 @@ mod tests {
             ]);
             // a revert to here: the files, the steps, the conversation and a commit; and one hunk of a record
             want.extend(["history/revert/apply", "history/revert/hunk"]);
+            // the review and the undo of an agent's changes: Keep, the undo, its take-back and the running undo
+            want.extend([
+                "review/keep",
+                "review/take-back",
+                "review/undo",
+                "review/unkeep",
+                "undo/continue",
+                "undo/seen",
+                "undo/start",
+                "undo/stop",
+                "undo/untell",
+            ]);
             // the user accepts a proposed decision: the graph store's record changes
             want.extend(["decisions/accept"]);
             // a stream forked or a project's streams opened: the stream store gets a row (and a `stream:` entity)

@@ -250,11 +250,12 @@ impl einherjar::host::Host for Front {
     fn edit_history(&self) -> Option<Arc<dyn einherjar::history::EditHistory>> {
         // the sessions write into the streams only
         let svc = self.streams.get()?.clone();
-        Some(Arc::new(laekr::streams::Sessions::new(
+        let streams = laekr::streams::Sessions::new(
             svc,
             // a session's tool call reaches the streams only while its process runs, so no row says "ended" here
             Arc::new(|_| false),
-        )))
+        );
+        Some(Arc::new(crate::review::Histories::new(streams, self)))
     }
     fn watch_folder<'a>(&'a self, root: &'a Path, sid: &'a str) -> Boxed<'a, ()> {
         let session = HeldBy::Session(sid.to_owned());
@@ -679,7 +680,23 @@ async fn machine_memory() -> tulkr::host::Memory {
 }
 
 /// The edit history's port ([`laekr::host::Host`]).
+impl laekr::host::Shown for Front {
+    fn privacy<'a>(
+        &'a self,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        Box::pin(async move {
+            crate::private::words(self, paths)
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
+}
+
 impl laekr::host::Host for Front {
+    fn operations<'a>(&'a self) -> Boxed<'a, villa::Result<Arc<laekr::ops::Ops>>> {
+        Box::pin(crate::review::operations(self))
+    }
     fn streams(&self) -> &laekr::streams::Hub {
         &self.streams
     }

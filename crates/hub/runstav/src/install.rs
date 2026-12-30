@@ -52,14 +52,24 @@ impl Version {
         }
     }
 
-    /// KIND's folder. A store that the file does not name is an error: number 0 is never taken with no word.
+    /// KIND's folder. A store that the file does not name is an error: number 0 is never taken with no word. The one
+    /// exception is the operation list, which a state file from before it cannot name: it may be made at number 0.
     pub fn folder(&self, kind: Kind) -> villa::Result<Folder> {
-        self.stores.get(kind.name()).copied().ok_or_else(|| {
-            villa::Error::invalid(format!(
-                "the state of the install names no folder for the {} store",
-                kind.name()
-            ))
-        })
+        let new = (kind == Kind::Operations).then_some(Folder {
+            number: 0,
+            made: false,
+            copied: None,
+        });
+        self.stores
+            .get(kind.name())
+            .copied()
+            .or(new)
+            .ok_or_else(|| {
+                villa::Error::invalid(format!(
+                    "the state of the install names no folder for the {} store",
+                    kind.name()
+                ))
+            })
     }
 
     /// Where the stores of this version are.
@@ -277,7 +287,7 @@ mod tests {
         let v = version("one-1");
         assert_eq!(
             v.numbers().unwrap().to_string(),
-            "work=0,jobs=2,runtime=0,decisions=0,search=0?,streams=0"
+            "work=0,jobs=2,runtime=0,decisions=0,search=0?,streams=0,operations=0"
         );
         let mut short = v;
         short.stores.remove(Kind::Work.name());

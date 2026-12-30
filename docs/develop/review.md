@@ -13,6 +13,9 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
 - Before an undo writes a file, the whole text as it was goes into "Kept texts". If that copy cannot be made, nothing
   is written.
 - A private file gives no text. A file has no undo when the stored states hold no copy of it.
+- `review/undo` and `review/keep` name the parts of the whole session, as the review shows them. `undo/start` names
+  the parts of its `choice`, as the card of that choice shows them: a later change of the same session is then another
+  writer.
 
 ## Calls
 
@@ -39,6 +42,25 @@ A step is named by the conversation entry where its call begins (the id of its b
 
 One record, owned by the hub, with one writer: `running {done, of}`, `stopped {done, of, why: you | crash | disk}`,
 `done {done, of}`. A hub that starts again turns `running` into `stopped {crash}`. It does not continue alone.
+
+An answer about a run also has its `choice` and its `files` in the order of the run, both from the run's own record.
+A file that is private at the moment of the read has `private`: a screen shows its name and "private file".
+
+## The operation list
+
+It is the numbered store `operations` (`<state>/hub/operations/operations.db`); its one writer is `laekr::ops`. An
+operation is a call, a change from outside between two calls, a Keep, an undo, a take-back or a running undo. The
+states of the folder are trees of the checkout's shadow repository, with every conversion of git off. The sessions tell
+it of each call that may write (`einherjar::history::Operations`), before the call runs and after it ends.
+
+The proof of a changed path: `reported` (the agent's report gives exactly the text after), `only-step` (no other
+session's call ran at that time), `during` (calls overlapped), `no-state` (no tree from before).
+
+A rename is a path that went and a path that came in one operation, with the same bytes or half of the lines.
+
+Not in this version: saves and writes of the hub are not operations of their own (they show as changes from outside);
+a change of permissions alone is no part; the states have no age limit. After an undo of one step or one turn, a place
+of the session's review that holds more than the undone lines is closed as a whole.
 
 ## Events
 
