@@ -78,6 +78,12 @@ pub struct ReviewPart {
     pub now: LineRange,
     /// The lines there now, each with its line break.
     pub text: Vec<String>,
+    /// The line directly over the part, if there is one: for the screen only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<String>,
+    /// The two lines directly after the part, or as many as there are: for the screen only.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub behind: Vec<String>,
     /// The lines before the first chosen change: what an undo writes there.
     pub old: Vec<String>,
     /// The lines after the last chosen change, when a later writer changed them (`mixed`).
