@@ -1061,7 +1061,9 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   `invalid-params` at `sql`, a run past the deadline at `deadline_ms`.
 - **`graph/revert {tx} | {entity, ver}, cascade?`** → `{reverted?: {entities, links}, blocked?, listed?}`: a tx is put
   back by new versions, or blocked (nothing written) by the later txs named; an entity goes back to a version as a
-  new one. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
+  new one. A later link of the same kind to the same end blocks too (a move moved again), and so does a later link
+  that the link to add again would close into a circle (`blocks`, `parent_of`). Neither way makes a task `claimed`
+  or `running` again for somebody else, because no lease comes back: that is refused. `cascade` only lists. A reverted grant changes scopes at once. **`graph/proposed {accept | reject: [tx]}`**
   settles proposed txs the same way (`hist::settle_proposed`). Both are the user's (as scrub, compact, excise,
   grants and import are).
 - **`graph/excise {target: tx | id, fields?, reason, transcripts?}`** → the excise report, the
