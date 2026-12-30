@@ -19,6 +19,7 @@
 //! | `provider:whole-diff PATH` (Antigravity CLI) | `fs/read_text_file`, an edit call with the whole file as old and new text, `fs/write_text_file`, completed |
 //! | `provider:native-edit PATH` | the personality's own edit tool is tried: pending, then failed (nothing is written) |
 //! | `moves N [SECONDS]` | one read call whose `locations` line advances N times per second for SECONDS (default 1) |
+//! | `fs:read PATH` | the client reads PATH in the cwd (`fs/read_text_file`), a completed tool call whose output is `read: TEXT` or `refused: …`; the output is also added to `fs-read.log` in the cwd |
 //! | `tool:write N` | a tool call (pending, then completed) whose raw input is a Write of N bytes (nothing is written) |
 //! | `fs:write PATH TEXT` | an edit tool call during which the client writes TEXT (`\n` a line break) to PATH in the cwd (`fs/write_text_file`); its output says `written` or `refused: …` |
 //! | `ask:write PATH TEXT` | an edit tool call that asks first, as Claude's Write does; when allowed the agent itself writes TEXT (`\n` a line break) to PATH in the cwd, and the call ends; says `permission: OPTION` |
@@ -1359,6 +1360,29 @@ impl Agent {
                     json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
                     "content": [{"type": "content", "content": {"type": "text", "text": out}}]}),
                 );
+            }
+            "fs:read" => {
+                // a read through the client, `fs/read_text_file`; `..` in the path is sent as it is written
+                let path = cwd.join(rest).to_string_lossy().into_owned();
+                let rid =
+                    self.request("fs/read_text_file", json!({"sessionId": sid, "path": path}));
+                let out = match self.response(b2, rid) {
+                    Some(r) if r.get("error").is_none() => {
+                        format!(
+                            "read: {}",
+                            r["result"]["content"].as_str().unwrap_or_default()
+                        )
+                    }
+                    Some(r) => format!("refused: {}", r["error"]["message"]),
+                    None => "no answer".to_string(),
+                };
+                // to a file too: the hub keeps no content of a call that names a private file
+                let mut read =
+                    eitri::fs::read_to_string(b2, cwd.join("fs-read.log")).unwrap_or_default();
+                read.push_str(&out);
+                read.push('\n');
+                annall::done(eitri::fs::write(b2, cwd.join("fs-read.log"), read), "mock");
+                self.tool(sid, turn, "read", rest, json!({"path": rest}), &out);
             }
             "tool:write" => {
                 // a Write whose input is N bytes of file (no file is written)

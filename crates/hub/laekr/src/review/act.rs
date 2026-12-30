@@ -126,9 +126,20 @@ pub(super) async fn recorded(
     ))
 }
 
-/// Why a file whose disk is not the last state is left: an open step keeps the list from reading it, or it changed
-/// this moment.
-pub(super) async fn why_newer(ops: &Ops, checkout: &Path) -> villa::Result<NoUndo> {
+/// Why a file that [`recorded`] does not know as NOW is left: the disk still has the text with a secret of which no
+/// state has a copy (binary or over the limit, so it is not read as a text), an open step keeps the list from reading
+/// it, or it changed this moment.
+pub(super) async fn why_newer(
+    ops: &Ops,
+    checkout: &Path,
+    now: &Content,
+    bytes: &Option<Vec<u8>>,
+) -> villa::Result<NoUndo> {
+    if let (Content::Secret(id), Some(bytes)) = (now, bytes)
+        && *eykt::snapshot::secret_entry(bytes) == **id
+    {
+        return Ok(NoUndo::SecretText);
+    }
     Ok(match ops.step_runs(checkout).await? {
         true => NoUndo::StepRuns,
         false => NoUndo::Changed,
@@ -160,7 +171,7 @@ async fn seen_now(
     let same = recorded(ops, checkout, &item.path, &history, &computed.now, &bytes).await?;
     let why = match same {
         Some(true) => None,
-        Some(false) if undoable => Some(why_newer(ops, checkout).await?),
+        Some(false) if undoable => Some(why_newer(ops, checkout, &computed.now, &bytes).await?),
         // a change of the permissions writes the bytes that are there
         None if undoable && item.parts.iter().any(|r| *r != MODE) => Some(NoUndo::NoState),
         _ => None,
@@ -800,7 +811,7 @@ pub(super) async fn back_one(
     // the lines below are computed from the list: the disk must have what the list has
     match recorded(ops, checkout, &back.path, &back.history, &back.now, &bytes).await? {
         Some(true) => {}
-        Some(false) => return Ok(Err(why_newer(ops, checkout).await?)),
+        Some(false) => return Ok(Err(why_newer(ops, checkout, &back.now, &bytes).await?)),
         None => return Ok(Err(NoUndo::NoState)),
     }
     let line_edits: Vec<&(u32, u32, u32, u32)> = undo
