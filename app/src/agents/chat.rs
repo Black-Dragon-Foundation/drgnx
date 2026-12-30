@@ -932,10 +932,17 @@ impl App {
         if !same {
             return;
         }
+        let epoch = Some(talk.epoch());
         let lines = c.own.iter().filter(|(n, _)| *n != steps::EARLY);
         let line = lines.take_while(|(n, _)| *n <= s.number).last();
-        if let Some((_, o)) = line {
+        if let Some((number, o)) = line {
             let (key, offset) = (o.key(), s.offset);
+            // the user reads there from now on: the conversation can go before the next look at its list
+            c.stand = Some(Stand {
+                epoch,
+                number: *number,
+                offset,
+            });
             let group = talk::talk(&place.name());
             let docs = self.docs.documents();
             docs.put_list_at(c.os, &group, Anchor { key, offset });

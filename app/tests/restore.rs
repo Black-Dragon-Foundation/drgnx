@@ -1065,6 +1065,29 @@ run!(a_conversation_comes_back_at_its_place, |b, rt, at| {
     drop(app);
 });
 
+// Proves: a conversation whose text comes before its project is open keeps its place when the project opens, also when no
+// turn is between the two.
+run!(
+    a_conversation_keeps_its_place_when_its_project_opens,
+    |b, rt, at| {
+        let mut app = at.with(b, &rt, &["a.txt"]);
+        command(&mut app, b, "agent.focus");
+        command(&mut app, b, "agent.open-tab");
+        until(b, &rt, &mut app, |app| says(app, 1, "line 100"));
+        goes_up(b, &mut app);
+        let seen = lines_shown(&app);
+        killed(b, app);
+        let gate = eitri::fs::disk::slow(&at.root("one"));
+        let mut app = at.open(b, &rt);
+        until_app(b, &rt, &mut app, |app| !lines_shown(app).is_empty());
+        assert!(app.project().is_none(), "the text came first");
+        gate.release();
+        until_app(b, &rt, &mut app, |app| app.project().is_some());
+        until(b, &rt, &mut app, |app| lines_shown(app) == seen);
+        drop(app);
+    }
+);
+
 // Proves: the tab of a conversation that is hidden behind a file has the name of its agent when the agents are read, and then
 // what the agent does. No word of it goes into the places.
 run!(a_hidden_conversation_has_its_agents_name, |b, rt, at| {
