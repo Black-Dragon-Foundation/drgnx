@@ -595,6 +595,41 @@ fn a_change_of_permissions_is_a_part_that_goes_back() {
 }
 
 #[test]
+fn a_write_of_a_link_that_fails_leaves_what_stood_there() {
+    run_on(async {
+        let w = World::new().await;
+        w.link("l", Some("a")).await;
+        w.put("f", "text\n").await;
+        // no file system takes a target this long
+        let long = act::Put {
+            bytes: Some(vec![b'x'; 5000]),
+            link: true,
+        };
+        for (path, seen) in [("l", "a"), ("f", "text\n")] {
+            let seen = Some(seen.as_bytes().to_vec());
+            let done = act::place(&w.root(), path, seen, long.clone(), None)
+                .await
+                .unwrap();
+            assert!(done.is_err(), "{done:?}");
+        }
+        assert_eq!(w.link("l", None).await, "a");
+        assert_eq!(w.get("f").await.unwrap(), "text\n");
+        // a file takes the place of a link, and nothing is written through it
+        w.put("a", "target\n").await;
+        let file = act::Put {
+            bytes: Some(b"file\n".to_vec()),
+            link: false,
+        };
+        let done = act::place(&w.root(), "l", Some(b"a".to_vec()), file, None)
+            .await
+            .unwrap();
+        assert_eq!(done, Ok(()));
+        assert_eq!(w.get("l").await.unwrap(), "file\n");
+        assert_eq!(w.get("a").await.unwrap(), "target\n");
+    });
+}
+
+#[test]
 fn a_changed_link_is_a_part_that_goes_back() {
     run_on(async {
         let mut w = World::new().await;
