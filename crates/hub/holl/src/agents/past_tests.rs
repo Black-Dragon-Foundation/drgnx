@@ -183,6 +183,81 @@ fn a_resume_through_a_link_out_of_the_clis_root_is_refused() {
     })
 }
 
+/// The page "Earlier conversations": with no word asked, every past session is in the answer; its conversation reads as
+/// one of drgnx, a step on a private file without its name and text, and only for the user.
+#[test]
+fn a_past_session_is_listed_and_its_conversation_is_read_by_the_user_only() {
+    use runstav::methods::agent_talk::{BlockBody, OpenParams, TalkSource};
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let file = past_session(&fx).await;
+        let private = fx.work().join("private.txt");
+        eitri::fs::write_async(&private, "canary-private")
+            .await
+            .unwrap();
+        let list = fx.dir.path().join("config/personal-notes-deny.json");
+        let entries = json!({"version": 1, "entries": [{"kind": "file", "path": &private}]});
+        eitri::fs::write_async(&list, entries.to_string())
+            .await
+            .unwrap();
+        let step = |id: &str, tool: &str, input: serde_json::Value| {
+            json!({"type": "assistant", "uuid": id, "sessionId": ID, "timestamp": "2026-11-01T10:00:09Z",
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": id, "name": tool, "input": input}]}})
+        };
+        let mut text = eitri::fs::read_to_string_async(&file).await.unwrap();
+        for line in [
+            step("t1", "Bash", json!({"command": "cargo test"})),
+            step(
+                "t2",
+                "Edit",
+                json!({"file_path": &private, "old_string": "canary-private", "new_string": "x"}),
+            ),
+        ] {
+            text.push_str(&format!("{line}\n"));
+        }
+        eitri::fs::write_async(&file, text).await.unwrap();
+        scan_now(&*fx.front).await.unwrap();
+
+        let all: PastSearch = serde_json::from_value(json!({"query": ""})).unwrap();
+        let hits = search(&*fx.front, &user(), all).await.unwrap().hits;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].session.id, ID);
+
+        let asked = || -> OpenParams {
+            serde_json::from_value(json!({"session": format!("claude:{ID}"), "holder": "v"}))
+                .unwrap()
+        };
+        let talk = crate::agents::session::talk_open(&*fx.front, &user(), asked())
+            .await
+            .unwrap();
+        assert_eq!(talk.source, TalkSource::Stored);
+        assert!(
+            talk.blocks.iter().any(
+                |b| matches!(&b.body, BlockBody::You { text, .. } if text == "count the apples")
+            ),
+            "{talk:?}"
+        );
+        assert!(
+            talk.blocks.iter().any(|b| matches!(&b.body,
+                BlockBody::Step { title, tool, .. } if title == "cargo test" && tool == "execute")),
+            "{talk:?}"
+        );
+        let shown = format!("{talk:?}");
+        assert!(!shown.contains("canary-private"), "{shown}");
+        assert!(!shown.contains("private.txt"), "{shown}");
+
+        let agent = Caller {
+            class: runstav::registry::Class::Agent,
+            ..user()
+        };
+        let refused = crate::agents::session::talk_open(&*fx.front, &agent, asked()).await;
+        let e = refused.expect_err("an agent reads no past session");
+        assert!(e.message.contains("for the user only"), "{}", e.message);
+        fx.front.end_now().await;
+    })
+}
+
 /// A resume whose session cannot start leaves no grant behind for the new session id.
 #[test]
 fn a_resume_that_cannot_start_keeps_no_grant() {

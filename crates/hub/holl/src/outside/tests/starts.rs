@@ -140,27 +140,78 @@ fn a_start_that_cannot_be_judged_now_waits_and_its_worker_lives() {
             host.runs().stepped();
             host.runs().settled(JOB).await;
             assert_eq!(cards(&w).await, Vec::<String>::new());
-            let all = host.agents().snapshots();
-            let [worker] = all.as_slice() else {
-                panic!("one worker: {all:?}");
-            };
-            assert_ne!(worker.status, Some(SessionStatus::Exited));
-            // the prompt can wait in the session's queue until the agent has said hello
-            let mut changes = host.agents().changes();
-            loop {
-                let said = host.agents().get(&worker.id).unwrap();
-                let given = said.entries.iter().any(|e| {
-                    e.kind == EntryType::User
-                        && json!(e).to_string().contains("[drgnx task startjob#1]")
-                });
-                if given {
-                    break;
+            its_one_worker_has_its_prompt(&host).await;
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
+/// The job has one worker, which lives and gets its task's prompt.
+async fn its_one_worker_has_its_prompt(host: &Arc<dyn Host>) {
+    let all = host.agents().snapshots();
+    let [worker] = all.as_slice() else {
+        panic!("one worker: {all:?}");
+    };
+    assert_ne!(worker.status, Some(SessionStatus::Exited));
+    // the prompt can wait in the session's queue until the agent has said hello
+    let mut changes = host.agents().changes();
+    loop {
+        let said = host.agents().get(&worker.id).unwrap();
+        let given = said.entries.iter().any(|e| {
+            e.kind == EntryType::User && json!(e).to_string().contains("[drgnx task startjob#1]")
+        });
+        if given {
+            return;
+        }
+        stund::real::timeout(std::time::Duration::from_secs(60), changes.changed())
+            .await
+            .expect("the worker has its prompt")
+            .unwrap();
+    }
+}
+
+/// The user's list changes again and again while the brief of a worker that is there is made. The worker lives, and it has
+/// its prompt as soon as the list holds still, by the list's word alone: the runner makes no step here.
+///
+/// Fault: a brief under a list that moved is `Asked::No`, so the start ends the worker and makes a card.
+#[test]
+fn a_list_that_moves_while_a_workers_brief_is_made_ends_no_worker() {
+    /// More looks than one check of the task and one brief take.
+    const MOVES: u8 = 12;
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            job(b, &w).await;
+            let host: Arc<dyn Host> = w.f.clone();
+            let file = w.dir.path().join("config").join(norn::deny::DENY_FILE);
+            let (front, moves) = (Arc::downgrade(&host), Arc::new(AtomicU8::new(0)));
+            let moved = moves.clone();
+            let graph = w.f.tools().graph().expect("the graph store");
+            graph.deny.at_each_step(move |b, step| {
+                let there = || {
+                    front
+                        .upgrade()
+                        .is_some_and(|f| !f.agents().snapshots().is_empty())
+                };
+                if step != Step::Stamps || moved.load(Ordering::SeqCst) == MOVES || !there() {
+                    return;
                 }
-                stund::real::timeout(std::time::Duration::from_secs(60), changes.changed())
-                    .await
-                    .expect("the worker has its prompt")
-                    .unwrap();
-            }
+                let n = moved.fetch_add(1, Ordering::SeqCst);
+                let entry = json!({"kind": "folder", "path": format!("/nowhere-{n}")});
+                let list = json!({"version": 1, "entries": [entry]}).to_string();
+                eitri::replace_file(b, &file, list.as_bytes()).unwrap();
+            });
+
+            tick::step(&host, JOB).await.unwrap();
+            // the bound is only for the red
+            let settled = host.runs().settled(JOB);
+            stund::real::timeout(std::time::Duration::from_secs(60), settled)
+                .await
+                .expect("the word of the list wakes the start");
+            assert_eq!(moves.load(Ordering::SeqCst), MOVES, "the list moved");
+            assert_eq!(cards(&w).await, Vec::<String>::new());
+            its_one_worker_has_its_prompt(&host).await;
             w.f.end_now().await;
         })
     })

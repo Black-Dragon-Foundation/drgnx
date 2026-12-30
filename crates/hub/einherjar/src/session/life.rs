@@ -1259,6 +1259,19 @@ pub fn restart(row: &Row, now: Stamp) -> (Row, Vec<Effect>) {
     (r, fx)
 }
 
+/// ROW, which ended, as one with no process at NOW: its user goes on with the conversation, and any door brings a process
+/// back. None for a session that has not ended.
+pub fn reopened(row: &Row, now: Stamp) -> Option<Row> {
+    matches!(row.life, Life::Ended { .. }).then(|| Row {
+        life: Life::Closed {
+            why: CloseWhy::Detached,
+        },
+        since: now,
+        rev: row.rev + 1,
+        ..row.clone()
+    })
+}
+
 /// The session's turn core as the store has it, made once when its cell is made (a new session's, or one read back at
 /// the hub's start): its queue, its holds and its turns' count.  The core then lives as long as the cell, across
 /// launches ([`TurnCore::launched`]).

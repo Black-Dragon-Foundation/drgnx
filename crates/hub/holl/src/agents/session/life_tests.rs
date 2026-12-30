@@ -146,6 +146,44 @@ fn a_kill_leaves_a_tombstone_and_no_live_session() {
     })
 }
 
+/// "Go on" and "Start again" of a session that ended: it is the same session, on its own conversation, and it is in the
+/// list again when the user had removed it.
+#[test]
+fn an_ended_session_goes_on_with_its_conversation() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        agents.send(&sid, "say back".into()).unwrap();
+        assert!(until_logged(&fx, "session/prompt", 1).await >= 1);
+        until_status(&fx, &sid, SessionStatus::Idle).await;
+        agents.kill(&sid).await.unwrap();
+        assert!(
+            crate::agents::agents_list::forget(&*fx.front, &sid)
+                .await
+                .unwrap(),
+            "removed from the list"
+        );
+        let by_id: runstav::methods::agents::ById =
+            serde_json::from_value(json!({"id": &sid})).unwrap();
+        resume(&*fx.front, &crate::runner::user(), by_id)
+            .await
+            .expect("an ended session goes on");
+        assert!(
+            agents.find_process(&sid).is_ok(),
+            "it runs, with its own id"
+        );
+        assert_eq!(resumes(&fx).await, 1, "on its own conversation");
+        let ask: runstav::methods::agent_rows::RowsParams =
+            serde_json::from_value(json!({"ids": [&sid]})).unwrap();
+        let rows = crate::agents::agents_list::rows(&*fx.front, ask)
+            .await
+            .unwrap();
+        assert_eq!(rows.rows.len(), 1, "in the list again");
+        fx.front.end_now().await;
+    })
+}
+
 /// Catches: a session that ended and still holds the checkout it worked in, so that the hub follows it for ever. (The list
 /// is told of a project here; no search opens one.)
 #[test]

@@ -302,6 +302,58 @@ pub fn label_row(c: &urdr::Connection, sid: &str, naming: Naming) -> Result<(), 
     Ok(())
 }
 
+/// SID's row, which may have left the list, is in it again. It keeps its number, unless a listed row of its project has
+/// that one now: then it gets a free one.
+pub async fn relist(db: &urdr::Handle, sid: &str) -> Result<(), urdr::Error> {
+    let sid = sid.to_owned();
+    db.write(move |c| {
+        let mut q = c.prepare(
+            "select json_extract(a.meta, '$.label.base'), json_extract(a.meta, '$.project'), exists ( \
+             select 1 from asession o where o.sid != a.sid \
+             and json_extract(o.meta, '$.project') = json_extract(a.meta, '$.project') \
+             and coalesce(json_extract(o.meta, '$.unlisted'), 0) = 0 \
+             and json_extract(o.meta, '$.label.base') = json_extract(a.meta, '$.label.base') \
+             and json_extract(o.meta, '$.label.number') = json_extract(a.meta, '$.label.number')) \
+             from asession a where a.sid = ?1 and json_extract(a.meta, '$.unlisted') = 1",
+        )?;
+        let found = q
+            .query_map([&sid], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
+            })?
+            .next()
+            .transpose()?;
+        let Some((base, project, taken)) = found else {
+            return Ok(());
+        };
+        c.execute(
+            "update asession set meta = json_remove(meta, '$.unlisted') where sid = ?1",
+            [&sid],
+        )?;
+        if let (Some(base), Some(project), true) = (base, project, taken) {
+            c.execute(
+                "update asession set meta = json_remove(meta, '$.label') where sid = ?1",
+                [&sid],
+            )?;
+            let request = None;
+            label_row(
+                c,
+                &sid,
+                Naming {
+                    project,
+                    base,
+                    request,
+                },
+            )?;
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Who session SID is as its row says: its role (`chat`, `worker`, `manager`; none when not set) and its profile. None
 /// when there is no row. The one source of a session's role for its sockets and its tools' checks (F6).
 pub async fn recorded_who(

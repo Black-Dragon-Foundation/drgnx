@@ -2859,7 +2859,7 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   `agents/history/status` answers `{on, sessions, drift}`: `drift` lists, per CLI, the files whose share of lines of a type
   minni has never heard of (`Reader::unknown`; the types skipped on purpose are `minni::known_skipped`) is 20% or more over at
   least 10 lines (the `session` table's `lines` and `unknown` columns); the doctor's `past-sessions` check shows it. An
-  index made before those columns is dropped and read again (it is a cache). `agents/history/search` answers the hits (title matches first, then FTS, 50 at most); `rescan` scans now.
+  index made before those columns is dropped and read again (it is a cache). `agents/history/search` answers the hits (title matches first, then FTS, 50 at most; with an empty query every session, the newest first); `rescan` scans now. `agents/talk/open` with the session `claude:ID` or `codex:ID` reads one as a conversation ([agents-panel.md](agents-panel.md)).
 - **Resume**: `agents/history/resume {provider, id, route}` checks the file (`checked_file`: a regular file, its true
   name under the root), records a `Grant` for the new session id and starts the session on the provider's profile with
   `Attach::Resume(ID)`. The sandbox (`resume_grant`) then puts the file where the CLI looks under the jail's empty

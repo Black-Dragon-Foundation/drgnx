@@ -234,7 +234,7 @@ params! {
     AgentsPermission(agents::PermissionParams),
     AgentsDo(agents::DoParams),
     AgentsRows(agent_rows::RowsParams),
-    AgentsProfiles(Empty),
+    AgentsProfiles(agent_rows::ProfilesParams),
     AgentsForget(agent_rows::ForgetParams),
     AgentsConversationList(agent_rows::ConversationsParams),
     AgentsConversationDelete(agent_rows::DeleteParams),

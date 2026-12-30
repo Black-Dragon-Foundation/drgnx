@@ -1,5 +1,4 @@
 use super::*;
-use runstav::methods::agents::EntryType;
 use serde_json::Map;
 
 fn entry(v: Value) -> Entry {
@@ -192,6 +191,54 @@ fn a_saved_conversation_is_read_again_only_when_its_file_changed() {
         assert_eq!((first.entries.len(), third.entries.len()), (6, 7));
         store.delete(b, "s").unwrap();
         assert!(read(Some(third)).is_none(), "the file is gone");
+    })
+    .unwrap();
+}
+
+/// The pages and the insides are those of the whole entries, and the output of the steps is not in memory.
+#[test]
+fn a_saved_conversation_keeps_no_output_of_its_steps() {
+    let output = "o".repeat(100_000);
+    let es: Vec<Entry> = (0..20)
+        .flat_map(|i| {
+            [
+                entry(json!({"type": "user", "text": format!("ask {i}")})),
+                entry(json!({"type": "thought", "text": output})),
+                entry(json!({"type": "tool", "id": format!("x{i}"), "kind": "execute", "title": "make",
+                    "status": "completed", "secs": 2, "rawInput": {"command": "make"}, "rawOutput": {"o": output},
+                    "content": [{"type": "content", "content": {"type": "text", "text": output}}]})),
+                entry(json!({"type": "tool", "id": format!("e{i}"), "kind": "edit", "title": "Edit x", "content": [
+                    {"type": "diff", "path": "/p/x", "oldText": "1\n", "newText": "2\n"}]})),
+                entry(json!({"type": "tool", "id": format!("n{i}"), "title": "work", "status": "completed",
+                    "rawInput": {"op": "add_finding", "args": {"text": "found"}}})),
+                entry(json!({"type": "agent", "text": format!("answer {i}")})),
+            ]
+        })
+        .collect();
+    let whole = fold(&es);
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path(), Default::default());
+        let numbered: Vec<(u64, Entry)> = (0..).zip(es.iter().cloned()).collect();
+        store.append(b, "s", &numbered).unwrap();
+        let Stored::Read(kept) = read_saved(b, &store, "s", None).unwrap() else {
+            panic!("it was not read");
+        };
+        let (page, want) = (
+            page_of(&kept.folder, &kept.entries, Want::Last(200)),
+            page_of(&whole, &es, Want::Last(200)),
+        );
+        assert_eq!(page.blocks, want.blocks);
+        for block in &page.blocks {
+            let id = block.id;
+            assert_eq!(
+                inside(&kept.folder, &kept.entries, id),
+                inside(&whole, &es, id)
+            );
+        }
+        let bytes = |es: &[Entry]| serde_json::to_string(es).unwrap().len();
+        assert!(bytes(&es) > 5_000_000);
+        assert!(bytes(&kept.entries) < 20_000, "{}", bytes(&kept.entries));
     })
     .unwrap();
 }

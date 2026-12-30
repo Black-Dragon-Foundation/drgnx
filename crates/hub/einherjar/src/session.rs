@@ -115,7 +115,7 @@ fn now() -> f64 {
 }
 
 /// The hub's clock in milliseconds (a background item's start).
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     (now() * 1000.0) as u64
 }
 
@@ -2343,11 +2343,12 @@ pub async fn stop(f: &dyn Host, _: &Caller, p: StopParams) -> Result<bool, Error
 }
 
 /// `agents/resume`: a session whose agent exited (or that was closed on a job) starts its agent again on the same
-/// transcript; one whose process runs is left as it is.
+/// transcript; so does one that ended; one whose process runs is left as it is.
 pub async fn resume(f: &dyn Host, c: &Caller, p: ById) -> Result<bool, Error> {
     if c.class != Class::User {
         return Err(refuse("only the user resumes a session here"));
     }
+    crate::agents_list::reopen(f, p.id.as_str()).await?;
     resume_closed(f.agent_hub(), f, p.id.as_str()).await?;
     Ok(true)
 }

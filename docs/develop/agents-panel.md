@@ -23,9 +23,9 @@ All of these are for the class `user` only.
 | Method | What it does |
 |---|---|
 | `agents/rows {project?, ids?}` | `{instance, version, project?, rows, others}`. `project` is a folder. `others` counts, for each other project, the agents that need you |
-| `agents/profiles {}` | the profiles, each with `installed`. No program is started |
+| `agents/profiles {project?}` | the profiles, each with its `word` and `sign` and `installed`. No program is started. With `project`, a folder, also `folders`: that folder first, then the worktrees of its repository, each with its `branch`; the `last` of them, and the `default` profile, are those of the last agent that you started in the project |
 | `agents/forget {session}` | an ended session's row leaves the list. Refused for a session that has not ended |
-| `agents/conversation/list {project?, none?}` | the saved conversations, the newest first, at most 1000, with the total `count`. `none` gives those with no stored row |
+| `agents/conversation/list {project?, none?}` | the saved conversations, the newest first, at most 1000, with the total `count`. Each has the `name`, `number` and `sign` of its row, when it has one. `none` gives those with no stored row |
 | `agents/conversation/delete {sessions \| project \| all, count}` | the one end of a conversation. When the number is not `count`, nothing is deleted and the error's data is `{kind: "count-changed", count}` |
 | `agents/conversation/clean {apply?, count?}` | takes the text of private files out of the conversations saved before the hub did this ([hub.md](hub.md), "Saved conversations of agents"). Without `apply` nothing is written: `{files: [{session, name?, steps, private}], count, unreadable, applied: false}`. With `apply: true`, `count` must be the number that the answer without it gave, else the error's data is `{kind: "count-changed", count}`. Each file is written with a temporary file and a rename; no file is deleted, and a file that cannot be read is left as it is. Command: `drgnx transcripts clean [--apply --count N]` |
 
@@ -58,6 +58,8 @@ answer has left the list.
 - `agents/start` takes `request` and `message`. A second start with the same `request` answers the same session and
   sends `message` once, also after a restart of the hub. A `message` that no process of the session took is not lost: it
   waits in the row's `queue` with the hold `failed {kind: "not-sent"}`, also when the session has ended.
+- `agents/resume` also takes a session that ended: it is the same session again, on its own conversation, and it is in the
+  list again when it had left it. It keeps its number, or gets a free one when another agent has that now.
 - `agents/send` takes `request`. A message whose request the session took already is not sent again. The queue keeps the
   last 64 request ids.
 - `agents/stop` takes `turn`. It stops only that turn; when it does not run, it answers `false` and changes nothing.
@@ -69,8 +71,13 @@ answer has left the list.
 
 A view of an editor **holds** a session's conversation. The hub folds the session's entries into blocks: from the
 running process, else from the saved file. The fold is kept while a view holds the session, so a page does not read the
-whole file again (`SavedTalks`); each use looks whether the file is still the one that was read. Nothing is kept for a
-session that no view holds.
+whole file again (`SavedTalks`); each use looks whether the file is still the one that was read. The file is read line by
+line, and the output of a step and the text of a thought are not kept: no block shows them. Nothing is kept for a session
+that no view holds.
+
+The session `claude:ID` or `codex:ID` is a past session of Claude Code or Codex, which `agents/history/search` lists (all of
+them when `query` is empty). Its conversation is read from the program's own file, which is not changed, for the user
+only. A step on a private file has no text there either. `agents/history/resume` goes on with a copy of it.
 
 | Method | What it does |
 |---|---|
@@ -123,7 +130,8 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 - The memory of answered permission requests is per process.
 - An outside agent has no time, no steps and no holds: the hub knows its kind, project and folder.
 - A question has no reason text: the card says only that it is outside the agent's grant.
-- An ended session cannot start again.
+- `agents/send` and `agents/start` take text only: the hub cannot take an attachment, so the message field has no button for
+  one.
 
 ## The editor's part
 

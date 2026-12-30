@@ -12,8 +12,9 @@ use crate::session::{self, RowFacts, store};
 use crate::transcript;
 use runstav::methods::agent_rows::{
     AgentRow, Conversation, Conversations, ConversationsParams, DeleteParams, Deleted, Elsewhere,
-    ProfileRow, Profiles, RefusalData, RowClosed, RowEnded, RowFail, RowHold, RowLife, RowLimit,
-    RowMoves, RowOption, RowPauser, RowQueued, RowRequest, RowSwap, Rows, RowsParams,
+    ProfileRow, Profiles, ProfilesParams, RefusalData, RowClosed, RowEnded, RowFail, RowHold,
+    RowLife, RowLimit, RowMoves, RowOption, RowPauser, RowQueued, RowRequest, RowSwap, Rows,
+    RowsParams, StartFolder,
 };
 use runstav::methods::agents::SessionStatus;
 use runstav::wire::Error;
@@ -546,8 +547,65 @@ pub async fn rows(front: &dyn Host, p: RowsParams) -> Result<Rows, Error> {
     })
 }
 
-/// `agents/profiles`: read from the settings; no program is started.
-pub async fn profiles(front: &dyn Host) -> Profiles {
+/// The checkouts of the repository that FOLDER is in, FOLDER first, then the linked worktrees that are there; only FOLDER
+/// when it is in none.
+fn checkouts(b: &saman::Blocking, folder: &Path) -> Vec<StartFolder> {
+    let mut all = vec![folder.to_path_buf()];
+    let git = folder
+        .ancestors()
+        .find_map(|at| stofn::gitdirs::git_dirs(b, at));
+    let linked = git.and_then(|(_, common)| eitri::fs::read_dir(b, common.join("worktrees")).ok());
+    let mut linked: Vec<PathBuf> = linked
+        .into_iter()
+        .flatten()
+        .filter_map(|e| eitri::read_string(b, &e.ok()?.path().join("gitdir"), 4096).ok())
+        .filter_map(|text| Some(Path::new(text.trim_end()).parent()?.to_path_buf()))
+        .filter(|at| at != folder && eitri::fs::is_dir(b, at))
+        .collect();
+    linked.sort();
+    all.append(&mut linked);
+    all.into_iter()
+        .map(|at| StartFolder {
+            branch: branch_of(b, &at),
+            path: at.to_string_lossy().into_owned(),
+            last: false,
+        })
+        .collect()
+}
+
+/// The profile and the folder of the last session that the user started in PROJECT, as its row has them.
+async fn last_start(hub: &crate::Hub, project: &str) -> Option<(String, String)> {
+    let listed = match store::listed(hub.db()?, false).await {
+        Ok(listed) => listed,
+        Err(e) => {
+            tracing::warn!("the last agent of a project not read: {e}");
+            return None;
+        }
+    };
+    let last = listed
+        .into_iter()
+        .rev()
+        .find(|l| l.rec.3 == "chat" && l.rec.8.is_none() && project_in(l) == project)?;
+    Some((last.rec.2, last.rec.4))
+}
+
+/// `agents/profiles`: read from the settings, and for a project from its folders and its last session; no program is
+/// started.
+pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, Error> {
+    let (mut folders, mut last) = (Vec::new(), None);
+    if let Some(folder) = p.project {
+        let project = project_of(front, folder.as_str()).await;
+        last = last_start(front.agent_hub(), &project).await;
+        folders = crate::clock::blocking(move |b| checkouts(b, Path::new(folder.as_str())))
+            .await
+            .map_err(internal)?;
+        let at = last
+            .as_ref()
+            .and_then(|(_, cwd)| folders.iter().position(|f| f.path == *cwd));
+        if let Some(first) = folders.get_mut(at.unwrap_or_default()) {
+            first.last = true;
+        }
+    }
     let all = front.settings().all_profiles();
     let search = front.shell_env().var_os("PATH");
     let programs: Vec<Option<String>> = all.iter().map(|p| p.command.first().cloned()).collect();
@@ -567,17 +625,21 @@ pub async fn profiles(front: &dyn Host) -> Profiles {
     })
     .await
     .unwrap_or_default();
-    let default = all
-        .iter()
-        .position(|p| p.name == "claude")
+    let named = |name: &str| all.iter().position(|p| p.name == name);
+    let default = last
+        .and_then(|(profile, _)| named(&profile))
+        .or_else(|| named("claude"))
         .unwrap_or_default();
-    Profiles {
+    Ok(Profiles {
+        folders,
         profiles: all
             .iter()
             .zip(installed)
             .enumerate()
             .map(|(i, (p, installed))| ProfileRow {
                 name: p.name.clone(),
+                word: names::base_of(p),
+                sign: names::sign_of(&names::base_of(p), &[]),
                 provider: p
                     .provider()
                     .and_then(|v| serde_json::to_value(v).ok())
@@ -587,7 +649,7 @@ pub async fn profiles(front: &dyn Host) -> Profiles {
                 installed,
             })
             .collect(),
-    }
+    })
 }
 
 /// `agents/forget`: an ended session's row leaves the list.
@@ -609,6 +671,32 @@ pub async fn forget(front: &dyn Host, sid: &str) -> Result<bool, Error> {
         .map_err(internal)?;
     hub.list.changed([sid.to_owned()]);
     Ok(left)
+}
+
+/// The session SID, when it has ended, is one with no process again, in the list: its user goes on with its conversation.
+/// Nothing happens for a session that has not ended. One whose conversation is being deleted stays ended.
+pub(crate) async fn reopen(front: &dyn Host, sid: &str) -> Result<(), Error> {
+    let hub = front.agent_hub();
+    if hub.find_cell(sid).is_ok() {
+        return Ok(());
+    }
+    let db = db(hub)?;
+    // a second one that comes meanwhile finds the row as this one leaves it
+    let _claim = hub.list.claim_start(sid).await;
+    let Some(row) = store::read(db, sid).await.map_err(internal)? else {
+        return Err(session::no_session(sid));
+    };
+    let Some(row) = life::reopened(&row, session::now_ms()) else {
+        return Ok(());
+    };
+    let meta = store::read_meta(db, sid).await.map_err(internal)?;
+    if meta["deleting"].as_bool() == Some(true) {
+        return Err(session::no_session(sid));
+    }
+    store::relist(db, sid).await.map_err(internal)?;
+    store::write(db, sid, &row, None).await.map_err(internal)?;
+    hub.list.changed([sid.to_owned()]);
+    Ok(())
 }
 
 /// The rows with no label (made before rows had one, or by a start that was cut off): each gets its own.
@@ -675,11 +763,12 @@ pub(crate) async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> 
             let row = rows.get(&sid);
             let lives = hub.find_cell(&sid).is_ok()
                 || row.is_some_and(|l| !matches!(l.row.life, Life::Ended { .. }));
+            let label = row.filter(|l| !l.meta["label"].is_null()).map(label_of);
             Conversation {
                 title,
-                name: row
-                    .filter(|l| !l.meta["label"].is_null())
-                    .map(|l| label_of(l).name()),
+                name: label.as_ref().map(Label::name),
+                number: label.as_ref().map(|l| l.number),
+                sign: label.map(|l| l.sign),
                 project: row.map(project_in),
                 folder: row.map(|l| l.rec.4.clone()),
                 task: row.and_then(|l| l.rec.5.clone()),
