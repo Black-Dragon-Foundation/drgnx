@@ -1043,8 +1043,8 @@ fn edits_of(e: &Entry) -> Vec<(usize, usize, &str)> {
             .map(|e| (e.at, e.del.chars().count(), e.ins.as_str()))
             .collect(),
         Entry::Other(ev) => match &ev.op {
-            Op::Insert { pos, text, .. } => vec![(*pos as usize, 0, text.as_str())],
-            Op::Delete { pos, len, .. } => vec![(*pos as usize, *len as usize, "")],
+            Op::Insert { pos, text, .. } => vec![(*pos, 0, text.as_str())],
+            Op::Delete { pos, len, .. } => vec![(*pos, *len, "")],
             _ => Vec::new(),
         },
         _ => Vec::new(),
