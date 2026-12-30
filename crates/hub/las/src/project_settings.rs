@@ -5,8 +5,8 @@
 //! hub makes a settings root in the session's folder, gives it as `projectConfigRoot` and drops the source `local`
 //! ([`LaunchPlan::with_project_settings`]). The root holds `settings.json` with the keys of [`TAKEN`] and the two
 //! permission lists, and links to the project's commands, agents, skills and output styles. `CLAUDE.md` and
-//! `.claude/rules` still load from the working folder; the text of `CLAUDE.local.md`, which goes with the source
-//! `local`, the hub gives itself. `einherjar/src/claude_real.rs` asks the real Claude Code.
+//! `.claude/rules` still load from the working folder; the text of a `CLAUDE.local.md` that git does not track,
+//! which goes with the source `local`, the hub gives itself. `einherjar/src/claude_real.rs` asks the real Claude Code.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -45,17 +45,19 @@ pub struct ProjectSettings {
     pub root: PathBuf,
     /// What the project's files have and the session does not get: names, never values.
     pub left_out: BTreeSet<String>,
-    /// The text of the `CLAUDE.local.md` files of the working folder and above it.
+    /// The text of the `CLAUDE.local.md` files of the working folder and above it that git does not track.
     pub local_memory: Option<String>,
 }
 
 /// Makes the settings root AT for a Claude session in CWD, whose own settings are in CONFIG_DIR. An error means the
-/// session must not start: without the root Claude Code would read the project's own settings.
+/// session must not start: without the root Claude Code would read the project's own settings.  UNTRACKED answers
+/// true only when git says that it does not track the `CLAUDE.local.md` of a folder.
 pub fn claude_project_settings(
     b: &saman::Blocking,
     config_dir: &Path,
     cwd: &Path,
     at: &Path,
+    untracked: &dyn Fn(&saman::Blocking, &Path) -> bool,
 ) -> io::Result<ProjectSettings> {
     let project = cwd.join(".claude");
     // a session in the home folder: the "project" settings are the user's own, which the source `user` still loads
@@ -104,10 +106,16 @@ pub fn claude_project_settings(
             eitri::fs::symlink(b, &source, made.join(name))?;
         }
     }
+    let (local_memory, not_given) = local_memory(b, cwd, untracked);
+    if not_given {
+        left_out.insert(
+            "the file CLAUDE.local.md (git tracks it, or did not say that it does not)".into(),
+        );
+    }
     Ok(ProjectSettings {
         root: at.to_path_buf(),
         left_out,
-        local_memory: local_memory(b, cwd),
+        local_memory,
     })
 }
 
@@ -239,9 +247,15 @@ fn first_of(names: &[&str]) -> String {
 }
 
 /// The `CLAUDE.local.md` of CWD and of the folders above it up to the repository's top, the outermost first. A link
-/// is not followed: the hub reads outside the sandbox.
-fn local_memory(b: &saman::Blocking, cwd: &Path) -> Option<String> {
+/// is not followed: the hub reads outside the sandbox.  A file that git tracks came with the project, so it does not
+/// speak in the standing text; the second answer says that there was one.
+fn local_memory(
+    b: &saman::Blocking,
+    cwd: &Path,
+    untracked: &dyn Fn(&saman::Blocking, &Path) -> bool,
+) -> (Option<String>, bool) {
     let mut texts = Vec::new();
+    let mut not_given = false;
     let mut left = LOCAL_MEMORY_MAX;
     for dir in cwd.ancestors() {
         let file = dir.join("CLAUDE.local.md");
@@ -252,7 +266,11 @@ fn local_memory(b: &saman::Blocking, cwd: &Path) -> Option<String> {
         {
             left -= meta.len();
             if !text.trim().is_empty() {
-                texts.push(text);
+                if untracked(b, dir) {
+                    texts.push(text);
+                } else {
+                    not_given = true;
+                }
             }
         }
         if eitri::fs::symlink_metadata(b, dir.join(".git")).is_ok() {
@@ -260,12 +278,13 @@ fn local_memory(b: &saman::Blocking, cwd: &Path) -> Option<String> {
         }
     }
     texts.reverse();
-    (!texts.is_empty()).then(|| {
+    let text = (!texts.is_empty()).then(|| {
         format!(
-            "Instructions for this project from the user's CLAUDE.local.md:\n\n{}",
+            "Instructions for this project from CLAUDE.local.md, a file that git does not track:\n\n{}",
             texts.join("\n\n")
         )
-    })
+    });
+    (text, not_given)
 }
 
 impl LaunchPlan {
@@ -300,20 +319,31 @@ impl LaunchPlan {
     }
 }
 
-/// Why an agent that calls itself NAME at VERSION may not get a Claude session: it brings a Claude Code that does not
-/// read `projectConfigRoot`, so it would read the project's own settings.
-pub fn too_old_for_project_settings(name: Option<&str>, version: Option<&str>) -> Option<String> {
-    /// The first adapter whose Claude Code is known to read it.
+/// The variable that gives the adapter another Claude Code than its own.
+pub const OWN_CLAUDE: &str = "CLAUDE_CODE_EXECUTABLE";
+
+/// Why an agent that calls itself NAME at VERSION may not get a Claude session. The session's sources name `project`,
+/// so it starts only with a program that is known to read `projectConfigRoot`: any other one would read the project's
+/// own settings. OWN_CLAUDE_SET: the profile gives the adapter a Claude Code of its own, which can be any.
+pub fn no_settings_root_reader(
+    name: Option<&str>,
+    version: Option<&str>,
+    own_claude_set: bool,
+) -> Option<String> {
+    /// The adapter, and its first version whose Claude Code is known to read the root.
+    const ADAPTER: &str = "@agentclientprotocol/claude-agent-acp";
     const FIRST: (u64, u64) = (0, 93);
-    let name = name?;
-    if name.ends_with("claude-code-acp") {
+    if own_claude_set {
         return Some(format!(
-            "{name} is too old: drgnx needs claude-agent-acp 0.93.0 or later, so that a project's own Claude \
-             settings cannot start a program. Update the agent program."
+            "The agent's profile sets {OWN_CLAUDE}. drgnx cannot know that this Claude Code keeps a project's own \
+             settings out, so the session does not start. Take the variable out of the profile."
         ));
     }
-    if !name.ends_with("claude-agent-acp") {
-        return None;
+    if name != Some(ADAPTER) {
+        return Some(format!(
+            "This agent program is not {ADAPTER}. drgnx cannot know that it keeps a project's own settings out, so \
+             the session does not start. Use claude-agent-acp 0.93.0 or later."
+        ));
     }
     let mut parts = version
         .unwrap_or_default()

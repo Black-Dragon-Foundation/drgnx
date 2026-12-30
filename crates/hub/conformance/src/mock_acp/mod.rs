@@ -685,7 +685,11 @@ impl Agent {
             "initialize" => {
                 self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
-                    "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
+                    // the Claude one answers as the adapter it stands for: a Claude session starts with no other
+                    "agentInfo": match self.kind {
+                        Kind::Claude => json!({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.93.0"}),
+                        _ => json!({"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"}),
+                    },
                     "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Kimi | Kind::Agy),
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                         "mcpCapabilities": {"http": false, "sse": false},

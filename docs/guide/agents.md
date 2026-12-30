@@ -288,12 +288,15 @@ only `model`, `effortLevel`, `outputStyle`, `language`, `claudeMdExcludes`, `att
 rules. The chat names what it left out, by name and without values. Put such values in your own
 `~/.claude/settings.json` or in the agent's profile.
 
-The project's `CLAUDE.md`, `.claude/rules`, commands, subagents, skills and output styles load as before, and drgnx
-hands Claude your `CLAUDE.local.md`. Not loaded: `.claude/workflows` and `.claude/routines`, and the `.claude`
+The project's `CLAUDE.md`, `.claude/rules`, commands, subagents, skills and output styles load as before. drgnx
+hands Claude a `CLAUDE.local.md` only when git says that it does not track it: a tracked one came with the project,
+and in a folder with no repository git cannot say, so the chat names the file instead. Not loaded: `.claude/workflows` and `.claude/routines`, and the `.claude`
 folders of a folder above the one the chat works in. In a project's skill or command, `$CLAUDE_PROJECT_DIR` names
 drgnx's copy of the settings and not your project.
 
-Claude Code needs claude-agent-acp 0.93.0 or later for this; drgnx does not start an older one.
+A Claude session starts only with claude-agent-acp 0.93.0 or later, because only that is known to keep these
+settings out: not with another agent program or a wrapper that gives another name, and not with a profile that sets
+`CLAUDE_CODE_EXECUTABLE`.
 
 ## Private files
 

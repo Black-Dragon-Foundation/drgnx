@@ -1,4 +1,24 @@
 #[test]
+fn only_a_local_memory_that_git_says_it_does_not_track_is_the_one_to_give() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path();
+        eitri::fs::write(b, dir.join("CLAUDE.local.md"), "words").unwrap();
+        let untracked = super::spawn::local_memory_untracked;
+        assert!(!untracked(b, dir), "no repository, so no answer");
+        norn::project::git(b, dir, &["init", "-q"])
+            .unwrap()
+            .unwrap();
+        assert!(untracked(b, dir));
+        norn::project::git(b, dir, &["add", "CLAUDE.local.md"])
+            .unwrap()
+            .unwrap();
+        assert!(!untracked(b, dir));
+    })
+    .unwrap();
+}
+
+#[test]
 fn what_was_left_out_is_named_once_and_without_values() {
     let (_d, got) = saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
@@ -15,6 +35,7 @@ fn what_was_left_out_is_named_once_and_without_values() {
             &d.path().join("home"),
             &cwd,
             &d.path().join("root"),
+            &|_, _| true,
         )
         .unwrap();
         (d, got)

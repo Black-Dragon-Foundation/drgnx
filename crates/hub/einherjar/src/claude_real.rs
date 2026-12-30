@@ -99,9 +99,14 @@ fn ask(repaired: bool) -> Seen {
                 acp_v2: None,
                 login: None,
             };
-            let made =
-                project_settings::claude_project_settings(b, &config, &cwd, &d.path().join("root"))
-                    .unwrap();
+            let made = project_settings::claude_project_settings(
+                b,
+                &config,
+                &cwd,
+                &d.path().join("root"),
+                &|_, _| true,
+            )
+            .unwrap();
             let mut meta = las::plan(&profile, Role::Worker, &Effective::default())
                 .with_project_settings(&made.root)
                 .session_meta

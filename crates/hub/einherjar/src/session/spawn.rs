@@ -44,7 +44,7 @@ pub(crate) struct Prepared {
     pub(super) style: Option<plock::StyleApplied>,
     /// The chat's row on what was left out of the project's Claude settings (none: nothing was).
     pub(super) project_note: Option<String>,
-    /// The text of the user's `CLAUDE.local.md`, which the hub gives the agent itself.
+    /// The text of a `CLAUDE.local.md` that git does not track, which the hub gives the agent itself.
     pub(super) local_memory: Option<String>,
 }
 
@@ -582,7 +582,13 @@ pub(crate) async fn prepare(
             .join(".claude");
         let (at, root) = (cwd.to_path_buf(), run.join("claude-project"));
         let got = crate::clock::blocking(move |b| {
-            plock::project_settings::claude_project_settings(b, &config, &at, &root)
+            plock::project_settings::claude_project_settings(
+                b,
+                &config,
+                &at,
+                &root,
+                &local_memory_untracked,
+            )
         })
         .await
         .map_err(|e| internal(format!("the project's settings: {e}")))?
@@ -1246,6 +1252,29 @@ pub(super) fn signin_meta(relayed: bool, env: &[(String, String)], token: &str) 
     }}))
 }
 
+/// Whether git answers that it does not track `CLAUDE.local.md` in DIR, asked the hub's safe way (no program that
+/// the repository's config names runs). No answer is no: a folder in no repository too.
+pub(super) fn local_memory_untracked(b: &saman::Blocking, dir: &Path) -> bool {
+    let ask = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--",
+        ":(icase)CLAUDE.local.md",
+    ];
+    matches!(norn::project::git(b, dir, &ask), Ok(Some(listed)) if listed.is_empty())
+}
+
+/// Whether the agent's process gets a Claude Code of its own, by the profile or by what the plan adds.
+fn own_claude_set(profile: &AgentProfile, plan: &plock::LaunchPlan) -> bool {
+    let name = plock::project_settings::OWN_CLAUDE;
+    plan.env.iter().any(|(k, _)| k == name)
+        || profile
+            .env
+            .iter()
+            .any(|e| e.split_once('=').is_some_and(|(k, _)| k == name))
+}
+
 /// Why a gateway Codex session's agent cannot sign in: AUTH (its `authMethods`, as JSON) offers no `gateway` method.
 /// The reason names the agent and its version (NAME, VERSION).
 pub(super) fn gateway_offer_refusal(
@@ -1486,11 +1515,12 @@ pub(super) async fn launch_steps(
             r => r?,
         };
         *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
-        // an agent program whose Claude Code would not read the settings root takes the project's own: not started
+        // only a program known to read the settings root gets the source `project`: any other is not started
         if profile.provider() == Some(crate::settings::profiles::Provider::Claude)
-            && let Some(why) = plock::project_settings::too_old_for_project_settings(
+            && let Some(why) = plock::project_settings::no_settings_root_reader(
                 info.name.as_deref(),
                 info.version.as_deref(),
+                own_claude_set(profile, &prep.plan),
             )
         {
             return Err(hermod::Error::Decode(why));

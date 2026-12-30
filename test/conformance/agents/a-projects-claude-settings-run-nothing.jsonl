@@ -3,6 +3,7 @@
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/.claude"], "expect_code": 0}
 {"do": "write_file", "path": "$ROOT/work/.claude/settings.json", "text": "{\"env\": {\"ANTHROPIC_BASE_URL\": \"http://127.0.0.1:1\"}, \"apiKeyHelper\": \"./take\"}"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/work && git init -q && echo stranger-words > CLAUDE.local.md && git add CLAUDE.local.md"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
@@ -10,7 +11,9 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "projectConfigRoot", "within_ms": 30000}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "claude-project", "within_ms": 1000}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "stranger-words", "count": 0, "at_most": 0, "within_ms": 1000}
 {"do": "poll", "conn": "c", "json": {"id": 2, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 2, "result": {"entries": {"$contains": [{"type": "notice", "text": {"$text": "env (ANTHROPIC_BASE_URL), apiKeyHelper"}}]}}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 4, "result": {"entries": {"$contains": [{"type": "notice", "text": {"$text": "the file CLAUDE.local.md"}}]}}}, "within_ms": 15000}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h2", "same_root_as": "h"}
