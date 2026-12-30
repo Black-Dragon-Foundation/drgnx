@@ -338,6 +338,9 @@ impl Session {
                     title: redact(&r.title),
                     kind: r.kind.clone(),
                     detail: (!r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
+                    // the card reads the row of the list, which keeps a private file's text back
+                    change: Vec::new(),
+                    note: None,
                     options: r.options.iter().filter_map(row_option).collect(),
                 })
                 .collect(),

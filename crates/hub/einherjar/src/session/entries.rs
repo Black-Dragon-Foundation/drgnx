@@ -60,6 +60,7 @@ impl State {
             entries: Vec::new(),
             tools: HashMap::new(),
             tool_meta: HashMap::new(),
+            own: None,
             open: None,
             dirty: BTreeSet::new(),
             revised: BTreeSet::new(),
@@ -915,6 +916,9 @@ impl State {
                     "rawOutput",
                 ] {
                     if let Some(v) = u.get(k).filter(|v| !v.is_null()) {
+                        if k == "content" && super::hub_call::keeps_change(&e.rest, u) {
+                            continue;
+                        }
                         let mut v = v.clone();
                         if k == "rawOutput" {
                             // as long as an editor may ask for it (`agents/tool-input`'s cap); more is cut, as its text
@@ -972,6 +976,8 @@ impl State {
                         }
                     }
                 }
+                let call = u.get("toolCallId").and_then(Value::as_str).unwrap_or("");
+                self.read_own_call(call, idx);
                 self.touch(idx);
                 let (title, tkind, status) = {
                     let r = &self.entries[idx].rest;

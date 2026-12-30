@@ -242,6 +242,14 @@ impl Ops {
         });
     }
 
+    /// Tells that what the next message to SID tells its agent changed.
+    pub(crate) fn told_of_session(&self, sid: &str) {
+        (self.told)(Changed {
+            sessions: vec![sid.to_owned()],
+            operations: Vec::new(),
+        });
+    }
+
     /// The states' folder.
     /// The next number of KEY.
     pub(crate) async fn number(&self, key: &'static str) -> villa::Result<i64> {

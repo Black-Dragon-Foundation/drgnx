@@ -327,7 +327,9 @@ impl Folder {
                     i,
                     Block::Notice {
                         text: text.to_owned(),
-                        error: e.kind == EntryType::Error,
+                        // the hub's own refusal is no failure of the agent
+                        error: e.kind == EntryType::Error
+                            && str_of(e, "by") != Some(super::permission::BY_HUB),
                     },
                 ))
             }

@@ -1691,6 +1691,9 @@ pub(super) fn assemble(
         i.parent.clone(),
         i.started,
     ));
+    let mut state = State::with_core(cell.core());
+    state.own = hub_call::own_server(profile.provider(), &mcp_servers)
+        .map(|prefix| (prefix, i.cwd.clone()));
     let s = Arc::new(Session {
         id: i.id,
         started: i.started,
@@ -1740,7 +1743,7 @@ pub(super) fn assemble(
         next_request: AtomicU64::new(1),
         grants: super::super::grants::Ledger::default(),
         wait_refusals: AtomicU32::new(0),
-        state: Mutex::new(State::with_core(cell.core())),
+        state: Mutex::new(state),
         cell,
         gated: AtomicU64::new(0),
         store: front

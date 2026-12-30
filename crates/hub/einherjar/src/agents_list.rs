@@ -179,6 +179,9 @@ fn path_words(text: &str) -> impl Iterator<Item = String> + '_ {
         .filter(|w| !w.is_empty())
 }
 
+/// What a card says instead of the change of a private file.
+const PRIVATE_CHANGE: &str = "A private file: its text is not shown here.";
+
 /// Whether TITLE or PATHS name a file that no list may show (a secret file, or one of the deny list). A list that cannot
 /// be asked hides what names a file.
 async fn private(front: &dyn Host, folder: &str, title: &str, paths: &[String]) -> bool {
@@ -429,7 +432,16 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
         }
         // a question shows its full text, so that the user knows what is allowed (only `redact`; nothing is stored)
         for r in &facts.requests {
+            // a private file never gives its text, in a card too
+            let (change, note) =
+                if !r.change.is_empty() && private(front, &folder, &r.title, &r.paths).await {
+                    (Vec::new(), Some(PRIVATE_CHANGE.to_owned()))
+                } else {
+                    (r.change.iter().map(|l| redact(l)).collect(), r.note.clone())
+                };
             requests.push(RowRequest {
+                change,
+                note,
                 id: r.id.clone(),
                 title: redact(&r.title),
                 kind: r.kind.clone(),

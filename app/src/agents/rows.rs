@@ -666,6 +666,8 @@ pub(crate) fn ask_lines(ask: &RowRequest) -> Vec<(String, bool)> {
     {
         lines.extend(of(detail, false));
     }
+    lines.extend(ask.change.iter().map(|l| (super::words::shown(l), false)));
+    lines.extend(ask.note.iter().map(|n| (n.clone(), true)));
     lines
 }
 

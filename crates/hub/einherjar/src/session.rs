@@ -36,6 +36,7 @@ pub mod turn_core;
 mod cleanup;
 mod entries;
 mod files;
+mod hub_call;
 mod permission;
 mod resume;
 mod spawn;
@@ -142,6 +143,10 @@ struct Pending {
     pair: bool,
     /// It offers no "Allow in this chat", and an answer records no grant.
     once: bool,
+    /// The write of the hub's own tool that it asks for: a yes lets exactly this one through the pair door.
+    pass: Option<verk::pair::PairWrite>,
+    /// What the card says besides the request.
+    note: Option<&'static str>,
 }
 
 impl Pending {
@@ -218,6 +223,9 @@ pub(crate) struct RequestFacts {
     pub kind: Option<String>,
     pub paths: Vec<String>,
     pub options: Vec<Value>,
+    /// The change that it asks for, line by line.
+    pub change: Vec<String>,
+    pub note: Option<String>,
 }
 
 /// The files a tool call's `locations` name.
@@ -254,6 +262,8 @@ struct State {
     /// Tool call id → the provider's tool name and its parent tool call (`_meta.claudeCode`), kept beside the
     /// entries, whose wire shape stays as it was.
     tool_meta: HashMap<String, ToolMeta>,
+    /// The start of the names of the hub's own tools and the project's folder, where [`hub_call`] reads them.
+    own: Option<(&'static str, PathBuf)>,
     /// The entry the next text chunk of that kind extends.
     open: Option<(EntryType, usize)>,
     /// Entries changed since the last event.
@@ -1240,6 +1250,8 @@ impl Session {
                         .map(str::to_owned),
                     paths: tool.map(locations).unwrap_or_default(),
                     options: p.public.options.clone(),
+                    change: hub_call::change_lines(tool.and_then(|t| t.get("content"))),
+                    note: p.note.map(str::to_owned),
                 })
             })
             .collect();
@@ -2025,7 +2037,8 @@ impl Session {
             return SeamHooks::Today;
         };
         let call = self.tool_call_info(tool);
-        if call.kind == "other" && points::hub_tool_name(call.name.as_deref()) {
+        let own = tool.is_some_and(|t| t.get(hub_call::MARK).is_some());
+        if own || (call.kind == "other" && points::hub_tool_name(call.name.as_deref())) {
             // only the seam's row that says so: the step's hooks run (or refuse it) at the hub's server
             match self.hook_site(At::Seam).await {
                 Ok(site) => points::hub_tool_at_the_seam(&front, &site, &call).await,

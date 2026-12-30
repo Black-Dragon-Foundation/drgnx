@@ -139,7 +139,7 @@ pub(super) async fn telling(ops: &Ops, front: &dyn Shown, sid: &str) -> villa::R
 pub(super) async fn untell(ops: &Ops, sid: &str, entries: Vec<u64>) -> villa::Result<bool> {
     let changed = ops.told_entries(sid, entries).await?;
     if changed {
-        ops.told_of(0);
+        ops.told_of_session(sid);
     }
     Ok(changed)
 }
@@ -173,7 +173,7 @@ pub async fn note(
 /// The message that told the entries IDS of SID was taken.
 pub async fn sent(ops: &Ops, sid: &str, ids: Vec<u64>) -> villa::Result<()> {
     if ops.told_entries(sid, ids).await? {
-        ops.told_of(0);
+        ops.told_of_session(sid);
     }
     Ok(())
 }
