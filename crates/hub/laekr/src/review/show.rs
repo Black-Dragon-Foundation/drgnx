@@ -60,6 +60,7 @@ fn slice(all: &[String], from: u32, to: u32) -> Vec<String> {
 pub(super) fn wire(part: &Part, now: &[String]) -> ReviewPart {
     ReviewPart {
         now: part.now,
+        mode: None,
         text: slice(now, part.now.start, part.now.end),
         before: slice(now, part.now.start.saturating_sub(1), part.now.start),
         behind: slice(now, part.now.end, part.now.end.saturating_add(2)),

@@ -70,12 +70,24 @@ pub enum PartState {
     },
 }
 
+/// The permission bits of a file before and after the chosen changes (`0o644`, `0o755`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModeChange {
+    pub old: u32,
+    pub new: u32,
+}
+
 /// One changed place of a file.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_1000)]
 pub struct ReviewPart {
     pub now: LineRange,
+    /// Set: the part is the file's permissions, and no line. Its `now` is `{start: u32::MAX, end: u32::MAX}`, which names
+    /// it in an item of a Keep or an undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ModeChange>,
     /// The lines there now, each with its line break.
     pub text: Vec<String>,
     /// The line directly over the part, if there is one: for the screen only.
