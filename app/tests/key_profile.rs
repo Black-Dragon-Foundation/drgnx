@@ -105,12 +105,22 @@ run!(
         app.add_window(2, (1440, 900), 120);
         common::configure(&mut app, 2, (1440, 900));
         common::turn(&mut app, b, 2);
-        assert!(app.window_text(1).contains("Ctrl P"), "the title row");
         choose(&mut app, b, EMACS);
         common::turn(&mut app, b, 2);
+        // each window that is open has the new keys, and not the old ones
         for os in [1, 2] {
-            let text = app.window_text(os);
-            assert!(text.contains("Ctrl X Ctrl F"), "window {os}: {text}");
+            let press = |app: &mut App, chord: &str| {
+                for key in parse_chord(chord).unwrap() {
+                    common::key(app, b, os, key);
+                }
+            };
+            press(&mut app, "ctrl+p");
+            assert!(app.palette_mode(os).is_none(), "window {os}: the old key");
+            press(&mut app, "C-x");
+            press(&mut app, "C-f");
+            assert!(app.palette_mode(os).is_some(), "window {os}: C-x C-f");
+            press(&mut app, "C-g");
+            assert!(app.palette_mode(os).is_none(), "window {os}: C-g");
         }
         common::key(&mut app, b, 2, parse_chord("M-x").unwrap()[0]);
         assert!(app.palette_mode(2).is_some(), "M-x opens the card");
@@ -126,7 +136,9 @@ run!(
         let after = caps(&mut app);
         assert!(after.iter().any(|c| c == "S"), "{after:?}");
         assert!(!after.iter().any(|c| c == "X"), "{after:?}");
-        assert!(app.window_text(1).contains("Ctrl P"));
+        common::key(&mut app, b, 2, parse_chord("escape").unwrap()[0]);
+        keys(&mut app, b, &["ctrl+p"]);
+        assert!(app.palette_mode(1).is_some(), "the key of before is back");
     }
 );
 

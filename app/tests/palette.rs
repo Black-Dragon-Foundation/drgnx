@@ -641,7 +641,7 @@ fn tab_and_enter_on_a_window_button_is_done_in_its_own_turn(b) {
     let mut app = app_in(b, &rt, dir.path());
     crate::common::acts();
     let mut done = Vec::new();
-    // the title row's buttons are among the first stops of Tab; Enter on the search box opens the palette
+    // the title row's buttons are among the first stops of Tab; Enter on the search icon opens the palette
     for n in 1..12 {
         for _ in 0..n {
             key(&mut app, b, W, named(Named::Tab));
@@ -696,12 +696,12 @@ fn a_click_outside_the_palette_closes_it_and_runs_nothing_below(b) {
     (app, rt)
 }
 
-fn the_title_rows_search_box_opens_quick_open(b) {
+fn the_title_rows_search_icon_opens_quick_open(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
-    // the box is in the middle of the title row
-    click(&mut app, b, W, (720.0, 19.0));
+    let icon = app.place_of(W, "title-search").expect("the search icon");
+    click(&mut app, b, W, (icon.x.0 + 13.0, icon.y.0 + 13.0));
     assert!(app.palette_mode(W).is_some(), "{}", app.window_text(W));
     (app, rt)
 }

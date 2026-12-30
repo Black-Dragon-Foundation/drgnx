@@ -461,10 +461,10 @@ fn a_text_with_a_most_width_breaks_at_the_row_that_is_narrower() {
     .unwrap();
 }
 
-// Proves: the field of a row stands in its middle while there is room, and in a narrow row the parts at the end stay in it,
-// the one that may go is gone, the name is cut, and the field holds what its width has room for.
+// Proves: the second part of a row stands beside the name, and the others at the end. In a narrow row the one that may go
+// is gone first, then the name is cut, and 60 px stay free.
 #[test]
-fn a_field_in_the_middle_gives_way_to_the_parts_beside_it() {
+fn a_row_with_free_room_keeps_it_at_every_width() {
     saman::entry(|b| {
         let at_width = |wide: f32| {
             let (_sb, mut e) = engine();
@@ -479,19 +479,10 @@ fn a_field_in_the_middle_gives_way_to_the_parts_beside_it() {
                         ui.label("v").width(Lp(14.0));
                     })
                     .tag("name");
-                    ui.row(|ui| {
-                        ui.room(&[88.0], &[], |ui, room| {
-                            ui.when(
-                                move |r| room.get(r).0 > 0,
-                                |ui| {
-                                    ui.label("Search");
-                                },
-                            );
-                        })
-                        .width(Size::Fill(1.0));
-                    })
-                    .height(Lp(26.0))
-                    .tag("field");
+                    ui.row(|_| {})
+                        .width(Lp(26.0))
+                        .height(Lp(26.0))
+                        .tag("beside");
                     ui.label("2 agents").width(Lp(80.0)).drop_order(1);
                     ui.when(
                         |_| false,
@@ -504,7 +495,7 @@ fn a_field_in_the_middle_gives_way_to_the_parts_beside_it() {
                 .gap(Lp(10.0))
                 .height(Lp(38.0))
                 .centre()
-                .middle();
+                .free_room();
                 Ok(())
             });
             let i = docs
@@ -516,28 +507,23 @@ fn a_field_in_the_middle_gives_way_to_the_parts_beside_it() {
                 let block = docs.tagged(1, tag).first().copied().expect("the tag");
                 docs.placed(block).expect("placed").rect
             };
-            let (name, field) = (rect("name"), rect("field"));
+            let (name, beside) = (rect("name"), rect("beside"));
             let boxes = docs.boxes(root);
             let part = |t: &str| boxes.iter().find(|x| x.text == t).map(|x| x.rect);
             let end = part("end").expect("the end");
             assert_eq!(end.x.0 + end.w.0, wide, "the end stays at the end");
-            assert!(field.x.0 + field.w.0 <= end.x.0 - 10.0, "at {wide}");
-            assert!(name.x.0 + name.w.0 <= field.x.0 - 10.0, "at {wide}");
-            assert_eq!((field.y.0, field.h.0), (6.0, 26.0));
-            (name.w.0, field, part("2 agents"), part("Search"))
+            assert_eq!(beside.x.0, name.x.0 + name.w.0 + 10.0, "at {wide}");
+            assert_eq!((beside.y.0, beside.w.0, beside.h.0), (6.0, 26.0, 26.0));
+            let agents = part("2 agents");
+            let next = agents.unwrap_or(end).x.0 - 10.0;
+            assert!(next - (beside.x.0 + 26.0) >= 60.0, "at {wide}");
+            (name.w.0, agents.map(|a| a.x.0))
         };
-        let (name, field, agents, word) = at_width(1440.0);
-        assert_eq!(name, 174.0, "the name has its most width");
-        assert_eq!((field.x.0, field.w.0), (500.0, 440.0));
-        assert_eq!(agents.map(|a| a.x.0), Some(1440.0 - 170.0));
-        assert!(word.is_some());
-        // both parts at the end and a field of 160 px need 584 px
-        let (name, field, agents, _) = at_width(560.0);
-        assert_eq!((name, agents), (174.0, None));
-        assert_eq!(field.w.0, 560.0 - 90.0 - 184.0 - 60.0);
-        let (name, field, _, word) = at_width(300.0);
-        assert_eq!((name, field.w.0), (300.0 - 90.0 - 10.0 - 60.0 - 26.0, 26.0));
-        assert!(word.is_none(), "only the icon has room");
+        // the name has its most width, and both parts at the end need 450 px
+        assert_eq!(at_width(1440.0), (174.0, Some(1440.0 - 170.0)));
+        assert_eq!(at_width(450.0), (174.0, Some(450.0 - 170.0)));
+        assert_eq!(at_width(449.0), (174.0, None));
+        assert_eq!(at_width(300.0), (300.0 - 90.0 - 10.0 - 26.0 - 60.0, None));
     })
     .unwrap();
 }

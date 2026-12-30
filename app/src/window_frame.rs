@@ -4,7 +4,7 @@
 //! the pointer and no release comes back.
 //!
 //! The title row says with its tags what a place in it is ([`mynd::Documents::tag`]): `title` is the row, `title-name` the
-//! button with the project's name and `title-field` the search field. What has a `press` or another tag takes its own
+//! button with the project's name and `title-search` the search icon. What has a `press` or another tag takes its own
 //! clicks.
 
 use kvardi::{Lp, WindowPos};
@@ -34,7 +34,7 @@ const DESKTOPS_OWN: bool = cfg!(target_os = "macos");
 /// A place in the title row that moves the window.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Place {
-    /// The project's name or the search field: a click on it is a click on a button.
+    /// The project's name or the search icon: a click on it is a click on a button.
     Press,
     /// One of the two, under what it opened.
     Covered,
@@ -111,10 +111,10 @@ impl App {
                 let mut there = docs.tagged(os, tag).into_iter();
                 there.any(|b| docs.placed(b).is_some_and(|p| p.rect.contains(lp)))
             };
-            return (on("title-name") || on("title-field")).then_some(Place::Covered);
+            return (on("title-name") || on("title-search")).then_some(Place::Covered);
         };
         match hit.blocks.iter().find_map(|b| docs.tag(*b))? {
-            "title-name" | "title-field" => Some(Place::Press),
+            "title-name" | "title-search" => Some(Place::Press),
             "title" if docs.press_at(os, lp).is_none() => Some(Place::Free),
             _ => None,
         }
@@ -122,7 +122,7 @@ impl App {
 
     /// The primary button went down at AT in window OS: at an edge the desktop resizes the window from now on. On the
     /// title row the press may become a move ([`App::title_dragged`]). The second press of a double click makes the
-    /// window as large as the desktop, or as it was; on the project's name and on the search field it does nothing, as
+    /// window as large as the desktop, or as it was; on the project's name and on the search icon it does nothing, as
     /// the first click opened what it would close. None where the frame has no part.
     pub(crate) fn frame_press(&mut self, os: u64, at: WindowPos, time_ns: u64) -> Option<Changed> {
         let edges = self.edges_at(os, at);

@@ -1,11 +1,11 @@
 # The window
 
-drgnx draws its own title row. From left to right it has the project's name, the search field, a note when an agent needs
+drgnx draws its own title row. From left to right it has the project's name, the search icon, a note when an agent needs
 you, and the window's buttons.
 
 - **The project's name** opens the list of projects ([projects](projects.md)).
-- **The search field** opens the card of files, commands and the groups File, Edit, View and so on
-  ([the palette](palette.md)). A narrow window has a shorter field, and in the end only its icon.
+- **The search icon** opens the card of files, commands and the groups File, Edit, View and so on, as `Ctrl+P` does
+  ([the palette](palette.md)).
 - The branch of the project stands in the status bar, with the commits that it is ahead and behind. It follows a switch in
   a terminal, and a linked worktree shows its own branch. A checkout of a commit with no branch shows the start of the
   commit, and a folder with no git shows nothing there.
@@ -15,7 +15,7 @@ you, and the window's buttons.
 
 | What you do | What the window does |
 |---|---|
-| press on the title row and move the pointer | it moves; on the project's name and on the search field too |
+| press on the title row and move the pointer | it moves; on the project's name and on the search icon too |
 | click two times on a free part of the title row | it takes the whole display, or goes back to its size (`window.maximise`) |
 | right click on a free part of the title row | your desktop shows its menu for the window |
 | press on an edge or a corner and move the pointer | its size changes; the pointer shows in which direction |
