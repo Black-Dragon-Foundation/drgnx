@@ -2,7 +2,7 @@
 
 use kvardi::Lp;
 use mot::Token;
-use tafl::{Obj, Rd};
+use tafl::{AnyObj, Obj, Rd};
 
 use super::size;
 use crate::block::{Ink, Pad, Size, Style};
@@ -61,28 +61,36 @@ impl Ui<'_> {
         b
     }
 
-    /// The pill over the foot of a talk that the user scrolled away from its end: what WORDS computes, and a click runs CMD.
+    /// The pill over the foot of a talk that the user scrolled away from its end: what WORDS computes (nothing: it is not
+    /// there), and a click runs CMD on ARG. It is in a [`Ui::stack`] over the talk.
     pub fn newer_pill(
         &mut self,
-        words: impl Fn(&Rd) -> String + 'static,
+        words: impl Fn(&Rd) -> String + Clone + 'static,
         cmd: &str,
-    ) -> BlockRef<'_> {
-        let mut b = self.card(crate::Level::Overlay, move |ui| {
-            ui.row(move |ui| {
-                ui.icon(|_| Icon("chevron-down"))
-                    .width(Lp(size::GIT_MARK))
-                    .colour(Token::Muted);
-                ui.text(words).style(Style::LabelMedium);
-            })
-            .gap(Lp(size::TREE_GAP))
-            .height(Lp(size::BUTTON))
-            .centre();
-        });
-        b.pad(Pad::xy(size::S3, 0.0))
-            .round(Token::RModal)
-            .press(cmd, None)
-            .foot();
-        b
+        arg: Option<AnyObj>,
+    ) {
+        let (said, cmd) = (words.clone(), cmd.to_owned());
+        self.when_block(
+            move |r| !words(r).is_empty(),
+            move |ui| {
+                let said = said.clone();
+                ui.card(crate::Level::Overlay, move |ui| {
+                    ui.row(move |ui| {
+                        ui.icon(|_| Icon("chevron-down"))
+                            .width(Lp(size::GIT_MARK))
+                            .colour(Token::Muted);
+                        ui.text(said).style(Style::LabelMedium);
+                    })
+                    .gap(Lp(size::TREE_GAP))
+                    .height(Lp(size::BUTTON))
+                    .centre();
+                })
+                .pad(Pad::xy(size::S3, 0.0))
+                .round(Token::RModal)
+                .press(&cmd, arg);
+            },
+        )
+        .foot();
     }
 
     /// The field of a talk: the text of the view V of words, which says HINT while it is empty, over the row that BAR puts.

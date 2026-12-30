@@ -20,4 +20,5 @@ mod samples;
 mod save;
 mod store;
 mod stream;
+mod talk;
 mod view;

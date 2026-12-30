@@ -85,6 +85,11 @@ and `ui.keycap`.
 | `dialog` | 400 wide, 96 under the top (108 over a list of two rows or more) | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
 | `pop_menu`, `pop_row` | 190 wide; 28 | A menu over a pane, and its rows |
 | `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
+| `talk_list` | | A list that is only read and stands on its end while more comes, until the user scrolls it. It says how many rows are below its view. `newer_pill` over its foot goes back to the end |
+| `rich` | the line of its style | Static words of several looks (`Ink`: strong, italic, code, link, added, gone) as one text, with its lines broken at its width |
+| `said_by_user` | at most 300 wide | What the user said, on a surface at the end edge |
+| `step_line`, `parting_line` | 24 | A line of what was done; words between two hairlines |
+| `composer` | 1 to 8 rows of 20 | The field of a talk: a view of words (`Documents::open_words`) with a hint, over a row of buttons. `queue_line` is what waits for its turn, over it |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
 | `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
 | `disc` | 16; 22 wide with two letters | One or two letters on a colour |

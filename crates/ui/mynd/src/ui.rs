@@ -685,6 +685,15 @@ impl<'a> Ui<'a> {
 
     /// F's blocks while COND holds; built when it becomes true, dropped when it becomes false.
     pub fn when(&mut self, cond: impl Fn(&Rd) -> bool + 'static, f: impl Fn(&mut Ui) + 'static) {
+        self.when_block(cond, f);
+    }
+
+    /// [`Ui::when`], and the block that F's blocks stand in: a track asks that one where it stands.
+    pub(crate) fn when_block(
+        &mut self,
+        cond: impl Fn(&Rd) -> bool + 'static,
+        f: impl Fn(&mut Ui) + 'static,
+    ) -> BlockRef<'_> {
         let key = self
             .e
             .formula(self.slab, Stage::Structure, move |r| u64::from(cond(r)));
@@ -698,7 +707,7 @@ impl<'a> Ui<'a> {
             build,
             shown: None,
             slab: None,
-        });
+        })
     }
 
     /// The arm for V's value: built again when the value changes.
