@@ -200,7 +200,7 @@ fn a_cancelled_open_for_an_agent_stays_cancelled(b) {
     t.answers(&both, std::slice::from_ref(&more));
     t.event(&["c"]);
     t.says("borealis: 2 need you");
-    t.app.flush_io();
+    common::settle(&mut t.app, b);
     t.turn();
     assert!(!titled("borealis"), "the cancelled project opened");
     t
@@ -214,7 +214,7 @@ fn a_failed_open_for_an_agent_is_not_tried_again(b) {
     eitri::fs::write(b, &plain, "x").unwrap();
     one_needs_you_in(&mut t, &[claude()], &plain.join("corona"));
     t.press(1, "agent.show-project");
-    t.app.flush_io();
+    common::settle(&mut t.app, b);
     t.turn();
     assert!(!notices(&mut t.app).is_empty(), "the failure said nothing");
     eitri::fs::remove_file(b, &plain).unwrap();
@@ -224,7 +224,7 @@ fn a_failed_open_for_an_agent_is_not_tried_again(b) {
     t.answers(&both, std::slice::from_ref(&more));
     t.event(&["c"]);
     t.says("corona: 2 need you");
-    t.app.flush_io();
+    common::settle(&mut t.app, b);
     t.turn();
     assert!(!titled("corona"), "the failed open started again");
     t
