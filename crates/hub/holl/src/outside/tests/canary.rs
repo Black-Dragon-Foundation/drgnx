@@ -1355,7 +1355,7 @@ async fn asked_twice(w: &World, sid: &str, ids: &Ids) -> Vec<(&'static str, Stri
 /// for the list's word, asks again and has the brief.
 #[test]
 fn a_brief_that_a_list_moved_under_is_asked_again_on_the_lists_word() {
-    saman::entry(|b| {
+    saman::entry(|_b| {
         saman::Executor::new(2).unwrap().block_on(async move {
             let w = world().await;
             let ids = seed(&w).await;
@@ -1387,9 +1387,12 @@ fn a_brief_that_a_list_moved_under_is_asked_again_on_the_lists_word() {
             };
             assert_eq!(why, norn::deny::LIST_MOVED);
             // the bound is only for the red: the list's word is there already
-            stund::real::timeout(Duration::from_secs(30), steps.next(&ids.task, &why))
-                .await
-                .expect("the word of the list wakes the start");
+            stund::real::timeout(
+                std::time::Duration::from_secs(30),
+                steps.next(&ids.task, &why),
+            )
+            .await
+            .expect("the word of the list wakes the start");
             let again = stjorn::brief::dispatched(&*w.f, &ids.task, None).await;
             assert!(matches!(again, stjorn::brief::Asked::Yes(_)), "{again:?}");
             w.f.end_now().await;

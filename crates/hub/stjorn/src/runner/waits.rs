@@ -41,12 +41,16 @@ impl<'a> Steps<'a> {
         }
         let word = async {
             match &mut self.words {
-                Some(words) => annall::done(words.changed().await, "waits"),
+                Some(words) => {
+                    annall::done(words.changed().await, "waits");
+                }
                 None => std::future::pending().await,
             }
         };
         tokio::select! {
-            step = self.seen.changed() => annall::done(step, "waits"),
+            step = self.seen.changed() => {
+                annall::done(step, "waits");
+            }
             () = word => {}
         }
     }
