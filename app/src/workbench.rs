@@ -62,6 +62,7 @@ pub fn declarations() -> Vec<Decl> {
         // each window has its own, in a tab ([`crate::clipboard`])
         Decl::PageKind {
             kind: crate::clipboard::act::PAGE.into(),
+            keyed: false,
             title: "Clipboard".into(),
             icon: "clipboard".into(),
             place: None,
@@ -71,6 +72,7 @@ pub fn declarations() -> Vec<Decl> {
         },
         Decl::PageKind {
             kind: crate::forget::PAGE.into(),
+            keyed: false,
             title: "Delete a text".into(),
             icon: "trash-2".into(),
             place: None,
@@ -80,6 +82,7 @@ pub fn declarations() -> Vec<Decl> {
         },
         Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
+            keyed: false,
             title: "History".into(),
             icon: "history".into(),
             place: None,

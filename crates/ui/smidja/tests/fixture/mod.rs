@@ -6,6 +6,9 @@ use smidja::*;
 pub const U: Origin = Origin::User;
 pub const P: Origin = Origin::Program;
 
+/// The page kind that has a tab for each key.
+pub const KEYED: &str = "ticket";
+
 fn s(x: &str) -> String {
     x.to_string()
 }
@@ -44,9 +47,11 @@ pub fn decls() -> Vec<Decl> {
         ("diff", "Diff", None),
         ("start", "Start", None),
         ("notices", "Notices", None),
+        (KEYED, "Ticket", None),
     ] {
         v.push(Decl::PageKind {
             kind: s(kind),
+            keyed: kind == KEYED,
             title: s(title),
             icon: s(kind),
             place: place.map(s),
@@ -178,6 +183,14 @@ pub fn page(k: &str) -> Ref {
     Ref::Page {
         page_kind: s(k),
         key: None,
+    }
+}
+
+/// The page of the kind [`KEYED`] with the key K.
+pub fn ticket(k: &str) -> Ref {
+    Ref::Page {
+        page_kind: s(KEYED),
+        key: Some(s(k)),
     }
 }
 

@@ -116,7 +116,7 @@ impl Draft {
                 .tabs
                 .iter()
                 .copied()
-                .find(|t| self.tabs[t].r.same(r));
+                .find(|t| self.kinds.same(&self.tabs[t].r, r));
         }
         if let Some(t) = found {
             if let Some(tab) = self.tab_mut(t) {
@@ -124,11 +124,11 @@ impl Draft {
             }
             return Some(t);
         }
-        let w = &mut self.windows[wi];
+        let (w, kinds) = (&mut self.windows[wi], &self.kinds);
         match r {
             Ref::Output { channel } => *w.output_counts.entry(channel.clone()).or_insert(0) += 1,
             _ => {
-                w.program_marks.retain(|x| !x.same(r));
+                w.program_marks.retain(|x| !kinds.same(x, r));
                 w.program_marks.push(r.clone());
                 if w.program_marks.len() > 20 {
                     w.program_marks.remove(0);

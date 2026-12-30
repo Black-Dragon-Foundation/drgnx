@@ -33,6 +33,33 @@ fn a_page_is_a_singleton_activated_in_its_own_group_with_its_key_updated() {
 }
 
 #[test]
+fn a_keyed_page_has_a_tab_for_each_key_side_by_side() {
+    let (mut wb, w) = wb_1920();
+    let one = open(&mut wb, w, ticket("1"), How::Pin);
+    let two = open(&mut wb, w, ticket("2"), How::Pin);
+    assert_ne!(one, two, "another key is another page");
+    let (_, g2) = wb.split(ag(&wb, w), Side::Right, U).unwrap();
+    assert_eq!(wb.tabs_of(g2), [two]);
+    assert_eq!(center_refs(&wb, w), [ticket("1"), ticket("2")]);
+    // the same key shows the tab that has it
+    assert_eq!(open(&mut wb, w, ticket("1"), How::Pin), one);
+    assert_eq!(center_refs(&wb, w).len(), 2);
+    check_rules(&wb).unwrap();
+}
+
+#[test]
+fn a_layout_that_comes_back_gives_each_key_its_own_tab() {
+    let (mut wb, w) = wb_1920();
+    open(&mut wb, w, ticket("1"), How::Pin);
+    open(&mut wb, w, ticket("2"), How::Pin);
+    let kept = wb.keep_layout(w).unwrap();
+    wb.split(ag(&wb, w), Side::Right, U).unwrap();
+    wb.put_layout(w, Some(&kept)).unwrap();
+    assert_eq!(center_refs(&wb, w), [ticket("1"), ticket("2")]);
+    check_rules(&wb).unwrap();
+}
+
+#[test]
 fn a_page_preview_is_treated_as_pin() {
     let (mut wb, w) = wb_1920();
     let t = open(&mut wb, w, page("notices"), How::Preview);

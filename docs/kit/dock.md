@@ -48,5 +48,9 @@ A declaration of a view says what the view keeps for the next start (`keeps`), o
 a view that does not say it does not compile. `smidja` only carries the word; the editor's rule is in
 [restore.md](../develop/restore.md).
 
+A page is one tab for each window, and an open with another `key` changes that tab. A kind that is declared `keyed` has a
+tab for each key: its key is a part of what the page is, for an open, for a layout that comes back and for rule W3
+(`KindTable::same`).
+
 The test `a_plain_app_docks_two_panels_with_no_editor_names` is this example. The test `smidja_has_no_editor_names`
 scans the crate's code for the editor's words. `smidja_has_no_editor_dependency` scans its manifest.

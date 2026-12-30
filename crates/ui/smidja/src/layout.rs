@@ -526,7 +526,10 @@ impl Draft {
         {
             return None;
         }
-        if let Some(i) = pool.iter().position(|t| self.tabs[t].r.same(&st.r)) {
+        if let Some(i) = pool
+            .iter()
+            .position(|t| self.kinds.same(&self.tabs[t].r, &st.r))
+        {
             let t = pool.remove(i);
             if let Some(g) = self.group_of(t) {
                 self.detach(g, t);
@@ -534,7 +537,8 @@ impl Draft {
             return Some(t);
         }
         let b = &mut self.windows[wi].bottom;
-        if let Some(i) = b.tabs.iter().position(|t| self.tabs[t].r.same(&st.r)) {
+        let (kinds, tabs) = (&self.kinds, &self.tabs);
+        if let Some(i) = b.tabs.iter().position(|t| kinds.same(&tabs[t].r, &st.r)) {
             let t = b.tabs.remove(i);
             if b.active == Some(t) {
                 b.active = b.tabs.last().copied();
@@ -777,14 +781,15 @@ impl Draft {
         Ok(self.bump())
     }
 
-    /// Whether `t` is a page tab whose kind another tab in window `wi`'s center already shows (W3: one per window).
+    /// Whether `t` is a page tab that another tab in window `wi`'s center already shows (W3: one per window, and for a
+    /// keyed kind one for each key).
     fn page_elsewhere(&self, wi: usize, t: TabId) -> bool {
         let r = &self.tabs[&t].r;
         r.is_page()
             && self
                 .center_tabs(wi)
                 .into_iter()
-                .any(|x| x != t && self.tabs[&x].r.same(r))
+                .any(|x| x != t && self.kinds.same(&self.tabs[&x].r, r))
     }
 
     /// Take a tab out of its group (an emptied group goes unless it is the last) or the bottom panel, keeping it.

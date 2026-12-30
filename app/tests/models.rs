@@ -55,6 +55,7 @@ fn decls() -> Vec<Decl> {
     ] {
         v.push(Decl::PageKind {
             kind: s(kind),
+            keyed: false,
             title: s(title),
             icon: s(kind),
             place: place.map(s),
