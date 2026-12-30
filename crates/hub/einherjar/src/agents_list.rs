@@ -686,7 +686,8 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
     let named = |name: &str| all.iter().position(|p| p.name == name);
     // the one that the user started last, else Claude, else the first: of the ones that can start
     let here = |i: &usize| installed.get(*i).copied().unwrap_or_default();
-    let can = |i: &usize| here(i) && no_key.get(*i).is_some_and(Option::is_none);
+    let signs = |i: &usize| all.get(*i).is_some_and(|p| !crate::lock::no_sign_in(p));
+    let can = |i: &usize| here(i) && signs(i) && no_key.get(*i).is_some_and(Option::is_none);
     let last = last.and_then(|(profile, _)| named(&profile));
     let claude = named("claude");
     let default = last
@@ -720,6 +721,7 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
                 program: p.command.first().filter(|_| !installed).cloned(),
                 bridged,
                 no_key,
+                no_sign_in: crate::lock::no_sign_in(p),
             })
             .collect(),
     })

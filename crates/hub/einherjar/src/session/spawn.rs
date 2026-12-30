@@ -1126,6 +1126,13 @@ pub async fn launch(
     attach: &Attach,
     plan: LaunchFor<'_>,
 ) -> Result<(Launched, tokio::sync::mpsc::Receiver<Event>), Error> {
+    // said before anything starts: no session reaches the keyring, where Antigravity CLI keeps its Google sign-in
+    if plock::no_sign_in(profile) {
+        return Err(refuse(&format!(
+            "{} cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. Choose another agent. The guide for Antigravity says what it needs.",
+            profile.name
+        )));
+    }
     // the session's MCP session is opened first (below) and is the session's, not the attempt's: it stays through a
     // failed attempt and the Resume-to-New fallback, and closes at the session's end
     let ask = profile.acp_v2() == crate::settings::profiles::AcpV2::Auto;
@@ -1288,280 +1295,249 @@ pub(super) async fn launch_steps(
     // the steps after the network: a step that fails ends it (its sockets removed on a blocking thread), and a launch
     // that succeeds hands it to the session
     let steps = async {
-    let with_browser = prep.browser.hub.is_some();
-    if let Some(hub) = prep.browser.hub {
-        let n = net
-            .as_mut()
-            .ok_or_else(|| internal("a session with the browser needs its network"))?;
-        super::super::net::start_browser(front, n, sid, who_of(role, profile), hub)
-            .await
-            .map_err(|e| internal(format!("the session's browser: {e}")))?;
-    }
-    // the trace supervisor's socket, served before the spawn too (a traced session); an untraced one labels its steps
-    let env = runstav::paths::Env::process();
-    let made_for = sid.to_string();
-    let run = crate::clock::blocking(move |b| {
-        runstav::paths::make_session_dir(b, &env, &runstav::paths::socket_path(b, &env), &made_for)
-    })
-    .await
-    .map_err(|e| internal(format!("session dir: {e}")))?
-    .map_err(|e| internal(format!("session dir: {e}")))?;
-    // the keychain bus the spec's `DBUS_SESSION_BUS_ADDRESS` names (a sandboxed Linux launch whose plan asks for it),
-    // served before the spawn and gone with the session's network
-    if prep.plan.secrets_bus && SANDBOXED_LAUNCH && cfg!(target_os = "linux") {
-        use super::super::net::{SECRETS_PROXY, SecretsBus, on_path, session_bus};
-        let n = net
-            .as_mut()
-            .ok_or_else(|| internal("a session with the keychain bus needs its network"))?;
-        let shell = front.shell_env();
-        let vars: Vec<(&str, Option<String>)> =
-            ["DBUS_SESSION_BUS_ADDRESS", stig::Xdg::Runtime.var()]
-                .into_iter()
-                .map(|k| (k, shell.var_os(k).and_then(|v| v.into_string().ok())))
-                .collect();
-        let upstream = crate::clock::blocking(move |b| {
-            session_bus(b, |k| {
-                vars.iter().find(|(n, _)| *n == k).and_then(|(_, v)| v.clone())
-            })
-        })
-        .await
-        .map_err(|e| internal(format!("the session bus lookup: {e}")))?
-        .map_err(|e| refuse(&e.to_string()))?;
-        let search_path = shell.var_os("PATH");
-        let program = crate::clock::blocking(move |b| on_path(b, search_path, SECRETS_PROXY))
-            .await
-            .map_err(|e| internal(format!("the {SECRETS_PROXY} lookup: {e}")))?
-            .ok_or_else(|| {
-            refuse(&format!(
-                "{} keeps its login in the keychain, which a session reaches through {SECRETS_PROXY}: install it (Fedora, Debian and Ubuntu: the package xdg-dbus-proxy)",
-                profile.name
-            ))
-        })?;
-        let bus = SecretsBus::start(&run, &[program.into()], &upstream)
-            .await
-            .map_err(|e| refuse(&e.to_string()))?;
-        n.set_secrets(bus);
-    }
-    front
-        .traces()
-        .open(front, sid, cwd, &run, prep.trace.clone())
-        .await
-        .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
-    // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
-    // the spec goes in and comes back: a spec with `pass_fds` is never cloned
-    let (tap, spec) = {
-        let (sid, job, name, spec, cwd) = (
-            sid.to_owned(),
-            job.map(str::to_owned),
-            profile.name.clone(),
-            prep.spec,
-            cwd.to_path_buf(),
-        );
-        crate::clock::blocking(move |b| {
-            let tap = crate::recording::acp_tap(b, &sid, job.as_deref(), &name, &spec, &cwd);
-            (tap, spec)
-        })
-        .await
-        .map_err(|e| internal(format!("the recording's tap: {e}")))?
-    };
-    let opts = ConnOpts {
-        tap,
-        // ACP v2 is a draft: only a profile that asks for it (`:acp-v2 auto`, the default of claude and codex) does
-        v2,
-        gateway_auth: signin.is_some(),
-        ..ConnOpts::default()
-    };
-    let (conn, rx) = Conn::spawn(spec, opts)
-        .await
-        .map_err(|e| internal(e.to_string()))?;
-    stages.at("the agent spawned");
-    let kill = || draugr::kill_group(conn.pid(), Duration::ZERO, &draugr::RealSignaller);
-    // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).  A start that fails
-    // before the helper speaks says why on stderr (bwrap's own message).  With the browser, the line must say its
-    // host is layered and ready.
-    if let Some(fd) = prep.status {
-        let stderr = conn.stderr();
-        let read = crate::clock::blocking(move |_b| {
-            gleipnir::inner::read_status_for(
-                fd,
-                &|d| stderr.ended(d),
-                Duration::from_secs(20),
-                with_browser,
+        let with_browser = prep.browser.hub.is_some();
+        if let Some(hub) = prep.browser.hub {
+            let n = net
+                .as_mut()
+                .ok_or_else(|| internal("a session with the browser needs its network"))?;
+            super::super::net::start_browser(front, n, sid, who_of(role, profile), hub)
+                .await
+                .map_err(|e| internal(format!("the session's browser: {e}")))?;
+        }
+        // the trace supervisor's socket, served before the spawn too (a traced session); an untraced one labels its steps
+        let env = runstav::paths::Env::process();
+        let made_for = sid.to_string();
+        let run = crate::clock::blocking(move |b| {
+            runstav::paths::make_session_dir(
+                b,
+                &env,
+                &runstav::paths::socket_path(b, &env),
+                &made_for,
             )
         })
-        .await;
-        match read {
-            Ok(Ok(_)) => {}
-            Ok(Err(e)) => {
-                kill().await;
-                return Err(refuse(&format!("the sandbox did not start: {}", e.message)));
+        .await
+        .map_err(|e| internal(format!("session dir: {e}")))?
+        .map_err(|e| internal(format!("session dir: {e}")))?;
+        front
+            .traces()
+            .open(front, sid, cwd, &run, prep.trace.clone())
+            .await
+            .map_err(|e| internal(format!("the session's trace socket: {e}")))?;
+        // while recording, the connection's lines, MCP calls and worktree changes go into the run (in spawn order)
+        // the spec goes in and comes back: a spec with `pass_fds` is never cloned
+        let (tap, spec) = {
+            let (sid, job, name, spec, cwd) = (
+                sid.to_owned(),
+                job.map(str::to_owned),
+                profile.name.clone(),
+                prep.spec,
+                cwd.to_path_buf(),
+            );
+            crate::clock::blocking(move |b| {
+                let tap = crate::recording::acp_tap(b, &sid, job.as_deref(), &name, &spec, &cwd);
+                (tap, spec)
+            })
+            .await
+            .map_err(|e| internal(format!("the recording's tap: {e}")))?
+        };
+        let opts = ConnOpts {
+            tap,
+            // ACP v2 is a draft: only a profile that asks for it (`:acp-v2 auto`, the default of claude and codex) does
+            v2,
+            gateway_auth: signin.is_some(),
+            ..ConnOpts::default()
+        };
+        let (conn, rx) = Conn::spawn(spec, opts)
+            .await
+            .map_err(|e| internal(e.to_string()))?;
+        stages.at("the agent spawned");
+        let kill = || draugr::kill_group(conn.pid(), Duration::ZERO, &draugr::RealSignaller);
+        // The sandbox helper reports on a pipe; a launch whose status is not read hangs (Task 10).  A start that fails
+        // before the helper speaks says why on stderr (bwrap's own message).  With the browser, the line must say its
+        // host is layered and ready.
+        if let Some(fd) = prep.status {
+            let stderr = conn.stderr();
+            let read = crate::clock::blocking(move |_b| {
+                gleipnir::inner::read_status_for(
+                    fd,
+                    &|d| stderr.ended(d),
+                    Duration::from_secs(20),
+                    with_browser,
+                )
+            })
+            .await;
+            match read {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => {
+                    kill().await;
+                    return Err(refuse(&format!("the sandbox did not start: {}", e.message)));
+                }
+                Err(e) => {
+                    kill().await;
+                    return Err(internal(format!("reading the sandbox status: {e}")));
+                }
+            }
+        }
+        let meta = prep.plan.session_meta.clone();
+        let style_acp = prep
+            .style
+            .as_ref()
+            .and_then(|s| s.acp.as_ref().map(|(t, f)| (t.as_str(), f)));
+        // what `initialize` settled (its version, why it is v1 when v2 was asked), and whether the agent exited there
+        let settled = Mutex::new((None::<hermod::Proto>, None::<String>));
+        let exited_at_init = AtomicBool::new(false);
+        let init = async {
+            let caps =
+                serde_json::from_value(json!({"fs": {"readTextFile": true, "writeTextFile": true},
+                                                 "_meta": panel::client_meta()}))
+                .map_err(|e| hermod::Error::Decode(e.to_string()))?;
+            let info = match conn.initialize(caps).await {
+                Err(hermod::Error::Closed) => {
+                    exited_at_init.store(true, Ordering::SeqCst);
+                    return Err(hermod::Error::Closed);
+                }
+                r => r?,
+            };
+            *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
+            // the writing style for every session this connection opens: by the ACP field when the agent has it
+            if let Some((text, fallback)) = style_acp {
+                conn.set_style(text, *fallback);
+            }
+            stages.at("the agent initialized");
+            if let Some(meta) = &signin {
+                let auth = serde_json::to_value(&info.auth).unwrap_or(Value::Null);
+                if let Some(why) =
+                    gateway_offer_refusal(info.name.as_deref(), info.version.as_deref(), &auth)
+                {
+                    return Err(hermod::Error::Decode(why));
+                }
+                conn.authenticate_with("gateway", meta.clone()).await?;
+                stages.at("signed in through the gateway");
+            }
+            let caps = serde_json::to_value(&info.caps).ok();
+            // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub calls
+            // `authenticate` only for a gateway Codex session, with its own token; else the agent uses its own login or
+            // the environment)
+            let agent = Some(json!({
+                "name": info.name,
+                "version": info.version,
+                "authMethods": serde_json::to_value(&info.auth).unwrap_or(Value::Null),
+                "proto": if info.proto == hermod::Proto::V2 { "v2" } else { "v1" },
+                "_meta": info.meta,
+            }));
+            let mut landed = (None, None);
+            let acp = match attach {
+                Attach::New => conn.new_session(cwd, mcp.clone(), meta).await?,
+                Attach::Fork { source, at, level } => {
+                    let fork = if super::super::rewind::can_fork(caps.as_ref()) {
+                        conn.fork_into(hermod::ForkInto {
+                            source: SessionId::new(source.clone()),
+                            cwd: cwd.to_path_buf(),
+                            mcp: mcp.clone(),
+                            at: at.clone(),
+                            meta: meta.clone(),
+                        })
+                        .await
+                        .map_err(|e| format!("the fork failed: {e}"))
+                    } else {
+                        Err("the agent cannot fork a session".to_string())
+                    };
+                    match fork {
+                        Ok(id) => {
+                            landed = (Some(*level), None);
+                            id
+                        }
+                        Err(why) => {
+                            tracing::warn!(sid, "{why}: a new conversation, restored by a summary");
+                            landed = (Some(RestoreLevel::Summary), Some(why));
+                            conn.new_session(cwd, mcp.clone(), meta).await?
+                        }
+                    }
+                }
+                Attach::Resume(id) => {
+                    let sid = SessionId::new(id.to_string());
+                    let can = |p: &str| {
+                        caps.as_ref()
+                            .and_then(|c| c.pointer(p))
+                            .is_some_and(|v| !v.is_null() && *v != json!(false))
+                    };
+                    if can("/sessionCapabilities/resume") {
+                        conn.resume_session(&sid, cwd, mcp.clone(), meta.clone())
+                            .await?;
+                    } else if can("/loadSession") {
+                        conn.load_session(&sid, cwd, mcp.clone(), meta.clone())
+                            .await?;
+                    } else {
+                        return Err(hermod::Error::Decode(
+                            "the agent can neither resume nor load a session".into(),
+                        ));
+                    }
+                    sid
+                }
+            };
+            Ok::<_, hermod::Error>((caps, agent, acp, landed))
+        };
+        let (capabilities, agent, acp, (level, level_why)) = match init.await {
+            Ok(x) => {
+                stages.at("the conversation open");
+                x
             }
             Err(e) => {
                 kill().await;
-                return Err(internal(format!("reading the sandbox status: {e}")));
-            }
-        }
-    }
-    let meta = prep.plan.session_meta.clone();
-    let style_acp = prep
-        .style
-        .as_ref()
-        .and_then(|s| s.acp.as_ref().map(|(t, f)| (t.as_str(), f)));
-    // what `initialize` settled (its version, why it is v1 when v2 was asked), and whether the agent exited there
-    let settled = Mutex::new((None::<hermod::Proto>, None::<String>));
-    let exited_at_init = AtomicBool::new(false);
-    let init = async {
-        let caps =
-            serde_json::from_value(json!({"fs": {"readTextFile": true, "writeTextFile": true},
-                                                 "_meta": panel::client_meta()}))
-            .map_err(|e| hermod::Error::Decode(e.to_string()))?;
-        let info = match conn.initialize(caps).await {
-            Err(hermod::Error::Closed) => {
-                exited_at_init.store(true, Ordering::SeqCst);
-                return Err(hermod::Error::Closed);
-            }
-            r => r?,
-        };
-        *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
-        // the writing style for every session this connection opens: by the ACP field when the agent has it
-        if let Some((text, fallback)) = style_acp {
-            conn.set_style(text, *fallback);
-        }
-        stages.at("the agent initialized");
-        if let Some(meta) = &signin {
-            let auth = serde_json::to_value(&info.auth).unwrap_or(Value::Null);
-            if let Some(why) =
-                gateway_offer_refusal(info.name.as_deref(), info.version.as_deref(), &auth)
-            {
-                return Err(hermod::Error::Decode(why));
-            }
-            conn.authenticate_with("gateway", meta.clone()).await?;
-            stages.at("signed in through the gateway");
-        }
-        let caps = serde_json::to_value(&info.caps).ok();
-        // who the agent said it is, and how it may be signed in (`authMethods`, as it listed them; the hub calls
-        // `authenticate` only for a gateway Codex session, with its own token; else the agent uses its own login or
-        // the environment)
-        let agent = Some(json!({
-            "name": info.name,
-            "version": info.version,
-            "authMethods": serde_json::to_value(&info.auth).unwrap_or(Value::Null),
-            "proto": if info.proto == hermod::Proto::V2 { "v2" } else { "v1" },
-            "_meta": info.meta,
-        }));
-        let mut landed = (None, None);
-        let acp = match attach {
-            Attach::New => conn.new_session(cwd, mcp.clone(), meta).await?,
-            Attach::Fork { source, at, level } => {
-                let fork = if super::super::rewind::can_fork(caps.as_ref()) {
-                    conn.fork_into(hermod::ForkInto {
-                        source: SessionId::new(source.clone()),
-                        cwd: cwd.to_path_buf(),
-                        mcp: mcp.clone(),
-                        at: at.clone(),
-                        meta: meta.clone(),
-                    })
-                    .await
-                    .map_err(|e| format!("the fork failed: {e}"))
-                } else {
-                    Err("the agent cannot fork a session".to_string())
-                };
-                match fork {
-                    Ok(id) => {
-                        landed = (Some(*level), None);
-                        id
-                    }
-                    Err(why) => {
-                        tracing::warn!(sid, "{why}: a new conversation, restored by a summary");
-                        landed = (Some(RestoreLevel::Summary), Some(why));
-                        conn.new_session(cwd, mcp.clone(), meta).await?
-                    }
+                // an agent that never answered (its program not found inside the sandbox, a crash) says why on stderr
+                let last = conn.stderr().get();
+                let why = last
+                    .lines()
+                    .map(str::trim)
+                    .rfind(|l| !l.is_empty())
+                    .map(|l| format!(" ({})", super::super::transcript::redact(l)))
+                    .unwrap_or_default();
+                let mut err = internal(format!("{}: {e}{why}", profile.name));
+                if v2 && exited_at_init.load(Ordering::SeqCst) {
+                    err.path = Some(V2_EXITED.into());
                 }
-            }
-            Attach::Resume(id) => {
-                let sid = SessionId::new(id.to_string());
-                let can = |p: &str| {
-                    caps.as_ref()
-                        .and_then(|c| c.pointer(p))
-                        .is_some_and(|v| !v.is_null() && *v != json!(false))
-                };
-                if can("/sessionCapabilities/resume") {
-                    conn.resume_session(&sid, cwd, mcp.clone(), meta.clone())
-                        .await?;
-                } else if can("/loadSession") {
-                    conn.load_session(&sid, cwd, mcp.clone(), meta.clone())
-                        .await?;
-                } else {
-                    return Err(hermod::Error::Decode(
-                        "the agent can neither resume nor load a session".into(),
-                    ));
-                }
-                sid
+                return Err(err);
             }
         };
-        Ok::<_, hermod::Error>((caps, agent, acp, landed))
-    };
-    let (capabilities, agent, acp, (level, level_why)) = match init.await {
-        Ok(x) => {
-            stages.at("the conversation open");
-            x
-        }
-        Err(e) => {
+        let (proto, v2_fallback) = settled
+            .into_inner()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Err(e) = plock::verify(&conn, &acp, profile, &prep.plan).await {
             kill().await;
-            // an agent that never answered (its program not found inside the sandbox, a crash) says why on stderr
-            let last = conn.stderr().get();
-            let why = last
-                .lines()
-                .map(str::trim)
-                .rfind(|l| !l.is_empty())
-                .map(|l| format!(" ({})", super::super::transcript::redact(l)))
-                .unwrap_or_default();
-            let mut err = internal(format!("{}: {e}{why}", profile.name));
-            if v2 && exited_at_init.load(Ordering::SeqCst) {
-                err.path = Some(V2_EXITED.into());
-            }
-            return Err(err);
+            return Err(refuse(&format!("{}: {e}", profile.name)));
         }
-    };
-    let (proto, v2_fallback) = settled
-        .into_inner()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Err(e) = plock::verify(&conn, &acp, profile, &prep.plan).await {
-        kill().await;
-        return Err(refuse(&format!("{}: {e}", profile.name)));
-    }
-    // how the style reached the agent: by the way the connection took it, else the way the plan made
-    let style = prep.style.map(|s| runstav::methods::agents::SessionStyle {
-        name: s.name,
-        via: conn
-            .style_route()
-            .map_or(s.via, plock::StyleVia::of_route)
-            .as_str()
-            .to_string(),
-        subagents: s.subagents,
-    });
-    Ok::<_, Error>((
-        Launched {
-            style,
-            conn,
-            acp,
-            level,
-            level_why,
-            caps: capabilities,
-            agent,
-            proto: proto.map(|p| if p == hermod::Proto::V2 { "v2" } else { "v1" }.to_string()),
-            v2_fallback: v2_fallback.map(|m| format!("rejected: {m}")).or(fallback),
-            enforced: prep.enforced,
-            lock_held: prep.plan.enforced == plock::Enforced::Yes,
-            enforced_why: prep.enforced_why,
-            gateway: prep.gateway,
-            net: None,
-            browser_why: prep.browser.why,
-            hooked: prep.hooked,
-            mcp_servers,
-        },
-        rx,
-    ))
+        // how the style reached the agent: by the way the connection took it, else the way the plan made
+        let style = prep.style.map(|s| runstav::methods::agents::SessionStyle {
+            name: s.name,
+            via: conn
+                .style_route()
+                .map_or(s.via, plock::StyleVia::of_route)
+                .as_str()
+                .to_string(),
+            subagents: s.subagents,
+        });
+        Ok::<_, Error>((
+            Launched {
+                style,
+                conn,
+                acp,
+                level,
+                level_why,
+                caps: capabilities,
+                agent,
+                proto: proto.map(|p| if p == hermod::Proto::V2 { "v2" } else { "v1" }.to_string()),
+                v2_fallback: v2_fallback.map(|m| format!("rejected: {m}")).or(fallback),
+                enforced: prep.enforced,
+                lock_held: prep.plan.enforced == plock::Enforced::Yes,
+                enforced_why: prep.enforced_why,
+                gateway: prep.gateway,
+                net: None,
+                browser_why: prep.browser.why,
+                hooked: prep.hooked,
+                mcp_servers,
+            },
+            rx,
+        ))
     }
     .await;
     match steps {

@@ -449,7 +449,6 @@ fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
         trace: None,
         ro_files: Vec::new(),
         gateway_url_env: Vec::new(),
-        secrets_bus: false,
     }
 }
 
@@ -533,10 +532,10 @@ fn lock_files_are_written_bound_or_refused() {
     .unwrap();
 }
 
-// [D] pure: a plan with the keychain bus (`LaunchPlan::secrets_bus`, Antigravity CLI) may connect to its session's
-// `secrets.sock` and has the bus's address there; a plan without it has neither.
+// [D] pure: the spec of an Antigravity CLI session, in both tiers, names no session bus: no variable with its address
+// and no socket for one.
 #[test]
-fn the_keychain_bus_is_the_sessions_secrets_socket() {
+fn an_antigravity_session_gets_no_session_bus() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
@@ -554,18 +553,33 @@ fn the_keychain_bus_is_the_sessions_secrets_socket() {
             resume: None,
         };
         let scratch = crate::scratch_dir(b, &env, "S3").unwrap();
-        let socket = run.join(paths::SESSION_SECRETS_SOCKET);
-        let address = format!("unix:path={}", socket.display());
-        let built = |secrets_bus: bool| {
-            let mut plan = browser_plan(vec![]);
-            plan.secrets_bus = secrets_bus;
-            session_spec(
+        let agy = hattr::profiles::AgentProfile {
+            name: "antigravity".into(),
+            command: vec!["/bin/sh".into()],
+            env: vec!["GEMINI_API_KEY=k".into()],
+            mode: None,
+            ai: None,
+            model: None,
+            tracker_tools: None,
+            doc: None,
+            provider: Some(hattr::profiles::Provider::Agy),
+            job_safe: false,
+            acp_v2: None,
+            login: None,
+        };
+        let mut plan = las::plan(
+            &agy,
+            runstav::methods::matrix::Role::Chat,
+            &norn::matrix::Effective::default(),
+        );
+        plan.login_dir = None;
+        for (tier, target) in [
+            (Tier::Full, Target::LinuxBwrap),
+            (Tier::Reduced, Target::LinuxReduced),
+        ] {
+            let spec = session_spec(
                 b,
-                crate::On {
-                    b,
-                    tier: Tier::Full,
-                    target: Target::LinuxBwrap,
-                },
+                crate::On { b, tier, target },
                 &env,
                 &ctx,
                 &plan,
@@ -573,27 +587,22 @@ fn the_keychain_bus_is_the_sessions_secrets_socket() {
                 &scratch,
             )
             .unwrap_or_else(|r| panic!("refused: {r}"))
-            .spec
-        };
-        let with = built(true);
-        assert!(with.sockets.contains(&socket), "{:?}", with.sockets);
-        assert!(
-            with.env
-                .iter()
-                .any(|(k, v)| k == "DBUS_SESSION_BUS_ADDRESS" && *v == address),
-            "{:?}",
-            with.env
-        );
-        let without = built(false);
-        assert!(!without.sockets.contains(&socket), "{:?}", without.sockets);
-        assert!(
-            !without
-                .env
-                .iter()
-                .any(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS"),
-            "{:?}",
-            without.env
-        );
+            .spec;
+            assert!(
+                !spec
+                    .env
+                    .iter()
+                    .any(|(k, _)| k == "DBUS_SESSION_BUS_ADDRESS"),
+                "{target:?}: {:?}",
+                spec.env
+            );
+            let buses = [run.join("secrets.sock"), fx.p("run/bus")];
+            assert!(
+                !spec.sockets.iter().any(|s| buses.contains(s)),
+                "{target:?}: {:?}",
+                spec.sockets
+            );
+        }
     })
     .unwrap();
 }
