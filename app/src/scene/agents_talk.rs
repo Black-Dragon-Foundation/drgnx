@@ -12,7 +12,7 @@ use serde_json::{Value, from_value, json};
 use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent};
 
 use super::WINDOW;
-use super::agents::{MIGRATE, NOW, agent, asks, ended, show, works};
+use super::agents::{MIGRATE, NOW, agent, asks, asks_change, asks_noted, ended, show, works};
 use super::review::TURN;
 use crate::agents::{Made, MadeInside};
 use crate::frame::App;
@@ -264,6 +264,8 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
             works("Codex", 3, "Editing src/gateway.rs")
         }
         "talkask" | "tabask" => asks("Claude", 0, &[MIGRATE]),
+        "talkchange" => asks_change("Claude", 2),
+        "talknote" => asks_noted("Claude", MIGRATE),
         "talktwo" => asks("Claude", 0, &[MIGRATE, "delete old-table.sql?"]),
         "failed" => agent(
             "Claude 2",
