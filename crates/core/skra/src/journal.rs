@@ -1350,6 +1350,25 @@ impl Journal {
         Ok((got.events, got.pos))
     }
 
+    /// The saves of `doc` that the journal still holds, the oldest first: when each was, and the hash of the bytes that it
+    /// wrote. A save writes its record before it replaces the file, so a file that a save changed has it here.
+    pub fn saves(
+        b: &saman::Blocking,
+        root: &Path,
+        doc: DocId,
+    ) -> villa::Result<Vec<(u64, [u8; 32])>> {
+        let dir = doc_dir(root, doc);
+        let mut saves = Vec::new();
+        for num in segments_in(b, &dir)? {
+            for item in Segment::reader(b, &dir, &seg_name(num), 0).tolerant() {
+                if let Record::Saving { time_ms, hash, .. } = item?.1 {
+                    saves.push((time_ms, hash));
+                }
+            }
+        }
+        Ok(saves)
+    }
+
     /// Removes the whole segments the hub has taken (before `taken.segment`) and that the file no longer needs: those
     /// before the segment of the newest save point's `upto` event. With no save point nothing goes. The segment being
     /// written is never removed. Returns how many were removed. The editor is the journal's one remover.

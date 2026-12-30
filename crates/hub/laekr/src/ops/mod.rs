@@ -7,6 +7,7 @@
 //!
 //! test-pattern: real git in a temporary folder, no timer
 
+mod editor;
 mod history;
 pub mod parts;
 mod query;
@@ -77,6 +78,9 @@ pub struct Ops {
     /// The one writer: a record, a Keep and an undo are each one job of it.
     turns: Ordered,
     told: Told,
+    /// The editor's journals, which say what was saved and what is not.
+    journals: std::path::PathBuf,
+    writes: editor::HubWrites,
 }
 
 /// The hub's one list, opened at its first use, and the owner of its writes.
@@ -131,6 +135,8 @@ impl Ops {
         turns: Ordered,
     ) -> villa::Result<Arc<Ops>> {
         let (stores, disks) = (stores.clone(), disks.clone());
+        let journals =
+            runstav::paths::file_journals_in(&stores.folder(runstav::stores::Kind::Streams));
         let (thread, db) = crate::clock::blocking(move |b| {
             use runstav::stores::Kind;
             let path = stores.to_open(b, Kind::Operations)?;
@@ -153,6 +159,8 @@ impl Ops {
             trees,
             turns,
             told,
+            journals,
+            writes: editor::HubWrites::default(),
         });
         ops.after_a_stop().await?;
         Ok(ops)
@@ -209,6 +217,28 @@ impl Ops {
     }
 
     /// The states' folder.
+    /// The next number of KEY.
+    pub(crate) async fn number(&self, key: &'static str) -> villa::Result<i64> {
+        self.put(move |c| {
+            c.execute(
+                "insert into counter(key, n) values (?1, 1) on conflict(key) do update set n = n + 1",
+                [key],
+            )?;
+            Ok(c.query_row("select n from counter where key = ?1", [key], |r| r.get(0))?)
+        })
+        .await
+    }
+
+    /// Which of PATHS of CHECKOUT have text in a window that is not saved.
+    pub(crate) async fn unsaved(
+        &self,
+        checkout: &std::path::Path,
+        paths: std::collections::BTreeSet<String>,
+    ) -> villa::Result<std::collections::BTreeSet<String>> {
+        let (journals, checkout) = (self.journals.clone(), checkout.to_path_buf());
+        crate::clock::blocking(move |b| editor::unsaved(b, &journals, &checkout, &paths)).await?
+    }
+
     pub fn trees(&self) -> &Checkpoints {
         &self.trees
     }

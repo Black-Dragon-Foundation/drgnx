@@ -2,7 +2,7 @@
 //! leaves it stopped, and it goes on again only when the user says so.
 
 use super::act::{Want, undo_one};
-use super::show::look;
+use super::show::{choose, look};
 use super::{Shown, private};
 use crate::ops::Ops;
 use runstav::methods::review::{
@@ -404,6 +404,62 @@ fn line(turn: u64, jobs: &[(u64, String, Job, bool)], sid: &str) -> Option<TurnU
     })
 }
 
+/// The undos of SID that are not taken back and that took lines of TURN: of one made in the review, with no run.
+async fn review_undos(ops: &Ops, sid: &str) -> villa::Result<Vec<(u64, Vec<u64>)>> {
+    let of = sid.to_owned();
+    let back: Vec<u64> = ops
+        .read(move |c| {
+            let mut st =
+                c.prepare("select data from op where kind = 'takeback' and session = ?1")?;
+            let rows = st
+                .query_map([of], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows
+                .iter()
+                .filter_map(|d| serde_json::from_str::<crate::ops::Data>(d).ok())
+                .map(|d| d.of.max(0) as u64)
+                .collect())
+        })
+        .await?;
+    Ok(ops
+        .undos()
+        .await?
+        .into_iter()
+        .rev()
+        .filter(|u| u.session == sid && !back.contains(&u.run.unwrap_or(u.id)))
+        .map(|u| (u.run.unwrap_or(u.id), u.data.turns))
+        .collect())
+}
+
+/// What the line of TURN says of the undos made in the review: calculated from the list, as the run's line is.
+async fn reviewed(
+    ops: &Ops,
+    sid: &str,
+    turn: u64,
+    undos: &[(u64, Vec<u64>)],
+) -> villa::Result<Option<TurnUndo>> {
+    let mut mine: Vec<u64> = undos
+        .iter()
+        .filter(|(_, turns)| turns.contains(&turn))
+        .map(|(operation, _)| *operation)
+        .collect();
+    mine.dedup();
+    let (Some(&operation), Some(checkout)) = (mine.last(), ops.checkout_of(sid).await?) else {
+        return Ok(None);
+    };
+    let chosen = choose(sid, UndoChoice::Turn { turn });
+    for path in ops.paths_of(sid, &checkout, Some(turn), None).await? {
+        let history = ops.history(&checkout, &path).await?;
+        if history.parts(&chosen).parts.iter().any(|p| p.open()) {
+            return Ok(Some(TurnUndo::InPart { operation }));
+        }
+    }
+    Ok(Some(TurnUndo::Undone {
+        operation,
+        one: mine.len() == 1,
+    }))
+}
+
 pub(super) async fn turns(ops: &Ops, sid: &str) -> villa::Result<Turns> {
     let of = sid.to_owned();
     let rows: Vec<(i64, i64, f64, i64, i64)> = ops
@@ -422,25 +478,26 @@ pub(super) async fn turns(ops: &Ops, sid: &str) -> villa::Result<Turns> {
         })
         .await?;
     let jobs = ops.jobs().await?;
-    let turns = rows
-        .into_iter()
-        .rev()
-        .map(|(turn, entry, at, open, paths)| {
-            let turn = turn as u64;
-            let works = open > 0;
-            let none = if paths > 0 && !works {
-                TurnUndo::Can
-            } else {
-                TurnUndo::None
-            };
-            TurnLine {
-                turn,
-                entry: entry as u64,
-                at,
-                works,
-                undo: line(turn, &jobs, sid).unwrap_or(none),
-            }
-        })
-        .collect();
+    let undos = review_undos(ops, sid).await?;
+    let mut turns = Vec::with_capacity(rows.len());
+    for (turn, entry, at, open, paths) in rows.into_iter().rev() {
+        let turn = turn as u64;
+        let works = open > 0;
+        let undo = match line(turn, &jobs, sid) {
+            Some(line) => line,
+            None => match reviewed(ops, sid, turn, &undos).await? {
+                Some(line) => line,
+                None if paths > 0 && !works => TurnUndo::Can,
+                None => TurnUndo::None,
+            },
+        };
+        turns.push(TurnLine {
+            turn,
+            entry: entry as u64,
+            at,
+            works,
+            undo,
+        });
+    }
     Ok(Turns { turns })
 }

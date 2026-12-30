@@ -331,6 +331,7 @@ impl TurnCore {
                 if let Some(request) = &item.request {
                     self.queue.note_request(request);
                 }
+                self.queue.note_told(&item.told);
                 self.queue.put(item);
                 if idle && users {
                     self.lift_held();
@@ -735,6 +736,7 @@ impl TurnCore {
         if let Some(request) = &item.request {
             self.queue.note_request(request);
         }
+        self.queue.note_told(&item.told);
         self.queue.put(item);
     }
 

@@ -135,6 +135,9 @@ impl Open {
     }
 
     async fn sent_of(&self, sid: &str, entries: Vec<u64>) {
+        if entries.is_empty() {
+            return;
+        }
         let done = match self.get().await {
             Ok(ops) => laekr::review::tell::sent(&ops, sid, entries).await,
             Err(e) => Err(e),

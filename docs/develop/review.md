@@ -10,8 +10,15 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
   the text that it saw. A file with another text is refused, and nothing is written to it.
 - A part with a writer that was not chosen is **mixed**: an undo of it names the operations that the question showed
   (`also`). Another one is refused with `new-writer`.
-- Before an undo writes a file, the whole text as it was goes into "Kept texts". If that copy cannot be made, nothing
-  is written.
+- Before an undo or a take-back writes a file, the file as it was is kept in the states and pinned. If that copy cannot
+  be made, nothing is written. "Kept texts" lists each undo, and each take-back that wrote over lines changed since.
+- A text with a password or a key is not kept. A write that would take text that is not surely the chosen agent's
+  (a mixed or `during` part, or lines changed since the undo) is then refused with `secret-text`. An undo of the
+  agent's own lines is done, with no kept text; its take-back works.
+- An undo closes a part only when it takes all of its lines. Else the part stays open; in another agent's review it
+  is mixed.
+- A take-back writes every place of the undo again, also after lines were added elsewhere in the file. If a later
+  operation changed the lines that the undo wrote, `ask` names it first.
 - A private file gives no text. A file has no undo when the stored states hold no copy of it.
 - `review/undo` and `review/keep` name the parts of the whole session, as the review shows them. `undo/start` names
   the parts of its `choice`, as the card of that choice shows them: a later change of the same session is then another
@@ -58,9 +65,25 @@ session's call ran at that time), `during` (calls overlapped), `no-state` (no tr
 
 A rename is a path that went and a path that came in one operation, with the same bytes or half of the lines.
 
-Not in this version: saves and writes of the hub are not operations of their own (they show as changes from outside);
-a change of permissions alone is no part; the states have no age limit. After an undo of one step or one turn, a place
-of the session's review that holds more than the undone lines is closed as a whole.
+## What a step did not do
+
+The editor's journals say what was saved (`Saving` records), and the hub notes each commit of an overlay. A change in a
+step that one of these, or an undo, can have made:
+
+- the file has exactly the bytes that the other wrote, and the call did not name the file: it is the other's operation
+  (`save`), and no part of the agent's review;
+- else it is `during`: the part is mixed and names the other.
+
+The report of an edit tool that gives the whole change wins: that change is the agent's. A change between two calls
+with the bytes of a save is the save's; any other one is from outside. Deletes and renames that the user makes in the
+editor's file tree during a step are not told apart yet.
+
+## Permissions and links
+
+A change of a file's permission bits is a part of its own (`ReviewPart.mode`, `now` = `{u32::MAX, u32::MAX}`). A link
+is one part; an undo makes the link anew and never writes through it.
+
+The states have no age limit.
 
 ## Events
 

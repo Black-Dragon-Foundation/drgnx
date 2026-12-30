@@ -1,6 +1,6 @@
 //! What the review and the undo ask of the list, and what they write into it besides the files' entries.
 
-use super::parts::Content;
+use super::parts::{Content, MODE};
 use super::record::Data;
 use super::{Ops, content_at};
 use runstav::methods::review::{LineRange, ReviewWriter};
@@ -98,13 +98,18 @@ impl Ops {
 
     /// Each undone file, the newest first.
     pub(crate) async fn undos(&self) -> villa::Result<Vec<Undone>> {
-        self.read(|c| {
+        self.written_back("undo").await
+    }
+
+    /// Each write of the operations of KIND (`undo`, `takeback`), the newest first.
+    pub(crate) async fn written_back(&self, kind: &'static str) -> villa::Result<Vec<Undone>> {
+        self.read(move |c| {
             let mut st = c.prepare(
                 "select op.id, op.checkout, op.session, path.path, op.ended, path.from_mode, op.before, op.data
-                 from op join path on path.op = op.id where op.kind = 'undo' order by op.id desc, path.path",
+                 from op join path on path.op = op.id where op.kind = ?1 order by op.id desc, path.path",
             )?;
             let rows = st
-                .query_map([], |r| {
+                .query_map([kind], |r| {
                     let data: Data =
                         serde_json::from_str(&r.get::<_, String>(7)?).unwrap_or_default();
                     let session: String = r.get(2)?;
@@ -116,14 +121,18 @@ impl Ops {
                         at: r.get(4)?,
                         mode: r.get(5)?,
                         before: r.get(6)?,
-                        writers: vec![ReviewWriter::Agent {
-                            session: session.clone(),
-                            name: data.of_agent.clone().unwrap_or_default(),
+                        writers: vec![match kind {
+                            "undo" => ReviewWriter::Agent {
+                                session: session.clone(),
+                                name: data.of_agent.clone().unwrap_or_default(),
+                            },
+                            _ => ReviewWriter::You,
                         }],
                         lines: data
                             .edits
                             .iter()
                             .map(|&(start, end, _, _)| LineRange { start, end })
+                            .filter(|r| *r != MODE)
                             .collect(),
                         session,
                         data,

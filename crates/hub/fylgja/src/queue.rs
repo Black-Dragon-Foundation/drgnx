@@ -31,6 +31,9 @@ pub struct Queued {
     /// The sender's id of this message (`agents/send`'s `request`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// The hub's entries that the text of this message tells the agent (the undos that the user made).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub told: Vec<u64>,
 }
 
 impl Queued {
@@ -45,7 +48,14 @@ impl Queued {
             facts,
             id: 0,
             request: None,
+            told: Vec::new(),
         }
+    }
+
+    /// The prompt, whose text tells the entries TOLD.
+    pub fn telling(mut self, told: Vec<u64>) -> Queued {
+        self.told = told;
+        self
     }
 
     /// The prompt, known to the hub by KEY.
@@ -76,10 +86,28 @@ pub struct Queue {
     /// again, over a restart too (they are kept with the queue, in the same write).
     #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
     requests: VecDeque<String>,
+    /// The last [`REQUESTS_KEPT`] entries that a message of this queue told. They are written with the message, so an
+    /// entry that the hub still holds after a stop is not told again.
+    #[serde(default, skip_serializing_if = "VecDeque::is_empty")]
+    told: VecDeque<u64>,
 }
 
 /// How many senders' ids a queue keeps.
 pub const REQUESTS_KEPT: usize = 64;
+
+#[cfg(test)]
+mod told_tests {
+    use super::*;
+
+    #[test]
+    fn what_a_message_told_is_kept_with_the_queue() {
+        let mut queue = Queue::default();
+        queue.note_told(&[3, 5, 3]);
+        let row = serde_json::to_string(&queue).unwrap();
+        let read: Queue = serde_json::from_str(&row).unwrap();
+        assert_eq!(read.told(), [3, 5]);
+    }
+}
 
 impl Queue {
     pub fn is_empty(&self) -> bool {
@@ -145,6 +173,23 @@ impl Queue {
     /// Whether the message REQUEST was taken before.
     pub fn took(&self, request: &str) -> bool {
         self.requests.iter().any(|r| r == request)
+    }
+
+    /// The entries that the messages of this queue told.
+    pub fn told(&self) -> Vec<u64> {
+        self.told.iter().copied().collect()
+    }
+
+    /// A message that tells ENTRIES is taken.
+    pub fn note_told(&mut self, entries: &[u64]) {
+        for entry in entries {
+            if !self.told.contains(entry) {
+                self.told.push_back(*entry);
+            }
+        }
+        while self.told.len() > REQUESTS_KEPT {
+            self.told.pop_front();
+        }
     }
 
     /// The message REQUEST is taken.

@@ -80,6 +80,9 @@ impl OpInfo {
     }
 
     pub fn writer(&self) -> ReviewWriter {
+        if let Some(writer) = &self.data.writer {
+            return writer.clone();
+        }
         match self.kind.as_str() {
             "call" => ReviewWriter::Agent {
                 session: self.session.clone(),
@@ -206,6 +209,7 @@ fn entry(row: &Row, after: Content, maybe: Vec<(ReviewWriter, u64)>) -> Entry {
             edits: edits(),
             after,
             of_agent: data.of_agent.clone(),
+            session: row.op.session.clone(),
         },
         "takeback" => Entry::TakeBack {
             op: row.op.id,
@@ -213,13 +217,26 @@ fn entry(row: &Row, after: Content, maybe: Vec<(ReviewWriter, u64)>) -> Entry {
             edits: edits(),
             after,
         },
-        _ => Entry::Change(parts::Change {
-            op: row.op.id,
-            writers: vec![row.op.writer()],
-            proof: row.proof,
-            after,
-            maybe,
-        }),
+        _ => {
+            let regular = |mode| mode == 0o100644 || mode == 0o100755;
+            let mode =
+                (regular(row.from_mode) && regular(row.to_mode) && row.from_mode != row.to_mode)
+                    .then_some((row.from_mode & 0o777, row.to_mode & 0o777));
+            let mut maybe = maybe;
+            for (path, writer) in &data.saved {
+                if *path == row.path {
+                    maybe.push((writer.clone(), row.op.id));
+                }
+            }
+            Entry::Change(parts::Change {
+                op: row.op.id,
+                writers: vec![row.op.writer()],
+                proof: row.proof,
+                after,
+                maybe,
+                mode,
+            })
+        }
     }
 }
 

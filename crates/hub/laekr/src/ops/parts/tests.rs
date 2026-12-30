@@ -64,6 +64,7 @@ impl File {
             proof,
             after,
             maybe,
+            mode: None,
         }));
         op
     }
@@ -99,6 +100,10 @@ impl File {
             edits,
             after,
             of_agent,
+            session: match who(chosen) {
+                ReviewWriter::Agent { session, .. } => session,
+                _ => String::new(),
+            },
         });
         op
     }
@@ -231,11 +236,79 @@ fn an_undone_part_still_shows_as_undone_until_its_lines_change() {
     let p = f.of(CLAUDE);
     assert_eq!(p.parts.len(), 1);
     assert!(matches!(p.parts[0].state, PartState::Undone { operation, .. } if operation == op));
-    f.write(YOU, "a\nother\nc\n");
+    let was = f.of(YOU).now;
+    let at = p.parts[0].now;
+    let mine = f.write(YOU, "a\nother\nc\n");
+    assert!(f.of(CLAUDE).parts.is_empty());
+    assert_eq!(
+        follow(&was, &[(mine, f.of(YOU).now)], &[at]),
+        [(at, vec![mine])]
+    );
+}
+
+#[test]
+fn a_line_added_beside_undone_lines_is_not_taken_back_with_them() {
+    let at = LineRange { start: 1, end: 2 };
+    let gone = LineRange { start: 3, end: 3 };
+    let later = [(1, text("a\nmine\nB\nmine\nc\nd\n"))];
+    let out = follow(&text("a\nB\nc\nd\n"), &later, &[at, gone]);
+    assert_eq!(out[0], (LineRange { start: 2, end: 3 }, Vec::new()));
+    // my line stands where the undo took lines away: that asks
+    let out = follow(
+        &text("a\nb\nc\nd\n"),
+        &[(2, text("a\nb\nc\nmine\nd\n"))],
+        &[gone],
+    );
+    assert_eq!(out[0].1, vec![2]);
+}
+
+#[test]
+fn an_undo_of_one_turn_leaves_the_change_of_the_other_turn_in_the_review() {
+    let mut f = File::new("a\nb\nc\nd\n");
+    let first = f.write(CLAUDE, "a\nB\nc\nd\n");
+    f.write(CLAUDE, "a\nB\nC\nd\n");
+    let turn = parts(&f.initial, &f.entries, &|op| op == first);
+    assert!(turn.parts[0].mixed, "the later turn touches it");
+    // the undo of the first turn takes its own line alone
+    let op = f.op(YOU);
+    let line = LineRange { start: 1, end: 2 };
+    f.entries.push(Entry::Undo {
+        op,
+        edits: vec![(line, line)],
+        after: text("a\nb\nC\nd\n"),
+        of_agent: Some("Claude".into()),
+        session: "s1".into(),
+    });
     let p = f.of(CLAUDE);
-    assert!(p.parts.is_empty());
-    assert_eq!(p.changed_since.len(), 1);
-    assert_eq!(p.changed_since[0].also, vec![3]);
+    assert_eq!(p.parts.len(), 1);
+    assert!(p.parts[0].open() && !p.parts[0].mixed, "{:?}", p.parts[0]);
+    assert_eq!(p.parts[0].now, LineRange { start: 1, end: 3 });
+    assert_eq!(p.parts[0].old, Old::Lines(vec!["b\n".into(), "c\n".into()]));
+}
+
+#[test]
+fn an_undo_in_part_makes_the_other_agents_part_ask() {
+    let mut f = File::new("a\nb\nc\nd\n");
+    f.write(CODEX, "a\nb\nC\nd\n");
+    f.write(CLAUDE, "a\nB\nC\nd\n");
+    let op = f.op(YOU);
+    let line = LineRange { start: 1, end: 2 };
+    f.entries.push(Entry::Undo {
+        op,
+        edits: vec![(line, line)],
+        after: text("a\nb\nC\nd\n"),
+        of_agent: Some("Claude".into()),
+        session: "s1".into(),
+    });
+    // Codex's line is still there, so its part stays, and an undo of it asks
+    let p = f.of(CODEX);
+    assert_eq!(p.parts.len(), 1);
+    assert!(p.parts[0].open(), "{:?}", p.parts[0]);
+    assert!(
+        p.parts[0].mixed && p.parts[0].also.contains(&op),
+        "{:?}",
+        p.parts[0]
+    );
 }
 
 #[test]

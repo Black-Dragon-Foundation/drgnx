@@ -371,6 +371,7 @@ impl SessionCell {
                 hold,
             } => {
                 lock(&process.state).epoch = epoch;
+                let told = told.map(|item| *item);
                 let told =
                     (told.is_some() || hold).then_some(life::Event::Told { item: told, hold });
                 (Some(process.clone()), Some(epoch), told)
@@ -559,6 +560,11 @@ impl SessionCell {
             Ok(false) => tracing::debug!(sid = self.id, rev = row.rev, "a newer row is kept"),
             Err(e) => tracing::warn!(sid = self.id, "the session's row not kept: {e}"),
         }
+    }
+
+    /// The hub's entries that the messages of this session told.
+    pub fn told_entries(&self) -> Vec<u64> {
+        lock(&self.core).queue().told()
     }
 
     /// Whether the session took the message that its sender knows by REQUEST (it ran, or it waits in the queue).
@@ -990,7 +996,7 @@ pub(super) enum By<'a> {
     Landing {
         process: &'a Arc<Session>,
         epoch: u64,
-        told: Option<Queued>,
+        told: Option<Box<Queued>>,
         hold: bool,
     },
 }
