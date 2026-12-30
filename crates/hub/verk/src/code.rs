@@ -37,7 +37,7 @@ const DESCRIPTION: &str = "Search this project's code, docs and plans from its i
 - at: file, line: the definition there
 - bases: branches for git_scope
 - searches: your saved searches
-Pass `worktree` (its folder name) in args when you work in a worktree. Rows carry handles only with handles. Use search before grep (any + answer for grep -l and -c); Read only the range outline or symbols gives. Grep stays right for docs and git-ignored files.";
+Pass `worktree` (its folder name) in args for a worktree. Rows carry handles only with handles. Use any + answer for grep -l and -c. Read only the range outline or symbols gives. Grep stays right for docs and git-ignored files.";
 
 /// The `code` tool.
 struct Code;

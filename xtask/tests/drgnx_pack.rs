@@ -1731,7 +1731,8 @@ fn strs(c: &forseti::Canon, key: &str) -> Vec<String> {
 
 /// [D] pure (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
 /// `sandbox` feature): only the `hub-grammars` artifact and the `fsmatrix` stage (with `fs-matrix`) of the pack ask for it.
-/// The `install-gate` stage asks only for the runner's own `installed-bundle` (the runner faults of 2026-12-20).
+/// The `install-gate` stage asks only for the runner's own `installed-bundle` (the runner faults of 2026-12-20), and the
+/// `debug` stage, which no pipeline and no gate starts, for `ptrace`.
 #[test]
 fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
     let p = pack();
@@ -1740,6 +1741,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
         let want: &[&str] = match e.name.as_str() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
+            "debug" => &["ptrace"],
             "install-gate" => &["installed-bundle"],
             "fleet" | "fleet-fixtures" | "fleet-update" => &["nested-containers"],
             _ => &[],
@@ -1818,7 +1820,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 33);
+    assert_eq!(p.stages.len(), 34);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");
@@ -1857,9 +1859,10 @@ fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
         }
         want.sort();
         assert_eq!(r.tools, want, "`{}`", s.name);
-        // both toolchains' images are made from the same package list and the same tools
+        // each toolchain's image is made from the same package list and the same tools; `debug` alone has lldb too
         assert!(
-            matches!(s.toolchain.as_deref(), Some("ci-rust" | "ci-fleet")),
+            matches!(s.toolchain.as_deref(), Some("ci-rust" | "ci-fleet"))
+                || (s.name == "debug" && s.toolchain.as_deref() == Some("ci-debug")),
             "`{}` runs in an image that this row does not know",
             s.name
         );
