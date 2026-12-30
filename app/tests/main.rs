@@ -48,6 +48,7 @@ mod projects;
 mod quick;
 mod raster;
 mod render;
+mod restore;
 mod scene;
 mod settings;
 mod single;

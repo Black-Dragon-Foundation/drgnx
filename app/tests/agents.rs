@@ -16,7 +16,7 @@ const WIDE: (i32, i32) = (1440, 900);
 const NARROW: (i32, i32) = (640, 900);
 
 /// The row of the agent ID, whose name is NAME, with the fields of MORE.
-fn agent(id: &str, name: &str, more: &Value) -> Value {
+pub(crate) fn agent(id: &str, name: &str, more: &Value) -> Value {
     let mut row = json!({
         "id": id, "name": name, "sign": "C", "number": 1, "folder": "/srv/aurora",
         "life": {"state": "live"}, "holds": [], "turn": 1, "working": true, "since": 1_700_000_000.0,
