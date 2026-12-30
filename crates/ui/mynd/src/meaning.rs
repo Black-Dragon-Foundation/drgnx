@@ -150,6 +150,7 @@ impl Documents {
                 (None, Some(Role::Toolbar)) => AkRole::Toolbar,
                 (None, Some(Role::Group)) => AkRole::Group,
                 (None, Some(Role::Alert)) => AkRole::Alert,
+                (None, Some(Role::Button)) => AkRole::Button,
                 (None, None) => AkRole::GenericContainer,
             },
         };

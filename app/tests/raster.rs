@@ -218,12 +218,13 @@ fn two_windows(b: &saman::Blocking, buffers: &mut Buffers) -> (App, Raster, Seen
     (app, raster, first.remove(at))
 }
 
-/// A picture of window W, after which the raster has done all that it was told before. Nothing of W changed.
-fn picture_of_w(b: &saman::Blocking, app: &mut App, raster: &Raster, buffers: &mut Buffers) {
+/// A picture of window W, after which the raster has done all that it was told before: how many pixels of W changed.
+fn picture_of_w(b: &saman::Blocking, app: &mut App, raster: &Raster, buffers: &mut Buffers) -> u64 {
     app.step(configure(2)).unwrap();
     drgnx::run::submit(b, app, raster, buffers).unwrap();
     let pic = pictures(app, raster, buffers, 1).remove(0);
-    assert_eq!((pic.window, pic.painted.work.composed_px), (W, 0));
+    assert_eq!(pic.window, W);
+    pic.painted.work.composed_px
 }
 
 /// The window's own buffers are all the memory of its pictures: neither the raster nor the app has a hold on it.
@@ -236,7 +237,9 @@ fn a_closed_window_gives_the_memory_of_its_picture_back() {
         app.window_closed(8);
         buffers.close(8);
         assert!(seen.memory.upgrade().is_none(), "the memory is still held");
-        picture_of_w(b, &mut app, &raster, &mut buffers);
+        // W is the only window now: its title row has no number any more, and then nothing changes
+        assert!(picture_of_w(b, &mut app, &raster, &mut buffers) > 0);
+        assert_eq!(picture_of_w(b, &mut app, &raster, &mut buffers), 0);
         raster.end();
     })
     .unwrap();
@@ -252,7 +255,7 @@ fn a_hidden_window_is_not_painted() {
             .unwrap();
         app.uncommitted(8);
         assert!(!app.due().contains(&8), "a hidden window has a frame");
-        picture_of_w(b, &mut app, &raster, &mut buffers);
+        assert_eq!(picture_of_w(b, &mut app, &raster, &mut buffers), 0);
         let now = buffers.next(8, (64, 48));
         assert!(!seen.memory.ptr_eq(&now.memory()), "it is on the screen");
         buffers.give_back(8, now);

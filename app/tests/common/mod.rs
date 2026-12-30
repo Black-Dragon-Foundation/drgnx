@@ -136,6 +136,7 @@ pub fn shown(app: &mut App, id: u64) -> Changed {
 #[derive(Default)]
 struct Asked {
     acts: Vec<(u64, WindowAct)>,
+    titles: Vec<(u64, String)>,
     asked: Vec<Request>,
     copy_fails: bool,
     /// The text on the clipboard, whether it has the mark of a secret, and whether the app put it there.
@@ -175,6 +176,11 @@ impl Desktop for Recording {
             }
             _ => {}
         }
+        Ok(())
+    }
+
+    fn set_title(&mut self, window: u64, title: &str) -> villa::Result<()> {
+        ASKED.with_borrow_mut(|r| r.titles.push((window, title.to_owned())));
         Ok(())
     }
 
@@ -315,6 +321,11 @@ pub fn delete_surrounding(app: &mut App, b: &saman::Blocking, id: u64, before: u
 /// What the desktop was asked to do with windows and the clipboard since the last call.
 pub fn acts() -> Vec<(u64, WindowAct)> {
     ASKED.with_borrow_mut(|r| std::mem::take(&mut r.acts))
+}
+
+/// The titles that the desktop got since the last call, each with its window.
+pub fn titles() -> Vec<(u64, String)> {
+    ASKED.with_borrow_mut(|r| std::mem::take(&mut r.titles))
 }
 
 /// From now on the clipboard takes nothing (this test's thread).

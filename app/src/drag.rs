@@ -22,12 +22,12 @@ const TAB: &str = "tab.activate";
 
 /// A drag that started in OS window `os`.
 pub(crate) struct Active {
-    os: u64,
-    held: Held,
+    pub(crate) os: u64,
+    pub(crate) held: Held,
 }
 
 /// What the pointer holds.
-enum Held {
+pub(crate) enum Held {
     /// A tab or a divider.
     Workbench(Drag),
     /// The scroll bar's thumb of a file's view, `grab` logical px under its top. `n` is the store's number of the view:
@@ -45,9 +45,15 @@ enum Held {
         grip: Grip,
         at: WindowPos,
     },
+    /// The title row, pressed at `from` where it is free, on the project's name or on the search field: a move takes the
+    /// window along ([`crate::window_frame`]), and a release without one is a click.
+    Title { from: WindowPos },
+    /// Nothing more: the press did what it does (the desktop moves or resizes the window now, or it was the second one of
+    /// a double click), and its release is no click.
+    Given,
 }
 
-/// The last press on a file's text or on a piece in a window: what tells a double or a triple press.
+/// The last press on a file's text, on a piece or on the title row in a window: what tells a double or a triple press.
 pub(crate) struct Press {
     time_ns: u64,
     at: WindowPos,
@@ -170,8 +176,8 @@ impl App {
     /// The primary button went down at AT in window OS: a press on a tab or a divider may become a drag.
     pub fn pointer_press(&mut self, os: u64, at: WindowPos) {
         self.active_drag = None;
-        // the palette lies over the window: nothing under it is dragged
-        if self.palette.at == Some(os) {
+        // what lies over the window: nothing under it is dragged
+        if self.covered(os) {
             return;
         }
         if let Some(drag) = self.drag_at(os, at) {
@@ -193,9 +199,10 @@ impl App {
         draft.drag_begin(w, &cards, &over, x.0, y.0)
     }
 
-    /// The divider that a press at AT in window OS takes, by the axis it moves along. The palette lies over all of them.
+    /// The divider that a press at AT in window OS takes, by the axis it moves along. The palette and the list of
+    /// projects lie over all of them.
     pub(crate) fn divider_at(&mut self, os: u64, at: WindowPos) -> Option<Axis> {
-        if self.palette.at == Some(os) {
+        if self.covered(os) {
             return None;
         }
         self.drag_at(os, at)?.divider()
@@ -208,15 +215,17 @@ impl App {
             Held::Workbench(drag) => drag
                 .divider()
                 .map_or(NHSHELL_CURSOR_DEFAULT, crate::pointer::resize_shape),
-            Held::Thumb { .. } => NHSHELL_CURSOR_DEFAULT,
+            Held::Thumb { .. } | Held::Title { .. } => NHSHELL_CURSOR_DEFAULT,
             Held::Select { .. } => NHSHELL_CURSOR_TEXT,
+            // the window's edge under the pointer says it
+            Held::Given => return None,
         })
     }
 
     /// The primary button went down at AT in window OS on a file's view: what is held there is held at once, and the
     /// release is no click. None when AT is on no view (the click's path takes it).
     pub(crate) fn view_press(&mut self, os: u64, at: WindowPos, time_ns: u64) -> Option<Changed> {
-        if self.palette.at == Some(os) || self.docs.docs().picking().is_some() {
+        if self.covered(os) || self.docs.docs().picking().is_some() {
             return None;
         }
         // a divider whose hit area reaches over the view's edge wins
@@ -252,7 +261,7 @@ impl App {
         };
         let view = match held {
             Held::Thumb { view, .. } | Held::Select { view, .. } => view,
-            Held::Workbench(_) => return None,
+            Held::Workbench(_) | Held::Title { .. } | Held::Given => return None,
         };
         self.active_drag = Some(Active { os, held });
         self.work_in(os, view);
@@ -262,7 +271,7 @@ impl App {
 
     /// Which press in a row the press at AT in window OS is: 1, 2 or 3, and 1 again. A press with no time (the
     /// compositor gave none) is always a first one.
-    fn press_count(&mut self, os: u64, at: WindowPos, time_ns: u64) -> u32 {
+    pub(crate) fn press_count(&mut self, os: u64, at: WindowPos, time_ns: u64) -> u32 {
         let count = match self.presses.get(&os) {
             Some(p)
                 if time_ns != 0
@@ -286,8 +295,8 @@ impl App {
         self.work_in_tab(os, tab);
     }
 
-    /// What window OS holds of a file's view is let go: the pointer left (the release never comes then), or the window
-    /// is closed.
+    /// What window OS holds of a file's view or of its own frame is let go: the pointer left (the release never comes
+    /// then: the desktop has the pointer while it moves the window), or the window is closed.
     pub(crate) fn end_view_drag(&mut self, os: u64) {
         let ends = |a: &Active| a.os == os && !matches!(a.held, Held::Workbench(_));
         if self.active_drag.as_ref().is_some_and(ends) {
@@ -369,6 +378,14 @@ impl App {
                 }
                 hovered
             }
+            &mut Held::Title { from } => {
+                self.active_drag = Some(a);
+                self.title_dragged(os, from, at).unwrap_or(hovered)
+            }
+            Held::Given => {
+                self.active_drag = Some(a);
+                hovered
+            }
         }
     }
 
@@ -407,6 +424,11 @@ impl App {
         let drag = match a.held {
             Held::Workbench(drag) => drag,
             Held::Thumb { .. } | Held::Select { .. } => return Some(Changed::Nothing),
+            Held::Title { .. } => return None,
+            Held::Given => {
+                self.frame_released(os);
+                return Some(Changed::Nothing);
+            }
         };
         if !drag.started() {
             return None;

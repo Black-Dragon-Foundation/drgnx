@@ -174,6 +174,42 @@ fn a_ring_of_the_current_colour_is_drawn_only_in_a_theme_that_has_such_rings() {
     );
 }
 
+const ROOM: &str = r#"
+local ui = require "drgnx.ui"
+ui.doc("room", function(ui)
+  ui.room({ 100, 200 }, function(ui, room)
+    ui.text(function() return "steps " .. room.wide end)
+    ui.when(function() return room.wide >= 2 end, function(ui) ui.text("wide") end)
+  end, { width = "fill" })
+end)
+"#;
+
+// Proves: a Luau room has the blocks of the width that it is given, in the first frame.
+#[test]
+fn a_luau_room_says_how_many_of_its_widths_it_has_reached() {
+    saman::entry(|b| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let mut l = lua(&mut e, &mut docs);
+        let p = module(b, &sb, "room.luau", ROOM);
+        l.load(b, &mut e, &mut docs, &p).expect("load");
+        for (width, says) in [
+            (99.0, "steps 0"),
+            (100.0, "steps 1"),
+            (240.0, "steps 2 wide"),
+        ] {
+            let i = docs
+                .open(&mut e, "room", Args::new(), at(width, 100.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert_eq!(text(&docs, &mut e, i), says);
+            docs.close(&mut e, i);
+        }
+    })
+    .unwrap();
+}
+
 const HOST_WITH: &str = r#"
 local ui = require "drgnx.ui"
 ui.doc("host-with", function(ui, thing)
