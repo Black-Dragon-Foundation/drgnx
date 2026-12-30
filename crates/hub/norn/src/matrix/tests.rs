@@ -824,11 +824,12 @@ fn the_ui_rows_follow_their_presets() {
 /// The rows an outside agent's cells take from the matrix as they are (the others are [`OUTSIDE_NEVER`] or
 /// [`OUTSIDE_ASK_AT_MOST`]): a new action fails [`every_action_is_classified_for_outside_agents`] until it is placed
 /// in one list or the other.
-const OUTSIDE_BY_MATRIX: [Action; 15] = [
+const OUTSIDE_BY_MATRIX: [Action; 16] = [
     Action::UiRead,
     Action::GraphChange,
     Action::CodeRead,
     Action::CodeEdit,
+    Action::CommandRun,
     Action::Commit,
     Action::CodeCiConfig,
     Action::Network,

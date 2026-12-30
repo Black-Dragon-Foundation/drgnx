@@ -166,7 +166,7 @@ impl Ledger {
         !self.allows(step, folder)
             && lock(&self.rows)
                 .iter()
-                .any(|g| g.revoked && covers(g, step, folder))
+                .any(|g| g.revoked && matches(g, step, folder))
     }
 }
 
