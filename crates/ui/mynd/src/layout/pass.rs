@@ -610,7 +610,12 @@ impl<'a> Pass<'a> {
                 Out::leaf((c.w.unwrap_or(w), c.h.unwrap_or(h)))
             }
             Kind::Input { .. } => {
-                let h = self.line(b2, TextRole::Ui) + PAD;
+                let role = if n.mods.large {
+                    TextRole::Field
+                } else {
+                    TextRole::Ui
+                };
+                let h = self.line(b2, role) + PAD;
                 Out::leaf((c.w.unwrap_or(FIELD_W), c.h.unwrap_or(h)))
             }
             _ => Out::leaf((c.w.unwrap_or(0.0), c.h.unwrap_or(0.0))),
@@ -671,8 +676,15 @@ impl<'a> Pass<'a> {
             shown.iter().map(|i| size[*i].0).sum::<f32>()
                 + gap * shown.len().saturating_sub(1) as f32
         };
-        // too narrow: a text that may have only a share of the row is cut to it first
-        if let Some(room) = c.w.filter(|room| used(&hidden, &size) > *room) {
+        // too narrow: a text that may have only a share of the row is cut to it first; what fills the row wants its words
+        let mut wants = 0.0;
+        if c.w.is_some() && sizings.iter().any(|s| s.share.is_some()) {
+            for (i, k) in kids.iter().enumerate().filter(|(i, _)| fill[*i].is_some()) {
+                let h = cross(&sizings[i]);
+                wants += self.lay(b2, *k, Cons { w: None, h }).0;
+            }
+        }
+        if let Some(room) = c.w.filter(|room| used(&hidden, &size) + wants > *room) {
             for (i, k) in kids.iter().enumerate() {
                 let most = sizings[i].share.map(|share| room * share);
                 if let Some(w) = most.filter(|w| *w < size[i].0) {

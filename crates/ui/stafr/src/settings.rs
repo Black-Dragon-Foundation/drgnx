@@ -55,10 +55,12 @@ pub enum Role {
     Time,
     /// The letters in the disc of an agent or a person (9 px, weight 700).
     Sign,
+    /// What is typed in the field that a card is for (15 px): the palette's.
+    Field,
 }
 
 impl Role {
-    pub const ALL: [Role; 24] = [
+    pub const ALL: [Role; 25] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -83,6 +85,7 @@ impl Role {
         Role::Compare,
         Role::Time,
         Role::Sign,
+        Role::Field,
     ];
 
     /// The role's name in a setting key (`font.<name>.family`).
@@ -116,6 +119,7 @@ impl Role {
             Role::Compare => "compare",
             Role::Time => "time",
             Role::Sign => "sign",
+            Role::Field => "field",
         }
     }
 
@@ -210,6 +214,7 @@ impl Default for FontSettings {
                 code(12.5, 21.0),
                 ui(11.5, 400, 16.0),
                 ui(9.0, 700, 12.0),
+                ui(15.0, 400, 22.0),
             ],
             quality: TextQuality::default(),
         }

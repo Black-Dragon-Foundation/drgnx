@@ -389,6 +389,44 @@ fn tabs_have_a_most_width_and_share_a_row_that_is_too_narrow() {
     .unwrap();
 }
 
+// Proves: a text that fills its row keeps its words when the text after it has only a share, and that one is cut; with
+// room for both, both are whole.
+#[test]
+fn a_text_that_fills_keeps_its_words_beside_one_with_a_share() {
+    const MORE: &str = "claude for the team that looks after the store";
+    saman::entry(|b| {
+        let row_at = |wide: f32| {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            docs.register("row", |ui, _| {
+                ui.row(|ui| {
+                    ui.row(|ui| {
+                        ui.label("Claude").width(Size::Fill(1.0)).cut();
+                    })
+                    .width(Size::Fill(1.0));
+                    ui.label(MORE).share(0.6);
+                });
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "row", Args::new(), at(wide, 300.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let boxes = docs.boxes(docs.root(i).expect("a root"));
+            let of = |t: &str| boxes.iter().find(|x| x.text == t).expect("a text").rect.w.0;
+            (of("Claude"), of(MORE))
+        };
+        let (name, whole) = row_at(1000.0);
+        assert!((name + whole - 1000.0).abs() < 0.01, "{name} {whole}");
+        let narrow = whole + 10.0;
+        let (name, more) = row_at(narrow);
+        assert!((more - narrow * 0.6).abs() < 0.01, "{more} of {narrow}");
+        assert!((name - narrow * 0.4).abs() < 0.01, "{name} of {narrow}");
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_text_with_a_most_width_breaks_at_the_row_that_is_narrower() {
     const WORDS: &str =

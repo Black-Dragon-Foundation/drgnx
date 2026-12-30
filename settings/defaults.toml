@@ -1196,6 +1196,42 @@ max = 400.0
 doc = "The height of a line of the letters in an agent's disc, in logical pixels."
 
 [[setting]]
+name = "font.field.family"
+kind = "str"
+default = "Adwaita Sans"
+doc = "The family of what is typed in the search field's card."
+
+[[setting]]
+name = "font.field.size"
+kind = "float"
+default = 15.0
+min = 4.0
+max = 200.0
+doc = "The size of what is typed in the search field's card, in logical pixels."
+
+[[setting]]
+name = "font.field.weight"
+kind = "int"
+default = 400
+min = 100
+max = 900
+doc = "The weight of what is typed in the search field's card, 100 to 900."
+
+[[setting]]
+name = "font.field.italic"
+kind = "bool"
+default = false
+doc = "Whether what is typed in the search field's card is italic."
+
+[[setting]]
+name = "font.field.line-height"
+kind = "float"
+default = 22.0
+min = 4.0
+max = 400.0
+doc = "The height of a line of what is typed in the search field's card, in logical pixels."
+
+[[setting]]
 name = "font.mark.family"
 kind = "str"
 default = "JetBrains Mono"

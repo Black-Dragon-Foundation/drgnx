@@ -7,7 +7,7 @@ use kvardi::Lp;
 use mot::Token;
 use tafl::Rd;
 
-use crate::block::{Pad, Size, Style};
+use crate::block::{Ink, Pad, Size, Style};
 use crate::ui::{BlockRef, Ui};
 use crate::value::Icon;
 
@@ -87,9 +87,20 @@ pub mod size {
     /// The dot of a state, and the halo around the one of a thing that runs.
     pub const STATE_DOT: f32 = 8.0;
     pub const HALO: f32 = 3.0;
-    /// A disc with a letter, and as wide as it is with two.
+    /// A disc with a letter; as wide as it is with two, and how much wider with each letter more.
     pub const DISC: f32 = 16.0;
     pub const DISC_WIDE: f32 = 22.0;
+    pub const DISC_MORE: f32 = 6.0;
+    /// The caret of a large field: how wide and how high it is.
+    pub const LARGE_CARET: (f32, f32) = (2.0, 18.0);
+
+    /// The width of a disc with the letters SIGN.
+    pub fn disc(sign: &str) -> f32 {
+        match sign.chars().count() {
+            0 | 1 => DISC,
+            n => DISC_WIDE + DISC_MORE * (n - 2) as f32,
+        }
+    }
     /// The number on an icon button: its height, how far it stands out of the corner, and the room at its sides.
     pub const BADGE: f32 = 14.0;
     pub const BADGE_OUT: f32 = 1.0;
@@ -197,8 +208,7 @@ impl MenuRow {
         };
         let sign = match &self.sign {
             None => 0.0,
-            Some((sign, _)) if sign.chars().count() > 1 => size::S2 + size::DISC_WIDE,
-            Some(_) => size::S2 + size::DISC,
+            Some((sign, _)) => size::S2 + size::disc(sign),
         };
         (sign + words + key + check).max(why) + 2.0 * (size::S1 + size::S2)
     }
@@ -271,10 +281,12 @@ fn menu_row_of(
                 ui.icon(|_| Icon("check")).width(Lp(size::CHEVRON));
             }
             if !row.key.is_empty() {
+                // the words of a row stay when what is after them is long
                 ui.label(&row.key)
                     .style(Style::Small)
                     .colour(Token::Subtle)
-                    .strong_selected();
+                    .strong_selected()
+                    .share(0.6);
             }
         });
         b.pad(Pad::xy(size::S2, 0.0))
@@ -911,6 +923,27 @@ impl Ui<'_> {
         sentence: impl Fn(&Rd) -> String + 'static,
         actions: impl FnOnce(&mut Ui),
     ) -> BlockRef<'_> {
+        self.empty_state_of(icon, title, |ui| ui.text(sentence), actions)
+    }
+
+    /// [`Ui::empty_state`] with a sentence of several looks: a path in it is code.
+    pub fn empty_state_rich(
+        &mut self,
+        icon: &'static str,
+        title: &str,
+        sentence: &[(Ink, String)],
+        actions: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        self.empty_state_of(icon, title, |ui| ui.rich(sentence), actions)
+    }
+
+    fn empty_state_of(
+        &mut self,
+        icon: &'static str,
+        title: &str,
+        sentence: impl for<'a, 'b> FnOnce(&'a mut Ui<'b>) -> BlockRef<'a>,
+        actions: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
         let title = title.to_owned();
         let mut b = self.column(move |ui| {
             ui.row(move |ui| {
@@ -922,10 +955,7 @@ impl Ui<'_> {
             if !title.is_empty() {
                 ui.label(&title).style(Style::Strong);
             }
-            ui.text(sentence)
-                .style(Style::Label)
-                .colour(Token::Muted)
-                .wrap();
+            sentence(ui).style(Style::Label).colour(Token::Muted).wrap();
             ui.row(actions).gap(Lp(size::TREE_GAP)).pad(Pad {
                 left: 0.0,
                 top: size::S1,

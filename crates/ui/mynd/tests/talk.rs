@@ -233,6 +233,74 @@ fn a_talk_stands_on_its_end_until_the_user_scrolls_it() {
     .unwrap();
 }
 
+// Proves: while the pill shows, the list ends above it, so it covers no line; at the end the list has the whole height.
+#[test]
+fn the_pill_has_room_of_its_own_under_the_list() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 100);
+        let mut docs = Documents::new();
+        docs.register("talk", |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.stack(move |ui| {
+                let mut below = None;
+                ui.column(|ui| {
+                    let (mut list, now) = ui.talk_list(l, |ui, f| {
+                        ui.row(move |ui| {
+                            ui.text(move |r| f.name(r).to_string());
+                        })
+                        .height(Lp(30.0));
+                    });
+                    list.group("talk")
+                        .height(Size::Fill(1.0))
+                        .width(Size::Fill(1.0));
+                    ui.pill_room(move |r| now.get(r).1);
+                    below = Some(now);
+                })
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
+                let below = below.expect("the list");
+                ui.newer_pill(
+                    move |r| match below.get(r) {
+                        (_, true) => "End".to_owned(),
+                        _ => String::new(),
+                    },
+                    "a.end",
+                    None,
+                );
+            })
+            .height(Size::Fill(1.0));
+            Ok(())
+        });
+        let args = Args::new().with_list(l);
+        let i = docs
+            .open(&mut e, "talk", args, at(300.0, 300.0))
+            .expect("open");
+        let mut show = |docs: &mut Documents, e: &mut Engine| {
+            for _ in 0..3 {
+                frame(b, docs, e, &mut w, 1.0, &[i]);
+            }
+            docs.boxes(docs.root(i).expect("a root"))
+        };
+        let list = |all: &[BoxFact]| {
+            let list = all.iter().find(|x| x.kind == "list");
+            let r = list.expect("the list").rect;
+            r.y.0 + r.h.0
+        };
+        assert_eq!(list(&show(&mut docs, &mut e)), 300.0);
+        assert!(docs.wheel(&mut e, 1, (Lp(10.0), Lp(10.0)), Wheel::Px(-600.0)));
+        let all = show(&mut docs, &mut e);
+        let pill = box_of(&all, "End").rect;
+        assert!(list(&all) <= pill.y.0, "{} {pill:?}", list(&all));
+        assert!(docs.wheel(&mut e, 1, (Lp(10.0), Lp(10.0)), Wheel::Px(9_000.0)));
+        let all = show(&mut docs, &mut e);
+        assert_eq!(list(&all), 300.0);
+        assert!(!all.iter().any(|x| x.text == "End"), "it stays away");
+    })
+    .unwrap();
+}
+
 // Proves: the words of a list are selected from one row to another one with the pointer, and by a second and a third press;
 // a place whose row went is no selection.
 #[test]

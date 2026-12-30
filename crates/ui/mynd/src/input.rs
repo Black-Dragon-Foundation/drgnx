@@ -220,8 +220,10 @@ impl Documents {
         }
     }
 
-    /// BLOCK of window WINDOW is drawn as the thing whose menu is open (none: the menu is closed); whether that changed.
+    /// BLOCK of window WINDOW is drawn as the thing whose menu is open (none: the menu is closed); whether that changed. Of
+    /// a list's item it is the row, which the selection is drawn on too.
     pub fn mark_menu(&mut self, window: u64, block: Option<BlockId>) -> bool {
+        let block = block.map(|b| self.row_of_item(b));
         let old = match block {
             Some(b) => self.inp.menu_on.insert(window, b),
             None => self.inp.menu_on.remove(&window),
