@@ -5,6 +5,7 @@
 //! into `body`. The path goes into the FTS `path` column only: the embedded text is the same wherever the file is, so a
 //! move or a copy embeds no chunk again (a path has a vector of its own, `store::path_key`).
 
+mod bounds;
 mod engine;
 pub mod folds;
 mod merge;

@@ -11,8 +11,12 @@
 //!   Emacs Lisp's takes every symbol but keywords, `&` markers, `nil` and the special forms and core macros.
 //! - Org, Markdown and text have none. A name shorter than 2 characters is dropped.
 
+use super::bounds::Until;
 use std::collections::{BTreeMap, HashSet};
-use tree_sitter::{CaptureQuantifier, Node, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    CaptureQuantifier, Node, Query, QueryCursor, QueryCursorOptions, QueryCursorState,
+    StreamingIterator, Tree,
+};
 
 /// How many first lines a reference keeps.
 pub const LINES: usize = 8;
@@ -78,7 +82,7 @@ fn line_of(n: Node) -> u32 {
 }
 
 /// The references of TREE under the compiled reference query Q.
-pub(super) fn of_tree_with(q: &Query, tree: &Tree, text: &str) -> Vec<Ref> {
+pub(super) fn of_tree_with(q: &Query, tree: &Tree, text: &str, until: Until) -> Vec<Ref> {
     let Some(name_ix) = q.capture_index_for_name("name") else {
         return Vec::new();
     };
@@ -91,7 +95,13 @@ pub(super) fn of_tree_with(q: &Query, tree: &Tree, text: &str) -> Vec<Ref> {
     // a name node that two patterns match (a method call is also a field expression) is one use
     let mut seen: HashSet<usize> = HashSet::new();
     let mut cursor = QueryCursor::new();
-    let mut matches = cursor.matches(q, tree.root_node(), text.as_bytes());
+    let mut ask = |_: &QueryCursorState| until.go();
+    let mut matches = cursor.matches_with_options(
+        q,
+        tree.root_node(),
+        text.as_bytes(),
+        QueryCursorOptions::new().progress_callback(&mut ask),
+    );
     while let Some(m) = matches.next() {
         if !m.captures().iter().any(|c| is_ref[c.index as usize]) {
             continue;

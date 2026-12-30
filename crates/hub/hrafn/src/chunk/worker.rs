@@ -427,15 +427,15 @@ fn answer(
                 return r;
             }
             match ts::chunk_with(&[], spec, language, tags, &path, generated, &text, budget) {
-                Some((chunks, symbols, refs)) => Reply::Chunked {
+                Ok((chunks, symbols, refs)) => Reply::Chunked {
                     id,
                     chunks,
                     symbols,
                     refs,
                 },
-                None => Reply::Failed {
+                Err(why) => Reply::Failed {
                     id,
-                    error: "the file did not parse".into(),
+                    error: why.to_string(),
                 },
             }
         }

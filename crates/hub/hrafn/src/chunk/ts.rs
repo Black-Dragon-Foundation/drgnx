@@ -1,5 +1,6 @@
 //! A language with a built-in grammar: top-level items from the pack's tree-sitter grammar and `queries/chunks.scm`, merged greedily and split at their members.
 
+use super::bounds::{self, Refused, Until};
 use super::engine::Spec;
 use super::merge::{self, Form};
 use super::parsers::ParserSet;
@@ -180,7 +181,7 @@ pub(super) fn chunk(
 ) -> Option<(Vec<Chunk>, Vec<Symbol>, Vec<Ref>)> {
     let spec = set.spec(lang)?;
     let language = set.language(lang)?;
-    chunk_with(
+    match chunk_with(
         registry::helpers(lang),
         spec,
         language,
@@ -189,7 +190,13 @@ pub(super) fn chunk(
         generated,
         text,
         budget,
-    )
+    ) {
+        Ok(done) => Some(done),
+        Err(why) => {
+            tracing::warn!("{path} reads as text: {why}");
+            None
+        }
+    }
 }
 
 /// A file chunked by SPEC on LANGUAGE (a built-in pack's, or the one a worker was given), its references by TAGS.
@@ -203,10 +210,11 @@ pub(super) fn chunk_with(
     generated: bool,
     text: &str,
     budget: usize,
-) -> Option<(Vec<Chunk>, Vec<Symbol>, Vec<Ref>)> {
+) -> Result<super::worker::Chunked, Refused> {
+    let until = Until::start();
     let mut parser = tree_sitter::Parser::new();
-    parser.set_language(language).ok()?;
-    let tree = parser.parse(text, None)?;
+    parser.set_language(language).map_err(|_| Refused::NoTree)?;
+    let tree = bounds::parse(&mut parser, text, until)?;
     let root = tree.root_node();
     let mut cursor = root.walk();
     let nodes: Vec<Node> = root
@@ -230,19 +238,24 @@ pub(super) fn chunk_with(
             .iter()
             .map(|n| (n.start_byte(), n.end_byte()))
             .collect(),
-        analyse: &|s, e| match node_at(s) {
+        // past the file's time the walk goes on with plain forms, and its result is not used
+        analyse: &|s, e| match node_at(s).filter(|_| !until.passed()) {
             Some(n) => analyse(spec, root, n, text),
             None => Form::plain(s, e),
         },
         heading: &|_, _| None,
         cuts: &|f| {
             node_at(f.start)
+                .filter(|_| !until.passed())
                 .map(|n| cuts(helpers, spec, root, n, text, &nws, budget))
                 .unwrap_or_default()
         },
     });
-    let refs = tags.map_or_else(Vec::new, |q| refs::of_tree_with(q, &tree, text));
-    Some((chunks, symbols, refs))
+    let refs = tags.map_or_else(Vec::new, |q| refs::of_tree_with(q, &tree, text, until));
+    if until.passed() {
+        return Err(Refused::Slow);
+    }
+    Ok((chunks, symbols, refs))
 }
 
 /// What the engine finds in the top-level node N of the tree rooted at ROOT (the pack's `chunks.scm`).

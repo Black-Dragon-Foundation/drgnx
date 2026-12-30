@@ -167,7 +167,7 @@ pub fn of_file(
     let language = set.language(lang)?;
     let mut parser = tree_sitter::Parser::new();
     parser.set_language(language).ok()?;
-    let tree = parser.parse(text, None)?;
+    let tree = super::bounds::parse(&mut parser, text, super::bounds::Until::start()).ok()?;
     Some(q.ranges(&tree, text))
 }
 
