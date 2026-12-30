@@ -24,6 +24,7 @@
 - [Search: the engine, the download and your limits](guide/search.md)
 - [Your agent's tools](guide/agents.md)
 - [The Agents panel](guide/agents-panel.md)
+- [Review and undo an agent's work](guide/review.md)
 - [The agent workbench](guide/workbench.md)
 - [Agents outside drgnx](guide/outside-agents.md)
 - [Debug on a runner](guide/debug-on-a-runner.md)

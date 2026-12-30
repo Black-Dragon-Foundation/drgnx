@@ -6,6 +6,8 @@
 //! All of it is written at the end of a turn ([`App::sync_chats`]). While a place does not show, it holds nothing in the hub
 //! and has no blocks; where the user read is kept.
 
+mod undo;
+
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,17 +27,21 @@ use skra::DocId;
 use smidja::{How, OpenOpts, Origin, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine};
 
-use super::list::{self, MenuLine};
+use super::list::{self, CodeLine, MenuLine};
 use super::rows::{self, RowState};
 use super::steps::{self, Content, Within};
 use super::talk::{self, Bare, Core, Look, Next, Send, TalkLine, TalkPage, Who};
 use super::talks::{Ask, Known, PAGE, Page, Talk, Want};
-use super::view::{Pick, blank_act, numbered, write_list};
+use super::view::{Pick, blank_act, write_list};
 use super::{Got, Told, drafts};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
 use crate::models::Keep;
+use crate::review;
+
+pub(crate) use undo::last_turn;
+pub(super) use undo::menu_lines;
 
 /// The bytes of an output that are read at a time.
 const OUTPUT: u64 = 64 << 10;
@@ -114,6 +120,9 @@ struct LinesOf {
     works: bool,
     stopped: Option<bool>,
     name: String,
+    /// The answer with the turns, and the block that has the menu.
+    turns: u64,
+    picked: Option<undo::StepMenu>,
 }
 
 /// The conversation in one place.
@@ -147,6 +156,15 @@ pub(super) struct Chat {
     info_of: Option<(String, u64, bool)>,
     /// The menu of a tab is open.
     pub menu: bool,
+    /// The menu of a step is open.
+    step: Option<undo::StepMenu>,
+    /// The names that the next message tells the agent show.
+    names_open: bool,
+    names: Vec<(u64, Obj<CodeLine>)>,
+    /// What the lines of the steps and of the turns say, by their numbers.
+    says: BTreeMap<u64, Look>,
+    /// The rows of the menu of a step that do nothing now.
+    off: Vec<bool>,
     pub drawn: TalkPage,
     /// The title that a tab has.
     title: String,
@@ -159,6 +177,7 @@ pub(super) struct Chats {
     cores: Vec<Core>,
     lines: Vec<Obj<TalkLine>>,
     acts: Vec<Obj<MenuLine>>,
+    names: Vec<Obj<CodeLine>>,
     /// The last number of a field: another view in it has another one.
     field: u64,
     /// Quick open asks for a file for the message in this place.
@@ -206,6 +225,9 @@ fn blank_page() -> TalkPage {
         foot: String::new(),
         asks: String::new(),
         menu: false,
+        changed: 0,
+        tell: Keep(None),
+        step: Keep(None),
     }
 }
 
@@ -217,6 +239,7 @@ impl Chats {
         Core {
             lines: e.list::<TalkLine>(),
             menu: e.list::<MenuLine>(),
+            names: e.list::<CodeLine>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
             field: Rc::default(),
         }
@@ -231,10 +254,16 @@ impl Chats {
         self.get(Place::Dock(os)).is_some_and(|c| c.drawn.open)
     }
 
-    /// The tab of window OS whose menu is open.
+    /// The conversation of window OS whose menu, or the menu of one of its steps, is open.
     pub(super) fn menu_in(&self, os: u64) -> Option<Place> {
         let mut all = self.all.iter();
-        all.find(|(_, c)| c.os == os && c.menu).map(|(p, _)| *p)
+        all.find(|(_, c)| c.os == os && c.has_menu())
+            .map(|(p, _)| *p)
+    }
+
+    /// Whether the open menu of PLACE is the one of a step.
+    pub(super) fn is_of_step(&self, place: Place) -> bool {
+        self.get(place).is_some_and(|c| c.step.is_some())
     }
 }
 
@@ -262,9 +291,18 @@ impl Chat {
             info: Info::default(),
             info_of: None,
             menu: false,
+            step: None,
+            names_open: false,
+            names: Vec::new(),
+            says: BTreeMap::new(),
+            off: Vec::new(),
             drawn: blank_page(),
             title: String::new(),
         }
+    }
+
+    fn has_menu(&self) -> bool {
+        self.menu || self.step.is_some()
     }
 
     /// The session that it shows now.
@@ -404,7 +442,8 @@ impl App {
         self.leave(&mut c);
         self.set_field(&mut c, None);
         self.write_talk(&mut c, Vec::new());
-        self.write_acts(&mut c, Vec::new());
+        self.write_acts(&mut c, None);
+        self.sync_undo_lists(&mut c, None);
         let page = c.core.page;
         self.engine.write(tafl::Origin::Model, |w| {
             page.update(w, |m| *m = blank_page());
@@ -456,6 +495,7 @@ impl App {
         c.opened.clear();
         c.asks.clear();
         c.opened_rev += 1;
+        (c.step, c.names_open) = (None, false);
     }
 
     /// The hub is told METHOD with PARAMS; nothing depends on its answer.
@@ -568,13 +608,17 @@ impl App {
         if open && let Some(row) = &row {
             self.ask_info(place, c, row);
         }
-        let page = self.talk_page(place, c, open, row.as_ref());
+        let mut page = self.talk_page(place, c, open, row.as_ref());
+        if let Some(row) = row.as_ref().filter(|_| c.talk.is_some()) {
+            self.undo_of_page(c, row, &mut page);
+        }
+        // the names are of a line that shows
+        c.names_open &= page.tell.0.is_some();
         let page = self.sync_field(c, page, row.as_ref());
         if c.menu {
-            let acts = row.as_ref();
-            let acts = acts.map(|r| rows::menu(r, &rows::row_state(r), true));
-            self.write_acts(c, acts.unwrap_or_default());
+            self.write_acts(c, row.as_ref());
         }
+        self.sync_undo_lists(c, row.as_ref());
         if page != c.drawn {
             c.drawn = page.clone();
             let obj = c.core.page;
@@ -708,6 +752,8 @@ impl App {
                 _ => None,
             })
         });
+        let turns = review::Want::Turns(talk.session.clone());
+        let turns = self.reviews.feed.peek(&turns);
         let of = LinesOf {
             revision: talk.revision,
             generation: talk.generation,
@@ -716,6 +762,8 @@ impl App {
             works: row.is_some_and(|r| r.working),
             stopped,
             name: row.map_or_else(|| "The agent".to_owned(), |r| r.name.clone()),
+            turns: turns.revision,
+            picked: c.step,
         };
         let same = c.lines_of.as_ref() == Some(&of);
         if !same {
@@ -724,7 +772,14 @@ impl App {
                 return false;
             };
             let lines = if open {
-                steps::lines(talk, &c.opened, &of.name, of.works)
+                let mut lines = steps::lines(talk, &c.opened, &of.name, of.works);
+                if let Some(turns) = turns.turns() {
+                    undo::add_turns(&mut lines, talk, &turns.turns);
+                }
+                if let Some(step) = &c.step {
+                    undo::pick(&mut lines, step);
+                }
+                lines
             } else {
                 steps::last(talk, of.works, of.stopped)
             };
@@ -787,6 +842,10 @@ impl App {
     }
 
     fn write_talk(&mut self, c: &mut Chat, lines: Vec<steps::Line>) {
+        let says = lines
+            .iter()
+            .filter(|(_, look, _)| matches!(look, Look::Step(_) | Look::Picked(_) | Look::Turn(_)));
+        c.says = says.map(|(n, look, _)| (*n, look.clone())).collect();
         let models = lines.into_iter().map(|(number, look, gap)| {
             let look = Keep(look);
             (number, TalkLine { look, gap })
@@ -801,20 +860,15 @@ impl App {
         );
     }
 
-    fn write_acts(&mut self, c: &mut Chat, acts: Vec<rows::Act>) {
-        let acts = acts.into_iter().map(|a| {
-            let (command, words) = a.command();
-            MenuLine {
-                words: words.to_owned(),
-                command: command.to_owned(),
-            }
-        });
+    /// The menu of C has what the user can do with ROW.
+    fn write_acts(&mut self, c: &mut Chat, row: Option<&AgentRow>) {
+        let acts = row.map(|r| menu_lines(r, &rows::menu(r, &rows::row_state(r), true)));
         write_list(
             &mut self.engine,
             c.core.menu,
             &mut c.acts,
             &mut self.team.chats.acts,
-            numbered(acts),
+            acts.unwrap_or_default(),
             blank_act,
         );
     }
@@ -1501,7 +1555,7 @@ impl App {
         };
         let c = self.team.chats.get(place).filter(|_| plain)?;
         let held = self.team.press.as_ref().is_some_and(|p| p.held);
-        if c.menu {
+        if c.has_menu() {
             return match key {
                 Named::Escape => {
                     self.close_talk_menu(place);
@@ -1513,6 +1567,14 @@ impl App {
                 Named::Up | Named::Down | Named::Home | Named::End => None,
                 _ => Some(Changed::Nothing),
             };
+        }
+        // the key of the menu of what has the keys
+        if key == Named::F(10) && ev.shift && c.drawn.open {
+            return Some(self.step_menu_of_key(os, place));
+        }
+        if key == Named::Escape && c.names_open {
+            self.close_names(os);
+            return Some(self.all_dirty());
         }
         if !self.has_field_keys(c) {
             return None;
@@ -1545,7 +1607,7 @@ impl App {
     pub(super) fn open_talk_menu(&mut self, place: Place) {
         let tag = talk::menu(&place.name());
         if let Some(c) = self.team.chats.all.get_mut(&place) {
-            c.menu = true;
+            (c.menu, c.step) = (true, None);
             let docs = self.docs.documents();
             docs.clear_group(c.os, &tag);
             docs.want_list(c.os, &tag);
@@ -1554,11 +1616,11 @@ impl App {
 
     /// The menu of the tab PLACE closes, and its field has the keys.
     pub(super) fn close_talk_menu(&mut self, place: Place) -> bool {
-        let c = self.team.chats.all.get_mut(&place).filter(|c| c.menu);
-        let Some(c) = c else {
+        let c = self.team.chats.all.get_mut(&place);
+        let Some(c) = c.filter(|c| c.has_menu()) else {
             return false;
         };
-        c.menu = false;
+        (c.menu, c.step) = (false, None);
         self.keys_to_chat(place);
         true
     }
@@ -1577,8 +1639,9 @@ impl App {
     /// The tags of the conversations in the tabs of window OS, and of their menus.
     pub(super) fn talk_tags(&self, os: u64) -> Vec<String> {
         let all = self.team.chats.all.iter();
-        let tabs = all.filter(|(p, c)| c.os == os && matches!(p, Place::Tab(_)));
-        tabs.flat_map(|(p, _)| [talk::whole(&p.name()), talk::menu(&p.name())])
+        // the panel of a window has the menu of a step only
+        all.filter(|(_, c)| c.os == os)
+            .flat_map(|(p, _)| [talk::whole(&p.name()), talk::menu(&p.name())])
             .collect()
     }
 

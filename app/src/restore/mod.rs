@@ -58,6 +58,7 @@ pub(crate) mod kept {
     pub(crate) const AGENTS: KeptKind = KeptKind("agents");
     pub(crate) const CLIPBOARD: KeptKind = KeptKind("clipboard");
     pub(crate) const HISTORY: KeptKind = KeptKind("history");
+    pub(crate) const REVIEW: KeptKind = KeptKind("review");
 }
 
 /// What a [`Token`] proves when its last copy is dropped.
@@ -458,7 +459,8 @@ impl App {
             self.docs.docs().place_of(view, self.basis_of(path))
         });
         let page = self.past_kept(tab, root, place.clone());
-        if let Some(page) = page.or_else(|| self.clipboard_kept(tab)) {
+        let page = page.or_else(|| self.clipboard_kept(tab));
+        if let Some(page) = page.or_else(|| self.review_kept(tab)) {
             return page;
         }
         match (place, self.restore.waits.get(&tab)) {

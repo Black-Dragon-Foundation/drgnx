@@ -14,7 +14,7 @@
 
 mod compare;
 
-pub(crate) use compare::CompareRow;
+pub(crate) use compare::{CompareRow, shown as shown_line};
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -1474,7 +1474,15 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.reviews.tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.view_goes(id, None);
+                self.unbind_review(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         self.hide_talks();
+        self.reviews.hide();
         for (id, os, path) in shown {
             let page = parts.tabs.get(&TabId(id)).map(|t| &t.r);
             match page {
@@ -1490,6 +1498,14 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, key })
+                    if [crate::review::REVIEW, crate::review::CARD]
+                        .contains(&page_kind.as_str()) =>
+                {
+                    let card = page_kind == crate::review::CARD;
+                    let key = key.as_deref().unwrap_or_default();
+                    self.bind_review((id, os), &source_name(id), card, key);
                 }
                 Some(Ref::Session { .. }) if !self.windows.contains_key(&os) => {
                     tracing::debug!("a conversation waits for its window");
@@ -1552,6 +1568,7 @@ impl App {
         }
         self.clipboard_again(source_name);
         self.forget_again(source_name);
+        self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);
     }

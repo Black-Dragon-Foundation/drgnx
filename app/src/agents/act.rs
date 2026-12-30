@@ -29,6 +29,8 @@ use crate::link::Msg;
 pub(crate) struct Press {
     pub seen: Option<AskKey>,
     pub held: bool,
+    /// What the reviews and the undo cards showed then ([`crate::review`]).
+    pub review: u64,
 }
 
 fn invalid(why: &str) -> villa::Error {
@@ -88,6 +90,10 @@ impl App {
             | "agent.step-more"
             | "agent.open-file" => {
                 self.chat_act(os, id, arg.as_ref())?;
+            }
+            "agent.review" | "agent.told" | "agent.untell" | "agent.undo-turn"
+            | "agent.show-undo" | "agent.take-back" | "review.undo-all" => {
+                self.undo_act(os, id, arg)?;
             }
             "agent.menu" => match self.chat_at(os, arg.as_ref()) {
                 Place::Dock(_) => self.open_agent_menu(os)?,
@@ -182,7 +188,7 @@ impl App {
 
     /// The agent that a command in window OS with the object ARG is about: the one of the conversation in a tab, or the
     /// one that is selected in the panel.
-    fn agent_of(&self, os: u64, arg: Option<&AnyObj>) -> villa::Result<AgentRow> {
+    pub(super) fn agent_of(&self, os: u64, arg: Option<&AnyObj>) -> villa::Result<AgentRow> {
         let place = self.chat_at(os, arg);
         if place == Place::Dock(os) {
             return self.picked_agent(os);
@@ -415,7 +421,7 @@ impl App {
         let block = docs.item_block(tagged(&list::panel(os))?, row.key())?;
         let rect = docs.placed(block)?.rect;
         // as high as the most rows that a menu has
-        let high = 3.0 * size::FIELD + 2.0 * size::S1;
+        let high = 4.0 * size::FIELD + 2.0 * list::RULE + 2.0 * size::S1;
         let under = rect.bottom().0 - whole.y.0 + size::S2;
         let over = rect.y.0 - whole.y.0 - high - size::S2;
         let y = if under + high > whole.h.0 && over > 0.0 {
@@ -429,6 +435,9 @@ impl App {
     /// The row ACT of the open menu runs (none: the one that is selected in it).
     fn choose_agent_act(&mut self, os: u64, act: Option<AnyObj>) -> villa::Result<Changed> {
         if let Some(tab) = self.team.chats.menu_in(os) {
+            if self.team.chats.is_of_step(tab) {
+                return self.choose_step_act(os, tab, act);
+            }
             let at = self.talk_act_at(tab, act);
             let page = self.team.chats.get(tab).map(|c| c.core.page.erase());
             let row = self.agent_of(os, page.as_ref())?;
@@ -859,6 +868,12 @@ impl App {
             hit.as_ref()
                 .is_some_and(|h| h.blocks.iter().any(|b| docs.tag(*b) == Some(tag)))
         };
+        // what the message tells goes with a click beside it, which does what it does
+        let tells = self.open_names(os);
+        if !tells.is_empty() && !tells.iter().any(on) {
+            self.close_names(os);
+            return self.agents_click_outside(os, at);
+        }
         if let Some(tab) = self.team.chats.menu_in(os) {
             let of = super::talk::menu(&tab.name());
             if on(&of) {
@@ -892,9 +907,13 @@ impl App {
             .then_some(Changed::Nothing)
     }
 
-    /// The secondary button went down at AT in window OS: the menu of the agent there opens. None: no agent is there.
+    /// The secondary button went down at AT in window OS: the menu of the agent or of the step there opens. None: neither
+    /// is there.
     pub(crate) fn agents_secondary(&mut self, os: u64, at: (Lp, Lp)) -> Option<Changed> {
         let (cmd, arg) = self.docs.docs().press_at(os, at)?;
+        if matches!(cmd.0.as_str(), "agent.step" | "agent.open-file") {
+            return self.open_step_menu(os, at, arg?);
+        }
         if cmd.0 != "agent.select" {
             return None;
         }
@@ -1017,6 +1036,42 @@ agent_command!(
     "agent.copy-draft",
     "Copy the message that was not sent",
     "Put the text of a message on the clipboard whose conversation is gone.",
+    KeyOnly
+);
+agent_command!(
+    "agent.review",
+    "Review the agent\u{2019}s changes",
+    "Open the review of what the selected agent changed: look at each file, and keep or undo each change.",
+    Palette
+);
+agent_command!(
+    "agent.undo-turn",
+    "Undo the turn",
+    "Open the card that shows what an undo of this turn does.",
+    KeyOnly
+);
+agent_command!(
+    "agent.show-undo",
+    "Show the undo of the turn",
+    "Open the card of the undo that the line of the turn names.",
+    KeyOnly
+);
+agent_command!(
+    "agent.take-back",
+    "Take the undo of the turn back",
+    "Put the text that the undo of this turn took away into the files again. When later changes stand on it, you are asked first.",
+    KeyOnly
+);
+agent_command!(
+    "agent.told",
+    "Show what the agent hears of the undo",
+    "Show the names of the files that the next message to the agent names.",
+    KeyOnly
+);
+agent_command!(
+    "agent.untell",
+    "Do not tell the agent of the undo",
+    "The next message to the agent does not say what you undid until now.",
     KeyOnly
 );
 agent_command!(

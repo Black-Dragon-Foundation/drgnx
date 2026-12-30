@@ -356,7 +356,7 @@ fn blank_line() -> AgentLine {
     }
 }
 
-fn blank_code() -> CodeLine {
+pub(super) fn blank_code() -> CodeLine {
     CodeLine {
         text: String::new(),
         prose: false,
@@ -375,6 +375,9 @@ pub(super) fn blank_act() -> MenuLine {
     MenuLine {
         words: String::new(),
         command: String::new(),
+        keys: String::new(),
+        off: false,
+        rule: false,
     }
 }
 
@@ -401,7 +404,7 @@ fn blank_page() -> Page {
 
 /// LIST has the models WANT, each under its number; OWN is what it has now. An object that goes says nothing any more, and
 /// waits in SPARE for the next one.
-pub(super) fn write_list<T: Model>(
+pub(crate) fn write_list<T: Model>(
     e: &mut Engine,
     list: List<T>,
     own: &mut Vec<(u64, Obj<T>)>,
@@ -435,7 +438,7 @@ pub(super) fn write_list<T: Model>(
     *own = new;
 }
 
-pub(super) fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
+pub(crate) fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
     (0..).zip(models).collect()
 }
 
@@ -547,7 +550,7 @@ impl App {
     }
 
     /// The time of the panel, in seconds since the epoch.
-    pub(super) fn agents_now(&self) -> f64 {
+    pub(crate) fn agents_now(&self) -> f64 {
         self.team.clock.unwrap_or_else(|| {
             let since = stund::wall().duration_since(std::time::UNIX_EPOCH);
             since.unwrap_or_default().as_secs_f64()
@@ -555,7 +558,7 @@ impl App {
     }
 
     /// Whether the hub does not answer. An app with no link has no hub to say anything of.
-    pub(super) fn agents_away(&self) -> bool {
+    pub(crate) fn agents_away(&self) -> bool {
         self.team.away || self.link.is_some() && !self.hub_state.words(&self.engine).away.is_empty()
     }
 
@@ -736,15 +739,10 @@ impl App {
             command: a.command.to_owned(),
         });
         let reads = line.is_some_and(|l| self.talk_is_open(&l.row.id));
-        let acts = line.map(|l| rows::menu(&l.row, &l.state, reads));
-        let acts = acts.unwrap_or_default().into_iter().map(|a| {
-            let (command, words) = a.command();
-            MenuLine {
-                words: words.to_owned(),
-                command: command.to_owned(),
-            }
-        });
-        let (code, choices, acts) = (numbered(code), numbered(choices), numbered(acts));
+        let acts =
+            line.map(|l| super::chat::menu_lines(&l.row, &rows::menu(&l.row, &l.state, reads)));
+        let acts = acts.unwrap_or_default();
+        let (code, choices) = (numbered(code), numbered(choices));
         let (e, spare, core) = (&mut self.engine, &mut self.team.spare, v.core);
         write_list(
             e,

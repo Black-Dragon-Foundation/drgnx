@@ -1,4 +1,6 @@
-# The review of an agent's changes, and undo: the hub's part
+# The review of an agent's changes, and undo
+
+For users: [Review and undo an agent's work](../guide/review.md). First the hub's part, then "In the editor".
 
 The hub keeps a list of operations for each checkout: what each call of an agent, each save and each change from
 outside did to the files. The review tab, the undo card and the line of a turn read it. Every call below is the user's
@@ -66,3 +68,55 @@ of the session's review that holds more than the undone lines is closed as a who
 
 The bus store `edits` carries `Delta::Edits {sessions, operations}`: read the calls above again. The rows of the Agents
 panel carry `review`, the number of files of a session with a change not reviewed.
+
+## In the editor
+
+`app/src/review/`:
+
+| File | What it holds |
+|---|---|
+| `mod.rs` | `Reviews`: the open tabs by their number, the notices of undos, and `sync_reviews`, which makes what shows |
+| `feed.rs` | `Feed`: the one copy of the hub's answers, for all windows. Pure: questions and answers go in and out of it |
+| `tab.rs`, `card.rs` | Pure: what a review and a card show, their questions, and the parameters of each call |
+| `rows.rs`, `text.rs` | Pure: the groups, marks and reasons of the files; the lines of a file |
+| `page.rs` | The layout, one for both |
+| `act.rs` | The commands and the keys |
+| `made.rs` | The hub's answers of a picture |
+
+What a conversation says of the changes is in `app/src/agents/chat/undo.rs`: the line of a turn, the menu of a step, the
+line of the changed files, and "Tell Claude what you undid".
+
+**The tabs.** `review` (its key is the session) and `undo` (its key is `step:N:SESSION`, `turn:N:SESSION` or
+`session:0:SESSION`) are page kinds with `keyed`: each key has a tab of its own.
+
+**The editor calculates no change.** It shows the parts that the hub gives. A call names a file by the hash and the lines
+that showed, and the later operations by the numbers that the question named. The hub refuses another text, and the page says
+"This file changed just now".
+
+**No act is about something that the user did not see.** Each change of what a tab shows gets a number
+(`Reviews::revision`). A frame that is on the screen says which number it had (`Win::review_seen`). A key or a click from
+before the newest number does nothing, and a held key keeps and undoes nothing. `undo.stop` always works.
+
+**The card** remembers the hash and the lines of each file as they were when it opened. A file with other ones goes to
+"Changed after you opened this card" and is not selected. It finds its undo again by itself: one of its choice that runs,
+that stopped, or whose end the user did not see. A tab that closes stops nothing.
+
+**Who has which state.** The hub has what is kept, undone, running and told. A tab has what is selected, which groups
+are open, whether the reviewed changes show, and the question that is open. A review keeps the first three for the next
+start (`skra::places::Review`); a card keeps nothing, because it finds its undo at the hub.
+
+**Events.** The task `app:review-follow` follows the store `edits`. What no tab shows is not asked for again until it
+shows. There is no timer.
+
+**A notice** comes for an undo that stopped or refused files while no window shows its card. It goes in all windows when a
+card shows the undo or the user closes it, and `undo/seen` tells the hub.
+
+**Private files.** The editor does not ask for the text of a row of the kind `private`. A file of an undo that is private
+with no name is "private file" at its place in the order. The error of an answer with an unknown shape is not shown or
+logged, as it can have a part of a text in it.
+
+Both pages are `user_only`, so no agent and no extension reads or presses them.
+
+**The scenes** are in `app/src/scene/review.rs`, each in the three themes: `review-…` for the review and
+`review-card…` for the card, with `-half` (620 px) and `-narrow` (420 px). Those of a conversation are `agents-turns`,
+`-stepmenu`, `-undomenu`, `-undostates`, `-tell` and `-told`. The tests with the hub's wire are in `app/tests/review.rs`.

@@ -141,6 +141,7 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 | `words.rs`, `steps.rs` | Pure: the Markdown of a text as words with styles; a block as the lines that are drawn |
 | `talk.rs` | The layout of a conversation: its head, its lines, the queue line and the message field |
 | `chat.rs` | `Chats`: the open conversations by place, their scroll, their fields and what is opened in them |
+| `chat/undo.rs` | What a conversation says of the changes of its agent ([review.md](review.md), "In the editor") |
 | `drafts.rs` | `Drafts`: the text of the message fields and the message that is on its way |
 
 **The rows.** The UI thread is the one writer of `Feed`. The bus says which agents changed; one question at a time goes to
@@ -200,5 +201,5 @@ page is on its way), `back` (a private file and a step back), `inside` (opened s
 
 ### Not there yet
 
-A new agent, the list of saved conversations, files that wait for a review, and marks of agents in other views. The text of a
+A new agent, the list of saved conversations, and marks of agents in other views. The text of a
 conversation cannot be selected.

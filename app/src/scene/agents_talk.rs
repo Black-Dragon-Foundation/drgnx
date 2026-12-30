@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use lykill::KeyEvent;
+use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
 use runstav::methods::agent_rows::AgentRow;
 use runstav::methods::agent_talk::{AgentTalk, Inside, Talk};
@@ -12,8 +12,10 @@ use skel::event::{PointerEv, Record, ScrollEv, ShellEvent};
 
 use super::WINDOW;
 use super::agents::{MIGRATE, NOW, agent, asks, ended, show, works};
+use super::review::TURN;
 use crate::agents::{Made, MadeInside};
 use crate::frame::App;
+use crate::review::Want;
 
 fn wrong(e: serde_json::Error) -> villa::Error {
     villa::Error::internal("The scene's conversation is not one.").with_source(e)
@@ -63,6 +65,74 @@ fn retry() -> Vec<Value> {
     ]
 }
 
+/// A turn that changed files, with a step of a shell.
+fn turn() -> Vec<Value> {
+    vec![
+        you(
+            1,
+            "Explain why the retry test fails, then repair it. Do not change the public names.",
+        ),
+        explored(2, 6, 2, 14),
+        edit(3, "src/retry.rs", (14, 6), 3, "completed"),
+        step(4, "Run cargo update", "execute", 6, "completed"),
+        edit(
+            5,
+            "src/companion-window-header-and-footer-layout.rs",
+            (0, 0),
+            2,
+            "completed",
+        ),
+        text(
+            6,
+            "The count starts again after each reply. I keep one count in `Retry` now.",
+        ),
+    ]
+}
+
+/// The states of the undo of a turn.
+const STATES: [&str; 5] = ["running", "undone", "in-part", "refused", "stopped"];
+
+/// What the hub says of the turns, and of what the next message tells.
+fn undos(scene: &str) -> Vec<(Want, Value)> {
+    let line = |turn: u64, entry: u64, minutes: u32, undo: Value| {
+        let at = TURN + f64::from(minutes) * 60.0;
+        json!({ "turn": turn, "entry": entry, "at": at, "works": false, "undo": undo })
+    };
+    let turns = match scene {
+        "undostates" => (0u32..)
+            .zip(STATES)
+            .map(|(n, state)| {
+                let mut undo = json!({ "line": state, "operation": 9 });
+                if state == "undone" {
+                    undo["one"] = json!(true);
+                }
+                line(u64::from(n), 10 * u64::from(n) + 1, 9 * n, undo)
+            })
+            .collect(),
+        "tell" | "told" => vec![line(1, 1, 0, json!({ "line": "in-part", "operation": 9 }))],
+        _ => {
+            let mut now = line(2, 20, 9, json!({ "line": "none" }));
+            now["works"] = json!(true);
+            vec![line(1, 1, 0, json!({ "line": "can" })), now]
+        }
+    };
+    let names = [
+        "src/retry.rs",
+        "src/main.rs",
+        "src/companion-window-header-and-footer-layout.rs",
+        "src/generated/schema.rs",
+        "tests/retry_test.rs",
+        "docs/old-notes.md",
+        "a private file",
+    ];
+    let mut all = vec![(Want::Turns("Claude".to_owned()), json!({ "turns": turns }))];
+    if matches!(scene, "tell" | "told") {
+        let told = json!({ "entries": [9], "names": names, "put_back": false });
+        all.push((Want::Told("Claude".to_owned()), told));
+    }
+    all
+}
+
 /// A conversation that is longer than the panel.
 fn long() -> Vec<Value> {
     let mut all = vec![
@@ -88,6 +158,22 @@ fn blocks(scene: &str, name: &str) -> Vec<Value> {
     match (scene, name) {
         ("newer" | "early", "Codex") => long(),
         ("talk" | "talkaway" | "talkmenu" | "talkthin" | "tab" | "inside", "Codex") => retry(),
+        ("turns" | "stepmenu" | "tell" | "told", "Claude") => {
+            let mut all = turn();
+            if scene == "turns" {
+                all.push(you(20, "Also add a line to the changelog."));
+                all.push(edit(21, "CHANGELOG.md", (0, 0), 0, "in_progress"));
+            }
+            all
+        }
+        ("undostates", "Claude") => (0..STATES.len() as u64)
+            .flat_map(|n| {
+                [
+                    you(10 * n + 1, "Repair the retry."),
+                    edit(10 * n + 2, "src/retry.rs", (14, 6), 3, "completed"),
+                ]
+            })
+            .collect(),
         ("states", "Codex") => (1..5)
             .map(|n| step(n, "the retry tests", "execute", 9, "completed"))
             .collect(),
@@ -181,9 +267,22 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
             ..r
         }),
         "unread" => works("Claude", 1, "Reading docs/protocol.md"),
+        "turns" => {
+            let more = json!({ "working": true, "doing": "Editing CHANGELOG.md", "review": 14 });
+            agent("Claude", 1, more).map(repairs)
+        }
+        "stepmenu" => agent("Claude", 1, json!({ "review": 13 })).map(repairs),
+        "undostates" | "tell" | "told" => agent("Claude", 1, json!({})).map(repairs),
         _ => return None,
     };
     Some(one.map(|r| vec![r]))
+}
+
+fn repairs(row: AgentRow) -> AgentRow {
+    AgentRow {
+        task: Some("repair the retry".to_owned()),
+        ..row
+    }
 }
 
 /// The conversations of the scene SCENE are here.
@@ -209,6 +308,9 @@ pub(super) fn hold(app: &mut App, scene: &str) -> villa::Result<()> {
             inside: inside()?,
         };
         app.hold_made_talk(name, made);
+    }
+    if matches!(scene, "turns" | "stepmenu" | "undostates" | "tell" | "told") {
+        app.hold_made_reviews(undos(scene), NOW)?;
     }
     Ok(())
 }
@@ -270,6 +372,7 @@ pub(super) fn draw(
     let typed = match scene {
         "failed" => "Use the same headings as in the guide.",
         "talkaway" => "Also look at the queue",
+        "tell" | "told" => "Try it again, but keep the old names.",
         _ => "",
     };
     for c in typed.chars() {
@@ -297,6 +400,17 @@ pub(super) fn draw(
         "inside" => {
             app.open_made_step(WINDOW, 10)?;
             app.open_made_step(WINDOW, 11)?;
+        }
+        "stepmenu" => {
+            let key = KeyCode::Named(Named::F(10));
+            let key = KeyEvent {
+                shift: true,
+                ..KeyEvent::plain(key)
+            };
+            app.key(b, WINDOW, key);
+        }
+        "told" => {
+            app.agents_command(WINDOW, "agent.told", None)?;
         }
         "talkmenu" => {
             app.agents_command(WINDOW, "agent.menu", None)?;

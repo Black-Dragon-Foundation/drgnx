@@ -50,6 +50,7 @@ mod quick;
 mod raster;
 mod render;
 mod restore;
+mod review;
 mod scene;
 mod settings;
 mod single;

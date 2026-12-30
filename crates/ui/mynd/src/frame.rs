@@ -347,6 +347,18 @@ impl Documents {
         self.tree.get(b)?.mods.tag.as_deref()
     }
 
+    /// Whether block B carries TAG ([`Documents::tag`]), or is in a block that does.
+    pub fn is_in(&self, b: BlockId, tag: &str) -> bool {
+        let mut at = Some(b);
+        while let Some(b) = at {
+            if self.tag(b) == Some(tag) {
+                return true;
+            }
+            at = self.tree.get(b).and_then(|n| n.parent);
+        }
+        false
+    }
+
     /// The blocks of window WINDOW that carry TAG ([`Documents::tag`]), in document order.
     pub fn tagged(&self, window: u64, tag: &str) -> Vec<BlockId> {
         let roots = self.instances.iter().flatten();

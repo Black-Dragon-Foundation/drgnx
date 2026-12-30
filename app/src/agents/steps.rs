@@ -21,7 +21,7 @@ pub(super) const EARLY: u64 = u64::MAX;
 const STOPPED: u64 = u64::MAX - 1;
 
 /// The room above a block, and between the rows of a list in one.
-const BLOCK: u32 = 8;
+pub(super) const BLOCK: u32 = 8;
 const ROW: u32 = 4;
 
 /// The steps that show under the list of agents.
@@ -45,6 +45,11 @@ pub(super) fn block_of(number: u64) -> Option<u64> {
 /// The number of the first line of BLOCK.
 pub(super) fn first_of(block: u64) -> u64 {
     block * LINES
+}
+
+/// The last number of BLOCK: a line with it stands after all of the block.
+pub(super) fn last_of(block: u64) -> u64 {
+    first_of(block) + LINES - 1
 }
 
 /// What is inside a block that the user opened.

@@ -16,13 +16,19 @@ use mynd::view::ViewModel;
 use mynd::{Icon, Ink, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{AnyObj, List};
 
-use super::list::{self, MenuLine};
+use super::list::{self, CodeLine, MenuLine};
 use super::words::{Part, Runs};
 use crate::models::Keep;
 
 /// The mark of a row of a list stands in this room; a number of three letters has more.
 const MARK: f32 = 16.0;
 const MARK_WIDE: f32 = 24.0;
+
+/// The menu of a step is as wide as its longest row, and what the agent hears of an undo as wide as the look's.
+pub(super) const STEP_MENU: f32 = 220.0;
+const TELLS: f32 = 340.0;
+/// So many names of files show before they scroll.
+const NAMES: f32 = 8.0;
 
 /// What a step did, in the picture before its words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -56,6 +62,49 @@ pub(super) struct Step {
     pub file: bool,
 }
 
+impl Step {
+    /// All that its line says, to copy it.
+    pub fn words(&self) -> String {
+        let words = [&self.verb, &self.name, &self.after];
+        let words = words.into_iter().filter(|w| !w.is_empty());
+        words.map(String::as_str).collect::<Vec<_>>().join(" ")
+    }
+}
+
+/// The picture at the head of a turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum TurnSign {
+    Clock,
+    Undo,
+    Done,
+    Warns,
+}
+
+/// The line at the head of a turn: when it was, and how its undo is.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct TurnHead {
+    pub sign: TurnSign,
+    pub words: String,
+    /// The command and the words of its button.
+    pub button: Option<(&'static str, &'static str)>,
+    pub turn: u64,
+    pub operation: Option<u64>,
+}
+
+/// What the next message tells the agent of the undos.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Tell {
+    pub words: String,
+    /// What stands over the names of the files, and under them.
+    pub title: String,
+    pub lead: String,
+    pub tail: String,
+    /// What the cross takes away.
+    pub entries: Vec<u64>,
+    /// The names show.
+    pub open: bool,
+}
+
 /// What one line of a conversation shows.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Look {
@@ -63,6 +112,9 @@ pub(super) enum Look {
     You(Arc<Part>),
     Part(Arc<Part>),
     Step(Step),
+    /// The step whose menu is open.
+    Picked(Step),
+    Turn(TurnHead),
     /// What is before it does not go on with what is after it.
     Parting(String),
     Notice {
@@ -151,6 +203,11 @@ tafl::model! {
         pub asks: String,
         /// Where the menu of a tab stands, while it is open.
         pub menu: bool,
+        /// How many files of the agent have changes that the user did not review.
+        pub changed: u32,
+        pub tell: Keep<Option<Tell>>,
+        /// Where the menu of a step stands, while it is open.
+        pub step: Keep<Option<(u32, u32)>>,
     }
 }
 
@@ -171,6 +228,8 @@ pub(super) struct Core {
     pub page: Obj<TalkPage>,
     pub lines: List<TalkLine>,
     pub menu: List<MenuLine>,
+    /// The files that the next message names.
+    pub names: List<CodeLine>,
     /// The view of the text in the field.
     pub field: Rc<Cell<Option<Obj<ViewModel>>>>,
 }
@@ -194,6 +253,42 @@ pub(super) fn menu(name: &str) -> String {
     format!("agents-menu:{name}")
 }
 
+/// The tag of what the next message tells, and of the line that opens it.
+pub(super) fn tells(name: &str) -> String {
+    format!("agents-tells:{name}")
+}
+
+/// The menu of a step of the place NAME, over its conversation.
+pub(super) fn step_menu(ui: &mut Ui, core: &Core, name: &str) {
+    let (p, acts, tag) = (core.page, core.menu, menu(name));
+    ui.switch(
+        move |r| p.step(r).0,
+        move |ui, at| {
+            let Some((x, y)) = *at else {
+                return;
+            };
+            let tag = tag.clone();
+            ui.row(move |ui| {
+                ui.pop_menu(&tag, |ui| {
+                    ui.list(acts, list::menu_line)
+                        .label("What you can do with the step")
+                        .group(&tag)
+                        .tag(&tag)
+                        .width(Size::Fill(1.0))
+                        .max_height(size::CODE_MOST);
+                })
+                .width(Lp(STEP_MENU));
+            })
+            .pad(Pad {
+                left: x as f32,
+                top: y as f32,
+                right: 0.0,
+                bottom: 0.0,
+            });
+        },
+    );
+}
+
 /// The document NAME of a tab: the conversation of CORE in the place PLACE.
 pub(super) fn install(docs: &mut mynd::Documents, name: &str, place: &str, core: &Core) {
     let (core, place) = (core.clone(), place.to_owned());
@@ -210,6 +305,7 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, place: &str, core:
             .width(Size::Fill(1.0))
             .height(Size::Fill(1.0))
             .tag(&whole(&place));
+            step_menu(ui, &core, &place);
             let (p, acts) = (core.page, core.menu);
             ui.when(
                 move |r| p.menu(r),
@@ -335,6 +431,7 @@ pub(super) fn away(ui: &mut Ui, words: impl Fn(&tafl::Rd) -> String + Clone + 's
 /// The lines of the conversation of the place NAME, with the pill over their foot, or what there is in place of them.
 pub(super) fn read(ui: &mut Ui, core: &Core, name: &str) {
     let (p, lines, tag) = (core.page, core.lines, talk(name));
+    let (names, over) = (core.names, tells(name));
     ui.switch(
         move |r| p.bare(r).0,
         move |ui, bare| self::bare(ui, bare, p),
@@ -369,9 +466,66 @@ pub(super) fn read(ui: &mut Ui, core: &Core, name: &str) {
             "agent.to-end",
             Some(p.erase()),
         );
+        told(ui, p, names, &over);
     })
     .width(Size::Fill(1.0))
     .height(Size::Fill(1.0));
+}
+
+/// What the agent hears of the undos, over the foot of the conversation; TAG names it.
+fn told(ui: &mut Ui, p: Obj<TalkPage>, names: List<CodeLine>, tag: &str) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| p.tell(r).0.filter(|t| t.open),
+        move |ui, tell| {
+            let Some(tell) = tell.clone() else {
+                return;
+            };
+            let tag = tag.clone();
+            ui.column(move |ui| {
+                ui.spacer();
+                ui.row(move |ui| {
+                    ui.card(mynd::Level::Overlay, move |ui| {
+                        let line = |ui: &mut Ui, words: &str| {
+                            ui.label(words)
+                                .style(Style::Small)
+                                .width(Size::Fill(1.0))
+                                .wrap();
+                        };
+                        ui.label(&tell.title)
+                            .style(Style::LabelStrong)
+                            .width(Size::Fill(1.0))
+                            .wrap();
+                        line(ui, &tell.lead);
+                        ui.list(names, name_line)
+                            .label("The files that it hears of")
+                            .reader()
+                            .width(Size::Fill(1.0))
+                            .max_height(NAMES * size::CODE_LINE);
+                        if !tell.tail.is_empty() {
+                            line(ui, &tell.tail);
+                        }
+                    })
+                    .pad(Pad::xy(size::S3, size::CHOICE_PAD))
+                    .round(T::RPop)
+                    .width(Lp(TELLS))
+                    .tag(&tag);
+                })
+                .pad(Pad::xy(size::S2, 0.0));
+            })
+            .width(Size::Fill(1.0))
+            .height(Size::Fill(1.0));
+        },
+    );
+}
+
+fn name_line(ui: &mut Ui, it: Obj<CodeLine>) {
+    ui.text(move |r| it.text(r))
+        .style(Style::Small)
+        .colour(T::Fg)
+        .height(Lp(size::CODE_LINE))
+        .width(Size::Fill(1.0))
+        .cut();
 }
 
 fn bare(ui: &mut Ui, bare: &Bare, p: Obj<TalkPage>) {
@@ -516,7 +670,16 @@ pub(super) fn foot(ui: &mut Ui, core: &Core, name: &str, wide: bool) {
             .width(Size::Fill(1.0));
         },
     );
+    ui.switch(
+        move |r| p.changed(r),
+        move |ui, n| {
+            if *n > 0 {
+                changed(ui, *n, p, wide);
+            }
+        },
+    );
     let (view, tag) = (Rc::clone(&core.field), field(name));
+    let chip = tells(name);
     ui.switch(
         move |r| (p.field(r), p.hint(r), p.who(r).0.name),
         move |ui, (field, hint, who)| {
@@ -524,9 +687,10 @@ pub(super) fn foot(ui: &mut Ui, core: &Core, name: &str, wide: bool) {
                 return;
             };
             let name = format!("Your message to {who}");
-            let (hint, tag) = (hint.clone(), tag.clone());
+            let (hint, tag, chip) = (hint.clone(), tag.clone(), chip.clone());
             ui.row(move |ui| {
-                ui.composer(v, (&name, &hint, &tag), move |ui| bar(ui, p, wide));
+                let over = move |ui: &mut Ui| tell(ui, p, &chip);
+                ui.composer(v, (&name, &hint, &tag), over, move |ui| bar(ui, p, wide));
             })
             .pad(under())
             .width(Size::Fill(1.0));
@@ -544,6 +708,56 @@ pub(super) fn foot(ui: &mut Ui, core: &Core, name: &str, wide: bool) {
             });
         },
     );
+}
+
+/// What the message tells of the undos, over its text; TAG names it.
+fn tell(ui: &mut Ui, p: Obj<TalkPage>, tag: &str) {
+    let tag = tag.to_owned();
+    ui.switch(
+        move |r| p.tell(r).0.map(|t| t.words),
+        move |ui, words| {
+            if let Some(words) = words {
+                let drop = ("Do not tell it with this message", "agent.untell");
+                let (words, tag) = (words.clone(), tag.clone());
+                // it is as wide as its words
+                ui.row(move |ui| {
+                    let what = ("rotate-ccw", words.as_str());
+                    ui.goes_with(what, "agent.told", drop, Some(p.erase()))
+                        .tag(&tag);
+                })
+                .width(Size::Fill(1.0));
+            }
+        },
+    );
+}
+
+/// N files have changes that the user did not review.
+fn changed(ui: &mut Ui, n: u32, p: Obj<TalkPage>, wide: bool) {
+    let files = crate::parts::plural(n as usize, "file");
+    let words = if wide {
+        format!("{files} changed")
+    } else {
+        files
+    };
+    ui.row(move |ui| {
+        ui.result_line(move |ui| {
+            ui.icon(|_| Icon("git-branch"))
+                .width(Lp(size::CHEVRON))
+                .colour(T::Muted);
+            ui.label(&words)
+                .style(Style::Label)
+                .width(Size::Fill(1.0))
+                .cut();
+            ui.button_any("agent.review", Some(p.erase()))
+                .words("Review")
+                .small();
+        });
+    })
+    .pad(Pad {
+        bottom: size::TREE_GAP,
+        ..under()
+    })
+    .width(Size::Fill(1.0));
 }
 
 /// The message NEXT waits for its turn.
@@ -624,11 +838,16 @@ fn line(ui: &mut Ui, it: Obj<TalkLine>) {
         move |r| (it.look(r).0, it.gap(r)),
         move |ui, (look, gap)| {
             let (look, gap) = (look.clone(), *gap);
+            // the surface of the step with the menu is wider than its words
+            let side = match look {
+                Look::Picked(_) => size::CHEVRON - size::S2,
+                _ => size::CHEVRON,
+            };
             ui.column(move |ui| draw(ui, &look, it.erase()))
                 .pad(Pad {
-                    left: size::CHEVRON,
+                    left: side,
                     top: gap as f32,
-                    right: size::CHEVRON,
+                    right: side,
                     bottom: 0.0,
                 })
                 .width(Size::Fill(1.0));
@@ -645,7 +864,9 @@ fn draw(ui: &mut Ui, look: &Look, it: AnyObj) {
             }
         }
         Look::Part(part) => said(ui, part),
-        Look::Step(s) => step(ui, s.clone(), it),
+        Look::Step(s) => step(ui, s.clone(), it, false),
+        Look::Picked(s) => step(ui, s.clone(), it, true),
+        Look::Turn(head) => turn(ui, head, it),
         Look::Parting(words) => {
             ui.parting_line(words);
         }
@@ -768,25 +989,57 @@ fn code(ui: &mut Ui, lines: &Arc<Vec<Runs>>) {
     .width(Size::Fill(1.0));
 }
 
-fn step(ui: &mut Ui, s: Step, it: AnyObj) {
+/// The head of a turn.
+fn turn(ui: &mut Ui, head: &TurnHead, it: AnyObj) {
+    let (icon, colour) = match head.sign {
+        TurnSign::Clock => ("clock", T::Muted),
+        TurnSign::Undo => ("rotate-ccw", T::Muted),
+        TurnSign::Done => ("circle-check", T::Ok),
+        TurnSign::Warns => ("triangle-alert", T::Warn),
+    };
+    let (words, button) = (head.words.clone(), head.button);
+    ui.step_line(move |ui| {
+        ui.icon(move |_| Icon(icon))
+            .width(Lp(size::CHEVRON))
+            .colour(colour);
+        ui.label(&words)
+            .style(Style::Small)
+            .width(Size::Fill(1.0))
+            .cut();
+        if let Some((cmd, words)) = button {
+            ui.button_any(cmd, Some(it)).words(words).small();
+        }
+    });
+}
+
+/// The step S. ON: its menu is open.
+fn step(ui: &mut Ui, s: Step, it: AnyObj, on: bool) {
     let opens = s.opens;
     let mut row = ui.step_line(move |ui| {
         mark(ui, s.mark);
-        did(ui, &s, it);
+        did(ui, &s, it, on);
         if !s.time.is_empty() {
-            ui.label(&s.time).style(Style::Time);
+            let mut time = ui.label(&s.time);
+            time.style(Style::Time);
+            if on {
+                time.colour(T::Fg);
+            }
         }
     });
+    if on {
+        row.pad(Pad::xy(size::S2, 0.0)).fill(T::Sel).ring(T::Focus);
+    }
     if opens {
         row.press("agent.step", Some(it));
     }
 }
 
-/// The words of the step S, one blank apart.
-fn did(ui: &mut Ui, s: &Step, it: AnyObj) {
+/// The words of the step S, one blank apart. ON: they stand on the selection.
+fn did(ui: &mut Ui, s: &Step, it: AnyObj, on: bool) {
+    let quiet = if on { T::Fg } else { T::Muted };
     ui.row(|ui| {
         let mut verb = ui.label(&s.verb);
-        verb.style(Style::Label).colour(T::Muted);
+        verb.style(Style::Label).colour(quiet);
         if s.name.is_empty() {
             verb.width(Size::Fill(1.0)).cut();
         } else {
@@ -797,15 +1050,17 @@ fn did(ui: &mut Ui, s: &Step, it: AnyObj) {
             }
         }
         if !s.after.is_empty() {
-            ui.label(&s.after)
-                .style(Style::Label)
-                .colour(T::Muted)
-                .cut();
+            ui.label(&s.after).style(Style::Label).colour(quiet).cut();
         }
+        let inks = if on {
+            (Ink::Plain, Ink::Plain)
+        } else {
+            (Ink::Added, Ink::Gone)
+        };
         if s.plus + s.minus > 0 {
             ui.rich(&[
-                (Ink::Added, format!("+{} ", s.plus)),
-                (Ink::Gone, format!("\u{2212}{}", s.minus)),
+                (inks.0, format!("+{} ", s.plus)),
+                (inks.1, format!("\u{2212}{}", s.minus)),
             ])
             .style(Style::Label);
         }

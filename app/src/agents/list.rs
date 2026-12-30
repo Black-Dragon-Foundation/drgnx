@@ -17,6 +17,9 @@ use crate::models::Keep;
 /// From here on the head has all its counts, and the rows have their times.
 const WIDE: f32 = 340.0;
 
+/// The room of the line between two parts of a menu.
+pub(super) const RULE: f32 = 9.0;
+
 /// The guide of the agents that other programs run says this command.
 pub(super) const SETUP: &str = "drgnx agents setup";
 
@@ -61,10 +64,16 @@ tafl::model! {
 }
 
 tafl::model! {
-    /// A row of the menu of an agent.
+    /// A row of the menu of an agent, or of a step.
     pub struct MenuLine {
         pub words: String,
         pub command: String,
+        /// The chord that does it too.
+        pub keys: String,
+        /// It is not possible now.
+        pub off: bool,
+        /// A line parts it from the row before it.
+        pub rule: bool,
     }
 }
 
@@ -242,7 +251,7 @@ fn narrow_strip(ui: &mut Ui, p: Obj<Page>) {
 
 /// The panel, with what stands over it.
 fn over(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, now: State<(usize, usize)>) {
-    let (p, talk) = (core.page, talk.clone());
+    let (p, talk, steps) = (core.page, talk.clone(), talk.clone());
     ui.stack(move |ui| {
         let t = talk.page;
         ui.switch(
@@ -261,6 +270,7 @@ fn over(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, now: State<(usize, 
                 .tag(&whole(os));
             },
         );
+        talk::step_menu(ui, &steps, &place(os));
         ui.switch(
             move |r| p.menu(r).0,
             move |ui, at| {
@@ -561,7 +571,26 @@ pub(super) fn code_line(ui: &mut Ui, it: Obj<CodeLine>) {
 }
 
 pub(super) fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
-    ui.item_row(
+    ui.switch(
+        move |r| (it.rule(r), it.off(r)),
+        move |ui, (rule, off)| {
+            if *rule {
+                ui.column(|ui| {
+                    ui.row(|_| {})
+                        .width(Size::Fill(1.0))
+                        .height(Lp(1.0))
+                        .fill(T::Border);
+                })
+                .pad(Pad::xy(0.0, (RULE - 1.0) / 2.0))
+                .width(Size::Fill(1.0));
+            }
+            menu_row(ui, it, *off);
+        },
+    );
+}
+
+fn menu_row(ui: &mut Ui, it: Obj<MenuLine>, off: bool) {
+    let mut row = ui.item_row(
         move |r| it.words(r),
         move |ui| {
             ui.pop_row(move |ui| {
@@ -569,14 +598,19 @@ pub(super) fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
                     .style(Style::Normal)
                     .width(Size::Fill(1.0))
                     .cut();
+                ui.text(move |r| it.keys(r)).style(Style::Small);
             })
             .width(Size::Fill(1.0));
         },
-    )
-    .pad(Pad::default())
-    .height(Lp(size::FIELD))
-    .width(Size::Fill(1.0))
-    .press("agent.choose", Some(it.erase()));
+    );
+    row.pad(Pad::default())
+        .height(Lp(size::FIELD))
+        .width(Size::Fill(1.0));
+    if off {
+        row.disabled();
+    } else {
+        row.press("agent.choose", Some(it.erase()));
+    }
 }
 
 /// What the program of an agent said last.

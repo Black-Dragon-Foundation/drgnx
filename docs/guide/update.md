@@ -12,11 +12,11 @@ drgnx cannot tell which files an agent's shell command changed and which you cha
 for every file that the agent's edit tool did not name, keep mine and the revert of a single change show both texts and
 ask you. Your text stays until you answer.
 
-## Undo is switched off
+## The undo of an agent's work
 
-Until the new undo is built, drgnx writes no file back from its history: "revert to here", the revert of a single
-change, redo and taking a change across branches are refused with that reason. Your files stay as they are. Use git,
-or the undo of your editor.
+The undo of a step, a turn or all work of an agent is in the editor: see [review and undo an agent's
+work](review.md). The older commands "revert to here", the revert of a single change, redo and taking a change across
+branches stay switched off: they are refused with that reason, and your files stay as they are.
 
 ## A save that is refused
 

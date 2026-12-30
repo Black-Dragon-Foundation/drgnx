@@ -95,9 +95,13 @@ and `ui.keycap`.
 | `said_by_user` | at most 300 wide | What the user said, on a surface at the end edge |
 | `step_line`, `parting_line` | 24 | A line of what was done; words between two hairlines |
 | `composer` | 1 to 8 rows of 20 | The field of a talk: a view of words (`Documents::open_words`) with a hint, over a row of buttons. `queue_line` is what waits for its turn, over it |
+| `goes_with` | 20 | Something that goes with the message, over its text in the `composer`: an icon, words, and a cross that takes it away |
+| `result_line` | 32 | What the talk brought, over its field, with a button |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
 | `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
-| `disc` | 16; 22 wide with two letters | One or two letters on a colour |
+| `disc`, `big_disc` | 16, 22 wide with two letters; 20 and 28 in the head of a page | One or two letters on a colour |
+| `progress` | 4 | How far something is, as a line |
+| `centred_end` | as high as its place | A page with nothing more to do: an icon, a title, a sentence and a button in the middle |
 | `.badge(words)` on an icon button | 14 | A small number on its upper corner; none for an empty one |
 | `.danger()` on a button | | It ends or deletes something for good |
 | `.lead(icon)` on a button | 14 | A picture before its words |
@@ -109,7 +113,7 @@ and `ui.keycap`.
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
 | `toggle` | 30 by 18 | A switch. The place of its knob says if it is on, not only its colour |
 | `mark_box` | 14; a marked one 16 in the same place | The box of a row that can be marked: an empty ring, or the number of the mark on the accent. A click on it runs a command on the row |
-| `check_box` | 14 | The box of a row that is chosen or not: an empty ring, or a check on the accent |
+| `check_box` | 14 | The box of a row that is chosen or not: an empty ring, or a check on the accent. `part_box` is the one of a heading whose rows are chosen in part: a bar on the accent |
 | `initial` | 16 | The sign of one of several writers: the first letter of its name in a round spot of its colour |
 | `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
 

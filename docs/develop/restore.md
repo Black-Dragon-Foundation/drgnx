@@ -112,6 +112,9 @@ To keep one more thing: add the field in `places/record.rs` ("Change the format"
 back. Never keep a text: give an id, a number or a path. The test `each_view_comes_back` (`app/tests/restore.rs`) goes through all declarations;
 a new view needs its line in `touches`.
 
+The review of an agent's changes keeps the selected file (not a private one), the groups that the user opened or closed, whether
+the reviewed changes show, and whether a narrow pane shows the text. The card of an undo keeps nothing: the hub has its undo.
+
 ## The scenes
 
 `restore-held`, `-gone`, `-gone-thin` (a narrow tile), `-right` (no right to read), `-damaged`, `-full` (a full disk), `-forget` and `-folder` (the

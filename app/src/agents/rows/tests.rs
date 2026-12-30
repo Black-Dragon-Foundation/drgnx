@@ -464,6 +464,16 @@ fn the_menu_has_only_what_the_hub_takes() {
         [Act::StartAgain, Act::End]
     );
     assert_eq!(of(json!({ "outside": true })), []);
+    let menu_of = |more: Value| {
+        let row = made("s", more);
+        menu(&row, &row_state(&row), true)
+    };
+    assert_eq!(
+        menu_of(json!({ "working": true, "review": 2 })),
+        [Act::Stop, Act::TakeOver, Act::Undo, Act::End]
+    );
+    assert_eq!(menu_of(json!({ "review": 0 })), [Act::End]);
+    assert_eq!(menu_of(json!({ "outside": true, "review": 2 })), []);
     assert_eq!(
         says(json!({ "outside": true, "working": true })),
         "Runs in its own program"

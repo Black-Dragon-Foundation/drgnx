@@ -66,6 +66,18 @@ impl Home {
         ];
         let agents = json!({"instance": "i1", "version": 1, "rows": agents, "others": []});
         stub.answer("agents/rows", agents);
+        let change = |path: &str| {
+            json!({
+                "path": path, "kind": "edited", "hash": "h", "plus": 1, "minus": 0,
+                "marks": {"not_certain": false, "mixed": false, "no_old_text": false},
+                "open": 1, "kept": 0, "undone": 0, "writers": [],
+            })
+        };
+        let changes = [change("src/first.rs"), change("src/second.rs")];
+        stub.answer(
+            "review/files",
+            json!({"version": 1, "files": changes, "unreviewed": 2, "keepable": 2}),
+        );
         let dir = eitri::fs::canonicalize(b, dir).unwrap();
         let home = Home { dir, stub };
         for project in ["one", "two"] {
@@ -844,6 +856,13 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             });
             command(app, b, "clipboard.filter-copied");
         }
+        "review" => {
+            until(b, rt, app, |app| there(app, "agents"));
+            command(app, b, "agent.review");
+            until(b, rt, app, |app| there(app, kind));
+            keys(app, b, &["down"]);
+            command(app, b, "review.all");
+        }
         "history" => {
             keys(app, b, &["ctrl+home"]);
             types(app, b, "X");
@@ -874,6 +893,7 @@ fn there(app: &mut App, kind: &str) -> bool {
         "explorer" => !app.explorer_rows().is_empty(),
         "agents" => app.agents_boxes(1).iter().any(|x| x.text == "Claude"),
         "clipboard" => app.window_text(1).contains("Copied from a.txt"),
+        "review" => app.window_text(1).contains("second.rs"),
         "history" => app
             .past_rows(1)
             .is_some_and(|(rests, rows)| rests && !rows.is_empty()),
@@ -891,6 +911,7 @@ fn kept_of(whole: &Whole, kind: &str) -> Kept {
                 | ("agents", Kept::Agents(_))
                 | ("clipboard", Kept::Clipboard(_))
                 | ("history", Kept::History(_))
+                | ("review", Kept::Review(_))
         )
     };
     let all = [&inside.explorer, &inside.agents].into_iter();
