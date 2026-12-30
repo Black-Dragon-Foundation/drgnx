@@ -818,19 +818,13 @@ pub(super) fn classify(
         "fetch" => Action::Network,
         "execute" => {
             let c = command.as_deref().unwrap_or("");
-            // every spelling of a push (`git -C . push`, a list of commands, one the gate can't read)
-            if crate::orch::push::parse(c) != crate::orch::push::Parsed::NotPush {
-                if c.contains("main") || c.contains("master") {
-                    Action::PushMain
-                } else {
-                    Action::PushCi
-                }
-            } else if c.contains("git commit") {
-                Action::Commit
-            } else if fylgja::command::is_plain_read(c, git_ok) {
-                Action::CodeRead
-            } else {
-                Action::CommandRun
+            // each spelling of a push and of a commit, also in a text that is not read
+            match fylgja::rules::row(c, git_ok) {
+                fylgja::rules::Row::Push { main: true } => Action::PushMain,
+                fylgja::rules::Row::Push { main: false } => Action::PushCi,
+                fylgja::rules::Row::Commit => Action::Commit,
+                fylgja::rules::Row::Read => Action::CodeRead,
+                fylgja::rules::Row::Run => Action::CommandRun,
             }
         }
         _ => Action::CodeEdit,
@@ -946,7 +940,7 @@ mod wait_tests {
         for c in [
             "git status",
             "git log --oneline -5",
-            "git diff HEAD~1",
+            "git diff HEAD^",
             "git show abc123",
             "git blame a.rs",
         ] {

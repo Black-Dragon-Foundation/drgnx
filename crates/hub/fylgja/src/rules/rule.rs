@@ -1,0 +1,300 @@
+//! What a rule of a project keeps, which part of a command it covers, and the rule that a question proposes
+//! (docs/develop/coordination.md, "Rules of a project"). A rule is not a text pattern: it has fixed words and holes
+//! with a type. It stores what it covers as it was at the user's yes, and a command must fit both that and the table of
+//! today.
+
+use serde::{Deserialize, Serialize};
+
+use super::asks::part_asks;
+use super::path::Place;
+use super::read::Part;
+use super::table::{self, Call, Entry, Kind, Looked};
+
+/// One form of a command of the table: its fixed words, and the flags and kinds of holes it had at the user's yes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Form {
+    pub words: Vec<String>,
+    pub flags: Vec<String>,
+    pub after: Vec<String>,
+    pub values: Vec<Kind>,
+}
+
+/// What a rule covers. A form that this version does not know does not parse, and so is no rule.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Rule {
+    /// Only these words.
+    Exact { words: Vec<String> },
+    /// These words, with any file of the project at AT.
+    File { words: Vec<String>, at: usize },
+    /// A kind of command of the table.
+    Plain { forms: Vec<Form> },
+}
+
+/// Why a part of a command can have no rule of a project.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoRule {
+    /// It is on the list that always asks.
+    AlwaysAsks,
+    /// A flag or a word that is not plain.
+    Flag,
+    /// A path that leaves the checkout, or names a private file.
+    Path,
+    /// Git in a folder that the user did not trust.
+    Untrusted,
+}
+
+/// A part of a command that may have a rule.
+#[derive(Clone)]
+pub struct Judged {
+    pub words: Vec<String>,
+    /// It reads only the text of the part before it: it needs no rule.
+    pub free: bool,
+    /// Words that git must know as commits: they name no file.
+    pub commits: Vec<String>,
+    call: Option<Call>,
+}
+
+/// PART checked at PLACE; GIT_OK when the user trusted the folder.
+pub fn judge(
+    b: &saman::Blocking,
+    place: &Place,
+    part: &Part,
+    git_ok: bool,
+) -> Result<Judged, NoRule> {
+    let words = part.texts();
+    if part_asks(&words) {
+        return Err(NoRule::AlwaysAsks);
+    }
+    let glob = |word: &str| part.words.iter().any(|w| w.glob && w.text == word);
+    let call = match table::look(&words) {
+        Looked::Is(call) => Some(call),
+        Looked::Unknown => None,
+        // the one exception: `npm test -- WORDS`, for the same words only
+        Looked::Bad if words.get(..3).is_some_and(|w| w == ["npm", "test", "--"]) => None,
+        Looked::Bad => return Err(NoRule::Flag),
+    };
+    let mut commits = Vec::new();
+    let mut free = false;
+    if let Some(call) = &call {
+        if call.entry.git && !git_ok {
+            return Err(NoRule::Untrusted);
+        }
+        let adds = call.entry.words == ["git", "add"];
+        for (kind, value) in &call.values {
+            let path = match kind {
+                Kind::Path | Kind::Commit => value.as_str(),
+                Kind::PytestPath => value.split("::").next().unwrap_or(value),
+                Kind::GoPath => value.strip_suffix("/...").unwrap_or(value),
+                _ => continue,
+            };
+            if !place.word(b, path, glob(value)) {
+                return Err(NoRule::Path);
+            }
+            if adds
+                && place
+                    .name(b, path)
+                    .is_some_and(|p| eitri::fs::is_dir(b, &p) && place.holds_private(b, &p))
+            {
+                return Err(NoRule::Path);
+            }
+            if *kind == Kind::Commit && !place.there(b, value) {
+                commits.push(value.clone());
+            }
+        }
+        free = part.after_pipe
+            && matches!(part.program(), "head" | "tail" | "wc" | "grep" | "cat")
+            && call.values.iter().all(|(kind, _)| *kind != Kind::Path);
+    } else {
+        for (at, word) in words.iter().enumerate() {
+            let value = match word.split_once('=') {
+                Some((_, value)) if word.starts_with('-') => value,
+                _ if word.starts_with('-') => continue,
+                _ => word,
+            };
+            let names = value.contains('/') || value.starts_with('.') || place.there(b, value);
+            if names && (at > 0 || value.contains('/')) && !place.word(b, value, glob(word)) {
+                return Err(NoRule::Path);
+            }
+        }
+    }
+    Ok(Judged {
+        words,
+        free,
+        commits,
+        call,
+    })
+}
+
+/// Programs that run files or targets: a word of one of them is never a hole.
+const RUNNERS: [&str; 22] = [
+    "sh", "bash", "zsh", "dash", "fish", "ksh", "nu", "pwsh", "node", "perl", "ruby", "deno",
+    "make", "just", "task", "rake", "npm", "pnpm", "yarn", "bun", "mise", "cargo",
+];
+
+/// The fewest commands that differ in one word before that word can be a hole.
+const HOLE_AFTER: usize = 3;
+
+fn form(entry: &Entry, words: &[String]) -> Form {
+    let mut flags: Vec<String> = entry.flags.iter().map(|(f, _)| (*f).to_owned()).collect();
+    flags.extend(entry.count.then(|| "-N".to_owned()));
+    let after = entry.after.as_ref();
+    let mut values: Vec<Kind> = entry.positional.to_vec();
+    values.extend(entry.flags.iter().filter_map(|(_, kind)| *kind));
+    if let Some(after) = after {
+        values.extend(after.positional);
+        values.extend(after.flags.iter().filter_map(|(_, kind)| *kind));
+    }
+    let mut kinds: Vec<Kind> = Vec::new();
+    for kind in values {
+        if !kinds.contains(&kind) {
+            kinds.push(kind);
+        }
+    }
+    Form {
+        words: words.to_vec(),
+        flags,
+        after: after
+            .map(|a| a.flags.iter().map(|(f, _)| (*f).to_owned()).collect())
+            .unwrap_or_default(),
+        values: kinds,
+    }
+}
+
+impl Rule {
+    /// Whether this rule covers PART.
+    pub fn covers(&self, b: &saman::Blocking, place: &Place, part: &Judged) -> bool {
+        match self {
+            Rule::Exact { words } => *words == part.words,
+            Rule::File { words, at } => {
+                words.len() == part.words.len()
+                    && words
+                        .iter()
+                        .zip(&part.words)
+                        .enumerate()
+                        .all(|(i, (rule, word))| i == *at || rule == word)
+                    && part
+                        .words
+                        .get(*at)
+                        .is_some_and(|word| place.file_of_project(b, word))
+            }
+            Rule::Plain { forms } => part.call.as_ref().is_some_and(|call| {
+                forms.iter().any(|form| {
+                    form.words == call.words
+                        && call.flags.iter().all(|f| form.flags.contains(f))
+                        && call.after.iter().all(|f| form.after.contains(f))
+                        && call.values.iter().all(|(k, _)| form.values.contains(k))
+                })
+            }),
+        }
+    }
+
+    /// The rule in one line.
+    pub fn title(&self) -> String {
+        match self {
+            Rule::Exact { words } => words.join(" "),
+            Rule::File { words, at } => {
+                let mut words = words.clone();
+                if let Some(word) = words.get_mut(*at) {
+                    *word = "<a file of the project>".into();
+                }
+                words.join(" ")
+            }
+            Rule::Plain { forms } => match forms.as_slice() {
+                [one] => one.words.join(" "),
+                _ => "read git".into(),
+            },
+        }
+    }
+
+    /// The rule that a question about PART proposes. ALLOWED are the commands that the user allowed before and DENIED
+    /// the ones denied in the last days, each as its words; a proposal never covers one of DENIED.
+    pub fn propose(
+        b: &saman::Blocking,
+        place: &Place,
+        part: &Judged,
+        allowed: &[Vec<String>],
+        denied: &[Vec<String>],
+    ) -> Rule {
+        let exact = Rule::Exact {
+            words: part.words.clone(),
+        };
+        let wider = match &part.call {
+            Some(call) if call.entry.git && !call.entry.runs => Some(Rule::Plain {
+                forms: table::TABLE
+                    .iter()
+                    .filter(|e| e.git && !e.runs)
+                    .map(|e| {
+                        let words: Vec<String> = e.words.iter().map(|w| (*w).to_owned()).collect();
+                        form(e, &words)
+                    })
+                    .collect(),
+            }),
+            Some(call) => Some(Rule::Plain {
+                forms: vec![form(call.entry, &call.words)],
+            }),
+            None => file_hole(b, place, &part.words, allowed),
+        };
+        let denied_inside = |rule: &Rule| {
+            denied.iter().any(|words| {
+                let call = match table::look(words) {
+                    Looked::Is(call) => Some(call),
+                    _ => None,
+                };
+                rule.covers(
+                    b,
+                    place,
+                    &Judged {
+                        words: words.clone(),
+                        free: false,
+                        commits: Vec::new(),
+                        call,
+                    },
+                )
+            })
+        };
+        wider.filter(|rule| !denied_inside(rule)).unwrap_or(exact)
+    }
+}
+
+/// The rule with a hole for a file, when ALLOWED and WORDS differ in one word that is a file of the project each time.
+/// Never the program, and never for a program that runs files.
+fn file_hole(
+    b: &saman::Blocking,
+    place: &Place,
+    words: &[String],
+    allowed: &[Vec<String>],
+) -> Option<Rule> {
+    let program = words.first()?.as_str();
+    let in_table = table::TABLE
+        .iter()
+        .any(|e| e.words.first() == Some(&program));
+    if in_table
+        || program.contains('/')
+        || program.starts_with("python")
+        || RUNNERS.contains(&program)
+    {
+        return None;
+    }
+    (1..words.len()).find_map(|at| {
+        let mut seen = vec![words[at].as_str()];
+        for other in allowed {
+            let same = other.len() == words.len()
+                && other
+                    .iter()
+                    .zip(words)
+                    .enumerate()
+                    .all(|(i, (a, w))| i == at || a == w);
+            if same && !seen.contains(&other[at].as_str()) {
+                seen.push(&other[at]);
+            }
+        }
+        (seen.len() >= HOLE_AFTER && seen.iter().all(|w| place.file_of_project(b, w))).then(|| {
+            Rule::File {
+                words: words.to_vec(),
+                at,
+            }
+        })
+    })
+}
