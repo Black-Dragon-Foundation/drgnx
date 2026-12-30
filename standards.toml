@@ -873,7 +873,7 @@ tables = ["agent_session"]
 writers = ["crates/hub/hefill/src/session.rs"]
 migrations = ["crates/hub/vitni/src/runtime_db.rs"]
 version = "the bridge identity (one row per agent process)"
-restart = "read from the file; a session whose process is gone ends with a reason, and an ended row goes at the next start"
+restart = "read from the file; a session whose process is gone ends with a reason, and an ended row goes at the next start. The row points at the ids of its agents; the records themselves are `session` entities of `work.db`, written by `norn::write::agent_ids`"
 
 # what the hub sent to each agent (plan Task 7): the state of its ledger, the ranges sent and their text by hash
 [[store]]

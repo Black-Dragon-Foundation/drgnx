@@ -203,6 +203,8 @@ struct Offer {
     loaded: Arc<Loaded>,
     /// A hub session: its tools run behind [`AfterTool`], and a hooked (Codex) one has `before_tool` too.
     session: Option<Hooks>,
+    /// An outside bridge: its front and identity, for the id of the agent that makes each call ([`crate::agent_ids`]).
+    outside: Option<(std::sync::Weak<Front>, Identity)>,
 }
 
 /// What a hub session's tools run behind.
@@ -219,7 +221,14 @@ impl Offer {
             state,
             loaded: Arc::default(),
             session,
+            outside: None,
         }
+    }
+
+    /// This offer of the outside bridge WHO, on FRONT.
+    fn of_outside(mut self, front: Option<std::sync::Weak<Front>>, who: Identity) -> Offer {
+        self.outside = front.map(|f| (f, who));
+        self
     }
 }
 
@@ -247,6 +256,21 @@ impl mimir::Provider<Ctx> for Offer {
     fn refuse(&self, name: &str, args: &serde_json::Value) -> Option<mimir::Fail> {
         let caller = self.state.borrow().clone();
         verk::facade::refusal_for(&caller, &self.loaded, name, args)
+    }
+
+    fn before<'a>(
+        &'a self,
+        name: &'a str,
+        args: &'a serde_json::Value,
+        meta: Option<&'a serde_json::Value>,
+    ) -> mimir::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some((front, who)) = &self.outside
+                && let Some(front) = front.upgrade()
+            {
+                crate::agent_ids::call_arrives(&front, who, name, args, meta).await;
+            }
+        })
     }
 
     fn changed(&self) -> mimir::BoxFuture<'_, bool> {
@@ -440,6 +464,10 @@ pub struct Sessions {
     /// The agent sessions whose process the hub waits for now (`crate::workbench`): one wait for each, whatever
     /// the number of bridges the agent has.
     pub(crate) agent_watch: Arc<Mutex<BTreeSet<String>>>,
+    /// The marks of the agent hook that wait for their calls ([`crate::agent_marks`]).
+    pub(crate) marks: Mutex<crate::agent_marks::Marks>,
+    /// The id of this run of the hub: a process with no start time is known as one only while it runs.
+    pub(crate) boot: String,
 }
 
 /// The front's hold on its [`Sessions`]: the moves that are one turn of the owner (`open`, `close`, `manager_tools`) take
@@ -874,6 +902,9 @@ impl Sessions {
             sockets: crate::clock::Shots::new(tree, "session-sockets"),
             search_tools: OnceLock::new(),
             agent_watch: Arc::default(),
+            marks: Mutex::default(),
+            boot: runstav::proof::nonce()
+                .unwrap_or_else(|_| format!("{}-{}", std::process::id(), now())),
         }
     }
 
@@ -1055,6 +1086,11 @@ impl Sessions {
     /// reaches the records through.
     pub(crate) fn front_handle(&self) -> Option<std::sync::Weak<Front>> {
         self.front.get().cloned()
+    }
+
+    /// The hub's state folder, once the store is open (the counts of the marks are in it).
+    pub(crate) fn state_dir(&self) -> Option<PathBuf> {
+        self.store.get().map(|s| runstav::paths::state_dir(&s.env))
     }
 
     /// `runtime.db`'s handle, once the store is open (the agent workbench's sessions are in it).
@@ -1836,7 +1872,8 @@ impl Sessions {
         // the client sees the tools the owner of what a caller is served makes at each request (`work`, `memory`, `code`,
         // `tools`, …); `tools op=load` lists a rare tool, and the debugger's tools coming to the folder change the state:
         // either way the client is told the list changed
-        let offer: Arc<dyn mimir::Provider<Ctx>> = Arc::new(Offer::new(state, None));
+        let offer: Arc<dyn mimir::Provider<Ctx>> =
+            Arc::new(Offer::new(state, None).of_outside(self.front_handle(), who.clone()));
         let ctx: Arc<Ctx> = Arc::new((self.tools.clone(), who));
         let serve =
             mimir::serve_dynamic(ctx, offer, ServerInfo::default(), r, w, Limits::default());

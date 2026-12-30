@@ -3,6 +3,8 @@
 //!
 //! - [`hook_session`] answers `agents/hook-session`: an outside agent CLI's hook says that one of its sessions started or
 //!   ended, and the hub joins it to the bridge of the agent process (`hefill::session::join`).
+//! - [`hook_call`] answers `agents/hook-call`: the hook's mark of which agent makes a drgnx call, kept in memory until
+//!   the call takes it ([`crate::agent_marks`]); [`count`] writes the counts `drgnx agents hook stats` shows.
 //! - [`bridge_attached`] and [`bridge_ended`] tell the agent session that its bridge came and went
 //!   (`Sessions::serve_outside`).
 //! - [`restore`] asks the process table once at the hub's start; [`watch`] ends a session when its agent process ends.
@@ -14,12 +16,15 @@ use std::path::{Path, PathBuf};
 use hefill::seen::{ResetWhy, SeenEvent};
 use hefill::session::{AgentId, SessionEvent, StartSource};
 use muninn::index::{AnswerOp, CanAnswer};
-use runstav::methods::agents::{HookSessionAnswer, HookSessionParams, HookSource};
+use runstav::methods::agents::{
+    HookCallAnswer, HookCallParams, HookSessionAnswer, HookSessionParams, HookSource, IdCheckAnswer,
+};
 use runstav::wire::{Error, ErrorCode};
 
 use stjorn::host::Host as _;
 use stjorn::records::mirror::{self, ClaimEnd};
 
+use crate::agent_marks::{Count, Mark, Put};
 use crate::dispatch::Caller;
 use crate::front::Front;
 use crate::sessions::Sessions;
@@ -58,6 +63,11 @@ pub async fn hook_session(
         .mcp
         .runtime_db()
         .ok_or_else(|| internal("runtime.db is not open"))?;
+    // a helper's compaction starts a session too: it sets neither the type of the main agent nor the folder
+    let helper = p.agent_id.is_some();
+    let main_type = (!helper && p.source != HookSource::End)
+        .then(|| p.agent_type.map(|t| t.0))
+        .flatten();
     let (kind, session, cwd, pids) = (p.kind.0, p.session.0, p.cwd.0, p.pids);
     let ev = event_of(p.source, format!("{kind}:{session}"));
     // one transaction: the join (a clear or a compaction empties the ledger of what the agent was sent in it)
@@ -70,7 +80,14 @@ pub async fn hook_session(
     let Some(key) = joined else {
         return Ok(HookSessionAnswer { key: None });
     };
+    if let Some(t) = main_type {
+        let k = key.clone();
+        db.write(move |c| hefill::session::transition(c, &k, SessionEvent::MainType(t)))
+            .await
+            .map_err(internal)?;
+    }
     if p.source != HookSource::End
+        && !helper
         && let Some(top) = f.tools.git().get(Path::new(&cwd)).await.top
     {
         let k = key.clone();
@@ -81,6 +98,67 @@ pub async fn hook_session(
         .map_err(internal)?;
     }
     Ok(HookSessionAnswer { key: Some(key.0) })
+}
+
+/// `agents/hook-call`: the mark of the call whose number the hook names, for the bridge of the agent process (the first
+/// of the hook's ancestors that is the agent of a live bridge of that kind, whatever the hook sessions say). With no
+/// such bridge the mark is dropped.
+pub async fn hook_call(f: &Front, _c: &Caller, p: HookCallParams) -> Result<HookCallAnswer, Error> {
+    let Some(bridge) = f.outside().of_process(&p.kind.0, &p.pids) else {
+        return Ok(HookCallAnswer { bridge: None });
+    };
+    let mark = Mark {
+        session: p.session.0,
+        agent_id: p.agent_id.map(|a| a.0),
+        agent_type: p.agent_type.map(|t| t.0),
+    };
+    let helper = mark.agent_id.clone();
+    let put = saman::lock(&f.mcp.marks).put(&bridge.id, &p.tool_use_id.0, mark);
+    if put == Put::Late {
+        count_word(f, "late").await;
+    }
+    if let Some(db) = f.mcp.runtime_db() {
+        let key = AgentId(bridge.id.clone());
+        db.write(move |c| {
+            hefill::session::transition(c, &key, SessionEvent::Marked { agent: helper })
+        })
+        .await
+        .map_err(internal)?;
+    }
+    Ok(HookCallAnswer {
+        bridge: Some(bridge.id),
+    })
+}
+
+/// `agents/id-check`: the faults of the records of the agents outside drgnx, read now.
+pub async fn id_check(f: &Front) -> Result<IdCheckAnswer, Error> {
+    let faults = crate::agent_ids::faults(f).await.map_err(internal)?;
+    let (faults, omitted) = runstav::types::Capped::new(faults);
+    Ok(IdCheckAnswer { faults, omitted })
+}
+
+/// One line in the hub's count of the marks (`drgnx agents hook stats`).
+pub(crate) async fn count(f: &Front, what: Count) {
+    count_word(f, what.word()).await;
+}
+
+async fn count_word(f: &Front, what: &'static str) {
+    let Some(state) = f.mcp.state_dir() else {
+        return;
+    };
+    let line = kvedja::agents_kit::log::Mark {
+        ts_ms: (crate::clock::wall_secs() * 1000.0) as i64,
+        what: what.to_owned(),
+    };
+    let wrote = crate::clock::blocking(move |b| {
+        kvedja::agents_kit::log::append_mark(b, &kvedja::agents_kit::log::marks_path(&state), &line)
+    })
+    .await;
+    match wrote {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => tracing::debug!("the count of a mark was not written: {e}"),
+        Err(e) => tracing::debug!("the count of a mark was not written: {e}"),
+    }
 }
 
 /// Has the search open the project of FOLDER, with no wait, as a question that cannot be answered yet does: only a
@@ -137,6 +215,7 @@ pub(crate) async fn tool_results_cleared(s: &Sessions, session: &str) {
 
 /// The bridge of the agent KEY ended; the agent process may run on.
 pub(crate) async fn bridge_ended(s: &Sessions, key: &str) {
+    saman::lock(&s.marks).drop_bridge(key);
     let Some(db) = s.runtime_db() else { return };
     let key = AgentId(key.to_owned());
     if let Err(e) = db
@@ -166,6 +245,9 @@ async fn watch(s: &Sessions, db: urdr::Handle, key: AgentId) {
     s.serve("agent-session-watch", async move {
         if let (Some(pid), Some(start)) = (pid, start) {
             leidangr::exec::wait_gone(pid, start).await;
+        }
+        if let Some(f) = front.as_ref().and_then(std::sync::Weak::upgrade) {
+            saman::lock(&f.mcp.marks).ended(&key.0);
         }
         let k = key.clone();
         // one transaction: the session ends, and the ledger of what it was sent goes with it; its hook ids are read

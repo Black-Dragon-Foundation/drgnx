@@ -174,22 +174,6 @@ pub struct Front {
 /// The bound of the question `status` puts to the jobs service.
 const JOBS_STATUS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// A front dropped without [`Front::end`] is a leak: its owners were never asked to end. The drop never blocks: it logs an
-/// error and asks the hub to stop, and in tests (`cfg(test)`) it panics, unless the thread is already panicking.
-impl Drop for Front {
-    fn drop(&mut self) {
-        if self.ended.load(Ordering::SeqCst) {
-            return;
-        }
-        tracing::error!("the front was dropped without `end()`: its owners were not ended");
-        self.stop.ask(false);
-        #[cfg(test)]
-        if !std::thread::panicking() {
-            panic!("the front was dropped without `end()`");
-        }
-    }
-}
-
 /// The records views' port: a synced file's paragraph comments find their paragraphs again.
 fn reanchor<'a>(
     db: &'a norn::store::CoordDb,
@@ -1512,6 +1496,8 @@ impl Front {
             | Params::AgentsUnfollow(_)
             | Params::AgentsProbe(_)
             | Params::AgentsHookSession(_)
+            | Params::AgentsHookCall(_)
+            | Params::AgentsIdCheck(_)
             | Params::MessagesRetract(_)
             | Params::JobPropose(_)
             | Params::JobStartTask(_)

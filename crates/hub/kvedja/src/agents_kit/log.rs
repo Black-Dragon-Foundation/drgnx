@@ -54,6 +54,66 @@ pub struct Entry {
     /// What went wrong, for an allow because of an error (fail open).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What became of the mark of a drgnx call: `sent`, `dropped` (no live bridge), `late` or `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark: Option<String>,
+    /// How long sending the mark took, in microseconds: what the hook added to the call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mark_us: Option<u64>,
+}
+
+/// The hub's count of the marks, `<state>/hub/agents-marks.jsonl`: one [`Mark`] for each call of an outside agent's
+/// bridge, and one for each mark that came late.
+pub fn marks_path(state: &Path) -> PathBuf {
+    state.join("hub").join("agents-marks.jsonl")
+}
+
+/// What became of one call's mark: a word only.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct Mark {
+    pub ts_ms: i64,
+    pub what: String,
+}
+
+/// Appends MARK to the count at PATH ([`marks_path`]).
+pub fn append_mark(b: &saman::Blocking, path: &Path, mark: &Mark) -> villa::Result<()> {
+    append_line(b, path, mark)
+}
+
+/// Counts the lines of the hub's count MARKS into STATS, from SINCE_MS on. A line that does not read is skipped.
+pub fn add_marks(stats: &mut Stats, marks: &str, since_ms: Option<i64>) {
+    for m in marks
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Mark>(l).ok())
+        .filter(|m| since_ms.is_none_or(|t| m.ts_ms >= t))
+    {
+        *stats.marks.entry(m.what).or_default() += 1;
+    }
+}
+
+/// The times of a set of marks, in microseconds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct Times {
+    pub count: u64,
+    pub median: u64,
+    pub p95: u64,
+    pub max: u64,
+}
+
+fn times(mut all: Vec<u64>) -> Times {
+    all.sort_unstable();
+    // the nearest rank: the smallest time that PERCENT of them do not pass
+    let at = |percent: usize| {
+        all.get((all.len() * percent).div_ceil(100).saturating_sub(1))
+            .copied()
+            .unwrap_or_default()
+    };
+    Times {
+        count: all.len() as u64,
+        median: at(50),
+        p95: at(95),
+        max: at(100),
+    }
 }
 
 /// The most of a command the log keeps.
@@ -143,6 +203,15 @@ pub struct Stats {
     pub callers: BTreeMap<String, Uses>,
     /// The bridge's calls by `TOOL OP`.
     pub ops: BTreeMap<String, OpCalls>,
+    /// The hub's count of the calls of outside agents by what their mark said (`joined`, `no mark`, …).
+    pub marks: BTreeMap<String, u64>,
+    /// The marks the hook sent, by what became of them.
+    pub sent: BTreeMap<String, u64>,
+    /// What sending them added to the calls.
+    pub mark_times: Times,
+    /// The faults the hub found in the records of outside agents (empty is right); none when it was not asked or did not
+    /// answer.
+    pub record_faults: Option<Vec<String>>,
 }
 
 /// One agent's calls.
@@ -206,6 +275,7 @@ fn column<'a>(uses: &'a mut Uses, event: &str, tool: Option<&str>) -> Option<&'a
 /// The counts of the log TEXT from SINCE_MS on (all without it). A line that does not read is skipped.
 pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
     let mut s = Stats::default();
+    let mut took = Vec::new();
     for e in text
         .lines()
         .filter_map(|l| serde_json::from_str::<Entry>(l).ok())
@@ -219,6 +289,10 @@ pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
         if let Some(n) = column(&mut uses, &e.event, e.tool.as_deref()) {
             *n += 1;
             s.callers.insert(agent.clone(), uses);
+        }
+        if let Some(mark) = &e.mark {
+            *s.sent.entry(mark.clone()).or_default() += 1;
+            took.extend(e.mark_us);
         }
         // a drgnx call is counted, not judged
         if e.event == PRE_MCP {
@@ -241,6 +315,7 @@ pub fn stats(text: &str, since_ms: Option<i64>) -> Stats {
             *s.by_session.entry(session.clone()).or_default() += 1;
         }
     }
+    s.mark_times = times(took);
     s
 }
 
@@ -278,6 +353,38 @@ pub fn render(stats: &Stats) -> String {
                 u.shell,
                 (u.drgnx * 100 + all / 2) / all.max(1)
             ));
+        }
+    }
+    if !stats.marks.is_empty() {
+        out.push_str("outside agents' calls by their mark:\n");
+        for (name, n) in &stats.marks {
+            out.push_str(&format!("  {n:>6}  {name}\n"));
+        }
+    }
+    if !stats.sent.is_empty() {
+        out.push_str("marks the hook sent:\n");
+        for (name, n) in &stats.sent {
+            out.push_str(&format!("  {n:>6}  {name}\n"));
+        }
+        let t = stats.mark_times;
+        let ms = |us: u64| format!("{}.{} ms", us / 1000, us % 1000 / 100);
+        out.push_str(&format!(
+            "time added to a call: median {}, 95% {}, most {}\n",
+            ms(t.median),
+            ms(t.p95),
+            ms(t.max)
+        ));
+    }
+    match &stats.record_faults {
+        None => out.push_str("records of agents: not checked (the hub did not answer)\n"),
+        Some(faults) if faults.is_empty() => out.push_str(
+            "records of agents: no fault (no name at two ids, no id with two live processes, no helper with two ids)\n",
+        ),
+        Some(faults) => {
+            out.push_str(&format!("records of agents: {} faults\n", faults.len()));
+            for fault in faults {
+                out.push_str(&format!("  {fault}\n"));
+            }
         }
     }
     if !stats.ops.is_empty() {
