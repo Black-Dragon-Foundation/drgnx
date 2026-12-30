@@ -223,6 +223,7 @@ impl Documents {
                 }
             }
         }
+        let words = self.words_to_draw(e, window);
         let mut views: HashMap<BlockId, ViewIn> = HashMap::new();
         for r in &mine {
             for b in self.tree.subtree(r.block) {
@@ -284,6 +285,7 @@ impl Documents {
             focus,
             caret: None,
             selected: &selected,
+            words: &words,
             hover: self.inp.hover.get(&window).copied(),
             dim: false,
             stale: false,
@@ -326,6 +328,8 @@ impl Documents {
         self.lay.heights.retain(|b, _| live(b));
         self.lay.anchors.retain(|b, _| live(b));
         self.lay.tops.retain(|b, _| live(b));
+        self.lay.bars.retain(|b, _| live(b));
+        self.lay.words.retain(|b, _| live(b));
         self.lay.loose.retain(live);
         self.lay.shows.retain(|b, _| live(b));
         self.lay.placed.retain(|b, _| live(b));

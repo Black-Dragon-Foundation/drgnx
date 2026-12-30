@@ -1354,6 +1354,9 @@ impl<'a> Pass<'a> {
         if bounded {
             self.lay.tops.insert(b, tops);
         }
+        if n.mods.thumb {
+            self.lay.bars.insert(b, (sum(0, a) - off, sum(0, len)));
+        }
         Out {
             list: Some((anchor, len)),
             ..Out::of((c.w.unwrap_or(wide), height), kids)

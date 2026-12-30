@@ -418,6 +418,11 @@ pub(crate) struct Mods {
     pub user_only: bool,
     /// The text's words with the look of each ([`crate::Ui::rich`]).
     pub rich: Option<Rc<[(Ink, String)]>>,
+    /// The number of a text of several looks among those of its list's row that the user can select
+    /// ([`crate::BlockRef::selectable`]).
+    pub part: Option<usize>,
+    /// A list that shows with a thumb which part of it is in view.
+    pub thumb: bool,
     /// A list that stands on its end until the user scrolls it ([`crate::Ui::talk_list`]).
     pub follow: bool,
     /// In a stack, the block stands in the middle over the lower edge.

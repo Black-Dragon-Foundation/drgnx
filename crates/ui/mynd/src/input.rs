@@ -90,6 +90,9 @@ pub(crate) struct Input {
     /// Each field's composed text, with the byte offset of the input method's caret in it (none: it hides the caret).
     pub preedit: HashMap<BlockId, (String, Option<usize>)>,
     pub selection: HashMap<String, Key>,
+    /// What is selected in the words of the list of a group in a window: where it began, and where it goes to
+    /// ([`Documents::press_words`]). A window has one at most.
+    pub words: HashMap<(u64, String), (crate::picked::Spot, crate::picked::Spot)>,
     /// The type a command is picking an argument of, and the object picked.
     pub picking: Option<String>,
     pub picked: Option<AnyObj>,
@@ -318,7 +321,10 @@ impl Documents {
             });
         self.inp.wanted.remove(&window);
         let before = self.focused(window);
-        let mut changed = false;
+        // a click ends what is selected in the words of a list
+        let words = self.inp.words.len();
+        self.inp.words.retain(|(w, _), _| *w != window);
+        let mut changed = self.inp.words.len() != words;
         let target = match row {
             Some((list, key)) => {
                 changed |= self.selection(e, list) != Some(key);

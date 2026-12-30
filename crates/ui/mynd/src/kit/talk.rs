@@ -17,7 +17,7 @@ impl Ui<'_> {
         let mut b = self.row(move |ui| {
             ui.spacer();
             ui.column(move |ui| {
-                ui.rich(&runs).line_high(Lp(size::SAID_LINE));
+                ui.rich(&runs).line_high(Lp(size::SAID_LINE)).selectable(0);
             })
             .pad(Pad::xy(size::CHOICE_PAD, size::TREE_PAD))
             .at_most(Lp(size::SAID))
@@ -27,6 +27,29 @@ impl Ui<'_> {
         });
         b.width(Size::Fill(1.0));
         b
+    }
+
+    /// A notice in a talk: its words can be selected, as what each side said ([`crate::BlockRef::selectable`]). ACTIONS stand
+    /// under them.
+    pub fn said_notice(
+        &mut self,
+        icon: &'static str,
+        tone: super::Tone,
+        words: &str,
+        actions: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let runs = [(Ink::Plain, words.to_owned())];
+        self.notice_box(icon, tone, move |ui| {
+            ui.column(move |ui| {
+                ui.rich(&runs)
+                    .style(Style::Label)
+                    .width(Size::Fill(1.0))
+                    .selectable(0);
+                ui.row(actions);
+            })
+            .width(Size::Fill(1.0))
+            .gap(Lp(size::S1));
+        })
     }
 
     /// A line of what was done: an icon, words, how long it took. F puts them.

@@ -177,6 +177,18 @@ impl BlockRef<'_> {
         self.mods(|m| m.reader = true)
     }
 
+    /// A list that is longer than its room has a thumb at its end edge: where the part in view is, and how much it is of
+    /// the whole.
+    pub fn thumb(&mut self) -> &mut Self {
+        self.mods(|m| m.thumb = true)
+    }
+
+    /// The user can select the words of this text of several looks ([`Ui::rich`]) and of its neighbours in one go: it is
+    /// the text with the number PART in its list's row, counted from the top ([`crate::Documents::press_words`]).
+    pub fn selectable(&mut self, part: usize) -> &mut Self {
+        self.mods(|m| m.part = Some(part))
+    }
+
     /// An icon button with a small number on its upper corner; none for an empty one.
     pub fn badge(&mut self, words: &str) -> &mut Self {
         let words = (!words.is_empty()).then(|| words.to_owned());
