@@ -1419,6 +1419,7 @@ fn a_memory_chunk_ranks_by_its_vector_and_the_stored_chunks_of_its_path_leave() 
                 "(defun the-new-text ())",
                 &[1.0, 0.0, 0.0, 0.0],
             )],
+            paths: None,
         };
         let a = hrafn::query::search_with(
             &store,
@@ -1458,6 +1459,7 @@ fn a_hidden_path_leaves_the_name_keyword_and_path_lists() {
         let extra = hrafn::query::Extra {
             hidden: ["core/drgnx-timer.el".to_owned()].into(),
             chunks: Vec::new(),
+            paths: None,
         };
         let a = hrafn::query::search_with(
             &store,
@@ -1680,6 +1682,161 @@ fn auto_adds_three_docs_or_fills_the_limit() {
                 a.hits
             );
         }
+    });
+}
+
+/// COUNT files `DIR/nN.EXT` of CLASS, each with the text that TEXT gives for N.
+fn many(
+    dir: &str,
+    ext: &str,
+    class: Class,
+    count: usize,
+    text: impl Fn(usize) -> String,
+) -> Vec<(&'static str, &'static str, Class)> {
+    (0..count)
+        .map(|n| {
+            let path: &'static str = Box::leak(format!("{dir}/n{n}.{ext}").into_boxed_str());
+            let text: &'static str = Box::leak(text(n).into_boxed_str());
+            (path, text, class)
+        })
+        .collect()
+}
+
+fn strong(n: usize) -> String {
+    format!("(defun noise-{n} ()\n  \"Wait longer each time before trying again.\"\n  {n})\n")
+}
+
+const WEAK: &str = "(defun hold-wait (n)\n  \"The pause grows with each try.\"\n  n)\n";
+const QUESTION: &str = "wait longer each time before trying again";
+
+/// The hits of TEXT in SCOPE, over the files that PATH keeps (none: all of them).
+async fn narrowed(
+    store: &CodeStore,
+    now: &hrafn::NowText,
+    (text, scope): (&str, Scope),
+    path: Option<&str>,
+    qvec: Option<&VectorCache>,
+) -> Vec<String> {
+    let paths =
+        path.map(|p| std::sync::Arc::new(hrafn::files::PathGlobs::new(&[p.to_owned()], &[])));
+    let extra = hrafn::query::Extra {
+        paths,
+        ..Default::default()
+    };
+    let a = hrafn::query::search_with(
+        store,
+        &q(text, scope),
+        hrafn::View::Base,
+        qvec.map(|c| (c, &[1.0f32, 0.0, 0.0, 0.0][..])),
+        now,
+        std::sync::Arc::new(extra),
+    )
+    .await
+    .unwrap();
+    a.hits.into_iter().map(|h| h.path).collect()
+}
+
+/// A question about one file or folder is ranked over its chunks, however many chunks outside it hold the words
+/// better. The same text in a file that the filter does not keep is not the hit's.
+#[test]
+fn a_path_filter_goes_before_every_limit() {
+    saman::block_on_current(async {
+        let mut files = many("noise", "el", Class::Code, 150, strong);
+        files.push(("core/engine_hold.el", WEAK, Class::Code));
+        files.push(("zz/copy.el", WEAK, Class::Code));
+        let (_d, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        let ask = (QUESTION, Scope::Code);
+        let all = narrowed(&store, &now, ask, None, None).await;
+        assert!(all.iter().all(|p| p.starts_with("noise/")), "{all:?}");
+        for path in ["core/engine_hold.el", "core/", "zz/copy.el"] {
+            let got = narrowed(&store, &now, ask, Some(path), None).await;
+            let want = if path == "core/" {
+                "core/engine_hold.el"
+            } else {
+                path
+            };
+            assert_eq!(got, [want], "{path}");
+        }
+        // a name's definitions are filtered before their list is cut too
+        let name = ("noise", Scope::Code);
+        let got = narrowed(&store, &now, name, Some("noise/n149.el"), None).await;
+        assert_eq!(got, ["noise/n149.el"]);
+    });
+}
+
+/// The same holds above [`hrafn::query::SMALL`] chunks, where candidate lists are kept: they are lists of the filter's
+/// chunks alone, by words and by vectors.
+#[test]
+fn a_filter_over_many_chunks_keeps_its_own_candidate_lists() {
+    saman::block_on_current(async {
+        let filler = hrafn::query::SMALL + 100;
+        let mut files = many("big", "el", Class::Code, filler, |n| {
+            format!("(defun filler-{n} ()\n  {n})\n")
+        });
+        files.extend(many("other", "el", Class::Code, 150, strong));
+        files.push(("big/engine_hold.el", WEAK, Class::Code));
+        let (dir, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        let ask = (QUESTION, Scope::Code);
+        let got = narrowed(&store, &now, ask, Some("big/"), None).await;
+        assert_eq!(
+            got.first().map(String::as_str),
+            Some("big/engine_hold.el"),
+            "{got:?}"
+        );
+
+        let c = cache(dir.path()).await;
+        let want = hrafn::missing(&store, &c, 10_000).await.unwrap();
+        let rows: Vec<([u8; 32], Vec<f32>)> = want
+            .iter()
+            .filter(|(k, _, _)| *k == KeyKind::Chunk)
+            .map(|(_, key, text)| {
+                let v = if text.contains("Wait longer") {
+                    vec![1.0, 0.0, 0.0, 0.0]
+                } else if text.contains("hold-wait") {
+                    vec![0.9, 0.1, 0.0, 0.0]
+                } else {
+                    vec![-1.0, 0.0, 1.0, 0.0]
+                };
+                (*key, v)
+            })
+            .collect();
+        c.put(KeyKind::Chunk, 4, &rows).await.unwrap();
+        let ask = ("zzzz", Scope::Code);
+        let got = narrowed(&store, &now, ask, Some("big/"), Some(&c)).await;
+        assert_eq!(
+            got.first().map(String::as_str),
+            Some("big/engine_hold.el"),
+            "{got:?}"
+        );
+    });
+}
+
+/// A scope that names a part of the files goes before the limit, and the default scope does not answer "nothing" when
+/// other files took all the places of the lists.
+#[test]
+fn a_scope_goes_before_every_limit() {
+    saman::block_on_current(async {
+        let mut files = many("noise", "el", Class::Code, 150, strong);
+        files.push((
+            "docs/pause.md",
+            "# The pause\n\nIt grows with each try.\n",
+            Class::Docs,
+        ));
+        let (_d, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        let got = narrowed(&store, &now, (QUESTION, Scope::Docs), None, None).await;
+        assert_eq!(got, ["docs/pause.md"]);
+
+        let mut files = many("docs", "md", Class::Docs, 150, |n| {
+            format!("# Note {n}\n\nWait longer each time before trying again.\n")
+        });
+        files.push(("core/engine_hold.el", WEAK, Class::Code));
+        let (_d, store, texts) = indexed_with(&files).await;
+        let now = unchanged(texts);
+        let got = narrowed(&store, &now, (QUESTION, Scope::Code), None, None).await;
+        assert_eq!(got, ["core/engine_hold.el"]);
     });
 }
 

@@ -7,6 +7,9 @@
 //!   list. Identifier tokens are exact phrases on the `symbols` column and their parts a phrase on `doc` and `body`;
 //!   the other words are OR'ed over `doc` and `body`; `bm25(chunk_fts, 5, 2, 1)` ranks them on the FTS index,
 //!   and the view's predicate is applied to the ranked candidates until the list is full.
+//! - **A filter** (the paths of [`Extra::paths`], or the scope `tests` or `docs`) goes before every limit: the chunks
+//!   that it keeps are found first (`Within`), and every list is made of those alone. At most [`SMALL`] of them are
+//!   compared whole, with no candidate list.
 //! - **Vectors** (when the caller gives the query's vector and its fingerprint's cache, attached as `vc`) are scanned by
 //!   Hamming distance over the sign bits of the chunk vectors whose keys are this store's (the cache is the machine's),
 //!   and the nearest [`SCAN`] keys' places re-ranked by their int8 values plus their path's vector
@@ -35,6 +38,10 @@ const LIST: usize = 100;
 /// How many chunks the Hamming scan hands to the int8 re-rank, and how many the re-rank keeps.
 const SCAN: usize = 200;
 const RERANKED: usize = 50;
+/// How long the list of a route that reads names or paths is.
+const NAMED: usize = 30;
+/// A filter that keeps at most this many chunks: all of them are compared, and no list is cut before the fusion.
+pub const SMALL: usize = 2000;
 /// How many files a query re-anchors, and for how long.
 pub const REANCHOR_FILES: usize = 20;
 pub const REANCHOR_BUDGET: Duration = Duration::from_millis(50);
@@ -453,13 +460,130 @@ pub const PINNED_SQL: &str = concat!(
     " where s.name = ?1"
 );
 
-fn pinned(c: &Connection, name: &str, view: View) -> rusqlite::Result<Vec<i64>> {
+/// The rows of `file` that a view (?1) sees, by path.
+pub const VIEW_FILES_SQL: &str = "select f.path, f.parse, f.class, f.generated from file f \
+     where f.tree in (0, ?1) and f.parse is not null \
+     and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path) order by f.path";
+
+/// The chunks of a content (?1 its parse key).
+pub const PARSE_CHUNKS_SQL: &str = "select id, key, embed from chunk where parse = ?1";
+
+/// The chunks that a question with a filter ranks. They are found before any list is cut: a chunk of a file that the
+/// filter keeps cannot lose its place to one that it does not keep.
+struct Within {
+    chunks: HashMap<i64, Place>,
+    /// The embeddable keys, each with its chunks.
+    keys: HashMap<[u8; 32], Vec<i64>>,
+    /// The ids of `chunks`, as the JSON list that the keyword ranking takes.
+    ids: String,
+}
+
+/// The first file, by path, through which the filter keeps a chunk.
+struct Place {
+    path: String,
+    class: String,
+    generated: bool,
+}
+
+impl Within {
+    fn of(c: &Connection, view: View, scope: Scope, extra: &Extra) -> rusqlite::Result<Within> {
+        let mut out = Within {
+            chunks: HashMap::new(),
+            keys: HashMap::new(),
+            ids: String::new(),
+        };
+        let mut files = c.prepare(VIEW_FILES_SQL)?;
+        let mut chunks = c.prepare(PARSE_CHUNKS_SQL)?;
+        let mut rows = files.query([view.tree()])?;
+        while let Some(r) = rows.next()? {
+            let (path, class): (String, String) = (r.get(0)?, r.get(2)?);
+            // `auto` shows the docs after the code and the tests: the filter keeps both groups
+            let of_scope = scope.admits(&class) || (scope == Scope::Auto && class == "docs");
+            if !of_scope || !extra.keeps(&path) {
+                continue;
+            }
+            let generated = r.get::<_, i64>(3)? != 0;
+            let parse: rusqlite::types::Value = r.get(1)?;
+            let mut of = chunks.query([parse])?;
+            while let Some(chunk) = of.next()? {
+                let id: i64 = chunk.get(0)?;
+                if out.chunks.contains_key(&id) {
+                    continue;
+                }
+                if chunk.get::<_, i64>(2)? != 0
+                    && let Ok(key) = <[u8; 32]>::try_from(chunk.get::<_, Vec<u8>>(1)?)
+                {
+                    out.keys.entry(key).or_default().push(id);
+                }
+                out.chunks.insert(
+                    id,
+                    Place {
+                        path: path.clone(),
+                        class: class.clone(),
+                        generated,
+                    },
+                );
+            }
+        }
+        let ids: Vec<String> = out.chunks.keys().map(i64::to_string).collect();
+        out.ids = format!("[{}]", ids.join(","));
+        Ok(out)
+    }
+
+    fn small(&self) -> bool {
+        self.chunks.len() <= SMALL
+    }
+
+    /// The places of KEY's text: at most 8, as [`KEY_CHUNKS_SQL`] gives them.
+    fn places(&self, key: &[u8; 32]) -> Vec<(i64, String)> {
+        let mut ids = self.keys.get(key).cloned().unwrap_or_default();
+        ids.sort_unstable();
+        ids.iter()
+            .take(8)
+            .filter_map(|id| Some((*id, self.chunks.get(id)?.path.clone())))
+            .collect()
+    }
+}
+
+/// The ids that SQL gives for BINDS, of the list of a name or path route. SQL's last parameter is its limit: with a
+/// filter it limits nothing, because the filter goes first.
+fn route(
+    c: &Connection,
+    sql: &'static str,
+    binds: &[&dyn rusqlite::ToSql],
+    within: Option<&Within>,
+) -> rusqlite::Result<Vec<i64>> {
+    let limit: i64 = match within {
+        Some(_) => -1,
+        None => NAMED as i64,
+    };
+    let mut all = binds.to_vec();
+    all.push(&limit);
+    let mut out = ids(c, sql, rusqlite::params_from_iter(all))?;
+    if let Some(w) = within {
+        out.retain(|id| w.chunks.contains_key(id));
+        if !w.small() {
+            out.truncate(NAMED);
+        }
+    }
+    Ok(out)
+}
+
+fn pinned(
+    c: &Connection,
+    name: &str,
+    view: View,
+    within: Option<&Within>,
+) -> rusqlite::Result<Vec<i64>> {
     let mut rows: Vec<(i64, String, String, String)> = c
         .prepare(PINNED_SQL)?
         .query_map(params![name, view.tree()], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
         })?
         .collect::<Result<_, _>>()?;
+    if let Some(w) = within {
+        rows.retain(|r| w.chunks.contains_key(&r.0));
+    }
     rows.sort_by(|a, b| {
         (a.2 == "test", kind_rank(&a.1), &a.3, a.0).cmp(&(
             b.2 == "test",
@@ -479,22 +603,27 @@ fn pinned(c: &Connection, name: &str, view: View) -> rusqlite::Result<Vec<i64>> 
 pub const NAME_PREFIX_SQL: &str = concat!(
     "select s.chunk from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name like ?1 escape '\\' order by length(s.name) limit 30"
+    " where s.name like ?1 escape '\\' order by length(s.name) limit ?3"
 );
 pub const NAME_EXACT_SQL: &str = concat!(
     "select s.chunk from symbol s cross join ",
     seen_through!("s", "?2"),
-    " where s.name = ?1 limit 30"
+    " where s.name = ?1 limit ?3"
 );
 pub const NAME_TRIGRAM_SQL: &str = concat!(
     "select s.chunk from symbol_fts join symbol s on s.id = symbol_fts.rowid cross join ",
     seen_through!("s", "?2"),
-    " where symbol_fts match ?1 limit 30"
+    " where symbol_fts match ?1 limit ?3"
 );
 
-fn names(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> {
+fn names(
+    c: &Connection,
+    token: &str,
+    view: View,
+    within: Option<&Within>,
+) -> rusqlite::Result<Vec<i64>> {
     let v = view.tree();
-    let mut out = ids(c, NAME_EXACT_SQL, params![token, v])?;
+    let mut out = route(c, NAME_EXACT_SQL, &[&token, &v], within)?;
     let like = format!(
         "{}%",
         token
@@ -502,9 +631,9 @@ fn names(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> 
             .replace('%', "\\%")
             .replace('_', "\\_")
     );
-    out.extend(ids(c, NAME_PREFIX_SQL, params![like, v])?);
+    out.extend(route(c, NAME_PREFIX_SQL, &[&like, &v], within)?);
     if token.chars().count() >= 3 {
-        out.extend(ids(c, NAME_TRIGRAM_SQL, params![quoted(token), v])?);
+        out.extend(route(c, NAME_TRIGRAM_SQL, &[&quoted(token), &v], within)?);
     }
     Ok(out)
 }
@@ -515,38 +644,32 @@ pub const PATH_ANY_SQL: &str = "select id from (
        select (select min(c.id) from chunk c where c.parse = f.parse) as id, f.path as p
        from file f where f.tree in (0, ?2) and f.blob is not null and lower(f.path) like ?1 escape '\\'
          and f.tree = (select max(o.tree) from file o where o.tree in (0, ?2) and o.path = f.path))
-     where id is not null order by length(p) limit 30";
+     where id is not null order by length(p) limit ?3";
 /// The same for a path whose file name is ?1 or starts with it (`/name.` in ?1, `name.` in ?2).
 pub const PATH_NAME_SQL: &str = "select id from (
        select (select min(c.id) from chunk c where c.parse = f.parse) as id, f.path as p
        from file f where f.tree in (0, ?3) and f.blob is not null
          and (lower(f.path) like ?1 escape '\\' or lower(f.path) like ?2 escape '\\')
          and f.tree = (select max(o.tree) from file o where o.tree in (0, ?3) and o.path = f.path))
-     where id is not null order by length(p) limit 30";
+     where id is not null order by length(p) limit ?4";
 
-fn paths(c: &Connection, token: &str, view: View) -> rusqlite::Result<Vec<i64>> {
-    let t = token.to_lowercase();
+fn paths(
+    c: &Connection,
+    token: &str,
+    view: View,
+    within: Option<&Within>,
+) -> rusqlite::Result<Vec<i64>> {
+    let (t, v) = (token.to_lowercase(), view.tree());
     let like = |s: &str| {
         s.replace('\\', "\\\\")
             .replace('%', "\\%")
             .replace('_', "\\_")
     };
     if t.contains('/') || t.contains('.') {
-        ids(
-            c,
-            PATH_ANY_SQL,
-            params![format!("%{}%", like(&t)), view.tree()],
-        )
+        route(c, PATH_ANY_SQL, &[&format!("%{}%", like(&t)), &v], within)
     } else {
-        ids(
-            c,
-            PATH_NAME_SQL,
-            params![
-                format!("%/{}.%", like(&t)),
-                format!("{}.%", like(&t)),
-                view.tree()
-            ],
-        )
+        let (below, at_top) = (format!("%/{}.%", like(&t)), format!("{}.%", like(&t)));
+        route(c, PATH_NAME_SQL, &[&below, &at_top, &v], within)
     }
 }
 
@@ -635,6 +758,7 @@ fn dot8(blob: &[u8], bytes: usize, qints: &[i8], scale: f64) -> f64 {
 /// `dot8(q, chunk) + PATH_WEIGHT · dot8(q, its path) + DIR_WEIGHT · the best dot8(q, a directory of it)` (the weights
 /// are the query's; a path without a vector adds nothing) and the best RERANKED kept. The sign bits are read whole once
 /// and then follow each change ([`signs_at`], `memo.rs`); a path's and its directories' terms are read once per query.
+/// With WITHIN only its chunks are compared, and when they are few each of them is compared and kept.
 fn nearest(
     c: &Connection,
     (memo, now): (&memo::Shared, Now),
@@ -642,7 +766,7 @@ fn nearest(
     v: &[f32],
     view: View,
     weights: (f32, f32),
-    hidden: &HashSet<String>,
+    (hidden, within): (&HashSet<String>, Option<&Within>),
 ) -> rusqlite::Result<Vec<(i64, f64)>> {
     // the sign bits are around the cache's centre, the query's too
     let centre = centre_of(c)?;
@@ -653,7 +777,18 @@ fn nearest(
     let mut heap: BinaryHeap<(u32, i64, usize)> = BinaryHeap::with_capacity(SCAN + 1);
     let mut places: HashMap<usize, Vec<(i64, String)>> = HashMap::new();
     let candidates: Vec<(usize, [u8; 32])>;
-    {
+    let whole = within.filter(|w| w.small());
+    if let Some(w) = whole {
+        candidates = w
+            .keys
+            .keys()
+            .enumerate()
+            .map(|(i, key)| {
+                places.insert(i, w.places(key));
+                (i, *key)
+            })
+            .collect();
+    } else {
         let signs = signs_at(c, memo, now, (model, v.len(), bytes, tag))?;
         let mut located = c.prepare(KEY_CHUNKS_SQL)?;
         for (i, key) in signs.keys.iter().enumerate() {
@@ -667,11 +802,14 @@ fn nearest(
             if full && heap.peek().is_some_and(|w| d > w.0) {
                 continue;
             }
-            let at: Vec<(i64, String)> = located
-                .query_map(params![&key[..], view.tree()], |r| {
-                    Ok((r.get(0)?, r.get(1)?))
-                })?
-                .collect::<Result<_, _>>()?;
+            let at: Vec<(i64, String)> = match within {
+                Some(w) => w.places(key),
+                None => located
+                    .query_map(params![&key[..], view.tree()], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .collect::<Result<_, _>>()?,
+            };
             let Some(&(id, _)) = at.first() else {
                 continue;
             };
@@ -708,7 +846,9 @@ fn nearest(
         }
     }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-    scored.truncate(RERANKED);
+    if whole.is_none() {
+        scored.truncate(RERANKED);
+    }
     Ok(scored)
 }
 
@@ -785,6 +925,15 @@ impl<'c> PathTerms<'c> {
 }
 
 impl Extra {
+    fn in_paths(&self, path: &str) -> bool {
+        self.paths.as_ref().is_none_or(|g| g.allows(path))
+    }
+
+    /// Whether the stored chunks of PATH are in the lists.
+    fn keeps(&self, path: &str) -> bool {
+        !self.hidden.contains(path) && self.in_paths(path)
+    }
+
     /// The memory chunks' places in the lists: ids below zero, so that no stored chunk has one.
     fn id(i: usize) -> i64 {
         -1 - i as i64
@@ -824,7 +973,7 @@ impl Extra {
         let mut terms = PathTerms::new(c, &qints, bits.len(), weights)?;
         let mut out = Vec::new();
         for (i, m) in self.chunks.iter().enumerate() {
-            if m.row.vec.len() == bits.len() + qints.len() {
+            if m.row.vec.len() == bits.len() + qints.len() && self.in_paths(&m.path) {
                 let chunk = dot8(&m.row.vec, bits.len(), &qints, m.row.scale);
                 out.push((Extra::id(i), chunk + terms.of(&m.path)?));
             }
@@ -972,6 +1121,12 @@ fn follow(c: &Connection, s: &mut Signs, store: bool, cache: bool) -> rusqlite::
 pub const KEYWORD_RANK_SQL: &str = "select rowid from chunk_fts where chunk_fts match ?1 \
      order by bm25(chunk_fts, 5, 2, 1), rowid limit ?2";
 
+/// [`KEYWORD_RANK_SQL`] among the chunks of a filter alone (?3 their ids as a JSON list): the `+` keeps the FTS index
+/// the outer loop, and only a match that stays is scored. The statistics of the score stay those of the whole store, so
+/// the order is the unfiltered one.
+pub const KEYWORD_WITHIN_SQL: &str = "select rowid from chunk_fts where chunk_fts match ?1 \
+     and +rowid in (select value from json_each(?3)) order by bm25(chunk_fts, 5, 2, 1), rowid limit ?2";
+
 /// Whether the view (?2) sees chunk ?1.
 pub const VISIBLE_SQL: &str = concat!(
     "select 1 from chunk c cross join ",
@@ -985,7 +1140,16 @@ pub const VISIBLE_SQL: &str = concat!(
 /// that can enter the list. Joining every match before ranking was 80 of the query's 143 ms at 50,000 chunks, where a
 /// common word matches 40,000 of them. When the view hides most of the best (another tree's content), the ranking is
 /// asked again for four times as many.
-fn keywords(c: &Connection, m: &str, view: View) -> rusqlite::Result<Vec<i64>> {
+fn keywords(
+    c: &Connection,
+    m: &str,
+    view: View,
+    within: Option<&Within>,
+) -> rusqlite::Result<Vec<i64>> {
+    if let Some(w) = within {
+        let limit: i64 = if w.small() { -1 } else { LIST as i64 };
+        return ids(c, KEYWORD_WITHIN_SQL, params![m, limit, w.ids]);
+    }
     let mut visible = c.prepare(VISIBLE_SQL)?;
     let mut out = Vec::new();
     let (mut checked, mut n) = (0, 4 * LIST);
@@ -1013,7 +1177,7 @@ fn lists(
     qvec: Option<(&str, &[f32])>,
     view: View,
     weights: (f32, f32),
-    extra: &Extra,
+    (extra, within): (&Extra, Option<&Within>),
 ) -> rusqlite::Result<Lists> {
     let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
     let mut out = Lists::default();
@@ -1022,12 +1186,12 @@ fn lists(
     }
     let whole = tokens.len() == 1;
     if whole {
-        out.pinned = pinned(c, &tokens[0], view)?;
+        out.pinned = pinned(c, &tokens[0], view, within)?;
         let p = parts(&tokens[0]);
         if exact_like(&tokens[0]) && !p.is_empty() {
             let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
             // a MATCH the engine cannot read is no list
-            if let Ok(found) = keywords(c, &m, view) {
+            if let Ok(found) = keywords(c, &m, view, within) {
                 out.exact = Some((tokens[0].clone(), false, found));
             }
         }
@@ -1037,14 +1201,14 @@ fn lists(
         let p: Vec<String> = tokens.iter().flat_map(|t| parts(t)).collect();
         if !p.is_empty() {
             let m = format!("{{doc body}} : {}", quoted(&p.join(" ")));
-            if let Ok(found) = keywords(c, &m, view) {
+            if let Ok(found) = keywords(c, &m, view, within) {
                 out.exact = Some((tokens.join(" ").to_lowercase(), true, found));
             }
         }
     }
     let mut named = Vec::new();
     for t in tokens.iter().filter(|t| identifier_like(t, whole)) {
-        named.extend(names(c, t, view)?);
+        named.extend(names(c, t, view, within)?);
     }
     if !named.is_empty() {
         out.ranked.push(("name", named));
@@ -1059,22 +1223,24 @@ fn lists(
         .iter()
         .filter(|t| t.chars().count() >= 3 && !names_no_code(t))
     {
-        on_paths.extend(paths(c, t, view)?);
+        on_paths.extend(paths(c, t, view, within)?);
     }
     if !on_paths.is_empty() {
         out.ranked.push(("path", on_paths));
     }
     if let Some(m) = fts_match(&tokens, whole) {
         // a MATCH the engine cannot read (a stray operator) is no list, not an error
-        if let Ok(found) = keywords(c, &m, view) {
+        if let Ok(found) = keywords(c, &m, view, within) {
             out.ranked.push(("keyword", found));
         }
     }
     if let Some((model, v)) = qvec {
-        let mut near = nearest(c, memo, model, v, view, weights, &extra.hidden)?;
+        let mut near = nearest(c, memo, model, v, view, weights, (&extra.hidden, within))?;
         near.extend(extra.near(c, v, weights)?);
         near.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
-        near.truncate(RERANKED);
+        if !within.is_some_and(Within::small) {
+            near.truncate(RERANKED);
+        }
         out.ranked
             .push(("vector", near.into_iter().map(|s| s.0).collect()));
     }
@@ -1097,6 +1263,23 @@ pub const META_SQL: &str = concat!(
     seen_through!("c", "?2"),
     " where c.id = ?1 order by f.path limit 1"
 );
+
+/// [`meta`], with the file through which WITHIN keeps the chunk: the same text in a file that the filter does not keep
+/// is not the hit's.
+fn meta_within(
+    c: &Connection,
+    id: i64,
+    view: View,
+    within: Option<&Within>,
+) -> rusqlite::Result<Option<Meta>> {
+    let mut found = meta(c, id, view)?;
+    if let Some(m) = &mut found
+        && let Some(p) = within.and_then(|w| w.chunks.get(&id))
+    {
+        (m.path, m.class, m.generated) = (p.path.clone(), p.class.clone(), p.generated);
+    }
+    Ok(found)
+}
 
 fn meta(c: &Connection, id: i64, view: View) -> rusqlite::Result<Option<Meta>> {
     let mut st = c.prepare(META_SQL)?;
@@ -1202,6 +1385,8 @@ pub struct Extra {
     pub hidden: HashSet<String>,
     /// The chunks of those texts that have a vector.
     pub chunks: Vec<MemChunk>,
+    /// The only files that are ranked (none: every one). It goes before every limit ([`SMALL`]).
+    pub paths: Option<Arc<crate::files::PathGlobs>>,
 }
 
 /// The answer to Q: hits from the store's lists, the vectors of QVEC's model when given, and HITS' lines found again
@@ -1240,144 +1425,170 @@ pub async fn search_with(
     let (mut hits, texts) = store
         .handle()
         .read_with(cache, move |c| {
-            let mut l = lists(
-                c,
-                (&memo, at),
-                &text,
-                owned.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
-                view,
-                weights,
-                &extra,
-            )?;
-            // the hidden paths leave each list before its ranks are counted
-            let mut metas: HashMap<i64, Meta> = extra.metas();
-            if !extra.hidden.is_empty() {
-                let mut gone = HashSet::new();
-                let exact = l.exact.iter().flat_map(|e| e.2.iter());
-                let ranked = l.ranked.iter().flat_map(|r| r.1.iter());
-                for id in l.pinned.iter().chain(exact).chain(ranked) {
-                    if *id >= 0
-                        && meta(c, *id, view)?.is_some_and(|m| extra.hidden.contains(&m.path))
-                    {
-                        gone.insert(*id);
-                    }
-                }
-                let keep = |id: &i64| !gone.contains(id);
-                l.pinned.retain(keep);
-                if let Some(e) = &mut l.exact {
-                    e.2.retain(keep);
-                }
-                for (_, list) in &mut l.ranked {
-                    list.retain(keep);
-                }
-            }
-            let mut score: HashMap<i64, f64> = HashMap::new();
-            let mut routes: HashMap<i64, Vec<&'static str>> = HashMap::new();
-            for (route, list) in &l.ranked {
-                let mut seen = HashSet::new();
-                let mut rank = 0.0;
-                for id in list {
-                    if !seen.insert(*id) {
-                        continue;
-                    }
-                    rank += 1.0;
-                    *score.entry(*id).or_insert(0.0) += 1.0 / (RRF_K + rank);
-                    routes.entry(*id).or_default().push(route);
-                }
-            }
-            let mut order: Vec<(i64, f64, bool)> = Vec::new();
-            for id in &l.pinned {
-                routes.entry(*id).or_default().insert(0, "symbol");
-                order.push((*id, score.get(id).copied().unwrap_or(0.0) + 1.0, true));
-            }
-            let mut rest: Vec<(i64, f64, bool)> = score
-                .iter()
-                .filter(|(id, _)| !l.pinned.contains(id))
-                .map(|(id, s)| (*id, *s, false))
-                .collect();
-            for (id, ..) in order.iter().chain(&rest) {
-                if *id >= 0
-                    && let Some(m) = meta(c, *id, view)?
-                {
-                    metas.insert(*id, m);
-                }
-            }
-            for (id, s, _) in &mut rest {
-                if metas
-                    .get(id)
-                    .is_some_and(|m| m.class == "test" || m.generated)
-                {
-                    *s *= DEMOTE;
-                }
-            }
-            // the lists are read once; `Auto` cuts two groups out of them, so the docs take no place of a code hit
-            let groups = match scope {
-                Scope::Auto => vec![(Scope::Code, false), (Scope::Docs, true)],
-                one => vec![(one, false)],
-            };
-            let mut hits = Vec::new();
-            let mut texts = Vec::new();
-            for (scope, docs) in groups {
-                let (mut order, mut rest) = (order.clone(), rest.clone());
-                let mut routes = routes.clone();
-                order.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
-                rest.retain(|(id, ..)| metas.get(id).is_some_and(|m| scope.admits(&m.class)));
-                // the chunks that hold the identifier as written: after the definitions, code before tests and generated
-                // files, each in the keyword ranking's order
-                if let Some((literal, fold, ids)) = &l.exact {
-                    let mut exact: Vec<i64> = Vec::new();
-                    for id in ids {
-                        if l.pinned.contains(id) || exact.contains(id) {
-                            continue;
+            // the hits of the lists of WITHIN (none: of the whole view), and whether anything matched at all
+            let rank =
+                |within: Option<&Within>| -> rusqlite::Result<(Vec<Hit>, Vec<String>, bool)> {
+                    let mut l = lists(
+                        c,
+                        (&memo, at),
+                        &text,
+                        owned.as_ref().map(|(m, v)| (m.as_str(), v.as_slice())),
+                        view,
+                        weights,
+                        (&extra, within),
+                    )?;
+                    // the hidden paths leave each list before its ranks are counted (a filter's lists never had them)
+                    let mut metas: HashMap<i64, Meta> = extra.metas();
+                    if !extra.hidden.is_empty() && within.is_none() {
+                        let mut gone = HashSet::new();
+                        let exact = l.exact.iter().flat_map(|e| e.2.iter());
+                        let ranked = l.ranked.iter().flat_map(|r| r.1.iter());
+                        for id in l.pinned.iter().chain(exact).chain(ranked) {
+                            if *id >= 0
+                                && meta(c, *id, view)?
+                                    .is_some_and(|m| extra.hidden.contains(&m.path))
+                            {
+                                gone.insert(*id);
+                            }
                         }
-                        if !metas.contains_key(id)
-                            && let Some(m) = meta(c, *id, view)?
+                        let keep = |id: &i64| !gone.contains(id);
+                        l.pinned.retain(keep);
+                        if let Some(e) = &mut l.exact {
+                            e.2.retain(keep);
+                        }
+                        for (_, list) in &mut l.ranked {
+                            list.retain(keep);
+                        }
+                    }
+                    let mut score: HashMap<i64, f64> = HashMap::new();
+                    let mut routes: HashMap<i64, Vec<&'static str>> = HashMap::new();
+                    for (route, list) in &l.ranked {
+                        let mut seen = HashSet::new();
+                        let mut rank = 0.0;
+                        for id in list {
+                            if !seen.insert(*id) {
+                                continue;
+                            }
+                            rank += 1.0;
+                            *score.entry(*id).or_insert(0.0) += 1.0 / (RRF_K + rank);
+                            routes.entry(*id).or_default().push(route);
+                        }
+                    }
+                    let mut order: Vec<(i64, f64, bool)> = Vec::new();
+                    for id in &l.pinned {
+                        routes.entry(*id).or_default().insert(0, "symbol");
+                        order.push((*id, score.get(id).copied().unwrap_or(0.0) + 1.0, true));
+                    }
+                    let mut rest: Vec<(i64, f64, bool)> = score
+                        .iter()
+                        .filter(|(id, _)| !l.pinned.contains(id))
+                        .map(|(id, s)| (*id, *s, false))
+                        .collect();
+                    for (id, ..) in order.iter().chain(&rest) {
+                        if *id >= 0
+                            && let Some(m) = meta_within(c, *id, view, within)?
                         {
                             metas.insert(*id, m);
                         }
-                        if metas.get(id).is_some_and(|m| {
-                            let b = body(&m.embed_text);
-                            scope.admits(&m.class)
-                                && if *fold {
-                                    b.to_lowercase().contains(literal.as_str())
-                                } else {
-                                    b.contains(literal.as_str())
-                                }
-                        }) {
-                            exact.push(*id);
+                    }
+                    for (id, s, _) in &mut rest {
+                        if metas
+                            .get(id)
+                            .is_some_and(|m| m.class == "test" || m.generated)
+                        {
+                            *s *= DEMOTE;
                         }
                     }
-                    exact.sort_by_key(|id| {
-                        let m = &metas[id];
-                        m.class == "test" || m.generated
-                    });
-                    rest.retain(|(id, ..)| !exact.contains(id));
-                    for id in exact {
-                        routes.entry(id).or_default().insert(0, "exact");
-                        order.push((id, score.get(&id).copied().unwrap_or(0.0) + 0.5, true));
+                    // the lists are read once; `Auto` cuts two groups out of them, so the docs take no place of a code hit
+                    let groups = match scope {
+                        Scope::Auto => vec![(Scope::Code, false), (Scope::Docs, true)],
+                        one => vec![(one, false)],
+                    };
+                    let mut hits = Vec::new();
+                    let mut texts = Vec::new();
+                    for (scope, docs) in groups {
+                        let (mut order, mut rest) = (order.clone(), rest.clone());
+                        let mut routes = routes.clone();
+                        order.retain(|(id, ..)| {
+                            metas.get(id).is_some_and(|m| scope.admits(&m.class))
+                        });
+                        rest.retain(|(id, ..)| {
+                            metas.get(id).is_some_and(|m| scope.admits(&m.class))
+                        });
+                        // the chunks that hold the identifier as written: after the definitions, code before tests and generated
+                        // files, each in the keyword ranking's order
+                        if let Some((literal, fold, ids)) = &l.exact {
+                            let mut exact: Vec<i64> = Vec::new();
+                            for id in ids {
+                                if l.pinned.contains(id) || exact.contains(id) {
+                                    continue;
+                                }
+                                if !metas.contains_key(id)
+                                    && let Some(m) = meta_within(c, *id, view, within)?
+                                {
+                                    metas.insert(*id, m);
+                                }
+                                if metas.get(id).is_some_and(|m| {
+                                    let b = body(&m.embed_text);
+                                    scope.admits(&m.class)
+                                        && if *fold {
+                                            b.to_lowercase().contains(literal.as_str())
+                                        } else {
+                                            b.contains(literal.as_str())
+                                        }
+                                }) {
+                                    exact.push(*id);
+                                }
+                            }
+                            exact.sort_by_key(|id| {
+                                let m = &metas[id];
+                                m.class == "test" || m.generated
+                            });
+                            rest.retain(|(id, ..)| !exact.contains(id));
+                            for id in exact {
+                                routes.entry(id).or_default().insert(0, "exact");
+                                order.push((
+                                    id,
+                                    score.get(&id).copied().unwrap_or(0.0) + 0.5,
+                                    true,
+                                ));
+                            }
+                        }
+                        rest.sort_by(|a, b| {
+                            b.1.total_cmp(&a.1).then_with(|| {
+                                let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
+                                (&ma.path, ma.line_start).cmp(&(&mb.path, mb.line_start))
+                            })
+                        });
+                        for (id, s, _) in order.into_iter().chain(rest).take(k) {
+                            let m = &metas[&id];
+                            hits.push(Hit {
+                                path: m.path.clone(),
+                                line_start: m.line_start,
+                                line_end: m.line_end,
+                                symbol: m.symbol.clone(),
+                                score: s,
+                                preview: preview(&m.embed_text),
+                                routes: routes.remove(&id).unwrap_or_default(),
+                                reanchored: false,
+                                docs,
+                            });
+                            texts.push(m.embed_text.clone());
+                        }
                     }
-                }
-                rest.sort_by(|a, b| {
-                    b.1.total_cmp(&a.1).then_with(|| {
-                        let (ma, mb) = (&metas[&a.0], &metas[&b.0]);
-                        (&ma.path, ma.line_start).cmp(&(&mb.path, mb.line_start))
-                    })
-                });
-                for (id, s, _) in order.into_iter().chain(rest).take(k) {
-                    let m = &metas[&id];
-                    hits.push(Hit {
-                        path: m.path.clone(),
-                        line_start: m.line_start,
-                        line_end: m.line_end,
-                        symbol: m.symbol.clone(),
-                        score: s,
-                        preview: preview(&m.embed_text),
-                        routes: routes.remove(&id).unwrap_or_default(),
-                        reanchored: false,
-                        docs,
-                    });
-                    texts.push(m.embed_text.clone());
-                }
+                    Ok((hits, texts, !score.is_empty() || !l.pinned.is_empty()))
+                };
+            // a path filter, and the scopes that name a part of the files, go before every limit
+            let filtered = extra.paths.is_some() || matches!(scope, Scope::Tests | Scope::Docs);
+            let within = match filtered {
+                true => Some(Within::of(c, view, scope, &extra)?),
+                false => None,
+            };
+            let (mut hits, mut texts, matched) = rank(within.as_ref())?;
+            // the default scope cuts after the lists: when it took all that they had, ask again among its files alone
+            if hits.is_empty() && matched && !filtered && scope != Scope::All {
+                let within = Within::of(c, view, scope, &extra)?;
+                (hits, texts, _) = rank(Some(&within))?;
             }
             Ok((hits, texts))
         })
@@ -1563,14 +1774,14 @@ mod tests {
                     .collect();
                 let found = s
                     .handle()
-                    .read(|c| Ok(names(c, "needle", View::Base)?))
+                    .read(|c| Ok(names(c, "needle", View::Base, None)?))
                     .await
                     .unwrap();
                 assert_eq!(found.len(), 90, "30 from each of the three name routes");
                 assert!(found.iter().all(|id| base.contains(id)), "{found:?}");
                 let pinned = s
                     .handle()
-                    .read(|c| Ok(pinned(c, "needle", View::Base)?))
+                    .read(|c| Ok(pinned(c, "needle", View::Base, None)?))
                     .await
                     .unwrap();
                 assert_eq!(pinned.len(), 35);
@@ -1639,8 +1850,8 @@ mod tests {
                     .handle()
                     .read(move |c| {
                         Ok((
-                            keywords(c, &m, View::Base)?,
-                            keywords(c, &m, View::Tree(t))?,
+                            keywords(c, &m, View::Base, None)?,
+                            keywords(c, &m, View::Tree(t), None)?,
                         ))
                     })
                     .await

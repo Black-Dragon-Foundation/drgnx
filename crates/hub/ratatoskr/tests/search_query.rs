@@ -1375,6 +1375,97 @@ fn an_ignored_file_on_the_deny_list_never_answers() {
     .unwrap()
 }
 
+/// Pattern C. An empty answer says when files were left out, never of a private one, and a normal answer costs what it
+/// did; a question about one file is ranked over that file, whatever the rest of the project holds.
+#[test]
+fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().drive(async move {
+            let root = Root::new(b);
+            settings(b, &root, "agents.mcp = [\"coordination\", \"search\"]");
+            let dir = root.dir.path().join("h/proj");
+            let strong: Vec<(String, String)> = (0..130)
+                .map(|i| {
+                    let text = format!(
+                        "(defun noise-{i} ()\n  \"Wait longer each time before trying again.\"\n  {i})\n"
+                    );
+                    (format!("noise/n{i}.el"), text)
+                })
+                .collect();
+            let mut files: Vec<(&str, &str)> = vec![
+                (".gitignore", "build/\n"),
+                (".env", "KEY=wgpu-hal\n"),
+                ("private.lock", "wgpu-hal\n"),
+                (
+                    "core/engine_hold.el",
+                    "(defun hold-wait (n)\n  \"The pause grows with each try.\"\n  n)\n",
+                ),
+            ];
+            files.extend(strong.iter().map(|(p, t)| (p.as_str(), t.as_str())));
+            repo(b, &dir, &files);
+            eitri::fs::create_dir_all_async(dir.join("build"))
+                .await
+                .unwrap();
+            eitri::fs::write_async(dir.join("build/out.txt"), "wgpu-hal\n")
+                .await
+                .unwrap();
+            eitri::fs::write_async(
+                root.dir.path().join("h/c/personal-notes-deny.json"),
+                json!({"version": 1, "entries": [{"kind": "file", "path": dir.join("private.lock")}]})
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+            let (hub, mut c) = ready(b, &root, 1);
+            base_built(&mut c, &dir, "hold-wait");
+            let (_sid, sock) = session(&mut c, 1, &dir);
+            let client = mcp!(&sock.with_file_name("search.sock"));
+            let exact = |word: &str| json!({"query": word, "mode": "text"});
+            let at = |word: &str, path: &str| json!({"query": word, "mode": "text", "path": path});
+            const RULES: &str = "not searched: files that rules leave out (`why` on a path names the rule)\n";
+            const IGNORED: &str =
+                "not searched: dot paths and gitignored files (`include_ignored: true` searches them)\n";
+
+            // only private files hold the word: the answer says nothing of them
+            for ask in [exact("wgpu-hal"), at("wgpu-hal", "private.lock"), at("wgpu-hal", ".env")] {
+                let (failed, got) = tool!(client, "search", ask.clone());
+                assert!(!failed, "{got}");
+                assert_eq!(got, "no results\n", "{ask}");
+            }
+            let (_, hit_before) = tool!(client, "search", exact("hold-wait"));
+
+            eitri::fs::write_async(dir.join("Cargo.lock"), "name = \"wgpu-hal\"\n")
+                .await
+                .unwrap();
+            for ask in [exact("wgpu-hal"), at("wgpu-hal", "Cargo.lock")] {
+                let (failed, got) = tool!(client, "search", ask.clone());
+                assert!(!failed, "{got}");
+                assert_eq!(got, format!("no results\n{RULES}"), "{ask}");
+            }
+            for path in ["build/out.txt", "build"] {
+                let (_, got) = tool!(client, "search", at("wgpu-hal", path));
+                assert_eq!(got, format!("no results\n{IGNORED}"), "{path}");
+            }
+            // a normal answer costs no more than before
+            let (_, hit_after) = tool!(client, "search", exact("hold-wait"));
+            assert_eq!(hit_after, hit_before);
+            assert!(!hit_after.contains("not searched"), "{hit_after}");
+
+            // the one file of the path is ranked, though 130 files hold the question's words better
+            let (failed, got) = tool!(
+                client,
+                "search",
+                json!({"query": "wait longer each time before trying again", "path": "core/engine_hold.el"})
+            );
+            assert!(!failed, "{got}");
+            assert!(got.starts_with("core/engine_hold.el:"), "{got}");
+            client.cancel().await.unwrap();
+            hub.end(b);
+        })
+    })
+    .unwrap()
+}
+
 /// Pattern C (h6 T5). The MCP `search` tool takes the modes too: `text` lists the exact hits as `path:line: text`, in
 /// path and line order, before anything ranked.
 #[test]

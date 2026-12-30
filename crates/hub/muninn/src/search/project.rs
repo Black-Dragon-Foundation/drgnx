@@ -961,6 +961,11 @@ impl Project {
         &self.inner.id
     }
 
+    /// The config the project was opened with: what each listing of its files reads.
+    pub(crate) fn config(&self) -> &Config {
+        &self.inner.config
+    }
+
     pub fn store(&self) -> &CodeStore {
         &self.inner.store
     }

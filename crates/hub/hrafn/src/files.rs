@@ -3,7 +3,9 @@
 //! Git is behind the [`Git`] trait (`GitCli` under the `host` feature), file bytes are read through `eitri` (pinned
 //! fds, bounded, never following a link), and the hub's deny-list check is the `allow` closure.
 
-use crate::rules::{Admit, Allow, Decision, Layer, List, RuleSet, Rules, Verdict, builtin_rules};
+use crate::rules::{
+    Admit, Allow, Decision, Kept, Layer, List, RuleSet, Rules, Verdict, builtin_rules,
+};
 use crate::unread::{Found, Unread, read_or_why};
 use std::collections::HashSet;
 use std::io;
@@ -1191,6 +1193,87 @@ pub fn ignored_admitted(
     let mut paths = git.ignored(b, root)?;
     paths.retain(|p| !rules.out_whatever(b, p, allow));
     Ok(paths)
+}
+
+/// What a search of a checkout did not read, of what its caller asked about.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LeftOut {
+    /// Files that the rules keep out of the index: no argument of a search brings them in.
+    pub rules: bool,
+    /// Dot paths and files that git ignores: `include_ignored` brings them in.
+    pub ignored: bool,
+}
+
+/// The question of [`left_out`].
+pub struct Looked<'a> {
+    /// The files that the search was narrowed to.
+    pub paths: &'a PathGlobs,
+    /// The names that the caller wrote out, with no wildcard: each is looked at whatever the search found.
+    pub named: &'a [String],
+    /// The search found nothing: every file that `paths` keeps is looked at, else the `named` ones alone.
+    pub nothing: bool,
+    pub include_ignored: bool,
+    /// Whether git ignores the folder of this name (none where plain git may not run).
+    pub ignored_dir: &'a dyn Fn(&saman::Blocking, &str) -> bool,
+}
+
+/// Whether a search of the checkout ROOT left files out that Q asks about. It says nothing of a private file
+/// ([`Rules::left_out`]): not of one on the deny-list (ALLOW), of one with a secret-looking name or of one in a nested
+/// repository, so the answer is the same with and without such a file.
+pub fn left_out(
+    b: &saman::Blocking,
+    root: &Path,
+    git: &dyn Git,
+    config: &Config,
+    allow: &Allow<'_>,
+    q: &Looked<'_>,
+) -> io::Result<LeftOut> {
+    let mut out = LeftOut::default();
+    if config.off || (!q.nothing && q.named.is_empty()) {
+        return Ok(out);
+    }
+    let root_fd = eitri::open_path(b, root, eitri::Kind::Dir)
+        .map_err(|e| io::Error::other(format!("project root: {e}")))?;
+    let repo = read_repo_fd(b, &root_fd)?;
+    let rules = Rules::new(&builtin_rules(), &repo, &config.user, &git.nested(b, root)?);
+    // a folder or a file that the caller chose: its dot paths are worth a word, the whole project's are not
+    let narrowed = !q.paths.is_empty();
+    if q.nothing {
+        for path in git.ls_files(b, root)? {
+            if !q.paths.allows(&path) {
+                continue;
+            }
+            match rules.left_out(b, &path, allow) {
+                Some(Kept::Rule) => out.rules = true,
+                Some(Kept::Dot) if narrowed && !q.include_ignored => out.ignored = true,
+                _ => {}
+            }
+            if out.rules && (out.ignored || q.include_ignored || !narrowed) {
+                break;
+            }
+        }
+    }
+    for name in q.named {
+        let at = root.join(name);
+        if !q.paths.allows(name) || !eitri::fs::present(b, &at) {
+            continue;
+        }
+        if eitri::fs::is_dir(b, &at) {
+            out.ignored |=
+                !q.include_ignored && !rules.private(b, name, allow) && (q.ignored_dir)(b, name);
+            continue;
+        }
+        match rules.left_out(b, name, allow) {
+            Some(Kept::Rule) => out.rules = true,
+            Some(Kept::Dot) => out.ignored |= !q.include_ignored,
+            None => {
+                out.ignored |= !q.include_ignored
+                    && !rules.private(b, name, allow)
+                    && git.present(b, root, std::slice::from_ref(name))?.is_empty();
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The files of the project at `root` that Hrafn lists, sorted by path: the ones it parses, and the ones it lists

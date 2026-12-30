@@ -25,6 +25,7 @@ mod embedder;
 mod engine;
 #[cfg(test)]
 pub(crate) mod kit_tests;
+mod left_out;
 mod models;
 mod of_project;
 mod opens;
@@ -338,6 +339,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         complete: false,
         exact: Vec::new(),
         moved: Vec::new(),
+        left_out: Vec::new(),
     }
 }
 
@@ -1297,19 +1299,14 @@ impl Hub {
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of, &asides);
+            self.say_left_out((&p, &of, touched), q, &narrow, &mut out)
+                .await;
             return Ok(out);
         }
-        let (mut out, unranked) = if !narrow.is_empty() {
-            // the top 100 of the fused list, then the files in scope, then the k asked for
-            let mut wide = q.clone();
-            wide.k = Some(100);
-            let (mut o, unranked) = self.ranked(host, servers, &wide, &p, &of, &asides).await?;
-            o.hits.retain(|h| narrow.allows(&h.path));
-            (o, unranked)
-        } else {
-            self.ranked(host, servers, q, &p, &of, &asides).await?
-        };
-        // after the files in scope are cut, so that `auto` shows the docs of those files
+        let (mut out, unranked) = self
+            .ranked(host, servers, q, &p, &of, (&asides, &narrow))
+            .await?;
+        // the two groups of `auto` are not yet cut together
         let shown = q.k.unwrap_or(10).clamp(1, 100) as usize;
         out.hits = hrafn::query::mix(out.hits, shown, |h| h.docs);
         // the stored chunks of an aside's path are in no list: a hit of one is of its overlay text
@@ -1324,6 +1321,8 @@ impl Hub {
             self.overlay_exact(&asides, q, mode, &narrow, &mut ex)?;
             put_exact(&mut out, ex, &of, &asides);
         }
+        self.say_left_out((&p, &of, touched), q, &narrow, &mut out)
+            .await;
         out.lag_line.push_str(&overlay::lag_line(&unranked));
         Ok(out)
     }
@@ -1413,7 +1412,7 @@ impl Hub {
 
     /// The ranked hits of Q over OF's view of P (names, keywords, paths and vectors fused), with ASIDES (the texts of
     /// SESSION that are not on disk) in place of the stored chunks of their paths, and the paths of those that no vector
-    /// ranked.
+    /// ranked. Only the files that NARROW keeps are ranked.
     async fn ranked(
         &self,
         host: &dyn Host,
@@ -1421,7 +1420,7 @@ impl Hub {
         q: &w::QueryParams,
         p: &Arc<Project>,
         of: &ViewOf,
-        asides: &hrafn::aside::Asides,
+        (asides, narrow): (&hrafn::aside::Asides, &Arc<hrafn::files::PathGlobs>),
     ) -> Result<(w::QueryAnswer, Vec<String>), Error> {
         let session = q.session.as_deref();
         let (text, scope, k) = (q.text.as_str(), scope_of(q.scope), q.k.unwrap_or(10));
@@ -1623,7 +1622,7 @@ impl Hub {
         } else {
             None
         };
-        let plan = self
+        let mut plan = self
             .overlay_ranking(
                 host,
                 p,
@@ -1633,6 +1632,7 @@ impl Hub {
                 qvec.as_ref().map(|(c, _)| c.as_ref()),
             )
             .await?;
+        plan.extra.paths = (!narrow.is_empty()).then(|| Arc::clone(narrow));
         let (pr, at) = (p.clone(), of.root.clone());
         let now = hrafn::now_with(move |b, rel| pr.read_now_in(b, &at, rel));
         // the candidates it ranks are this project's text
