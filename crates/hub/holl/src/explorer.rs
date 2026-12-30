@@ -58,7 +58,11 @@ fn read_window(
             git: None,
         })
         .collect();
-    Ok(ListAnswer { entries, total })
+    Ok(ListAnswer {
+        entries,
+        total,
+        head: None,
+    })
 }
 
 /// `explorer/list`: DIR's window of entries, marked from the status of the innermost repository that holds DIR when the
@@ -122,6 +126,7 @@ fn listing(b: &saman::Blocking, dirs: &watch::Dirs, ask: Listing) -> Result<List
         return Ok(ListAnswer {
             entries: Vec::new(),
             total: 0,
+            head: None,
         });
     }
     let read = read_window(b, &dir, &exclude, offset, limit).map(|mut answer| {
@@ -129,6 +134,7 @@ fn listing(b: &saman::Blocking, dirs: &watch::Dirs, ask: Listing) -> Result<List
             && let Some(status) = dirs.status(&at.top)
         {
             mark(b, &mut answer.entries, &at.dir, &at.top, &status);
+            answer.head = Some(status.head.clone());
         }
         answer
     });

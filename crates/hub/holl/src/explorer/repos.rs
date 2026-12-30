@@ -99,7 +99,7 @@ impl Entry {
                 rel.match_indices('/')
                     .map(|(i, _)| &rel[..i])
                     .chain([rel])
-                    .any(|p| status.get(p) == Some(&Mark::Ignored))
+                    .any(|p| status.marks.get(p) == Some(&Mark::Ignored))
             });
         if !ignored {
             self.tell(Heard::Written);
@@ -296,8 +296,8 @@ impl Repos {
         true
     }
 
-    /// The read of the task ID of TOP ended with READ. When the marks differ from those before, each watched folder of
-    /// the repository is told, to be listed again.
+    /// The read of the task ID of TOP ended with READ. When the marks or the branch differ from those before, each
+    /// watched folder of the repository is told, to be listed again.
     pub(super) fn end(&self, top: &Path, id: u64, read: villa::Result<Status>) {
         let tell: BTreeSet<PathBuf> = {
             let mut entries = saman::lock(&self.entries);

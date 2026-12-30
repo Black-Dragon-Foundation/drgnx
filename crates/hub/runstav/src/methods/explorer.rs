@@ -18,7 +18,7 @@ pub const LIMIT_DEFAULT: u32 = 5_000;
 /// case-insensitive order (`file2` before `file10`); the names EXCLUDE says are left out (default: the version-control
 /// folders, `.DS_Store`, `__pycache__` and `.#…` locks; exact names or globs with `*` and `?`). TOTAL is how many
 /// entries the folder has, so a window knows what is past it. With REPO, an entry carries the git mark of its path in
-/// that repository (a folder: the strongest mark of what is inside it). With WATCH true the hub also publishes one
+/// that repository (a folder: the strongest mark of what is inside it), and HEAD is the branch it is on. With WATCH true the hub also publishes one
 /// change of the bus store `explorer` (`Delta::Folders`, which names DIR) each time DIR changes (a name made, removed
 /// or renamed in it); with WATCH false or left out, an earlier watch of DIR by this connection ends. The watches of a
 /// connection end with it. WATCH false asks for that end alone: the folder is not read and the answer has no entries,
@@ -68,6 +68,17 @@ pub struct ListEntry {
     pub git: Option<Mark>,
 }
 
+/// Where a repository stands: its branch, and how many commits that is ahead of and behind the one it follows.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Head {
+    /// None: a commit is checked out, and no branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    pub ahead: u32,
+    pub behind: u32,
+}
+
 /// `explorer/list`'s answer: the window of entries, and how many the folder holds in all.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -76,6 +87,10 @@ pub struct ListAnswer {
     #[schemars(length(max = 20_000))]
     pub entries: Vec<ListEntry>,
     pub total: u32,
+    /// Of the repository that holds the folder, when the call named one: none in a folder of no repository, and none
+    /// until the hub has read git (the bus store `explorer` says when it has, and when it changes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<Head>,
 }
 
 fn check_list(p: &ListParams) -> Result<(), Error> {
@@ -93,7 +108,7 @@ pub(crate) fn methods() -> Vec<Method> {
         "explorer/list", ExplorerList(ListParams) -> ListAnswer,
         size: Small,
         classes: [User], writes: false,
-        doc: "list a folder for the Explorer: a window of its entries (folders first, natural order, the excluded names left out) with the total and, with a repository, each entry's git mark; with watch the hub publishes a change of the bus store explorer when the folder changes",
+        doc: "list a folder for the Explorer: a window of its entries (folders first, natural order, the excluded names left out) with the total and, with a repository, each entry's git mark and the branch; with watch the hub publishes a change of the bus store explorer when the folder changes",
         check: check_list,
     )]
 }

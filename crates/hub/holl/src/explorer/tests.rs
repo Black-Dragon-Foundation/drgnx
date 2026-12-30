@@ -1,7 +1,7 @@
 //! test-pattern: a folder made in a temporary place, listed, marked and watched; each wait has a bound of seconds.
 
 use super::*;
-use runstav::methods::explorer::Mark;
+use runstav::methods::explorer::{Head, Mark};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -159,10 +159,11 @@ fn a_watched_folder_that_goes_away_is_told() {
 }
 
 fn status(files: &[(&str, Mark)]) -> marks::Status {
-    files
-        .iter()
-        .map(|(p, k)| ((*p).to_owned(), *k))
-        .collect::<BTreeMap<_, _>>()
+    let marks: BTreeMap<_, _> = files.iter().map(|(p, k)| ((*p).to_owned(), *k)).collect();
+    marks::Status {
+        marks,
+        ..Default::default()
+    }
 }
 
 fn marked(a: &ListAnswer) -> Vec<(String, Option<Mark>)> {
@@ -236,6 +237,84 @@ fn the_status_of_git_is_read_as_marks() {
             ("x y.rs", Mark::Conflict),
         ])
     );
+}
+
+/// git's words for the branch: its name and the commits ahead and behind, a branch with no commit yet, one that follows
+/// none, and a commit that is checked out with no branch.
+#[test]
+fn the_status_of_git_says_the_branch() {
+    let head = |out: &str| marks::parse(out.replace('\n', "\0").as_bytes()).head;
+    let on = |name: &str, ahead, behind| Head {
+        branch: Some(name.to_owned()),
+        ahead,
+        behind,
+    };
+    let oid = "# branch.oid 1234\n# branch.head ";
+    let follows = "fix/a b\n# branch.upstream origin/fix\n# branch.ab +12 -3\n? new\n";
+    assert_eq!(head(&format!("{oid}{follows}")), on("fix/a b", 12, 3));
+    assert_eq!(head(&format!("{oid}main\n")), on("main", 0, 0));
+    let first = "# branch.oid (initial)\n# branch.head main\n";
+    assert_eq!(head(first), on("main", 0, 0));
+    assert_eq!(head(&format!("{oid}(detached)\n")), Head::default());
+}
+
+/// The branch of a listed folder with the real git: a switch, a commit that is checked out and a branch again are each
+/// told by the events of git's files; a linked worktree has a branch of its own, and a folder of no repository has none.
+#[test]
+fn a_listing_says_the_branch_and_follows_it() {
+    let dir = made(&["w/a", "plain/x"], &[]);
+    let root = saman::entry(|b| eitri::fs::canonicalize(b, dir.path()).unwrap()).unwrap();
+    let (work, linked, plain) = (root.join("w"), root.join("linked"), root.join("plain"));
+    let (tell, got) = told();
+    let dirs = Dirs::telling(tell);
+    saman::entry(|b| {
+        let git = |at: &Path, args: &[&str]| {
+            let out = crate::proc::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@t"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args)
+                .current_dir(at)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_SYSTEM", "/dev/null")
+                .output(b)
+                .unwrap();
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&work, &["init", "-q", "-b", "main"]);
+        git(&work, &["add", "a"]);
+        git(&work, &["commit", "-qm", "one"]);
+        git(&work, &["worktree", "add", "-q", "-b", "side", "../linked"]);
+        let head = |dir: &Path| {
+            let ask = Listing {
+                conn: 1,
+                dir: dir.to_path_buf(),
+                watch: Some(true),
+                exclude: Exclude::default(),
+                offset: 0,
+                limit: 10,
+                marks: true,
+            };
+            listing(b, &dirs, ask).unwrap().head
+        };
+        // the next listings of DIR, each after the hub told it, until it says WANT
+        let becomes = |dir: &Path, want: Option<&str>| {
+            while head(dir).is_none_or(|h| h.branch.as_deref() != want) {
+                let told = saman::recv_timeout(b, &got, Duration::from_secs(10));
+                assert!(told.is_ok(), "{} never said {want:?}", dir.display());
+            }
+        };
+        becomes(&work, Some("main"));
+        becomes(&linked, Some("side"));
+        git(&work, &["switch", "-q", "-c", "next"]);
+        becomes(&work, Some("next"));
+        git(&work, &["checkout", "-q", "--detach"]);
+        becomes(&work, None);
+        git(&linked, &["switch", "-q", "main"]);
+        becomes(&linked, Some("main"));
+        assert_eq!(head(&plain), None, "no repository holds it");
+    })
+    .unwrap();
+    dirs.gone(1);
 }
 
 /// A folder and a file whose names are not UTF-8 are listed with their bytes, the folder is listed again under that
@@ -551,5 +630,5 @@ fn a_folder_has_marks_once_git_has_made_its_repository() {
     .unwrap();
     assert_eq!(next(&got, 10), root);
     let status = repos.status(&root).expect("a status");
-    assert_eq!(status.get("a"), Some(&Mark::Untracked));
+    assert_eq!(status.marks.get("a"), Some(&Mark::Untracked));
 }
