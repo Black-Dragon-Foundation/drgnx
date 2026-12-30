@@ -7,10 +7,37 @@ use std::path::PathBuf;
 
 use proptest::prelude::*;
 use skra::{
-    Caret, Disk, DocId, Event, EventId, Head, Made, Op, Record, Seal, Snapshot, Step, StepEdit,
-    StepKind, TaskId, Version, Whole, WriterId, content_hash, decode, encode, frame,
-    redact_payload, unframe,
+    Caret, Disk, DiskRecord, DocId, Event, EventId, GitAtWork, Head, Made, Op, Record, Seal,
+    Snapshot, Step, StepEdit, StepKind, TaskId, Version, Whole, WriterId, content_hash, decode,
+    encode, frame, redact_payload, unframe,
 };
+
+/// A `Disk` record as an editor before this one wrote it, byte by byte: the version, the kind, no flags, the document 7, no
+/// file, no step, the hash, no edits, not clean, no git head, the time 5. Nothing comes after the time.
+#[test]
+fn a_disk_record_of_before_is_read_in_full() {
+    let mut old = vec![1, 12, 0, 7, 0, 0];
+    old.extend_from_slice(&[9; 32]);
+    old.extend_from_slice(&[0, 0, 0, 0, 0, 5]);
+    let want = Disk {
+        doc: DocId(7),
+        path: None,
+        step: None,
+        file: [9; 32],
+        edits: Vec::new(),
+        clean: false,
+        head: None,
+        time_ms: 5,
+    };
+    let got = decode(&old).expect("the old record");
+    assert_eq!(
+        got,
+        Record::Disk(Box::new(DiskRecord {
+            disk: want,
+            git: None
+        }))
+    );
+}
 
 fn writer() -> impl Strategy<Value = WriterId> {
     any::<[u8; 16]>().prop_map(WriterId)
@@ -195,6 +222,11 @@ fn disk() -> impl Strategy<Value = Disk> {
         })
 }
 
+fn git_at_work() -> impl Strategy<Value = GitAtWork> {
+    let index = proptest::option::of((any::<u64>(), any::<u64>(), any::<u32>()));
+    (any::<bool>(), index).prop_map(|(works, index)| GitAtWork { works, index })
+}
+
 fn record() -> impl Strategy<Value = Record> {
     prop_oneof![
         8 => event().prop_map(Record::Event),
@@ -227,7 +259,8 @@ fn record() -> impl Strategy<Value = Record> {
                 head,
                 time_ms,
             }),
-        1 => disk().prop_map(|d| Record::Disk(Box::new(d))),
+        1 => (disk(), proptest::option::of(git_at_work()))
+            .prop_map(|(disk, git)| Record::Disk(Box::new(DiskRecord { disk, git }))),
         2 => step().prop_map(Record::Step),
         1 => (any::<u64>(), proptest::option::of(path()), proptest::collection::vec(any::<u8>(), 0..60))
             .prop_map(|(d, path, text)| Record::Text { doc: DocId(d), path, text }),

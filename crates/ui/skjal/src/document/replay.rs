@@ -383,12 +383,16 @@ fn gave_back(b: &saman::Blocking, root: &Path, own: &Own) -> villa::Result<()> {
 /// The document `d` of a start looks at what its file has.
 fn looked(b: &saman::Blocking, d: Document, now: &OnDisk) -> villa::Result<Document> {
     let own = Own(std::cell::RefCell::new(d));
-    if let Some(merge) = own.with(|d| d.look(now))? {
+    // once more after a text that went out again: what the file has is then looked at on the new branch
+    while let Some(merge) = own.with(|d| d.look(now))? {
         let hash = merge.file_hash();
         match merge.run() {
             Ok(merged) => {
                 // a writer of its own: the numbers of this start's other documents are not known here
-                disk::take_in(b, &own, WriterId::new_run(b)?, merged)?;
+                let took = disk::take_in(b, &own, WriterId::new_run(b)?, merged)?;
+                if took != disk::Took::LookAgain {
+                    break;
+                }
             }
             Err(e) if e.kind() == villa::Kind::Invalid => {
                 let found = Found::Unreadable {
@@ -397,6 +401,7 @@ fn looked(b: &saman::Blocking, d: Document, now: &OnDisk) -> villa::Result<Docum
                 };
                 let git = now.git.clone();
                 own.with(|d| d.look(&OnDisk { found, git }))?;
+                break;
             }
             Err(e) => return Err(e),
         }
@@ -488,6 +493,12 @@ fn restored(
         d.file = taken_text(&unsaved, unsaved.disk.len())?.map(|f| f.text);
         d.saved_node = None;
         d.chosen = Chosen::of_journal(&unsaved)?;
+        // a crash between the two writes of git: the look below takes its lines out again when `HEAD` moved
+        if let Some(seen) = unsaved.disk.last().and_then(|t| t.git)
+            && let Some(file) = taken_text(&unsaved, unsaved.disk.len() - 1)?
+        {
+            d.before = Some(disk::Before::of_journal(file, unsaved.head.clone(), seen));
+        }
     }
     if loaded.is_some() && d.disk == loaded {
         d.file = file;

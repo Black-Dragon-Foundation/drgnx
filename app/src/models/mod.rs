@@ -50,41 +50,41 @@ pub fn order<T: Model>(w: &mut Wr, list: List<T>, have: &[(u64, Obj<T>)], want: 
         .collect();
     // the ids in `cur`: a new row is not looked for in it, so a list that grows costs one pass
     let held: HashSet<u64> = cur.iter().map(|x| x.0).collect();
+    // the items of `cur` before `next` stand in their place; a run of new items goes in as one splice, since each
+    // splice looks for the item it follows from the start of the list
+    let mut next = 0;
+    let mut new = Vec::new();
+    let mut after = None;
     let mut prev: Option<Key> = None;
-    for (i, (id, o)) in want.iter().enumerate() {
-        // the usual case is a row in its place; else it is found from there on
-        let at = if !held.contains(id) {
-            None
-        } else if cur.get(i).is_some_and(|c| c.0 == *id) {
-            Some(i)
-        } else {
-            cur.iter().skip(i).position(|(c, _)| c == id).map(|p| p + i)
-        };
-        match at {
-            Some(p) => {
-                if p != i {
-                    list.splice(
-                        w,
-                        Splice::Move {
-                            key: o.key(),
-                            after: prev,
-                        },
-                    );
-                    let m = cur.remove(p);
-                    cur.insert(i, m);
-                }
+    let put = |w: &mut Wr, after: Option<Key>, items: &mut Vec<_>| {
+        if !items.is_empty() {
+            let items = std::mem::take(items);
+            list.splice(w, Splice::Insert { after, items });
+        }
+    };
+    for (id, o) in want {
+        if !held.contains(id) {
+            if new.is_empty() {
+                after = prev;
             }
-            None => {
+            new.push(o.model_ref());
+        } else {
+            put(w, after, &mut new);
+            // the usual case is a row in its place; else it is found from there on
+            if cur.get(next).is_some_and(|c| c.0 == *id) {
+                next += 1;
+            } else if let Some(p) = cur.iter().skip(next).position(|(c, _)| c == id) {
                 list.splice(
                     w,
-                    Splice::Insert {
+                    Splice::Move {
+                        key: o.key(),
                         after: prev,
-                        items: vec![o.model_ref()],
                     },
                 );
-                cur.insert(i, (*id, *o));
+                cur.remove(next + p);
             }
         }
         prev = Some(o.key());
     }
+    put(w, after, &mut new);
 }

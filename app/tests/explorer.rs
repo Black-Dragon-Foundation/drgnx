@@ -322,6 +322,40 @@ pub(crate) async fn until(wire: &mut Wire, method: &str) -> Value {
     .await
 }
 
+// A folder of thousands shows in two windows of one project: the rows are built once for both, and one change of the
+// folder asks one listing.
+#[test]
+fn a_large_folder_in_two_windows_is_listed_and_built_once() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..2_000).map(|i| format!("file-{i:05}.rs")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let big = tree(&[], &names);
+        let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a"]));
+        app.add_window(2, (1440, 900), 120);
+        common::configure(&mut app, 2, (1440, 900));
+        common::turn(&mut app, b, 1);
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": 1,
+            "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+        rt.block_on(told(b, &mut app, |m| {
+            matches!(m, Msg::Folders(_) | Msg::FoldersResync)
+        }));
+        common::turn(&mut app, b, 1);
+        let work = app.explorer_work();
+        answered(b, &rt, &mut stub, &mut app, &root, Some(big));
+        for os in [1, 2] {
+            common::draw(&mut app, b, os);
+            assert!(app.window_text(os).contains("file-00000.rs"), "window {os}");
+        }
+        assert_eq!(app.explorer_work() - work, 2_000);
+        assert_eq!(stub.waiting("explorer/list"), 0, "one change, one listing");
+        drop(app);
+    })
+    .unwrap();
+}
+
 /// The first `explorer/list` request and the first `bus/subscribe` that follows the store `explorer`.
 async fn list_and_follow(wire: &mut Wire) -> (Value, Value) {
     let list = until(wire, "explorer/list").await;
@@ -1091,6 +1125,46 @@ fn the_wheel_scrolls_the_explorer(b) {
         let after = y(&mut app);
         assert!(after.is_none_or(|a| a < before - 20.0), "{dy} {v120}: {before} then {after:?}");
     }
+    (stub, app, rt)
+}
+
+// Proves: the factor of a touchpad holds for a list, and many records between two frames move it as far as one of their
+// sum.
+fn the_touchpad_speed_and_all_records_move_a_list(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    let y = |app: &mut App| common::middle(app, 1, "f20.rs").1;
+    let set = |app: &mut App, speed: f64| {
+        let value = serde_json::json!(speed);
+        let key = "ui.scroll.touchpad-speed";
+        app.settings().set_override(b, key, value, None, "test").unwrap();
+    };
+    let at = (100.0, y(&mut app));
+    set(&mut app, 1.0);
+    let first = y(&mut app);
+    common::wheel(&mut app, b, 1, at, 40.0, 0);
+    let one = first - y(&mut app);
+    assert!(one > 0.0, "it moved: {one}");
+    set(&mut app, 2.0);
+    let second = y(&mut app);
+    common::wheel(&mut app, b, 1, at, 40.0, 0);
+    let two = second - y(&mut app);
+    assert!((two - 2.0 * one).abs() < 1.5, "{one} then {two}");
+    // eight records with no frame between them
+    let third = y(&mut app);
+    for _ in 0..8 {
+        let ev = skel::event::ScrollEv {
+            dy: 5.0,
+            ..skel::event::ScrollEv::default()
+        };
+        app.step(Record::new(ShellEvent::Scroll(ev), 1, 0)).unwrap();
+    }
+    common::turn(&mut app, b, 1);
+    let many = third - y(&mut app);
+    assert!((many - two).abs() < 1.5, "{many} for the sum {two}");
     (stub, app, rt)
 }
 

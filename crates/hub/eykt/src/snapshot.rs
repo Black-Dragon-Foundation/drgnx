@@ -1,9 +1,11 @@
 //! Step snapshots (Task 19, Calls made 15): a shadow repository per worktree under `<state>/hub/checkpoints/<hash>.git`
 //! and, in it, a tree of the worktree written with a persistent per-session index (a temporary one loses the stat
-//! cache and rehashes the whole tree every step), kept as `refs/drgnx/s/<sid>/<seq>`.  Secret files are never in a
-//! tree.  A checkpoint is restored into a tree ([`restore_into`]) by mode, through `eitri` (no link followed), never
+//! cache and rehashes the whole tree every step), kept as `refs/drgnx/s/<sid>/<seq>`.  A tree has no copy of a secret
+//! file: one with the name of one is not listed, one with a secret inside (`stig::secret::content`) has an entry that
+//! names no object, as a file of the deny list has.  A checkpoint is restored into a tree ([`restore_into`]) by mode, through `eitri` (no link followed), never
 //! over a protected path, a `.git` or a secret file (`history::tree::restorable`).
 
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -94,7 +96,9 @@ fn git_command(repo: &Path, worktree: Option<&Path>, index: Option<&Path>) -> cr
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
         .env("GIT_TERMINAL_PROMPT", "0")
         .env_remove("GIT_INDEX_FILE")
-        .env_remove("GIT_WORK_TREE");
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_ALTERNATE_OBJECT_DIRECTORIES");
     if let Some(w) = worktree {
         c.env("GIT_WORK_TREE", w).current_dir(w);
     } else {
@@ -314,6 +318,8 @@ pub trait KeepOut: Send + Sync {
 pub struct Checkpoints {
     dir: PathBuf,
     keep_out: Option<Arc<dyn KeepOut>>,
+    /// One for a hub's folders, so that a file is read once.
+    judged: Arc<Judged>,
 }
 
 impl Checkpoints {
@@ -322,6 +328,7 @@ impl Checkpoints {
         Checkpoints {
             dir,
             keep_out: self.keep_out.clone(),
+            judged: self.judged.clone(),
         }
     }
 
@@ -329,6 +336,7 @@ impl Checkpoints {
         Checkpoints {
             dir,
             keep_out: Some(keep_out),
+            judged: Default::default(),
         }
     }
 
@@ -338,6 +346,7 @@ impl Checkpoints {
         Checkpoints {
             dir,
             keep_out: None,
+            judged: Default::default(),
         }
     }
 }
@@ -554,7 +563,7 @@ fn write_tree(
     extra: &[String],
 ) -> villa::Result<(PathBuf, String)> {
     let repo = repo_of(root, worktree);
-    let tree = write_tree_in(b, &repo, root.keep_out.as_deref(), worktree, key, extra)?;
+    let tree = write_tree_in(b, &repo, root, worktree, key, extra)?;
     Ok((repo, tree))
 }
 
@@ -562,19 +571,90 @@ fn write_tree(
 fn write_tree_in(
     b: &saman::Blocking,
     repo: &Path,
-    rule: Option<&dyn KeepOut>,
+    root: &Checkpoints,
     worktree: &Path,
     key: &str,
     extra: &[String],
 ) -> villa::Result<String> {
     made(b, repo)?;
     let index = repo.join(format!("index-{}", safe(key)));
-    // asked before git reads a file: what it adds is an object of the shadow repository from then on
-    let kept = kept_files(b, repo, rule, worktree, &index, extra)?;
-    let mut add: Vec<String> = ["add", "-A", "--ignore-errors"]
-        .iter()
-        .map(|s| (*s).to_string())
-        .collect();
+    let new = quarantine(b, repo)?;
+    let done = add_judged(b, repo, root, worktree, key, extra, (&index, &new));
+    annall::done(
+        eitri::fs::remove_dir_all(b, &new),
+        "std::fs::remove_dir_all",
+    );
+    done
+}
+
+/// A new folder of REPO for what one tree adds: its objects until they are judged, and its index. Those that a stopped
+/// hub left go here.
+fn quarantine(b: &saman::Blocking, repo: &Path) -> villa::Result<PathBuf> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let mine = format!("new-{}-", std::process::id());
+    let left = eitri::fs::read_dir(b, repo).into_iter().flatten().flatten();
+    for e in left {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("new-") && !name.starts_with(&mine) {
+            annall::done(
+                eitri::fs::remove_dir_all(b, e.path()),
+                "std::fs::remove_dir_all",
+            );
+        }
+    }
+    let dir = repo.join(format!("{mine}{}", NEXT.fetch_add(1, Ordering::Relaxed)));
+    annall::done(
+        eitri::fs::remove_dir_all(b, &dir),
+        "std::fs::remove_dir_all",
+    );
+    eitri::fs::create_dir_all(b, dir.join("objects"))
+        .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+    Ok(dir)
+}
+
+/// COMMAND made to write its objects into NEW's folder and to read those of REPO too.
+fn quarantined<'a>(
+    command: &'a mut crate::proc::Command,
+    repo: &Path,
+    new: &Path,
+) -> &'a mut crate::proc::Command {
+    command
+        .env("GIT_OBJECT_DIRECTORY", new.join("objects"))
+        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", repo.join("objects"))
+}
+
+/// The files of WORKTREE added to a copy of INDEX, with the new objects in NEW. Only then, with each file judged, the
+/// clean objects go into REPO and the copy takes the place of INDEX: so neither ever holds what was not judged.
+fn add_judged(
+    b: &saman::Blocking,
+    repo: &Path,
+    root: &Checkpoints,
+    worktree: &Path,
+    key: &str,
+    extra: &[String],
+    (index, new): (&Path, &Path),
+) -> villa::Result<String> {
+    // under the index's own name: a filter of the repository sees which index git reads
+    let copy = new.join(index.file_name().unwrap_or(std::ffi::OsStr::new("index")));
+    // a second name, not a copy: git writes an index by a rename, and the old one keeps its time, which git reads
+    if eitri::fs::present(b, index) {
+        eitri::fs::hard_link(b, index, &copy)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", index.display())))?;
+    }
+    // asked before git reads a file
+    let kept = kept_files(b, repo, root.keep_out.as_deref(), worktree, &copy, extra)?;
+    // a large file stays one object of its own, so it can be left out
+    let mut add: Vec<String> = [
+        "-c",
+        "core.bigFileThreshold=1024g",
+        "add",
+        "-A",
+        "--ignore-errors",
+    ]
+    .iter()
+    .map(|s| (*s).to_string())
+    .collect();
     let mut specs = vec![".".to_owned()];
     specs.extend(excludes(extra));
     if kept.is_empty() {
@@ -598,21 +678,233 @@ fn write_tree_in(
         add.push(format!("--pathspec-from-file={}", list.display()));
         add.push("--pathspec-file-nul".to_owned());
     }
-    let add: Vec<&str> = add.iter().map(String::as_str).collect();
-    if let Err(e) = git(b, repo, Some(worktree), Some(&index), &add) {
-        // a hub that stopped while git wrote the index leaves its lock, and with it this session never gets a tree again
-        if !drop_left_lock(b, &index.with_added_extension("lock")) {
-            return Err(e);
-        }
-        git(b, repo, Some(worktree), Some(&index), &add)?;
+    let out = quarantined(
+        &mut git_command(repo, Some(worktree), Some(&copy)),
+        repo,
+        new,
+    )
+    .args(&add)
+    .output(b)
+    .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
+    if !out.status.success() {
+        return Err(villa::Error::invalid(format!(
+            "git add: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )));
     }
-    mark_no_copy(b, repo, worktree, &index, &kept)?;
-    git(b, repo, Some(worktree), Some(&index), &["write-tree"])
+    mark_no_copy(b, repo, worktree, &copy, &kept)?;
+    judge(b, repo, &root.judged, worktree, &copy, new)?;
+    // of the copy: git writes the index for it, so no lock beside the index itself can hold a tree up
+    let tree = git(b, repo, Some(worktree), Some(&copy), &["write-tree"])?;
+    if eitri::fs::present(b, &copy) {
+        eitri::fs::rename(b, &copy, index)
+            .map_err(|e| villa::Error::io(format!("{}: {e}", index.display())))?;
+    }
+    Ok(tree)
 }
 
 /// The entry of a tree for a file that it has no copy of: a commit entry that names no commit. It has no bytes, and a
 /// diff of two trees shows it on its side, so a restore leaves the file alone.
 const NO_COPY: &str = "0000000000000000000000000000000000000001";
+
+/// How such an entry starts for a file with a secret inside. The rest says which bytes it had, so a change of the file
+/// shows.
+const SECRET: &str = "00000002";
+
+/// Why a tree has no copy of a file that it lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoCopy {
+    /// The rule of the checkouts keeps it out ([`KeepOut`]).
+    KeptOut,
+    /// It has a secret inside.
+    Secret,
+}
+
+/// What the id of a tree's commit entry says: none when it is a commit's.
+pub fn no_copy(id: &str) -> Option<NoCopy> {
+    match id {
+        NO_COPY => Some(NoCopy::KeptOut),
+        _ if id.starts_with(SECRET) => Some(NoCopy::Secret),
+        _ => None,
+    }
+}
+
+/// The id of the entry of a file with a secret inside whose bytes are BYTES.
+pub fn secret_entry(bytes: &[u8]) -> String {
+    let mut pieces = Vec::new();
+    for piece in bytes.chunks(PIECE) {
+        pieces.extend_from_slice(&eitri::safe::id(piece));
+    }
+    entry_of(&pieces)
+}
+
+/// [`secret_entry`] of the hashes of its pieces, one after the other.
+fn entry_of(pieces: &[u8]) -> String {
+    let id = eitri::safe::id(pieces);
+    let id: String = id.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    format!("{SECRET}{id}")
+}
+
+/// What the blobs that were read are, by their id (a hash of their bytes, so an entry is never old): none has no secret,
+/// else the id of its entry. Empty after a restart, and then filled again as trees are written.
+type Judged = std::sync::Mutex<HashMap<String, Option<String>>>;
+
+/// Judges each file of INDEX that was not judged before: one with a secret inside gets an entry with no copy. Then the
+/// new objects of the clean ones go from NEW into REPO. An error: nobody knows, and nothing goes in.
+fn judge(
+    b: &saman::Blocking,
+    repo: &Path,
+    known: &Judged,
+    worktree: &Path,
+    index: &Path,
+    new: &Path,
+) -> villa::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let listed = git_bytes(
+        b,
+        repo,
+        Some(worktree),
+        Some(index),
+        &["ls-files", "-s", "-z"],
+    )?;
+    // `<mode> <id> <stage>\t<path>`; a commit entry has no bytes
+    let files: Vec<(&str, &[u8])> = listed
+        .split(|c| *c == 0)
+        .filter_map(|line| {
+            let tab = line.iter().position(|&c| c == b'\t')?;
+            let mut words = std::str::from_utf8(line.get(..tab)?).ok()?.split(' ');
+            let (mode, id) = (words.next()?, words.next()?);
+            (mode != "160000").then_some((id, line.get(tab + 1..)?))
+        })
+        .collect();
+    let ask: BTreeSet<&str> = {
+        let judged = saman::lock(known);
+        files
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| !judged.contains_key(*id))
+            .collect()
+    };
+    if !ask.is_empty() {
+        let found = read_and_judge(b, repo, new, &ask)?;
+        saman::lock(known).extend(found);
+    }
+    let mut marks = Vec::new();
+    let mut clean = BTreeSet::new();
+    {
+        let judged = saman::lock(known);
+        for (id, path) in &files {
+            match judged.get(*id) {
+                Some(None) => {
+                    clean.insert(*id);
+                }
+                Some(Some(entry)) => marks.push((entry.clone(), std::ffi::OsStr::from_bytes(path))),
+                None => return Err(villa::Error::invalid("a file of the tree is not judged")),
+            }
+        }
+    }
+    set_entries(b, repo, worktree, index, &marks)?;
+    let folders = eitri::fs::read_dir(b, new.join("objects"))
+        .map_err(|e| villa::Error::io(format!("{}: {e}", new.display())))?;
+    for folder in folders.flatten() {
+        let head = folder.file_name();
+        for file in eitri::fs::read_dir(b, folder.path())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = format!(
+                "{}{}",
+                head.to_string_lossy(),
+                file.file_name().to_string_lossy()
+            );
+            if !clean.contains(id.as_str()) {
+                continue;
+            }
+            let to = repo.join("objects").join(&head);
+            eitri::fs::create_dir_all(b, &to)
+                .and_then(|()| eitri::fs::rename(b, file.path(), to.join(file.file_name())))
+                .map_err(|e| villa::Error::io(format!("{}: {e}", to.display())))?;
+        }
+    }
+    Ok(())
+}
+
+/// The bytes that one piece of a blob is judged by.
+const PIECE: usize = 1 << 20;
+/// What two pieces share, so that a secret on the edge is whole in one of them.
+const SHARED: usize = 4096;
+
+/// How many blobs were read to be judged.
+#[cfg(test)]
+static READ: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Each of IDS with what [`judged`] keeps of it, by one `cat-file --batch`. A blob is read in pieces, so a large one
+/// does not stand whole in the memory.
+fn read_and_judge(
+    b: &saman::Blocking,
+    repo: &Path,
+    new: &Path,
+    ids: &BTreeSet<&str>,
+) -> villa::Result<Vec<(String, Option<String>)>> {
+    use std::io::{BufRead as _, Read as _};
+    let failed = |e: std::io::Error| villa::Error::io(format!("git cat-file: {e}"));
+    let asked = new.join("asked");
+    let lines: String = ids.iter().map(|id| format!("{id}\n")).collect();
+    eitri::fs::write(b, &asked, lines.as_bytes()).map_err(failed)?;
+    let input = eitri::fs::open(b, &asked).map_err(failed)?;
+    let mut child = quarantined(&mut git_command(repo, None, None), repo, new)
+        .args(["cat-file", "--batch"])
+        .spawn(
+            b,
+            crate::proc::Io::file(input),
+            crate::proc::Io::Pipe,
+            crate::proc::Io::Null,
+        )
+        .map_err(failed)?;
+    let out = child
+        .stdout
+        .take()
+        .ok_or_else(|| villa::Error::internal("git cat-file has no output"))?;
+    let mut out = std::io::BufReader::new(out);
+    #[cfg(test)]
+    READ.fetch_add(ids.len(), std::sync::atomic::Ordering::Relaxed);
+    let mut found = Vec::with_capacity(ids.len());
+    let mut piece = Vec::new();
+    let mut head = String::new();
+    for id in ids {
+        head.clear();
+        out.read_line(&mut head).map_err(failed)?;
+        // `<id> blob <size>`, else `<id> missing`
+        let size: usize = head
+            .trim_end()
+            .rsplit_once(" blob ")
+            .and_then(|(_, size)| size.parse().ok())
+            .ok_or_else(|| villa::Error::invalid(format!("git cat-file: {}", head.trim_end())))?;
+        let mut left = size;
+        let mut secret = false;
+        // the hashes of its pieces, for the id of its entry
+        let mut whole = Vec::new();
+        piece.clear();
+        while left > 0 {
+            piece.drain(..piece.len().saturating_sub(SHARED));
+            let old = piece.len();
+            piece.resize(old + left.min(PIECE), 0);
+            out.read_exact(&mut piece[old..]).map_err(failed)?;
+            left -= piece.len() - old;
+            secret |= stig::secret::content(&piece);
+            whole.extend_from_slice(&eitri::safe::id(&piece[old..]));
+        }
+        let mut end = [0u8];
+        out.read_exact(&mut end).map_err(failed)?;
+        let entry = secret.then(|| entry_of(&whole));
+        found.push(((*id).to_owned(), entry));
+    }
+    if !child.wait().map_err(failed)?.success() {
+        return Err(villa::Error::invalid("git cat-file --batch failed"));
+    }
+    Ok(found)
+}
 
 /// The files of WORKTREE that RULE keeps out of its next tree.
 fn kept_files(
@@ -671,54 +963,62 @@ fn mark_no_copy(
     let (there, gone): (Vec<&PathBuf>, Vec<&PathBuf>) = kept
         .iter()
         .partition(|p| eitri::fs::symlink_metadata(b, worktree.join(p)).is_ok());
-    let run = |args: Vec<std::ffi::OsString>| -> villa::Result<()> {
-        let out = git_command(repo, Some(worktree), Some(index))
-            .args(&args)
-            .output(b)
-            .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
-        match out.status.success() {
-            true => Ok(()),
-            false => Err(villa::Error::invalid(format!(
-                "git update-index: {}",
-                String::from_utf8_lossy(&out.stderr).trim()
-            ))),
-        }
-    };
-    // in parts: a command line has a limit
-    for part in there.chunks(256) {
-        let mut args: Vec<std::ffi::OsString> =
-            vec!["update-index".into(), "--add".into(), "--replace".into()];
-        for path in part {
-            args.push("--cacheinfo".into());
-            args.push(format!("160000,{NO_COPY},").into());
-            if let Some(entry) = args.last_mut() {
-                entry.push(path.as_os_str());
-            }
-        }
-        run(args)?;
-    }
+    let there: Vec<(String, &std::ffi::OsStr)> = there
+        .into_iter()
+        .map(|p| (NO_COPY.to_owned(), p.as_os_str()))
+        .collect();
+    set_entries(b, repo, worktree, index, &there)?;
     for part in gone.chunks(256) {
         let mut args: Vec<std::ffi::OsString> =
             vec!["update-index".into(), "--force-remove".into(), "--".into()];
         args.extend(part.iter().map(|p| p.as_os_str().to_owned()));
-        run(args)?;
+        update_index(b, repo, worktree, index, args)?;
     }
     Ok(())
 }
 
-/// How old a lock of an index is before no git can be holding it.
-const LEFT_LOCK_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+/// Each path of ENTRIES as a commit entry of its id in INDEX.
+fn set_entries(
+    b: &saman::Blocking,
+    repo: &Path,
+    worktree: &Path,
+    index: &Path,
+    entries: &[(String, &std::ffi::OsStr)],
+) -> villa::Result<()> {
+    // in parts: a command line has a limit
+    for part in entries.chunks(256) {
+        let mut args: Vec<std::ffi::OsString> =
+            vec!["update-index".into(), "--add".into(), "--replace".into()];
+        for (id, path) in part {
+            args.push("--cacheinfo".into());
+            args.push(format!("160000,{id},").into());
+            if let Some(entry) = args.last_mut() {
+                entry.push(path);
+            }
+        }
+        update_index(b, repo, worktree, index, args)?;
+    }
+    Ok(())
+}
 
-/// Removes LOCK when it is older than [`LEFT_LOCK_AFTER`]; whether it did.
-fn drop_left_lock(b: &saman::Blocking, lock: &Path) -> bool {
-    let left = eitri::fs::metadata(b, lock)
-        .and_then(|m| m.modified())
-        .is_ok_and(|at| {
-            crate::clock::wall()
-                .duration_since(at)
-                .is_ok_and(|age| age >= LEFT_LOCK_AFTER)
-        });
-    left && eitri::fs::remove_file(b, lock).is_ok()
+fn update_index(
+    b: &saman::Blocking,
+    repo: &Path,
+    worktree: &Path,
+    index: &Path,
+    args: Vec<std::ffi::OsString>,
+) -> villa::Result<()> {
+    let out = git_command(repo, Some(worktree), Some(index))
+        .args(&args)
+        .output(b)
+        .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
+    match out.status.success() {
+        true => Ok(()),
+        false => Err(villa::Error::invalid(format!(
+            "git update-index: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))),
+    }
 }
 
 /// WORKTREE's shadow repository under ROOT, made when it is missing: its path (a sent debug run's files go in).
@@ -901,8 +1201,20 @@ pub struct TreeChange {
     pub from_mode: u32,
     pub to_mode: u32,
     pub to_blob: Option<String>,
-    /// One side holds no copy of the file ([`KeepOut`]): a restore never touches it.
+    /// One side holds no copy of the file ([`NoCopy`]): a restore never touches it.
     pub no_copy: bool,
+    /// One side holds no copy because it has a secret inside.
+    pub secret: bool,
+}
+
+impl TreeChange {
+    /// Why a restore leaves a file that it has no copy of, or that it may never touch.
+    pub fn why_left(&self) -> String {
+        match self.secret {
+            true => "a password or key inside: no copy of its text is kept".into(),
+            false => "protected".into(),
+        }
+    }
 }
 
 /// The paths that differ between FROM and TO of WORKTREE's shadow repository, with both sides' modes
@@ -949,7 +1261,10 @@ pub fn changed(
             from_mode: mode(from_mode),
             to_mode,
             to_blob: (to_mode != 0).then(|| to_blob.to_string()),
-            no_copy: from_blob == NO_COPY || to_blob == NO_COPY,
+            no_copy: no_copy(from_blob).is_some() || no_copy(to_blob).is_some(),
+            secret: [from_blob, to_blob]
+                .iter()
+                .any(|id| no_copy(id) == Some(NoCopy::Secret)),
         });
     }
     Ok(v)
@@ -1016,7 +1331,7 @@ pub fn tree_now(
     write_tree_in(
         b,
         &repo_of(root, source),
-        root.keep_out.as_deref(),
+        root,
         target,
         &format!("restore-{key}"),
         extra,
@@ -1117,7 +1432,7 @@ pub fn restore_into(
             continue;
         }
         if c.no_copy || !restorable(&c.path) {
-            r.skipped.push((c.path, "protected".into()));
+            r.skipped.push((c.path.clone(), c.why_left()));
             continue;
         }
         let bytes = || -> Result<Vec<u8>, eitri::FsError> {
@@ -1828,14 +2143,7 @@ mod tests {
             let lock = repo_of(&root, &wt).join("index-write-s1.lock");
             eitri::fs::write(b, &lock, "").unwrap();
             eitri::fs::write(b, wt.join("a.txt"), "two").unwrap();
-            // a young lock can be of a git that runs
-            assert!(write_tree_before(b, &root, &wt, "s1").is_err());
-            let aged = crate::proc::Command::new("touch")
-                .args(["-d", "2020-01-01"])
-                .arg(&lock)
-                .status(b)
-                .unwrap();
-            assert!(aged.success());
+            // git writes a copy of the index, so no lock beside the index itself can hold a tree up
             write_tree_before(b, &root, &wt, "s1").unwrap();
         })
         .unwrap();
@@ -2097,6 +2405,168 @@ mod tests {
                 eitri::fs::read_to_string(b, wt.join("made-up.txt")).unwrap(),
                 "made-up value 2\n"
             );
+        })
+        .unwrap();
+    }
+
+    /// A text that has a secret, made here so that no file of the project has one.
+    fn with_a_secret(n: u32) -> String {
+        format!("key = xox{}-012345678{n}-made-up\n", "b")
+    }
+
+    #[test]
+    fn a_tree_holds_no_copy_of_a_file_with_a_secret_inside() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, _) = kept_fixture(b, d.path());
+            let scratch = d.path().join("scratch");
+            eitri::fs::write(b, wt.join("made-up.txt"), with_a_secret(1)).unwrap();
+            let t1 = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            assert!(!has_blob(b, &root, &wt, &scratch, &with_a_secret(1)));
+            assert!(blob(b, &root, &wt, &t1, "made-up.txt").is_err());
+            assert_eq!(blob(b, &root, &wt, &t1, "a.txt").unwrap(), b"one\n");
+            // another index of the same files
+            let held = write_tree_before(b, &root, &wt, "s1").unwrap();
+            assert!(blob(b, &root, &wt, &held, "made-up.txt").is_err());
+            // a change of it shows, with no copy of either side
+            eitri::fs::write(b, wt.join("made-up.txt"), with_a_secret(2)).unwrap();
+            let t2 = take(b, &root, &wt, "s1", 2, &[]).unwrap();
+            assert!(!has_blob(b, &root, &wt, &scratch, &with_a_secret(2)));
+            let changes = changed(b, &root, &wt, &t1, &t2).unwrap();
+            assert!(
+                matches!(&changes[..], [c] if c.no_copy && c.secret),
+                "{changes:?}"
+            );
+            // the secret gone: the next tree holds the text
+            eitri::fs::write(b, wt.join("made-up.txt"), "clean\n").unwrap();
+            let t3 = take(b, &root, &wt, "s1", 3, &[]).unwrap();
+            assert_eq!(blob(b, &root, &wt, &t3, "made-up.txt").unwrap(), b"clean\n");
+        })
+        .unwrap();
+    }
+
+    /// An index from before the rule holds the blob: the tree of a file that did not change does not name it.
+    #[test]
+    fn a_file_that_an_index_already_holds_is_judged_too() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, _) = kept_fixture(b, d.path());
+            eitri::fs::write(b, wt.join("made-up.txt"), with_a_secret(3)).unwrap();
+            let repo = ensure_repo(b, &root, &wt).unwrap();
+            let index = repo.join("index-s1");
+            git(b, &repo, Some(&wt), Some(&index), &["add", "-A"]).unwrap();
+            let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            assert!(blob(b, &root, &wt, &t, "made-up.txt").is_err());
+        })
+        .unwrap();
+    }
+
+    /// A secret on the edge of two pieces of a large file is found, and no new folder of objects stays.
+    #[test]
+    fn a_secret_on_the_edge_of_two_pieces_is_found() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, _) = kept_fixture(b, d.path());
+            let mut large = vec![b'.'; PIECE - 10];
+            large.push(b' ');
+            large.extend_from_slice(with_a_secret(4).as_bytes());
+            eitri::fs::write(b, wt.join("large"), &large).unwrap();
+            let t = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            assert!(blob(b, &root, &wt, &t, "large").is_err());
+            let listed = git(
+                b,
+                &repo_of(&root, &wt),
+                None,
+                None,
+                &["ls-tree", &t, "large"],
+            )
+            .unwrap();
+            assert!(listed.contains(&secret_entry(&large)), "{listed}");
+            let left: Vec<String> = eitri::fs::read_dir(b, repo_of(&root, &wt))
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("new-"))
+                .collect();
+            assert!(left.is_empty(), "{left:?}");
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_restore_leaves_a_file_with_a_secret_and_says_why() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, _) = kept_fixture(b, d.path());
+            let cp = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::write(b, wt.join("made-up.txt"), with_a_secret(5)).unwrap();
+            let what = Restore {
+                to: &cp,
+                only: None,
+                extra: &[],
+                restorable: &|_| true,
+            };
+            let r = restore_into(b, &root, &wt, &wt, &what).unwrap();
+            assert!(
+                matches!(&r.skipped[..], [(p, why)] if p.ends_with("made-up.txt") && why.contains("password or key")),
+                "{r:?}"
+            );
+            assert_eq!(
+                eitri::fs::read_to_string(b, wt.join("made-up.txt")).unwrap(),
+                with_a_secret(5)
+            );
+        })
+        .unwrap();
+    }
+
+    /// A file that did not change is not read again.
+    #[test]
+    fn a_file_that_did_not_change_is_not_judged_again() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, wt, _) = kept_fixture(b, d.path());
+            take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            let once = READ.load(std::sync::atomic::Ordering::Relaxed);
+            assert!(once >= 2, "{once}");
+            take(b, &root, &wt, "s1", 2, &[]).unwrap();
+            write_tree_before(b, &root, &wt, "s1").unwrap();
+            assert_eq!(READ.load(std::sync::atomic::Ordering::Relaxed), once);
+        })
+        .unwrap();
+    }
+
+    /// What the scan adds to a tree with many changed files.
+    #[test]
+    #[ignore = "timing: prints what the scan of a tree costs"]
+    fn judge_cost() {
+        saman::entry(|b| {
+            for n in [100usize, 1_000, 10_000] {
+                let d = tempfile::tempdir().unwrap();
+                let (root, wt) = (
+                    Checkpoints::unguarded(d.path().join("cp")),
+                    d.path().join("wt"),
+                );
+                let write = |b: &saman::Blocking, round: u64| {
+                    for i in 0..n {
+                        let p = wt.join(format!("d{}/f{i}.txt", i / 100));
+                        eitri::fs::create_dir_all(b, p.parent().unwrap()).unwrap();
+                        let line = format!("line {round} of file {i}, with some words in it\n");
+                        eitri::fs::write(b, p, line.repeat(150)).unwrap();
+                    }
+                };
+                for round in 0..2 {
+                    write(b, round);
+                    let t = crate::clock::real_now();
+                    take(b, &root, &wt, "s1", round, &[]).unwrap();
+                    let changed = t.elapsed().as_secs_f64() * 1000.0;
+                    let t = crate::clock::real_now();
+                    take(b, &root, &wt, "s1", round, &[]).unwrap();
+                    let same = t.elapsed().as_secs_f64() * 1000.0;
+                    annall::out_line(&format!(
+                        "COST {n} files of 7 KiB, round {round}: all changed {changed:.0} ms, none changed {same:.0} ms"
+                    ));
+                }
+            }
         })
         .unwrap();
     }

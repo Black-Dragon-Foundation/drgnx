@@ -43,6 +43,9 @@ use tafl::Engine;
 use tidindi::Notices;
 /// The title of a window with no project open.
 pub const UNTITLED: &str = "drgnx";
+/// The settings of the lines of a wheel's notch and of a touchpad's speed (defined by the shipped settings file).
+const WHEEL_LINES: &str = "ui.scroll.wheel-lines";
+const TOUCHPAD_SPEED: &str = "ui.scroll.touchpad-speed";
 
 /// What an event did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1582,16 +1585,26 @@ impl App {
         self.docs.docs().acts_at(os, self.lp_at(os, at))
     }
 
-    /// The wheel turned over window OS: the list under the pointer moves. A wheel's notch is three rows.
+    /// The wheel turned over window OS: the view or list under the pointer moves. How far a notch and a touchpad move
+    /// it are settings, read at each record, so a change holds at once in all windows.
     fn scroll(&mut self, os: u64, s: &skel::event::ScrollEv) -> Changed {
         let Some((_, at)) = self.pointer.filter(|(over, _)| *over == os) else {
             return Changed::Nothing;
         };
         let at = self.lp_at(os, at);
-        let by = if s.v120y != 0 {
-            mynd::Wheel::Rows(s.v120y as f32 / 120.0 * 3.0)
+        let notches = s.v120y != 0;
+        let key = if notches { WHEEL_LINES } else { TOUCHPAD_SPEED };
+        let factor = match self.settings.skipan().get::<f64>(key) {
+            Ok(f) => f as f32,
+            Err(e) => {
+                tracing::warn!("{key}: {e}");
+                return Changed::Nothing;
+            }
+        };
+        let by = if notches {
+            mynd::Wheel::Rows(s.v120y as f32 / 120.0 * factor)
         } else {
-            mynd::Wheel::Px(self.scale_of(os).lp_len(s.dy).0)
+            mynd::Wheel::Px(self.scale_of(os).lp_len(s.dy).0 * factor)
         };
         if !self.docs.documents().wheel(&mut self.engine, os, at, by) {
             return Changed::Nothing;

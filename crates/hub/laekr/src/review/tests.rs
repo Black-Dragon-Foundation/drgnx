@@ -483,6 +483,26 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
 }
 
 #[test]
+fn a_file_that_held_a_secret_before_the_agent_has_no_undo_and_says_why() {
+    run_on(async {
+        let mut w = World::new().await;
+        let before = format!("{}one\n", secret_text());
+        w.put("c.txt", &before).await;
+        // the agent changes another line, so the secret stays; then takes it out
+        let kept = before.replace("one", "two");
+        w.call("s1", 1, "c.txt", Some(&kept)).await;
+        let card = w.card(UndoChoice::Session).await;
+        assert_eq!(card[0].no_undo, Some(NoUndo::SecretText), "{card:?}");
+        w.call("s1", 2, "c.txt", Some("two\n")).await;
+        let card = w.card(UndoChoice::Session).await;
+        assert_eq!(card[0].no_undo, Some(NoUndo::SecretText), "{card:?}");
+        let (op, refused) = w.undo("c.txt", true).await;
+        assert_eq!((op, refused), (None, Some(NoUndo::SecretText)));
+        assert_eq!(w.get("c.txt").await.unwrap(), "two\n");
+    });
+}
+
+#[test]
 fn a_take_back_refuses_a_change_that_its_question_did_not_name() {
     run_on(async {
         let mut w = World::new().await;
@@ -571,6 +591,41 @@ fn a_change_of_permissions_is_a_part_that_goes_back() {
             .unwrap();
         assert_eq!(w.mode("run.sh", None).await, 0o755);
         assert_eq!(w.get("run.sh").await.unwrap(), "a\n");
+    });
+}
+
+#[test]
+fn a_write_of_a_link_that_fails_leaves_what_stood_there() {
+    run_on(async {
+        let w = World::new().await;
+        w.link("l", Some("a")).await;
+        w.put("f", "text\n").await;
+        // no file system takes a target this long
+        let long = act::Put {
+            bytes: Some(vec![b'x'; 5000]),
+            link: true,
+        };
+        for (path, seen) in [("l", "a"), ("f", "text\n")] {
+            let seen = Some(seen.as_bytes().to_vec());
+            let done = act::place(&w.root(), path, seen, long.clone(), None)
+                .await
+                .unwrap();
+            assert!(done.is_err(), "{done:?}");
+        }
+        assert_eq!(w.link("l", None).await, "a");
+        assert_eq!(w.get("f").await.unwrap(), "text\n");
+        // a file takes the place of a link, and nothing is written through it
+        w.put("a", "target\n").await;
+        let file = act::Put {
+            bytes: Some(b"file\n".to_vec()),
+            link: false,
+        };
+        let done = act::place(&w.root(), "l", Some(b"a".to_vec()), file, None)
+            .await
+            .unwrap();
+        assert_eq!(done, Ok(()));
+        assert_eq!(w.get("l").await.unwrap(), "file\n");
+        assert_eq!(w.get("a").await.unwrap(), "target\n");
     });
 }
 

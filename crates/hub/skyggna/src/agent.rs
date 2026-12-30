@@ -499,7 +499,7 @@ async fn fork(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
         )));
     }
     Err(villa::Error::invalid(
-        "the run's configuration needs an input or trust only the user can give",
+        "the run's configuration needs an input or trust only the user can give (`drgnx trust add PATH`)",
     ))
 }
 

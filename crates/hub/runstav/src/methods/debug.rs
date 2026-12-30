@@ -1,6 +1,6 @@
 //! Debugging (docs/develop/debugging.md, spec §11): the editor lists a project's launch configurations
 //! (`debug/configs`), starts one (`debug/start`, which may first need inputs or trust), controls a session
-//! (`debug/control`, `debug/select`), tells the hub a project's trust (`debug/trust`) and installs an adapter
+//! (`debug/control`, `debug/select`) and installs an adapter
 //! (`debug/install`) and reads a source with no file (`debug/source`). The Run and Debug view (`debug/view`,
 //! `debug/expand`, `debug/watch`, `debug/set-value`, `debug/evaluate`) is a hub-fed view. The hub's events:
 //! `debug-state` (every session), `debug-frame` (a stop's line), `debug-terminal` (`runInTerminal`'s terminal),
@@ -21,8 +21,8 @@ pub const LIST_MAX: usize = 256;
 
 /// `debug/configs`: the configurations the picker shows for ROOT: launch.json's, the user's own USER configs (the
 /// setting `debug.configurations`), and the adapter table's defaults for LANGUAGE. ADAPTERS are the user's own adapter
-/// entries (the setting `debug.adapters`, in the table's fields), looked at before the built-in ones. ROOT's trust is
-/// what `debug/trust` last said.
+/// entries (the setting `debug.adapters`, in the table's fields), looked at before the built-in ones. ROOT is
+/// trusted when it is inside a folder of `drgnx trust`.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DebugConfigs {
     pub root: String,
@@ -190,13 +190,6 @@ pub struct DebugSelect {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thread: Option<i64>,
     pub frame: i64,
-}
-
-/// `debug/trust`: ROOT's trust changed (Trust This Folder, or its revocation, which stops ROOT's sessions).
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
-pub struct DebugTrust {
-    pub root: String,
-    pub trusted: bool,
 }
 
 /// `debug/breakpoint-locations`: where on PATH's LINE SESSION's adapter can stop (inline breakpoints).
@@ -811,10 +804,6 @@ fn check_install(p: &DebugInstall) -> Result<(), Error> {
     check_text("adapter", &p.adapter)
 }
 
-fn check_trust(p: &DebugTrust) -> Result<(), Error> {
-    check_root(&p.root)
-}
-
 fn check_path(path: &str, s: &str) -> Result<(), Error> {
     check_text(path, s)?;
     if !s.starts_with('/') {
@@ -942,13 +931,6 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: false,
             doc: "show a frame of a session's stop: its scopes and variables are fetched in the same stop, and debug-frame names its line",
             check: check_select,
-        ),
-        method!(
-            "debug/trust", DebugTrust(DebugTrust) -> bool,
-            size: Small,
-            classes: [User], writes: false,
-            doc: "a project's trust changed: a project never told trusted runs no configuration, and revoking trust stops its sessions",
-            check: check_trust,
         ),
         method!(
             "debug/hot-reload", DebugHotReload(DebugHotReload) -> DebugHotReloaded,

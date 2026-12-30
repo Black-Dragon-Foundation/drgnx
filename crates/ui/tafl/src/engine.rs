@@ -190,6 +190,7 @@ impl Engine {
             frame_requests: n.frame_requests.get(),
             resets: n.resets.get(),
             item_visits: n.item_visits.get(),
+            read_compares: n.read_compares.get(),
             timers: u64::from(self.timer.is_some()),
             ticks: n.ticks.get(),
             jobs: core.jobs.borrow().len() as u64,

@@ -27,8 +27,8 @@
 {"do": "expect", "conn": "c", "json": {"id": 5}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "jobs/allow", "params": {"project": "fx", "class": "image", "value": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"class": "image"}}, "within_ms": 10000}
-{"do": "send", "conn": "c", "json": {"id": 7, "method": "debug/trust", "params": {"root": "$ROOT/repo", "trusted": true}}}
-{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/trust-folder", "params": {"path": "$ROOT/repo"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"folders": ["$ROOT/repo/"]}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "debug/start", "params": {"root": "$ROOT/repo", "config": "launch:0", "on_runner": {"stage": "build"}, "adapters": [{"id": "mocka", "name": "Mock A", "types": ["mocka"], "find": {"path": "sh"}, "start": {"stdio": ["{program}", "a.sh"]}}]}}}
 {"do": "send", "conn": "r1", "json": {"t": "state", "version": {"epoch": 1, "counter": 1}, "frame": {"state": "fill", "free_for_jobs_mib": 5000, "mode": "away", "role": "dedicated", "ceiling_mib": 0, "need_mib": 0, "terms": {"avail_mib": 7000, "floor_mib": 0, "reserve_mib": 0, "owed_mib": 0}}}}
 {"do": "send", "conn": "r1", "json": {"t": "pull", "version": {"epoch": 1, "counter": 1}, "free_for_jobs_mib": 5000}}

@@ -341,6 +341,49 @@ proptest! {
     }
 }
 
+/// A read that changes marks tells the folders whose listing shows another mark, and no other; a new branch tells all.
+#[test]
+fn a_read_tells_only_the_folders_that_show_something_else() {
+    let (_dir, folders) = repositories();
+    let (outer, a) = (folders[0].clone(), folders[1].clone());
+    let told: Arc<Mutex<Vec<PathBuf>>> = Arc::default();
+    let heard = told.clone();
+    let made = Made::default();
+    let repos = repos_telling(
+        &made,
+        Arc::new(move |d: &Path| saman::lock(&heard).push(d.to_path_buf())),
+    );
+    let at = |dir: &Path| At {
+        top: outer.clone(),
+        dir: dir.to_path_buf(),
+    };
+    repos.hold(1, &outer, Some(&at(&outer)));
+    repos.hold(1, &a, Some(&at(&a)));
+    repos.hold(1, &a.join("b"), Some(&at(&a.join("b"))));
+    let (top, id, _rx) = saman::lock(&made).remove(0);
+    let read = |marks: &[(&str, Mark)], branch: &str| {
+        let mut status = Status {
+            marks: marks.iter().map(|(p, m)| ((*p).to_owned(), *m)).collect(),
+            ..Status::default()
+        };
+        status.head.branch = Some(branch.to_owned());
+        repos.end(&top, id, Ok(status));
+        let mut now = std::mem::take(&mut *saman::lock(&told));
+        now.sort();
+        now
+    };
+    let all = vec![outer.clone(), a.clone(), a.join("b")];
+    assert_eq!(read(&[], "main"), all);
+    let log = ("a/x.log", Mark::Ignored);
+    assert_eq!(read(&[log], "main"), std::slice::from_ref(&a));
+    let deep = ("a/b/c", Mark::Modified);
+    assert_eq!(read(&[log, deep], "main"), all);
+    let more = ("a/b/d", Mark::Modified);
+    assert_eq!(read(&[log, deep, more], "main"), [a.join("b")]);
+    assert_eq!(read(&[log, deep, more], "main"), Vec::<PathBuf>::new());
+    assert_eq!(read(&[log, deep, more], "next"), all);
+}
+
 /// A listing of a folder whose repository's last read failed asks for a read.
 #[test]
 fn a_listing_after_a_failed_read_asks_again() {

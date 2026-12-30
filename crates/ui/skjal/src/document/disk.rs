@@ -134,6 +134,17 @@ pub(super) struct Before {
     git: Git,
 }
 
+impl Before {
+    /// The take that a journal tells of after a restart: the text FILE and the head HEAD before it, and what git did then.
+    pub(super) fn of_journal(file: FileText, head: Option<Head>, seen: skra::GitAtWork) -> Before {
+        Before {
+            file,
+            head,
+            git: Git::of_at_work(seen),
+        }
+    }
+}
+
 /// Lines that came in from the disk beside unsaved text.
 #[derive(Clone, Debug)]
 pub(super) struct Came {
@@ -517,9 +528,14 @@ pub fn take_in<S: Slot>(
     };
     if let Some(j) = journal {
         let text = staged.now.text.clone();
-        let record = slot.with(|d| Ok(d.disk_record(&staged)))?;
+        let record = slot.with(|d| {
+            Ok(skra::DiskRecord {
+                disk: d.disk_record(&staged),
+                git: d.may_go_back(&staged).and_then(Git::at_work),
+            })
+        })?;
         staged.kept = j
-            .append_disk(b, record, Box::new(move || text.to_vec()))
+            .append_disk_at_work(b, record, Box::new(move || text.to_vec()))
             .is_ok();
     }
     let back = staged.turn == Turn::Back;
@@ -900,6 +916,14 @@ impl Document {
         Ok(Stage::Take(Box::new(staged), journal))
     }
 
+    /// What git had when `s` takes a text beside unsaved text, on the branch that it had: a text that goes out again when
+    /// git says another branch ([`Turn::Back`]).
+    fn may_go_back<'a>(&self, s: &'a StagedDisk) -> Option<&'a Git> {
+        let same = self.disk == Some(s.now.hash);
+        let takes = s.turn == Turn::In && s.mine && !s.moved && !same;
+        s.git.as_ref().filter(|_| takes && self.file.is_some())
+    }
+
     fn disk_record(&self, s: &StagedDisk) -> Disk {
         Disk {
             doc: self.id,
@@ -916,6 +940,8 @@ impl Document {
     /// The end of [`take_in`]: the text comes into the buffer, the file's text and its branch are the new ones, and the
     /// state follows.
     pub fn commit_disk(&mut self, s: StagedDisk) -> villa::Result<()> {
+        // of the text as it is before the take
+        let may_go_back = self.may_go_back(&s).cloned();
         let choice = s.turn == Turn::Mine;
         let to = s.head().and_then(|h| h.branch.or(h.commit));
         let from = self
@@ -951,8 +977,7 @@ impl Document {
             self.chosen = was.clone().map(of);
         }
         let same = self.disk == Some(s.now.hash);
-        let goes_back = s.turn == Turn::In && s.mine && !s.moved && !same;
-        let was = was.filter(|_| goes_back).zip(s.git);
+        let was = was.zip(may_go_back);
         self.before = was.map(|(file, git)| Before {
             file,
             head: self.head.clone(),

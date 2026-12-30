@@ -10,6 +10,7 @@ use runstav::methods::review::{
     FileRefusal, KeepParams, Kept, LineRange, NoCopyReason, NoUndo, ReviewItem, ReviewProof,
     ReviewUndoParams, UndoAnswer, UndoChoice,
 };
+use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -112,6 +113,10 @@ pub(super) async fn recorded(
     now: &Content,
     bytes: &Option<Vec<u8>>,
 ) -> villa::Result<Option<bool>> {
+    // the disk was asked for this text when the history was read, and it has another one
+    if matches!(now, Content::Secret(_)) {
+        return Ok(Some(false));
+    }
     let Some(put) = put_of(ops, checkout, path, history, now).await? else {
         return Ok(None);
     };
@@ -192,9 +197,9 @@ async fn is_link(path: PathBuf) -> villa::Result<bool> {
 
 /// What the file holds after a write: bytes of a file, or the target of a link.
 #[derive(Clone, Default)]
-struct Put {
-    bytes: Option<Vec<u8>>,
-    link: bool,
+pub(super) struct Put {
+    pub bytes: Option<Vec<u8>>,
+    pub link: bool,
 }
 
 impl Put {
@@ -221,7 +226,7 @@ async fn put_of(
     let id = match content {
         Content::Absent => return Ok(Some(Put::file(None))),
         Content::Text(t) => return Ok(Some(Put::file(Some(t.as_bytes().to_vec())))),
-        Content::Unknown => return Ok(None),
+        Content::Unknown | Content::Secret(_) => return Ok(None),
         Content::Whole(id) => id.clone(),
     };
     let link = id.starts_with("120000:");
@@ -275,8 +280,9 @@ async fn move_name(
     Ok(Ok(()))
 }
 
-/// Writes PUT over the file or the link at PATH, which has the text SEEN. MODE: the permission bits to give it.
-async fn place(
+/// Writes PUT over the file or the link at PATH, which has the text SEEN. MODE: the permission bits to give it.  A
+/// write that fails leaves what stood there.
+pub(super) async fn place(
     checkout: &Path,
     path: &str,
     seen: Option<Vec<u8>>,
@@ -287,30 +293,34 @@ async fn place(
     if !put.link && !is_link(at.clone()).await? {
         return write(checkout, path, seen, put.bytes, mode).await;
     }
-    // a link is not written through: it goes, and what stands there then is made anew
+    // a link is not written through: the new one, or the file, takes its place in one step
     if disk(checkout, path).await? != seen {
         return Ok(Err(NoUndo::Changed));
     }
-    let (gone, made, there) = (at.clone(), put.clone(), seen.is_some());
+    let (root, rel, there) = (checkout.to_path_buf(), PathBuf::from(path), seen.is_some());
     let done = crate::clock::blocking(move |b| {
-        if there {
-            eitri::fs::remove_file(b, &gone)?;
+        let Some(bytes) = &put.bytes else {
+            return match there {
+                true => eitri::fs::remove_file(b, &at),
+                false => Ok(()),
+            };
+        };
+        if let Some(folder) = at.parent() {
+            eitri::fs::create_dir_all(b, folder)?;
         }
-        match (made.link, &made.bytes) {
-            (true, Some(target)) => {
-                eitri::fs::symlink(b, std::ffi::OsStr::from_bytes(target), &gone)
-            }
-            _ => Ok(()),
+        // where nothing stands, what came in the meantime stays
+        if !there {
+            return eitri::fs::symlink(b, std::ffi::OsStr::from_bytes(bytes), &at);
         }
+        let dir = eitri::fs::open(b, &root)?;
+        match put.link {
+            true => eitri::symlink_beneath(b, dir.as_fd(), &rel, bytes),
+            false => eitri::write_regular(b, dir.as_fd(), &rel, bytes, mode.unwrap_or(0o666)),
+        }
+        .map_err(std::io::Error::other)
     })
     .await?;
-    if let Err(e) = done {
-        return Ok(Err(refusal_of(e.kind(), e.to_string())));
-    }
-    match put.link {
-        true => Ok(Ok(())),
-        false => write(checkout, path, None, put.bytes, mode).await,
-    }
+    Ok(done.map_err(|e| refusal_of(e.kind(), e.to_string())))
 }
 
 /// The state of the folder that holds the copy of PATH as it is (BYTES), made before a write over it and pinned, so no
@@ -329,7 +339,8 @@ async fn copy(
         return Ok(Err(NoUndo::SecretText));
     }
     let tree = ops.take_tree(checkout, sid, "copy").await?;
-    if let Some(bytes) = bytes {
+    // no state has a copy of a text with a secret: a write that needs none goes on
+    if let Some(bytes) = bytes.filter(|_| !secret) {
         let (trees, wt, tree_, path_) = (
             ops.trees().clone(),
             checkout.to_path_buf(),

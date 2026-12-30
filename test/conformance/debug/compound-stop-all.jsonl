@@ -7,8 +7,8 @@
 {"do": "connect", "conn": "e", "hub": "h"}
 {"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
 {"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
-{"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/trust", "params": {"root": "$ROOT/proj", "trusted": true}}}
-{"do": "expect", "conn": "e", "json": {"id": 2, "result": true}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "agents/trust-folder", "params": {"path": "$ROOT/proj"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"folders": ["$ROOT/proj/"]}}}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "debug/configs", "params": {"root": "$ROOT/proj"}}}
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": {"configs": [{"id": "launch:0", "name": "Server"}, {"id": "launch:1", "name": "Client"}, {"id": "compound:0", "name": "Both", "source": "compound"}, {"id": "compound:1", "name": "Broken", "source": "compound"}, {"id": "compound:2", "name": "Failing", "source": "compound"}]}}}
 {"do": "send", "conn": "e", "json": {"id": 4, "method": "debug/start", "params": {"root": "$ROOT/proj", "config": "compound:1", "adapters": [{"id": "mocka", "name": "Mock A", "types": ["mocka"], "find": {"path": "$HUB_BIN"}, "start": {"stdio": ["{program}", "debug-mock", "$ROOT/a.json"]}}, {"id": "mockb", "name": "Mock B", "types": ["mockb"], "find": {"path": "$HUB_BIN"}, "start": {"stdio": ["{program}", "debug-mock", "$ROOT/b.json"]}}]}}}

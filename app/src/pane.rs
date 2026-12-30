@@ -1787,6 +1787,18 @@ impl App {
         hold
     }
 
+    /// The file IO of the UI thread waits from here on until the caller waits on what is answered here too: for a test.
+    #[doc(hidden)]
+    pub fn hold_io(&mut self) -> Arc<std::sync::Barrier> {
+        let hold = Arc::new(std::sync::Barrier::new(2));
+        let held = Arc::clone(&hold);
+        self.io.run("app:held", move |_| {
+            held.wait();
+            Ok(())
+        });
+        hold
+    }
+
     /// The token that ends the read of the file PATH: for a test.
     #[doc(hidden)]
     pub fn pane_stop(&self, path: &Path) -> Option<saman::Cancel> {

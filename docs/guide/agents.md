@@ -280,10 +280,17 @@ of the one before. `drgnx agents hook stats
 The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
 plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.
 
+## Private files
+
+A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of
+a file on your deny list, also through a link. While drgnx cannot read your deny list, it reads no file for a chat.
+
 ## Trusted folders
 
 Git runs what a repository's own config names (`core.fsmonitor`, `diff.external`, the pager). So a chat's `git status`
 and its kin count as reads only inside a folder that you trusted; outside one, they ask like any other command. The
+debugger uses the same list: a debug session starts only in a trusted folder, and the programs that its `launch.json`
+names may then start. When you remove a folder, its debug sessions stop. The
 list is `<state>/trusted-folders.toml`, and only you change it, from a terminal:
 
 ```sh

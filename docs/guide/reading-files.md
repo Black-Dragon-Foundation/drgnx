@@ -24,6 +24,10 @@ keeps the tab.
 | go to a line | press `ctrl+g`, type the number, and press `Enter` |
 | put the cursor | click in the text |
 
+One notch of the wheel moves 5 lines. A touchpad moves the text 1.5 times as far as your fingers go. The settings
+`ui.scroll.wheel-lines` (1 to 30) and `ui.scroll.touchpad-speed` (0.1 to 10) change this for files, lists and all
+other views. A change works at once, in all windows.
+
 Press `shift` with any of these keys to select. You can also drag in the text. Click two times to select a word, and
 three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the selection. One copy takes at most 8 MiB.
 

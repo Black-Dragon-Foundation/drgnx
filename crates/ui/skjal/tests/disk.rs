@@ -565,6 +565,50 @@ fn a_branch_change_never_moves_text_into_another_branch() {
 }
 
 #[test]
+fn a_crash_before_head_says_the_branch_leaves_no_line_of_it_in_my_text() {
+    let main = "one\ntwo\nthree\n";
+    let fix = "one\ntwo\nTHREE of fix\n";
+    let mine = "1 one\ntwo\nthree\n";
+    saman::entry(|b| {
+        // the editor looks while git holds the lock of its index, and after git wrote the index
+        for locked in [true, false] {
+            let sb = raun::Sandbox::new();
+            let (mut d, path) = on_main(b, &sb, main);
+            typed(&mut d, b, 0, "1 ");
+            let lock = sb.home().join(".git/index.lock");
+            eitri::replace_file(b, &lock, b"").expect("git works");
+            write(b, &path, fix);
+            if !locked {
+                index(b, &sb, 1);
+                eitri::fs::remove_file(b, &lock).expect("git is done with it");
+            }
+            d = look(b, d, &path);
+            assert_eq!(text(&d), "1 one\ntwo\nTHREE of fix\n", "{locked}");
+            d.sync_journal(b).expect("sync");
+            drop(d);
+            // the editor is gone while git goes on to `HEAD`
+            if locked {
+                index(b, &sb, 1);
+                eitri::fs::remove_file(b, &lock).expect("git is done with it");
+            }
+            head(b, &sb, "fix");
+            let d = open(b, &sb, &path);
+            assert_eq!(text(&d), mine, "{locked}");
+            let Conflict::BranchChanged { hash, head } = why(&d) else {
+                panic!("{locked}: {:?}", d.state());
+            };
+            assert_eq!(hash, Some(skra::content_hash(fix.as_bytes())));
+            let branch = head.and_then(|h| h.branch);
+            assert_eq!(branch.as_deref(), Some("refs/heads/fix"));
+            // and once more: the journal says it now
+            let d = crash(b, &sb, d, &path);
+            assert_eq!(text(&d), mine, "{locked}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
 fn a_file_that_is_the_same_on_both_branches_asks_nothing() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();

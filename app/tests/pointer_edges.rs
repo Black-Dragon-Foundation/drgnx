@@ -247,6 +247,12 @@ impl Rig<'_> {
             .unwrap_or_else(|| panic!("{:?}: no thumb", self.case))
     }
 
+    /// The lines that one notch moves, by the setting.
+    fn per_notch(&self) -> i32 {
+        let lines: i64 = self.app.settings().get("ui.scroll.wheel-lines").unwrap();
+        i32::try_from(lines).unwrap()
+    }
+
     /// A press on any px of the painted thumb, a move sideways and the release keep the top line, at random lines of a
     /// file of LINES lines, also when the press is made again. What moved.
     fn sideways(&mut self, lines: u32) -> Vec<String> {
@@ -255,7 +261,7 @@ impl Rig<'_> {
         let mut moved = Vec::new();
         for _ in 0..4 {
             self.wheel(mid, -100_000);
-            let notches = 1 + self.dice.roll(lines / 3 - 30) as i32;
+            let notches = 1 + self.dice.roll(lines - 90) as i32 / self.per_notch();
             self.wheel(mid, notches);
             let thumb = self.painted_thumb(view);
             for _ in 0..3 {
@@ -291,7 +297,8 @@ impl Rig<'_> {
         let (right, strip) = (view.x + view.w, self.px(12.0));
         for edge in 0..6 {
             self.top();
-            let notches = 200 + self.dice.roll(200) as i32;
+            // 600 to 1200 lines down: the thumb is clear of both ends
+            let notches = 3 * (200 + self.dice.roll(200) as i32) / self.per_notch();
             self.wheel(mid, notches);
             let thumb = self.painted_thumb(view);
             let (x, held) = match edge {

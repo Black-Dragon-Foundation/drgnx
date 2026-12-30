@@ -327,16 +327,22 @@ root at once. It tells the editors with the `debug-breakpoints` event: the file'
 
 ## The `debug/*` methods
 
-`debug/wire.rs` serves them (runstav `methods::debug`, the user class) and keeps, in memory for the hub's life, the
-roots `debug/trust` called trusted and each root's last started configuration.
+`debug/wire.rs` serves them (runstav `methods::debug`, the user class) and keeps, in memory for the hub's life, each
+root's last started configuration.
+
+Trust is not kept by the debugger. A root is trusted when it is inside a folder of the list of `drgnx trust`
+(`<state>/trusted-folders.toml`, its one writer `fylgja::trust`; [agents](../guide/agents.md), "Trusted folders"), and
+the handlers ask the hub ([`Host::trusted`](../../crates/hub/skyggna/src/host.rs)) at each call. Only the user changes
+the list: the hub refuses `agents/trust-folder` to every other connection. When the user takes trust back, the hub
+stops the sessions of the folders that are no longer trusted.
 
 - `debug/configs {root, file?, language?, user?, adapters?}` → `{configs: [{id, name, source, type, request,
   needs_trust}], last?, error?}`: launch.json's (`launch:N`, in the picker's order, `hidden` ones left out), the user's
   own configurations from the setting `debug.configurations`, which the editor sends (`user:N`), and the adapter table's
   defaults for the language (`default:N`). A launch.json that does not parse comes back as `error {path, line, col,
   message}`.
-- `debug/start {root, config, file?, line?, col?, selection?, language?, inputs?, user?, adapters?}`: a root never told
-  trusted answers `{needs: "trust"}` and runs nothing. Then the configuration's `${input:…}` and
+- `debug/start {root, config, file?, line?, col?, selection?, language?, inputs?, user?, adapters?}`: a root that is
+  not trusted answers `{needs: "trust"}` and runs nothing. Then the configuration's `${input:…}` and
   `${command:pickProcess}` that `inputs` (`[{id, value}]`) does not answer come back as `{needs: [{input: {id, kind,
   description, default, options, password}} | "pickProcess"]}`; a `pickString` answer outside its options is
   `invalid-params` at `inputs`. With every answer: the platform section, the variables, the type's adapter (the user's
@@ -345,8 +351,7 @@ roots `debug/trust` called trusted and each root's last started configuration.
 - `debug/control {session, thread?, op, granularity?}` (`continue`, `pause`, `next`, `step-in`, `step-out`, `restart`,
   `stop`, `stop-and-kill`, `disconnect`; `granularity: "instruction"` steps `next`, `step-in` and `step-out` one
   instruction, for the disassembly view, and a recorded run keeps it as `next-i`, `in-i`, `out-i` for its forks),
-  `debug/select {session, thread?, frame}`, and `debug/trust {root, trusted}`, whose
-  revocation stops the root's sessions.
+  and `debug/select {session, thread?, frame}`.
 - `debug/source {session, ref}`: the adapter's `source` request for a frame with no file, answered `{text, mime?}`.
 - `debug/breakpoint-locations {session, path, line}`: the adapter's `breakpointLocations` for the line, answered
   `{locations: [{line, column, end_line?, end_column?}]}` with columns turned back into characters from the file's
@@ -411,10 +416,10 @@ This page describes the hub's side only.
 - Start: `debug/configs` for the project root with the file's language gives the launch.json configurations and the
   adapters of the table (`-` in a key becomes `_`, lists become arrays); the client offers the root's last start first
   and marks untrusted rows. A launch.json that does not read is reported with its line and column. `debug/start` answers
-  a session; `needs: "trust"` asks once, then `debug/trust`; inputs (`pickString`, `promptString`, a password,
+  a session; `needs: "trust"` names the command `drgnx trust add PATH`; inputs (`pickString`, `promptString`, a password,
   `pickProcess`) are asked by the client and sent back as `inputs`.
-- Trust: before each call a trusted root is told to the hub (`debug/trust`, which keeps it in memory only); every
-  change of trust goes to the hub, and taking trust back stops the folder's sessions.
+- Trust: the client tells the hub nothing. The user trusts a folder with `drgnx trust add PATH`, and takes the trust
+  back with `drgnx trust remove PATH`, which also stops the folder's sessions.
 - `debug/install` installs a built-in adapter that has an `install` entry in the table; the answer or the error is shown
   to the user.
 

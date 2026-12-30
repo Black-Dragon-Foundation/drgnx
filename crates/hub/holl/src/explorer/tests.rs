@@ -166,6 +166,54 @@ fn status(files: &[(&str, Mark)]) -> marks::Status {
     }
 }
 
+proptest::proptest! {
+    /// No folder whose listing would show another mark is left untold: over any two statuses, when [`marks::mark`]
+    /// gives an entry of the folder another mark, [`marks::shows_other`] says so.
+    #[test]
+    fn a_folder_that_shows_something_else_is_found(
+        before in statuses(),
+        after in statuses(),
+    ) {
+        let changed = marks::changed(&before, &after);
+        for rel in ["", "a", "a/a", "b"] {
+            let listed = |st: &marks::Status| {
+                let mut entries: Vec<ListEntry> = ["a", "b", "c"]
+                    .iter()
+                    .flat_map(|n| [true, false].map(|folder| ListEntry {
+                        name: (*n).to_owned(),
+                        folder,
+                        git: None,
+                    }))
+                    .collect();
+                let repo = Path::new("/no-such-repository");
+                mark(&mut entries, &repo.join(rel), repo, st);
+                entries.into_iter().map(|e| e.git).collect::<Vec<_>>()
+            };
+            if listed(&before) != listed(&after) {
+                proptest::prop_assert!(marks::shows_other(&before, &after, &changed, rel), "{rel:?}");
+            }
+        }
+    }
+}
+
+/// Statuses over a few names, three folders deep.
+fn statuses() -> impl proptest::strategy::Strategy<Value = marks::Status> {
+    use proptest::strategy::Strategy;
+    let mark = proptest::sample::select(vec![
+        Mark::Modified,
+        Mark::Added,
+        Mark::Deleted,
+        Mark::Ignored,
+        Mark::Untracked,
+    ]);
+    proptest::collection::btree_map("[abc](/[abc]){0,2}", mark, 0..6).prop_map(|marks| {
+        marks::Status {
+            marks,
+            ..Default::default()
+        }
+    })
+}
+
 fn marked(a: &ListAnswer) -> Vec<(String, Option<Mark>)> {
     a.entries.iter().map(|e| (e.name.clone(), e.git)).collect()
 }

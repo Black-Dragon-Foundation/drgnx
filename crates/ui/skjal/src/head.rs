@@ -3,9 +3,9 @@
 //! on the UI thread.
 
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
-use skra::Head;
+use skra::{GitAtWork, Head};
 
 /// How often a file is read again when `HEAD` moved under the read. Each move is an event too, so a later look follows.
 const READS: usize = 3;
@@ -49,6 +49,33 @@ impl Git {
             index: index.map(|m| m.len()).zip(written),
             works: eitri::fs::present(b, git.join("index.lock")),
             by_git: of_file.zip(written).is_some_and(|(f, i)| f <= i),
+        }
+    }
+
+    /// What a restart needs of this look to say [`Git::wrote`] again; none when it says no.
+    pub(crate) fn at_work(&self) -> Option<GitAtWork> {
+        let index = self.index.filter(|_| self.by_git).and_then(|(len, time)| {
+            let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+            Some((len, since.as_secs(), since.subsec_nanos()))
+        });
+        (self.works || index.is_some()).then_some(GitAtWork {
+            works: self.works,
+            index,
+        })
+    }
+
+    /// The look that `seen` was made from ([`Git::at_work`]).
+    pub(crate) fn of_at_work(seen: GitAtWork) -> Git {
+        let index = seen.index.and_then(|(len, secs, nanos)| {
+            let time =
+                SystemTime::UNIX_EPOCH.checked_add(Duration::new(secs, nanos % 1_000_000_000))?;
+            Some((len, time))
+        });
+        Git {
+            head: None,
+            index,
+            works: seen.works,
+            by_git: index.is_some(),
         }
     }
 

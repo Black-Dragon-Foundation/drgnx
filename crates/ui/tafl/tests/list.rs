@@ -39,6 +39,49 @@ fn count() -> Rc<Cell<u64>> {
     Rc::new(Cell::new(0))
 }
 
+/// A formula that reads a long list looks up each of its reads a few times at the most: at its first run, when a row
+/// comes at the front, and when every row is another one. A scan of the reads for each read would cost their square.
+#[test]
+fn a_formula_over_a_long_list_does_not_scan_its_reads() {
+    const ROWS: u64 = 2_000;
+    let (_sb, mut e) = common::engine();
+    let s = e.slab(common::key("files", &[]));
+    let l = e.list::<Item>();
+    let objs = fill(&mut e, l, ROWS, |i| i);
+    let ranks = e.formula(s, Stage::Formula, move |r| {
+        let n = l.len(r);
+        l.window(r, 0..n)
+            .iter()
+            .map(|o| o.get(r).rank)
+            .collect::<Vec<_>>()
+    });
+    let cost = |e: &mut Engine, rows: usize| {
+        let before = e.stats().read_compares;
+        assert_eq!(e.pull(ranks).len(), rows);
+        e.stats().read_compares - before
+    };
+    let rows = ROWS as usize;
+    assert!(cost(&mut e, rows) <= 8 * ROWS, "the first run scans");
+    fill(&mut e, l, 1, |_| 7);
+    assert!(
+        cost(&mut e, rows + 1) <= 8 * ROWS,
+        "a row at the front scans"
+    );
+    let gone: Vec<_> = objs.iter().map(|o| o.key()).collect();
+    e.write(Origin::Model, |w| {
+        l.splice(w, Splice::Remove { keys: gone })
+    });
+    let new = fill(&mut e, l, ROWS, |i| i);
+    assert!(cost(&mut e, rows + 1) <= 8 * ROWS, "other rows scan");
+    // the edges are those of the last run: a row that left marks nothing, and a row that is there does
+    let marks = e.stats().marks;
+    e.write(Origin::Model, |w| objs[0].update(w, |m| m.rank = 99));
+    assert_eq!(e.stats().marks, marks, "a row that left still marks");
+    e.write(Origin::Model, |w| new[5].update(w, |m| m.rank = 99));
+    assert!(e.stats().marks > marks, "a row that is there marks nothing");
+    assert!(e.pull(ranks).contains(&99));
+}
+
 /// One upstream insert becomes one downstream insert, with one predicate call: no full re-filter.
 #[test]
 fn filter_turns_a_splice_into_a_splice() {
