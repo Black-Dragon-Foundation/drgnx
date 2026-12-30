@@ -198,7 +198,7 @@ fn drawn(rows: &[Row], key: impl Fn(&str) -> String) -> Vec<MenuRow> {
         on: r.on,
         sign: r.sign.as_ref().map(|(sign, number)| {
             let colour = crate::agents::identity(sign, *number);
-            (sign.clone(), colour)
+            (crate::agents::mark(sign, *number), colour)
         }),
     });
     rows.collect()
@@ -281,8 +281,8 @@ impl App {
     pub(crate) fn menu_by_keys(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
         self.close_menu(Why::Replaced);
         let none = || villa::Error::invalid("What has the keys has no menu.");
-        let (on, at) = self.thing_with_keys(os).ok_or_else(none)?;
-        Ok(self.open_menu(b, os, Found { on, ring: None }, at))
+        let (found, at) = self.thing_with_keys(os).ok_or_else(none)?;
+        Ok(self.open_menu(b, os, found, at))
     }
 
     /// The menu of FOUND opens at AT over window OS.

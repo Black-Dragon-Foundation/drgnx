@@ -751,7 +751,7 @@ impl App {
         if f.text {
             rows.push(row("clipboard.paste", "Paste"));
             rows.push(row("clipboard.paste-stay", "Paste and stay"));
-            let none = (!f.replaces).then_some("Nothing was pasted directly before");
+            let none = (!f.replaces).then_some("There is no paste to replace.");
             rows.push(row("clipboard.replace", "Replace").off(none));
             rows.push(row("clipboard.copy", "Copy").part());
         }

@@ -18,6 +18,7 @@ use super::made::{open_typed, ready, to_first_group};
 use super::{WINDOW, colour, coloured};
 use crate::frame::App;
 use crate::history::source::Held;
+use crate::menus::Ask;
 use crate::project::Project;
 
 const YOU: WriterId = WriterId([1; 16]);
@@ -368,7 +369,7 @@ pub(super) fn draw(
     settle(b, app, theme)?;
     // the row that the scene is about, counted from the newest one
     let down = match scene {
-        "back" | "tile" | "more" | "compare" | "again" | "secret" | "deleted" => 1,
+        "back" | "tile" | "more" | "compare" | "again" | "secret" | "deleted" | "menu" => 1,
         "out" => 5,
         "gap" | "undone" => 6,
         _ => 0,
@@ -407,6 +408,9 @@ pub(super) fn draw(
         docs.goto_line(&mut app.engine, view, line.unwrap_or(0), before.len());
         docs.type_text(b, &mut app.engine, view, "0", false)?;
         settle(b, app, theme)?;
+    }
+    if scene == "menu" {
+        app.run_menu(b, WINDOW, Ask::Keys);
     }
     if let Some(parses) = parses {
         coloured(b, app, theme, &parses)?;

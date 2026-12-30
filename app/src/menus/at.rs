@@ -23,9 +23,9 @@ const MORE: &str = "explorer-more";
 const CRUMB: &str = "crumb:";
 
 /// A thing that has a menu.
-pub(super) struct Found {
+pub(crate) struct Found {
     pub on: Target,
-    /// The block that is drawn as the thing whose menu is open, when nothing else shows it.
+    /// The block that is drawn as the thing whose menu is open: its row, or its tab. It looks the same for each menu.
     pub ring: Option<BlockId>,
 }
 
@@ -43,7 +43,6 @@ impl App {
         }
         let docs = self.docs.docs();
         let blocks = docs.hit(os, at)?.blocks;
-        let acts = docs.acts_at(os, at);
         let mut found = self.thing_in(os, &blocks);
         if found.is_none()
             && let Some((view, under)) =
@@ -77,20 +76,37 @@ impl App {
                 let (tab, step) = (*tab, step.clone());
                 self.choose_step(tab, &step);
             }
-            // the whole tab, also when its close button was clicked
-            Target::Tab(_) => {
-                let docs = self.docs.docs();
-                let acts = |b: &&BlockId| docs.press_of(&[**b]).is_some();
-                found.ring = blocks.iter().rev().find(acts).copied();
-            }
-            Target::File(_) | Target::Folder(_) => found.ring = acts,
             _ => {}
         }
+        found.ring = self.ring_of(&found.on, &blocks);
         Some(found)
     }
 
+    /// The block of BLOCKS, the innermost first, that is drawn as ON while its menu is open. A part of the window that is no
+    /// row and no tab has none.
+    fn ring_of(&self, on: &Target, blocks: &[BlockId]) -> Option<BlockId> {
+        let docs = self.docs.docs();
+        match on {
+            // the whole tab, also when its close button was clicked
+            Target::Tab(_) => {
+                let acts = |b: &&BlockId| docs.press_of(&[**b]).is_some();
+                blocks.iter().rev().find(acts).copied()
+            }
+            Target::Agent(_)
+            | Target::Kept(_)
+            | Target::Piece(..)
+            | Target::Step(..)
+            | Target::File(_)
+            | Target::Folder(_) => {
+                let item = |b: &&BlockId| docs.kind(**b) == Some("item");
+                blocks.iter().find(item).copied()
+            }
+            _ => None,
+        }
+    }
+
     /// The thing that has the keys of window OS, and where its menu stands.
-    pub(crate) fn thing_with_keys(&mut self, os: u64) -> Option<(Target, At)> {
+    pub(crate) fn thing_with_keys(&mut self, os: u64) -> Option<(Found, At)> {
         // the question over the agents is answered first
         if self.covered(os) || (self.agents_ask_over(os) && self.agents_have_keys(os)) {
             return None;
@@ -100,8 +116,11 @@ impl App {
         let rect = |b: Option<BlockId>| b.and_then(|b| docs.placed(b)).map(|p| p.rect);
         let focused = docs.focused(os);
         let own = rect(focused).unwrap_or(nowhere);
+        let of_row = |on: Target, row: Option<BlockId>, rect: Option<LpRect>| {
+            Some((Found { on, ring: row }, At::Row(rect.unwrap_or(own))))
+        };
         if let Some((agent, row)) = self.agent_with_keys(os) {
-            return Some((Target::Agent(agent), At::Row(rect(row).unwrap_or(own))));
+            return of_row(Target::Agent(agent), row, rect(row));
         }
         if let Some(view) = docs.keys_view(os) {
             let caret = focused.and_then(|b| docs.caret(b));
@@ -109,27 +128,25 @@ impl App {
             let seen = self.docs.documents().cursor_row(view);
             let row = seen.map(|(text, row)| row.unwrap_or(LpRect { h: Lp(0.0), ..text }));
             let at = caret.or(row).unwrap_or(own);
-            return Some((Target::Text(view, n), At::Thing(at)));
+            return Some((quiet(Target::Text(view, n)), At::Thing(at)));
         }
         if let Some((session, row)) = self.kept_with_keys(os) {
             let docs = self.docs.docs();
-            let row = row.and_then(|b| docs.placed(b)).map(|p| p.rect);
-            return Some((Target::Kept(session), At::Row(row.unwrap_or(own))));
+            let at = row.and_then(|b| docs.placed(b)).map(|p| p.rect);
+            return of_row(Target::Kept(session), row, at);
         }
         if let Some((on, button)) = self.talk_with_keys(os) {
             let docs = self.docs.docs();
             let button = button.and_then(|b| docs.placed(b)).map(|p| p.rect);
-            return Some((on, At::Thing(button.unwrap_or(own))));
+            return Some((quiet(on), At::Thing(button.unwrap_or(own))));
         }
         let docs = self.docs.docs();
         let rect = |b: Option<BlockId>| b.and_then(|b| docs.placed(b)).map(|p| p.rect);
         if let Some((tab, piece, row)) = self.piece_with_keys(os) {
-            let at = At::Row(rect(row).unwrap_or(own));
-            return Some((Target::Piece(tab, piece), at));
+            return of_row(Target::Piece(tab, piece), row, rect(row));
         }
         if let Some((tab, step, row)) = self.step_with_keys(os) {
-            let at = At::Row(rect(row).unwrap_or(own));
-            return Some((Target::Step(tab, step), at));
+            return of_row(Target::Step(tab, step), row, rect(row));
         }
         let focused = focused?;
         // the selected row of the Explorer, when its list has the keys
@@ -138,12 +155,13 @@ impl App {
         let docs = self.docs.docs();
         let row = picked.and_then(|o| Some((o, docs.item_block(focused, o.key())?)));
         if let Some((o, row)) = row {
-            let at = docs.placed(row).map_or(own, |p| p.rect);
-            return Some((self.explorer_thing(o)?, At::Row(at)));
+            let at = docs.placed(row).map(|p| p.rect);
+            return of_row(self.explorer_thing(o)?, Some(row), at);
         }
         let blocks = docs.above(focused);
-        let found = self.thing_in(os, &blocks)?;
-        Some((found.on, At::Thing(own)))
+        let mut found = self.thing_in(os, &blocks)?;
+        found.ring = self.ring_of(&found.on, &blocks);
+        Some((found, At::Thing(own)))
     }
 
     /// What one of BLOCKS, the innermost first, stands for in window OS.

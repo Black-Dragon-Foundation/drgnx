@@ -245,7 +245,12 @@ which one thing runs).
 The scenes of a conversation are in `app/src/scene/agents_talk.rs`: `talk`, `newer` (an old part, with text that came),
 `talkask` and `talktwo` (one and two questions), `failed`, `talkaway` (the hub is away), `past` (ended), `early` (an earlier
 page is on its way), `back` (a private file and a step back), `inside` (opened steps), `unread` (it cannot be read),
-`talkmenu`, `talkthin` (the narrowest dock), `tab`, `tabask` and `marked` (selected text).
+`talkmenu`, `talkthin` (the narrowest dock), `tab`, `tabask`, `tabpast` (a tab whose agent has ended, as it comes back at a start)
+and `marked` (selected text).
+
+**The sign.** `agents::mark` makes the letters of the disc from the sign and the number of an agent, and `agents::identity` its
+colour. The list, the head of a conversation, the form, the earlier conversations and the menus use both. There are six colours, so
+two agents can have one; the number tells them apart.
 
 The scenes of the form and of the earlier conversations are in `app/src/scene/agents_new.rs`: `new`, `newmissing` (the agent is not
 installed), `newfailed` (the start failed), `newpick` (the list of agents), `earlier`, `earliermenu`, `earlierone` and

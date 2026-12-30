@@ -585,6 +585,31 @@ fn esc_closes_the_drawer_and_gives_the_keys_back(b) {
     common::click(&mut t.app, b, 1, (100.0, 400.0));
     t.turn();
     assert_eq!(words(&t.app, 1), Vec::<String>::new());
+    // and the button at its head, which stands beside the other two
+    t.press(1, "agent.focus");
+    t.turn();
+    let (more, close) = (place(&t.app, 1, "What you can do here"), place(&t.app, 1, "Close the agents"));
+    assert!(close.0 > more.0 && (close.1 - more.1).abs() < 1.0, "{more:?} {close:?}");
+    t.click(1, "Close the agents");
+    t.turn();
+    assert!(!t.app.agents_have_keys(1));
+    assert_eq!(words(&t.app, 1), Vec::<String>::new());
+    t
+}
+
+// Proves: the sign of an agent has its number, in the list and in its conversation; the first one of a program has none. A
+// panel in the dock has no button that closes a drawer.
+fn the_sign_of_an_agent_has_its_number(b) {
+    let second = agent("c", "Claude 2", &json!({"number": 2}));
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({})), second]);
+    t.says("2 running");
+    assert!(says(&t.app, 1, "C") && says(&t.app, 1, "C2"), "{:?}", words(&t.app, 1));
+    assert!(!says(&t.app, 1, "Close the agents"));
+    t.click(1, "Claude 2");
+    t.press(1, "agent.open");
+    t.until("its conversation", |app| app.agents_reads(1));
+    t.turn();
+    assert!(says(&t.app, 1, "C2") && !says(&t.app, 1, "C"), "{:?}", words(&t.app, 1));
     t
 }
 

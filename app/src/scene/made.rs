@@ -109,8 +109,14 @@ fn title(app: &mut App, name: &str) -> villa::Result<()> {
     app.open_tab(super::WINDOW, &file, smidja::How::Pin)?;
     app.made_branch("feature/a-title-row-that-moves-the-window", 2, 1);
     app.made_counts(3, 12);
-    app.intent(super::WINDOW, |d, _| Ok(d.set_attention(1, Vec::new())))
-        .map_err(|r| villa::Error::refused(r.to_string()))?;
+    if name.starts_with("title-both") {
+        // both chips, each from the rows of the agents
+        let rows = super::agents::answer("need")?;
+        app.hold_made_agents(root_of(name), rows, super::agents::NOW, false);
+    } else {
+        app.intent(super::WINDOW, |d, _| Ok(d.set_attention(1, Vec::new())))
+            .map_err(|r| villa::Error::refused(r.to_string()))?;
+    }
     if name.starts_with("title-two") {
         app.add_window(2, super::SIZE, 120);
     }

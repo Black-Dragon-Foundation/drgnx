@@ -76,6 +76,8 @@ struct Stamp {
     away: bool,
     after: usize,
     shown: bool,
+    /// It shows in the drawer of a narrow window.
+    drawer: bool,
     ask_keys: bool,
 }
 
@@ -418,6 +420,7 @@ fn blank_page() -> Page {
         low: false,
         badge: String::new(),
         shown: false,
+        drawer: false,
     }
 }
 
@@ -690,6 +693,7 @@ impl App {
             away,
             after,
             shown: self.agents_shown(os),
+            drawer: self.docs.drawer_root(os).is_some(),
             ask_keys: self.agents_in_card(os),
         };
         if !v.dirty && v.stamp.as_ref() == Some(&stamp) {
@@ -839,6 +843,7 @@ impl App {
         let mut page = Page {
             side: Keep(v.side),
             shown: now.shown,
+            drawer: now.drawer,
             badge: if needs == 0 || now.away {
                 String::new()
             } else {

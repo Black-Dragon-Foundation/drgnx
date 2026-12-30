@@ -2,6 +2,7 @@
 //! user because drgnx stopped two times at its start (docs/develop/restore.md, "The safe start").
 
 use kvardi::Lp;
+use mynd::Ink;
 use mynd::kit::size;
 use serde_json::json;
 use skra::places::Place;
@@ -56,25 +57,28 @@ pub(crate) fn line_of(place: &Place) -> u32 {
     cursor.unwrap_or(place.top.line).saturating_add(1)
 }
 
-pub(crate) fn not_there(line: u32, path: &str) -> String {
-    format!(
-        "You were at line {line} of {path}. If the file comes back, it opens here at the same place."
-    )
-}
-
-pub(crate) fn no_right(line: u32) -> String {
-    format!("The file is there, but you have no right to read it. You were at line {line}.")
+/// What a [`Page`] says of its file.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub(crate) struct Of {
+    pub(crate) name: String,
+    /// The path as its project has it.
+    pub(crate) path: String,
+    pub(crate) line: u32,
 }
 
 impl Page {
-    /// The page of the file NAME, with SENTENCE of [`not_there`] or [`no_right`]; its buttons act on the tab's place TAB.
-    pub(crate) fn draw(self, ui: &mut mynd::Ui, name: &str, sentence: &str, tab: tafl::AnyObj) {
+    /// The page of the file OF; its buttons act on the tab's place TAB.
+    pub(crate) fn draw(self, ui: &mut mynd::Ui, of: &Of, tab: tafl::AnyObj) {
+        let (name, line) = (&of.name, of.line);
+        let plain = |words: &str| (Ink::Plain, words.to_owned());
         let (title, words, buttons) = match self {
             Page::Held => (
                 format!("{name} is not open yet"),
-                "drgnx stopped two times while it opened your files. One of these files may be the cause, so drgnx reads \
-                 each one only when you open it. \u{201c}Open all as before\u{201d} can make drgnx stop again."
-                    .to_owned(),
+                vec![plain(
+                    "drgnx stopped two times while it opened your files. One of these files may be the cause, so \
+                     drgnx reads each one only when you open it. \u{201c}Open all as before\u{201d} can make drgnx \
+                     stop again.",
+                )],
                 [
                     ("tab.open-held", format!("Open {name}")),
                     ("places.open-all", "Open all as before".to_owned()),
@@ -82,7 +86,11 @@ impl Page {
             ),
             Page::NotThere => (
                 "This file is not there now".to_owned(),
-                sentence.to_owned(),
+                vec![
+                    plain(&format!("You were at line {line} of ")),
+                    (Ink::Code, of.path.clone()),
+                    plain(". If the file comes back, it opens here at the same place."),
+                ],
                 [
                     ("file.find-moved", format!("Find {name}")),
                     ("file.stop-wait", "Close the tab".to_owned()),
@@ -90,7 +98,9 @@ impl Page {
             ),
             Page::NoRight => (
                 "drgnx cannot read this file".to_owned(),
-                sentence.to_owned(),
+                vec![plain(&format!(
+                    "The file is there, but you have no right to read it. You were at line {line}."
+                ))],
                 [
                     ("file.read-again", "Try again".to_owned()),
                     ("file.stop-wait", "Close the tab".to_owned()),
@@ -102,16 +112,11 @@ impl Page {
             Page::NotThere | Page::NoRight => "file",
         };
         ui.row(move |ui| {
-            ui.empty_state(
-                icon,
-                &title,
-                move |_| words.clone(),
-                move |ui| {
-                    let [(first, open), (second, other)] = &buttons;
-                    ui.button_any(first, Some(tab)).words(open);
-                    ui.button_any(second, Some(tab)).words(other).quiet();
-                },
-            )
+            ui.empty_state_rich(icon, &title, &words, move |ui| {
+                let [(first, open), (second, other)] = &buttons;
+                ui.button_any(first, Some(tab)).words(open);
+                ui.button_any(second, Some(tab)).words(other).quiet();
+            })
             .pad(mynd::Pad {
                 left: 0.0,
                 top: TOP,

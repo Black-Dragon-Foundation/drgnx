@@ -46,6 +46,9 @@ project…"). The letters that were found are marked.
 
 `>` at the start finds commands only, and `Backspace` in the empty field finds files again. `:42` goes to line 42.
 
+A command has one name in the card, in its groups and in the menus. It is found by its longer name too: "open history" finds
+"Show history". Its group stands after its name.
+
 Each row shows the keys of its command when it has some. The card has the commands for you; those for agents are not in it.
 
 A command that needs a file (it has a required `path`) closes the card and lights every file you can see; click the file

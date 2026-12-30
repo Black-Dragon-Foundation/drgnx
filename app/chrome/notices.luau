@@ -18,7 +18,7 @@ local function icon_of(level)
 end
 
 ui.present("NoticeRow", function(ui, n)
-  ui.card({ level = "overlay", round = "r-card", width = 340, pad = { x = 12, y = 10 }, role = "alert",
+  ui.card({ level = "overlay", round = "r-card", width = 380, pad = { x = 12, y = 10 }, role = "alert",
             label = "Notice" }, function(ui)
     ui.row({ gap = 10 }, function(ui)
       ui.switch(function() return n.level end, function(ui, level)

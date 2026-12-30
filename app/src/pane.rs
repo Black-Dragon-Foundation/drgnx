@@ -42,7 +42,8 @@ use crate::frame::{App, Changed};
 use crate::inbox::Post;
 use crate::link::Msg;
 use crate::looks::Ends;
-use crate::restore::page::Page;
+use crate::models::Keep;
+use crate::restore::page::{Of, Page};
 use crate::unsaved::is_unsaved;
 
 /// What a tab's place says when its tab is not a file.
@@ -78,8 +79,8 @@ tafl::model! {
         pub status: u64,
         pub round: u64,
         pub sentence: String,
-        /// The name of the file that a page of [`crate::restore::page`] is of; else empty.
-        pub name: String,
+        /// The file that a page of [`crate::restore::page`] is of.
+        pub of: Keep<Of>,
     }
 }
 
@@ -820,11 +821,8 @@ fn place(
                 _ => Page::NoRight,
             };
             ui.switch(
-                move |r| {
-                    let s = model.get(r);
-                    (s.name, s.sentence)
-                },
-                move |ui, (name, sentence)| page.draw(ui, name, sentence, model.erase()),
+                move |r| model.of(r).0,
+                move |ui, of| page.draw(ui, of, model.erase()),
             );
         }
         (LOADING, _) => waiting(ui, model),
@@ -1141,6 +1139,14 @@ impl App {
         if let Some(file) = self.panes.files.get_mut(&path) {
             file.refused = Some(kind);
         }
+    }
+
+    /// Tab TAB of window OS does not say yet that its file is still read: for a picture.
+    pub(crate) fn hold_made_quiet(&mut self, os: u64, tab: TabId) {
+        if let Some(t) = self.panes.tabs.get_mut(&tab.0) {
+            t.quiet = Some((os, u64::MAX));
+        }
+        self.show_tab(tab.0);
     }
 
     /// [`App::hold_made`] for a file that is still read.
@@ -1815,7 +1821,7 @@ impl App {
                                 status: LOADING,
                                 round: 0,
                                 sentence: String::new(),
-                                name: String::new(),
+                                of: Keep(Of::default()),
                             })
                         });
                         (model, compare::Rows::new(&mut self.engine))
@@ -1909,7 +1915,7 @@ impl App {
                 s.status = LOADING;
                 s.round += 1;
                 s.sentence = String::new();
-                s.name = String::new();
+                s.of = Keep(Of::default());
             });
         });
     }
@@ -2216,7 +2222,7 @@ impl App {
             name.to_string_lossy().into_owned()
         };
         let file = path.as_ref().map(|p| self.panes.files.get(p));
-        let mut name = String::new();
+        let mut of = Of::default();
         // the text that the place is in is not there yet: only the first lines of a large file are
         let far = path.as_deref().is_some_and(|p| self.is_far(id, p));
         let (status, sentence) = match file {
@@ -2235,7 +2241,7 @@ impl App {
                     ..
                 }),
             ) if self.restore.is_held(id) => {
-                name = path.as_deref().map(named).unwrap_or_default();
+                of.name = path.as_deref().map(named).unwrap_or_default();
                 (HELD, String::new())
             }
             Some(file) if far || file.is_none_or(|f| matches!(f.shows, Shows::Nothing)) => {
@@ -2256,14 +2262,19 @@ impl App {
                     let rel = self.root_at(os).and_then(|root| p.strip_prefix(root).ok());
                     rel.unwrap_or(p).to_string_lossy().into_owned()
                 };
-                let shown = match (refused, line, path.as_deref()) {
-                    (Some(villa::Kind::NotFound), Some(line), Some(p)) => {
-                        name = named(p);
-                        (NOT_THERE, crate::restore::page::not_there(line, &short(p)))
-                    }
-                    (Some(villa::Kind::Refused), Some(line), Some(p)) => {
-                        name = named(p);
-                        (NO_RIGHT, crate::restore::page::no_right(line))
+                let page = match refused {
+                    Some(villa::Kind::NotFound) => Some(NOT_THERE),
+                    Some(villa::Kind::Refused) => Some(NO_RIGHT),
+                    _ => None,
+                };
+                let shown = match (page, line, path.as_deref()) {
+                    (Some(page), Some(line), Some(p)) => {
+                        of = Of {
+                            name: named(p),
+                            path: short(p),
+                            line,
+                        };
+                        (page, String::new())
                     }
                     _ => (FAILED, why.clone()),
                 };
@@ -2297,10 +2308,10 @@ impl App {
         };
         self.engine.write(Origin::Model, |w| {
             model.update(w, |s| {
-                if s.status != status || s.sentence != sentence || s.name != name {
+                if s.status != status || s.sentence != sentence || s.of.0 != of {
                     s.status = status;
                     s.sentence = sentence;
-                    s.name = name;
+                    s.of = Keep(of);
                     s.round += 1;
                 }
             });

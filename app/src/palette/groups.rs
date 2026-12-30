@@ -141,6 +141,21 @@ impl Now {
     }
 }
 
+/// What a found row says of the command ID that is in no group: the name of the group of what it works on. Empty: it works
+/// on the card, a menu or a question.
+fn of_family(id: &str) -> &'static str {
+    let menu = match id.split('.').next().unwrap_or_default() {
+        "file" | "history" => Menu::File,
+        "edit" => Menu::Edit,
+        "cursor" | "select" => Menu::Selection,
+        "view" | "fold" | "explorer" | "clipboard" => Menu::View,
+        "agent" => Menu::Agents,
+        "index" | "pack" => Menu::Help,
+        _ => return "",
+    };
+    menu.title()
+}
+
 fn note(words: &str) -> (Row, Does) {
     let row = Row {
         words: words.to_owned(),
@@ -520,33 +535,29 @@ impl App {
         (row, Does::Command(c.id.clone()))
     }
 
-    /// The commands that TEXT finds, the best first; each with whether it stands before the files.
+    /// The commands that TEXT finds, the best first; each with whether it stands before the files. A row has the name that
+    /// the groups and the menus have for its command, also when only its title in the registry has the text.
     fn card_found_commands(&mut self, now: &Now, text: &str) -> Vec<(Fit, bool, (Row, Does))> {
         let all = self.card_commands();
         self.palette.work += all.len() as u64;
         let mut found = Vec::new();
         for c in &all {
             let (short, title) = (fit(&c.short, text), fit(&c.title, text));
-            let by_title = match (&short, &title) {
-                (Some(short), Some(title)) => title.0 < short.0,
-                (short, _) => short.is_none(),
-            };
-            let Some((fit, marks)) = (if by_title { title } else { short }) else {
+            let fits = [&short, &title].into_iter().flatten().map(|(fit, _)| *fit);
+            let Some(best) = fits.min() else {
                 continue;
             };
-            found.push((fit, c, by_title, marks));
+            found.push((best, c, short.map(|(_, marks)| marks).unwrap_or_default()));
         }
         // they are by name already
         found.sort_by_key(|(fit, ..)| *fit);
         let long = text.chars().count() >= FIRST_FROM;
-        let rows = found.into_iter().map(|(fit, c, by_title, marks)| {
+        let rows = found.into_iter().map(|(fit, c, marks)| {
             let (mut row, does) = self.card_command(now, c);
-            if by_title {
-                row.words.clone_from(&c.title);
-            }
             row.marks = marks;
             if !row.off {
-                row.detail = c.menu.map_or_else(String::new, |m| m.title().to_owned());
+                let of = c.menu.map_or_else(|| of_family(&c.id), Menu::title);
+                of.clone_into(&mut row.detail);
             }
             (fit, c.first && long && fit <= Fit::Word, (row, does))
         });

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
-use mynd::ScrollBy;
+use mynd::{BoxFact, ScrollBy};
 use skra::pieces::How;
 use smidja::{Region, Vis};
 
@@ -19,6 +19,7 @@ use crate::history::source::Held;
 use crate::menus::Ask;
 use crate::palette::Mode;
 use crate::project::Project;
+use crate::restore::writer;
 
 const ROOT: &str = "/projects/drgnx";
 /// The project of the scene with the Agents drawer: a name that the title row cuts.
@@ -234,6 +235,36 @@ fn right_click(
     Ok(())
 }
 
+/// How far the page of the scene SCENE is below the group File in the groups of the card; none when it shows no group.
+fn group_at(scene: &str) -> Option<usize> {
+    let groups = [
+        "file",
+        "edit",
+        "selection",
+        "view",
+        "go",
+        "agents",
+        "window",
+        "help",
+        "all",
+    ];
+    groups.iter().position(|g| *g == scene)
+}
+
+/// The middle of the part of the window with the tag TAG.
+fn middle_of(app: &App, tag: &str) -> villa::Result<(f32, f32)> {
+    let place = app.place_of(WINDOW, tag);
+    let r = place.ok_or_else(|| villa::Error::internal(format!("The scene has no {tag}.")))?;
+    Ok((r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0))
+}
+
+/// The middle of the first of BOXES that IS says.
+fn middle(boxes: &[BoxFact], is: impl Fn(&BoxFact) -> bool) -> villa::Result<(f32, f32)> {
+    let r = boxes.iter().find(|x| is(x)).map(|x| x.rect);
+    let r = r.ok_or_else(|| villa::Error::internal("The scene has no part to click on."))?;
+    Ok((r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0))
+}
+
 /// The state of the scene NAME, up to its last frame.
 pub(super) fn draw(
     b: &saman::Blocking,
@@ -287,6 +318,38 @@ fn menu(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa
         "file" => right_click(b, app, theme, (140.0, 190.0), "Open")?,
         "folder" => right_click(b, app, theme, (140.0, 242.0), "New file here\u{2026}")?,
         "edge" => right_click(b, app, theme, (140.0, 384.0), "")?,
+        // the number of the line of the cursor
+        "lines" => right_click(b, app, theme, (285.0, 302.0), "")?,
+        "path" => {
+            let boxes = app.window_boxes(WINDOW);
+            // the part of the path, and not the folder of the Explorer
+            let at = middle(&boxes, |x| x.text == "src" && x.rect.x.0 > 260.0)?;
+            right_click(b, app, theme, at, "Copy path")?;
+        }
+        "project" => {
+            let at = middle_of(app, "title-name")?;
+            right_click(b, app, theme, at, "")?;
+        }
+        "status" => {
+            let at = middle_of(app, "position")?;
+            right_click(b, app, theme, at, "")?;
+        }
+        "notice" => {
+            app.notices
+                .post(writer::refused(Some(&skra::Trouble::DiskFull)));
+            app.sync_chrome();
+            show(b, app, theme)?;
+            let boxes = app.notice_boxes(WINDOW);
+            let at = middle(&boxes, |x| x.kind == "text" && !x.text.is_empty())?;
+            right_click(b, app, theme, at, "")?;
+        }
+        "field" => {
+            app.run_id(b, WINDOW, "explorer.filter", serde_json::Value::Null);
+            show(b, app, theme)?;
+            let boxes = app.window_boxes(WINDOW);
+            let at = middle(&boxes, |x| x.kind == "input")?;
+            right_click(b, app, theme, at, "")?;
+        }
         "tab" => {
             let ledger = Path::new(ROOT).join("src/ledger.rs");
             open(app, Path::new(ROOT), "src/reply.rs", false)?;
@@ -366,11 +429,12 @@ fn card(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa
         "typedfile" => (&["src/open.rs", "src/open_requests.rs"], "open"),
         _ => (&[], ""),
     };
+    let group = group_at(scene);
     match scene {
-        "file" | "edit" => {
+        _ if group.is_some() => {
             app.palette_file_menu(WINDOW);
             show(b, app, theme)?;
-            if scene == "edit" {
+            for _ in 0..group.unwrap_or(0) {
                 press(b, app, Named::Down);
             }
             press(b, app, Named::Right);
@@ -383,7 +447,7 @@ fn card(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa
         }
     }
     show(b, app, theme)?;
-    if matches!(scene, "file" | "edit" | "tiles") {
+    if group.is_some() || scene == "tiles" {
         return Ok(());
     }
     let files: Vec<PathBuf> = files.iter().map(|f| root.join(f)).collect();

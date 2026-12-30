@@ -46,10 +46,10 @@ pub const PARTS: [(&str, &str); 10] = [
 
 /// The width of the notices' stack (logical px), the room each toast takes with two lines of words, what a button adds to
 /// it, and the width that the words have in it.
-const TOAST_W: f32 = 340.0;
+const TOAST_W: f32 = 380.0;
 const TOAST_H: f32 = 84.0;
 const TOAST_BUTTON: f32 = 30.0;
-const TOAST_WORDS: f32 = 256.0;
+const TOAST_WORDS: f32 = 296.0;
 /// How far the stack stands from the lower and the right edge of the editor (the look's notice).
 const TOAST_EDGE: f32 = 16.0;
 /// The height of the status bar, and the room between the window's cards and its edge (`status_bar.luau`,

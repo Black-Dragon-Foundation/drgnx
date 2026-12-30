@@ -250,15 +250,17 @@ fn states(ui: &mut Ui) {
         ] {
             ui.dot(move |_| dot);
         }
-        for (sign, colour) in [
-            ("C", T::A1),
-            ("X", T::A2),
-            ("A", T::A3),
-            ("O", T::A4),
-            ("K", T::A5),
-            ("C2", T::A6),
+        for (sign, number) in [
+            ("C", 1),
+            ("X", 1),
+            ("A", 1),
+            ("O", 1),
+            ("K", 1),
+            ("C", 2),
+            ("X", 12),
         ] {
-            ui.disc(sign, colour);
+            let mark = crate::agents::mark(sign, number);
+            ui.disc(&mark, crate::agents::identity(sign, number));
         }
         ui.icon_button(mynd::Icon("bot"), "Agents, 3 need you", "kit.again")
             .width(kvardi::Lp(size::NARROW_BUTTON))

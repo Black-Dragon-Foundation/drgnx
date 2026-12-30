@@ -19,6 +19,13 @@ ui.present("Crumbs", function(ui, c)
         ui.text("›", { style = "small", colour = "subtle" })
         ui.text(function() return c.symbol end, { style = "small", colour = "muted" })
       end)
+      -- the text takes no edit: said here before the first key
+      ui.when(function() return c.fixed end, function(ui)
+        ui.row({ height = 20, center = true, pad = { x = 7 }, round = "r-chip", fill = "control", ring = "current",
+                 colour = "muted", role = "status" }, function(ui)
+          ui.text("Read only", { style = "small", colour = "muted" })
+        end)
+      end)
     end)
   end
   ui.when(function() return c.name ~= "" end, function(ui)

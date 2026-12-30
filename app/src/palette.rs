@@ -403,9 +403,9 @@ impl App {
         let open = self.palette.at == Some(os);
         // another list in an open card is about the same thing
         if !open {
-            let on = on.or_else(|| self.thing_with_keys(os).map(|(on, _)| on));
+            let on = on.or_else(|| self.thing_with_keys(os).map(|(found, _)| found.on));
             self.lay_over(os, LayerKind::Palette);
-            let on = on.or_else(|| self.thing_with_keys(os).map(|(on, _)| on));
+            let on = on.or_else(|| self.thing_with_keys(os).map(|(found, _)| found.on));
             self.palette.here = self.here_of(os, on);
         }
         let list = match mode {

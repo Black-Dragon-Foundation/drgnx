@@ -88,6 +88,8 @@ tafl::model! {
         pub path: String,
         pub name: String,
         pub symbol: String,
+        /// The text of the file takes no edit.
+        pub fixed: bool,
     }
 }
 

@@ -78,6 +78,15 @@ pub(crate) fn identity(sign: &str, number: u32) -> mot::Token {
     COLOURS[(first + number.max(1) as usize - 1) % COLOURS.len()]
 }
 
+/// The letters in the disc of the agent NUMBER of the program with the sign SIGN: the first one has the sign alone, each
+/// other one its number too. So two agents of one colour are never the same.
+pub(crate) fn mark(sign: &str, number: u32) -> String {
+    match number {
+        0 | 1 => sign.to_owned(),
+        n => format!("{sign}{n}"),
+    }
+}
+
 /// What the tasks of the panel tell the UI thread.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Told(Got);
@@ -308,6 +317,8 @@ impl App {
         let team = &mut self.team;
         (team.feed, team.clock, team.away) = (Some(feed), Some(now), away);
         team.lost = away.then_some(now);
+        // another feed can have the revision of the one before it
+        team.counted = None;
         team.settle(&before);
         team.revision += 1;
         self.sync_agents();

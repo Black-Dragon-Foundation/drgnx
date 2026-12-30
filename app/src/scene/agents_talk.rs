@@ -113,7 +113,7 @@ fn blocks(scene: &str, name: &str) -> Vec<Value> {
             ),
             edit(4, "src/gateway.rs", (42, 17), 0, "in_progress"),
         ],
-        ("past", _) => vec![
+        ("past" | "tabpast", _) => vec![
             you(1, "Which files read the setting?"),
             explored(2, 4, 0, 5),
             text(3, "Two files read it: `gateway.rs` and `lease.rs`."),
@@ -182,7 +182,7 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
             20,
             json!({ "life": { "state": "did-not-start", "why": "login expired" } }),
         ),
-        "past" => ended("Claude", 1_000, json!({ "why": "user-stop" })),
+        "past" | "tabpast" => ended("Claude", 1_000, json!({ "why": "user-stop" })),
         "back" => works("Claude", 1, "Reading example.env").map(|r| AgentRow {
             task: Some("read the settings".to_owned()),
             ..r
@@ -209,7 +209,7 @@ pub(super) fn hold(app: &mut App, scene: &str) -> villa::Result<()> {
         }))
         .map_err(wrong)?;
         let codex = name == "Codex";
-        let known = !matches!(scene, "past" | "failed" | "talkaway");
+        let known = !matches!(scene, "past" | "tabpast" | "failed" | "talkaway");
         let made = Made {
             talk,
             model: known.then_some(if codex { "GPT-5" } else { "Opus" }),
@@ -278,7 +278,7 @@ pub(super) fn draw(
     let id = rows?.first().map(|r| r.id.clone()).unwrap_or_default();
     show(b, app, theme)?;
     app.agents_command(WINDOW, "agent.focus", None)?;
-    if matches!(scene, "tab" | "tabask") {
+    if matches!(scene, "tab" | "tabask" | "tabpast") {
         let group = app.group_ids(WINDOW).first().copied();
         if let Some(group) = group {
             app.intent(WINDOW, |d, _| {
