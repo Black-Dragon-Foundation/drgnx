@@ -758,6 +758,9 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     }
     // before the owners below: the process of the search ends after them
     keep_services(&front, &socket, &hub_dir, kept.numbers(), &service_groups);
+    // the programs of the user's login shell, for a hub that no editor tells; nothing waits for the read
+    front.core.login_env.turn_on(&front.tree, &front.shell_env);
+    front.read_login_env();
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp

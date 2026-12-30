@@ -935,6 +935,20 @@ impl Gate {
         }
     }
 
+    /// CHAIN, when the hub knows each of its providers and can use none only because it holds no key; else nothing.
+    pub fn keyless(&self, chain: &[String]) -> Vec<String> {
+        let providers = read(&self.providers);
+        let keys = read(&self.keys);
+        let wants = |id: &String| {
+            let p = providers.get(id);
+            p.is_some_and(|p| p.needs_key() && keys.get(id).is_none())
+        };
+        match chain.iter().all(wants) {
+            true => chain.to_vec(),
+            false => Vec::new(),
+        }
+    }
+
     /// The server's hardening (`server::harden`): `Ok` lets keys in, an `Err` says why they are refused.
     pub fn set_hardened(&self, hardened: villa::Result<()>) {
         *lock(&self.keys_refused) = hardened.err().map(|e| e.message().to_owned());

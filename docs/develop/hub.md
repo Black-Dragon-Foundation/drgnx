@@ -361,7 +361,11 @@ it serves. No timer. Measured with 20,001 vectors (2026-12-25): 147 MiB at rest 
   and never a provider key (the start unsets every provider's key variable). Keys come over the
   socket instead (`gateway/keys`, below). Its `PATH` is the starting client's, until a client that read the user's
   login shell (at start and on a reload of the shell environment) finds `PATH`
-  changed and sends `env/set`. The front serves `env/set` itself (`stofn/src/shell_env.rs`): the variables
+  changed and sends `env/set`. The hub also reads the login shell itself (`holl/src/login_env.rs`,
+  `stofn::user_env::set_from_login`): when it starts, and again when `agents/profiles` is asked, in the background, as
+  `$SHELL -l -i` in the home folder. What it reads goes into the same overlay by the rules of `env/set`, so a hub that no
+  editor tells has the user's `PATH`. `agents/profiles` says that the first read is on its way (`reading`), or why the
+  last one gave nothing (`unread`). The front serves `env/set` itself (`stofn/src/shell_env.rs`): the variables
   are an overlay in the hub's memory (`ShellEnv`), and every process the hub starts next (agent sessions, jobs, podman,
   git for plan runs) takes its environment from the process's with the overlay applied, so `PATH` is the login
   shell's directories, then the hub's own that the shell's do not name. The hub's own environment is never changed.

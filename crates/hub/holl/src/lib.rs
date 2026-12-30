@@ -149,6 +149,7 @@ pub use kvedja::machines_cli;
 pub use stjorn::manager;
 /// One end of the link to a service process.
 pub mod link;
+mod login_env;
 pub mod matrix_gate;
 pub mod memory;
 mod models_disk;

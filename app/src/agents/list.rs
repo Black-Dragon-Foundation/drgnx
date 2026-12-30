@@ -65,6 +65,8 @@ tafl::model! {
     /// What the panel of a window shows beside the lines.
     pub struct Page {
         pub side: Keep<Side>,
+        /// What the page of an agent of another program says.
+        pub outside: Keep<Option<super::outside::Seen>>,
         pub counts: String,
         pub counts_narrow: String,
         /// The rows were read, and there is none.
@@ -247,6 +249,7 @@ fn over(ui: &mut Ui, all: &Parts, os: u64, now: State<(usize, usize)>) {
                     Side::List => parts(ui, core, &all.talk, os, wide),
                     Side::New => start::form(ui, &all.start, p, os),
                     Side::Earlier => earlier::page(ui, &all.shelf, p, os),
+                    Side::Outside => super::outside::page(ui, p, os),
                 })
                 .width(Size::Fill(1.0))
                 .height(Size::Fill(1.0))

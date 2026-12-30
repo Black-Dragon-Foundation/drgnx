@@ -520,7 +520,7 @@ fn outside_rows(front: &dyn Host, listed: &[store::Listed]) -> Vec<AgentRow> {
                 holds: Vec::new(),
                 turn: 0,
                 working: false,
-                since: 0.0,
+                since: a.since as f64,
                 doing: None,
                 waiting_on: None,
                 files: 0,
@@ -643,6 +643,16 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
         }
     }
     let all = front.settings().all_profiles();
+    let login = front.login_env();
+    let no_key: Vec<Option<String>> = all
+        .iter()
+        .map(|p| {
+            let chain = front.settings().gateway_chain(p);
+            let chain: Vec<String> = chain.into_iter().map(|(provider, _)| provider).collect();
+            let keyless = front.keyless(&chain);
+            (!keyless.is_empty()).then(|| keyless.join(", "))
+        })
+        .collect();
     let search = front.shell_env().var_os("PATH");
     let programs: Vec<Option<String>> = all.iter().map(|p| p.command.first().cloned()).collect();
     let installed = crate::clock::blocking(move |b| {
@@ -662,17 +672,28 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
     .await
     .unwrap_or_default();
     let named = |name: &str| all.iter().position(|p| p.name == name);
+    // the one that the user started last, else Claude, else the first: of the ones that can start
+    let here = |i: &usize| installed.get(*i).copied().unwrap_or_default();
+    let can = |i: &usize| here(i) && no_key.get(*i).is_some_and(Option::is_none);
+    let last = last.and_then(|(profile, _)| named(&profile));
+    let claude = named("claude");
     let default = last
-        .and_then(|(profile, _)| named(&profile))
-        .or_else(|| named("claude"))
+        .filter(can)
+        .or_else(|| claude.filter(can))
+        .or_else(|| (0..all.len()).find(can))
+        .or(last)
+        .or(claude)
         .unwrap_or_default();
     Ok(Profiles {
         folders,
+        reading: login.first,
+        unread: login.unread,
         profiles: all
             .iter()
             .zip(installed)
+            .zip(no_key)
             .enumerate()
-            .map(|(i, (p, installed))| ProfileRow {
+            .map(|(i, ((p, installed), no_key))| ProfileRow {
                 name: p.name.clone(),
                 word: names::base_of(p),
                 sign: names::sign_of(&names::base_of(p), &[]),
@@ -683,6 +704,8 @@ pub async fn profiles(front: &dyn Host, p: ProfilesParams) -> Result<Profiles, E
                 model: p.model.clone(),
                 default: i == default,
                 installed,
+                program: p.command.first().filter(|_| !installed).cloned(),
+                no_key,
             })
             .collect(),
     })

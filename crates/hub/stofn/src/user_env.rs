@@ -119,23 +119,7 @@ fn with_login(shell: &ShellEnv, vars: Vec<(String, String)>) -> Vec<(OsString, O
     );
     let merged = ShellEnv::default();
     merged.replace(shell.overlay());
-    let vars = vars
-        .into_iter()
-        .filter(|(k, _)| !LEAKS.contains(&k.as_str()) && !SHELL_OWN.contains(&k.as_str()))
-        .map(|(k, v)| {
-            // a folder that is not absolute would be looked for under the repository
-            let v = match DIR_LISTS.contains(&k.as_str()) {
-                true => v
-                    .split(':')
-                    .filter(|d| d.starts_with('/'))
-                    .collect::<Vec<_>>()
-                    .join(":"),
-                false => v,
-            };
-            (k, v)
-        })
-        .collect();
-    merged.set(vars, &[]);
+    merged.set(of_the_shell(vars), &[]);
     let mut out = merged.vars_os();
     // `env/set` keeps these out, for the hub's own paths and for names that look like keys; the user's git is run as
     // the user's terminal runs it
@@ -148,6 +132,45 @@ fn with_login(shell: &ShellEnv, vars: Vec<(String, String)>) -> Vec<(OsString, O
         out.extend(config);
     }
     without_half_config(out)
+}
+
+/// VARS without the shell's own names and the ones that point git elsewhere, and with only absolute folders in a list.
+fn of_the_shell(vars: Vec<(String, String)>) -> Vec<(String, String)> {
+    vars.into_iter()
+        .filter(|(k, _)| !LEAKS.contains(&k.as_str()) && !SHELL_OWN.contains(&k.as_str()))
+        .map(|(k, v)| {
+            // a folder that is not absolute would be looked for under the folder where a command runs
+            let v = match DIR_LISTS.contains(&k.as_str()) {
+                true => v
+                    .split(':')
+                    .filter(|d| d.starts_with('/'))
+                    .collect::<Vec<_>>()
+                    .join(":"),
+                false => v,
+            };
+            (k, v)
+        })
+        .collect()
+}
+
+/// The variables of the login shell, read in FOLDER by a shell that starts with BASE, go into SHELL as `env/set` puts an
+/// editor's there ([`ShellEnv::set`]; KEY_ENVS are never taken). Whether SHELL changed; the error says why the shell
+/// gave none. It is killed at WITHIN, or once CANCEL is set.
+pub fn set_from_login(
+    b: &saman::Blocking,
+    base: &ShellEnv,
+    shell: &ShellEnv,
+    folder: &Path,
+    cancel: Option<&Stop>,
+    within: Duration,
+    key_envs: &[String],
+) -> villa::Result<bool> {
+    let vars = login_vars(b, base, folder, cancel, within).map_err(|why| match why {
+        NotRead::Ended(why) | NotRead::Failed(why) => villa::Error::unavailable(why),
+    })?;
+    let before = shell.overlay();
+    shell.set(of_the_shell(vars), key_envs);
+    Ok(shell.overlay() != before)
 }
 
 const SOCKET: &str = "SSH_AUTH_SOCK";

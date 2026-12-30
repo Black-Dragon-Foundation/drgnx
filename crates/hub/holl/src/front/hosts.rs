@@ -257,6 +257,14 @@ impl einherjar::host::Host for Front {
     fn provider_key_envs(&self) -> Vec<String> {
         Front::provider_key_envs(self)
     }
+    fn login_env(&self) -> einherjar::host::LoginState {
+        let state = self.core.login_env.state();
+        self.read_login_env();
+        state
+    }
+    fn keyless(&self, providers: &[String]) -> Vec<String> {
+        self.gate.keyless(providers)
+    }
     fn hub_cell(&self) -> &Arc<einherjar::host::HubCell> {
         &self.tool_hub.cell
     }

@@ -120,8 +120,10 @@ impl App {
                 let link = link.ok_or_else(|| invalid("The editor has no hub link."))?;
                 link.hub().retry();
             }
+            "agent.select" | "agent.open" if self.open_outside(os, arg) => {}
             // the click selected the row
             "agent.select" => {}
+            "agent.new-here" => self.new_here(os)?,
             "agent.group" => {
                 if let Some(v) = self.team.views.get_mut(&os)
                     && let Some(Pick::Heading(group)) = arg.and_then(|a| v.item_of(a))
@@ -821,6 +823,10 @@ impl App {
                 Side::List => {}
                 Side::New => return self.start_key(b, os, ev),
                 Side::Earlier => return self.shelf_key(b, os, ev),
+                Side::Outside if named == Some(Named::Escape) => {
+                    return Some(self.agents_do(os, "agent.back"));
+                }
+                Side::Outside => {}
             }
         }
         let answers = matches!(ev.key, KeyCode::Named(Named::Enter | Named::Escape));
@@ -1061,6 +1067,12 @@ agent_command!(
     "agent.go-on",
     "Go on with the conversation",
     "Start the agent of an ended conversation again, with all that was said in it.",
+    KeyOnly
+);
+agent_command!(
+    "agent.new-here",
+    "New agent in this folder",
+    "Open the form of a new agent with the folder of the agent whose page shows.",
     KeyOnly
 );
 agent_command!(

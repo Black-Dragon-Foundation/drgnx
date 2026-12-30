@@ -8,7 +8,7 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/profiles", "params": {"project": "$ROOT/work"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "mock-claude", "word": "$string", "sign": "$string", "default": false}]}, "folders": [{"path": "$ROOT/work", "branch": "main", "last": true}, {"path": "$ROOT/work-retry", "branch": "fix/retry", "last": false}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "mock-claude", "word": "$string", "sign": "$string", "default": true}]}, "folders": [{"path": "$ROOT/work", "branch": "main", "last": true}, {"path": "$ROOT/work-retry", "branch": "fix/retry", "last": false}]}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-1", "message": "hello"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
 {"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 901, "result": {"session": {"status": "idle"}, "entries": [{"type": "user", "text": "hello"}, {"type": "agent"}, {"type": "stop", "stop": "EndTurn"}]}}, "within_ms": 15000}

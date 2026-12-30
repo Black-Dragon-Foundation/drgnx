@@ -39,8 +39,10 @@ agent is selected. When no window shows the panel, a notice says that an agent n
 
 Click the plus at the top of the list, or press `Ctrl Shift A` (command `agent.new`). The panel shows "New agent":
 
-1. Choose the agent. The line under it says when a program is not installed; "How to install it" opens the guide's page
-   about it.
+1. Choose the agent. The list has Claude, Codex, Antigravity, Kimi, opencode, DeepSeek, the ones that run through
+   OpenRouter or Ollama, and each profile of your own. You need no file of settings for them. An entry says "not
+   installed" or "no key" when it cannot start, and the line under the field says why. The agent that is chosen at first
+   is one that can start.
 2. Choose the folder. A project with linked worktrees has one line for each of them.
 3. Write what the agent must do first, and press `Ctrl Enter` or "Start". `Enter` makes a new line.
 
@@ -56,8 +58,19 @@ again when it is back, and one agent starts, not two.
 
 ## When an agent cannot start
 
-drgnx installs no agent and signs in to none. When "New agent" says that an agent is not installed, install its program as
-its maker says, in a folder of the hub's `PATH`, or give its profile the full path of the program. When the agent says that
+drgnx installs no agent and signs in to none. When "New agent" says that an agent is not on this machine, it names the
+program that it starts. Install that program as its maker says, on the `PATH` of your login shell, or give the profile the
+full path of the program.
+
+drgnx reads the `PATH` of your login shell itself, when the hub starts and each time you open "New agent". It does not
+wait for the read. A program that you install later is found with no restart. The shell is read in your home folder: a
+tool that `mise` or `asdf` sets for your whole account is found, and one that only a project's folder sets is not. When
+your login shell cannot be read, "New agent" says why. drgnx never takes a key or another secret from that shell.
+
+An agent that needs a provider's key says "drgnx has no key for" and the provider. drgnx cannot take a key from you in
+the editor yet, so choose an agent that signs in by itself.
+
+When the agent says that
 you are not signed in, start the program of the agent in a terminal, sign in there, and start the agent here again.
 
 These pages say more: [Claude Code](claude-code.md), [Codex](codex.md), [Kimi Code](kimi.md) and
@@ -221,3 +234,7 @@ again. Agents that run in the hub's jobs go on.
 
 An agent that you start in a terminal comes into the list after `drgnx agents setup` (see [Your agent's
 tools](agents.md)). drgnx cannot stop it: its row says that it runs in its own program.
+
+Click the row, or press `Enter` on it, for its page: whose program it is, its folder, and since when it is connected.
+drgnx cannot show its conversation or write to it. "New agent in this folder" opens the form of an agent of drgnx's own
+with that folder. `Esc` goes back to the list.
