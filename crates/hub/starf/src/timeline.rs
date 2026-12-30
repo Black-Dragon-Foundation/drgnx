@@ -43,9 +43,30 @@ pub struct SnapState {
     finished: Mutex<Vec<String>>,
     pruned: Mutex<BTreeSet<String>>,
     root: std::sync::OnceLock<PathBuf>,
+    editors: std::sync::OnceLock<Arc<crate::settings::agents::Editors>>,
 }
 
 impl SnapState {
+    /// WHAT of SID was not taken. A take that a cleanup kept out too long is told to the user too: that state has no
+    /// copy.
+    fn not_taken(&self, sid: &str, what: &str, e: &villa::Error) {
+        tracing::warn!(sid, "{what} not taken: {e}");
+        if e.kind() != villa::Kind::Timeout {
+            return;
+        }
+        if let Some(editors) = self.editors.get() {
+            editors.broadcast(
+                "notice",
+                serde_json::json!({
+                    "source": "agents", "level": "warning", "key": "agents-snapshot-missed",
+                    "life": "session",
+                    "text": "A state of an agent's files has no copy: the cleanup of the checkpoints took too long. \
+                             The files are as the agent left them, but the timeline cannot bring this state back.",
+                }),
+            );
+        }
+    }
+
     /// The checkpoints' folder, where the markers are (the first one told stays).
     fn attach(&self, root: &Path) {
         annall::done(self.root.set(root.to_path_buf()), "timeline");
@@ -151,6 +172,8 @@ enum Mark {
     Open,
     /// The tree before a later write (held by its ref until the writer keeps it).
     Before(String),
+    /// Its state was not taken in time: a tree taken now would hold a later write.
+    Missed,
     /// The writer is done with it.
     Done,
 }
@@ -179,7 +202,16 @@ impl EditCell {
         }
         let t = match given {
             Some(t) => t,
-            None => make(b)?,
+            None => match make(b) {
+                Ok(t) => t,
+                Err(e) => {
+                    // a take that waited too long: no later tree may stand for this state
+                    if e.kind() == villa::Kind::Timeout {
+                        self.miss();
+                    }
+                    return Err(e);
+                }
+            },
         };
         let mut m = saman::lock(&self.0.mark);
         if matches!(*m, Mark::Open) {
@@ -188,11 +220,16 @@ impl EditCell {
         Ok(Some(t))
     }
 
-    /// The writer takes the cell: the tree kept before a later write, when there is one; the cell is done from now on.
-    fn finish(&self) -> Option<String> {
-        match std::mem::replace(&mut *saman::lock(&self.0.mark), Mark::Done) {
-            Mark::Before(t) => Some(t),
-            _ => None,
+    /// The writer takes the cell: what it held; the cell is done from now on.
+    fn finish(&self) -> Mark {
+        std::mem::replace(&mut *saman::lock(&self.0.mark), Mark::Done)
+    }
+
+    /// The state of an open cell was not taken in time: its step has no copy.
+    fn miss(&self) {
+        let mut m = saman::lock(&self.0.mark);
+        if matches!(*m, Mark::Open) {
+            *m = Mark::Missed;
         }
     }
 
@@ -219,6 +256,10 @@ impl Snap {
         let dirs = front.dirs().get()?;
         let root = dirs.checkpoints.clone();
         front.timelines().state.attach(&root);
+        annall::done(
+            front.timelines().state.editors.set(front.editors().clone()),
+            "timeline",
+        );
         Some(Snap {
             root,
             state: front.timelines().state.clone(),
@@ -246,7 +287,7 @@ impl Snap {
         crate::clock::blocking(move |b| snapshot::turn_tree(b, &root, &wt, &sid_))
             .await
             .ok()?
-            .map_err(|e| tracing::warn!(sid, "turn snapshot not taken: {e}"))
+            .map_err(|e| self.state.not_taken(sid, "turn snapshot", &e))
             .ok()
     }
 
@@ -266,7 +307,7 @@ impl Snap {
             crate::clock::blocking(move |b| snapshot::write_tree_before(b, &root, &wt, &sid_))
                 .await
                 .ok()?
-                .map_err(|e| tracing::warn!(sid, "the tree before a call is not taken: {e}"))
+                .map_err(|e| self.state.not_taken(sid, "the tree before a call", &e))
                 .ok()?;
         Some((self.root.to_path_buf(), tree))
     }
@@ -279,7 +320,8 @@ impl Snap {
             return;
         }
         let mut tree: Option<String> = None;
-        for c in cells {
+        let mut cells = cells.into_iter();
+        while let Some(c) = cells.next() {
             // the cell is taken on the blocking thread, for the whole of the snapshot: the writer that holds it is waited for
             let (root, wt, sid_, given) = (
                 self.root.clone(),
@@ -295,8 +337,12 @@ impl Snap {
             .await
             {
                 Ok(Ok(t)) => tree = t,
+                // the write goes on: only the copy of this state is missing
                 Ok(Err(e)) => {
-                    tracing::warn!(sid, "the tree before a write is not taken: {e}");
+                    self.state.not_taken(sid, "the tree before a write", &e);
+                    if e.kind() == villa::Kind::Timeout {
+                        cells.for_each(|c| c.miss());
+                    }
                     return;
                 }
                 Err(_) => return,
@@ -330,7 +376,11 @@ impl Snap {
         let tree = crate::clock::blocking(move |b| {
             // the cell's turn for the whole of the snapshot: no write is served meanwhile
             let _turn = cell.as_ref().map(|c| c.0.step.enter(b));
-            let before = cell.as_ref().and_then(EditCell::finish);
+            let before = match cell.as_ref().map(EditCell::finish) {
+                Some(Mark::Missed) => return None,
+                Some(Mark::Before(t)) => Some(t),
+                _ => None,
+            };
             if stopped {
                 return None;
             }
@@ -344,7 +394,7 @@ impl Snap {
         })
         .await
         .ok()??
-        .map_err(|e| tracing::warn!(sid, "snapshot not taken: {e}"))
+        .map_err(|e| self.state.not_taken(sid, "snapshot", &e))
         .ok()?;
         let cap = self.settings.current().loaded.values.agents_checkpoint_cap;
         let (root, finished) = (self.root.clone(), saman::lock(&self.state.finished).clone());
@@ -386,7 +436,7 @@ impl Snap {
         crate::clock::blocking(move |b| snapshot::take_held(b, &root, &wt, &sid_))
             .await
             .ok()?
-            .map_err(|e| tracing::warn!(sid, "wheel snapshot not taken: {e}"))
+            .map_err(|e| self.state.not_taken(sid, "wheel snapshot", &e))
             .ok()
     }
 
@@ -721,7 +771,37 @@ mod tests {
                 1,
                 "one caller got the tree: {got:?}"
             );
-            assert_eq!(cell.finish().as_deref(), Some("tree"), "the cell kept it");
+            assert!(
+                matches!(cell.finish(), Mark::Before(t) if t == "tree"),
+                "the cell kept it"
+            );
+        })
+        .unwrap();
+    }
+
+    /// Pattern D: a tree before a write that waited too long leaves no cell for a later tree, and the user is told.
+    #[test]
+    fn a_take_that_waited_too_long_is_told_and_takes_no_later_tree() {
+        saman::entry(|b| {
+            let (state, editors) = (SnapState::default(), Arc::default());
+            let out = Arc::new(kall::outbox::Outbox::new(1));
+            crate::settings::agents::Editors::subscribe(&editors, 1, out.clone());
+            annall::done(state.editors.set(editors), "timeline");
+            let cell = EditCell::default();
+            let late = cell
+                .take_before(b, None, |_| Err(villa::Error::timeout("busy")))
+                .unwrap_err();
+            state.not_taken("s1", "the tree before a write", &late);
+            assert!(matches!(cell.finish(), Mark::Missed));
+            // only the take that waited too long is told: after its line the queue is empty
+            state.not_taken("s1", "snapshot", &villa::Error::io("no git"));
+            out.finish();
+            saman::block_on_current(async {
+                let told = out.next().await.expect("the notice");
+                assert!(told.contains("agents-snapshot-missed"), "{told}");
+                out.written(told.len());
+                assert_eq!(out.next().await, None);
+            });
         })
         .unwrap();
     }
