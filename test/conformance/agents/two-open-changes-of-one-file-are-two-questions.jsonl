@@ -1,0 +1,25 @@
+{"scenario": "agents/two-open-changes-of-one-file-are-two-questions", "requires": ["v1", "test-hooks"], "doc": "Two open requests of one session with the same title and paths and another content are two cards: a yes to one does not let the other go."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:burst 2 [{\"kind\": \"edit\", \"title\": \"Edit a.rs\", \"content\": [{\"type\": \"diff\", \"path\": \"$ROOT/work/a.rs\", \"oldText\": \"a\", \"newText\": \"one\"}]}, {\"kind\": \"edit\", \"title\": \"Edit a.rs\", \"content\": [{\"type\": \"diff\", \"path\": \"$ROOT/work/a.rs\", \"oldText\": \"a\", \"newText\": \"two\"}]}]"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$capture:first", "kind": "matrix"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$capture:second", "kind": "matrix"}}, "within_ms": 10000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix' and state = 'open'", "rows": [[2]]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "cards/settle", "params": {"card": "$first", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"settled": true}}}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix' and state = 'open' and id = $second", "rows": [[1]]}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "cards/settle", "params": {"card": "$second", "choice": "reject"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settled": true}}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "agent", "text": "burst: 1/2 allowed"}]]}}}, "within_ms": 15000}

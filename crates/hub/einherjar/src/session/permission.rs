@@ -927,6 +927,31 @@ mod wait_tests {
         assert!(!is_wait_loop(Some(&read)) && !is_wait_loop(None));
     }
 
+    /// The facts of a request are the key of its question: equal facts are one card, and one yes.
+    fn facts(mut call: Value, id: &str) -> runstav::methods::matrix::Facts {
+        call["toolCallId"] = json!(id);
+        classify(Some(&call), false).1
+    }
+
+    #[test]
+    fn two_edits_of_one_file_with_another_content_are_two_questions() {
+        let edit = |new: &str| {
+            json!({"kind": "edit", "title": "Edit a.rs", "locations": [{"path": "/w/a.rs"}],
+                   "content": [{"type": "diff", "path": "/w/a.rs", "oldText": "a", "newText": new}]})
+        };
+        assert_ne!(facts(edit("b"), "1"), facts(edit("c"), "2"));
+        assert_eq!(facts(edit("b"), "1"), facts(edit("b"), "2"));
+        assert_eq!(facts(exec("make"), "1"), facts(exec("make"), "2"));
+    }
+
+    #[test]
+    fn a_request_whose_facts_cannot_be_made_is_equal_to_no_other() {
+        let long = "x".repeat(70_000);
+        let other = "y".repeat(70_000);
+        assert_ne!(facts(exec(&long), "1"), facts(exec(&other), "2"));
+        assert_ne!(facts(exec(&long), "1"), facts(exec(&long), "1"));
+    }
+
     #[test]
     fn only_a_plain_read_command_is_a_read() {
         for c in [
