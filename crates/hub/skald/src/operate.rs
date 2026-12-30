@@ -448,6 +448,18 @@ mod tests {
         assert_eq!(without_pack(without.clone(), "rust"), without);
     }
 
+    /// test-pattern: example rows. A pack whose pin is newer than the installed library is not installed: the editor
+    /// offers it again, and nothing opens the older library.
+    #[test]
+    fn a_library_of_an_older_pin_is_not_installed_and_is_not_opened() {
+        let mut old = lock(&["yaml"]);
+        old.grammars[0].commit = "0".repeat(40);
+        assert_eq!(shipped_state(&old, "yaml"), State::Absent);
+        let text = crate::lock::to_text(&old).unwrap();
+        let opened = crate::registry::from_lock(text.as_bytes(), Path::new("/g")).unwrap();
+        assert!(opened.is_empty());
+    }
+
     /// test-pattern: example rows. What the hub reads again after a removal has no row for the pack's files: the lock's
     /// grammars for a shipped pack, the records for another one.
     #[test]
