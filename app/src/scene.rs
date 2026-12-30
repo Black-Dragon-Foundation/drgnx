@@ -6,6 +6,7 @@
 //! the shipped chrome parts) and the same compose puts it in pixels (`glitnir::backing`), so a scene's side-by-side is a
 //! statement about the live window. [`SCENES`] names them.
 
+mod agents;
 mod clipboard;
 mod disk;
 mod forget;
@@ -52,10 +53,11 @@ use std::sync::{Arc, mpsc};
 /// names its states). A `history` scene is the History of a file, or the page of its project (docs/develop/history.md names
 /// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
-/// before a whole set of backups goes. A `kit` scene is every part of the kit in every state, with its name.
+/// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
+/// states). A `kit` scene is every part of the kit in every state, with its name.
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
-pub const SCENES: [(&str, &str); 336] = [
+pub const SCENES: [(&str, &str); 366] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -100,6 +102,8 @@ pub const SCENES: [(&str, &str); 336] = [
     ("explorer-paused", "dark"),
     ("explorer-more", "dark"),
     ("explorer-changed", "dark"),
+    ("explorer-long-dark", "dark"),
+    ("explorer-away-small-dark", "dark"),
     ("file-dark", "dark"),
     ("file-light", "light"),
     ("file-hc", "high-contrast"),
@@ -357,6 +361,8 @@ pub const SCENES: [(&str, &str); 336] = [
     ("clipboard-naming-dark", "dark"),
     ("clipboard-edit-dark", "dark"),
     ("clipboard-narrowedit-dark", "dark"),
+    ("clipboard-editasks-dark", "dark"),
+    ("clipboard-narroweditasks-dark", "dark"),
     ("clipboard-smallmarks-dark", "dark"),
     ("clipboard-smallnaming-dark", "dark"),
     ("forget-light", "light"),
@@ -367,7 +373,11 @@ pub const SCENES: [(&str, &str); 336] = [
     ("forget-many-dark", "dark"),
     ("forget-failed-dark", "dark"),
     ("forget-done-dark", "dark"),
+    ("forget-some-dark", "dark"),
+    ("forget-whole-dark", "dark"),
+    ("forget-whole-narrow-dark", "dark"),
     ("forget-set-dark", "dark"),
+    ("forget-set-narrow-dark", "dark"),
     ("history-back-dark", "dark"),
     ("history-back-light", "light"),
     ("history-back-hc", "high-contrast"),
@@ -389,6 +399,28 @@ pub const SCENES: [(&str, &str); 336] = [
     ("history-again-dark", "dark"),
     ("history-secret-dark", "dark"),
     ("history-undone-dark", "dark"),
+    ("agents-need-dark", "dark"),
+    ("agents-quiet-dark", "dark"),
+    ("agents-states-dark", "dark"),
+    ("agents-ask-dark", "dark"),
+    ("agents-askkeys-dark", "dark"),
+    ("agents-own-dark", "dark"),
+    ("agents-gone-dark", "dark"),
+    ("agents-budget-dark", "dark"),
+    ("agents-raise-dark", "dark"),
+    ("agents-took-dark", "dark"),
+    ("agents-broken-dark", "dark"),
+    ("agents-many-dark", "dark"),
+    ("agents-menu-dark", "dark"),
+    ("agents-end-dark", "dark"),
+    ("agents-away-dark", "dark"),
+    ("agents-empty-dark", "dark"),
+    ("agents-forty-dark", "dark"),
+    ("agents-name-dark", "dark"),
+    ("agents-command-dark", "dark"),
+    ("agents-thin-dark", "dark"),
+    ("agents-strip-narrow-dark", "dark"),
+    ("agents-drawer-narrow-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -419,12 +451,12 @@ pub const SIZE: (i32, i32) = (1440, 900);
 /// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
 /// that deletes a text is drawn in a small window.
 fn size_of(name: &str) -> (i32, i32) {
-    if name.split('-').nth(2) == Some("narrow") {
-        (640, SIZE.1)
-    } else if name.starts_with("forget") {
-        (900, 700)
-    } else {
-        SIZE
+    let narrow = name.split('-').nth(2) == Some("narrow");
+    match name.starts_with("forget") {
+        true if narrow => (420, 700),
+        true => (900, 700),
+        false if narrow => (640, SIZE.1),
+        false => SIZE,
     }
 }
 
@@ -609,6 +641,7 @@ pub fn render(
         "clipboard",
         "forget",
         "history",
+        "agents",
         "kit",
     ]
     .iter()
@@ -652,6 +685,9 @@ pub fn render(
     }
     if name.starts_with("forget") {
         forget::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("agents") {
+        agents::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

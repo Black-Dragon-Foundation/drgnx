@@ -17,12 +17,25 @@ eykt = { path = "../eykt", version = "0.1.0" }  # the hub's clock
 stund.workspace = true  # the mock's silent time
 saman.workspace = true
 villa.workspace = true
+styri.workspace = true  # the shape of the server's control loop
+hattr = { path = "../hattr", version = "0.1.0" }  # the `servers.*` settings and the base of the host
+skald = { path = "../skald", version = "0.1.0" }  # the packs' server entries
+straumr = { path = "../straumr", version = "0.1.0" }  # the bus stores `servers` and `diagnostics`
+gleipnir = { path = "../gleipnir", version = "0.1.0" }  # a server's sandbox
+dromi = { path = "../dromi", version = "0.1.0" }  # the sandbox's invocation as a spawn
+draugr = { path = "../draugr", version = "0.1.0" }  # the server's process
+eitri = { path = "../eitri", version = "0.1.0" }  # the files of a view
+kanna = { path = "../kanna", version = "0.1.0" }  # the memory mark of a server's scope
+stig.workspace = true  # the name of the home variable
+serde.workspace = true
+toml.workspace = true  # a pack entry's settings
 annall.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true  # server/state_tests.rs: the server's states over random events
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 saman = { workspace = true, features = ["test-util"] }  # block_on_paused
 tokio = { workspace = true, features = ["test-util"] }

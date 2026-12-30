@@ -133,9 +133,21 @@ pub fn shape(
     lang: Option<&str>,
     scale: &Scale,
 ) -> TextRun {
+    shape_wide(b, f, r, text, lang, scale).0
+}
+
+/// [`shape`], and the sum of the fractional advances.
+pub(crate) fn shape_wide(
+    b: &saman::Blocking,
+    f: &Fonts,
+    r: Role,
+    text: &str,
+    lang: Option<&str>,
+    scale: &Scale,
+) -> (TextRun, f32) {
     let rf = f.settings.get(r);
     let size = rf.size.to_px_f32(scale);
-    let (gs, _) = f
+    let (gs, wide) = f
         .inner
         .borrow_mut()
         .line(b, rf, text, lang, size, &features(r));
@@ -160,7 +172,7 @@ pub fn shape(
             }
         })
         .collect();
-    TextRun {
+    let run = TextRun {
         x: 0,
         baseline: 0,
         glyphs,
@@ -168,7 +180,8 @@ pub fn shape(
         clip: Rect::default(),
         ellipsis: None,
         masks: Masks::default(),
-    }
+    };
+    (run, wide)
 }
 
 /// The width of TEXT in device pixels, as the sum of the fractional advances.
@@ -198,7 +211,7 @@ fn features(r: Role) -> Vec<Feature> {
         | Role::ListCode
         | Role::ListCodeItalic
         | Role::Compare => &[(b"liga", 0), (b"calt", 0)],
-        Role::Digits => &[(b"tnum", 1)],
+        Role::Digits | Role::Time => &[(b"tnum", 1)],
         _ => &[],
     };
     let set = set.iter();

@@ -99,6 +99,8 @@ pub struct ExactHit {
     pub range: Range<usize>,
     /// The match's first line's text (lossy where it is not UTF-8), without its line end.
     pub text: String,
+    /// The byte of `text` where the match starts.
+    pub col: u32,
     /// The regular expression's groups, by number (0 is the whole match); `None` for a group that took no part.
     pub captures: Vec<Option<String>>,
 }
@@ -351,6 +353,7 @@ pub fn scan_pattern_texts(
             blob: blob.clone(),
             line: m.line,
             text: first_line(bytes, m.start),
+            col: column(bytes, m.start),
             captures: vec![Some(
                 String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
             )],
@@ -385,6 +388,7 @@ pub fn scan_pattern(
                 blob: blob.to_string(),
                 line: m.line,
                 text: first_line(bytes, m.start),
+                col: column(bytes, m.start),
                 captures: vec![Some(
                     String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
                 )],
@@ -392,6 +396,15 @@ pub fn scan_pattern(
             })
             .collect()))
     })
+}
+
+/// The byte of its line at which byte AT of BYTES stands.
+fn column(bytes: &[u8], at: usize) -> u32 {
+    let start = bytes[..at]
+        .iter()
+        .rposition(|b| *b == b'\n')
+        .map_or(0, |i| i + 1);
+    (at - start) as u32
 }
 
 /// The text of the line of BYTES holding byte AT, without its line end (lossy where it is not UTF-8).
@@ -746,6 +759,7 @@ impl Sink for Hits<'_> {
                 line: (first + before) as u32,
                 range: base + r.start..base + r.end,
                 text: String::from_utf8_lossy(line).into_owned(),
+                col: (r.start - start) as u32,
                 captures,
             });
         }

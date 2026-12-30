@@ -38,6 +38,10 @@ committed. A write with no `req` that changed no row is no version: the writer r
 start task that wrote nothing used to put an empty change on the bus, which a new subscriber read as a move.) A keyed
 write keeps its `tx` row, because a repeat replays the answer stored there, so it is a version with no ids.
 
+The stores of the language servers, `servers` (an entry for each server that was asked for, delta kind `servers`) and
+`diagnostics` (what servers say by themselves about files of the disk, delta kind `diagnostics`), are the hub's memory
+too: their owner is `tulkr::service`.
+
 The stores whose truth is the hub's memory (`machines`, `runners`, `packs`) are `straumr::Volatile` owners (so is `agents`, which says
 which rows of [the list of agents](agents-panel.md) changed): the instance is made when the
 hub starts, so a subscriber of an earlier hub gets one resync, and the version counts changes since. `machines/list` and
@@ -53,6 +57,9 @@ moved).
 changes in a watched folder, and one for each watched folder of a repository whose git marks changed. The change names
 the folder, as path text that keeps every byte of its name ([the hub](hub.md), "The Explorer's listing"); the editor
 lists it again. A subscriber that resyncs lists every folder it keeps again.
+
+In the editor one task follows the store `agents` for all windows and views, and the thread of the windows gives the
+changes to the one copy of the rows ([the Agents panel](agents-panel.md)).
 
 `disk-pressure/<device>` is the pressure of one disk, the one state that every store on it shares (`urdr::disk`). The disk
 is the one owner (a `Volatile`, made when the hub gives a store of the disk a bus) and publishes one change, with the delta

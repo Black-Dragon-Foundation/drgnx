@@ -1,4 +1,4 @@
-{"scenario": "budget/raise-a-direct-session", "requires": ["v1", "test-hooks"], "doc": "Spec G5: a session of no job reaches its own usd-est limit (0.005; the mock reports 0.01 after its first turn) and is paused with a budget card of no job. budget/raise on that card with a higher limit and resume sets the worker's limit, settles the card as a raise and sends the session the continue: its next prompt is \"Continue.\" (resumed by you), and its turn's spend lands under the new limit."}
+{"scenario": "budget/raise-a-direct-session", "requires": ["v1", "test-hooks"], "doc": "Spec G5: a session of no job reaches its own usd-est limit (0.005; the mock reports 0.01 after its first turn) and is paused with a budget card of no job. Its row in agents/rows names the card, the limit and what is used. budget/raise from a limit that is not there now is refused with the limit as it is, and the card stays open. From the limit of the row, with resume, it sets the worker's limit, settles the card as a raise and sends the session the continue: its next prompt is \"Continue.\" (resumed by you), and its turn's spend lands under the new limit. A second raise from the same limit is refused and raises nothing."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
@@ -16,12 +16,19 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "e", "json": {"event": "budget-limit", "data": {"card": "$capture:card", "data": {"scope": {"worker": "$sid"}, "sessions": ["$sid"]}}}, "within_ms": 15000}
 {"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 4, "result": {"session": {"paused": true}}}, "within_ms": 10000, "every_ms": 200}
-{"do": "send", "conn": "c", "json": {"id": 5, "method": "budget/raise", "params": {"card": "$card", "limits": [{"amount": 0.05, "unit": "usd-est"}], "resume": true}}}
+{"do": "poll", "conn": "c", "json": {"id": 40, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 40, "result": {"rows": [{"id": "$sid", "needs_you": true, "holds": [{"hold": "budget", "pausing": false, "limits": [{"card": "$card", "scope": {"worker": "$sid"}, "unit": "usd-est", "limit": 0.005, "spent": 0.01}]}]}]}}, "within_ms": 10000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 41, "method": "budget/raise", "params": {"card": "$card", "seen": 0.004, "limit": 0.05, "resume": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 41, "error": {"data": {"kind": "limit-changed", "limit": 0.005}}}}
+{"do": "sql_expect", "sql": "select state from card where id = $card", "rows": [["open"]]}
+{"do": "send", "conn": "c", "json": {"id": 42, "method": "budget/raise", "params": {"card": "$card", "seen": 0.005, "limit": 0.005, "resume": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 42, "error": {"message": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "budget/raise", "params": {"card": "$card", "seen": 0.005, "limit": 0.05, "resume": true}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "result": {"view": {"scope": {"worker": "$sid"}, "limits": [{"amount": 0.05, "unit": "usd-est"}]}, "resumed": ["$sid"], "held": []}}}
 {"do": "sql_expect", "sql": "select state, choice from card where id = $card", "rows": [["settled", "raise"]]}
 {"do": "file", "path": "$ROOT/w.log", "contains": "\"text\":\"Continue.\"", "within_ms": 15000}
 {"do": "poll", "conn": "c", "json": {"id": 6, "method": "budget/get", "params": {"scope": {"worker": "$sid"}}}, "expect": {"id": 6, "result": {"spent": {"$contains": [{"amount": 0.02, "unit": "usd-est"}]}}}, "within_ms": 15000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/get", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"session": {"paused": "$absent"}}}}
-{"do": "send", "conn": "c", "json": {"id": 8, "method": "budget/raise", "params": {"card": "$card", "limits": [{"amount": 1.0, "unit": "usd-est"}], "resume": true}}}
-{"do": "expect", "conn": "c", "json": {"id": 8, "error": {"message": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "budget/raise", "params": {"card": "$card", "seen": 0.005, "limit": 0.05, "resume": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "error": {"message": "$string", "data": {"kind": "limit-changed", "limit": 0.05}}}}
+{"do": "poll", "conn": "c", "json": {"id": 43, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 43, "result": {"rows": [{"id": "$sid", "needs_you": false, "holds": []}]}}, "within_ms": 10000, "every_ms": 200}

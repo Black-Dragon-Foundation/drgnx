@@ -102,6 +102,25 @@ pub fn card(conn: &Tx, id: i64) -> Result<Option<Card>, CoordError> {
     }
 }
 
+/// The open `budget` cards that paused session SID, the oldest first.
+pub fn budget_cards_of(conn: &Tx, sid: &str) -> Result<Vec<Card>, CoordError> {
+    let mut st = conn.prepare(concat!(
+        "select ",
+        cols!(),
+        " from card where kind = 'budget' and state = 'open' order by id"
+    ))?;
+    let rows = st.query_map([], row!())?;
+    let mut out = Vec::new();
+    for c in rows {
+        let c: Card = c?;
+        let paused = c.data.as_ref().and_then(|d| d["sessions"].as_array());
+        if paused.is_some_and(|s| s.iter().any(|s| s == sid)) {
+            out.push(c);
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +141,26 @@ mod tests {
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].data, Some(serde_json::json!({"gate": true})));
         assert!(card(&c, 9).unwrap().is_none());
+    }
+
+    #[test]
+    fn the_open_budget_cards_of_a_session_are_the_ones_that_name_it() {
+        let c = legacy_db();
+        c.execute_batch(
+            "insert into card (id, kind, data, state, at) values
+               (1, 'budget', '{\"sessions\":[\"a\",\"b\"]}', 'open', 1),
+               (2, 'budget', '{\"sessions\":[\"b\"]}', 'open', 2),
+               (3, 'budget', '{\"sessions\":[\"a\"]}', 'settled', 3),
+               (4, 'ask', '{\"sessions\":[\"a\"]}', 'open', 4),
+               (5, 'budget', null, 'open', 5);",
+        )
+        .unwrap();
+        let ids = |sid| -> Vec<i64> {
+            let cards = budget_cards_of(&c, sid).unwrap();
+            cards.iter().map(|c| c.id).collect()
+        };
+        assert_eq!(ids("a"), [1]);
+        assert_eq!(ids("b"), [1, 2]);
+        assert!(ids("c").is_empty());
     }
 }

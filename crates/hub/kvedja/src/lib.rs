@@ -37,6 +37,7 @@ pub mod route;
 pub mod run;
 pub mod runner_cli;
 pub mod search_cli;
+pub mod servers_cli;
 pub mod services_cli;
 pub mod settings_cli;
 pub mod setups_cli;
@@ -45,6 +46,7 @@ pub mod stamp;
 pub mod start_wait;
 pub mod store_cli;
 pub mod supervise;
+pub mod transcripts_cli;
 pub mod trust_cli;
 #[cfg(target_os = "linux")]
 pub mod unit_end;

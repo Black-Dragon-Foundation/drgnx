@@ -276,6 +276,16 @@ impl einherjar::host::Host for Front {
     fn past_disks(&self) -> urdr::disk::Disks {
         self.search.disks()
     }
+    fn private<'a>(
+        &'a self,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        Box::pin(async move {
+            crate::private::words(self, paths)
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
 }
 
 impl einherjar::host::Mcp for crate::sessions::McpHandle {
@@ -376,6 +386,9 @@ impl Agents for Front {
     }
     fn cancel_after_tool(&self, id: &str, source: HoldSource) -> Result<(), Error> {
         self.core.agents.cancel_after_tool(id, source)
+    }
+    fn rows_changed(&self, ids: Vec<String>) {
+        self.core.agents.list.changed(ids);
     }
     fn start<'a>(
         &'a self,
@@ -518,6 +531,137 @@ impl JobEnds for ServiceEnds {
     }
 }
 
+/// The language servers' port ([`tulkr::host::Host`]).
+impl tulkr::host::Host for Front {
+    fn sandbox(&self) -> Boxed<'_, Result<Arc<tulkr::host::Sandboxing>, String>> {
+        Box::pin(async move {
+            if let Some(found) = self.language_servers.sandbox.get() {
+                return Ok(found.clone());
+            }
+            let found = crate::clock::blocking(|b| {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("no path for the hub's binary: {e}"))?;
+                let sandbox = gleipnir::Sandbox::detect(
+                    b,
+                    gleipnir::Tier::Full,
+                    dromi::helper_at(&exe),
+                    None,
+                )
+                .map_err(|r| r.message)?;
+                let context = dromi::context(b, &runstav::paths::Env::process());
+                Ok::<_, String>(tulkr::host::Sandboxing { sandbox, context })
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            Ok(self
+                .language_servers
+                .sandbox
+                .get_or_init(|| Arc::new(found))
+                .clone())
+        })
+    }
+    fn trusted<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
+        Box::pin(async move {
+            let env = runstav::paths::Env::process();
+            let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
+                return false;
+            };
+            let file = runstav::paths::state_dir(&env).join("trusted-folders.toml");
+            let (cell, root) = (self.tool_hub.cell.clone(), root.to_path_buf());
+            crate::clock::blocking(move |b| {
+                cell.trust.trusts(b, &file, Path::new(&home), &root).trusted
+            })
+            .await
+            .unwrap_or(false)
+        })
+    }
+    fn refusals<'a>(
+        &'a self,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<Option<String>>>> {
+        Box::pin(async move {
+            self.search
+                .refusals(paths)
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
+    fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
+        self.search.deny_changes()
+    }
+    fn memory(&self) -> Boxed<'_, tulkr::host::Memory> {
+        Box::pin(machine_memory())
+    }
+    fn server_dir<'a>(&'a self, root: &'a Path, id: &'a str) -> Boxed<'a, villa::Result<PathBuf>> {
+        Box::pin(async move {
+            let dir = runstav::paths::cache_dir(&runstav::paths::Env::process())
+                .join("servers")
+                .join(format!("{:016x}", skra::doc_id_of(root).0))
+                .join(id);
+            crate::clock::blocking(move |b| {
+                runstav::paths::private_dir(b, &dir)
+                    .map_err(|e| villa::Error::io(format!("{}: {e}", dir.display())))?;
+                Ok(dir)
+            })
+            .await?
+        })
+    }
+    fn home(&self) -> Option<PathBuf> {
+        runstav::paths::Env::process()
+            .vars
+            .get(stig::HOME_VAR)
+            .map(PathBuf::from)
+    }
+    fn texts<'a>(
+        &'a self,
+        root: &'a Path,
+        _conn: u64,
+        kind: tulkr::view::Kind,
+    ) -> Boxed<'a, villa::Result<tulkr::host::Texts>> {
+        Box::pin(async move {
+            let mut lies = tulkr::host::Texts::default();
+            // the hub has one person; the callers of these methods are that person, who has no overlay
+            if kind != tulkr::view::Kind::Reads {
+                return Ok(lies);
+            }
+            let editor = super::index::unsaved_texts(self, root).await?;
+            for (rel, text) in editor.texts {
+                match String::from_utf8(text.to_vec()) {
+                    Ok(text) => {
+                        lies.texts.insert(root.join(rel), text);
+                    }
+                    Err(_) => lies.unknown.push(root.join(rel)),
+                }
+            }
+            lies.unknown
+                .extend(editor.unknown.into_iter().map(|(rel, _)| root.join(rel)));
+            Ok(lies)
+        })
+    }
+}
+
+/// The memory of this machine. Where the hub cannot read it, no server is refused for it.
+async fn machine_memory() -> tulkr::host::Memory {
+    #[cfg(target_os = "linux")]
+    {
+        let read = crate::clock::blocking(|b| {
+            eitri::read_string(b, Path::new("/proc/meminfo"), eitri::SMALL_FILE)
+        })
+        .await;
+        if let Ok(Ok(text)) = read {
+            let mem = jord::linux::probe::parse_meminfo(&text);
+            return tulkr::host::Memory {
+                total: mem.total_mib,
+                free: mem.available_mib,
+            };
+        }
+    }
+    tulkr::host::Memory {
+        total: 0,
+        free: u64::MAX,
+    }
+}
+
 /// The edit history's port ([`laekr::host::Host`]).
 impl laekr::host::Host for Front {
     fn streams(&self) -> &laekr::streams::Hub {
@@ -549,16 +693,6 @@ impl laekr::host::Host for Front {
         Box::pin(async move {
             self.search
                 .refusals(paths)
-                .await
-                .map_err(|e| villa::Error::unavailable(e.message))
-        })
-    }
-    fn private<'a>(
-        &'a self,
-        paths: Vec<std::path::PathBuf>,
-    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
-        Box::pin(async move {
-            crate::private::words(self, paths)
                 .await
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
@@ -924,6 +1058,13 @@ impl skyggna::host::Host for Front {
         Box::pin(async move {
             annall::done(self.jobs().stop(id).await, "debug_hub");
         })
+    }
+    fn debug_job<'a>(
+        &'a self,
+        caller: &'a stofn::caller::Caller,
+        ask: skyggna::host::DebugJobAsk,
+    ) -> Boxed<'a, villa::Result<String>> {
+        Box::pin(self.runner_jobs.start_debug(caller, ask))
     }
     fn history(&self) -> Arc<dyn skyggna::host::History> {
         Arc::new(Steps(laekr::streams::service_of(self)))

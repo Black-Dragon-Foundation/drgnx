@@ -383,12 +383,13 @@ impl Documents {
 
     /// Whether B takes the focus: a field, a button, a list, a choice (its parts do not), or a presentation whose type has
     /// a default command.
-    pub(crate) fn focusable(&self, b: BlockId) -> bool {
+    pub fn focusable(&self, b: BlockId) -> bool {
         use crate::control::Control;
         match self.tree.get(b).and_then(|n| n.mods.control) {
             Some(Control::Part(_)) => return false,
             Some(Control::Choice) => return true,
-            Some(Control::Switch(_) | Control::Mark(_) | Control::Check(_)) | None => {}
+            Some(Control::Switch(_) | Control::Mark(_) | Control::Check(_)) => {}
+            Some(Control::Dot(_) | Control::Disc(_)) | None => {}
         }
         // the row of an item is its list's, and what stands in it too: Tab stops at the list, and Enter there runs what the
         // selected item does

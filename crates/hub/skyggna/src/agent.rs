@@ -9,6 +9,7 @@
 //! - `debug_fork` (`debug.fork`): a what-if fork, sealed (a slow replay needs the user's yes: the agent is told so);
 //! - `debug_live`: an evaluate (`debug.live-eval`) or a step (`debug.drive`) in the user's live session, at the stop
 //!   the agent read: a session the user moved on since refuses it, so the user's own step wins;
+//! - `debug_start` (`debug.run`): a new session whose program runs in a debug job on a runner;
 //! - `debug_hypothesis` (`debug.read`): a `debug_hypothesis` record, and the `debug-investigation` event;
 //! - `debug_fix` (`debug.fork`): the fix's files in a fresh fork of the run, run to its end against the predicate; only
 //!   a pass is offered (the `debug-investigation` event's `fix`, which the editor shows as a card).
@@ -36,6 +37,7 @@ pub const FIX_LIMIT: Duration = Duration::from_secs(120);
 pub fn action_of(op: &str, args: &Value) -> Option<Action> {
     Some(match op {
         "debug_read" | "debug_hypothesis" => Action::DebugRead,
+        "debug_start" => Action::DebugRun,
         "debug_probe" => Action::DebugProbe,
         "debug_fork" | "debug_fix" => Action::DebugFork,
         "debug_live" if args.get("op").and_then(Value::as_str) == Some("evaluate") => {
@@ -181,10 +183,66 @@ pub async fn tool(f: &dyn Host, sid: &str, op: &'static str, args: Value) -> vil
         "debug_live" => live(f, &args).await?,
         "debug_hypothesis" => hypothesis(f, sid, &args).await?,
         "debug_fix" => fix(f, sid, &args).await?,
+        "debug_start" => run(f, sid, &args).await?,
         _ => return Err(villa::Error::invalid(format!("no debugger tool {op}"))),
     };
     stages.at("the tool's work");
     Ok(v.to_string())
+}
+
+/// `debug_start`: the configuration ARGS names (its id or its name) of ROOT, started on STAGE's debug job.
+async fn run(f: &dyn Host, sid: &str, args: &Value) -> villa::Result<Value> {
+    let (root, named, stage) = (
+        arg(args, "root")?,
+        arg(args, "config")?,
+        arg(args, "stage")?,
+    );
+    let caller = Caller {
+        class: runstav::registry::Class::Agent,
+        sid: Some(sid.to_owned()),
+        job: None,
+        conn_id: 0,
+    };
+    let listed = debug_method(f, &caller, "debug/configs", json!({"root": root})).await?;
+    let found = listed["configs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|c| c["id"] == named || c["name"] == named)
+        .and_then(|c| c["id"].as_str())
+        .ok_or_else(|| villa::Error::invalid(format!("no configuration {named:?} in {root}")))?;
+    let started = debug_method(
+        f,
+        &caller,
+        "debug/start",
+        json!({"root": root, "config": found, "on_runner": {"stage": stage}}),
+    )
+    .await?;
+    match started.get("session") {
+        Some(id) => Ok(json!({"debug_session": id})),
+        None => Err(villa::Error::invalid(format!(
+            "not started: the user must answer first: {}",
+            started["needs"]
+        ))),
+    }
+}
+
+/// METHOD of the debug methods with PARAMS, for CALLER.
+async fn debug_method(
+    f: &dyn Host,
+    caller: &Caller,
+    method: &str,
+    params: Value,
+) -> villa::Result<Value> {
+    let p = match method {
+        "debug/configs" => serde_json::from_value(params).map(Params::DebugConfigs),
+        _ => serde_json::from_value(params).map(Params::DebugStart),
+    }
+    .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    match super::wire::serve(f, caller, p).await {
+        Ok(r) => r.map_err(|e| villa::Error::invalid(e.message)),
+        Err(_) => Err(villa::Error::invalid("not a debug method")),
+    }
 }
 
 /// Params P served by the recorded runs' methods.

@@ -555,10 +555,16 @@ fn plain_origin(row: &Row, terminal: &str) -> String {
     }
 }
 
+/// Why the row could not be deleted.
+pub fn failed(row: &Row) -> Option<String> {
+    let why = row.failed.as_ref()?;
+    Some(format!("Could not delete: {why}"))
+}
+
 /// Why the row is not on the disk, or why it could not be deleted.
 pub fn note(row: &Row) -> Option<String> {
-    if let Some(why) = &row.failed {
-        return Some(format!("Could not delete: {why}"));
+    if let Some(failed) = failed(row) {
+        return Some(failed);
     }
     let why = match row.memory? {
         Memory::Asked => "Not on the disk yet: drgnx does not know if this file is private",

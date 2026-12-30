@@ -29,6 +29,7 @@ pub mod check_priority;
 pub mod checks;
 pub mod cloud;
 pub mod controls;
+pub(crate) mod debug_stream;
 pub mod disk;
 pub mod disk_policy;
 pub mod fitness;

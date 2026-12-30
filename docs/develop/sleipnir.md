@@ -1600,6 +1600,7 @@ does not parse.
 | `starting` | runner → hub | `step`, in words: where the start of its `serve` is, before the `hello-ok` ("The start of `serve`"). The hub logs the first one and names the last one when it stops waiting for the `hello-ok` |
 | `named` | hub → runner | after each `hello-ok`: the attempts the hub holds on this runner, whole references (the nonce included). A launched attempt of the runner that the list does not name is held for its grace (its time box, at least 60 s: the record's phase `Held { until }`) and then reaped (its unit stopped, its record closed as `HubDropped`); one the list names is taken back from a hold. A kept result (record `Kept`: it is no longer in `serve`'s memory) that the list does not name is closed as `HubDropped` in its folder, and the cleanup takes the folder; one the list names waits for its `done`. A list never touches an attempt that has not launched. The hub sends no `done` or `cancel` for an attempt it does not hold: it may only have lost its record. A hold is in the attempt's record (`attempt.json`, below), so a restart of `serve` keeps it with its deadline |
 | `logged` | hub → runner | `{r, upto}`: the hub's copy of the attempt's log now ends at `upto` (the runner's offsets). The ack of the log's flow control: the runner sends an attempt's log only while the bytes sent past the last ack are under 4 MiB (`outbox::CREDIT_WINDOW`), and an `attach` (at the length of the hub's own copy) sets sent and acked to that length, so a restarted hub or `serve` starts with a whole window. The outbox queues events in order and keeps only the newest `ready`, and one `ping` stamped when it is written (`outbox::Slots`) |
+| `stream-open`, `stream-data`, `stream-credit`, `stream-close` | both | The debug stream of one attempt, only with a runner that has the feature word `debug-stream`. The hub sends `stream-open{r}`; `stream-data{r, offset}` and its bytes carry one direction each, from offset 0; the receiver sends `stream-credit{r, upto}` when it has passed the bytes on, and a sender has at most 4 MiB past the last credit; `stream-close{r, why}` ends the stream with a typed reason (see "Debug jobs") |
 | `returned-taken` | hub → runner | `{bytes}`: the hub took so many bytes of `returned` pieces off its queue (written, late or refused; protocol 30). The credit of the returned files: the runner has at most 8 MiB of their pieces on their way (`outbox::RETURNED_WINDOW`), for all its attempts together. An end whose next piece does not go into the window waits, and the ends after it go on. The count is the link's: a new link starts with the whole window, and each returned file goes again from its start |
 | `probe` / `probe-result` | hub → runner / back | the facts (`linux::probe::Facts`; `key_facts` are the machine facts a traced stage may name, empty where none are read), what is missing, why container caps don't hold (`check_limits`), the features, the memory available now |
 | `state` | runner → hub | the controller's word, on change only (protocol 11; replaces `ready` and `room`): `version` (the runner's start epoch, then a counter that only grows, restarts included; the epoch is kept in `<root>/state-epoch`), `frame` (`forseti::control::StateFrame`: the state with its typed reason, `free_for_jobs_mib`, mode, role, ceiling, the need of our jobs, the terms of the free memory: `avail`, `floor`, `reserve`, `owed`, and `when_empty` (`free_mib`, `settled`)), `running` (the attempts started), `slots`, `images`, `on_battery` and `disk`. A look that changes none of it sends nothing |
@@ -2676,6 +2677,36 @@ them with its own `memory.max` and `cpu.max`. The result, as JSON on stdout:
 
 The run is bounded at 120 s, start-up included: past it the bench fails and removes its container. The caps it ran
 under go to stderr.
+
+## Debug jobs
+
+A job whose spec has `derived.debug` (the adapter's command) is a debug job. Only a Linux runner that says
+`debug-stream` runs one, and the hub gives it only to a `mine` runner.
+
+- **The command.** The job runs the stage's own command first, with its output in the log, and then the debug adapter
+  on the container's stdio (`serve/platform/debug_command.rs`). An image with no adapter fails at once, with the
+  reason in the log. The container has no extra network: the adapter is reached only over its stdio.
+- **The stream** (`serve/stream.rs`). `serve` listens on `dap.sock` (mode 0600) in the attempt's folder before it
+  launches, and job-exec connects to it and joins it to the command's stdin and stdout (`linux/jobexec/relay.rs`).
+  The loop holds the attempt's one stream: waiting, connected, up, or ended with a `StreamEnd`. `stream-open` is
+  answered `stream-open` when the adapter and the hub are both there; a stream that cannot be joined, or ends, is
+  `stream-close` with its reason. Each half has the log's credit window: the reader thread stops at it, and the writer
+  thread credits only what it wrote to the adapter.
+- **The end.** The job ends with the adapter. A socket that ends first (the hub closed the session, the link or
+  `serve` went) ends the job with `infra: the debug session ended`. A `serve` that starts again takes the attempt up
+  with its stream ended.
+- **No progress guard.** A job that waits at a breakpoint uses no CPU and writes nothing, so its stall and silent
+  limits are off. Its time box stays. Nothing wakes while it waits: the two threads block on the socket and on the
+  hub's frames.
+- **The jobs service** (`leidangr::runners::debug_stream`). The hub listens on a socket of the session's own, and
+  `jobs-port/debug-start` has the service connect to it and start the job: a check of the one stage, with the adapter.
+  One relay task holds the session's state. It asks for the stream once the runner says the attempt started, holds
+  the hub's first bytes until the runner answers, and keeps both credit windows. The queue's owner tells it the
+  runner's frames, the job's end and a lost link. A service that starts again stops each debug job: it holds no
+  hub's socket.
+- **The hub** (`skyggna::onrunner`). `debug/start` with `on_runner` takes the adapter's command from the table,
+  starts the job, and reads its socket as an adapter's connection. The job has the worktree at `/work`, and the
+  messages' paths are rewritten both ways. Closing the connection stops the job.
 
 ## The watchdog
 

@@ -274,6 +274,52 @@ fn an_overlay_keeps_tab_and_pointer_and_gives_the_focus_back() {
     })
     .unwrap();
 }
+/// A list that a command sent the keys to gets them when it is in the overlay; one under the overlay waits for its end.
+#[test]
+fn a_list_in_an_overlay_gets_the_keys_that_a_command_sent_it() {
+    saman::entry(|b2| {
+        for wanted in ["over", "under"] {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let (l, _) = files(&mut e, 2);
+            let mut docs = Documents::new();
+            let ids = Rc::new(Cell::new([None::<BlockId>; 2]));
+            for (n, name) in ["under", "over"].into_iter().enumerate() {
+                let out = ids.clone();
+                docs.register(name, move |ui, a| {
+                    let l = a.list::<File>(0)?;
+                    let mut rows = ui.list(l, |ui, f| {
+                        ui.text(move |r| f.name(r).to_string());
+                    });
+                    let mut got = out.get();
+                    got[n] = Some(rows.group(name).id());
+                    out.set(got);
+                    Ok(())
+                });
+            }
+            let args = || Args::new().with_list(l);
+            let under = docs.open(&mut e, "under", args(), at(400.0, 300.0));
+            let under = under.expect("open");
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under]);
+            let over = docs.open(&mut e, "over", args(), at(100.0, 50.0));
+            let over = over.expect("open");
+            docs.open_overlay(1, over);
+            docs.want_list(1, wanted);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under, over]);
+            let [below, above] = ids.get();
+            if wanted == "over" {
+                assert_eq!(docs.focused(1), above);
+            } else {
+                assert_ne!(docs.focused(1), below, "the keys left the overlay");
+                docs.close(&mut e, over);
+                frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under]);
+                assert_eq!(docs.focused(1), below);
+            }
+        }
+    })
+    .unwrap();
+}
+
 /// The plan's `focus_is_File_selects_a_binding`, in snake case (rustc's `non_snake_case`).
 #[test]
 fn focus_is_file_selects_a_binding() {

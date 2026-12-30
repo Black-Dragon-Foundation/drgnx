@@ -3,12 +3,12 @@
 
 use crate::common;
 
-use common::{at, content_prims, engine, frame, win};
+use common::{File, at, content_prims, engine, files, frame, win};
 use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
 use mynd::kit::{State, Tone, size};
-use mynd::{Args, BoxFact, Documents};
+use mynd::{Args, BoxFact, Documents, Dot, Size, Style, Under};
 
 /// The boxes of a document that shows BUILD's parts.
 fn boxes(build: impl Fn(&mut mynd::Ui) + 'static) -> Vec<BoxFact> {
@@ -148,6 +148,94 @@ fn the_pointer_over_a_row_marks_it_and_a_disabled_one_runs_nothing() {
         docs.click_focus(&mut e, 1, off);
         assert!(docs.focused(1).is_some());
         assert_eq!(docs.focus_press(1), None);
+    })
+    .unwrap();
+}
+
+// Proves: in a pane's head with too little room the title gives up its room first, then a chip that may be cut; the buttons
+// stay whole and inside the head.
+#[test]
+fn the_title_of_a_head_is_cut_before_a_chip_or_a_button_leaves_it() {
+    const LONG: &str = "a project with a name far too long for the head of its dock";
+    let head = |title: &'static str, wide: f32| {
+        boxes(move |ui| {
+            ui.column(move |ui| {
+                ui.pane_head(move |ui| {
+                    ui.label(title);
+                    ui.chip(None, None, "Changed").cut();
+                    ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away").cut();
+                    ui.spacer();
+                    for _ in 0..2 {
+                        ui.icon_button(mynd::Icon("ellipsis"), "More", "a.run");
+                    }
+                });
+            })
+            .width(Lp(wide));
+        })
+    };
+    // the ends of the buttons, the width of the title, and the widths of the words of the chips
+    let parts = |title: &'static str, wide: f32| {
+        let all = head(title, wide);
+        let ends: Vec<f32> = all
+            .iter()
+            .filter(|x| x.kind == "button")
+            .map(|x| x.rect.x.0 + x.rect.w.0)
+            .collect();
+        let w = |t: &str| text(&all, t).rect.w.0;
+        (ends, w(title), (w("Changed"), w("Hub away")))
+    };
+    let (_, _, whole) = parts("T", 400.0);
+    let (ends, title, chips) = parts(LONG, 300.0);
+    assert_eq!(ends.last(), Some(&(300.0 - size::S2)), "{ends:?}");
+    assert!(title > 0.0, "the title is gone");
+    assert_eq!(chips, whole, "a chip is cut while the title has room");
+    // the smallest width of a dock
+    let (ends, _, chips) = parts(LONG, 200.0);
+    assert!(
+        ends.iter().all(|e| *e <= 200.0 - size::S2 + 0.01),
+        "{ends:?}"
+    );
+    assert!(chips.0 < whole.0, "{chips:?}");
+}
+
+#[test]
+fn only_a_link_that_can_be_pressed_is_a_link_to_the_pointer() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("one", |ui, _| {
+            ui.list_row(|ui| {
+                ui.label("name");
+                ui.label("link").style(Style::Link).press("a.run", None);
+                ui.label("words").style(Style::Link);
+            })
+            .press("a.run", None);
+            ui.list_row(|ui| {
+                ui.label("off").style(Style::Link).press("a.run", None);
+            })
+            .disabled();
+            ui.label("shown");
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new(), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        for (word, under) in [
+            ("name", Under::Other),
+            ("link", Under::Link),
+            ("words", Under::Other),
+            ("off", Under::Other),
+            ("shown", Under::Other),
+        ] {
+            let r = text(&all, word).rect;
+            let middle = (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0));
+            assert_eq!(docs.under(1, middle), under, "{word}");
+        }
+        assert_eq!(docs.under(1, (Lp(399.0), Lp(599.0))), Under::Other);
+        assert_eq!(docs.under(2, (Lp(1.0), Lp(1.0))), Under::Other);
     })
     .unwrap();
 }
@@ -1002,5 +1090,392 @@ fn the_box_of_a_marked_row_is_filled_and_has_its_number() {
             assert_eq!(fill.x, at.x.0 as i32 - 1, "{theme}");
             assert_eq!(runs(&marked)[0].2, c(Token::OnAccent), "{theme}");
         }
+    }
+}
+
+// Proves: a row that flows puts what does not fit in the next line, with its gap between the lines too, and the lines of
+// a dialog's buttons stand at the end edge.
+#[test]
+fn a_row_that_flows_goes_on_in_the_next_line() {
+    let places = |end: bool| {
+        let all = boxes(move |ui| {
+            let mut row = ui.row(|ui| {
+                for name in ["one", "two", "three"] {
+                    ui.row(move |ui| {
+                        ui.label(name);
+                    })
+                    .width(Lp(150.0))
+                    .height(Lp(26.0));
+                }
+            });
+            row.gap(Lp(8.0)).width(Size::Fill(1.0));
+            if end {
+                row.flow_end();
+            } else {
+                row.flow();
+            }
+        });
+        let at = |t: &str| text(&all, t).rect;
+        let (one, two, three) = (at("one"), at("two"), at("three"));
+        assert_eq!(one.y, two.y);
+        assert_eq!(three.y.0 - one.y.0, 34.0);
+        [one.x.0, two.x.0, three.x.0]
+    };
+    assert_eq!(places(false), [0.0, 158.0, 0.0]);
+    assert_eq!(places(true), [92.0, 250.0, 250.0]);
+}
+
+/// The top of what stands under a list of N rows, each 30 high, in a pane 600 high whose foot takes 100. MOST: the most
+/// height of the list; none: it gives way to the foot.
+fn under_a_list(n: usize, most: Option<f32>) -> f32 {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, n);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.column(move |ui| {
+                let mut list = ui.list(l, |ui, f| {
+                    ui.row(move |ui| {
+                        ui.text(move |r| f.name(r).to_string());
+                    })
+                    .height(Lp(30.0));
+                });
+                match most {
+                    Some(lp) => list.max_height(lp),
+                    None => list.shrink(),
+                };
+                ui.row(|ui| {
+                    ui.label("foot");
+                })
+                .height(Lp(100.0));
+            })
+            .height(Size::Fill(1.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        // the first frame learns the heights of the rows
+        for _ in 0..2 {
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        }
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let foot = all.iter().rfind(|x| x.kind == "row").expect("a foot");
+        assert_eq!(foot.rect.h.0, 100.0);
+        foot.rect.y.0
+    })
+    .unwrap()
+}
+
+// Proves: a list that shrinks is as high as its rows, and gives way only when its pane is full; one with a most height
+// stops there.
+#[test]
+fn a_list_is_as_high_as_its_rows_until_its_room_ends() {
+    assert_eq!(under_a_list(3, None), 90.0);
+    assert_eq!(under_a_list(40, None), 500.0);
+    assert_eq!(under_a_list(3, Some(180.0)), 90.0);
+    assert_eq!(under_a_list(40, Some(180.0)), 180.0);
+}
+
+// Proves: each state has a dot of its own: only what runs has a halo, and what is off is a ring.
+#[test]
+fn a_dot_has_the_colour_of_its_state() {
+    let of = |dot: Dot| {
+        let (prims, _, t) = drawn(move |ui| ui.dot(move |_| dot));
+        let (fills, rings) = surfaces(&prims);
+        let fills: Vec<u32> = fills.into_iter().map(|f| f.0).collect();
+        let rings: Vec<u32> = rings.into_iter().map(|r| r.0).collect();
+        (fills, rings, t)
+    };
+    for (dot, fill, ring) in [
+        (Dot::Runs, Some(Token::Accent), Some(Token::AccentTint)),
+        (Dot::Done, Some(Token::Ok), None),
+        (Dot::NeedsYou, Some(Token::Attention), None),
+        (Dot::Waits, Some(Token::Subtle), None),
+        (Dot::Failed, Some(Token::Error), None),
+        (Dot::Off, None, Some(Token::Subtle)),
+    ] {
+        let (fills, rings, t) = of(dot);
+        let c = |x: Option<Token>| -> Vec<u32> {
+            x.into_iter().map(|x| t.colour(x).to_argb()).collect()
+        };
+        assert_eq!((fills, rings), (c(fill), c(ring)), "{dot:?}");
+    }
+}
+
+// Proves: a disc with two letters is wider, and the number of a button stands on its corner in the colour of what needs
+// the user.
+#[test]
+fn a_disc_fits_its_sign_and_a_badge_stands_on_its_button() {
+    let all = boxes(|ui| {
+        ui.disc("C", Token::A1);
+        ui.disc("C2", Token::A1);
+    });
+    let discs = all.iter().filter(|x| x.kind == "row");
+    let wide: Vec<f32> = discs.map(|x| x.rect.w.0).collect();
+    assert_eq!(wide, [size::DISC, size::DISC_WIDE]);
+    let badge = |words: &'static str| {
+        let (prims, _, t) = drawn(move |ui| {
+            ui.icon_button(mynd::Icon("bot"), "Agents", "a.run")
+                .badge(words);
+        });
+        let want = t.colour(Token::Attention).to_argb();
+        surfaces(&prims).0.iter().any(|f| f.0 == want)
+    };
+    assert!(badge("3") && !badge(""));
+}
+
+// Proves: a button that ends something is drawn in the colour of an error, and has no ring at rest.
+#[test]
+fn a_button_that_ends_something_has_the_surface_of_an_error() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.command_button("a.run").danger();
+    });
+    let (fills, rings) = surfaces(&prims);
+    let radius = t.metric(Token::RBtn).0;
+    assert_eq!(fills, [(t.colour(Token::Error).to_argb(), radius)]);
+    assert!(rings.is_empty(), "{rings:?}");
+}
+
+// Proves: the box of a question has the soft line of a field with the keys only while something in it has them.
+#[test]
+fn a_box_that_asks_shows_whether_it_has_the_keys() {
+    let ask = |keys: bool| {
+        move |ui: &mut mynd::Ui| {
+            ui.ask_box(move |ui| {
+                let mut b = ui.command_button("a.run");
+                if keys {
+                    b.autofocus();
+                }
+            });
+        }
+    };
+    for keys in [false, true] {
+        let (prims, _, t) = drawn(ask(keys));
+        let soft = t.colour(Token::AccentTint).to_argb();
+        let rings = surfaces(&prims).1;
+        assert_eq!(rings.iter().any(|r| r.0 == soft), keys, "{rings:?}");
+        // high contrast has one ring: the box's own, or the one of the keys, which is two times as wide
+        let (prims, _, t) = drawn_in("high-contrast", ask(keys));
+        let own = t.colour(Token::Attention).to_argb();
+        let rings = surfaces(&prims).1;
+        assert_eq!(rings.iter().any(|r| r.0 == own), !keys, "{rings:?}");
+        let focus = t.colour(Token::Focus).to_argb();
+        let widths = prims.iter().filter_map(|p| match p {
+            Prim::Ring {
+                argb, width, rect, ..
+            } if *argb == focus && rect.w == 400 => Some(*width),
+            _ => None,
+        });
+        let want: &[u32] = if keys { &[2] } else { &[] };
+        assert_eq!(widths.collect::<Vec<_>>(), want);
+    }
+}
+
+// Proves: a picture before the words of a button makes it wider by its room, and the words stand after it.
+#[test]
+fn a_picture_before_the_words_of_a_button_has_its_room() {
+    let look = |lead: bool| {
+        let (prims, all, _) = drawn(move |ui| {
+            // in a row a button is as wide as what it has
+            ui.row(move |ui| {
+                let mut b = ui.command_button("a.run");
+                b.words("Go");
+                if lead {
+                    b.lead(mynd::Icon("play"));
+                }
+            });
+        });
+        let wide = all.iter().find(|x| x.kind == "button").expect("a button");
+        let picture = prims.iter().find_map(|p| match p {
+            Prim::Sprite { at, .. } => Some(at.0),
+            _ => None,
+        });
+        let words = prims.iter().find_map(|p| match p {
+            Prim::Text { run, .. } => Some(run.x),
+            _ => None,
+        });
+        (wide.rect.w.0, picture, words.expect("words"))
+    };
+    let (plain, with) = (look(false), look(true));
+    let room = size::CHEVRON + size::TREE_GAP;
+    assert_eq!(with.0 - plain.0, room);
+    assert_eq!((plain.1, with.1), (None, Some(plain.2)));
+    assert_eq!(with.2 - plain.2, room as i32);
+}
+
+// Proves: the rows of a list stand its gap apart, also where it scrolls.
+#[test]
+fn the_rows_of_a_list_stand_its_gap_apart() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 4);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, f| {
+                ui.row(move |ui| {
+                    ui.text(move |r| f.name(r).to_string());
+                })
+                .height(Lp(30.0));
+            })
+            .gap(Lp(2.0));
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let tops = all.iter().filter(|x| x.kind == "row").map(|x| x.rect.y.0);
+        assert_eq!(tops.collect::<Vec<_>>(), [0.0, 32.0, 64.0, 96.0]);
+    })
+    .unwrap();
+}
+
+// Proves: a dialog stands under the top of its pane with the pane around it, and its buttons at the end edge.
+#[test]
+fn a_dialog_stands_over_its_pane() {
+    let all = boxes(|ui| {
+        ui.stack(|ui| {
+            ui.column(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
+            ui.dialog(
+                "ask",
+                "End it?",
+                size::DIALOG_TOP,
+                |ui| {
+                    ui.label("This stops.");
+                },
+                |ui| {
+                    ui.row(|ui| {
+                        ui.label("yes");
+                    })
+                    .width(Lp(60.0));
+                },
+            );
+        })
+        .width(Size::Fill(1.0))
+        .height(Size::Fill(1.0));
+    });
+    let title = text(&all, "End it?").rect;
+    assert_eq!(title.x.0, 2.0 * size::S4);
+    assert!(title.y.0 >= size::DIALOG_TOP + size::S4, "{title:?}");
+    let yes = text(&all, "yes").rect;
+    assert_eq!(yes.x.0, 400.0 - 2.0 * size::S4 - 60.0);
+    assert!(yes.y.0 > text(&all, "This stops.").rect.bottom().0);
+}
+
+// Proves: code that is higher than its box says how many lines follow, each step on takes from that number, and at the
+// end the line stays and says that all is shown; code that fits has no such line.
+#[test]
+fn code_that_is_cut_says_how_many_lines_follow() {
+    let steps = |n: usize| {
+        saman::entry(|b| {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let (l, _) = files(&mut e, n);
+            let mut docs = Documents::new();
+            docs.register("one", move |ui, a| {
+                let l = a.list::<File>(0)?;
+                ui.column(move |ui| {
+                    let names = ("What it runs", "code");
+                    let more = ("a.more", "Page Down");
+                    ui.code_reader(
+                        l,
+                        90.0,
+                        names,
+                        more,
+                        |_| true,
+                        |ui, f| {
+                            ui.row(move |ui| {
+                                ui.text(move |r| f.name(r).to_string());
+                            })
+                            .height(Lp(size::CODE_LINE));
+                        },
+                    );
+                });
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+                .expect("open");
+            let mut said = Vec::new();
+            for _ in 0..4 {
+                for _ in 0..2 {
+                    frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+                }
+                let all = docs.boxes(docs.root(i).expect("a root"));
+                let line = all.into_iter().map(|x| x.text);
+                said.push(line.filter(|t| t.contains("line")).collect::<String>());
+                assert!(docs.read_on(&mut e, 1, "code"));
+            }
+            said
+        })
+        .unwrap()
+    };
+    // five lines are in the box, and a step is four
+    assert_eq!(
+        steps(14),
+        [
+            "9 more lines",
+            "5 more lines",
+            "1 more line",
+            "All lines shown"
+        ]
+    );
+    assert_eq!(steps(5), ["", "", "", ""]);
+}
+
+// Proves: the name of a key on a tint can be read there: it has the muted colour, not the subtle one.
+#[test]
+fn a_key_on_a_tint_can_be_read() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.key_words("Esc", "deny");
+        });
+        let muted = t.colour(Token::Muted).to_argb();
+        assert!(runs(&prims).iter().all(|r| r.2 == muted), "{theme}");
+        // the tint lies over the panel; the title row's pill has the same tint over the window's ground
+        let over = |ground: Token| {
+            let (top, under) = (
+                t.colour(Token::AttentionTint).to_argb(),
+                t.colour(ground).to_argb(),
+            );
+            // the theme's colours have their alpha in them already
+            let a = f64::from(top >> 24) / 255.0;
+            let part = |shift: u32| {
+                let of = |c: u32| f64::from((c >> shift) & 0xff);
+                ((of(top) + of(under) * (1.0 - a)).round() as u32) << shift
+            };
+            0xff00_0000 | part(16) | part(8) | part(0)
+        };
+        let least = if theme == "high-contrast" { 7.0 } else { 4.5 };
+        assert!(contrast(muted, over(Token::Panel)) >= least, "{theme}");
+        let words = t.colour(Token::AttentionFg).to_argb();
+        assert!(contrast(words, over(Token::Gap)) >= least, "{theme}");
+    }
+}
+
+// Proves: in a selected row the letter of a writer keeps the ink that its own colour needs, as in a row at rest: in high
+// contrast 7:1 or more.
+#[test]
+fn the_letter_of_a_writer_can_be_read_in_a_selected_row() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn_in(theme, |ui| {
+            ui.list_row(|ui| {
+                ui.initial("claude", Token::A2);
+            })
+            .shows(State::Selected);
+        });
+        let c = |x: Token| t.colour(x).to_argb();
+        let ink = runs(&prims)[0].2;
+        assert_eq!(ink, c(Token::Editor), "{theme}");
+        let got = contrast(ink, c(Token::A2));
+        assert!(theme != "high-contrast" || got >= 7.0, "{theme}: {got}");
     }
 }

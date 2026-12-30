@@ -417,7 +417,7 @@ pub(super) fn draw(
     app.pieces.hold_made(made(scene));
     app.clip.closed.hold(closed(scene));
     app.clip.desktop = "GNOME".to_owned();
-    if scene == "nohit" {
+    if scene.ends_with("nohit") {
         // the older changes can have what no piece has
         app.hold_past(Held::default());
     }
@@ -521,7 +521,7 @@ pub(super) fn draw(
         let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
         // the Clipboard is at the right, or below the file
         let (side, sizes) = match scene {
-            "narrow" | "text" | "open" | "here" | "name" | "narrowedit" => {
+            "narrow" | "text" | "open" | "here" | "name" | "narrowedit" | "narroweditasks" => {
                 (Side::Right, [1022.0, 400.0])
             }
             "medium" => (Side::Right, [972.0, 450.0]),
@@ -564,7 +564,7 @@ pub(super) fn draw(
         "open" => &["clipboard.filters", "clipboard.more"],
         "pinned" => &["clipboard.pin"],
         "naming" => &["clipboard.name"],
-        "edit" | "narrowedit" => &["clipboard.edit"],
+        "edit" | "narrowedit" | "editasks" | "narroweditasks" => &["clipboard.edit"],
         _ => &[],
     };
     for id in last {
@@ -573,7 +573,7 @@ pub(super) fn draw(
     show(b, app, theme)?;
     let typed = match scene {
         "naming" => "the imports",
-        "edit" | "narrowedit" => "// ",
+        "edit" | "narrowedit" | "editasks" | "narroweditasks" => "// ",
         _ => "",
     };
     for ch in typed.chars() {
@@ -581,6 +581,9 @@ pub(super) fn draw(
         app.sync_clipboard(b);
     }
     show(b, app, theme)?;
+    if scene.ends_with("editasks") {
+        app.clip_command(b, WINDOW, "clipboard.back")?;
+    }
     show(b, app, theme)?;
     done(b, app, theme, parses)
 }

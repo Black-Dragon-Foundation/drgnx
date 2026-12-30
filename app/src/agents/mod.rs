@@ -1,0 +1,476 @@
+//! The Agents panel (docs/develop/agents-panel.md, docs/guide/agents-panel.md): the agents of the open project, what each
+//! one does and waits for, their questions, and what the user can do with them.
+//!
+//! One copy of the hub's rows ([`feed`]) is for all windows. Each window has its own view over it ([`view`]): which agent is
+//! selected, which groups are open. The words of a row are in [`rows`], its layout in [`list`] and [`ask`], and the
+//! commands and the keys in [`act`]. The window's thread waits for nothing: a task of the link's pool asks the hub and
+//! tells what came ([`Told`]).
+
+mod act;
+mod ask;
+mod feed;
+pub(crate) mod list;
+mod rows;
+mod view;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use erindi::Delivery;
+use runstav::methods::agent_rows::{AgentRow, RowRequest, Rows};
+use serde_json::{Value, json};
+use tidindi::{Action, DedupTag, Level, Life, Notice};
+
+use crate::explorer::DEADLINE;
+use crate::frame::App;
+use crate::link::{Link, Msg};
+use feed::{Ask, Feed, Taken};
+
+pub(crate) use act::Press;
+pub(crate) use rows::made;
+
+/// A question of an agent: its session, and the id of the request as the hub wrote it (JSON).
+pub(crate) type AskKey = (String, String);
+
+/// The question ASK of ROW.
+fn key_of(row: &AgentRow, ask: &RowRequest) -> AskKey {
+    (row.id.clone(), json!(ask.id).to_string())
+}
+
+/// The colour of the agent with NUMBER, in every place that shows it.
+pub(crate) fn identity(number: u32) -> mot::Token {
+    use mot::Token as T;
+    const COLOURS: [mot::Token; 6] = [T::A1, T::A2, T::A3, T::A4, T::A5, T::A6];
+    COLOURS[(number.max(1) as usize - 1) % COLOURS.len()]
+}
+
+/// What the tasks of the panel tell the UI thread.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Told(Got);
+
+#[derive(Clone, Debug, PartialEq)]
+enum Got {
+    /// The bus says that these agents changed.
+    Changed(BTreeSet<String>),
+    /// The bus cannot say what changed.
+    Resync,
+    /// The answer to the question of this number.
+    Rows {
+        number: u64,
+        answer: Result<Rows, String>,
+    },
+    /// The hub did what the command ID of window OS asked, or did not.
+    Did {
+        os: u64,
+        id: &'static str,
+        undo: Undo,
+        result: Arc<villa::Result<Value>>,
+    },
+    /// What runs with the chat of SESSION, which window OS wants to end.
+    Runs {
+        os: u64,
+        session: String,
+        result: Arc<villa::Result<Vec<runstav::methods::agents::BackgroundItem>>>,
+    },
+    /// The time that a row shows is another one now: the wait of this number.
+    Minute(u64),
+}
+
+/// What was shown as done before the hub said so, and is not so when the hub refuses it.
+#[derive(Clone, Debug, PartialEq)]
+enum Undo {
+    Nothing,
+    Answer(AskKey),
+    /// The card of the budget, and the bits of its limit.
+    Raise(u64, u64),
+}
+
+/// The state of the panel in all windows. The UI thread is its one writer.
+#[derive(Default)]
+pub(crate) struct Team {
+    feed: Option<Feed>,
+    views: BTreeMap<u64, view::View>,
+    spare: view::Spare,
+    /// The last number of a question to the hub, or of a wait.
+    last: u64,
+    /// The answers that were given here and the hub's rows do not say yet, and the line that says each.
+    sent: BTreeMap<AskKey, &'static str>,
+    /// How the last question of a session went, with the number of its turn.
+    gone: BTreeMap<String, (u64, String)>,
+    /// The limits that were raised here and the hub's rows do not say yet: the card and the bits of the limit.
+    raised: BTreeSet<(u64, u64)>,
+    /// Another number after each change of what stands above.
+    revision: u64,
+    /// Another number after each minute that a row shows.
+    tick: u64,
+    /// The wait for the next such minute: when it is (seconds since the epoch), its number, and its task.
+    minute: Option<(f64, u64, saman::Task<()>)>,
+    /// When the hub went away.
+    lost: Option<f64>,
+    /// A picture's own: the hub is away, and the time that it is.
+    away: bool,
+    clock: Option<f64>,
+    /// The key that runs now ([`App::agents_pressed`]).
+    press: Option<act::Press>,
+    /// What needs the user, by session and question; what they were told of; and the rows that it is from.
+    need: BTreeMap<AskKey, String>,
+    told: BTreeSet<AskKey>,
+    counted: Option<u64>,
+    noticed: bool,
+    /// This window went to another project for an agent that needs the user: it is selected when the rows are here.
+    hurry: Option<u64>,
+}
+
+/// The key of the one notice that says that agents need the user.
+const NEED: &str = "agents:need";
+/// The key of the notice that the agents were not read.
+const LIST: &str = "agents:list";
+
+/// Follows the bus store `agents`. The first delivery of a store that nobody followed yet is a resync, so nothing that
+/// changed before it is lost.
+fn follow(link: &Link) -> saman::Task<()> {
+    let link = link.clone();
+    let pool = link.pool().clone();
+    pool.spawn("app:agents-follow", async move {
+        let store = runstav::methods::agent_rows::STORE;
+        let mut changes = link.hub().follow(&[store]);
+        while let Some(d) = changes.recv().await {
+            let got = match d {
+                Delivery::Change(c) => match c.delta {
+                    straumr::Delta::Agents { ids } => Got::Changed(ids),
+                    _ => continue,
+                },
+                Delivery::Resync(_) => Got::Resync,
+            };
+            link.tell(Msg::Agents(Box::new(Told(got))));
+        }
+    })
+}
+
+impl App {
+    /// The agents of the project that is open now are followed; those of the one before it are not any more.
+    pub(crate) fn open_agents(&mut self) {
+        self.team.feed = None;
+        self.team.sent.clear();
+        self.team.gone.clear();
+        self.team.raised.clear();
+        self.team.told.clear();
+        self.team.counted = None;
+        self.team.revision += 1;
+        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+            return;
+        };
+        let Some(link) = self.link.clone() else {
+            return;
+        };
+        let mut feed = Feed::new(root, link.connection_of_a_call());
+        feed.watch = Some(follow(&link));
+        self.team.feed = Some(feed);
+        self.ask_agents();
+    }
+
+    /// ROWS are the agents of the project at ROOT at the time NOW, and the hub is AWAY or not: a picture's own
+    /// (`drgnx scene`), with no hub.
+    pub(crate) fn hold_made_agents(&mut self, root: PathBuf, rows: Rows, now: f64, away: bool) {
+        let before = self.team.questions();
+        let mut feed = Feed::new(root, 0);
+        if let Some(ask) = feed.next(&mut self.team.last) {
+            feed.answered(ask.number, &Ok(rows));
+        }
+        let team = &mut self.team;
+        (team.feed, team.clock, team.away) = (Some(feed), Some(now), away);
+        team.lost = away.then_some(now);
+        team.settle(&before);
+        team.revision += 1;
+        self.sync_agents();
+    }
+
+    /// The agent SESSION is selected in window OS, for a picture.
+    pub(crate) fn pick_made_agent(&mut self, os: u64, session: &str) {
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.choose(view::Pick::Agent(session.to_owned()));
+        }
+        self.sync_agents();
+    }
+
+    /// The hub's link changed: on another connection all rows are read again.
+    pub(crate) fn agents_hub(&mut self) -> bool {
+        let away = self.agents_away();
+        if away && self.team.lost.is_none() {
+            self.team.lost = Some(self.agents_now());
+        } else if !away {
+            self.team.lost = None;
+        }
+        let now = self.link.as_ref().and_then(Link::connection);
+        if let (Some(now), Some(feed)) = (now, self.team.feed.as_mut()) {
+            feed.connected(now);
+        }
+        self.ask_agents();
+        self.sync_agents().redraws()
+    }
+
+    /// The hub is asked for the rows that the feed wants, when it answers and no question is on its way.
+    fn ask_agents(&mut self) {
+        let Some(link) = self.link.as_ref().filter(|l| l.connection().is_some()) else {
+            return;
+        };
+        let team = &mut self.team;
+        let Some(feed) = team.feed.as_mut() else {
+            return;
+        };
+        let Some(Ask { number, ids }) = feed.next(&mut team.last) else {
+            return;
+        };
+        let mut params = json!({ "project": feed.root().to_string_lossy() });
+        if let Some(ids) = ids {
+            params["ids"] = json!(ids);
+        }
+        let call = link.hub().call::<_, Rows>("agents/rows", &params, DEADLINE);
+        let link = link.clone();
+        let pool = link.pool().clone();
+        pool.spawn("app:agents-rows", async move {
+            let answer = call.await.map_err(|e| e.to_string());
+            link.tell(Msg::Agents(Box::new(Told(Got::Rows { number, answer }))));
+        })
+        .detach("a read of the agents ends with the hub's answer");
+    }
+
+    /// What a task of the panel told; whether something that shows changed.
+    pub(crate) fn agents_told(&mut self, told: &Told) -> bool {
+        match &told.0 {
+            Got::Changed(ids) => {
+                if let Some(feed) = self.team.feed.as_mut() {
+                    feed.changed(ids.clone());
+                }
+                self.ask_agents();
+                false
+            }
+            Got::Resync => {
+                if let Some(feed) = self.team.feed.as_mut() {
+                    feed.all();
+                }
+                self.ask_agents();
+                false
+            }
+            Got::Rows { number, answer } => {
+                let before = self.team.questions();
+                let taken = self.team.feed.as_mut().map(|f| f.answered(*number, answer));
+                match taken.unwrap_or(Taken::Nothing) {
+                    Taken::Nothing => {}
+                    Taken::Rows => {
+                        self.team.settle(&before);
+                        self.say_agents_read(None);
+                        self.agents_hurry();
+                    }
+                    Taken::Failed(why) => self.say_agents_read(Some(&why)),
+                }
+                self.ask_agents();
+                self.sync_agents().redraws()
+            }
+            Got::Did {
+                os,
+                id,
+                undo,
+                result,
+            } => {
+                if let Err(e) = result.as_ref() {
+                    self.agents_refused(*os, id, undo, e);
+                }
+                self.sync_agents().redraws()
+            }
+            Got::Runs {
+                os,
+                session,
+                result,
+            } => {
+                match result.as_ref() {
+                    Ok(items) => self.ask_before_end(*os, session, items),
+                    Err(e) => {
+                        self.command_failed_in(*os, "agent.end", e);
+                    }
+                }
+                self.sync_agents().redraws()
+            }
+            Got::Minute(number) => {
+                if self.team.minute.take_if(|m| m.1 == *number).is_none() {
+                    return false;
+                }
+                self.team.tick += 1;
+                self.sync_agents().redraws()
+            }
+        }
+    }
+
+    /// The user knows that the agents were not read, and WHY; none: they were.
+    fn say_agents_read(&mut self, why: Option<&str>) {
+        self.notices.post(Notice {
+            source: "agents".into(),
+            level: Level::Warning,
+            life: Life::Condition,
+            title: "The agents were not read".to_owned(),
+            text: why.unwrap_or_default().to_owned(),
+            clear: why.is_none(),
+            key: Some(DedupTag(LIST.to_owned())),
+            ..Notice::default()
+        });
+    }
+
+    /// How many agents need the user goes to the title row and the status bar, and one notice says it when no window shows
+    /// the panel. Whether the number changed.
+    fn agents_need(&mut self) -> bool {
+        let revision = self.team.feed.as_ref().map(Feed::revision);
+        let mut changed = false;
+        if self.team.counted != revision {
+            self.team.counted = revision;
+            self.team.need = self.team.who_needs();
+            let who: BTreeSet<&String> = self.team.need.keys().map(|k| &k.0).collect();
+            let n = who.len() as u64;
+            changed = self.set_agents_attention(n);
+        }
+        let shown = self.windows.keys().any(|os| self.agents_shown(*os));
+        let team = &mut self.team;
+        let new = team.need.keys().any(|k| !team.told.contains(k));
+        team.told = team.need.keys().cloned().collect();
+        let who: BTreeMap<&String, &String> = team.need.iter().map(|(k, n)| (&k.0, n)).collect();
+        let title = match who.values().next() {
+            Some(name) if who.len() == 1 => format!("{name} needs you"),
+            _ => format!("{} agents need you", who.len()),
+        };
+        let over = who.is_empty() || shown;
+        // it goes when it is over, and comes again only for a new question
+        if !(if over { team.noticed } else { new }) {
+            return changed;
+        }
+        team.noticed = !over;
+        self.notices.post(Notice {
+            source: "agents".into(),
+            level: Level::Info,
+            life: Life::Condition,
+            title,
+            text: "It waits for your answer.".to_owned(),
+            actions: vec![Action {
+                id: "agent.next-needs-you".to_owned(),
+                label: "Show".to_owned(),
+            }],
+            clear: over,
+            key: Some(DedupTag(NEED.to_owned())),
+            ..Notice::default()
+        });
+        changed
+    }
+
+    fn set_agents_attention(&mut self, n: u64) -> bool {
+        let Some(os) = self.wins.keys().next().copied() else {
+            // no window yet: the first one sets it
+            self.team.counted = None;
+            return false;
+        };
+        let set = self.intent(os, |d, _| {
+            if d.attention().count == n {
+                return Ok(false);
+            }
+            d.set_attention(n, vec![("agent".to_owned(), n)]);
+            Ok(true)
+        });
+        set.unwrap_or(false)
+    }
+
+    /// One wait for the next minute at which a time in a visible row changes; none when no row is visible.
+    fn agents_minute(&mut self) {
+        let now = self.agents_now();
+        let sinces = self.agents_sinces();
+        let next = sinces.iter().filter_map(|s| rows::next_words(*s, now));
+        let next = next.min_by(f64::total_cmp);
+        let (Some(wait), Some(link)) = (next, self.link.as_ref()) else {
+            self.team.minute = None;
+            return;
+        };
+        let at = now + wait;
+        if self
+            .team
+            .minute
+            .as_ref()
+            .is_some_and(|m| (m.0 - at).abs() < 0.5)
+        {
+            return;
+        }
+        self.team.last += 1;
+        let number = self.team.last;
+        let link = link.clone();
+        let pool = link.pool().clone();
+        let task = pool.spawn("app:agents-minute", async move {
+            // the time that goes by is what the row says: nothing else tells that a minute is over. It is one wait, for
+            // the next change of a visible row
+            stund::sleep(std::time::Duration::from_secs_f64(wait + 0.05)).await;
+            link.tell(Msg::Agents(Box::new(Told(Got::Minute(number)))));
+        });
+        self.team.minute = Some((at, number, task));
+    }
+}
+
+impl Team {
+    /// The questions that each session has now, with the number of its turn.
+    fn questions(&self) -> BTreeMap<String, (u64, Vec<AskKey>)> {
+        let rows = self.feed.iter().flat_map(|f| f.rows());
+        rows.map(|r| {
+            let keys = r.requests.iter().map(|q| key_of(r, q)).collect();
+            (r.id.clone(), (r.turn, keys))
+        })
+        .collect()
+    }
+
+    /// New rows are here, and BEFORE are the questions of the old ones: what was done here and shows in them is not
+    /// remembered any more, and a question that went leaves its line until the next question or the next turn.
+    fn settle(&mut self, before: &BTreeMap<String, (u64, Vec<AskKey>)>) {
+        let now = self.questions();
+        for (session, (_, old)) in before {
+            let Some((turn, keys)) = now.get(session) else {
+                self.gone.remove(session);
+                continue;
+            };
+            for key in old.iter().filter(|k| !keys.contains(k)) {
+                let words = self.sent.get(key).copied();
+                let words = words.unwrap_or(rows::ENDED).to_owned();
+                self.gone.insert(session.clone(), (*turn, words));
+            }
+        }
+        for (session, (turn, keys)) in &now {
+            let old = before.get(session).map(|(_, k)| k.as_slice());
+            let new = keys.iter().any(|k| !old.unwrap_or_default().contains(k));
+            if new || self.gone.get(session).is_some_and(|(t, _)| t != turn) {
+                self.gone.remove(session);
+            }
+        }
+        self.sent.retain(|key, _| {
+            let row = now.get(&key.0);
+            row.is_some_and(|(_, keys)| keys.contains(key))
+        });
+        let limits: BTreeSet<(u64, u64)> = self
+            .feed
+            .iter()
+            .flat_map(|f| f.rows())
+            .filter_map(view::limit_of)
+            .map(|l| (l.card, l.limit.to_bits()))
+            .collect();
+        self.raised.retain(|l| limits.contains(l));
+    }
+
+    /// The agents that need the user, by session and question, with their names.
+    fn who_needs(&self) -> BTreeMap<AskKey, String> {
+        let mut out = BTreeMap::new();
+        for line in rows::in_order(self.feed.iter().flat_map(|f| f.rows())) {
+            if line.group != rows::Group::NeedYou {
+                continue;
+            }
+            let row = &line.row;
+            for ask in &row.requests {
+                out.insert(key_of(row, ask), row.name.clone());
+            }
+            if row.requests.is_empty() {
+                out.insert((row.id.clone(), String::new()), row.name.clone());
+            }
+        }
+        out
+    }
+}

@@ -108,13 +108,83 @@ pub struct Mode {
 #[serde(deny_unknown_fields)]
 pub struct Server {
     pub id: String,
+    /// The languages that the server answers for, by the names of their packs.
     #[serde(default)]
-    pub modes: Vec<String>,
+    pub languages: Vec<String>,
     pub command: Vec<String>,
+    /// Folders of the user's home (`~/...`) that the server reads besides the project: its toolchain and its package
+    /// sources.
+    #[serde(default)]
+    pub read: Vec<String>,
     #[serde(default)]
     pub find: Option<Find>,
     #[serde(default)]
     pub install: Option<Install>,
+    /// How the server says that it is ready; absent: it says nothing.
+    #[serde(default)]
+    pub ready: Option<Ready>,
+    /// What the server gets at `initialize`.
+    #[serde(default)]
+    pub initialize: Initialize,
+    /// The server's settings while no code of the project runs. A string may hold `{folder}`, the server's own folder.
+    #[serde(default)]
+    pub settings: toml::Table,
+    /// The settings that go over `settings` when the user allows the project's code.
+    #[serde(default)]
+    pub settings_with_project_code: toml::Table,
+    /// What the server can run of the project, in words for the user.
+    #[serde(default)]
+    pub project_code: Option<String>,
+    /// The server cannot work without running code of the project: it starts only where the user allows that.
+    #[serde(default)]
+    pub needs_project_code: bool,
+    /// The memory that the server is expected to need, in MiB.
+    #[serde(default)]
+    pub memory: Option<u64>,
+    /// How the server reads the project again, where it can be told.
+    #[serde(default)]
+    pub reload: Option<Reload>,
+}
+
+/// How a server says that it is ready.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(tag = "rule", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Ready {
+    /// It is ready once it answered `initialize`, and that is not proved.
+    Initialized,
+    /// It is ready while no work-done progress is open.
+    Progress,
+    /// It sends METHOD with FIELD in its parameters: a value of VALUES means ready.
+    Notification {
+        method: String,
+        field: String,
+        values: Vec<toml::Value>,
+        /// A field of the same notification, and the values that say the server cannot work.
+        #[serde(default)]
+        failed_field: Option<String>,
+        #[serde(default)]
+        failed_values: Vec<toml::Value>,
+    },
+}
+
+/// What a server gets at `initialize`.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Initialize {
+    /// Client capabilities that go over the service's own.
+    #[serde(default)]
+    pub capabilities: toml::Table,
+    /// The key of `settings` whose value is sent as `initializationOptions`.
+    #[serde(default)]
+    pub options_from: Option<String>,
+}
+
+/// A request that makes the server read the project again, and the files whose change asks for it.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Reload {
+    pub method: String,
+    pub files: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

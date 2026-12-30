@@ -223,8 +223,13 @@ reads the two traits and refuses any other call.
 - **The entity embedder stays in the hub**, beside `work.db`. It asks the search for the vectors of a local model by the
   model's name (`Index::embed`); another model is an error, never vectors under the wrong name.
 - **`search/read` is the hub's** (`holl/src/front/index/read.rs`): it judges a read by the seen ledger in `runtime.db` and
-  holds no line back as sent, because a session and its subagents ask under one key. It asks the search only where a
-  symbol is defined.
+  holds no line back as sent, because a session and its subagents ask under one key. With `fold` (the `code` tool sends
+  it unless the call says `full: true`), a range over `hefill::fold::FOLD_BYTES` is folded by `hefill::fold::shape`
+  from the file's definitions, parsed in the hub: signatures and one line for each long body, with no handle. It asks
+  the search only where a symbol is defined.
+- **The text of the `code` tool's answers** is made in `kvedja::mcp` (and `kvedja/src/mcp/short.rs`): handles only
+  with `handles: true`; an outline's fields as counts; footers only when the view lags or the vectors are not current.
+  The user's `drgnx search` prints the long forms (`render`, `render_outline`, and so on).
 
 ## The hub and its jobs
 
@@ -319,6 +324,22 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 **Rows.** `jobs/the-jobs-service-starts-again-and-its-jobs-go-on` and
 `jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on` (conformance);
 `control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
+
+## Language servers
+
+`tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no
+server: a pack's `[[servers]]` table holds what it must know (docs/develop/packs.md), and `tulkr::host::Host` is its
+one port to the hub (`holl::front::hosts`).
+
+- **One owner for each server.** The key is the worktree and the server id. `tulkr::server::table` gives each key one
+  actor, and only that actor changes its state.
+- **The states are a pure step** (`tulkr::server::state`, a loop of `docs/develop/standards/control-loops.md`): each
+  refusal and each stop has a typed reason, and leaves by the event that changes the fact. Settings and the deny list
+  announce their changes; nothing polls them.
+- **One turn at a time** for each server: it first gets the view of the caller (the documents with unsaved text), then
+  the question. A person's question ends an agent's turn; the document sync is never cut.
+- **The process** runs in the full sandbox with no network and, on Linux, in its own scope with a hard memory limit.
+  Its peak, read from the scope, is what the next start of that server is taken to need.
 
 ## Processes
 
@@ -769,8 +790,13 @@ keep (`draugr::heap::Tally`). The names:
 | index | `search signs` | the sign bits of the vectors |
 | index | `search snapshots` | the file lists of the open projects and their worktrees |
 | runners | `artifact lists` | the packed artifact lists of ended jobs |
+| runners | `artifact rows` | the artifact table that the service holds in memory |
 | runners | `job queue` | the file listings of the unit jobs that have not ended |
-| runners | `job records` | the packed records of ended jobs |
+| runners | `job records` | what stays of ended jobs: their packed records and their facts |
+
+Each service trims its allocator at the end of a call when its private memory grew by 64 MiB since the last trim
+(`draugr::heap::trim_if_grown`): a large work gives its pages back at its own end, and a small call reads one status
+file.
 
 The grammars have no owner: a grammar is a library that the system maps from its file, so it is not in `in_use`.
 
@@ -1753,9 +1779,11 @@ in the same transaction as the change they record:
   second for each scope whose spend moved (bursts coalesce, the last value wins; ancestors count). The burn is a
   per-hour rate over the last hour from an in-memory ring (empty before ten minutes of spend; lost on restart). A
   cost an agent reports is a number or `{"amount", "currency"}`: `budget::cost_amount` reads both, everywhere.
-  `budget/raise` (`budget::raise`) reads the card's `data.scope` and `data.sessions` (as `reached_limit` wrote them),
-  settles the card with choice `raise` and `data.raised` in one write (a second raise is refused), then
-  `Budgets::raise` merges the new limits over the scope's other units and keeps a joint scope joint. What still holds
+  `budget/raise {card, seen, limit, resume}` (`budget::raise`) reads the card's `data.scope`, `data.unit` and
+  `data.sessions` (as `reached_limit` wrote them). In one write it settles the card with choice `raise` and
+  `data.raised`, and `Budgets::raise` changes the limit of that unit from `seen` to `limit`; the scope's other units
+  stay, and the two dollar limits of a joint scope are one. When the limit is not `seen` now, or the card is settled,
+  nothing changes and the error's data is `{kind: "limit-changed", limit}`: two clicks raise once. What still holds
   a session is `Budgets::holder_of_session`: the nearest scope on its chain whose own limit its spend has reached. A
   free session of the card has the budget's pause of its running turn dropped (`Agents::drop_pending`) and the
   budget's hold on its queue lifted by its owner (`Agents::lift_budget`); with `resume` the wheel's no-change give
@@ -2425,7 +2453,7 @@ result is (`event(NAME).check`):
 | `notice` | the front | tidindi's `Notice`: `{source, level, key?, life, title?, text, command?, actions?: [{id, label?}], clear?}` |
 | `settings/proposed` | the front (`work op=setting_change`) | `{tx, scope, name, value, root?, agent, reason}`: the editor checks it, writes the file, answers `settings/confirm` ([Agents change settings](#agents-change-settings)) |
 | `settings/explain` | the front (`work op=setting`) | `{req, scope, names?, root?}`: the editor answers `settings/explained` with the same `req` |
-| `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the editor connection that shows the session's entries (none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
+| `ui-call` | the front (`work op=ui_call`) | `{req, agent, grants, command, args}`: an agent's call of the UI's agent API (`ui.panes`, `ui.read`, `ui.commands`, `ui.run`, `ui.subscribe`, `ui.poll`, `ui.unsubscribe`; [the agent API](ui.md)); after the matrix's `ui.read` or `ui.run` row allowed it, it goes to the session's editor ([the list of agents](agents-panel.md), "An agent's call to the editor"; none: the tool says no editor is attached), which answers `ui/answered` with the same `req`; only that connection's answer counts |
 | `agent-step` | sessions (the front) | `{session, step: Step}`: a step opened or closed, with its class, the hub's stamps and its anchors; a tool step names its tool call (`call`, the transcript tool entry's `id`), which the editor files the step's hook rows under |
 | `exec-done` | jobs (the front) | `{id, session?, status, exit?, summary: {exit?, failing, lines, log}}` |
 | `exec-progress` | jobs (the front) | `{id, file, plan}` or `{id, file, step}`: a `--progress` job's plan or step file changed ([Jobs](#jobs-exec), "Progress") |
@@ -4039,7 +4067,8 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
 - `ignored`: git ignores it. The repository is that of the nearest folder above the file that holds a `.git`; a link is
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
-- `normal`: neither. A file in no repository is judged by the deny list and its name alone.
+- `normal`: neither. A file in no repository is judged by the deny list and its name alone. A file whose folder is gone
+  is never `normal`.
 - `not-known`: the deny list or git gave no answer (a broken deny file, a repository that git cannot read, the limit of
   10 s), and nothing else says that the file is private. It never reads as `normal`.
 
@@ -4048,6 +4077,26 @@ that they did: the list of the deny file has a generation inside the hub that is
 again only for a folder that an Explorer watches. The intake of the editors' journals asks the same function before it
 keeps any text ([the streams](streams.md), "Files that the hub keeps no text of"). Equal questions to git that run at the
 same moment (one repository, the same names) are one question (`holl::private::Questions`).
+
+#### Saved conversations of agents
+
+The transcript of a session (`<state>/hub/transcripts/<id>.jsonl`, mode 0600) holds no text of a private file. The
+hub's one writer of the file asks `files/private`'s function for each tool step and each answered question
+(`einherjar::private_entry`): about the places of the step, its comparison, its input, the words of its command and the
+names that its output says. Only `normal` lets the text through. A name that no folder can judge is private.
+
+- A private step keeps its kind, the name of the file, its state and its time, and `private: true`. When a step is seen
+  as private after a part of it was written, the hub writes the whole file again, with only the newest line of each
+  entry, so no older line keeps the text.
+- A search keeps its words and the number of its hits (`hits`), never its output.
+- Other output, and the words of the agent and of the user, are written after the redaction of secrets. **A private
+  text that a command prints without the name of its file can still be saved.**
+- A manager agent (`transcript_slice`) and a hand-over get no secret, and "a private file" in the place of each
+  private path.
+- A file starts with `{"judged":1}`. A file from before has no such line: `agents/conversation/clean` writes it again
+  once ([the Agents panel](agents-panel.md)). No file is deleted.
+
+While the agent runs, the user sees the full text: the entries in the memory of the hub are not changed.
 
 Two other keepers of text ask before they take it:
 
@@ -4326,7 +4375,7 @@ never scroll; the transcript scrolls between them. It opens at its end and keeps
 view scrolled back stays on its row. Scrolling the transcript to its top loads the page before. Until the first patch
 of the transcript view, a panel shows a waiting line ("Waiting for the hub to send the agent's steps…"); with the hub
 down it stays, and the panel draws no rows of its own. The header sends no look of its own (the hub reads the
-transcript view's). The native Agents panel is a lane V row (`docs/specs/drgnx/2026-12-21-classic-views-v1.md`).
+transcript view's). The editor's panel is in [the Agents panel](agents-panel.md).
 The chips beyond the snapshot's usage and mode come from state the hub holds: the model (`Snapshot.model`: the one the
 agent reported in its `session/new` (or load, resume, fork) answer, `models.currentModelId`, which hermod keeps per
 session (`Conn::reported_model`) and each accepted `session/set_model` or `model` config option changes), `sandboxed` or
@@ -7084,7 +7133,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
   reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
   are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
-  such an overlay `open` again. No timer ends an overlay. The agent's other edit tools are refused for a
+  such an overlay `open` again. No timer ends an overlay. A change with `commit: true` (`serve`, `write_made`) is the
+  same change, check and commit in one call: it writes only what this call changed and its check saw, and a text that
+  another call of the session put in the overlay stays there. The agent's other edit tools are refused for a
   file that the overlay holds: the hook of an outside agent asks `tx/holds` (the file, the agent's kind and the process
   ids of the hook's parents), and the file requests of a hub-run session ask the same of their own session key through
   `einherjar::host::Host::overlay_holds`. Before a refusal that names a call, the hook asks `agents/can-answer`
@@ -7095,6 +7146,15 @@ worktree).
     `hefill::apply` as an edit. A handle carries the hash of its text, and a `path:line@hash` place the hash of its line
     (`hefill::handle::line_hash`, which the `search` tool writes on each exact line). A `path:line` place has none; the
     only other proof is the seen ledger (`laekr::host::Host::seen`), which records what `code read` sent and not what a search showed.
+  - **The short proof** (`hefill::handle`): a read ends with `PATH@A-B CODE`. CODE is 60 bits in 12 characters: 40 of
+    the number of the text of the lines and 20 of those lines with 3 lines on each side, mixed with a number of the
+    checkout tag and the path (SHA-256). A text that stands at another line than the read's is taken only when the lines
+    around it are the ones of the read. The front that knows the call's checkout (`holl::workbench::tree`) removes the
+    number of checkout and path and gives the workbench `=CODE`, which names a text and no checkout. So a proof of
+    another checkout or path names no text, and the front then says which checkout it is of. Lines that do not stand
+    once get the long handle. The long form stays accepted.
+  - **One edit** (`holl::workbench::tree::one_edit`): `change/edit` with the keys of one change as its args is that
+    change with `commit: true`.
   - **Rename** (`laekr::overlay::rename`, on `hrafn::resolve`): `def_at` names the definition on a line, `uses_of`
     lists every occurrence of its name in the project as proven or ambiguous (a file that does not hold the name is not
     parsed). No occurrence is left out: what no rule proves is listed. The resolver reads no types, so a method on a

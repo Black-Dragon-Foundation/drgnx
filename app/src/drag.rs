@@ -8,8 +8,11 @@
 use kvardi::WindowPos;
 use mynd::view::ViewModel;
 use mynd::{Grip, Obj};
+use skel::api::{NHSHELL_CURSOR_DEFAULT, NHSHELL_CURSOR_TEXT};
 use skel::event::{NHSHELL_MOD_ALT, NHSHELL_MOD_META, NHSHELL_MOD_SHIFT};
-use smidja::{Card, CardId, Cards, Drag, DropCommand, GroupId, Origin, Over, Region, TabId, Zone};
+use smidja::{
+    Axis, Card, CardId, Cards, Drag, DropCommand, GroupId, Origin, Over, Region, TabId, Zone,
+};
 
 use crate::frame::{App, Changed};
 use crate::models::workbench::{Group, Tab};
@@ -171,18 +174,43 @@ impl App {
         if self.palette.at == Some(os) {
             return;
         }
-        let Some(&w) = self.wins.get(&os) else { return };
-        let over = self.over(os, at);
-        let cards = self.card_rects(os);
-        let snap = self.workbench.snapshot(&mut self.engine);
-        let draft = smidja::WorkbenchRead::read(&snap);
-        let (x, y) = self.scale_of(os).pixel(at);
-        if let Some(drag) = draft.drag_begin(w, &cards, &over, x.0, y.0) {
+        if let Some(drag) = self.drag_at(os, at) {
             self.active_drag = Some(Active {
                 os,
                 held: Held::Workbench(drag),
             });
         }
+    }
+
+    /// The drag of a tab or a divider that a press at AT in window OS begins.
+    fn drag_at(&mut self, os: u64, at: WindowPos) -> Option<Drag> {
+        let &w = self.wins.get(&os)?;
+        let over = self.over(os, at);
+        let cards = self.card_rects(os);
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let draft = smidja::WorkbenchRead::read(&snap);
+        let (x, y) = self.scale_of(os).pixel(at);
+        draft.drag_begin(w, &cards, &over, x.0, y.0)
+    }
+
+    /// The divider that a press at AT in window OS takes, by the axis it moves along. The palette lies over all of them.
+    pub(crate) fn divider_at(&mut self, os: u64, at: WindowPos) -> Option<Axis> {
+        if self.palette.at == Some(os) {
+            return None;
+        }
+        self.drag_at(os, at)?.divider()
+    }
+
+    /// The shape of the pointer while window OS holds something, wherever the pointer is.
+    pub(crate) fn held_shape(&self, os: u64) -> Option<u32> {
+        let held = &self.active_drag.as_ref().filter(|a| a.os == os)?.held;
+        Some(match held {
+            Held::Workbench(drag) => drag
+                .divider()
+                .map_or(NHSHELL_CURSOR_DEFAULT, crate::pointer::resize_shape),
+            Held::Thumb { .. } => NHSHELL_CURSOR_DEFAULT,
+            Held::Select { .. } => NHSHELL_CURSOR_TEXT,
+        })
     }
 
     /// The primary button went down at AT in window OS on a file's view: what is held there is held at once, and the

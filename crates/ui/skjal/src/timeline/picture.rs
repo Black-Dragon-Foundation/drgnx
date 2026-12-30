@@ -132,13 +132,14 @@ impl Picture {
         out
     }
 
-    /// Only what one change took out and put in: the text around it is not known.
+    /// Only what one change did, as it did it: what it took out goes, and what it put in comes. The text around it is not
+    /// known.
     pub fn only(went: &str, came: &str) -> Picture {
         let mut out = Picture::default();
-        for l in lines(came) {
+        for l in lines(went) {
             out.line(l, Kind::Out, None);
         }
-        for l in lines(went) {
+        for l in lines(came) {
             out.line(l, Kind::In, None);
         }
         out.count = out.lines.len();

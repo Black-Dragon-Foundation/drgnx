@@ -110,12 +110,13 @@ async fn next_index(stub: &mut Stub) -> Value {
     .unwrap_or_else(|_| panic!("the hub stub never got a request of the index's"))
 }
 
-/// A request that is not the index's: the Explorer's listing, the start page's read of the hub's status, the reads of the
-/// language packs, or a subscription (the link sends every followed store's cursor again each time a store joins, so the
-/// store the index follows may be any of its cursors).
+/// A request that is not the index's: the Explorer's listing, the rows of the Agents panel, the start page's read of the
+/// hub's status, the reads of the language packs, or a subscription (the link sends every followed store's cursor again
+/// each time a store joins, so the store the index follows may be any of its cursors).
 fn is_other(r: &Value) -> bool {
     let others = [
         "explorer/list",
+        "agents/rows",
         "status",
         "bus/subscribe",
         "packs/list",

@@ -941,6 +941,14 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "an ask at most: a card",
     ),
     op(
+        "debug_start",
+        "debug",
+        "start",
+        FULL,
+        Writes::Bound,
+        "an ask at most: a card",
+    ),
+    op(
         "record_conflict_read",
         "conflict",
         "read",

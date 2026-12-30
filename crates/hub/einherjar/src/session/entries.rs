@@ -65,6 +65,7 @@ impl State {
             revised: BTreeSet::new(),
             md: None,
             permissions: Vec::new(),
+            talk: None,
             answered: Default::default(),
             usage: None,
             commands: Vec::new(),
@@ -512,7 +513,8 @@ impl State {
         out
     }
 
-    /// P was answered (or ended): kept for the answer that comes after.
+    /// P was answered (or ended): kept for the answer that comes after. An answer of the user or of the rules leaves a
+    /// line in the conversation.
     pub(super) fn note_answered(&mut self, p: &Pending, by: AnsweredBy, what: AnsweredWhat) {
         let Some(id) = p.public.id.clone() else {
             return;
@@ -521,6 +523,29 @@ impl State {
         while self.answered.len() > ANSWERED_KEPT {
             self.answered.pop_front();
         }
+        let by = match by {
+            AnsweredBy::You => "you",
+            AnsweredBy::Rules => "rules",
+            AnsweredBy::Turn => return,
+        };
+        let answer = match what {
+            AnsweredWhat::AllowedOnce => "allowed once",
+            AnsweredWhat::AllowedAlways => "allowed always",
+            AnsweredWhat::Denied => "denied",
+            AnsweredWhat::Ended => return,
+        };
+        let mut rest = Map::new();
+        rest.insert(
+            "title".into(),
+            json!(p.public.title.clone().unwrap_or_default()),
+        );
+        rest.insert("answer".into(), json!(answer));
+        rest.insert("by".into(), json!(by));
+        // the places that the question is about: what keeps a private title out of the file
+        if let Some(places) = p.public.tool.as_ref().and_then(|t| t.get("locations")) {
+            rest.insert("locations".into(), places.clone());
+        }
+        self.push(EntryType::Answered, rest);
     }
 
     /// The refusal of an answer to ID: who answered it and how, when the session remembers it.

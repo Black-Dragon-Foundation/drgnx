@@ -361,11 +361,11 @@ fn put_exact(
             start: h.range.start as u64,
             end: h.range.end as u64,
             text: h.text,
+            col: h.col,
         })
         .collect();
     out.moved = ex.moved;
 }
-
 /// The answer of `search/why` with `held`: no rule was read, so it names the built-in default.
 fn held_answer(held: Option<bool>) -> w::WhyAnswer {
     use w::{WhyLayer, WhyList, WhyVerdict};
@@ -2068,9 +2068,13 @@ impl Hub {
         } else {
             USAGES_READ_ALL
         };
-        let live = self
-            .live_for(host, &p, &mut of, a.session.as_deref())
+        let asides = self
+            .asides_for(host, &p, &mut of, a.session.as_deref(), false)
             .await?;
+        let live = p
+            .live_of_asides(&of, Some(&asides))
+            .await
+            .map_err(project_error)?;
         let mut next = None;
         let mut groups = Vec::new();
         for name in asked {
@@ -2109,6 +2113,7 @@ impl Hub {
                         path: x.path,
                         line: x.line,
                         lines: x.lines,
+                        text: Vec::new(),
                         n: x.n,
                         enclosing: x.enclosing,
                         rank: x.rank,
@@ -2116,6 +2121,11 @@ impl Hub {
                     .collect(),
             });
         }
+        let mut all: Vec<&mut w::Usage> = groups
+            .iter_mut()
+            .flat_map(|g| g.usages.iter_mut())
+            .collect();
+        overlay::line_texts(&p, &of, asides, &mut all).await?;
         let fresh = self.fresh(&p, &of, &live, None).await?;
         if one {
             let g = groups.pop().expect("one name");

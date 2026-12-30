@@ -69,7 +69,7 @@ fn the_head_says_what_is_on_and_what_is_away() {
         Ok(())
     });
     let head = Head {
-        title: "drgnx".into(),
+        title: "Explorer".into(),
         listing: true,
         away: "Hub not connected: no hub is running.".into(),
         changed_on: true,
@@ -90,7 +90,7 @@ fn the_head_says_what_is_on_and_what_is_away() {
     docs.sync(&mut e);
     assert_eq!(
         docs.text(&mut e, root),
-        "drgnx Changed Hub away Listing\u{2026} Changed files only gate 5 of 9,412 Hub not connected: no hub is running."
+        "Explorer Changed Hub away Listing\u{2026} Changed files only gate 5 of 9,412 Hub not connected: no hub is running."
     );
     // every chip and note leaves when its state does
     e.write(tafl::Origin::Model, |w| {
@@ -104,7 +104,7 @@ fn the_head_says_what_is_on_and_what_is_away() {
     docs.sync(&mut e);
     assert_eq!(
         docs.text(&mut e, root),
-        "drgnx New file Filter Changed files only"
+        "Explorer New file Filter Changed files only"
     );
 }
 

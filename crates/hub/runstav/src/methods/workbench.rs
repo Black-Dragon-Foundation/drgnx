@@ -43,6 +43,9 @@ pub struct WorkbenchParams {
     /// `change/replace`: change the places that match when others do not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partial: Option<bool>,
+    /// `change/replace`: answer each changed line before and after, in place of the count of each file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show: Option<bool>,
     /// `change/rename`, `signature` and `move`: the place of the definition (`PATH:LINE@HASH` or its handle; the editor
     /// also: `PATH:LINE`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,12 +71,16 @@ pub struct WorkbenchParams {
     /// `change/imports`: remove the unused imports of the changed files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prune: Option<bool>,
-    /// `tx/commit`: the token that `tx/check` gave.
+    /// `tx/commit`: the token that `tx/check` gave. A `change` with `commit` takes the token of a refusal, to write its
+    /// correction.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
-    /// `tx/commit`: the message of the git commit.
+    /// `tx/commit` and a `change` with `commit`: the message of the git commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// `change/*`: check and write what this call changed, in one step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<bool>,
     /// `tx/check`, `tx/discard`: the files of the overlay that the call is about (all of them without it). `tx/commit`
     /// writes the files of its token; when this is given there it names the same files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -105,29 +112,59 @@ const fn takes(
 
 /// What each op takes: the one list for `op=help` and for the refusal of a key that the op does not take.
 pub const OP_ARGS: &[OpArgs] = &[
-    takes("change", "edit", &["changes"], &[]),
-    takes("change", "patch", &["patch"], &[]),
+    // `changes`, or the keys of ONE change beside the others (a flat edit), which writes at once
+    takes(
+        "change",
+        "edit",
+        &[],
+        &[
+            "changes", "at", "path", "handle", "from", "to", "old", "after", "lines", "create",
+            "new", "edits", "commit", "message", "token",
+        ],
+    ),
+    takes("change", "patch", &["patch"], &WRITE),
     takes(
         "change",
         "replace",
         &["handles"],
-        &["old", "new", "word", "pattern", "rewrite", "partial"],
+        &[
+            "old", "new", "word", "pattern", "rewrite", "partial", "show", "commit", "message",
+            "token",
+        ],
     ),
-    takes("change", "rename", &["def", "to"], &["include", "skip"]),
-    takes("change", "imports", &[], &["add", "remove", "prune"]),
+    takes(
+        "change",
+        "rename",
+        &["def", "to"],
+        &["include", "skip", "commit", "message", "token"],
+    ),
+    takes(
+        "change",
+        "imports",
+        &[],
+        &["add", "remove", "prune", "commit", "message", "token"],
+    ),
     takes(
         "change",
         "signature",
         &["def", "edits"],
-        &["include", "skip"],
+        &["include", "skip", "commit", "message", "token"],
     ),
-    takes("change", "move", &["def", "to"], &["include", "skip"]),
+    takes(
+        "change",
+        "move",
+        &["def", "to"],
+        &["include", "skip", "commit", "message", "token"],
+    ),
     takes("tx", "check", &[], &["paths"]),
     takes("tx", "commit", &["token"], &["message", "paths"]),
     takes("tx", "discard", &[], &["paths"]),
     takes("tx", "rebase", &[], &[]),
     takes("tx", "status", &[], &[]),
 ];
+
+/// What every `change` op takes to write what it changed.
+const WRITE: [&str; 3] = ["commit", "message", "token"];
 
 /// The argument every op takes besides its own.
 const WORKTREE: &str = "worktree";

@@ -720,6 +720,92 @@ async fn held_cards(fx: &Fx) -> i64 {
         .unwrap()
 }
 
+/// A text of the hub that names a file of the work folder, let through by the list, that says SAY.
+async fn judged_text(fx: &Fx, say: &str) -> norn::cleared::Out {
+    let facts = stjorn::cleared::Facts {
+        files: vec![fx.work().join("a.txt").to_string_lossy().into_owned()],
+        ..Default::default()
+    };
+    stjorn::cleared::judged(fx.front.as_ref(), facts, say.to_owned())
+        .await
+        .expect("the list lets it go")
+}
+
+/// The looks of FX's deny list give nothing while DOWN, and count.
+fn looks_fail(
+    fx: &Fx,
+    down: impl Fn(usize) -> bool + Send + Sync + 'static,
+) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+    let looks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = looks.clone();
+    let deny = &fx.front.tools.graph().unwrap().deny;
+    deny.at_each_step(move |_, step| {
+        if step == norn::deny::Step::Stamps {
+            let n = count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert!(!down(n), "the disk gives nothing");
+        }
+    });
+    looks
+}
+
+/// Catches: a prompt that is lost, or a runner's session that ends with a card, because one look at the deny list gave no
+/// answer as the turn asked it.
+#[test]
+fn a_look_that_fails_once_at_the_turn_holds_nothing_back() {
+    saman::block_on_current(async move {
+        let fx = Fx::open_with_graph("").await;
+        let sid = start_in_job(&fx).await;
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
+        let text = judged_text(&fx, "say ONCE").await;
+        let looks = looks_fail(&fx, |n| n == 0);
+        s.prompt(text, crate::agents::queue::Origin::Hub).unwrap();
+        until_said(&fx, "say ONCE").await;
+        assert!(looks.load(std::sync::atomic::Ordering::SeqCst) >= 2);
+        assert_eq!(held_cards(&fx).await, 0);
+        fx.front.end_now().await;
+    })
+}
+
+/// Catches: a text that is sent, or a session that is ended, while the deny list gives no answer; and a prompt that stays
+/// after the answer is there again.
+#[test]
+fn a_prompt_waits_while_the_list_cannot_be_asked_and_goes_at_its_word() {
+    saman::block_on_current(async move {
+        let fx = Fx::open_with_graph("").await;
+        let sid = start_in_job(&fx).await;
+        let s = fx.front.core.agents.find_process(&sid).unwrap();
+        let text = judged_text(&fx, "say LATER").await;
+        let down = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let held = down.clone();
+        looks_fail(&fx, move |_| held.load(std::sync::atomic::Ordering::SeqCst));
+        s.prompt(text, crate::agents::queue::Origin::Hub).unwrap();
+        let seen = s.clone();
+        crate::clock::blocking(move |_b| {
+            skuld::wait_until("the conversation says that the prompt waits", 60, || {
+                let entries = seen.transcript().entries;
+                entries
+                    .iter()
+                    .any(|e| {
+                        e.rest
+                            .get("text")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|t| t.contains("The prompt waits"))
+                    })
+                    .then_some(())
+            })
+        })
+        .await
+        .unwrap();
+        assert!(fx.logged("a.log", "prompt").await.is_empty());
+        assert_eq!(held_cards(&fx).await, 0);
+        down.store(false, std::sync::atomic::Ordering::SeqCst);
+        // another door's question has its answer: the word that the turn waits for
+        fx.front.tools.graph().unwrap().deny.look().await;
+        until_said(&fx, "say LATER").await;
+        fx.front.end_now().await;
+    })
+}
+
 /// A runner's session whose first prompt is held would wait for ever: it ends, and the user gets one card.
 #[test]
 fn a_new_session_of_a_job_whose_first_prompt_is_held_ends() {

@@ -5,12 +5,12 @@ use kvardi::Lp;
 use mot::Token as T;
 use mynd::kit::size;
 use mynd::{Level, Obj, Pad, Role, Size, Style, Ui};
-use tafl::State;
+use tafl::{Rd, State};
 
 use super::page::{self, Core, Page};
 use super::rows::Filter;
 use super::small::TOP;
-use crate::parts::{ENTER, SIDE};
+use crate::parts::{ENTER, SIDE, Says, foot_says};
 
 /// The height of the head and of the foot.
 pub(super) const HEAD: f32 = 30.0;
@@ -25,15 +25,18 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
             let p = core.page;
             head(ui, &core, tab);
             middle(ui, &core, tab);
-            ui.when(
-                move |r| !p.note(r).is_empty(),
-                move |ui| {
+            ui.switch(
+                move |r| (!p.note(r).is_empty(), p.note_failed(r)),
+                move |ui, (shows, failed)| {
+                    if !shows {
+                        return;
+                    }
+                    let failed = *failed;
                     ui.row(move |ui| {
-                        ui.text(move |r| p.note(r))
-                            .style(Style::Small)
-                            .role(Role::Status)
-                            .width(Size::Fill(1.0))
-                            .cut();
+                        let mut words = page::note(ui, p, failed);
+                        if !failed {
+                            words.cut();
+                        }
                     })
                     .pad(Pad {
                         left: SIDE,
@@ -41,6 +44,8 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                         right: SIDE,
                         bottom: 0.0,
                     })
+                    .gap(Lp(size::S2))
+                    .centre()
                     .width(Size::Fill(1.0));
                 },
             );
@@ -51,10 +56,10 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, tab: u64, core: &C
                 .fill(T::Border);
             let name = core.name;
             ui.switch(
-                move |r| (p.asks(r), p.naming(r)),
-                move |ui, (asks, names)| {
-                    if !asks.is_empty() {
-                        question(ui, asks, &page::button(tab));
+                move |r| (p.asks(r), (p.asks_no(r), p.asks_yes(r)), p.naming(r)),
+                move |ui, (asks, answers, names)| {
+                    if !asks.is_nothing() {
+                        question(ui, asks, *answers, &page::button(tab));
                     } else if *names {
                         naming(ui, name, tab);
                     } else {
@@ -152,48 +157,58 @@ fn middle(ui: &mut Ui, core: &Core, tab: u64) {
     );
 }
 
-/// The words WHAT with their KEY, which run CMD on a click. What has the lowest ORDER goes first when there is no room.
-fn key(ui: &mut Ui, what: &str, key: &str, cmd: &str, order: u32) {
+/// The words WHAT with their KEY, which run CMD on a click, or stand there OFF. What has the lowest ORDER goes first when
+/// there is no room.
+fn key(ui: &mut Ui, (what, key): (&str, &str), cmd: &str, order: u32, off: bool) {
     let (what, key) = (what.to_owned(), key.to_owned());
     let name = what.clone();
-    ui.row(move |ui| {
+    let mut b = ui.row(move |ui| {
         ui.label(&what).style(Style::Small).colour(T::Muted);
-        if !key.is_empty() {
+        if !key.is_empty() && !off {
             ui.keycap(&key);
         }
-    })
-    .gap(Lp(size::TREE_GAP))
-    .centre()
-    .label(&name)
-    .press(cmd, None)
-    .drop_order(order);
+    });
+    b.gap(Lp(size::TREE_GAP))
+        .centre()
+        .label(&name)
+        .press(cmd, None)
+        .drop_order(order);
+    if off {
+        b.disabled();
+    }
 }
 
 fn foot(ui: &mut Ui, p: Obj<Page>) {
+    // with no row there is nothing older
+    let no_row = move |r: &Rd| p.empty(r) || !p.none(r).is_empty();
     ui.row(move |ui| {
         ui.switch(
-            move |r| (p.act(r), p.act_cmd(r), p.passive(r), p.older_key(r)),
-            move |ui, (act, cmd, passive, older)| {
+            move |r| {
+                let act = (p.act(r), p.act_cmd(r), p.act_off(r));
+                (act, p.passive(r), p.older_key(r))
+            },
+            move |ui, ((act, cmd, off), passive, older)| {
                 if *passive {
-                    key(ui, "Older", older, "edit.yank-older", 0);
+                    key(ui, ("Older", older), "edit.yank-older", 0, false);
                 } else {
-                    key(ui, act, ENTER, cmd, 3);
+                    key(ui, (act, ENTER), cmd, 3, *off);
                 }
             },
         );
         ui.switch(
-            move |r| (p.passive(r), p.replace(r), p.replace_key(r)),
-            move |ui, (passive, replace, keys)| {
+            move |r| (p.passive(r), p.replace(r), p.replace_key(r), p.no_text(r)),
+            move |ui, (passive, replace, keys, off)| {
                 if *replace && !passive {
-                    key(ui, "Replace the last paste", keys, "clipboard.replace", 2);
+                    let what = ("Replace the last paste", keys.as_str());
+                    key(ui, what, "clipboard.replace", 2, *off);
                 }
             },
         );
         ui.switch(
-            move |r| (p.passive(r) || p.replace(r), p.older_key(r)),
-            move |ui, (none, keys)| {
+            move |r| (p.passive(r) || p.replace(r), p.older_key(r), no_row(r)),
+            move |ui, (none, keys, off)| {
                 if !none {
-                    key(ui, "Older", keys, "clipboard.next", 0);
+                    key(ui, ("Older", keys), "clipboard.next", 0, *off);
                 }
             },
         );
@@ -206,7 +221,7 @@ fn foot(ui: &mut Ui, p: Obj<Page>) {
                     "Indent as copied"
                 };
                 if !passive {
-                    key(ui, words, keys, "clipboard.indent", 1);
+                    key(ui, (words, keys), "clipboard.indent", 1, false);
                 }
             },
         );
@@ -245,31 +260,17 @@ fn naming(ui: &mut Ui, words: State<String>, tab: u64) {
 }
 
 /// The question ASKS before a pinned piece goes. The answer that changes nothing takes the keyboard.
-fn question(ui: &mut Ui, asks: &str, tag: &str) {
-    let (asks, tag) = (asks.to_owned(), tag.to_owned());
-    ui.row(move |ui| {
-        ui.label(&asks)
-            .role(Role::Alert)
-            .width(Size::Fill(1.0))
-            .cut();
+fn question(ui: &mut Ui, asks: &Says, (no, yes): (&'static str, &'static str), tag: &str) {
+    let tag = tag.to_owned();
+    foot_says(ui, false, asks, move |ui| {
         ui.command_button("clipboard.delete-no")
-            .words("Keep it")
+            .words(no)
             .small()
             .tag(&tag)
             .autofocus();
         ui.command_button("clipboard.delete-yes")
-            .words("Delete")
+            .words(yes)
             .small()
             .tag(&tag);
-    })
-    .pad(Pad {
-        left: SIDE,
-        top: 0.0,
-        right: size::S2,
-        bottom: 0.0,
-    })
-    .gap(Lp(size::S2))
-    .height(Lp(FOOT))
-    .centre()
-    .width(Size::Fill(1.0));
+    });
 }

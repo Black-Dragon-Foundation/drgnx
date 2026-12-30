@@ -1010,8 +1010,8 @@ impl ShellBackend for MacShell {
         self.known(window)
     }
 
-    fn set_cursor(&mut self, window: WindowId, _shape: u32) -> ShellResult {
-        self.known(window)
+    fn set_cursor(&mut self, window: WindowId, shape: u32) -> ShellResult {
+        super::cursor::show(&self.win(window)?.window, shape)
     }
 
     fn set_cursor_theme(&mut self, _name: &str, _size: u32) -> ShellResult {

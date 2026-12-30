@@ -1743,7 +1743,10 @@ pub(super) fn assemble(
         state: Mutex::new(State::with_core(cell.core())),
         cell,
         gated: AtomicU64::new(0),
-        store: front.dirs().get().map(|d| transcript::Store::new(&d.hub)),
+        store: front
+            .dirs()
+            .get()
+            .map(|d| transcript::Store::new(&d.hub, front.agent_hub().transcript_writes.clone())),
         db: front.agent_hub().db().cloned(),
         disk: crate::disk::Ordered::new("session:disk"),
         snap: crate::timeline::Snap::of(front),

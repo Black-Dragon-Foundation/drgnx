@@ -1,0 +1,23 @@
+{"scenario": "agents/private-text-is-not-saved", "requires": ["v1", "test-hooks"], "doc": "Private files in saved conversations (docs/develop/hub.md, \"Private files\"): a step that reads, searches or prints a private file is written to the transcript without its text; a step on another file keeps its text; the user still sees all of it while the agent runs."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && echo KEY=PRIVATEWORD > $ROOT/work/.env && echo PUBLICWORD > $ROOT/work/notes.txt"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "tool:read .env\ntool:search .env\ntool:read notes.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "stop"}]]}}}, "within_ms": 10000}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"entries": {"$contains": [{"type": "tool", "kind": "read", "title": "Read .env", "content": "$any"}]}}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/kill", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "file", "path": "$STATE/hub/transcripts/$sid.jsonl", "exists": true, "mode": "0600"}
+{"do": "file_grep", "paths": ["$STATE/hub/transcripts/*.jsonl"], "absent": "PRIVATEWORD"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q PUBLICWORD $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0}

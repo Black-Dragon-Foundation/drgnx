@@ -312,6 +312,9 @@ pub async fn resume(front: &dyn Host, caller: &Caller, p: WithLimits) -> Result<
         (c.kind.as_deref() == Some("budget")).then_some("resume")
     })
     .await?;
+    let of_job = front.agents().snapshots().into_iter();
+    let of_job = of_job.filter(|s| s.job.as_deref() == Some(id));
+    front.agents().rows_changed(of_job.map(|s| s.id).collect());
     for s in front.agents().snapshots() {
         if s.job.as_deref() == Some(id)
             && s.paused == Some(true)

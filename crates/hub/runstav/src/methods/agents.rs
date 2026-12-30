@@ -753,6 +753,12 @@ pub enum EntryType {
     Notice,
     Compaction,
     Note,
+    /// A question that the user or a rule answered: `title`, `answer`, `by`.
+    Answered,
+    /// A step back: the conversation went back to the time `at`; the part above stays to read.
+    Cut,
+    /// An entry that could not be read from the file; it keeps the place, so the later numbers do not move.
+    Lost,
 }
 
 /// One transcript entry: its `type`, and the rest as the backend sent it (ACP's fields; phase 5 types them).

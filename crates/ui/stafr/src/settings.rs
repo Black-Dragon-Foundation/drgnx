@@ -51,10 +51,14 @@ pub enum Role {
     UiMedium,
     /// A line of a compare view (the code font, 12.5 px on 21 px lines).
     Compare,
+    /// How long ago something was, in a narrow row (11.5 px), with digits that all have one width.
+    Time,
+    /// The letters in the disc of an agent or a person (9 px, weight 700).
+    Sign,
 }
 
 impl Role {
-    pub const ALL: [Role; 22] = [
+    pub const ALL: [Role; 24] = [
         Role::Ui,
         Role::UiStrong,
         Role::UiItalic,
@@ -77,6 +81,8 @@ impl Role {
         Role::State,
         Role::UiMedium,
         Role::Compare,
+        Role::Time,
+        Role::Sign,
     ];
 
     /// The role's name in a setting key (`font.<name>.family`).
@@ -108,6 +114,8 @@ impl Role {
             Role::State => "state",
             Role::UiMedium => "ui-medium",
             Role::Compare => "compare",
+            Role::Time => "time",
+            Role::Sign => "sign",
         }
     }
 
@@ -200,6 +208,8 @@ impl Default for FontSettings {
                 ui(14.0, 600, 20.0),
                 ui(13.0, 500, 18.0),
                 code(12.5, 21.0),
+                ui(11.5, 400, 16.0),
+                ui(9.0, 700, 12.0),
             ],
             quality: TextQuality::default(),
         }

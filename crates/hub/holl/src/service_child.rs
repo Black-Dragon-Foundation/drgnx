@@ -264,6 +264,8 @@ pub async fn serve(
                             generation: served.generation,
                         }),
                     );
+                    // after the answer: what a large work freed goes back, and no caller waits for that
+                    give_back_if_grown().await;
                 });
                 running.insert(id, task);
             }
@@ -284,6 +286,17 @@ pub async fn serve(
     Ok(())
 }
 
+/// The free pages go back when the call that ended left the process much larger ([`draugr::heap::trim_if_grown`]), off
+/// the runtime's workers.
+async fn give_back_if_grown() {
+    match crate::clock::blocking(draugr::heap::trim_if_grown).await {
+        Ok(Err(e)) if e.kind() != villa::Kind::Unavailable => {
+            tracing::warn!("the service's memory: {}", e.message());
+        }
+        Ok(_) => {}
+        Err(e) => tracing::warn!("the service's memory: the trim did not run: {e}"),
+    }
+}
 /// A service's `oom_score_adj`.
 const OOM_SCORE: i32 = 500;
 
@@ -412,6 +425,10 @@ fn owners(service: Service, list: &draugr::heap::Owners) -> Vec<draugr::heap::Ow
             owner(
                 "artifact lists",
                 leidangr::runners::job::artifact_list_bytes,
+            ),
+            owner(
+                "artifact rows",
+                leidangr::runners::artifact::store::artifact_row_bytes,
             ),
             owner("job queue", leidangr::runners::job::job_queue_bytes),
             owner("job records", leidangr::runners::job::job_record_bytes),

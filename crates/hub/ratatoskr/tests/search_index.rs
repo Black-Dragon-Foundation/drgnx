@@ -242,20 +242,23 @@ fn device_loss_requeues_on_cpu() {
 }
 
 /// Pattern C. `--test-park`: before each batch after a request's first, the worker says `parked` and waits for a
-/// line. A query sent then is answered before the next batch, not after the whole request.
+/// line. A query sent then is answered before the next batch, not after the whole request. On the CPU path each text is
+/// a batch, however short the texts are.
 #[test]
 fn query_runs_before_the_next_batch() {
     saman::entry(|b| {
         let mut w = Worker::start(b, "cpu", &["--test-park"]);
         assert!(w.line(b).unwrap().get("ready").is_some());
-        // three chunks of about 900 tokens: two batches at the starting budget of 2,048
-        let long = "word ".repeat(900);
-        w.send(doc(1, &[&long, &long, &long]));
-        assert_eq!(w.line(b).unwrap(), json!({"parked": 1}));
-        w.send(json!({"id": 2, "kind": "query", "texts": ["where does the editor call the hub"]}));
-        let query = w.line(b).unwrap();
-        assert_eq!(query["id"], 2, "the query first: {query}");
-        assert_eq!(vectors(&query).len(), 1);
+        w.send(doc(1, &["one", "two", "three"]));
+        for (parked, id) in [(1, 2), (2, 3)] {
+            assert_eq!(w.line(b).unwrap(), json!({"parked": parked}));
+            w.send(
+                json!({"id": id, "kind": "query", "texts": ["where does the editor call the hub"]}),
+            );
+            let query = w.line(b).unwrap();
+            assert_eq!(query["id"], id, "the query first: {query}");
+            assert_eq!(vectors(&query).len(), 1);
+        }
         let docs = w.line(b).unwrap();
         assert_eq!(docs["id"], 1, "{docs}");
         assert_eq!(vectors(&docs).len(), 3);

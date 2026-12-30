@@ -249,7 +249,7 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
         let lines = agent.ask(
             b,
             "code",
-            json!({"op": "search", "args": {"query": OLD, "mode": "text"}}),
+            json!({"op": "search", "args": {"query": OLD, "mode": "text", "handles": true}}),
         );
         let places = places(&files);
         assert_eq!(places.len(), 5);
@@ -329,7 +329,7 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
         );
         for (path, line, _) in &places {
             assert!(
-                after.contains(&format!("{path}:{line}")),
+                after.contains(&format!("{path}\n")) && after.contains(&format!("\n{line}:")),
                 "{path}:{line}: {after}"
             );
         }
@@ -424,7 +424,7 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
         let lines = agent.ask(
             b,
             "code",
-            json!({"op": "search", "args": {"query": OLD, "mode": "text"}}),
+            json!({"op": "search", "args": {"query": OLD, "mode": "text", "handles": true}}),
         );
         let wanted: Vec<String> = places(&files)
             .iter()
@@ -445,8 +445,8 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             })
             .collect();
         for (place, shown) in wanted.iter().zip(&shown) {
-            // `@`, the hash of the line, and the window: `.`, its size, `.` and 16 characters
-            assert_eq!(shown.len(), place.len() + 26, "{shown}");
+            // `@`, the hash of the line, and the window: `.`, its size, `.` and 8 characters
+            assert_eq!(shown.len(), place.len() + 18, "{shown}");
         }
         let replaced = agent.ask(
             b,

@@ -15,6 +15,7 @@ drgnx jobs --history STAGE      # how long STAGE ran on each machine, its p95 an
 drgnx jobs peaks [J] [--top N] [--cursor C] [--over 3G]   # the biggest processes by memory peak, by command and unit; one page of 200 (N up to 1000); the answer names the --cursor of the next page and how many lines follow
 drgnx jobs disk [--days N]      # what the last days (30, or N fewer) say of each machine's disk, in plain words
 drgnx jobs checks [--limit N]   # the open checks and the last ended ones, one row each, stage by stage
+drgnx jobs debug WORKTREE STAGE[=ROW] [--config NAME]   # a debug session in a job of STAGE on a runner
 ```
 
 ## Checks
@@ -44,6 +45,9 @@ snapshot, whatever you edit meanwhile.
   exits 0 when every stage passed, 1 when one failed and 75 when one had no result. When the tree does not compile, the
   exit is 1, also for the stages that did not run for that: such a stage has `rc=no-result` and the line `STAGE: not run:
   the tree does not compile (stage S)`, where S found it (`jobs why` names its job too). `--detach` starts and returns.
+  When you use a tag (or an `--out`) again, the `summary.txt` of the earlier check goes at the start, with the log of
+  each stage that it named. So a log in the folder is of the check that you follow, and a stage that did not run has
+  no log.
   After the `rc=` lines, `summary.txt` has what the hub says of a stage, as `STAGE: WORDS`: its listing of units failed,
   no test ran with its filter, or its run made no pass record. For a stage that counts tests it says how many ran, as
   `nextest: 812 tests ran; 11188 tests in the records of 90 units; no test in 1 unit: mal`. A check
@@ -147,7 +151,7 @@ controller's last state, the same room that runner gives its own jobs; while it 
 controller says (its state, or the memory the job needs and the memory free for jobs). The laptop's own rules hold
 (light jobs only, and no job on battery when you set that pause). `jobs why J` says when a job started on battery.
 
-Your servers (a job you start with no time box, as the editor's language servers are) run on this machine at once and
+Your servers (a job you start with no time box) run on this machine at once and
 take none of its job slots. They are jobs like any other: they show in the jobs list as running, waiting on you ("the
 user stops it"), and `stop` ends them. After a restart of the hub or of its jobs service, a server whose process still runs is watched again; one
 whose process is gone ends as infra (`the jobs service restarted: the server … was gone`), so you know to start it again.
@@ -233,7 +237,8 @@ by user (drgnx runner resume local)`, and the job starts at the next try after y
 `--jobs off` is the pause of the runner `local` ([runners](runners.md), "Pause a runner"): `runner pause local` and
 `runner resume local` do the same. `drgnx jobs` shows the machine as `jobs off`, and `status` and `doctor` list a
 `jobs-off` part. All the switches are kept in this machine's runner record, so a restart of the jobs service or of the hub keeps them (a laptop-only
-mode that has run out by then is over). Your own servers (the editor's language servers) are not jobs for it.
+mode that has run out by then is over). Your own servers (a job you start with no time box) are not jobs for it. A
+language server is not a job: [language servers](servers.md).
 
 ## How a job is sized
 

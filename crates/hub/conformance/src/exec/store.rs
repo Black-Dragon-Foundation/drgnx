@@ -18,8 +18,7 @@ impl Runner<'_> {
             step.obj.get("rows").ok_or("sql_expect needs \"rows\"")?,
             false,
         );
-        let mut deadline =
-            hub::Deadline::watching(ms(&step.obj, "within_ms", 0), self.watched_pids(idx));
+        let mut deadline = self.window(ms(&step.obj, "within_ms", 0), idx);
         loop {
             // the store's folder says when it changed (its file or its log): the watch is made before the look
             let folder = watch_near(b, &path)?;

@@ -1255,6 +1255,8 @@ pub struct QueueCfg {
 /// The queue.
 pub struct Queue {
     local: LocalRunner,
+    /// The relays of the debug jobs' streams ([`crate::runners::debug_stream`]).
+    pub(crate) debug: crate::runners::debug_stream::Relays,
     hub_id: String,
     exec_root: PathBuf,
     /// The connections that follow a job's log, told by each log writer ([`crate::exec::feed`]).
@@ -1589,6 +1591,7 @@ impl Queue {
         let routes = core.routes.clone();
         let q = Queue {
             local: cfg.local,
+            debug: Default::default(),
             hub_id: cfg.hub_id,
             exec_root: cfg.exec_root,
             feed: Default::default(),

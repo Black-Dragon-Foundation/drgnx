@@ -655,10 +655,11 @@ pub const OUTSIDE_DEBUG_TOOLS: &[&str] = &[
     "debug_live",
     "debug_hypothesis",
     "debug_fix",
+    "debug_start",
 ];
 
 /// The tools only the `Full` tier adds to the process tools: the `full` rows of [`table::TOOL_TABLE`] (the debugger's
-/// six and the two record-conflict tools). They stay out of `Process` for the size of its list (`tools_schema.rs`).
+/// seven and the two record-conflict tools). They stay out of `Process` for the size of its list (`tools_schema.rs`).
 pub fn outside_full_tools() -> Vec<&'static str> {
     table::names_of(ToolTier::Full)
 }
@@ -867,6 +868,7 @@ mod core_tests {
             "debug_live",
             "debug_hypothesis",
             "debug_fix",
+            "debug_start",
             "record_conflict_read",
             "record_conflict_resolve",
         ];

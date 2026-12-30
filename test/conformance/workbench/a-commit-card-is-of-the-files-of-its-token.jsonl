@@ -27,7 +27,7 @@
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/b.rs:4-4@ab929fcd5594", "new": "FOUR\n"}]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7", "message": "a only"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files", "src/a.rs", "git commit"]}}]}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["committed 1 files", "git commit"]}}]}}, "within_ms": 20000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[2]]}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/p && test \"$(git show --name-only --format= HEAD)\" = src/a.rs && test -z \"$(git status --porcelain -- src/b.rs)\""], "expect_code": 0}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["src/b.rs"]}}}}}

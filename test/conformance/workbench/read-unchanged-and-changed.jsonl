@@ -9,13 +9,13 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "lines": "1-6"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["1: one\n", "3: three\n", "6: six\n", "handle: H:src/a.rs:1-6@"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["one\n", "three\n", "six\n", "@1-6 "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "lines": "1-6"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["1: one\n", "3: three\n", "6: six\n", "handle: H:src/a.rs:1-6@"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["one\n", "three\n", "six\n", "@1-6 "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "printf 'one\\ntwo\\nTHREE\\nfour\\nfive\\nsix\\n' > $ROOT/p/src/a.rs"], "expect_code": 0}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "lines": "1-6"}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["1: one\n", "3: THREE\n", "handle: H:src/a.rs:1-6@"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["one\n", "THREE\n", "@1-6 "]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "src/a.rs", "lines": "1-6", "fresh": true}}}}}
-{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["1: one\n", "3: THREE\n", "6: six\n"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["one\n", "THREE\n", "six\n"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "code", "arguments": {"op": "read", "args": {"path": "../outside.txt"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"isError": true}}, "within_ms": 20000}

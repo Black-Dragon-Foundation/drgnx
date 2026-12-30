@@ -7,6 +7,7 @@ mod common;
 mod cursor;
 
 mod agent;
+mod agents;
 mod chrome;
 mod chrome_overrides;
 mod clipboard;
@@ -39,6 +40,7 @@ mod perf;
 mod pieces;
 mod pointer_edges;
 mod pointer_scale;
+mod pointer_shape;
 mod pool_io;
 mod private;
 mod project;

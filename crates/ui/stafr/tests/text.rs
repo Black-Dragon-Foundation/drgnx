@@ -53,6 +53,8 @@ fn the_roles_of_the_clipboard_have_the_sizes_of_its_picture() {
         (Role::Tag, "tag", (10.5, 600, 16.0)),
         (Role::State, "state", (14.0, 600, 20.0)),
         (Role::UiMedium, "ui-medium", (13.0, 500, 18.0)),
+        (Role::Time, "time", (11.5, 400, 16.0)),
+        (Role::Sign, "sign", (9.0, 700, 12.0)),
     ] {
         let got = f.get(role);
         let got = (got.size.0, got.weight, got.line_height.0);
@@ -309,6 +311,29 @@ fn advances_are_fractional_and_sum_like_the_spike() {
     .unwrap();
 }
 
+// Proves: the room of a text holds all of its last letter, whose pen stands between two pixels.
+#[test]
+fn the_room_of_a_text_holds_its_last_letter() {
+    saman::entry(|b| {
+        let f = fonts();
+        let mut cache = LineCache::new(64);
+        let mut short = 0;
+        for output in [1.0, 1.25, 2.0] {
+            let s = scale(output);
+            for text in ["git keeps it", "Back to the list", "gateway.rs", "All"] {
+                let wide = advance(b, &f, Role::Ui, text, None, &s);
+                let run = cache.get(b, &f, Role::Ui, text, None, &s);
+                let room = cache.room(b, &f, Role::Ui, text, &s);
+                assert!(room as f32 >= wide - 0.02, "{text}: {room} for {wide}");
+                assert!((room as f32) < wide + 1.5, "{text}: {room} for {wide}");
+                short += i32::from(run.width() < room);
+            }
+        }
+        assert!(short > 0, "no text shows the fault");
+        assert_eq!(cache.room(b, &f, Role::Ui, "", &scale(1.0)), 0);
+    })
+    .unwrap();
+}
 #[test]
 fn a_new_generation_gives_new_font_ids() {
     saman::entry(|b| {

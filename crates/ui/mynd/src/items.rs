@@ -352,13 +352,15 @@ impl Emit<'_> {
         let selected = self.selected_under(b);
         let hc = t.current_rings();
         // on a selection, high contrast has one ink (the selection's own), for a dimmed text too
-        self.dim = self.dimmed(b) && !(hc && selected);
+        // (what stands on a surface of its own would go into it)
+        self.dim = self.dimmed(b) && !(hc && selected) && !n.mods.own_ink;
         self.stale = self.staled(b);
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
             _ if off => Token::Disabled,
-            // it stands on a surface of its own, also in a row that is selected
-            Token::OnAccent => Token::OnAccent,
+            // it stands on a surface of its own, also in a row that is selected: a key, or the sign of a writer
+            Token::OnAccent | Token::Editor => colour,
+            c if n.mods.own_ink => c,
             _ if selected && (hc || n.mods.strong_selected) => Token::Fg,
             Token::Subtle if selected && matches!(n.kind, Kind::Text { .. }) => Token::Muted,
             c => c,
@@ -383,11 +385,15 @@ impl Emit<'_> {
             });
         }
         // a block's ring lies over its state surface: a surface drawn later would cover it (a button draws its own ring)
-        if let Some(ring) = n.mods.ring.filter(|_| own && top.is_none()) {
-            // a field's box shows the focus of the field in it
-            let within =
-                n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
-            let width = n.mods.ring_width.map_or(hairline(s), |w| {
+        // a field's box shows the focus of the field in it, also a box that has no ring at rest
+        let within =
+            n.mods.focus_within && self.focus.is_some_and(|f| self.above(f, |_, id| id == b));
+        let rest = n.mods.ring.or(within.then_some(Token::Focus));
+        if let Some(ring) = rest.filter(|_| own && top.is_none()) {
+            // a box that has a ring at rest too, in a theme with rings only: another colour alone is too weak a sign
+            let strong = within && hc && n.mods.ring_current;
+            let width = n.mods.ring_width.or(strong.then_some(2.0));
+            let width = width.map_or(hairline(s), |w| {
                 u32::try_from(Lp(w).to_px(s).0.max(1)).unwrap_or(1)
             });
             let argb = t.colour(if within { Token::Focus } else { ring }).to_argb();
@@ -419,8 +425,9 @@ impl Emit<'_> {
                 });
             }
         }
-        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings
-        if n.mods.ring_current && own && t.current_rings() {
+        // the look's `currentColor` ring on a tinted item: the block's own colour, in a theme that has such rings; it
+        // would lie over the ring of the keys
+        if n.mods.ring_current && own && t.current_rings() && !within {
             let (_, text) = text_style(n.mods.style, false);
             self.push(Prim::Ring {
                 id: name.item(6),
@@ -597,6 +604,8 @@ impl Emit<'_> {
                 let bare = icon.is_some() || n.mods.flat || quiet;
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
+                } else if n.mods.danger && !off {
+                    (Some(Token::Error), Token::Editor)
                 } else if main_off && hc {
                     // the subtle words of high contrast are near its full ones, and its disabled ones can be read
                     (None, Token::Disabled)
@@ -629,7 +638,7 @@ impl Emit<'_> {
                     });
                 }
                 // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
-                if (hovered && !quiet) || (!primary && !bare) {
+                if (hovered && !quiet) || (!primary && !bare && !n.mods.danger) {
                     let ring = if hovered {
                         Token::BorderStrong
                     } else if main_off && hc {
@@ -680,6 +689,9 @@ impl Emit<'_> {
                     Some(i) => {
                         let side = n.mods.glyph.unwrap_or(ICON);
                         self.icon(name.item(1), i.0, side, r, fg);
+                        if let Some(words) = n.mods.badge.as_deref() {
+                            self.badge(b2, name, words, Placed { r, clip })?;
+                        }
                     }
                     None => self.button_words(b2, n, fg, text, Placed { r, clip })?,
                 }

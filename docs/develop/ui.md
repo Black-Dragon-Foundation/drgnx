@@ -70,13 +70,30 @@ and `ui.keycap`.
 | `tree_row`, `tree_lead` | 26 high; 16 per level; chevron column 14 | A tree's row. `tree_lead` is the depth's room and the chevron column; a row with no chevron leaves it empty, so the icons of one depth are in one column |
 | `list_row` | 30 | An icon, a name, what it is, a key at the end |
 | `menu_row` | 32 | A row of the palette or a menu |
-| `pane_head` | 34 | A pane's title and its buttons |
+| `pane_head` | 34 | A pane's title and its buttons. The title is the first block, a text: in too little room it is cut before a chip or a button leaves the head |
 | `section_title` | 24 | The title over a section, in the section role |
 | `keycap` | 18 | A key hint: one line round the key's name, two px thick below |
-| `chip` | 20 | A short word on a tint, with an optional icon |
+| `chip` | 20 | A short word on a tint, with an optional icon. With `.cut()` a row that is too narrow may cut its word |
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
+| `note` | as high as its text | What is so with the thing that the pane shows, and buttons under the words. With no tone nothing is wrong: the box has no tint |
+| `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys (high contrast: 2 px wide then) |
+| `key_words` | the cap 18 | A key and what it does, on a tint: both are muted, as the subtle colour is too weak there |
+| `code_box` | 18 a line | What a program said, in small code |
+| `code_reader` | 18 a line, at most the height that it is given | Code that is only read. When it is longer than its box, a line under it says how many lines follow, with a button that goes on. The layout counts them, so the number is right after a resize too |
+| `dialog` | 400 wide, 96 under the top (108 over a list of two rows or more) | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
+| `pop_menu`, `pop_row` | 190 wide; 28 | A menu over a pane, and its rows |
+| `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
+| `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
+| `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
+| `disc` | 16; 22 wide with two letters | One or two letters on a colour |
+| `.badge(words)` on an icon button | 14 | A small number on its upper corner; none for an empty one |
+| `.danger()` on a button | | It ends or deletes something for good |
+| `.lead(icon)` on a button | 14 | A picture before its words |
+| `.gap(lp)` on a list | | The room after each row, the last one too |
+| `.flow()`, `.flow_end()` on a row | | Blocks that do not fit go on in the next line, at the start or at the end edge |
+| `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
@@ -93,8 +110,9 @@ to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the
 (the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
 file). `small-code` is the code font at 12 px, and `compare` the code font at 12.5 px on 21 px lines, for a compare view.
 `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
-code it has no setting of its own. `Style::Link` and `Style::LinkSmall` are words in a row that a click runs something on:
-the `button` roles in the accent.
+code it has no setting of its own. `Style::Time` (11.5 px, digits of one width) is how long ago at the end of a row, and
+`Style::Sign` (9 px 700) the letters of a disc or a badge. `Style::Link` and `Style::LinkSmall` are words in a row that a
+click runs something on: the `button` roles in the accent.
 
 States: a block that a click runs something on gets the hover surface under the pointer (`Documents::hover`; a disabled
 one does not, and the hover ends when the pointer leaves or a key is pressed); a row of a list gets the selection's
@@ -371,7 +389,8 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
   built again: its window's focus goes with it, and `autofocus` takes it again.
 - **A command that takes the focused part away says where the focus goes** (`Documents::focus_view`: the text of a view,
   at the frame in which it is built; `App::keys_to`; `Documents::focus_field`: the field of a group, as the Explorer's
-  filter does), in its own window only. Close of a tab (the strip's button, "Cancel"
+  filter does; `Documents::want_list`: the list of a group), in its own window only. While an overlay is open, only a
+  part inside it gets them; one under it waits until the overlay closes. Close of a tab (the strip's button, "Cancel"
   of a file that is still read): when the tab had the focus, the text of the tab that is current then in the active
   group; with no tab, the window has no focus and `autofocus` takes it. Split: the text in the new active group. A drop of
   a tab or a split resize, and the markup beside (`ui.show-markup`): a text that had the focus keeps it; when a dropped
@@ -468,7 +487,8 @@ The app serves them as the `bod` commands `ui.panes`, `ui.read`, `ui.commands`, 
 (`holl::ui_agent`) first checks the matrix for the calling session: the row `ui.read` gates the reads, the row
 `ui.run` gates `ui.commands` and `ui.run` (see the matrix in [coordination](coordination.md)). A call that a row refuses
 gets the typed refusal, or waits on its card, and never reaches an editor. A call that it allows is sent as `ui-call` to
-the editor the session is attached to (the connection that shows its entries), with the grant `*` for `ui.run` and
+the editor of the session (one with a view of its conversation or that shows its entries; the session keeps it, see
+[the list of agents](agents-panel.md), "An agent's call to the editor"), with the grant `*` for `ui.run` and
 none for a read, and its `ui/answered` is waited for at most 5 s. A session that no editor shows is told that no editor
 is attached; another editor never hears of the call, and only the editor that got a call can answer it.
 
@@ -576,6 +596,36 @@ Drags of tabs and dividers work in device px, on the card rectangles as they are
 by its painted place. A touchpad's distance is in window px; two presses are one gesture when they are at most 4 window
 px apart.
 
+### The shape of the pointer
+
+A view says nothing of the pointer's shape. `App::pointer_shape` (`app/src/pointer.rs`) is the one place that decides it,
+and it keeps nothing: the shape follows from what the last built frame has at the pointer. The first rule that fits wins:
+
+| What | Shape |
+|---|---|
+| A held divider, wherever the pointer is | resize, along its axis |
+| A held selection of text | text |
+| A held tab or scroll bar's thumb | default |
+| A divider between cards (`smidja`'s 2 px of slack too), when the palette is not over the window | resize, east-west or north-south |
+| The text of a file's view, or a field (`mynd::Under::Text`) | text |
+| Words with `Style::Link` or `Style::LinkSmall` and a `press` (`Under::Link`) | pointer |
+| All the rest: rows, buttons, tabs, line numbers, a scroll bar, text that is only shown, a disabled part | default |
+
+`Documents::under` reads the block tree, so a new view gets the right shape with no line of its own. A new kind of block
+that takes a text cursor is one line there.
+
+The run loop asks at two times. After the events of a step, when one of them was the pointer's, the shape goes out before
+the turn and before any frame. At the end of each step it is asked again: a scroll, a closed tab, the palette or a moved
+divider changes what is under a pointer that stays still. The shell drops a shape that the desktop shows already
+(`window_set_cursor` compares the enter serial, the shape and the scale), so a pointer that moves over one text sends
+nothing. There is no timer.
+
+A new enter has no shape on Wayland until the client says one: the desktop shows the shape of the surface before. The
+shell's reader thread therefore sends the default shape at the enter, with no wait for the UI thread, and the UI thread's
+shape follows it. A desktop without `wp_cursor_shape_v1` gets the UI thread's shape only, from the Xcursor theme.
+
+The edges of the window are the desktop's (it draws the frame and resizes), and so are their shapes. On macOS the shell's
+own band at the edges has its cursors (`crates/ui/skel/src/macos/resize.rs`).
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file
@@ -630,7 +680,7 @@ listing of a folder is the hub's (`explorer/list`, see hub.md); the editor holds
   keeps the old rows). A folder with more entries than one window shows how many are left.
 - **Compact folders.** An open folder whose only entry is a folder shares its row (`src/app`).
 - **The head, shared.** `app/src/views.rs` holds what every view of the left dock and the panes reads the same way: the
-  `Head` model (the card's title row, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
+  `Head` model (the card's title row with the view's name, the "Changed" chip, "Listing…", the buttons, the filter field with its count, the
   hub-away note), `away_text` (the hub link's typed state as one sentence: `Hub not connected: no hub is running.`),
   `matches` (the filter's rule: the query is in the name, without regard to case) and `count_line` (`5 of 9,412`). A list
   that a filter or the chip leaves empty says so in `Head::none` (`No file matches.`): words, not a row, so no key or

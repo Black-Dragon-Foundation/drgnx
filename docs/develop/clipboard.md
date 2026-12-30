@@ -171,8 +171,8 @@ since, Enter pastes nothing and the view says so.
 list, and a line that does not fit ends in dots. In a tile that is 720 wide and 420 high or more it is below the list. In a
 smaller one it takes the place of the list, with a way back and a ring that says that it has the keys.
 
-**The question before a pinned piece goes** takes the keys to "Keep it", so Enter changes nothing. The arrows and Tab go to
-"Delete".
+**A question** (`Asks`: a pinned piece, all pieces, or an edit goes) says what goes and if there is a way back. It takes the
+keys to the answer that changes nothing, so Enter changes nothing. The arrows and Tab go to the other one.
 
 **A click** waits in `Views::presses` until the turn, because a paste needs the token of a thread that may wait. A click that
 came before a key is done before it.
@@ -192,8 +192,9 @@ its file. The clipboard stays as it is.
 
 **An edit** is a document with no file and no journal (`View::edit`), so nothing of it is on the disk before it is a piece. While
 it has the keys, the keymap has the flag `clipboardEdit` in the place of `clipboard`: all keys are those of a text, but
-`Ctrl+Enter` and `Esc`. The edit ends with a paste, with Esc, when another row is selected, or with the view; only Esc drops a
-changed text. The disk may have the result only when it may have the piece that it was made of.
+`Ctrl+Enter` and `Esc`. The edit ends with a paste, with Esc, when another row is selected, or with the view. Only Esc drops a
+changed text, and it asks first (`Asks::Edit`), because the text is nowhere else. The disk may have the result only when it may
+have the piece that it was made of.
 
 ## The small list (`app/src/clipboard/small.rs`, `small_page.rs`)
 
@@ -237,5 +238,6 @@ The scenes of the small list start with `small`: `small` (as the approved pictur
 field) and `smallyank` (`M-y` directly after a paste).
 
 Marks and changes: `marks` (three marks for three cursors, as the approved picture), `unequal` (two marks, one cursor),
-`pinned`, `naming` (the field for a name), `edit` and `narrowedit` (the text of a piece is edited), `smallmarks` (the small list
-starts at the first of three marks) and `smallnaming`.
+`pinned`, `naming` (the field for a name), `edit` and `narrowedit` (the text of a piece is edited), `editasks` and
+`narroweditasks` (the question before an edit is dropped), `smallmarks` (the small list starts at the first of three marks) and
+`smallnaming`.

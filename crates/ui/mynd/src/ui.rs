@@ -15,7 +15,7 @@ use tafl::{
 };
 
 use crate::block::{
-    Axis, BlockId, BuildArm, BuildItem, Cut, InstanceId, Kind, Role, Size, Style, Tree,
+    Axis, BlockId, BuildArm, BuildItem, Cut, Flow, InstanceId, Kind, Role, Size, Style, Tree,
 };
 use crate::present::{Form, Level, Table};
 use crate::value::{Icon, Val};
@@ -145,6 +145,55 @@ impl BlockRef<'_> {
         self.mods(|m| m.small = true)
     }
 
+    /// A button that ends or deletes something for good: the error's surface.
+    pub fn danger(&mut self) -> &mut Self {
+        self.mods(|m| m.danger = true)
+    }
+
+    /// A row that goes on in more lines when it is too narrow for its blocks, with its gap between the lines too. A block
+    /// is never narrower than its content while that fits in a line of its own.
+    pub fn flow(&mut self) -> &mut Self {
+        self.mods(|m| m.flow = Some(Flow::Start))
+    }
+
+    /// As [`Self::flow`], with each line at the end edge (the buttons of a dialog).
+    pub fn flow_end(&mut self) -> &mut Self {
+        self.mods(|m| m.flow = Some(Flow::End))
+    }
+
+    /// A list in a column that is as high as its rows; when the column has less room than that, the list has what is left
+    /// and scrolls.
+    pub fn shrink(&mut self) -> &mut Self {
+        self.mods(|m| m.shrink = true)
+    }
+
+    /// A list that is given no height is as high as its rows, and at most LP: then it scrolls.
+    pub fn max_height(&mut self, lp: f32) -> &mut Self {
+        self.mods(|m| m.max_height = Some(lp))
+    }
+
+    /// A list that is only read: no row is selected, and the keys and the wheel scroll it.
+    pub fn reader(&mut self) -> &mut Self {
+        self.mods(|m| m.reader = true)
+    }
+
+    /// An icon button with a small number on its upper corner; none for an empty one.
+    pub fn badge(&mut self, words: &str) -> &mut Self {
+        let words = (!words.is_empty()).then(|| words.to_owned());
+        self.mods(|m| m.badge = words)
+    }
+
+    /// The text or the icon keeps its colour on a selection too: it stands on a surface of its own.
+    /// (A dimmed row leaves it too.)
+    pub(crate) fn own_ink(&mut self) -> &mut Self {
+        self.mods(|m| m.own_ink = true)
+    }
+
+    /// A picture before the words of a button.
+    pub fn lead(&mut self, icon: Icon) -> &mut Self {
+        self.mods(|m| m.lead = Some(icon))
+    }
+
     /// The key that runs a button too, as a cap after its words. Where the button is cut, the key stays whole.
     pub fn key_hint(&mut self, key: &str) -> &mut Self {
         let key = key.to_owned();
@@ -238,6 +287,16 @@ impl BlockRef<'_> {
     /// A block with no width of its own that is in a row is at most MOST wide.
     pub fn at_most(&mut self, most: Lp) -> &mut Self {
         self.mods(|m| m.at_most = Some(most))
+    }
+    /// The first block of the row, when it is a text, may be [`Self::cut`].
+    pub(crate) fn cut_first_text(&mut self) -> &mut Self {
+        let first = self.tree.children(self.id).first().copied();
+        if let Some(n) = first.and_then(|b| self.tree.get_mut(b))
+            && matches!(n.kind, Kind::Text { .. })
+        {
+            n.mods.cut = true;
+        }
+        self
     }
     /// The row is a strip ([`Ui::strip`]).
     pub(crate) fn as_strip(&mut self) -> &mut Self {
@@ -461,8 +520,17 @@ impl<'a> Ui<'a> {
 
     /// A key as its cap, with the key's name that F computes (a row's chord, which a rebind changes).
     pub fn keycap_of(&mut self, f: impl Fn(&Rd) -> String + 'static) -> BlockRef<'_> {
+        self.keycap_in(mot::Token::Subtle, f)
+    }
+
+    /// A key as its cap, with its name in COLOUR.
+    pub(crate) fn keycap_in(
+        &mut self,
+        colour: mot::Token,
+        f: impl Fn(&Rd) -> String + 'static,
+    ) -> BlockRef<'_> {
         let mut b = self.row(move |ui| {
-            ui.text(f).style(Style::Subtle);
+            ui.text(f).style(Style::Subtle).colour(colour);
         });
         b.pad(crate::block::Pad::xy(crate::kit::size::KEY_PAD, 0.0))
             .height(Lp(crate::kit::size::KEY))
@@ -512,7 +580,7 @@ impl<'a> Ui<'a> {
     }
 
     /// A button that runs CMD with ARG, whose type is known by name only (Luau's).
-    pub(crate) fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
+    pub fn button_any(&mut self, cmd: &str, arg: Option<AnyObj>) -> BlockRef<'_> {
         let label = self
             .shared
             .titles
@@ -700,6 +768,20 @@ impl<'a> Ui<'a> {
         f: impl Fn(&mut Ui, Obj<T>) + 'static,
     ) -> BlockRef<'_> {
         self.each_of(l, true, f)
+    }
+
+    /// The list L as [`Ui::list`] makes it, and the state that says how many lines of it, each LINE high, are below its
+    /// view, and whether it is higher than its view.
+    pub(crate) fn list_with_rest<T: Model>(
+        &mut self,
+        l: List<T>,
+        line: f32,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> (BlockRef<'_>, State<(usize, bool)>) {
+        let now = self.e.state(self.slab, (0, false));
+        let mut b = self.list(l, f);
+        b.mods(|m| m.rest = Some(crate::block::Rest { line, now }));
+        (b, now)
     }
 
     /// The row of a list's item that has more than its row (a heading over the first of a group): a kit's `list_row` that

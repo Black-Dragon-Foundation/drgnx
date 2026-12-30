@@ -1769,6 +1769,8 @@ pub(super) fn advertised(
         .filter(|p| {
             !matches!(p.as_str(), "kvm" | "udmabuf" | "nested-containers")
                 && !p.starts_with("kvm-for:")
+                // a debug session reaches into the job: only on a machine of the user's own
+                && (trust == RunnerTrust::Mine || p.as_str() != hofr::FEATURE_DEBUG_STREAM)
         })
         .cloned()
         .collect();

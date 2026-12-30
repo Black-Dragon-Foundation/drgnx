@@ -7,6 +7,7 @@
 mod app;
 mod appdelegate;
 mod ax;
+mod cursor;
 mod defaults;
 mod dialogs;
 mod dnd;

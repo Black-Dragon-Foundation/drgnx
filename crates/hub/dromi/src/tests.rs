@@ -671,6 +671,27 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
 // closed, and the lock's `config.toml` in the home is only the read-only copy bound over an empty file
 // (P3-LOCK-ROWS-FULL-TIER-1).
 #[test]
+fn an_agent_of_drgnx_cannot_read_a_transcript_file() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        eitri::fs::create_dir_all(b, fx.p("wt")).unwrap();
+        let ctx = context_for(b, &fx.env(), None);
+        let file = fx.p("home/.local/state/drgnx/hub/transcripts/s1.jsonl");
+        assert!(
+            ctx.closed.iter().any(|c| file.starts_with(c)),
+            "{:?}",
+            ctx.closed
+        );
+        assert!(
+            !ctx.open_inside_closed.iter().any(|o| file.starts_with(o)),
+            "{:?}",
+            ctx.open_inside_closed
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_hub_owned_cli_homes_are_open_inside_the_closed_state_dir_and_nothing_beside_them() {
     saman::entry(|b| {
         let fx = Fx::new(b);

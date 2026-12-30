@@ -18,6 +18,10 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 31, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "patch", "args": {"patch": "*** Begin Patch\n*** Add File: src/private.txt\n+theirs\n*** End Patch\n"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 31, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}]}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 32, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"path": "src/private.txt", "old": "mine", "new": "theirs"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 32, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"path": "src/private.txt", "old": "guess", "new": "theirs"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 33, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}], "isError": true}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4,"method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:3-3@f69369121844", "new": "THREE\n"}]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check"}}}}

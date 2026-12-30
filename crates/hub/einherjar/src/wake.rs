@@ -173,10 +173,11 @@ pub(crate) async fn transcript_holds(
     sid: &str,
     job: &str,
 ) -> villa::Result<bool> {
+    let writes = front.agent_hub().transcript_writes.clone();
     let Some(store) = front
         .dirs()
         .get()
-        .map(|d| crate::transcript::Store::new(&d.hub))
+        .map(|d| crate::transcript::Store::new(&d.hub, writes))
     else {
         return Ok(false);
     };

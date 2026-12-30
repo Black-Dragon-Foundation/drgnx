@@ -39,3 +39,12 @@ names = ["identifier"]
 
 [origin]
 decls = ["$TY {t} = $V;"]
+
+[[servers]]
+id = "clangd"
+languages = ["c", "cpp"]
+command = ["clangd"]
+find = { path = "clangd" }
+ready = { rule = "progress" }
+project_code = "nothing: it reads compile_commands.json"
+memory = 1024

@@ -53,6 +53,8 @@ impl Queue {
         let JobEffect { id, e } = je;
         match e {
             jb::Effect::Ended(v) => {
+                // every end of a job passes here: its debug session ends with it
+                self.debug.ended(id);
                 Self::disk_run_ended(st, id, now);
                 st.attempts.forget(id);
                 st.refresh_routes(id);

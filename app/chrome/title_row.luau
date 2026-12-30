@@ -48,8 +48,8 @@ ui.present("TitleRow", function(ui, t)
     ui.spacer()
     ui.when(function() return t.needs_you > 0 end, function(ui)
       chip(ui, { fill = "attention-tint", colour = "attention", round = "r-card", drop = 6, role = "status" }, function(ui)
-        ui.text(function() return "● " .. t.needs_you .. " needs you" end,
-                { style = "subtle", colour = "attention" })
+        ui.text(function() return "● " .. t.needs_you .. (t.needs_you == 1 and " needs you" or " need you") end,
+                { style = "subtle", colour = "attention-fg" })
       end)
     end)
     ui.when(function() return t.agents > 0 end, function(ui)

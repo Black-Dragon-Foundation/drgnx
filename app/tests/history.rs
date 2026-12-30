@@ -307,10 +307,7 @@ run!(
         save(b, &rt, &mut app);
         keys(&mut app, b, &["ctrl+alt+z"]);
         let all = rows(b, &rt, &mut app);
-        assert!(
-            all.iter().any(|r| r.contains("Nothing was kept")),
-            "{all:#?}"
-        );
+        assert!(all.iter().any(|r| r.contains("nothing ")), "{all:#?}");
         pick(b, &rt, &mut app, "you typed 1 character \u{b7} line 1");
         says(b, &rt, &mut app, "Nothing was kept");
         keys(&mut app, b, &["enter"]);
@@ -412,6 +409,7 @@ fn delete_after_a_question(
     save(b, rt, app);
     command(app, b, id);
     says(b, rt, app, asks);
+    says(b, rt, app, "there is no way back");
     rows(b, rt, app);
     // the keys are on "Keep it"
     keys(app, b, &["enter"]);

@@ -323,3 +323,17 @@ a row that is still needed stays whatever the key says. A repository's settings 
 | `retention.step-days` | 180 | the steps of ended sessions (a step a history operation names stays) |
 | `retention.spend-days` | 90 | spend rows; older rows are summed into one row per day, job, task, agent, provider and model, so a budget's sum does not change |
 | `retention.message-days` | 180 | sent messages; older ones are first appended to `<data>/archive/messages-YYYY-MM.jsonl` (queued and sending ones never go) |
+
+## Language servers
+
+The hub runs language servers with these keys. All of them are the user's: a repository's file sets none of them.
+See [Language servers](servers.md).
+
+| Key | Default | What it says |
+|---|---|---|
+| `servers.here` | false | whether servers may run on this machine |
+| `servers.idle-stop` | 10 | minutes without a use after which a server ends |
+| `servers.restarts` | 2 | how often in 10 minutes a server that ended by itself starts again |
+| `servers.wait` | 20 | seconds one question waits for a server that starts |
+| `servers.each` | empty | by server id: `on`, `command` (a full path and arguments) and `memory` (MiB) |
+| `servers.project-code` | empty | the project folders whose servers may run the project's own code |

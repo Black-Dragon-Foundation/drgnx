@@ -256,6 +256,14 @@ impl Wire {
             queue: Vec::new(),
         }
     }
+
+    /// How many requests of METHOD are here that no wait took.
+    pub(crate) fn waiting(&mut self, method: &str) -> usize {
+        while let Some(r) = self.stub.try_next() {
+            self.queue.push(r);
+        }
+        self.queue.iter().filter(|r| r["method"] == method).count()
+    }
 }
 
 impl std::ops::Deref for Wire {
@@ -618,7 +626,8 @@ fn the_head_says_when_the_hub_is_away_and_when_it_is_back(b) {
     let head = app.explorer_head().unwrap();
     // the typed reason of the failed dial, in the one sentence
     assert_eq!(head.away, "Hub not connected: the hub refused the connection.");
-    assert_eq!(head.title, "proj");
+    // the project's name is in the title row, not here
+    assert_eq!(head.title, "Explorer");
     (app, rt)
 }
 

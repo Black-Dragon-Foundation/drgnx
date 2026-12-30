@@ -279,10 +279,17 @@ fn the_native_grep_asks_hrafn_before_it_refuses_and_a_glob_asks_nothing() {
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src", "content")).unwrap();
         assert_eq!(d.rule, "deny-name");
         assert!(hub.of("search/why").is_empty(), "{:?}", hub.calls);
-        // a list is allowed with no question at all, and so is a Glob
+        // a folder that git ignores has no file in the list: allowed
+        eitri::fs::create_dir_all(b, code.join("out")).unwrap();
+        let mut hub = serving(&s, &code).answering("search/files", json!({"files": ["src/held.rs"]}));
+        let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("out", "files_with_matches")).unwrap();
+        assert_eq!((d.rule.as_str(), d.out), ("allow", None));
+        // a list of files is one call of the code search too
         let mut hub = serving(&s, &code);
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, grep("src/held.rs", "files_with_matches")).unwrap();
-        assert_eq!(d.rule, "allow-literal");
+        assert_eq!(d.rule, "deny-name", "{:?}", d.fired);
+        // a Glob is allowed with no question at all
+        let mut hub = serving(&s, &code);
         let glob = json!({"tool_name": "Glob", "cwd": s.dir.path(),
                           "tool_input": {"pattern": "**/*.rs", "path": code}});
         let d = run(b, &s, &mut hub, HookEvent::PreGrep, glob).unwrap();

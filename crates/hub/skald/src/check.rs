@@ -483,6 +483,31 @@ pub fn check(m: &Manifest, source: Source, claims: &Claims) -> Vec<Problem> {
             out.push(p(Schema, format!("{at}.id"), "a server has a unique id"));
         }
         ids.push(&s.id);
+        if s.languages.is_empty() || s.languages.iter().any(String::is_empty) {
+            out.push(p(
+                Schema,
+                format!("{at}.languages"),
+                "a server names its languages",
+            ));
+        }
+        if let Some(crate::manifest::Ready::Notification {
+            method,
+            field,
+            values,
+            failed_field,
+            failed_values,
+        }) = &s.ready
+            && (method.is_empty()
+                || field.is_empty()
+                || values.is_empty()
+                || failed_field.is_some() == failed_values.is_empty())
+        {
+            out.push(p(
+                Schema,
+                format!("{at}.ready"),
+                "a notification rule names its method, its field and its values",
+            ));
+        }
         if s.command.is_empty() {
             out.push(p(
                 Schema,

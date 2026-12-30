@@ -6,8 +6,9 @@
 //!   (`ui.commands`, `ui.run`). A row that allows the call lets it through with the grants the editor enforces: `*` for
 //!   `ui.run` (every command the editor offers for the object), none for a read. A row that does not is the refusal,
 //!   or the card the user answers; the call never reaches an editor.
-//! - The editor is the one that shows the session's entries (`agents/entries/subscribe`), never another connection. A
-//!   session no editor shows is told so.
+//! - The editor is one with a view of the session (`agents/talk/open`) or that shows its entries
+//!   (`agents/entries/subscribe`), never another connection, and the session keeps it (`kall::editors`). A session no
+//!   editor shows is told so; a call for an editor that left is refused with `EditorGone`.
 
 use std::time::Duration;
 
@@ -77,6 +78,9 @@ pub(crate) async fn route(
         UiAnswer::NoEditor => Err(villa::Error::unavailable(verk::ui::NO_EDITOR)),
         UiAnswer::TimedOut => Err(villa::Error::unavailable(
             "the editor did not answer the UI call in time",
+        )),
+        UiAnswer::EditorGone => Err(villa::Error::unavailable(
+            "EditorGone: the editor that this session used is gone; list the panes again (ui.panes)",
         )),
         UiAnswer::Answered(Ok(v)) => Ok(v),
         UiAnswer::Answered(Err(why)) => Err(villa::Error::refused(why)),

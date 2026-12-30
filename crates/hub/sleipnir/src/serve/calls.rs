@@ -101,6 +101,7 @@ pub(super) const OWNER_LABELS: &[&str] = &[
     "pressure event",
     "presence event",
     "output folder let go",
+    "debug stream event",
 ];
 
 /// What a call holds: an attempt, by job and attempt number (from 1); or an artifact copy ([`copy_key`]).
@@ -222,6 +223,10 @@ pub(super) fn attempt_of(f: &Frame) -> Option<AttemptKey> {
         | Frame::UnitsPlan { r, .. }
         | Frame::Attach { r, .. }
         | Frame::Cancel { r }
+        | Frame::StreamOpen { r }
+        | Frame::StreamData { r, .. }
+        | Frame::StreamCredit { r, .. }
+        | Frame::StreamClose { r, .. }
         | Frame::Done { r } => r,
         Frame::Key(k) => &k.r,
         _ => return None,

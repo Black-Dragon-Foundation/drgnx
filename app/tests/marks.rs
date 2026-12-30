@@ -277,15 +277,39 @@ run!(
     }
 );
 
+// Proves: Esc drops an edit that has new words only after a question, whose first answer goes on with the edit; with no new
+// word it asks nothing. Another row keeps the edit.
 run!(
-    escape_drops_an_edit_and_another_row_keeps_it,
+    escape_asks_before_it_drops_an_edit_and_another_row_keeps_it,
     TWO,
     |b, rt, app, file| {
+        const ASKS: &str = "Drop your edit?";
         copy_lines(&mut app, b, 2);
-        keys(&mut app, b, &[OPEN, "ctrl+e"]);
+        keys(&mut app, b, &[OPEN, "ctrl+e", "escape"]);
+        hides(&mut app, ASKS);
+        hides(&mut app, "Cancel");
+        keys(&mut app, b, &["ctrl+e"]);
         common::type_keys(&mut app, b, 1, "x");
-        keys(&mut app, b, &["escape"]);
+        for no in ["enter", "escape"] {
+            keys(&mut app, b, &["escape"]);
+            shows(&mut app, ASKS);
+            shows(&mut app, "there is no way back");
+            keys(&mut app, b, &[no]);
+            hides(&mut app, ASKS);
+            assert_eq!(app.window_rows(1), ["xgamma"], "{no}");
+        }
+        // the keys are in the text again
+        common::type_keys(&mut app, b, 1, "y");
+        assert_eq!(app.window_rows(1), ["xygamma"]);
+        keys(&mut app, b, &["escape", "right", "enter"]);
+        hides(&mut app, ASKS);
         assert_eq!(texts(&app), ["gamma", "alpha beta"]);
+        assert_eq!(app.window_rows(1), ["gamma"]);
+        // a text with no word left is a change too
+        keys(&mut app, b, &["ctrl+e", "ctrl+a", "delete", "escape"]);
+        shows(&mut app, ASKS);
+        let yes = common::middle(&mut app, 1, "Drop the edit");
+        common::click(&mut app, b, 1, yes);
         assert_eq!(app.window_rows(1), ["gamma"]);
         keys(&mut app, b, &["ctrl+e"]);
         common::type_keys(&mut app, b, 1, "x");

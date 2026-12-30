@@ -35,12 +35,14 @@ mod scroll;
 pub mod spatial;
 mod store;
 mod ui;
+mod under;
 mod value;
 pub mod view;
 mod why;
 
 pub use agent::{Address, Event, Grants, Mark, ObjRef, PaneInfo, Projection, SubId};
 pub use block::{Axis, BlockId, BlockName, InstanceId, Pad, Role, Size, Style};
+pub use control::Dot;
 pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};
 pub use frame::{BoxFact, Counters, WindowFrame};
@@ -57,6 +59,7 @@ pub use skuggsja::highlight::{HighlightOff, Told};
 pub use store::{DiskLook, DocStore};
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
+pub use under::Under;
 pub use value::Icon;
 pub use view::{
     Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,

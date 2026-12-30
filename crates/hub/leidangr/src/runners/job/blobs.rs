@@ -181,13 +181,7 @@ fn take_ref(v: &mut Value, path: &[&str]) -> Option<String> {
 /// are the cache's own `Arc`s: the same list is one list in memory for every job and both places. A body that is no job,
 /// or that names a list that is not kept, is [`villa::Kind::Invalid`]; a file that cannot be read is not.
 pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa::Result<Job> {
-    let mut v: Value = decode(body)?;
-    let spec = take_ref(&mut v, PATHS[0]);
-    let pack = take_ref(&mut v, PATHS[1]);
-    // what is left is made whole as it was: the values, and a start's copy of a list (a row of before it went)
-    join(&mut v, &mut |digest| decode(&kept(c, digest)?))?;
-    put_back(&mut v);
-    let mut job: Job = serde_json::from_value(v).map_err(bad_row)?;
+    let (mut job, spec, pack) = decode_refs(c, body)?;
     if let Some(d) = spec {
         job.spec.artifacts = list_of(c, &d, cache)?;
     }
@@ -195,6 +189,27 @@ pub fn decode_job(c: &urdr::Connection, body: &str, cache: &mut Lists) -> villa:
         p.artifacts = list_of(c, &d, cache)?;
     }
     Ok(job)
+}
+
+/// [`decode_job`] for a reader that shows no artifact list: a list that `job_blob` keeps for its spec or its pack is
+/// not read, and is empty. Such a job is never written back.
+pub fn decode_job_bare(c: &urdr::Connection, body: &str) -> villa::Result<Job> {
+    Ok(decode_refs(c, body)?.0)
+}
+
+/// The job that BODY is but its artifact lists, with the digests of the lists of its spec and its pack.
+fn decode_refs(
+    c: &urdr::Connection,
+    body: &str,
+) -> villa::Result<(Job, Option<String>, Option<String>)> {
+    let mut v: Value = decode(body)?;
+    let spec = take_ref(&mut v, PATHS[0]);
+    let pack = take_ref(&mut v, PATHS[1]);
+    // what is left is made whole as it was: the values, and a start's copy of a list (a row of before it went)
+    join(&mut v, &mut |digest| decode(&kept(c, digest)?))?;
+    put_back(&mut v);
+    let job: Job = serde_json::from_value(v).map_err(bad_row)?;
+    Ok((job, spec, pack))
 }
 
 /// The statement that keeps a list by its digest: a list there is the same list.

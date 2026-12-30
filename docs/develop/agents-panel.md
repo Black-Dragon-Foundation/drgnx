@@ -1,8 +1,8 @@
-# The list of agents (the hub's part of the Agents panel)
+# The Agents panel and its list of agents
 
 The Agents panel shows the agents of one project: the sessions that run, the sessions that ended, and the agents of other
-programs that are connected to the hub. This page is the hub's part: what it answers, what it keeps and who writes it.
-The view is not built yet.
+programs that are connected to the hub. The first part of this page is the hub's: what it answers, what it keeps and who
+writes it. The second part is the editor's. What the user sees is in [the guide](../guide/agents-panel.md).
 
 ## One owner
 
@@ -27,6 +27,7 @@ All of these are for the class `user` only.
 | `agents/forget {session}` | an ended session's row leaves the list. Refused for a session that has not ended |
 | `agents/conversation/list {project?, none?}` | the saved conversations, the newest first, at most 1000, with the total `count`. `none` gives those with no stored row |
 | `agents/conversation/delete {sessions \| project \| all, count}` | the one end of a conversation. When the number is not `count`, nothing is deleted and the error's data is `{kind: "count-changed", count}` |
+| `agents/conversation/clean {apply?, count?}` | takes the text of private files out of the conversations saved before the hub did this ([hub.md](hub.md), "Saved conversations of agents"). Without `apply` nothing is written: `{files: [{session, name?, steps, private}], count, unreadable, applied: false}`. With `apply: true`, `count` must be the number that the answer without it gave, else the error's data is `{kind: "count-changed", count}`. Each file is written with a temporary file and a rename; no file is deleted, and a file that cannot be read is left as it is. Command: `drgnx transcripts clean [--apply --count N]` |
 
 The event is `bus/change` of the store `agents`, delta `{kind: "agents", ids}`. An id that `agents/rows {ids}` does not
 answer has left the list.
@@ -39,9 +40,14 @@ answer has left the list.
 
 - `life.state`: `starting`, `live`, `changes {swap}`, `starts-again {attempt, of}`, `closed {why}`,
   `program-ended {code, last}`, `did-not-start {why}`, `ended {reason}`.
-- `holds` is sorted: first what only the user can end. `hold`: `took-over`, `budget`, `failed {kind}`, `stopped`,
-  `paused {by}`, `moves {why}`, `waits-for-job`; `pausing` says the running turn stops after its step.
-- `requests`: `{id, title, detail?, options: [{id, name, kind}]}`. `queue`: `{item, text}`.
+- `holds` is sorted: first what only the user can end. `hold`: `took-over`, `budget {limits}`, `failed {kind}`,
+  `stopped`, `paused {by}`, `moves {why}`, `waits-for-job`; `pausing` says the running turn stops after its step.
+- `limits` of the hold `budget`: `{card, scope, unit, limit, spent}` for each limit that is used up, as it is now.
+  `unit` is the kind of the limit (`usd`, `usd-est`, `tokens`, `count`, `limit-share`). `budget/raise {card, seen,
+  limit, resume}` raises only that one; `seen` is the row's `limit`. The list is empty until the card is made, and
+  when the limit of something above the agent has no card of its own.
+- `requests`: `{id, title, kind?, detail?, options: [{id, name, kind}]}`. `kind` of a request is the kind of its act, in
+  the agent's word (`execute`, `edit`, …). `queue`: `{item, text}`.
 - `doing` that names a secret file, or a file of the deny list, is replaced by "Reading a private file"; so is every
   `doing` when the deny list cannot be asked. A question shows its full text, also of a private file, so that the user
   knows what is allowed; it is not stored. All text goes through the redaction of secrets.
@@ -59,6 +65,42 @@ answer has left the list.
 - `agents/permission` takes the request before it records "always", and records it only when the matrix, checked again
   after the answer, still allows. The second answer gets an error with data `{kind: "already-answered", by, what}`.
 
+## A conversation
+
+A view of an editor **holds** a session's conversation. The hub folds the session's entries into blocks: from the
+running process, else from the saved file. Nothing is kept for a session that no view holds, and nothing is kept for a
+saved one: each page reads the file again.
+
+| Method | What it does |
+|---|---|
+| `agents/talk/open {session, holder, last?}` | the view `holder` of this connection holds the session (and no other): `{source, epoch, blocks, earlier, later, tail}`. `last` is 100 without one, at most 200. `source.from`: `live`, `stored`, `gone` (no conversation), `unreadable {why}` |
+| `agents/talk/page {session, epoch, before \| after, limit?}` | the blocks before or after one. With an old epoch: the last blocks of the current one |
+| `agents/talk/block {session, epoch, block}` | the inside of a block: `steps`, `diffs` (each side cut at 256 KiB), the whole `text`, or `output`, the tool call that `agents/tool-output` reads |
+| `agents/talk/close {holder}` | the view holds nothing now. The end of the connection does the same for all its views |
+| `agents/talk/focus {holder}` | the user's last key or click was in this view |
+
+The event `agent-talk {session, epoch, seq, from?, blocks, tail?, reset}` goes to the connections with a view (a
+connection gets events once it has sent `subscribe`), at most
+once in 50 ms for a session. The blocks from `from` on are `blocks` now. `reset: true`: the change does not fit one
+event, or the epoch is new, so the view asks again. An event of an old epoch is dropped.
+
+- A block's `id` is the number of its first entry. It does not change within an epoch. The number of an entry never
+  moves: a line of the file that cannot be read is a block `lost`.
+- `epoch` is 0 for a saved conversation. A new process, a step back and a turn that was taken back give a new number.
+- `kind`: `you`, `explored`, `text`, `finding`, `edit`, `step`, `answered`, `subagent`, `notice`, `cut` (you went
+  back to an earlier step), `lost`. A `text` over 64 KiB is cut, with `more: true`.
+- What has no entry is the `tail`: the questions that wait, what the turn does now and the queue.
+- A page and an event have at most 200 blocks and 1 MiB, and are cut at a whole block.
+
+### An agent's call to the editor
+
+`work op=ui_call` goes to one editor, and the session keeps it (`kall::Editors`). Only an editor with a view of the
+session, or one that asked for its entries, counts. The first call takes the editor whose view had the user's last
+focus, else the one that opened a view last. The answer holds `editor`, the id of it. When that editor closes its last
+view of the session or its connection ends, a call that runs fails with `EditorGone`; it does not go to another
+editor, because a command could run twice. The next call takes an editor again. A call that names a pane or a
+subscription of the earlier editor is refused with `EditorGone` until the agent listed the panes (`ui.panes`).
+
 ## What a row keeps
 
 `asession.meta` holds `label` (name, number, sign), `project`, `start_request`, `unlisted` and `deleting`. No column was
@@ -74,3 +116,53 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 - The numbers of a session's turns go on over a restart of the hub (its row keeps the last one).
 - The memory of answered permission requests is per process.
 - An outside agent has no time, no steps and no holds: the hub knows its kind, project and folder.
+- A question has no reason text: the card says only that it is outside the agent's grant.
+- An ended session cannot start again.
+
+## The editor's part
+
+`app/src/agents/`:
+
+| File | What it holds |
+|---|---|
+| `feed.rs` | `Feed`: the one copy of the rows, for all windows. Pure: questions and answers go in and out of it |
+| `mod.rs` | `Team`: the state of the panel in all windows, the task that follows the bus, and the tasks that ask the hub |
+| `rows.rs` | Pure: the state of a row, its words, dot, group, menu, notes, and the words of a question |
+| `view.rs` | `View`: what one window selected and opened, and the models that its documents draw |
+| `list.rs`, `ask.rs` | The layout: the list, the strip, the drawer; the card and the dialogs |
+| `act.rs` | The commands, the keys and the clicks |
+
+**The rows.** The UI thread is the one writer of `Feed`. The bus says which agents changed; one question at a time goes to
+`agents/rows`, and what changes meanwhile goes together in the next one. An answer of an older version, of a question that
+does not wait, or of a connection that ended changes nothing. After a new connection, a resync, or another life of the hub
+all rows are read. A question that failed is asked again at the next event, not at once.
+
+**The state of a window** has the window as its key, and in it the project: the selected agent and the open groups. When
+the selected agent goes, the one at its place is selected.
+
+**One state for all windows.** What the user did shows at once in all of them, before the hub says so: an answered question
+(`Team::sent`) and a raised limit (`Team::raised`). When the hub refuses it, it is taken back and a notice says why. When
+another one had answered first, the line says how, and there is no notice.
+
+**An answer is for the question on the screen.** Each frame notes which question it drew (`Win::ask_drawn`), and when the
+frame is on the screen that is the one the user saw (`Win::ask_seen`). An answer to another one, or from a key that repeats,
+does nothing. `budget/raise` sends the limit that the question named as `seen`.
+
+**A command is never cut without a sign.** The card draws it with the kit's `code_reader`: the layout counts the lines below
+the view, and the line under it says the number.
+
+**Events only.** The one timer is a single wait for the next minute at which a time in a visible row changes. There is none
+when no panel shows.
+
+**Documents.** `agents:OS` is the panel, `agents-strip:OS` the strip and `agents-drawer:OS` the drawer of window OS. All of
+it is `user_only`: no agent and no extension reads it.
+
+**The scenes** `agents-…` (`app/src/scene/agents.rs`), each in three themes: `need` (one needs you), `quiet` (none does,
+another project has one), `states`, `ask` and `askkeys` (a question, without and with the keys), `own` (answers of the
+agent's own), `gone` (after an answer), `budget`, `raise`, `took` (you took over), `broken` (a program ended), `many` and
+`menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock, 320), `strip` and
+`drawer` (a narrow window).
+
+### Not there yet
+
+The steps of an agent, its messages, a new agent, the saved conversations, and marks of agents in other views.

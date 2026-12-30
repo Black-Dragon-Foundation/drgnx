@@ -807,7 +807,8 @@ domr connect-as --socket PATH
 - Output: one `PASS name`, `SKIP name (reason)` or `FAIL name: step N (VERB): what` line per scenario, then
   `N passed, N skipped, N failed`. A FAIL of a row that is not `pending` goes on with when each step ran and how long
   it took, and the last 60 lines of each hub's stderr and of its own log, kept before the root is removed: a red that
-  does not come again still says where its time went. Exit 0 only with no FAIL. With `--require-all` a SKIP fails too, except `linux` /
+  does not come again still says where its time went. What each thread of the hub and of each program that it started
+  (an agent) waits on comes with it. Exit 0 only with no FAIL. With `--require-all` a SKIP fails too, except `linux` /
   `macos` skips on the other host, `sudo` skips where neither root nor passwordless sudo exists, `perf` rows
   without `--perf`, and rows with a `drop_ptrace` step where the harness has `CAP_SYS_PTRACE` and no `setpriv`.
 - `--perf OUT.json` runs the `perf` rows and writes every `measure` step's timings to the file.
@@ -2247,7 +2248,9 @@ hub's clock) without one, and started again, once, when it dies inside a request
   that opens a GPU, started by `WorkerEmbedder` on demand: JSON lines in (`{"id", "kind": "doc"|"query", "texts"}`) and
   out (`{"id", "vectors"}` or `{"id", "error"}`), first `{"ready": {"device", "name", "why"}}`, and `{"fallback": {"from",
   "reason"}}` when a lost GPU sends the batch again on the CPU path. A query that arrives during a request is answered
-  before its next batch. It runs at nice 10, caps its address space at 2 GiB on the CPU path (llvmpipe could not start a
+  before its next batch. On the CPU path each text of a doc request is a batch of its own, so a question waits for one
+  text at most; the index pass pays one forward pass per text there (the GPU path batches by the pacer). It runs at
+  nice 10, caps its address space at 2 GiB on the CPU path (llvmpipe could not start a
   thread under the cap, so the GPU path runs without it). On the GPU path it reads its peak resident memory (`getrusage`'s `ru_maxrss`, so on macOS too)
   before each batch instead: over 1.5 GiB it answers the request with the reason and `"exit": true` and exits, and the hub
   starts a fresh worker for the next request (no crash is counted, nothing is retried). It also exits after 300 s idle and

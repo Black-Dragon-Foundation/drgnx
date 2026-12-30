@@ -32,14 +32,16 @@ pub use bus::{Head, Heads};
 pub use directed::{Arrived, Directed};
 pub use redial::Redial;
 
+/// The `data` of the hub's error E: what a refusal says beside its words. None: E is not the hub's, or has none.
+pub fn data(e: &villa::Error) -> Option<&Value> {
+    let of = std::error::Error::source(e)?.downcast_ref::<HubData>()?;
+    Some(&of.0)
+}
+
 /// Whether the call that failed with E reached the service that could not answer it: the `sent` of the hub's
 /// `unavailable` data. None: the error says nothing about it. True: the outcome of a write is not known.
 pub fn sent(e: &villa::Error) -> Option<bool> {
-    std::error::Error::source(e)?
-        .downcast_ref::<HubData>()?
-        .0
-        .get("sent")?
-        .as_bool()
+    data(e)?.get("sent")?.as_bool()
 }
 
 /// The `data` of the hub's error, kept as the source of a call's error.

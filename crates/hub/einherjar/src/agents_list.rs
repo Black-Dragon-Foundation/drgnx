@@ -12,8 +12,8 @@ use crate::session::{self, RowFacts, store};
 use crate::transcript;
 use runstav::methods::agent_rows::{
     AgentRow, Conversation, Conversations, ConversationsParams, DeleteParams, Deleted, Elsewhere,
-    ProfileRow, Profiles, RefusalData, RowClosed, RowEnded, RowFail, RowHold, RowLife, RowMoves,
-    RowOption, RowPauser, RowQueued, RowRequest, RowSwap, Rows, RowsParams,
+    ProfileRow, Profiles, RefusalData, RowClosed, RowEnded, RowFail, RowHold, RowLife, RowLimit,
+    RowMoves, RowOption, RowPauser, RowQueued, RowRequest, RowSwap, Rows, RowsParams,
 };
 use runstav::methods::agents::SessionStatus;
 use runstav::wire::Error;
@@ -134,7 +134,7 @@ fn project_in(listed: &store::Listed) -> String {
         .map_or_else(|| listed.rec.4.clone(), str::to_owned)
 }
 
-fn redact(text: &str) -> String {
+pub(crate) fn redact(text: &str) -> String {
     transcript::redact(text)
 }
 
@@ -268,7 +268,10 @@ fn row_hold(hold: &Hold) -> RowHold {
     };
     match source {
         Source::Wheel => RowHold::TookOver { pausing },
-        Source::Budget => RowHold::Budget { pausing },
+        Source::Budget => RowHold::Budget {
+            pausing,
+            limits: Vec::new(),
+        },
         Source::Stop | Source::User => RowHold::Stopped { pausing },
         Source::Manager => RowHold::Paused {
             by: RowPauser::Manager,
@@ -290,15 +293,54 @@ fn row_hold(hold: &Hold) -> RowHold {
     }
 }
 
+/// The place of HOLD in a row: first what only the user can end, of one reason the one that rests.
+fn place(hold: &RowHold) -> (u8, u8, bool) {
+    match hold {
+        RowHold::TookOver { pausing } => (0, 0, *pausing),
+        RowHold::Budget { pausing, .. } => (1, 0, *pausing),
+        RowHold::Failed { kind } => (2, *kind as u8, false),
+        RowHold::Stopped { pausing } => (3, 0, *pausing),
+        RowHold::Paused { by, pausing } => (4, *by as u8, *pausing),
+        RowHold::Moves { why, pausing } => (5, *why as u8, *pausing),
+        RowHold::WaitsForJob { pausing } => (6, 0, *pausing),
+    }
+}
+
 /// The holds as a row shows them: each reason once, first what only the user can end.
 fn row_holds<'a>(holds: impl IntoIterator<Item = &'a Hold>) -> Vec<RowHold> {
     let mut rows: Vec<RowHold> = holds.into_iter().map(row_hold).collect();
-    rows.sort();
+    rows.sort_by_key(place);
     rows.dedup();
     rows
 }
 
-fn row_option(option: &Value) -> Option<RowOption> {
+/// The limits that are used up and hold SID: each open budget card that names it, with the limit as it is now.
+async fn used_up(front: &dyn Host, sid: &str) -> Vec<RowLimit> {
+    let of = sid.to_owned();
+    let cards = front
+        .writer()
+        .db
+        .read(move |c| norn::read::cards::budget_cards_of(c, &of))
+        .await;
+    let cards = cards.unwrap_or_else(|e| {
+        tracing::warn!("the budget cards of session {sid} were not read: {e}");
+        Vec::new()
+    });
+    let limit = |card: norn::read::cards::Card| {
+        let (scope, unit) = stjorn::budget::about(&card)?;
+        let now = front.budgets().limit_now(&scope, unit)?;
+        Some(RowLimit {
+            card: u64::try_from(card.id).ok()?,
+            scope,
+            unit,
+            limit: now.limit,
+            spent: now.spent,
+        })
+    };
+    cards.into_iter().filter_map(limit).collect()
+}
+
+pub(crate) fn row_option(option: &Value) -> Option<RowOption> {
     let word = |key: &str| option.get(key).and_then(Value::as_str).map(str::to_owned);
     Some(RowOption {
         id: word("optionId")?,
@@ -333,7 +375,15 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
         |f| (f.turn, f.working),
     );
 
-    let holds = row_holds(&stored.holds);
+    let mut holds = row_holds(&stored.holds);
+    if holds.iter().any(|h| matches!(h, RowHold::Budget { .. })) {
+        let now = used_up(front, sid).await;
+        for hold in &mut holds {
+            if let RowHold::Budget { limits, .. } = hold {
+                limits.clone_from(&now);
+            }
+        }
+    }
 
     let mut doing = None;
     let mut requests = Vec::new();
@@ -352,6 +402,7 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
             requests.push(RowRequest {
                 id: r.id.clone(),
                 title: redact(&r.title),
+                kind: r.kind.clone(),
                 detail: (!r.paths.is_empty()).then(|| redact(&r.paths.join(", "))),
                 options: r.options.iter().filter_map(row_option).collect(),
             });
@@ -582,16 +633,17 @@ pub(crate) async fn label_unlabelled(front: &dyn Host) {
 }
 
 /// The transcripts of this hub.
-fn transcripts(front: &dyn Host) -> Result<transcript::Store, Error> {
+pub(crate) fn transcripts(front: &dyn Host) -> Result<transcript::Store, Error> {
+    let writes = front.agent_hub().transcript_writes.clone();
     front
         .dirs()
         .get()
-        .map(|d| transcript::Store::new(&d.hub))
+        .map(|d| transcript::Store::new(&d.hub, writes))
         .ok_or_else(|| internal("the hub has no state folder"))
 }
 
 /// Every saved conversation, the newest first: each transcript file, with its row when it has one.
-async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> {
+pub(crate) async fn saved(front: &dyn Host) -> Result<Vec<Conversation>, Error> {
     let hub = front.agent_hub();
     let store_of = transcripts(front)?;
     let listed = store::listed(db(hub)?, false).await.map_err(internal)?;
@@ -749,6 +801,13 @@ mod tests {
         Hold::Held { source }
     }
 
+    fn budget(pausing: bool) -> RowHold {
+        RowHold::Budget {
+            pausing,
+            limits: Vec::new(),
+        }
+    }
+
     #[test]
     fn each_hold_has_its_own_reason_in_the_row() {
         let error = |kind| Hold::Error { kind };
@@ -760,7 +819,7 @@ mod tests {
                 },
                 RowHold::TookOver { pausing: true },
             ),
-            (held(Source::Budget), RowHold::Budget { pausing: false }),
+            (held(Source::Budget), budget(false)),
             (held(Source::Stop), RowHold::Stopped { pausing: false }),
             (held(Source::User), RowHold::Stopped { pausing: false }),
             (
@@ -796,7 +855,7 @@ mod tests {
                 Hold::Pausing {
                     source: Source::Budget,
                 },
-                RowHold::Budget { pausing: true },
+                budget(true),
             ),
             (
                 error(ErrorKind::Prompt),
@@ -832,7 +891,7 @@ mod tests {
             row_holds(&holds),
             [
                 RowHold::TookOver { pausing: false },
-                RowHold::Budget { pausing: false },
+                budget(false),
                 RowHold::Stopped { pausing: false },
                 RowHold::WaitsForJob { pausing: false },
             ]

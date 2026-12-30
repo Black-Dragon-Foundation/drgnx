@@ -54,23 +54,17 @@ end
 
 -- A dock's card: its header, then the view it shows (BODY: the name of a document, "" for none, read when the key changes;
 -- the document host is `ui.embed`). SIDE says which region the card is, for the drag of its divider.
-local function dock(ui, side, header, width, focused, body, view)
+local function dock(ui, side, header, width, focused, body)
   local opts = { level = "raised", width = width, height = "fill", tag = side }
   if focused then opts.ring = "accent" end
   ui.card(opts, function(ui)
-    if body then
-      ui.switch(body, function(ui, key)
-        -- BODY's key is the view's name, a bar, and the count of times its objects were made again. A view has a head
-        -- of its own, so the dock shows no second one; with no name (the view is not made yet) it shows its header.
-        -- A view that fails shows why.
-        local name = string.match(key, "^[^|]*")
-        if name ~= "" then ui.embed(name) else ui.show(header) end
-      end)
-    elseif view then
-      ui.embed(view)
-    else
-      ui.show(header)
-    end
+    ui.switch(body, function(ui, key)
+      -- BODY's key is the view's name, a bar, and the count of times its objects were made again. A view has a head
+      -- of its own, so the dock shows no second one; with no name (the view is not made yet) it shows its header.
+      -- A view that fails shows why.
+      local name = string.match(key, "^[^|]*")
+      if name ~= "" then ui.embed(name) else ui.show(header) end
+    end)
   end)
 end
 
@@ -98,9 +92,10 @@ ui.doc("window", function(ui, v)
         end)
       end)
       ui.switch(function() return v.right and not v.welcome and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
-        -- an unfolded Agent card says what there is, never a blank card
-        if tonumber(w) > 44 then dock(ui, "right", ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus"), nil, "agents")
-        elseif tonumber(w) > 0 then dock(ui, "right", ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus")) end
+        -- the folded dock has a view of its own: a strip with one button
+        if tonumber(w) > 0 then
+          dock(ui, "right", ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus"), function() return v.right_view .. "|" end)
+        end
       end)
     end)
     ui.show(ui.field(v, "status"))
