@@ -29,6 +29,15 @@ pub(crate) const NOTHING_SELECTED: &str = "Nothing is selected";
 pub(crate) const READ_ONLY: &str = "This file is read only.";
 const EMPTY_FIELD: &str = "The field is empty";
 
+/// Why a text has nothing to compare with its file. UNSAVED: it is not saved, so only the file did not change.
+pub(crate) fn nothing_to_compare(unsaved: bool) -> &'static str {
+    if unsaved {
+        "The file did not change"
+    } else {
+        "No difference"
+    }
+}
+
 /// The thing that was clicked, by what stays the same while its menu is open.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum Target {
@@ -726,8 +735,13 @@ impl App {
             return rows;
         };
         let keeps = rows.iter().any(|r| r.id == "view.keep");
-        let ask = self.doc_of_tab(tab).and_then(|doc| self.file_ask(doc));
+        let doc = self.doc_of_tab(tab);
+        let ask = doc.and_then(|doc| self.file_ask(doc));
         let asks = ask.is_some_and(|ask| ask.answers().contains(&"file.compare"));
+        let docs = self.docs.documents();
+        let unsaved = doc
+            .and_then(|doc| docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state())))
+            .unwrap_or(false);
         let mut rows = vec![
             row("file.save", "Save"),
             row("history.open", "Show history").off(self.no_history()),
@@ -736,7 +750,7 @@ impl App {
             rows.push(row("view.keep", "Keep open"));
         }
         rows.push(row(COPY, "Copy path"));
-        let same = (!asks).then_some("No difference");
+        let same = (!asks).then(|| nothing_to_compare(unsaved));
         rows.push(row("file.compare", "Compare with the disk").off(same));
         rows
     }

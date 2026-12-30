@@ -21,7 +21,7 @@ use crate::frame::{App, Changed};
 use crate::models::{Keep, order};
 use at::Found;
 use place::{At, MOVED};
-pub(crate) use rows::{NOTHING_SELECTED, READ_ONLY, Row, Target, takes_tab};
+pub(crate) use rows::{NOTHING_SELECTED, READ_ONLY, Row, Target, nothing_to_compare, takes_tab};
 
 /// The document, the group of its rows, and the tag of its list.
 pub(crate) const NAME: &str = "menu";
@@ -36,7 +36,7 @@ tafl::model! {
 
 bod::command! {
     id: "menu.open",
-    title: "Open the menu of what has the keys",
+    title: "Open the menu",
     doc: "Open the menu of the thing that has the keys: a text, a row, a tab. Up and Down to choose, Enter to run, Esc to close. A right click opens the menu of the thing under the pointer.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
@@ -280,7 +280,7 @@ impl App {
     /// `menu.open` in window OS.
     pub(crate) fn menu_by_keys(&mut self, b: &saman::Blocking, os: u64) -> villa::Result<Changed> {
         self.close_menu(Why::Replaced);
-        let none = || villa::Error::invalid("What has the keys has no menu.");
+        let none = || villa::Error::invalid("There is no menu at this place.");
         let (found, at) = self.thing_with_keys(os).ok_or_else(none)?;
         Ok(self.open_menu(b, os, found, at))
     }
