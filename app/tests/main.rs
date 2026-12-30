@@ -25,6 +25,7 @@ mod frame;
 mod history;
 mod index;
 mod kept;
+mod key_profile;
 mod keys;
 mod kwin;
 mod many;

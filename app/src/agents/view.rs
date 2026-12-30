@@ -948,8 +948,14 @@ impl App {
                     None,
                 )
             }),
-            yes: key("agent.allow-once", "Ctrl \u{21b5}", "allow once"),
-            no: key("agent.deny", "Esc", "deny"),
+            yes: key(
+                "agent.allow-once",
+                &self
+                    .chord_of("agent.allow-once")
+                    .replace("Enter", "\u{21b5}"),
+                "allow once",
+            ),
+            no: key("agent.deny", &self.chord_of("agent.deny"), "deny"),
         })
     }
 

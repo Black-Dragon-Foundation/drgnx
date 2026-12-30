@@ -6,7 +6,7 @@ the name of a secret file, and one that git ignores.
 
 ## Look at the older changes
 
-`Ctrl+Alt+Z` (Emacs keys: `C-c h`), or **Show history** in the palette, shows the changes of the file in the place of its text.
+`Ctrl+Alt+Z` (Emacs keys, [which you can turn on](typing.md#turn-on-the-emacs-keys): `C-c h`), or **Show history** in the palette, shows the changes of the file in the place of its text.
 The newest one is at the top of the list. The text beside the list shows what is different: a line with `−` is in the text of
 now and goes, a line with `+` comes back. Your file does not change while you look. `Esc` goes back to the text.
 

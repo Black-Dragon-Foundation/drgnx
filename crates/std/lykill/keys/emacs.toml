@@ -253,6 +253,11 @@ keys = "C-SPC"
 when = "fileView"
 
 [[bind]]
+command = "select.all"
+keys = "C-x h"
+when = "fileView"
+
+[[bind]]
 command = "edit.copy"
 keys = "M-w"
 when = "fileView"
@@ -280,6 +285,47 @@ when = "fileView"
 [[bind]]
 command = "file.save"
 keys = "C-x C-s"
+
+# The keys that move by a word and to the ends of a file, as the arrows do with a modifier.
+[[bind]]
+command = "cursor.word-left"
+keys = "C-left"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-left"
+keys = "M-left"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-right"
+keys = "C-right"
+when = "fileView"
+
+[[bind]]
+command = "cursor.word-right"
+keys = "M-right"
+when = "fileView"
+
+[[bind]]
+command = "select.word-left"
+keys = "C-S-left"
+when = "fileView"
+
+[[bind]]
+command = "select.word-right"
+keys = "C-S-right"
+when = "fileView"
+
+[[bind]]
+command = "cursor.doc-start"
+keys = "C-home"
+when = "fileView"
+
+[[bind]]
+command = "cursor.doc-end"
+keys = "C-end"
+when = "fileView"
 
 # The keys that change the text. They work when the text of a file has the focus (`fileText`).
 [[bind]]
@@ -624,6 +670,30 @@ when = "reviewChange"
 command = "review.keep-all"
 keys = "C-RET"
 when = "review"
+
+# The Agents panel. The two keys of a question answer it only while its card has the keys.
+[[bind]]
+command = "agent.focus"
+keys = "C-c a"
+
+[[bind]]
+command = "agent.new"
+keys = "C-c n"
+
+[[bind]]
+command = "agent.stop"
+keys = "C-c k"
+when = "agents"
+
+[[bind]]
+command = "agent.allow-once"
+keys = "C-RET"
+when = "agentAsk"
+
+[[bind]]
+command = "agent.deny"
+keys = "escape"
+when = "agentAsk"
 
 # The card that shows what an undo of an agent's work does.
 [[bind]]

@@ -1,6 +1,7 @@
 # The Clipboard
 
-The Clipboard has what you copied and cut, in all windows and projects, and what you deleted. Open it with `Ctrl+Alt+V`
+The Clipboard has what you copied and cut, in all windows and projects, and what you deleted. The "Emacs key" columns are for the keys of the setting
+`keys.profile = "emacs"` ([turn them on](typing.md#turn-on-the-emacs-keys)). Open it with `Ctrl+Alt+V`
 (Emacs keys: `C-c v`), or with **Open the Clipboard** in the palette. It opens in a tab of the window.
 
 ## Paste a piece

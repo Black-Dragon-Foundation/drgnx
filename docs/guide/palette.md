@@ -14,7 +14,8 @@ Selection, View, Go, Agents, Window and Help. Type a part of a name to find a fi
 | the wheel | scrolls the list under the pointer |
 | `Esc` | closes the card |
 
-With Emacs keys, `C-x C-f` opens it with the files and `M-x` for commands only.
+With [the Emacs keys](typing.md#turn-on-the-emacs-keys), `C-x C-f` opens it with the files, `M-x` for commands only, and
+`C-g` closes it.
 
 A click outside the card closes it too, and does nothing else. When it closes, the keys go back to where they were.
 

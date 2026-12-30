@@ -253,8 +253,10 @@ pub struct App {
     /// The embedder the hub last said, while the link is ready ([`crate::embedder`]); [`App::poll_hub_told`] is its one
     /// writer, and the start page's line is made from it.
     pub(crate) embedder: Option<runstav::methods::hub::EmbedderStatus>,
-    /// The keymap the chords resolve through (the profile `vscode`).
+    /// The keymap the chords resolve through, of the profile [`App::key_profile`].
     pub(crate) keymap: lykill::Keymap,
+    /// The name of the profile whose keys are on: [`App::use_profile`] writes it with the keymap.
+    pub(crate) key_profile: &'static str,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
     /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
@@ -565,6 +567,7 @@ impl App {
             pressed: None,
             embedder: None,
             keymap: crate::keys::default_keymap(),
+            key_profile: crate::keys::DEFAULT_PROFILE,
             keys_in: Vec::new(),
             chord: (0, lykill::Session::new(crate::keys::CHORD_WAIT)),
             text_inputs: BTreeMap::new(),
@@ -618,6 +621,7 @@ impl App {
             restore: Default::default(),
         };
         app.check_recent();
+        app.take_key_setting()?;
         Ok(app)
     }
 
@@ -1146,8 +1150,10 @@ impl App {
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
         let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
+        let mut keyed = false;
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            keyed |= c.key == crate::keys::KEY_PROFILE;
             limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
@@ -1169,6 +1175,12 @@ impl App {
                 for w in self.windows.values_mut() {
                     w.dirty = true;
                 }
+                out = Changed::Redraw(Marked(()));
+            }
+        }
+        if keyed && self.take_key_setting()? {
+            self.keys_changed();
+            if self.all_dirty().redraws() {
                 out = Changed::Redraw(Marked(()));
             }
         }

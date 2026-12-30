@@ -28,6 +28,11 @@ const BUILTIN: &[(&str, &str)] = &[
     ("vscode", include_str!("../keys/vscode.toml")),
 ];
 
+/// The names of the profiles the editor ships.
+pub fn builtin_names() -> impl Iterator<Item = &'static str> {
+    BUILTIN.iter().map(|(name, _)| *name)
+}
+
 /// The chords no extension may bind or start a chord with: cancel, the command key and the palette's keys. A key the user
 /// always has, whatever an extension does.
 pub const RESERVED: &[&str] = &["C-g", "M-x", "ctrl+shift+p", "f1"];

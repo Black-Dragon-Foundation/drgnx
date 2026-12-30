@@ -30,7 +30,8 @@ three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the sele
 The pointer is a text cursor over text that you can select or change, an arrow over rows, buttons and tabs, and a double
 arrow over a divider that you can drag.
 
-These are the keys of the VS Code profile. The Emacs profile has its own keys ([text pane](../develop/text-pane.md)).
+These are the keys of the VS Code profile. The Emacs profile has its own keys ([turn it on](typing.md#turn-on-the-emacs-keys);
+[text pane](../develop/text-pane.md)).
 
 ## Colours
 
