@@ -7,7 +7,7 @@ use super::{Shown, private};
 use crate::ops::Ops;
 use runstav::methods::review::{
     FileRefusal, RunState, StartParams, StopWhy, TurnLine, TurnUndo, Turns, UndoAnswer, UndoChoice,
-    UndoRun, UndoRuns,
+    UndoRun, UndoRunFile, UndoRuns,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -45,15 +45,30 @@ impl Job {
         }
     }
 
-    fn wire(&self, operation: u64, session: String, seen: bool) -> UndoRun {
-        UndoRun {
+    /// The run as a caller sees it now: which file is private is asked at each read.
+    async fn wire(
+        &self,
+        front: &dyn Shown,
+        operation: u64,
+        session: String,
+        seen: bool,
+    ) -> villa::Result<UndoRun> {
+        let paths: Vec<String> = self.files.iter().map(|f| f.item.path.clone()).collect();
+        let private = private(front, &self.checkout, &paths).await?;
+        Ok(UndoRun {
             operation,
             session,
+            choice: self.choice.clone(),
+            files: paths
+                .into_iter()
+                .zip(private)
+                .map(|(path, private)| UndoRunFile { path, private })
+                .collect(),
             run: self.run_state(),
             refused: self.refused.clone(),
             seen,
             takes_back: None,
-        }
+        })
     }
 }
 
@@ -272,18 +287,24 @@ pub(super) async fn start(
     })
 }
 
-pub(super) async fn stop(ops: &Arc<Ops>, operation: u64) -> villa::Result<UndoRun> {
+pub(super) async fn stop(
+    ops: &Arc<Ops>,
+    front: &dyn Shown,
+    operation: u64,
+) -> villa::Result<UndoRun> {
     // a job of the writer, which takes its turn after the file that is written now
-    ops.turn(move |ops| async move {
-        let (sid, mut job, seen) = ops.job(operation).await?;
-        if !job.finished && job.state.is_none() {
-            job.stop = true;
-            job.state = Some(StopWhy::You);
-            ops.save(operation, &job).await?;
-        }
-        Ok(job.wire(operation, sid, seen))
-    })
-    .await
+    let (sid, job, seen) = ops
+        .turn(move |ops| async move {
+            let (sid, mut job, seen) = ops.job(operation).await?;
+            if !job.finished && job.state.is_none() {
+                job.stop = true;
+                job.state = Some(StopWhy::You);
+                ops.save(operation, &job).await?;
+            }
+            Ok((sid, job, seen))
+        })
+        .await?;
+    job.wire(front, operation, sid, seen).await
 }
 
 pub(super) async fn resume(
@@ -293,7 +314,7 @@ pub(super) async fn resume(
 ) -> villa::Result<UndoRun> {
     let (sid, job, seen) = ops.job(operation).await?;
     if job.finished || job.state.is_none() {
-        return Ok(job.wire(operation, sid, seen));
+        return job.wire(front, operation, sid, seen).await;
     }
     // private is asked again: it can have changed since.  A run keeps its files, so the answers keep their places.
     let paths: Vec<String> = job.files.iter().map(|f| f.item.path.clone()).collect();
@@ -316,27 +337,23 @@ pub(super) async fn resume(
     if goes {
         spawn(ops.clone(), sid.clone(), operation);
     }
-    Ok(job.wire(operation, sid, seen))
+    job.wire(front, operation, sid, seen).await
 }
 
-pub(super) async fn state(ops: &Ops, operation: u64) -> villa::Result<UndoRun> {
+pub(super) async fn state(ops: &Ops, front: &dyn Shown, operation: u64) -> villa::Result<UndoRun> {
     let (sid, job, seen) = ops.job(operation).await?;
-    Ok(job.wire(operation, sid, seen))
+    job.wire(front, operation, sid, seen).await
 }
 
-pub(super) async fn runs(ops: &Ops) -> villa::Result<UndoRuns> {
-    let runs = ops
-        .jobs()
-        .await?
-        .into_iter()
-        .filter(|(_, _, job, seen)| {
-            let going = !job.finished && job.state.is_none();
-            let untold = !seen && (!job.refused.is_empty() || job.state.is_some());
-            going || untold
-        })
-        .map(|(id, sid, job, seen)| job.wire(id, sid, seen))
-        .take(256)
-        .collect();
+pub(super) async fn runs(ops: &Ops, front: &dyn Shown) -> villa::Result<UndoRuns> {
+    let mut runs = Vec::new();
+    for (id, sid, job, seen) in ops.jobs().await? {
+        let going = !job.finished && job.state.is_none();
+        let untold = !seen && (!job.refused.is_empty() || job.state.is_some());
+        if (going || untold) && runs.len() < 256 {
+            runs.push(job.wire(front, id, sid, seen).await?);
+        }
+    }
     Ok(UndoRuns { runs })
 }
 

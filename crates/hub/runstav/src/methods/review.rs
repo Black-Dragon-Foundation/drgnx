@@ -489,6 +489,15 @@ pub enum RunState {
     Done { done: u32, of: u32 },
 }
 
+/// A file of a running undo.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UndoRunFile {
+    pub path: String,
+    /// The file is private now (asked at each read): show its name and "private file", and nothing else of it.
+    pub private: bool,
+}
+
 /// One undo, owned by the hub's operation list.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -496,6 +505,10 @@ pub enum RunState {
 pub struct UndoRun {
     pub operation: u64,
     pub session: String,
+    /// What the user chose to undo.
+    pub choice: UndoChoice,
+    /// The files of the undo, in the order in which they are undone: `done` of `run` counts from the start of it.
+    pub files: Vec<UndoRunFile>,
     pub run: RunState,
     pub refused: Vec<FileRefusal>,
     /// The user saw the result (`undo/seen`): no notice.

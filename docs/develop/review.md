@@ -43,6 +43,9 @@ A step is named by the conversation entry where its call begins (the id of its b
 One record, owned by the hub, with one writer: `running {done, of}`, `stopped {done, of, why: you | crash | disk}`,
 `done {done, of}`. A hub that starts again turns `running` into `stopped {crash}`. It does not continue alone.
 
+An answer about a run also has its `choice` and its `files` in the order of the run, both from the run's own record.
+A file that is private at the moment of the read has `private`: a screen shows its name and "private file".
+
 ## The operation list
 
 It is the numbered store `operations` (`<state>/hub/operations/operations.db`); its one writer is `laekr::ops`. An

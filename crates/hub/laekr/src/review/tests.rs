@@ -181,7 +181,7 @@ impl World {
         let id = answer.operation.unwrap();
         let within = stund::Instant::now() + std::time::Duration::from_secs(60);
         loop {
-            let state = run::state(&self.ops, id).await.unwrap();
+            let state = run::state(&self.ops, &self.deny, id).await.unwrap();
             if matches!(state.run, RunState::Done { .. }) {
                 return state.refused.into_iter().map(|r| r.refused).collect();
             }
@@ -587,7 +587,14 @@ fn an_undo_that_a_crash_stopped_shows_how_far_it_came() {
             .close()
             .await;
         w.ops = open(&w.tree, w.dir.path()).await;
-        let state = run::state(&w.ops, id).await.unwrap();
+        let state = run::state(&w.ops, &w.deny, id).await.unwrap();
+        assert_eq!(state.choice, UndoChoice::Session);
+        assert_eq!(state.files.len(), 1);
+        assert!(state.files[0].path == "a.txt" && !state.files[0].private);
+        // private is asked at each read
+        saman::lock(&w.deny.0).push("a.txt".into());
+        let now = run::state(&w.ops, &w.deny, id).await.unwrap();
+        assert!(now.files[0].private, "{now:?}");
         assert_eq!(
             state.run,
             RunState::Stopped {
@@ -596,9 +603,9 @@ fn an_undo_that_a_crash_stopped_shows_how_far_it_came() {
                 why: StopWhy::Crash
             }
         );
-        assert_eq!(run::runs(&w.ops).await.unwrap().runs.len(), 1);
+        assert_eq!(run::runs(&w.ops, &w.deny).await.unwrap().runs.len(), 1);
         assert!(run::seen(&w.ops, id).await.unwrap());
-        assert!(run::runs(&w.ops).await.unwrap().runs.is_empty());
+        assert!(run::runs(&w.ops, &w.deny).await.unwrap().runs.is_empty());
         assert_eq!(w.get("a.txt").await.unwrap(), "b\n");
     });
 }
@@ -627,7 +634,7 @@ fn a_started_undo_runs_to_its_end_and_its_take_back_puts_all_files_back() {
         let id = answer.operation.unwrap();
         let within = stund::Instant::now() + std::time::Duration::from_secs(60);
         loop {
-            let state = run::state(&w.ops, id).await.unwrap();
+            let state = run::state(&w.ops, &w.deny, id).await.unwrap();
             if matches!(state.run, RunState::Done { .. }) {
                 assert!(state.refused.is_empty(), "{state:?}");
                 break;
