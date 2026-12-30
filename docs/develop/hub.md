@@ -7436,11 +7436,18 @@ shadow repository is made by `git init` in a folder of its own beside it, then r
 two snapshots (its turn's and its base's) are taken at once, and two inits in one folder failed on each other's
 template files, which left the turn without its checkpoint (a revert to its first step then went back to a later
 tree). The secret files (the one list of names, `stig::secret`, and the settings' secret paths) are never in a tree. Over
-`agents.checkpoint-cap` (summed over the shadow repositories), the refs of finished sessions go oldest first and
-the repositories are collected (`git gc --prune=now`); with nothing finished left, snapshots stop and the editors get
-one `notice` (a running task's refs are never removed). After a collection each `index-*` of the repository goes, as
-one can name objects that are gone; the next tree makes it again. No tree is taken while a collection runs. Restore and
-fork are part 4's.
+`agents.checkpoint-cap` (summed over the shadow repositories of the folder; one prune runs at a time, and it measures
+again after its claim), the refs of finished
+sessions go oldest first and the repositories are collected (`git gc --prune=now`), one at a time; with nothing finished
+left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). After a collection each
+`index-*` of the repository goes, as one can name objects that are gone; the next tree makes it again.
+
+A take holds its repository's `indexes.lock` shared until the ref of its tree is written; a collection holds it alone.
+A take waits at most 10 s for a collection: after that the state has no copy (the agent's write goes on, no later tree
+stands for that step, and the editors get the notice `agents-snapshot-missed`). A collection waits at most 30 s for the
+takes of a repository and then leaves it for a later prune, which does not stop the snapshots. Every tree the list of
+operations names has a ref of its session (`refs/drgnx/s/…` or `refs/drgnx/write/…`), and the newest tree read for a
+restore has `refs/drgnx/now/<folder>`. Restore and fork are part 4's.
 
 `timeline/get {scope, id, since?, rollup?}` answers the steps of a session, task, plan or project (500 a page, `next`
 continues) and their rollup: seconds by class (closed steps), cost by unit (never summed across units) and tokens.

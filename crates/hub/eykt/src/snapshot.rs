@@ -8,6 +8,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// What [`prune`] did.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -320,7 +321,15 @@ pub struct Checkpoints {
     keep_out: Option<Arc<dyn KeepOut>>,
     /// One for a hub's folders, so that a file is read once.
     judged: Arc<Judged>,
+    /// How long a take waits for a collection of its repository.
+    wait: Duration,
+    /// Run by a take between its tree and its ref (a test's place for a collection).
+    #[cfg(test)]
+    before_ref: Option<BeforeRef>,
 }
+
+#[cfg(test)]
+type BeforeRef = Arc<dyn Fn(&saman::Blocking) + Send + Sync>;
 
 impl Checkpoints {
     /// The same rule, for trees kept in another folder (a scratch folder, or the one a stored record names).
@@ -329,7 +338,17 @@ impl Checkpoints {
             dir,
             keep_out: self.keep_out.clone(),
             judged: self.judged.clone(),
+            wait: self.wait,
+            #[cfg(test)]
+            before_ref: self.before_ref.clone(),
         }
+    }
+
+    /// The same folder, with takes that wait WAIT for a collection.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn waiting(mut self, wait: Duration) -> Checkpoints {
+        self.wait = wait;
+        self
     }
 
     pub fn new(dir: PathBuf, keep_out: Arc<dyn KeepOut>) -> Checkpoints {
@@ -337,6 +356,9 @@ impl Checkpoints {
             dir,
             keep_out: Some(keep_out),
             judged: Default::default(),
+            wait: TAKE_WITHIN,
+            #[cfg(test)]
+            before_ref: None,
         }
     }
 
@@ -347,6 +369,9 @@ impl Checkpoints {
             dir,
             keep_out: None,
             judged: Default::default(),
+            wait: TAKE_WITHIN,
+            #[cfg(test)]
+            before_ref: None,
         }
     }
 }
@@ -387,9 +412,31 @@ pub fn take(
     seq: u64,
     extra: &[String],
 ) -> villa::Result<String> {
-    let (_, tree) = write_tree(b, root, worktree, sid, extra)?;
-    put(b, root, worktree, sid, seq, &tree)?;
+    let (repo, tree, held) = write_tree(b, root, worktree, sid, extra)?;
+    let name = format!("refs/drgnx/s/{}/{seq}", safe(sid));
+    hold_ref(b, root, &repo, &name, &tree, held)?;
     Ok(tree)
+}
+
+/// TREE kept as the ref NAME of REPO while HELD, the claim its take was made under, still lasts: a collection between
+/// the tree and its ref would remove the tree.
+fn hold_ref(
+    b: &saman::Blocking,
+    root: &Checkpoints,
+    repo: &Path,
+    name: &str,
+    tree: &str,
+    held: eitri::claim::Claim,
+) -> villa::Result<()> {
+    #[cfg(test)]
+    if let Some(f) = &root.before_ref {
+        f(b);
+    }
+    #[cfg(not(test))]
+    let (_root_is_read_by_tests, _) = (root, b);
+    let done = git(b, repo, None, None, &["update-ref", name, tree]).map(drop);
+    drop(held);
+    done
 }
 
 /// TREE kept as SID's step SEQ (`refs/drgnx/s/<SID>/<SEQ>`) in WORKTREE's shadow repository under ROOT.
@@ -426,8 +473,8 @@ pub fn turn_tree(
     worktree: &Path,
     sid: &str,
 ) -> villa::Result<String> {
-    let (repo, tree) = write_tree(b, root, worktree, &format!("turn-{sid}"), &[])?;
-    git(b, &repo, None, None, &["update-ref", &turn_ref(sid), &tree])?;
+    let (repo, tree, held) = write_tree(b, root, worktree, &format!("turn-{sid}"), &[])?;
+    hold_ref(b, root, &repo, &turn_ref(sid), &tree, held)?;
     Ok(tree)
 }
 
@@ -457,14 +504,9 @@ pub fn write_tree_before(
     worktree: &Path,
     sid: &str,
 ) -> villa::Result<String> {
-    let (repo, tree) = write_tree(b, root, worktree, &format!("write-{sid}"), &[])?;
-    git(
-        b,
-        &repo,
-        None,
-        None,
-        &["update-ref", &format!("{}{tree}", write_refs(sid)), &tree],
-    )?;
+    let (repo, tree, held) = write_tree(b, root, worktree, &format!("write-{sid}"), &[])?;
+    let name = format!("{}{tree}", write_refs(sid));
+    hold_ref(b, root, &repo, &name, &tree, held)?;
     Ok(tree)
 }
 
@@ -517,9 +559,9 @@ pub fn take_held(
     worktree: &Path,
     sid: &str,
 ) -> villa::Result<String> {
-    let (repo, tree) = write_tree(b, root, worktree, &format!("wheel-{sid}"), &[])?;
+    let (repo, tree, held) = write_tree(b, root, worktree, &format!("wheel-{sid}"), &[])?;
     let name = format!("refs/drgnx/s/{}/wheel", safe(sid));
-    git(b, &repo, None, None, &["update-ref", &name, &tree])?;
+    hold_ref(b, root, &repo, &name, &tree, held)?;
     Ok(tree)
 }
 
@@ -532,7 +574,7 @@ pub fn diff_now(
     sid: &str,
     from_tree: &str,
 ) -> villa::Result<String> {
-    let (repo, tree) = write_tree(b, root, worktree, &format!("diff-{sid}"), &[])?;
+    let (repo, tree, _held) = write_tree(b, root, worktree, &format!("diff-{sid}"), &[])?;
     let out = git_bytes(
         b,
         &repo,
@@ -553,25 +595,59 @@ pub fn diff_now(
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
-/// The tree of WORKTREE with the persistent index of KEY, written into its shadow repository; the repository and the
-/// tree id.
+/// The tree of WORKTREE with the persistent index of KEY, written into its shadow repository; the repository, the tree
+/// id and the claim that keeps a collection away until the caller has its ref.
 fn write_tree(
     b: &saman::Blocking,
     root: &Checkpoints,
     worktree: &Path,
     key: &str,
     extra: &[String],
-) -> villa::Result<(PathBuf, String)> {
+) -> villa::Result<(PathBuf, String, eitri::claim::Claim)> {
     let repo = repo_of(root, worktree);
-    let tree = write_tree_in(b, &repo, root, worktree, key, extra)?;
-    Ok((repo, tree))
+    let (tree, held) = write_tree_in(b, &repo, root, worktree, key, extra)?;
+    Ok((repo, tree, held))
 }
 
-/// The claim on the indexes of a shadow repository: the takes share it, and one [`prune`] holds it alone, because it
-/// collects objects that an index of a take can name. A file of the repository, so it holds between processes too.
+/// The claim on the indexes of a shadow repository: the takes share it, and a [`prune`] holds it alone while it collects
+/// that one repository, because it removes objects that an index of a take, or a tree with no ref yet, can name. A file
+/// of the repository, so it holds between processes too.
 const INDEXES: &str = "indexes.lock";
 
-/// The tree of WORKTREE with the persistent index of KEY, written into the shadow repository REPO; the tree id.
+/// The claim of the one prune of a checkpoints folder that runs.
+const PRUNING: &str = "prune.lock";
+
+/// How long a take waits for a collection before it gives up: the state then has no copy.
+const TAKE_WITHIN: Duration = Duration::from_secs(10);
+
+/// How long a collection waits for the takes of one repository before it leaves that one for later.
+const COLLECT_WITHIN: Duration = Duration::from_secs(30);
+
+/// The shared claim of a take on the indexes of REPO, a running collection waited for at most WITHIN
+/// ([`villa::Kind::Timeout`] after that).
+fn take_indexes(
+    b: &saman::Blocking,
+    repo: &Path,
+    within: Duration,
+) -> villa::Result<eitri::claim::Claim> {
+    use eitri::claim::ClaimError;
+    let path = repo.join(INDEXES);
+    let taken = match eitri::claim::take(b, &path) {
+        // a collection runs: wait until it ends
+        Err(ClaimError::Busy) => eitri::claim::hold_within(b, &path, within),
+        taken => taken,
+    };
+    taken.map_err(|e| {
+        let text = format!("{}: {e}", path.display());
+        match e {
+            ClaimError::Busy => villa::Error::timeout(text),
+            _ => villa::Error::io(text),
+        }
+    })
+}
+
+/// The tree of WORKTREE with the persistent index of KEY, written into the shadow repository REPO; the tree id and the
+/// claim on the indexes.
 fn write_tree_in(
     b: &saman::Blocking,
     repo: &Path,
@@ -579,15 +655,9 @@ fn write_tree_in(
     worktree: &Path,
     key: &str,
     extra: &[String],
-) -> villa::Result<String> {
+) -> villa::Result<(String, eitri::claim::Claim)> {
     made(b, repo)?;
-    let claim = repo.join(INDEXES);
-    let _taking = match eitri::claim::take(b, &claim) {
-        // a collection runs: wait until it ends
-        Err(eitri::claim::ClaimError::Busy) => eitri::claim::hold(b, &claim),
-        taken => taken,
-    }
-    .map_err(|e| villa::Error::io(format!("{}: {e}", claim.display())))?;
+    let held = take_indexes(b, repo, root.wait)?;
     let index = repo.join(format!("index-{}", safe(key)));
     let new = quarantine(b, repo)?;
     let done = add_judged(b, repo, root, worktree, key, extra, (&index, &new));
@@ -595,7 +665,7 @@ fn write_tree_in(
         eitri::fs::remove_dir_all(b, &new),
         "std::fs::remove_dir_all",
     );
-    done
+    Ok((done?, held))
 }
 
 /// A new folder of REPO for what one tree adds: its objects until they are judged, and its index. Those that a stopped
@@ -1088,18 +1158,12 @@ pub fn take_base(
     worktree: &Path,
     key: &str,
 ) -> Option<String> {
-    let (repo, tree) = write_tree(b, root, worktree, &format!("base-{key}"), &[])
+    let (repo, tree, held) = write_tree(b, root, worktree, &format!("base-{key}"), &[])
         .map_err(|e| tracing::warn!("base snapshot not taken: {e}"))
         .ok()?;
     let stem = repo.file_stem()?.to_string_lossy().into_owned();
-    git(
-        b,
-        &repo,
-        None,
-        None,
-        &["update-ref", &format!("refs/drgnx/base/{stem}"), &tree],
-    )
-    .ok()?;
+    let name = format!("refs/drgnx/base/{stem}");
+    hold_ref(b, root, &repo, &name, &tree, held).ok()?;
     Some(tree)
 }
 
@@ -1327,7 +1391,8 @@ pub fn make_parents(
 }
 
 /// What TARGET holds now, written as a tree into SOURCE's shadow repository under ROOT (an index of TARGET's own; git
-/// runs in the shadow repository only, with TARGET as its work tree), less the secret files and EXTRA.
+/// runs in the shadow repository only, with TARGET as its work tree), less the secret files and EXTRA. The newest one of
+/// a TARGET is held by `refs/drgnx/now/<target>`, so a collection does not remove it while its caller reads it.
 pub fn tree_now(
     b: &saman::Blocking,
     root: &Checkpoints,
@@ -1339,14 +1404,11 @@ pub fn tree_now(
         .to_string_lossy()
         .trim_end_matches(".git")
         .to_string();
-    write_tree_in(
-        b,
-        &repo_of(root, source),
-        root,
-        target,
-        &format!("restore-{key}"),
-        extra,
-    )
+    let repo = repo_of(root, source);
+    let (tree, held) = write_tree_in(b, &repo, root, target, &format!("restore-{key}"), extra)?;
+    let name = format!("refs/drgnx/now/{key}");
+    hold_ref(b, root, &repo, &name, &tree, held)?;
+    Ok(tree)
 }
 
 /// TREE kept as the ref NAME (`refs/drgnx/…`) of WORKTREE's shadow repository under ROOT, so it is never pruned.
@@ -1376,8 +1438,8 @@ pub fn take_kept(
     key: &str,
     name: &str,
 ) -> villa::Result<String> {
-    let (repo, tree) = write_tree(b, root, worktree, key, &[])?;
-    git(b, &repo, None, None, &["update-ref", name, &tree])?;
+    let (repo, tree, held) = write_tree(b, root, worktree, key, &[])?;
+    hold_ref(b, root, &repo, name, &tree, held)?;
     Ok(tree)
 }
 
@@ -1512,18 +1574,72 @@ fn drop_indexes(b: &saman::Blocking, repo: &Path) {
     }
 }
 
-/// Bring REPOS (a project's shadow repositories) under CAP bytes: the refs of FINISHED sessions (oldest first) go one
-/// session at a time, then the repositories are collected (`git gc --prune=now`).  A running session's refs are never
-/// removed: over the cap with no finished session left answers [`Pruned::Stop`].
+/// Bring REPOS (the shadow repositories of one checkpoints folder) under CAP bytes: the refs of FINISHED sessions
+/// (oldest first) go one session at a time, then the repositories are collected (`git gc --prune=now`), one at a time.  A
+/// running session's refs are never removed: over the cap with no finished session left answers [`Pruned::Stop`].  While
+/// another prune of the folder runs, and while a repository stays busy, nothing is decided ([`Pruned::Fits`]): the next
+/// edit asks again.
 pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
+    prune_in(b, repos, (cap, finished), COLLECT_WITHIN, &mut |_| ())
+}
+
+/// Where a prune is, for a test that forces an order.
+enum PruneAt<'a> {
+    /// Over the cap, before the claim of the prune.
+    Measured,
+    /// Collecting REPO, with its claim held.
+    Collecting(&'a Path),
+}
+
+/// The collection of REPOS, each under its own claim, waited for at most WITHIN; false when one was left out.
+fn collect(
+    b: &saman::Blocking,
+    repos: &[PathBuf],
+    within: Duration,
+    at: &mut dyn FnMut(PruneAt<'_>),
+) -> bool {
+    let mut all = true;
+    // a repository that is not there has no index and no objects
+    for repo in repos.iter().filter(|r| r.is_dir()) {
+        match eitri::claim::hold_within(b, &repo.join(INDEXES), within) {
+            Ok(_alone) => {
+                at(PruneAt::Collecting(repo));
+                annall::done(
+                    git(b, repo, None, None, &["gc", "-q", "--prune=now"]),
+                    "git",
+                );
+                drop_indexes(b, repo);
+            }
+            Err(e) => {
+                tracing::warn!("checkpoints {} not collected: {e}", repo.display());
+                all = false;
+            }
+        }
+    }
+    all
+}
+
+fn prune_in(
+    b: &saman::Blocking,
+    repos: &[PathBuf],
+    (cap, finished): (u64, &[String]),
+    within: Duration,
+    at: &mut dyn FnMut(PruneAt<'_>),
+) -> Pruned {
     if size(b, repos) <= cap {
         return Pruned::Fits;
     }
-    // a repository that is not there has no index and no lock
-    let _alone: Vec<eitri::claim::Claim> = repos
-        .iter()
-        .filter_map(|repo| eitri::claim::hold(b, &repo.join(INDEXES)).ok())
-        .collect();
+    at(PruneAt::Measured);
+    let Some(folder) = repos.first().and_then(|r| r.parent()) else {
+        return Pruned::Fits;
+    };
+    let Ok(_only) = eitri::claim::take_alone(b, &folder.join(PRUNING)) else {
+        return Pruned::Fits;
+    };
+    // the size is read again with the claim: an earlier prune may have made room since
+    if size(b, repos) <= cap {
+        return Pruned::Fits;
+    }
     let mut gone = Vec::new();
     for sid in finished {
         let prefix = format!("refs/drgnx/s/{}/", safe(sid));
@@ -1576,21 +1692,18 @@ pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[Strin
             continue;
         }
         gone.push(sid.clone());
-        for repo in repos {
-            annall::done(
-                git(b, repo, None, None, &["gc", "-q", "--prune=now"]),
-                "git",
-            );
-            drop_indexes(b, repo);
-        }
-        if size(b, repos) <= cap {
+        // one that is left out keeps its space: no more sessions go for it now
+        let all = collect(b, repos, within, at);
+        if !all || size(b, repos) <= cap {
             return Pruned::Freed(gone);
         }
     }
-    if gone.is_empty() {
-        Pruned::Stop
-    } else if size(b, repos) <= cap {
-        Pruned::Freed(gone)
+    if !gone.is_empty() {
+        return Pruned::Stop;
+    }
+    // what an earlier prune removed and could not collect
+    if !collect(b, repos, within, at) || size(b, repos) <= cap {
+        Pruned::Fits
     } else {
         Pruned::Stop
     }
@@ -1670,7 +1783,7 @@ mod tests {
                         let (root, wt, barrier) = (root.clone(), wt.clone(), barrier.clone());
                         saman::spawn_thread("ratatoskr:snapshot", move |b| {
                             barrier.wait();
-                            write_tree(b, &root, &wt, &format!("k{i}"), &[]).map(|(_, t)| t)
+                            write_tree(b, &root, &wt, &format!("k{i}"), &[]).map(|(_, t, _)| t)
                         })
                         .unwrap()
                     })
@@ -1844,13 +1957,148 @@ mod tests {
                 .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000))
                 .unwrap();
             take(b, &root, &wt, "old", 1, &[]).unwrap();
-            // a tree that no ref holds, as the operations list's
+            // a tree that no ref holds: only the index names it
             write_tree(b, &root, &wt, "ops", &[]).unwrap();
             let repos = vec![repo_of(&root, &wt)];
             prune(b, &repos, 0, &["old".into()]);
             eitri::fs::write(b, wt.join("c"), "two").unwrap();
-            let (repo, tree) = write_tree(b, &root, &wt, "ops", &[]).unwrap();
+            let (repo, tree, _held) = write_tree(b, &root, &wt, "ops", &[]).unwrap();
             assert_eq!(listing(b, &repo, &tree), ["a", "c"]);
+        })
+        .unwrap();
+    }
+
+    /// A checkpoints folder under D with one step of each of SIDS, each with 60 000 bytes of its own, in a worktree per
+    /// sid; the repositories in the order of SIDS.
+    fn folder_of(b: &saman::Blocking, d: &Path, sids: &[&str]) -> (Checkpoints, Vec<PathBuf>) {
+        let root = Checkpoints::unguarded(d.join("cp"));
+        let repos = sids
+            .iter()
+            .enumerate()
+            .map(|(i, sid)| {
+                let wt = d.join(sid);
+                eitri::fs::create_dir_all(b, &wt).unwrap();
+                eitri::fs::write(b, wt.join("big"), noise(11 + i as u64, 60_000)).unwrap();
+                take(b, &root, &wt, sid, 1, &[]).unwrap();
+                repo_of(&root, &wt)
+            })
+            .collect();
+        (root, repos)
+    }
+
+    /// Pattern D: a prune that measured before another one made room measures again, and does not stop the snapshots.
+    #[test]
+    fn a_prune_that_another_one_overtook_measures_again() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (_root, repos) = folder_of(b, d.path(), &["old"]);
+            let (cap, finished) = (size(b, &repos) - 30_000, vec!["old".to_string()]);
+            let mut first = None;
+            let second = prune_in(b, &repos, (cap, &finished), Duration::ZERO, &mut |at| {
+                if matches!(at, PruneAt::Measured) {
+                    first = Some(prune(b, &repos, cap, &finished));
+                }
+            });
+            assert_eq!(first, Some(Pruned::Freed(vec!["old".into()])));
+            assert_eq!(second, Pruned::Fits);
+        })
+        .unwrap();
+    }
+
+    /// Pattern D: a prune that meets a running one decides nothing.
+    #[test]
+    fn a_second_prune_decides_nothing_while_one_runs() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, repos) = folder_of(b, d.path(), &["live"]);
+            let _running = eitri::claim::take_alone(b, &root.join(PRUNING)).unwrap();
+            assert_eq!(prune(b, &repos, 1_000, &[]), Pruned::Fits);
+        })
+        .unwrap();
+    }
+
+    /// Pattern D: a collection holds the claim of its own repository only, so a take of another one goes on.
+    #[test]
+    fn a_collection_holds_one_repository_at_a_time() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (_root, repos) = folder_of(b, d.path(), &["one", "two"]);
+            let mut seen = 0;
+            prune_in(b, &repos, (0, &[]), Duration::ZERO, &mut |at| {
+                if let PruneAt::Collecting(repo) = at {
+                    seen += 1;
+                    for other in repos.iter().filter(|r| *r != repo) {
+                        take_indexes(b, other, COLLECT_WITHIN).unwrap();
+                    }
+                    let busy = take_indexes(b, repo, Duration::ZERO).unwrap_err();
+                    assert_eq!(busy.kind(), villa::Kind::Timeout);
+                }
+            });
+            assert_eq!(seen, 2);
+        })
+        .unwrap();
+    }
+
+    /// Pattern D: a repository that a take holds past the wait is left for later: the snapshots do not stop for it.
+    #[test]
+    fn a_busy_repository_stops_no_snapshots() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (_root, repos) = folder_of(b, d.path(), &["old"]);
+            let taking = take_indexes(b, &repos[0], Duration::ZERO).unwrap();
+            let finished = vec!["old".to_string()];
+            let left = prune_in(b, &repos, (0, &finished), Duration::ZERO, &mut |_| ());
+            assert_eq!(left, Pruned::Freed(vec!["old".into()]));
+            // its refs are gone, its objects are not: the next prune still finds it busy and decides nothing
+            let again = prune_in(b, &repos, (1_000, &finished), Duration::ZERO, &mut |_| ());
+            assert_eq!(again, Pruned::Fits);
+            drop(taking);
+            // (the waiters of the two waits above let the claim go as soon as they get it)
+            let after = prune_in(b, &repos, (30_000, &finished), COLLECT_WITHIN, &mut |_| ());
+            assert_eq!(after, Pruned::Fits);
+            assert!(size(b, &repos) <= 30_000);
+        })
+        .unwrap();
+    }
+
+    /// Pattern D: a collection that runs between a take's tree and its ref cannot remove the tree.
+    #[test]
+    fn a_collection_before_the_ref_removes_nothing() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let wt = d.path().join("wt");
+            eitri::fs::create_dir_all(b, &wt).unwrap();
+            eitri::fs::write(b, wt.join("a"), "one").unwrap();
+            let mut root = Checkpoints::unguarded(d.path().join("cp"));
+            let repo = repo_of(&root, &wt);
+            let at = repo.clone();
+            root.before_ref = Some(Arc::new(move |b: &saman::Blocking| {
+                collect(b, std::slice::from_ref(&at), Duration::ZERO, &mut |_| ());
+            }));
+            let turn = turn_tree(b, &root, &wt, "s1").unwrap();
+            eitri::fs::write(b, wt.join("a"), "two").unwrap();
+            let step = take(b, &root, &wt, "s1", 1, &[]).unwrap();
+            eitri::fs::write(b, wt.join("a"), "three").unwrap();
+            let write = write_tree_before(b, &root, &wt, "s1").unwrap();
+            eitri::fs::write(b, wt.join("a"), "four").unwrap();
+            let held = take_held(b, &root, &wt, "s1").unwrap();
+            for tree in [turn, step, write, held] {
+                assert_eq!(listing(b, &repo, &tree), ["a"]);
+            }
+        })
+        .unwrap();
+    }
+
+    /// Pattern D: a take that a collection keeps out past its wait answers a timeout.
+    #[test]
+    fn a_take_that_waits_too_long_says_so() {
+        saman::entry(|b| {
+            let d = tempfile::tempdir().unwrap();
+            let (root, repos) = folder_of(b, d.path(), &["s1"]);
+            let _collecting = eitri::claim::take_alone(b, &repos[0].join(INDEXES)).unwrap();
+            let root = root.waiting(Duration::ZERO);
+            let e = take(b, &root, &d.path().join("s1"), "s1", 2, &[]).unwrap_err();
+            assert_eq!(e.kind(), villa::Kind::Timeout);
         })
         .unwrap();
     }
