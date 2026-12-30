@@ -14,11 +14,18 @@ use crate::thumb::{button, file_of, motion, press_at, views};
 /// The height of a line of code.
 const LINE: f32 = 21.0;
 
+/// The setting KEY is VALUE, and the app takes the change.
 fn set(app: &mut App, b: &saman::Blocking, key: &str, value: Value) {
     app.settings()
         .set_override(b, key, value, None, "test")
         .unwrap();
+    app.poll_settings().expect("the change");
     common::turn(app, b, 1);
+}
+
+/// A plain text wraps at first: a test of the way to the side of a long line turns that off.
+pub(crate) fn no_wrap(app: &mut App, b: &saman::Blocking) {
+    set(app, b, "editor.wrap-languages", json!([]));
 }
 
 #[test]
@@ -79,7 +86,7 @@ fn a_touchpad_and_the_wheel_with_shift_move_a_wide_file_to_the_side() {
         let dir = tempfile::tempdir().unwrap();
         let text = format!("{}\n", "x".repeat(600)).repeat(200);
         let (stub, mut app, _file) = file_of(b, &rt, dir.path(), &text);
-        set(&mut app, b, "editor.wrap-languages", json!([]));
+        no_wrap(&mut app, b);
         let first = column_under(&mut app, b, 0);
 
         scroll(
