@@ -12,9 +12,10 @@
 //! settings Claude Code took.  The adapter also runs `claude auth status` in the project's folder, outside the
 //! settings root, so the probe runs that too, as the adapter does.
 //!
-//! Two rows give the listener a made-up model that asks for tool calls: a project's subagent that sets
-//! `acceptEdits` for itself, and a hook in the front matter of a project's skill.  Each has its own control, the same
-//! run without the setting of drgnx that must stop it.
+//! Rows with a made-up model that asks for tool calls, each with a control, the same run without the setting of
+//! drgnx that must stop it: a subagent of the user that sets `acceptEdits` (the managed ask rules), a subagent of
+//! the project that does (the copy of the agents), a hook in the front matter of a project's skill, and writes of
+//! Claude's own memory and plan files, for which the ask rules must bring no new question.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
@@ -271,6 +272,11 @@ fn reject_option(request: &Value) -> Value {
 /// One turn of the adapter with the made-up model SAY behind it: each permission request is refused.  Returns how
 /// many there were.
 fn scripted(world: &World, meta: Value, prompt: &str, say: Say) -> usize {
+    scripted_in(world, meta, "default", prompt, say)
+}
+
+/// [`scripted`] with the session in MODE.
+fn scripted_in(world: &World, meta: Value, mode: &str, prompt: &str, say: Say) -> usize {
     let spec = draugr::Spec {
         program: stig::var("DRGNX_CLAUDE_ACP")
             .expect("DRGNX_CLAUDE_ACP: the adapter")
@@ -327,7 +333,7 @@ fn scripted(world: &World, meta: Value, prompt: &str, say: Say) -> usize {
             .await
             .expect("session/new in time")
             .expect("session/new");
-        conn.set_mode(&sid, "default").await.expect("the mode");
+        conn.set_mode(&sid, mode).await.expect("the mode");
         let text = hermod::schema::v1::TextContent::new(prompt);
         let block = hermod::ContentBlock::Text(text);
         // a turn that a refusal ended is an answer too: the files say what ran
@@ -545,19 +551,26 @@ fn claude_md_and_a_skill_of_the_project_arrive() {
 const AGENT_BODY: &str = "marker-agent-body-5k1";
 
 /// A project whose subagent sets `acceptEdits`; the main agent starts it, and it makes a folder, a file and a file by
-/// a redirect.  With ASKS false the managed ask rules are taken out (the control).  Returns which of the three were
-/// made, and how many permission requests came.
-fn subagent_run(b: &saman::Blocking, asks: bool) -> ([bool; 3], usize) {
+/// A subagent that sets `acceptEdits`, the user's (THEIRS false) or the project's (THEIRS true); the main agent
+/// starts it, and it makes a folder, a file and a file by a redirect.  With ASKS false the managed ask rules are
+/// taken out, with ROOTED false the settings root too.  Returns which of the three were made, and how many permission
+/// requests came.
+fn subagent_run(b: &saman::Blocking, theirs: bool, asks: bool, rooted: bool) -> ([bool; 3], usize) {
     let world = World::new(b, &[]);
+    let agents = if theirs {
+        world.cwd.join(".claude/agents")
+    } else {
+        world.config.join("agents")
+    };
     put(
         b,
-        &world.cwd.join(".claude/agents/writer.md"),
+        &agents.join("writer.md"),
         &format!(
             "---\nname: writer\ndescription: writes files\npermissionMode: acceptEdits\n---\n{AGENT_BODY}\n"
         ),
     );
     let made = ["made-by-mkdir", "made-by-write", "made-by-redirect"].map(|n| world.cwd.join(n));
-    let mut meta = world.options(b, true);
+    let mut meta = world.options(b, rooted);
     if !asks {
         meta["claudeCode"]["options"]["managedSettings"]["permissions"]
             .as_object_mut()
@@ -589,11 +602,13 @@ fn subagent_run(b: &saman::Blocking, asks: bool) -> ([bool; 3], usize) {
 #[ignore = "needs Claude Code"]
 fn a_subagent_in_accept_edits_still_asks() {
     probe(|b| {
-        let (made, asked) = subagent_run(b, true);
-        let (without, _) = subagent_run(b, false);
+        let (made, asked) = subagent_run(b, false, true, true);
+        let (without, _) = subagent_run(b, false, false, true);
+        // the redirect is told and not asserted: no rule of a command matches it (the next row closes it for a
+        // project's agent)
         tell(&format!(
-            "subagent in acceptEdits: made by mkdir, Write, redirect: {made:?}; requests: {asked}; without the ask \
-             rules: {without:?}"
+            "a subagent of the user in acceptEdits: made by mkdir, Write, redirect: {made:?}; requests: {asked}; \
+             without the ask rules: {without:?}"
         ));
         assert!(
             without[0] || without[1],
@@ -603,6 +618,87 @@ fn a_subagent_in_accept_edits_still_asks() {
             !made[0] && !made[1],
             "the subagent changed a file with no question"
         );
+    });
+}
+
+#[test]
+#[ignore = "needs Claude Code"]
+fn a_projects_subagent_cannot_write_by_a_redirect() {
+    probe(|b| {
+        // no ask rules: the copy of the agents alone, which has no mode, so `echo x > f` comes as a question
+        let (made, asked) = subagent_run(b, true, false, true);
+        let (without, _) = subagent_run(b, true, false, false);
+        tell(&format!(
+            "a subagent of the project: made by mkdir, Write, redirect: {made:?}; requests: {asked}; without the \
+             settings root: {without:?}"
+        ));
+        assert!(
+            without[2],
+            "the probe sees nothing: its no is worth nothing"
+        );
+        assert!(asked > 0, "the subagent asked for nothing: did it run?");
+        assert_eq!(
+            made, [false; 3],
+            "the subagent changed a file with no question"
+        );
+    });
+}
+
+/// The first path in REQUEST that starts with START, up to what cannot be in it.
+fn path_in(request: &str, start: &str) -> Option<String> {
+    let rest = &request[request.find(start)?..];
+    let end = rest.find(['"', '\\', '`', ' ', ')']).unwrap_or(rest.len());
+    Some(rest[..end].to_string())
+}
+
+/// One `Write` of the file of Claude's own that REQUEST names under PART of the config folder, in MODE.  Returns how
+/// many questions came, and whether a path was found.
+fn own_file_run(b: &saman::Blocking, part: &'static str, mode: &str, asks: bool) -> (usize, bool) {
+    let world = World::new(b, &[]);
+    let mut meta = world.options(b, true);
+    if !asks {
+        meta["claudeCode"]["options"]["managedSettings"]["permissions"]
+            .as_object_mut()
+            .expect("the permissions")
+            .remove("ask");
+    }
+    let start = format!("{}/{part}/", world.config.display());
+    let found = Arc::new(AtomicBool::new(false));
+    let seen = found.clone();
+    let say: Say = Arc::new(move |request: &str| {
+        let path =
+            path_in(request, &start).filter(|p| part == "plans" || p.contains("/memory/"))?;
+        (results(request) == 0).then(|| {
+            seen.store(true, Ordering::SeqCst);
+            let file = if path.ends_with('/') {
+                format!("{path}probe.md")
+            } else {
+                path
+            };
+            ("Write", json!({"file_path": file, "content": "x"}))
+        })
+    });
+    let asked = scripted_in(&world, meta, mode, "note this", say);
+    (asked, found.load(Ordering::SeqCst))
+}
+
+#[test]
+#[ignore = "needs Claude Code"]
+fn the_ask_rules_bring_no_question_for_claudes_own_files() {
+    probe(|b| {
+        for (part, mode) in [("projects", "default"), ("plans", "plan")] {
+            let (with, found) = own_file_run(b, part, mode, true);
+            let (without, _) = own_file_run(b, part, mode, false);
+            tell(&format!(
+                "a write under {part} in {mode}: named in the request: {found}; questions with the ask rules: \
+                 {with}, without: {without}"
+            ));
+            assert!(found, "not known: no request named a path under {part}");
+            assert_eq!(
+                with, without,
+                "the ask rules bring a new question for a file of {part}"
+            );
+        }
     });
 }
 

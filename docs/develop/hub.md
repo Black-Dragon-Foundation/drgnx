@@ -1834,8 +1834,10 @@ counts (lane V and the shell rows own it); the hub client knows nothing of the s
 
 A Claude session never reads the project's own settings (`las::project_settings`): with the SDK their `env` and
 helper commands run with no trust question. At each start the hub writes `claude-project/.claude/` into the session's
-folder (read-only in the sandbox), with `settings.json` of the keys it takes and links to the project's commands,
-agents, skills and output styles, and gives it as `projectConfigRoot` with `settingSources` `user` and `project`. The
+folder (read-only in the sandbox), with `settings.json` of the keys it takes, links to the project's commands,
+skills and output styles, and a copy of its agents whose front matter the hub writes new with `AGENT_FIELDS` only
+(an agent's `permissionMode`, hooks and tool servers are its own rights; the other three have no such field that the
+managed settings do not refuse). It gives it as `projectConfigRoot` with `settingSources` `user` and `project`. The
 plan's default is `user` alone, so a path that makes no root reads nothing of the project; when the root cannot be
 made, the session does not start. The text of a `CLAUDE.local.md` that `git ls-files` (the hub's safe call) says is
 not tracked goes with the writing style; with no answer it does not. The wrapper of shell steps stands also in the
