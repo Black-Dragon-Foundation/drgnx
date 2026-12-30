@@ -109,11 +109,13 @@ fn read(tool: &str, input: &Value, root: &Path) -> Option<(HubCall, Map<String, 
                     form.insert("title".into(), json!(title));
                     HubCall::Read
                 }
-                Writes::BoundNotChat => {
+                // the two tools that change files: the server has words for a chat
+                Writes::BoundNotChat if matches!(tool, "change" | "tx") => {
                     form.insert("title".into(), json!("Change files through drgnx"));
                     HubCall::Server
                 }
-                Writes::Any | Writes::Bound | Writes::Manager => return None,
+                // a tool that changes records stays as strict as a tool that nobody knows
+                _ => return None,
             }
         }
     };

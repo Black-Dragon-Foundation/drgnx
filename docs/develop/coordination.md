@@ -1158,8 +1158,8 @@ In a chat in a project:
   matrix) lets exactly that write through the pair door one time (`Door::allow_once`), which also the end of the turn,
   Pair off and the wheel take back. The door's checks stay: read first, the listed files, outside the project, a never
   cell.
-- an op that the server refuses to a chat (`Writes::BoundNotChat`: `change`, `tx commit`) goes on to the server, whose
-  refusal names `edit_file` and `write_file`.
+- an op of `change` or `tx` that the server refuses to a chat (`Writes::BoundNotChat`) goes on to the server, whose
+  refusal names `edit_file` and `write_file`. Another op that writes records is not read and stays as strict as before.
 
 A refusal by the hub is an `error` entry with `by: "hub"`: a conversation shows it as a notice of its own and not as
 an agent that stopped.

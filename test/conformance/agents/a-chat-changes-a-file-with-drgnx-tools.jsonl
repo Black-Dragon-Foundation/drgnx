@@ -18,7 +18,7 @@
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_once"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
 {"do": "file", "path": "$ROOT/project/src/lib.rs", "contains": "fn third", "within_ms": 30000}
-{"do": "poll", "conn": "c", "json": {"id": 5, "method": "review/file", "params": {"session": "$sid", "path": "src/lib.rs"}}, "expect": {"id": 5, "result": {"path": "src/lib.rs", "hash": "$capture:hash", "parts": [{"now": "$capture:now", "text": ["fn third() {}\n"], "old": ["fn second() {}\n"], "proof": "recorded"}]}}, "within_ms": 30000, "every_ms": 200}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "review/file", "params": {"session": "$sid", "path": "src/lib.rs"}}, "expect": {"id": 5, "result": {"path": "src/lib.rs", "hash": "$capture:hash", "parts": [{"now": "$capture:now", "text": ["fn third() {}\n"], "old": ["fn second() {}\n"], "proof": "reported"}]}}, "within_ms": 30000, "every_ms": 200}
 {"do": "send", "conn": "c", "json": {"id": 6, "method": "undo/start", "params": {"session": "$sid", "choice": {"kind": "session"}, "files": [{"path": "src/lib.rs", "hash": "$hash", "parts": ["$now"]}], "also": []}}}
 {"do": "expect", "conn": "c", "json": {"id": 6, "result": {"operation": "$capture:op", "refused": [], "ask": []}}, "within_ms": 30000}
 {"do": "poll", "conn": "c", "json": {"id": 7, "method": "undo/state", "params": {"operation": "$op"}}, "expect": {"id": 7, "result": {"operation": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}

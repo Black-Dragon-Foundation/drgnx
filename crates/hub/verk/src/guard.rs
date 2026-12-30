@@ -266,8 +266,8 @@ pub(crate) async fn role_with(
         // the tools that change files: a chat has its own two for that, and is told their names
         (Writes::BoundNotChat, Some(Role::Chat)) if matches!(tool, "change" | "tx") => {
             Err(Fail::refused(format!(
-                "{tool}: a chat changes no file with {tool}; use edit_file {{path, old, new}} or write_file \
-                 {{path, content}}"
+                "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD} with {tool}; to change a file use \
+                 edit_file {{path, old, new}} or write_file {{path, content}}"
             )))
         }
         (Writes::BoundNotChat, Some(Role::Chat)) => Err(Fail::refused(format!(
