@@ -218,7 +218,7 @@ fn a_repeated_start_makes_one_agent(b) {
 }
 
 // Proves: the keys that a user presses before the text of a field is read are all in it, in their order, and none of them
-// is in the file; a send that comes so early sends all of them.
+// is in the file.
 fn keys_before_the_draft_is_read_are_not_lost(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
     t.says("1 running");
@@ -235,6 +235,25 @@ fn keys_before_the_draft_is_read_are_not_lost(b) {
     t.turn();
     typed(&mut t, 1, "cd");
     assert_eq!(t.app.agents_draft("a").as_deref(), Some("abcd"));
+    t
+}
+
+// Proves: a send that comes before the text of the field is read sends all that was typed before it, once, and what comes
+// after it is the next message.
+fn a_send_before_the_draft_is_read_sends_all_that_was_typed(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.stub.hold("agents/send");
+    t.says("1 running");
+    t.app.press(1, "agent.focus", None);
+    t.app.press(1, "agent.open", None);
+    for key in [KeyEvent::ch('g'), KeyEvent::ch('o'), named(Named::Enter), KeyEvent::ch('x')] {
+        t.app.queue_key(1, key);
+    }
+    assert_eq!(t.app.agents_draft("a"), None, "its text is not read yet");
+    t.turn();
+    assert_eq!(t.asked("agents/send")["params"]["text"], "go");
+    t.until("the next message", |app| app.agents_draft("a").is_some_and(|d| d.ends_with('x')));
+    assert_eq!(t.stub.waiting("agents/send"), 0);
     t
 }
 

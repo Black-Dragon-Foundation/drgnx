@@ -523,7 +523,10 @@ fn line(ui: &mut Ui, it: Obj<KeptLine>) {
             let heading = heading.clone();
             ui.column(move |ui| {
                 if !heading.is_empty() {
-                    ui.section_title(&heading);
+                    ui.row(move |ui| {
+                        ui.section_title(&heading);
+                    })
+                    .pad(Pad::xy(0.0, size::S1));
                 }
                 conversation(ui, it);
             })
