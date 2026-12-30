@@ -23,6 +23,8 @@ pub struct Stats {
     pub resets: u64,
     /// List items visited by operators and reads.
     pub item_visits: u64,
+    /// Entries of a run's reads looked at to tell whether a source was read before.
+    pub read_compares: u64,
     /// Timers armed now (0 or 1: the clock cells share one).
     pub timers: u64,
     /// Clock ticks applied.

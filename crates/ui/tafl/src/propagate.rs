@@ -11,7 +11,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -178,6 +178,9 @@ impl Graph {
     }
 }
 
+/// Past this many, a run looks its reads up in a table: a scan for each read costs the square of their number.
+const SCAN: usize = 16;
+
 /// The reads of one run.
 pub(crate) struct Recorder {
     pub(crate) cell: u32,
@@ -187,8 +190,62 @@ pub(crate) struct Recorder {
     diverged: bool,
     /// Reads past the point where this run left the old order.
     extra: Vec<u32>,
-    /// The fields read of each model object.
+    /// The fields read of each model object; an object may stand twice until [`Recorder::merge_masks`].
     masks: Vec<(u32, u64)>,
+    /// Every source read so far, once a question about them found more than [`SCAN`]; empty before.
+    seen: HashSet<u32>,
+    /// Entries looked at to answer such questions ([`crate::Stats::read_compares`]).
+    compares: u64,
+}
+
+impl Recorder {
+    /// Whether this run has read S: it is among the first `pos` of its OLD sources, or in `extra`.
+    fn has(&mut self, s: u32, old: &[u32]) -> bool {
+        let read = &old[..self.pos as usize];
+        if self.seen.is_empty() {
+            let n = read.len() + self.extra.len();
+            self.compares += n as u64;
+            if n <= SCAN {
+                return read.contains(&s) || self.extra.contains(&s);
+            }
+            self.seen.extend(read.iter().chain(&self.extra).copied());
+        }
+        self.compares += 1;
+        self.seen.contains(&s)
+    }
+
+    /// S was just added to the run's reads.
+    fn took(&mut self, s: u32) {
+        if !self.seen.is_empty() {
+            self.seen.insert(s);
+        }
+    }
+
+    /// The run read the fields MASK of the object O. No search: the list is made one entry for each object when it is
+    /// full, so it costs no table and a steady run allocates nothing.
+    fn mask(&mut self, o: u32, mask: u64) {
+        if let Some(last) = self.masks.last_mut()
+            && last.0 == o
+        {
+            last.1 |= mask;
+            return;
+        }
+        if self.masks.len() > SCAN && self.masks.len() == self.masks.capacity() {
+            self.merge_masks();
+        }
+        self.masks.push((o, mask));
+    }
+
+    fn merge_masks(&mut self) {
+        self.masks.sort_unstable_by_key(|m| m.0);
+        self.masks.dedup_by(|next, kept| {
+            let same = next.0 == kept.0;
+            if same {
+                kept.1 |= next.1;
+            }
+            same
+        });
+    }
 }
 
 /// The engine's counters.
@@ -201,6 +258,7 @@ pub(crate) struct Counters {
     pub(crate) frame_requests: Cell<u64>,
     pub(crate) resets: Cell<u64>,
     pub(crate) item_visits: Cell<u64>,
+    pub(crate) read_compares: Cell<u64>,
     pub(crate) ticks: Cell<u64>,
     pub(crate) work_ns: Cell<u64>,
     pub(crate) bookkeeping_ns: Cell<u64>,
@@ -555,6 +613,8 @@ impl Core {
             diverged: false,
             extra: self.take_vec(),
             masks: self.spare_masks.borrow_mut().pop().unwrap_or_default(),
+            seen: HashSet::new(),
+            compares: 0,
         };
         self.rec.borrow_mut().push(rec);
         let t0 = self.timing.get().then(|| self.clock.now());
@@ -635,33 +695,47 @@ impl Core {
                 } else {
                     let mut old = self.take_vec();
                     g.src.copy_into(i, &mut old);
+                    // an old source past `pos` was read again only if it is in `extra`
                     if ok {
                         for &s in &old[p..] {
-                            if !rec.extra.contains(&s) {
+                            if !rec.has(s, &old) {
                                 g.unlink_dep(i, s, &self.clock_touched);
                             }
                         }
-                        for &s in &rec.extra {
-                            if !old[p..].contains(&s) {
-                                g.link_dep(i, s, &self.clock_touched);
+                    }
+                    // a panic keeps every old source and adds the new ones, so the next write still reaches the cell
+                    let had = &old[if ok { p } else { 0 }..];
+                    let table: HashSet<u32> = if had.len() > SCAN {
+                        had.iter().copied().collect()
+                    } else {
+                        HashSet::new()
+                    };
+                    for &s in &rec.extra {
+                        let linked = if table.is_empty() {
+                            rec.compares += had.len() as u64;
+                            had.contains(&s)
+                        } else {
+                            rec.compares += 1;
+                            table.contains(&s)
+                        };
+                        if !linked {
+                            g.link_dep(i, s, &self.clock_touched);
+                            if !ok {
+                                g.src.push(i, s);
                             }
                         }
+                    }
+                    if ok {
                         g.src.truncate(i, p);
                         for &s in &rec.extra {
                             g.src.push(i, s);
-                        }
-                    } else {
-                        // a panic: keep every old source and add the new ones, so the next write still reaches the cell
-                        for &s in &rec.extra {
-                            if !old.contains(&s) {
-                                g.link_dep(i, s, &self.clock_touched);
-                                g.src.push(i, s);
-                            }
                         }
                     }
                     self.give_vec(old);
                 }
             }
+            rec.merge_masks();
+            add(&self.n.read_compares, rec.compares);
             for &(o, m) in &rec.masks {
                 if g.flags[o as usize] & OBJECT == 0 || !g.dep.contains(o, i) {
                     continue;
@@ -702,25 +776,24 @@ impl Core {
             return;
         }
         if object {
-            match r.masks.iter_mut().find(|(o, _)| *o == s) {
-                Some(e) => e.1 |= mask,
-                None => r.masks.push((s, mask)),
-            }
+            r.mask(s, mask);
         }
         let g = self.g.borrow();
+        let old = g.src.of(cell);
         if !r.diverged {
-            let old_len = g.src.len(cell) as u32;
-            if r.pos < old_len && g.src.get(cell, r.pos as usize) == s {
+            if old.get(r.pos as usize) == Some(&s) {
                 r.pos += 1;
+                r.took(s);
                 return;
             }
-            if (0..r.pos).any(|k| g.src.get(cell, k as usize) == s) {
+            if r.has(s, old) {
                 return;
             }
             r.diverged = true;
         }
-        if !r.extra.contains(&s) && !(0..r.pos).any(|k| g.src.get(cell, k as usize) == s) {
+        if !r.has(s, old) {
             r.extra.push(s);
+            r.took(s);
         }
     }
 

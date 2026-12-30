@@ -8,6 +8,46 @@ use tafl::Engine;
 
 const ROOT: &str = "/p";
 
+/// A folder of thousands that opens goes into the list as two splices (its bar goes, its rows come), and the list is
+/// read without a scan of the reads for each row.
+#[test]
+fn a_large_folder_goes_into_the_list_as_one_run() {
+    const ROWS: usize = 2_000;
+    let mut f = Fix::new(&[("big", true), ("z.rs", false)]);
+    f.x.open_folder(at(&["big"]));
+    f.x.sync(&mut f.e);
+    f.lines();
+    let names: Vec<String> = (0..ROWS).map(|i| format!("f{i:05}.rs")).collect();
+    let inside: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).collect();
+    let version = f.x.rows().erase().version_now(&f.e).0;
+    let compares = f.e.stats().read_compares;
+    f.give(&["big"], &inside);
+    assert_eq!(f.lines().len(), ROWS + 2);
+    assert_eq!(f.x.rows().erase().version_now(&f.e).0 - version, 2);
+    let compares = f.e.stats().read_compares - compares;
+    assert!(compares <= 8 * ROWS as u64, "{compares}");
+}
+
+/// Whatever comes, goes and changes its place, the list holds the rows in the order of the listing.
+#[test]
+fn the_list_follows_the_order_of_any_listing() {
+    let listings: [&[&str]; 6] = [
+        &["a", "b", "c", "d", "e"],
+        &["x", "y", "c", "a", "z", "e", "w", "v"],
+        &["v", "w", "e", "z", "a", "c", "y", "x"],
+        &["a", "new", "c", "e", "more", "last"],
+        &["q"],
+        &["p", "q", "r", "s"],
+    ];
+    let mut f = Fix::new(&[]);
+    for names in listings {
+        let entries: Vec<(&str, bool)> = names.iter().map(|n| (*n, false)).collect();
+        f.give(&[], &entries);
+        let shown: Vec<String> = f.x.shown(&mut f.e).into_iter().map(|r| r.name).collect();
+        assert_eq!(shown, names);
+    }
+}
+
 /// The one work pool of the tests' engines.
 fn pool() -> Arc<saman::Executor> {
     static POOL: OnceLock<Arc<saman::Executor>> = OnceLock::new();

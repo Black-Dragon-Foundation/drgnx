@@ -322,6 +322,40 @@ pub(crate) async fn until(wire: &mut Wire, method: &str) -> Value {
     .await
 }
 
+// A folder of thousands shows in two windows of one project: the rows are built once for both, and one change of the
+// folder asks one listing.
+#[test]
+fn a_large_folder_in_two_windows_is_listed_and_built_once() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let names: Vec<String> = (0..2_000).map(|i| format!("file-{i:05}.rs")).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let big = tree(&[], &names);
+        let (mut stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a"]));
+        app.add_window(2, (1440, 900), 120);
+        common::configure(&mut app, 2, (1440, 900));
+        common::turn(&mut app, b, 1);
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": 1,
+            "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+        rt.block_on(told(b, &mut app, |m| {
+            matches!(m, Msg::Folders(_) | Msg::FoldersResync)
+        }));
+        common::turn(&mut app, b, 1);
+        let work = app.explorer_work();
+        answered(b, &rt, &mut stub, &mut app, &root, Some(big));
+        for os in [1, 2] {
+            common::draw(&mut app, b, os);
+            assert!(app.window_text(os).contains("file-00000.rs"), "window {os}");
+        }
+        assert_eq!(app.explorer_work() - work, 2_000);
+        assert_eq!(stub.waiting("explorer/list"), 0, "one change, one listing");
+        drop(app);
+    })
+    .unwrap();
+}
+
 /// The first `explorer/list` request and the first `bus/subscribe` that follows the store `explorer`.
 async fn list_and_follow(wire: &mut Wire) -> (Value, Value) {
     let list = until(wire, "explorer/list").await;
