@@ -492,6 +492,12 @@ fn what_goes_on_the_disk_is_no_deletion_of_the_user() {
         assert!(matches!(why(&d), Conflict::DiskChanged { .. }));
         assert_eq!(text(&d), "one!\nthree\nfive\nsix\nseven\neight\n");
         assert_eq!(gone(&d), ["four\n"]);
+        // a restart reads the history again: what went on the disk is still no deletion
+        d.sync_journal(b).expect("sync");
+        drop(d);
+        let now = OnDisk::of(Found::of(b"ONE\nthree\nfour\nfive\nsix\nseven\n"));
+        let d = Document::restore_text(b, &root(&sb), &path, &now, None).expect("the restart");
+        assert_eq!(gone(&d), ["four\n"]);
     })
     .unwrap();
 }

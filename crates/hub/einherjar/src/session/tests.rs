@@ -560,7 +560,7 @@ fn an_operation_ends_by_the_call_that_began_it() {
         };
         saman::lock(&ctx.flow.begun).extend(["c1".to_string(), "c2".to_string()]);
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let (claimed, _rows) = tokio::sync::mpsc::unbounded_channel();
+        let (claimed, mut rows) = tokio::sync::mpsc::unbounded_channel();
         let sent = tx.send(ClosedStep {
             open: OpenStep {
                 class: StepClass::Tool,
@@ -591,8 +591,15 @@ fn an_operation_ends_by_the_call_that_began_it() {
             cell: None,
         });
         assert!(sent.is_ok());
+        let mut run = std::pin::pin!(claim_steps(rx, claimed, ctx, None));
+        tokio::select! {
+            () = &mut run => panic!("the claim task ended with its channel open"),
+            row = rows.recv() => assert!(row.is_some()),
+        }
+        // the step's own end ended its call, while the session goes on
+        assert_eq!(*saman::lock(&ends.0), ["c1"]);
         drop(tx);
-        claim_steps(rx, claimed, ctx, None).await;
+        run.await;
         assert_eq!(*saman::lock(&ends.0), ["c1", "c2"]);
     })
 }

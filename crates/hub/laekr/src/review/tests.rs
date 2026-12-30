@@ -1105,6 +1105,27 @@ fn a_run_that_the_hub_left_after_a_write_counts_that_file_as_done() {
 }
 
 #[test]
+fn a_forgotten_text_goes_from_the_lines_of_an_undo_when_no_copy_is_left() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "one\n").await;
+        w.call("s1", 1, "a.txt", Some("one\nabc-marker\n")).await;
+        w.undo("a.txt", false).await.0.unwrap();
+        let repo = eykt::snapshot::repo_of(&w.dir.path().join("states"), &w.root());
+        blocking(move |b| eitri::fs::remove_dir_all(b, &repo).unwrap()).await;
+        let text = || hulda::Secret::new("abc-marker".to_owned());
+        let had = crate::streams::forget::in_copies(&w.ops, text(), true)
+            .await
+            .unwrap();
+        assert_eq!(had, [w.root().join("a.txt")]);
+        let left = crate::streams::forget::in_copies(&w.ops, text(), false)
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "{left:?}");
+    });
+}
+
+#[test]
 fn a_text_that_is_forgotten_goes_from_the_copies_and_the_lines_of_an_undo() {
     run_on(async {
         let mut w = World::new().await;

@@ -227,6 +227,12 @@ mod tests {
         l.record("s1", &command("cargo test", "Run the tests"), None, 1.0);
         assert!(l.allows(&command("cargo test", "Test again"), folder));
         assert!(!l.allows(&command("cargo test -p x", "Run the tests"), folder));
+        // what the agent calls the call is not the command
+        let same_title = Step {
+            input: json!({"command": "cargo test -p x"}),
+            ..tool("execute", "cargo test")
+        };
+        assert!(!l.allows(&same_title, folder));
         // and a command grant covers no file change
         assert!(!l.allows(&change("edit", "/p/a.rs"), folder));
     }
