@@ -616,13 +616,22 @@ mod window {
     /// The window size the editor starts at (the approved look, 1440 x 900).
     const START: (i64, i64) = (1440, 900);
 
+    /// The files that the root's listing has after the folder `src`. The row of the last one is the mark of a frame that
+    /// has the rows: nothing else draws so far down in the Explorer.
+    const FILES: [&str; 9] = [
+        "a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt",
+    ];
+
+    fn listing() -> serde_json::Value {
+        crate::explorer::tree(&["src"], &FILES)
+    }
+
     /// The middle (logical px) of the block that says TEXT in a window at the start size, with a project open that has
     /// the folder `src`: the editor draws the same window, so this is where the pointer goes.
     fn place(b: &saman::Blocking, text: &str) -> (f32, f32) {
         let dir = tempfile::tempdir().unwrap();
         let rt = crate::explorer::pool();
-        let (stub, mut app, _) =
-            crate::explorer::opened(b, &rt, dir.path(), crate::explorer::tree(&["src"], &[]));
+        let (stub, mut app, _) = crate::explorer::opened(b, &rt, dir.path(), listing());
         let at = crate::common::middle(&mut app, 1, text);
         drop(app);
         drop(stub);
@@ -693,24 +702,26 @@ mod window {
             })
         }
 
-        /// The root's listing, answered with the folder `src`.
-        fn list_root(&mut self) {
-            let root = self.root.clone();
-            let request = self.asked(&root);
-            let answer = crate::explorer::tree(&["src"], &[]);
-            self.stub
-                .push(&serde_json::json!({"id": request["id"], "result": answer}));
-        }
-
-        /// Answer the root's listing once it is asked for, and wait for one more frame.
+        /// Answer the root's listing once it is asked for, and wait for a frame that has its rows. Other causes draw
+        /// frames too, so the next frame is not that one.
         fn draws_the_listing(&mut self, b: &saman::Blocking) {
             let root = self.root.clone();
             let request = self.asked(&root);
-            let n = self.rec.buffers(b);
-            let answer = crate::explorer::tree(&["src"], &[]);
+            let last = place(b, FILES[FILES.len() - 1]);
+            assert!(
+                !self.rec.drawn_at(b, last),
+                "a row is there before the listing"
+            );
             self.stub
-                .push(&serde_json::json!({"id": request["id"], "result": answer}));
-            self.watched().frame(b, n + 1, "with the rows of the root");
+                .push(&serde_json::json!({"id": request["id"], "result": listing()}));
+            loop {
+                // counted before the look: a frame that comes in between ends the wait
+                let n = self.rec.buffers(b);
+                if self.rec.drawn_at(b, last) {
+                    break;
+                }
+                self.watched().frame(b, n + 1, "with the rows of the root");
+            }
         }
 
         fn watched(&self) -> Watched<'_> {
@@ -743,6 +754,25 @@ mod window {
                 .iter()
                 .filter(|c| !c["buffer"].is_null())
                 .count()
+        }
+
+        /// Whether the output's picture has something at AT (logical px, which are the output's pixels at its scale of
+        /// 1): a short line through it has more than one colour.
+        fn drawn_at(&self, b: &saman::Blocking, at: (f32, f32)) -> bool {
+            let path = self.dir.path().join("snap.bgra");
+            let reply = self.control(
+                b,
+                &format!(
+                    r#"{{"cmd":"snapshot","path":"{}","format":"bgra"}}"#,
+                    path.display()
+                ),
+            );
+            let reply: serde_json::Value = serde_json::from_str(&reply).unwrap();
+            let width = reply["w"].as_u64().expect("the width") as usize;
+            let px = eitri::fs::read(b, &path).unwrap();
+            let start = (at.1 as usize * width + at.0 as usize - 8) * 4;
+            let line = px[start..start + 16 * 4].as_chunks::<4>().0;
+            line.iter().any(|p| p != &line[0])
         }
 
         fn click(&self, b: &saman::Blocking, at: (f32, f32)) {
@@ -946,9 +976,7 @@ mod window {
         saman::entry(|b| {
             let mut t = Started::new(b, "mutter");
             t.focus_configure(b);
-            let n = t.rec.buffers(b);
-            t.list_root();
-            t.watched().frame(b, n + 1, "with the rows of the root");
+            t.draws_the_listing(b);
             t.close(b);
         })
         .unwrap();
@@ -976,14 +1004,9 @@ mod window {
         saman::entry(|b| {
             let at = place(b, "src");
             let mut t = Started::new(b, "mutter");
-            // the request came, so the link is ready and its frames are drawn: the next one has the rows
-            let root = t.root.clone();
-            let request = t.asked(&root);
-            let n = t.rec.buffers(b);
-            let answer = crate::explorer::tree(&["src"], &[]);
-            t.stub
-                .push(&serde_json::json!({"id": request["id"], "result": answer}));
-            t.watched().frame(b, n + 1, "with the rows of the root");
+            // a frame of another cause comes first: it has no rows, and a click on it opens nothing
+            t.focus_configure(b);
+            t.draws_the_listing(b);
             t.rec.control(b, r#"{"cmd":"focus","surface":"toplevel"}"#);
             t.rec.click(b, at);
             let src = t.root.join("src");
