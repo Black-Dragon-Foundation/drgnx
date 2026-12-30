@@ -238,6 +238,31 @@ fn a_tool_call_update_changes_its_entry() {
     assert_eq!(st.entries[0].rest["id"], "t1");
 }
 
+/// A rule's yes is on the line of its step, by the id of the call, and not a line of its own.
+#[test]
+fn a_rules_yes_is_on_the_line_of_its_step() {
+    let mut st = State::new();
+    for (id, kind) in [("t1", "execute"), ("t2", "read"), ("t3", "execute")] {
+        st.apply(&upd(json!({"sessionUpdate": "tool_call", "toolCallId": id,
+            "title": id, "kind": kind, "status": "completed"})));
+    }
+    let named = ["cargo test".to_owned(), "git status".to_owned()];
+    st.note_ruled(Some(&json!({"toolCallId": "t1"})), &[], &named);
+    st.note_ruled(Some(&json!({"toolCallId": "t2"})), &[], &named);
+    assert_eq!(st.entries[0].rest["ruled"], json!(named));
+    assert!(!st.entries[1].rest.contains_key("ruled"));
+    assert!(!st.entries[2].rest.contains_key("ruled"));
+    let mut folder = super::blocks::Folder::default();
+    folder.append(&st.entries, &super::blocks::Meta::default());
+    let answers = folder
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, super::blocks::Block::Answered { .. }))
+        .count();
+    // the read is one line with other reads: its answer keeps a line
+    assert_eq!(answers, 1);
+}
+
 /// The conversation says how long a step took, also when it is read from its file.
 #[test]
 fn an_entry_says_how_long_its_step_took() {

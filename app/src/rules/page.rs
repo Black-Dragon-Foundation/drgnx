@@ -9,8 +9,9 @@ use tafl::{List, State};
 use super::{KIND, PART, SEP};
 use crate::parts::{SIDE, heading, rule};
 
-/// The page is no wider than this.
-const WIDE: f32 = 900.0;
+/// The room at the sides of the page, and the width of the page: its content is no wider than the design's.
+const EDGE: f32 = size::S6;
+const WIDE: f32 = 900.0 + 2.0 * EDGE;
 /// The words at the left of the lines of an open rule.
 const NAME: f32 = 76.0;
 
@@ -178,7 +179,7 @@ fn body(ui: &mut Ui, core: Core, tab: u64, width: Size) {
                             .width(Size::Fill(1.0))
                             .wrap();
                     })
-                    .pad(Pad::all(SIDE))
+                    .pad(Pad::all(EDGE))
                     .width(Size::Fill(1.0));
                     ui.spacer();
                 } else {
@@ -192,14 +193,15 @@ fn body(ui: &mut Ui, core: Core, tab: u64, width: Size) {
                 }
             },
         );
-        rule(ui);
+        // the line is over the column, as the words under it are
+        ui.row(rule).pad(Pad::xy(EDGE, 0.0)).width(Size::Fill(1.0));
         ui.row(move |ui| {
             ui.text(move |r| p.foot(r))
                 .style(Style::Small)
                 .width(Size::Fill(1.0))
                 .wrap();
         })
-        .pad(Pad::all(SIDE))
+        .pad(Pad::xy(EDGE, size::S3))
         .width(Size::Fill(1.0));
     })
     .width(width)
@@ -210,15 +212,19 @@ fn body(ui: &mut Ui, core: Core, tab: u64, width: Size) {
 fn head(ui: &mut Ui, p: Obj<RulesPage>, words: State<String>, tag: &str) {
     let tag = tag.to_owned();
     ui.column(move |ui| {
-        ui.label("What agents may do without a question")
-            .style(Style::State)
-            .width(Size::Fill(1.0))
-            .wrap();
-        ui.text(move |r| p.sub(r))
-            .style(Style::Label)
-            .colour(T::Muted)
-            .width(Size::Fill(1.0))
-            .wrap();
+        ui.column(move |ui| {
+            ui.label("What agents may do without a question")
+                .style(Style::Display)
+                .width(Size::Fill(1.0))
+                .wrap();
+            ui.text(move |r| p.sub(r))
+                .style(Style::Label)
+                .colour(T::Muted)
+                .width(Size::Fill(1.0))
+                .wrap();
+        })
+        .gap(Lp(size::S1))
+        .width(Size::Fill(1.0));
         ui.field_box(move |ui| {
             ui.icon(|_| mynd::Icon("search"))
                 .width(Lp(size::CHEVRON))
@@ -233,8 +239,8 @@ fn head(ui: &mut Ui, p: Obj<RulesPage>, words: State<String>, tag: &str) {
         })
         .width(Size::Fill(1.0));
     })
-    .pad(Pad::xy(SIDE, size::S3))
-    .gap(Lp(size::S2))
+    .pad(Pad::xy(EDGE, size::S4))
+    .gap(Lp(size::S3))
     .width(Size::Fill(1.0));
 }
 
@@ -258,6 +264,14 @@ fn chips(ui: &mut Ui, chips: &str, holes: &str) {
     }
 }
 
+/// The fixed words and what can change, side by side.
+fn chip_row(ui: &mut Ui, fixed: &str, holes: &str) {
+    ui.row(|ui| chips(ui, fixed, holes))
+        .gap(Lp(size::CHIP_GAP))
+        .width(Size::Fill(1.0))
+        .flow();
+}
+
 /// The rule IT, with the heading of its group over it when it is the first of one; its buttons have the tag TAG.
 fn rule_row(ui: &mut Ui, it: Obj<RuleRow>, tag: &str) {
     let tag = tag.to_owned();
@@ -270,7 +284,8 @@ fn rule_row(ui: &mut Ui, it: Obj<RuleRow>, tag: &str) {
                 }
                 if !words.is_empty() {
                     let words = words.clone();
-                    heading(ui, move |_| words.clone());
+                    ui.row(move |ui| heading(ui, move |_| words.clone()))
+                        .pad(Pad::xy(EDGE - SIDE, 0.0));
                 }
             },
         );
@@ -292,10 +307,7 @@ fn rule_row(ui: &mut Ui, it: Obj<RuleRow>, tag: &str) {
                         move |ui| {
                             ui.column(move |ui| {
                                 ui.row(move |ui| {
-                                    ui.row(move |ui| chips(ui, &fixed, &holes))
-                                        .gap(Lp(size::S1))
-                                        .width(Size::Fill(1.0))
-                                        .flow();
+                                    chip_row(ui, &fixed, &holes);
                                     if !warn.is_empty() {
                                         ui.chip(Some(mynd::kit::Tone::Warn), None, &warn).cut();
                                     }
@@ -319,7 +331,7 @@ fn rule_row(ui: &mut Ui, it: Obj<RuleRow>, tag: &str) {
                         b.fill(T::Panel).ring(T::Accent);
                     }
                 })
-                .pad(Pad::xy(SIDE - size::S2, 0.0))
+                .pad(Pad::xy(EDGE - size::S2, 0.0))
                 .width(Size::Fill(1.0));
             },
         );
@@ -471,10 +483,7 @@ fn answer(ui: &mut Ui, p: Obj<RulesPage>, tag: &str) {
                     for (kind, cmd) in kinds.zip(ALLOW) {
                         let (fixed, holes) = kind.split_once(PART).unwrap_or((kind, ""));
                         ui.row(|ui| {
-                            ui.row(|ui| chips(ui, fixed, holes))
-                                .gap(Lp(size::S1))
-                                .width(Size::Fill(1.0))
-                                .flow();
+                            chip_row(ui, fixed, holes);
                             ui.command_button(cmd)
                                 .words("Allow in this project")
                                 .tag(&tag);
@@ -495,7 +504,7 @@ fn answer(ui: &mut Ui, p: Obj<RulesPage>, tag: &str) {
                 .ring(T::BorderSubtle)
                 .round(T::RBtn);
             })
-            .pad(Pad::xy(SIDE, 0.0))
+            .pad(Pad::xy(EDGE, 0.0))
             .width(Size::Fill(1.0));
         },
     );

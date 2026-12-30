@@ -141,16 +141,21 @@ fn remove_can_be_undone(b) {
     t
 }
 
-// Proves: the line under a step that a rule of the project allowed names the rule and leads to the list.
+// Proves: the line of a step that a rule allowed says so, and only the opened step names the rules and leads to the list.
 fn a_step_names_its_rule(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
-    let block = json!({"id": 1, "kind": "answered", "title": "cargo test -p norn", "answer": "allowed once",
-        "by": "rule", "named": ["cargo test, any package, any test"]});
+    let block = json!({"id": 1, "kind": "step", "title": "cargo test -p norn", "tool": "execute",
+        "status": "completed", "secs": 4, "ruled": ["cargo test, any package, any test", "read git"]});
     t.stub.answer("agents/talk/open", talk(&[block], false, false));
+    t.stub
+        .answer("agents/talk/block", json!({"steps": [], "diffs": []}));
     t.says("1 running");
     t.press(1, "agent.next-needs-you");
     t.press(1, "agent.open");
-    t.says("Allowed by your rule cargo test, any package, any test.");
+    t.says("\u{b7} your rule");
+    assert!(!says(&t.app, 1, "Show the rule"));
+    t.click(1, "cargo test -p norn");
+    t.says("Allowed by your rule cargo test, any package, any test and read git.");
     assert!(says(&t.app, 1, "Show the rule"));
     t
 }

@@ -59,14 +59,23 @@ pub(super) struct Step {
     pub opens: bool,
     /// The name is a file's: a click on it opens the file.
     pub file: bool,
+    /// A rule of the project allowed it.
+    pub ruled: bool,
 }
+
+/// What the line of a step says when a rule of the project allowed it.
+const RULED: &str = "\u{b7} your rule";
 
 impl Step {
     /// All that its line says, to copy it.
     pub fn words(&self) -> String {
+        let ruled = if self.ruled { RULED } else { "" };
         let words = [&self.verb, &self.name, &self.after];
-        let words = words.into_iter().filter(|w| !w.is_empty());
-        words.map(String::as_str).collect::<Vec<_>>().join(" ")
+        let words = words.into_iter().map(String::as_str).chain([ruled]);
+        words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -1066,6 +1075,9 @@ fn did(ui: &mut Ui, s: &Step, it: AnyObj) {
                 (Ink::Gone, format!("\u{2212}{}", s.minus)),
             ])
             .style(Style::Label);
+        }
+        if s.ruled {
+            ui.label(RULED).style(Style::Label).colour(T::Muted).cut();
         }
     })
     .gap(Lp(size::S1))

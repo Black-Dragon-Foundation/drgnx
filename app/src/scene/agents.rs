@@ -319,9 +319,11 @@ fn rules_made(scene: &str) -> villa::Result<MadeRules> {
     let bad = |e: serde_json::Error| {
         villa::Error::internal("The scene's rules are not some.").with_source(e)
     };
+    // a date of this year, as a list mostly has: the page says the year only for another one
+    let yes_at = crate::edit::now_ms() / 1000 - 3 * 86_400;
     let rule = |id: &str, more: Value| {
         let mut rule = json!({
-            "id": id, "title": "", "exact": false, "path": "/projects/aurora", "at": NOW - 90_000.0,
+            "id": id, "title": "", "exact": false, "path": "/projects/aurora", "at": yes_at,
             "chips": [], "holes": [], "files": false, "also_runs": [], "still_asks": [], "can": [],
             "changed": [], "changes": [],
         });

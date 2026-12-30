@@ -10,7 +10,7 @@ use std::sync::Arc;
 use lykill::{KeyCode, KeyEvent, Named};
 use runstav::methods::agents::{ProjectRule, RuleList, RuleReading};
 use serde_json::{Value, json};
-use smidja::{How, OpenOpts, Ref, TabId};
+use smidja::{How, OpenOpts, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine, Obj};
 use tidindi::{Action, DedupTag, Level, Notice};
 
@@ -85,6 +85,8 @@ struct View {
     answer: Option<(String, Result<Box<RuleReading>, String>)>,
     waits: bool,
     front: bool,
+    /// What its tab says now.
+    title: String,
     drawn: RulesPage,
     rows: Vec<RuleRow>,
     own: Vec<(u64, Obj<RuleRow>)>,
@@ -171,7 +173,7 @@ impl View {
         row.warn = rule.changed.first().map_or_else(String::new, |file| {
             format!("{} changed: asks again", file_of(file))
         });
-        row.when = when(rule.at, false);
+        row.when = format!("made {}", when(rule.at, false));
         row.says = format!("{} {}", rule.title, rule.holes.join(", "));
         if !open {
             return row;
@@ -338,6 +340,7 @@ impl App {
             answer: None,
             waits: false,
             front: false,
+            title: String::new(),
             drawn: page::blank_page(),
             rows: Vec::new(),
             own: Vec::new(),
@@ -717,6 +720,7 @@ impl App {
     /// Each page shows what is so now; whether one of them changed.
     pub(crate) fn sync_rules(&mut self) -> bool {
         let mut changed = false;
+        let mut titles = Vec::new();
         for tab in self.rules_tabs() {
             let Some(mut v) = self.rules.open.remove(&tab) else {
                 continue;
@@ -740,12 +744,28 @@ impl App {
                 });
             }
             changed |= moves | self.sync_rules_view(&mut v);
+            let title = format!("Allowed in {}", name_of(&v.folder));
+            if !v.folder.is_empty() && title != v.title {
+                v.title.clone_from(&title);
+                titles.push((os, tab, title));
+            }
             self.rules.open.insert(tab, v);
             if moves {
                 self.work_in_tab(os, TabId(tab));
             }
             if back {
                 self.read_rules(os);
+            }
+        }
+        // after the loop: a change of a tab binds the page again, which must find it
+        for (os, tab, title) in titles {
+            let fields = TabFields {
+                title: Some(title),
+                ..TabFields::default()
+            };
+            let named = self.intent(os, |d, _| d.update_tab(TabId(tab), fields).map(|_| ()));
+            if let Err(why) = named {
+                tracing::debug!("the tab of the rules has no name: {why}");
             }
         }
         changed

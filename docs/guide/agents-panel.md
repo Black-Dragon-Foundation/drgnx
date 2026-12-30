@@ -123,15 +123,15 @@ drgnx knows that a command runs code of the project, which agents can change, th
   runs (a `Makefile`, say) changed since your yes, the card says so and asks again.
 - The card shows one command that the rule also runs and one that still asks.
 
-A step that a rule allowed says "Allowed by your rule" and names the rule, with **Show the rule**. A new rule has a
-notice with **Remove**.
+The line of a step that a rule allowed ends in "your rule". Open the step to read the rules by name, with **Show the
+rule**. A new rule has a notice with **Remove**.
 
 ### The list of a project
 
 **Allowed without a question** (in the Agents menu, and in the command palette) shows what agents may do without a
 question in the project of the window. Only you can read and change it.
 
-- Each row shows the fixed words of a rule, what can change, and the date of your yes. A row whose file changed says
+- Each row shows the fixed words of a rule, what can change, and when it was made. A row whose file changed says
   so: the next run asks again.
 - A click opens a row: who made it, what it also runs, what still asks, and what it can do. **Change\u{2026}** gives the
   choices of the card: all of these or only this command, or the file or folder. The new rule takes the place of the

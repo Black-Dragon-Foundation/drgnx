@@ -576,8 +576,28 @@ impl State {
         self.note_allowed(tool, "rule", rules, named);
     }
 
+    /// The entry of the call CALL, when the conversation draws it as a line of its own: reads and searches are one line
+    /// together, and a subagent's steps are inside its own.
+    fn step_line(&self, call: &str) -> Option<usize> {
+        let i = *self.tools.get(call)?;
+        let own = self.tool_meta.get(call).is_none_or(|m| m.parent.is_none());
+        let kind = self.entries[i].rest.get("kind").and_then(Value::as_str);
+        (own && !matches!(kind, Some("read" | "search"))).then_some(i)
+    }
+
     fn note_allowed(&mut self, tool: Option<&Value>, by: &str, rules: &[String], named: &[String]) {
         let mut rest = Map::new();
+        // the rules go on the step's own entry: its line says so, and the answer has no line of its own
+        let call = tool
+            .and_then(|t| t.get("toolCallId"))
+            .and_then(Value::as_str);
+        if !named.is_empty()
+            && let Some(i) = call.and_then(|c| self.step_line(c))
+        {
+            self.entries[i].rest.insert("ruled".into(), json!(named));
+            self.touch(i);
+            rest.insert("on_step".into(), json!(true));
+        }
         let title = tool.and_then(|t| t.get("title")).and_then(Value::as_str);
         rest.insert("title".into(), json!(title.unwrap_or_default()));
         rest.insert("answer".into(), json!("allowed once"));

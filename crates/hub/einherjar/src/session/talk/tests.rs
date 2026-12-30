@@ -162,6 +162,7 @@ fn a_read_of_a_private_file_is_a_step_of_its_own() {
             status: "completed".into(),
             private: true,
             secs: 1,
+            ruled: Vec::new(),
         }
     );
 }

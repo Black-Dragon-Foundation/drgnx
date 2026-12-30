@@ -296,6 +296,8 @@ impl Folder {
                 self.open = false;
                 None
             }
+            // the line of its step says it
+            EntryType::Answered if e.rest.get("on_step").is_some() => None,
             EntryType::Answered => Some(
                 self.push(
                     i,
