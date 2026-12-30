@@ -222,6 +222,43 @@ proptest! {
     }
 }
 
+/// With wrap on a text of 100,000 lines costs the lines that are looked at: to open it, to type in it, and to change the
+/// width of its view.
+#[test]
+fn a_large_file_that_wraps_is_measured_where_it_is_looked_at() {
+    let text = "some words of a line that is wider than the view\n".repeat(100_000);
+    let mut b = Buffer::from_bytes(text.as_bytes());
+    let mut v = view();
+    v.wrap = Wrap::Soft;
+    let narrow = DisplayCfg {
+        width: Lp(80.0),
+        ..cfg()
+    };
+    let mut m = DisplayMap::new(&b, &v, narrow).expect("map");
+    assert_eq!(m.measured(), 0, "to open it");
+    assert_eq!(m.display_lines(), 100_000);
+    m.ensure(&b, 50_000, 40);
+    let seen = m.measured();
+    assert!(seen > 0 && seen <= 90, "{seen}");
+    let rows = m.row_of_line(50_001) - m.row_of_line(50_000);
+    assert!(rows > 1, "the line wraps: {rows}");
+    assert_eq!(m.line_of_row(m.row_of_line(50_000) + 1), (50_000, 1));
+
+    let at = b.line_chars(50_000).expect("the line").start;
+    edit(&mut b, 1, at, "x");
+    m.sync(&b, &v).expect("sync");
+    assert_eq!(m.measured(), seen + 1, "one typed letter");
+
+    // another width makes the map again: the window alone is measured
+    let wide = DisplayCfg {
+        width: Lp(200.0),
+        ..cfg()
+    };
+    let mut m = DisplayMap::new(&b, &v, wide).expect("map");
+    m.ensure(&b, 50_000, 40);
+    assert!(m.measured() <= 90, "{}", m.measured());
+}
+
 /// Letters of many widths: an `i` is 3 wide, any other 6.
 fn letters() -> wrap::Words {
     let mut ascii = [6.0; 95];

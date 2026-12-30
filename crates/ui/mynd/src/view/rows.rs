@@ -1860,6 +1860,12 @@ pub(super) fn sync_map(
     if map.version() != buf.local_version() {
         map.sync(buf, view)?;
     }
+    // the lines that are looked at: round the top of the view and round the cursor
+    let around = 2 * p.seen.as_ref().map_or(100, |s| s.rows);
+    map.ensure(buf, view.scroll.top_line, around);
+    if let Some(at) = caret {
+        map.ensure(buf, buf.line_of_char(at), around);
+    }
     match (&p.preedit, caret) {
         (Some(t), Some(at)) => map.set_inlay(at, t),
         _ => map.clear_inlay(),
