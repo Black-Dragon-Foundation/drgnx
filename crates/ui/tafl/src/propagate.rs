@@ -194,7 +194,7 @@ pub(crate) struct Recorder {
     masks: Vec<(u32, u64)>,
     /// Every source read so far, once a question about them found more than [`SCAN`]; empty before.
     seen: HashSet<u32>,
-    /// Entries looked at to answer such questions ([`crate::Stats::read_compares`]).
+    /// Entries looked at to answer such questions, and sorted to merge `masks` ([`crate::Stats::read_compares`]).
     compares: u64,
 }
 
@@ -232,11 +232,16 @@ impl Recorder {
         }
         if self.masks.len() > SCAN && self.masks.len() == self.masks.capacity() {
             self.merge_masks();
+            // a list that stays more than half full would be sorted again after a few reads
+            if self.masks.len() > self.masks.capacity() / 2 {
+                self.masks.reserve(self.masks.capacity());
+            }
         }
         self.masks.push((o, mask));
     }
 
     fn merge_masks(&mut self) {
+        self.compares += self.masks.len() as u64;
         self.masks.sort_unstable_by_key(|m| m.0);
         self.masks.dedup_by(|next, kept| {
             let same = next.0 == kept.0;
