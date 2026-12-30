@@ -79,6 +79,44 @@ fn a_program_of_an_agent_approves_no_task() {
     .unwrap();
 }
 
+/// The rules of a project are the user's: a program that an agent started is refused each method on them.
+#[test]
+fn a_program_of_an_agent_makes_no_rule() {
+    saman::entry(|b| {
+        let (root, proj, hub) = hub_with(b, "");
+        git(b, &proj, &["init", "-q"]);
+        git(b, &proj, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        let mut c = Client::open(b, &root.socket(b));
+        c.hello(b, &root.socket(b));
+        let add = json!({"folder": proj, "command": "cargo test"});
+        // with no agent, this process is the user
+        let a = call(&mut c, 1, "agents/rules/add", add.clone());
+        assert!(a["error"].is_null(), "{a}");
+        let rule = a["result"]["added"][0].clone();
+        // the bridge's parent, this process, is an agent from now: so are the programs it starts
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let calls = [
+            ("agents/rules/add", add),
+            ("agents/rules/add", json!({"folder": proj, "replace": rule})),
+            ("agents/rules/list", json!({"folder": proj})),
+            ("agents/rules/remove", json!({"id": rule})),
+            ("agents/rules/restore", json!({"id": rule})),
+        ];
+        for (id, (method, params)) in (2..).zip(calls) {
+            let a = call(&mut c, id, method, params);
+            assert!(
+                a["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("only the user")),
+                "{method}: {a}"
+            );
+        }
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_agent_writes_no_md_file_into_a_folder_of_records() {
     saman::entry(|b| {

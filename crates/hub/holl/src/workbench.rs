@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use hefill::seen::{ResetWhy, SeenEvent};
 use hefill::session::{AgentId, SessionEvent, StartSource};
 use muninn::index::{AnswerOp, CanAnswer};
+use runstav::methods::Params;
 use runstav::methods::agents::{
     HookCallAnswer, HookCallParams, HookSessionAnswer, HookSessionParams, HookSource, IdCheckAnswer,
 };
@@ -142,12 +143,25 @@ pub async fn mcp_session(f: &Front, p: SessionParams) -> Result<serde_json::Valu
     f.mcp.open(p).await.map(|a| serde_json::json!(a))
 }
 
-/// The refusal of an approval that a program of an agent asks for.
+/// The one list of the methods that are the user's own act: a program of an agent does not get them, also when it
+/// connects as the user. `agents/rules/add` with `replace` is the change of a rule.
+pub fn is_the_users_own(method: &Params) -> bool {
+    matches!(
+        method,
+        Params::TasksApprove(_)
+            | Params::AgentsRulesAdd(_)
+            | Params::AgentsRulesList(_)
+            | Params::AgentsRulesRemove(_)
+            | Params::AgentsRulesRestore(_)
+    )
+}
+
+/// The refusal of a method of [`is_the_users_own`] to a program of an agent.
 pub fn only_the_user() -> Error {
     Error::new(
         ErrorCode::NotAllowed,
-        "only the user approves, and this call comes from a program of an agent: ask the user to run it in their \
-         own terminal or editor",
+        "only the user approves, and only the user reads and changes the rules of a project, in the editor: this \
+         call comes from a program of an agent",
     )
 }
 

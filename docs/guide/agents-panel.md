@@ -145,7 +145,10 @@ rule**. A new rule has a notice with **Remove**.
 ### The list of a project
 
 **Allowed without a question** (in the Agents menu, and in the command palette) shows what agents may do without a
-question in the project of the window. Only you can read and change it.
+question in the project of the window. Only you can read and change it, in the editor: a program that an agent
+started is refused, also in a shell outside its sandbox. drgnx knows such a program by the programs above it, and
+it knows an agent that works in a git repository. A program that hides its parent, or one of an agent that works
+in no repository, is not caught.
 
 - Each row shows the fixed words of a rule, what can change, and when it was made. A row whose file changed says
   so: the next run asks again.

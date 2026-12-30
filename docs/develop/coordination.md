@@ -1226,7 +1226,12 @@ holes with a type, and there is no `*`.
   and a submodule ask.
 - **The methods** (user only): `agents/rules/propose` and `agents/rules/try` say what a command is to the rules
   (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
-  that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`.
+  that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`. A program of an agent
+  that connects as the user gets `not-allowed` for `add`, `list`, `remove` and `restore`, as for `tasks/approve`:
+  `workbench::is_the_users_own` names these methods and `workbench::from_an_agent` walks the parents of the
+  caller's process. It knows a program below an agent whose bridge is attached in a project (a git repository):
+  `stjorn::outside::attach` registers no other agent. It does not catch a program that hides its parent, or one
+  of an agent that works in no repository.
 
 ## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
 

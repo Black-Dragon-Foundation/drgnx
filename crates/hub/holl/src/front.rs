@@ -1022,6 +1022,9 @@ impl Front {
             Params::CardsSettle(p) => i64::try_from(p.card).ok(),
             _ => None,
         };
+        // an agent's shell connects as the user, so its processes are told apart
+        let of_agent = crate::workbench::is_the_users_own(&params)
+            && crate::workbench::from_an_agent(self, s.peer_pid);
         let result = match params {
             Params::Hello(p) => {
                 let schema = self.schema.load(Ordering::Relaxed);
@@ -1093,10 +1096,7 @@ impl Front {
             Params::McpSessionClose(p) => {
                 arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
             }
-            // the user's yes is the user's: an agent's shell connects as the user, so its processes are told apart
-            Params::TasksApprove(_) if crate::workbench::from_an_agent(self, s.peer_pid) => {
-                Err(crate::workbench::only_the_user())
-            }
+            _ if of_agent => Err(crate::workbench::only_the_user()),
             // the answer goes out first; the connection loop then hands the connection to MCP
             // with the role the user bound for its kind in its folder's project (none: unbound)
             Params::McpAttach(p) => match sessions::outside(s, p.kind.as_str()) {
