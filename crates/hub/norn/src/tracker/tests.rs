@@ -224,6 +224,36 @@ fn two_stores_with_one_project_name_make_no_equal_id() {
     }
 }
 
+#[test]
+fn an_agent_cannot_link_a_task_under_a_granted_parent() {
+    let mut fx = Fx::new();
+    let agent = fx.agent("s1");
+    let user = fx.user(fx.a);
+    let parent = fx.task(&agent, "Granted parent");
+    let theirs = fx.task(&user, "The user's task");
+    let middle = fx.task(&agent, "The agent's task");
+    let deep = fx.task(&user, "The user's deeper task");
+    fx.link(&user, &middle, "parent_of", &deep);
+    let n = fx.n(&parent);
+    fx.write_grant("s1", What::Task(n), &["link", "update.body"]);
+    for dst in [&theirs, &middle] {
+        let said = no(fx.run(
+            &agent,
+            TaskOp::Link {
+                src: parent.clone(),
+                kind: "parent_of".into(),
+                dst: dst.clone(),
+            },
+        ));
+        assert!(said.contains("only the user"), "{said}");
+    }
+    assert_eq!(
+        fx.count("select count(*) from link where kind = 'parent_of' and tx_to > 1000000"),
+        1
+    );
+    fx.link(&user, &parent, "parent_of", &theirs);
+}
+
 pub(crate) fn create(title: &str) -> TaskOp {
     TaskOp::Create {
         title: title.into(),

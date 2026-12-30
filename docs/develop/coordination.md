@@ -281,7 +281,11 @@ commits, and the caller answers with the kept answer.
   **only I close my tasks** (`meta` `setting:only-user-closes`, `1`) is on: then `done` is a `close` card (`card` kind
   `close`, `entity` the task, `data {task, ver, by, note}`, merged while one is open) and a notice to the user, and
   the task is unchanged, so it unblocks nothing. An agent's own task goes `in-review` on `complete`.
-  A `task-write` grant (`norn::grants::may_write_task`) lifts these rules per operation: `update.title|body|acceptance`,
+  A grant reaches the tasks under its parent, so only the user puts a task there: a `parent_of` link or unlink of
+any other caller is refused when it makes a live `task-write` grant reach a task that it did not reach before
+(`norn::grants::branch_reach`), also a task deeper in the linked branch.
+
+A `task-write` grant (`norn::grants::may_write_task`) lifts these rules per operation: `update.title|body|acceptance`,
   `status.dropped`, `status.done` (and so `complete` gives `done`, also on an agent's own task); it is also the only
   way to write a task of another project (`note`, `claim`, `split`, `link`, `update.*` on its project, plan or task).
   `status.done` grants do nothing while only-I-close is on. `plans/write` consults the same grant for `done` before

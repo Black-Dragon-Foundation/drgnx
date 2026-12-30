@@ -1,6 +1,8 @@
 //! The tracker's operations, one function per op (Task 13; storage §6.3). Each runs in the caller's tx; [`super::op`]
 //! adds the op's event. Times are the tx's (`tx.at()`).
 
+use std::collections::BTreeSet;
+
 use serde_json::{Value, json};
 use urdr::graph::entity::{self, Changes, Ent, EntityNew, Home, Origin, Update};
 use urdr::graph::link;
@@ -1213,7 +1215,9 @@ pub fn link(
     if kind == "blocks" {
         no_cycle(tx, &s, &d)?;
     }
+    let reached = reach_before(tx, caller, kind, &d)?;
     let added = link::add(tx, s.n, kind, d.n, None, Origin::Recorded, None)?;
+    no_new_reach(tx, &d, reached)?;
     if !added.existed {
         notices::changed(tx, caller, &s, &["links"], None, None)?;
         if d.kind == "task" {
@@ -1221,6 +1225,46 @@ pub fn link(
         }
     }
     Ok(done(&s, s.ver, None))
+}
+
+const BRANCH_TOO_LARGE: &str =
+    "too many tasks below to check that no grant gains one: ask the user to change this link";
+
+/// What the grants reach below DST before a parent link of CALLER's changes: nothing to keep for the user or for
+/// another kind of link.
+fn reach_before(
+    tx: &Tx<'_>,
+    caller: &Caller,
+    kind: &str,
+    dst: &Ent,
+) -> Result<Option<BTreeSet<(i64, i64)>>, WriteError> {
+    if kind != "parent_of" || caller.class == Class::User {
+        return Ok(None);
+    }
+    grants::branch_reach(tx.sql(), dst.n, tx.at())?
+        .map(Some)
+        .ok_or_else(|| refused(BRANCH_TOO_LARGE))
+}
+
+/// Refused when the change made a grant reach a task below DST that it did not reach BEFORE: a grant is the user's
+/// word about the tasks under a parent, so only the user puts a task there.
+fn no_new_reach(
+    tx: &Tx<'_>,
+    dst: &Ent,
+    before: Option<BTreeSet<(i64, i64)>>,
+) -> Result<(), WriteError> {
+    let Some(before) = before else {
+        return Ok(());
+    };
+    let after =
+        grants::branch_reach(tx.sql(), dst.n, tx.at())?.ok_or_else(|| refused(BRANCH_TOO_LARGE))?;
+    if after.is_subset(&before) {
+        return Ok(());
+    }
+    Err(refused(format!(
+        "this would put {} under a task that a task-write grant covers: only the user does that; ask the user",
+        dst.id
+    )))
 }
 
 /// Refused when S blocks D would close a `blocks` cycle (the refusal names its path).
@@ -1285,7 +1329,10 @@ pub fn unlink(
     dst: &str,
 ) -> Result<TaskAnswer, WriteError> {
     let (s, d, _) = ends(tx, caller, src, kind, dst, Why::Op)?;
-    if link::retire(tx, s.n, kind, d.n)? {
+    let reached = reach_before(tx, caller, kind, &d)?;
+    let retired = link::retire(tx, s.n, kind, d.n)?;
+    no_new_reach(tx, &d, reached)?;
+    if retired {
         notices::changed(tx, caller, &s, &["links"], None, None)?;
         if d.kind == "task" {
             let says =
