@@ -110,27 +110,55 @@ pub fn gate(
     }
     readable(eff)?;
     let (real, rel) = inside(b, root, path)?;
-    let r = rel.to_string_lossy();
-    if rel.components().any(|c| c.as_os_str() == ".git") {
-        return refuse(format!("{r}: .git is never written by a chat"));
-    }
-    if crate::lock::PROTECTED_RO
-        .iter()
-        .any(|q| r == *q || r.strip_prefix(q).is_some_and(|t| t.starts_with('/')))
-    {
-        return refuse(format!(
-            "{r}: the agents' own configuration is never written by a chat"
-        ));
-    }
-    if credential(&rel) {
-        return refuse(format!("{r}: a credential file is never written by a chat"));
-    }
-    if crate::runner::git::is_ci_or_build(&r) {
-        return refuse(format!(
-            "{r}: a CI or build file; code.ci-config is never for a chat"
-        ));
+    if let Some(why) = never_written(&rel) {
+        return refuse(format!("{}: {why}", rel.to_string_lossy()));
     }
     Ok(real)
+}
+
+/// Why no chat writes REL (relative to its project) on its own; none: the file is not on the list.  The one list for
+/// the pair door ([`gate`]) and for what "Allow in this chat" does not cover ([`on_the_list`]).  A folder of the
+/// list counts at any depth.
+fn never_written(rel: &Path) -> Option<&'static str> {
+    let names: Vec<_> = rel.components().map(|c| c.as_os_str()).collect();
+    let holds = |listed: &str| {
+        let want: Vec<_> = Path::new(listed)
+            .components()
+            .map(|c| c.as_os_str())
+            .collect();
+        names.windows(want.len()).any(|w| w == want.as_slice())
+    };
+    if holds(".git") {
+        return Some(".git is never written by a chat");
+    }
+    if crate::lock::PROTECTED_RO.iter().any(|p| holds(p)) {
+        return Some("the agents' own configuration is never written by a chat");
+    }
+    if credential(rel) {
+        return Some("a credential file is never written by a chat");
+    }
+    if holds(".drgnx") || crate::runner::git::is_ci_or_build(&rel.to_string_lossy()) {
+        return Some("a CI or build file; code.ci-config is never for a chat");
+    }
+    None
+}
+
+/// Whether a change of PATH (relative to ROOT, or absolute) is on the list of [`never_written`]: by its own name, or
+/// by where its links lead.  A path that leads out of ROOT is on it too, and so is one through a link that leads to
+/// nothing: a write through it can land anywhere.
+pub fn on_the_list(b: &saman::Blocking, root: &Path, path: &Path) -> bool {
+    let path = root.join(path);
+    let leads_nowhere = |p: &Path| {
+        eitri::fs::symlink_metadata(b, p).is_ok_and(|m| m.is_symlink())
+            && eitri::fs::canonicalize(b, p).is_err()
+    };
+    path.strip_prefix(root)
+        .is_ok_and(|rel| never_written(rel).is_some())
+        || path
+            .ancestors()
+            .take_while(|p| *p != root)
+            .any(leads_nowhere)
+        || inside(b, root, &path).map_or(true, |(_, rel)| never_written(&rel).is_some())
 }
 
 /// Whether a chat with the cells EFF may be served PATH in the checkout ROOT (`read_file`, ACP `fs/read_text_file`,
@@ -283,6 +311,38 @@ mod tests {
             ] {
                 let r = gate(b, &e, &root, &root.join(rel)).unwrap_err();
                 assert!(r.0.contains("code.ci-config"), "{rel}: {r}");
+            }
+        })
+        .unwrap();
+    }
+
+    /// [D] "Allow in this chat" never covers a file of the door's list: by name, at any depth, or through a link.
+    #[test]
+    fn the_list_holds_names_links_and_what_is_outside() {
+        saman::entry(|b| {
+            let (_d, root) = checkout(b);
+            let outside = tempfile::tempdir().unwrap();
+            eitri::fs::symlink(b, outside.path(), root.join("out")).unwrap();
+            eitri::fs::symlink(b, outside.path().join("new"), root.join("loose")).unwrap();
+            eitri::fs::create_dir_all(b, root.join(".git/hooks")).unwrap();
+            eitri::fs::symlink(b, root.join(".git/hooks/x"), root.join("src/hook")).unwrap();
+            for rel in [
+                "Makefile",
+                ".git/hooks/x",
+                "sub/.claude/settings.json",
+                "sub/mise.toml",
+                ".drgnx/notes",
+                ".env",
+                "out/x.txt",
+                "loose",
+                "src/hook",
+                "../x",
+            ] {
+                assert!(on_the_list(b, &root, Path::new(rel)), "{rel}");
+            }
+            for rel in ["src/main.rs", "src/b.rs", "docs/git.md"] {
+                assert!(!on_the_list(b, &root, Path::new(rel)), "{rel}");
+                assert!(!on_the_list(b, &root, &root.join(rel)), "{rel}");
             }
         })
         .unwrap();

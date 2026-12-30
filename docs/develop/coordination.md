@@ -1115,8 +1115,13 @@ What a grant covers is one function, `fylgja::grants::covers`. It covers no comm
 rights, installs, commands that throw work away, commands that run a text), one that its strict reader cannot read
 fully, or one whose request gives no command text. Such a request offers `allow_once` and one reject only, and an
 answer records no grant. The reader takes each word of each part as a possible program, so it can only err to "ask".
-It decides what a card offers and what a grant covers, not what the matrix allows: where the matrix says `allow`
-(a manager, a worker, or a cell that the user set), there is no card.
+In a chat (a session with no role is one) the list also comes before a hook's yes and before the matrix: a listed
+command gets a card even where the chat's `command.run` cell is `allow`. A manager and a worker run with nobody there:
+where the matrix says `allow`, there is no card.
+
+A grant also never covers a change of a file on the pair door's list (`einherjar/src/pair.rs`, `never_written`: `.git`,
+`.drgnx`, the agents' configuration, a CI or build file, a credential name), by its name or by where its links lead,
+nor of a path that leads out of the session's folder. That card offers `allow_once` and one reject only.
 
 - a grant given on a change of a file (`edit`, `delete`, `move`) covers each later change of files inside the
   session's folder by the agent's edit tools (every path of the call is inside it, with no `..`);

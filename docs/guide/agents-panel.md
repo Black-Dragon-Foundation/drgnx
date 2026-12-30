@@ -76,15 +76,24 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
   - for a change of a file, each later change of files in the project folder of this chat;
   - for another step, exactly the same step.
 
+  It never covers a change of these files, and their card has no **Allow in this chat**:
+  - a file under `.git` or `.drgnx`;
+  - the agents' own configuration (`.claude`, `.codex`, `.gemini`);
+  - a file that starts programs (CI and build files, `Makefile`, `build.rs`, `*.sh`, `.envrc`, `mise.toml`, the
+    cargo configuration, toolchain files);
+  - a file whose name is that of a secret;
+  - a path that leads out of the project folder, also through a link.
+
   Your rules still apply: a step that they forbid is refused. The conversation says "Allowed in this chat" under each
   step that was allowed this way. It ends when the chat ends.
 - **Deny** does not allow it. `Esc` does the same.
 
 A chat asks before it runs a command that is not a plain read. In the permission rules this is the row "run a command"
-(`command.run`), which you can set to never.
+(`command.run`), which you can set to never or to allow.
 
-Some commands always ask. Their card has **Allow once** and **Deny** only, also when you allowed the same text
-before:
+Some commands always ask in a chat. Their card has **Allow once** and **Deny** only, also when you allowed the same
+text before, and also when you set the chat's row to allow. A manager and a worker run with nobody there, so for them
+the rules decide alone:
 
 - it sends or publishes something (`git push`, `cargo publish`), or goes to another computer (`ssh`, `curl`, `git
   fetch`);

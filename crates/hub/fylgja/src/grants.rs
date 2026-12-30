@@ -43,6 +43,11 @@ pub struct Step {
 }
 
 impl Step {
+    /// Whether this step changes files.
+    pub fn changes_files(&self) -> bool {
+        FILE_CHANGES.contains(&self.kind.as_str())
+    }
+
     /// Whether this is a command that always asks: one of the list ([`crate::command`]), or one whose text the request
     /// does not give.
     pub fn always_asks(&self) -> bool {

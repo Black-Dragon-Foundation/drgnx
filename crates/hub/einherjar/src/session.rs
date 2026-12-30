@@ -140,6 +140,8 @@ struct Pending {
     /// A card that pairs the chat: a yes turns pair mode on and the request itself is refused (the change is made
     /// again through the pair door).
     pair: bool,
+    /// It offers no "Allow in this chat", and an answer records no grant.
+    once: bool,
 }
 
 impl Pending {

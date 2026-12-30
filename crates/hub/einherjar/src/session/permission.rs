@@ -169,6 +169,11 @@ impl Session {
                 return;
             }
             let (action, facts) = classify(req.get("toolCall"), s.cwd_trusted().await);
+            // in a chat the list of commands that always ask comes before a hook's yes and before the matrix; a
+            // manager and a worker run with nobody there, so the matrix decides for them
+            let listed_command = action == Action::CommandRun
+                && s.role() == norn::matrix::Role::Chat
+                && s.grant_step(req.get("toolCall")).always_asks();
             // the push gate: a job's push waits for one full run on each commit it sends (the matrix still decides
             // after)
             if matches!(action, Action::PushCi | Action::PushMain)
@@ -195,9 +200,11 @@ impl Session {
                 .await
             {
                 SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
-                    s.allow_after_tree(turn, req.get("toolCall"), resp, option)
-                        .await;
-                    return;
+                    if !listed_command {
+                        s.allow_after_tree(turn, req.get("toolCall"), resp, option)
+                            .await;
+                        return;
+                    }
                 }
                 // a deny (or a turn no longer asking): the call is refused
                 SeamHooks::Answer(option) => {
@@ -231,7 +238,7 @@ impl Session {
                 // be made again through the pair door (never directly); any other never is refused where the user
                 // sees it, with why
                 Gate::Never(_) if s.pair_offered(req.get("toolCall"), action).await => {
-                    s.hold_permission(&req, options, resp, None, turn, true)
+                    s.hold_permission(&req, options, resp, None, turn, Held::Pairing)
                 }
                 Gate::Never(why) => {
                     s.refused(req.get("toolCall"), &why);
@@ -239,7 +246,8 @@ impl Session {
                 }
                 // a revoked Always makes the hub ask again, whatever the matrix says
                 Gate::Allow
-                    if pick_allow(&options).is_some()
+                    if !listed_command
+                        && pick_allow(&options).is_some()
                         && !s
                             .grants
                             .asks_again(&s.grant_step(req.get("toolCall")), &s.cwd) =>
@@ -254,7 +262,10 @@ impl Session {
                         Gate::Ask(card) if card > 0 => Some(card),
                         _ => None,
                     };
-                    s.hold_permission(&req, options, resp, card, turn, false)
+                    let listed_file = s
+                        .changes_a_listed_file(&s.grant_step(req.get("toolCall")))
+                        .await;
+                    s.hold_permission(&req, options, resp, card, turn, Held::Step { listed_file })
                 }
             }
         });
@@ -279,9 +290,23 @@ impl Session {
         action: Action,
         facts: &runstav::methods::matrix::Facts,
     ) -> bool {
+        let step = self.grant_step(tool);
         !norn::matrix::always_ask(action)
-            && self.grants.allows(&self.grant_step(tool), &self.cwd)
+            && self.grants.allows(&step, &self.cwd)
+            && !self.changes_a_listed_file(&step).await
             && self.dry_verdict(action, facts).await == runstav::methods::matrix::Verdict::Ask
+    }
+
+    /// Whether STEP changes a file that a grant never covers: one of the pair door's list
+    /// ([`crate::pair::on_the_list`]).
+    async fn changes_a_listed_file(&self, step: &crate::grants::Step) -> bool {
+        if !step.changes_files() {
+            return false;
+        }
+        let (root, paths) = (std::path::PathBuf::from(&self.cwd), step.paths.clone());
+        crate::clock::blocking(move |b| paths.iter().any(|p| crate::pair::on_the_list(b, &root, p)))
+            .await
+            .unwrap_or(true)
     }
 
     /// The user gave this session an "Allow in this chat" on a request for STEP: the ledger and the hub's record of it.
@@ -329,8 +354,9 @@ impl Session {
         resp: hermod::Responder<RequestPermissionResponse>,
         card: Option<i64>,
         turn: u64,
-        pair: bool,
+        held: Held,
     ) {
+        let pair = matches!(held, Held::Pairing);
         // an editor never gets a tool call's raw input (a Write carries the file)
         let asked = self.grant_step(req.get("toolCall"));
         let tool = req.get("toolCall").cloned().map(|mut t| {
@@ -339,6 +365,7 @@ impl Session {
             }
             t
         });
+        let once = asked.always_asks() || matches!(held, Held::Step { listed_file: true });
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         let public = Permission {
             id: Some(match card {
@@ -357,7 +384,7 @@ impl Session {
                     }
                 }),
             tool,
-            options: shown_options(req, pair, asked.always_asks()),
+            options: shown_options(req, pair, once),
         };
         let pending = Pending {
             request,
@@ -367,6 +394,7 @@ impl Session {
             options,
             resp,
             pair,
+            once,
         };
         // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
         // snapshot under the same lock as the core's step
@@ -429,7 +457,7 @@ impl Session {
             let always = option
                 .filter(|o| {
                     !p.pair
-                        && !p.asked.always_asks()
+                        && !p.once
                         && p.options
                             .iter()
                             .any(|(id, k)| id == o && k == "allow_always")
@@ -613,13 +641,22 @@ pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
         .map(|(id, _)| id.clone())
 }
 
+/// What a request that waits for the user is.
+pub(super) enum Held {
+    /// A card that pairs the chat.
+    Pairing,
+    /// The step itself; LISTED_FILE, it changes a file that a grant never covers.
+    Step { listed_file: bool },
+}
+
 /// Why a request with a lasting yes and no "allow once" is refused, as the chat says it.
 const NO_ALLOW_ONCE: &str =
     "the agent offers no allow once, and a lasting yes would stop it from asking";
 
 /// REQ's options as the user sees them. The one lasting yes is the hub's "Allow in this chat", whatever the agent
 /// calls it (a command prefix, "for this session"); its other lasting ones promise more than the hub does and are left
-/// out, and a pairing card has none. ONCE, a command that always asks: "allow once" and one "deny", nothing else.
+/// out, and a pairing card has none. ONCE, a command that always asks or a change of a listed file: "allow once" and
+/// one "deny", nothing else.
 fn shown_options(req: &Value, pair: bool, once: bool) -> Vec<Value> {
     if once {
         let all: Vec<&Value> = req

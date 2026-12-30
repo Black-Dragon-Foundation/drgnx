@@ -1,7 +1,7 @@
 {"scenario": "always/a-grant-answers-and-each-step-keeps-its-record", "requires": ["v1", "test-hooks"], "doc": "Allow in this chat is the hub's grant. The mock Claude, like the real one, would ask no more after allow_always (acceptEdits, with no report), so the hub gives it allow_once. A second file change in the folder then comes to the hub, is allowed by the grant with a line in the conversation, has its record and can be undone. A change outside the folder asks. The grant holds after a restart of the hub; a matrix 'never' wins over it; a revoke asks again at once; the end of the chat takes it away."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && mkdir src && ln -s $ROOT/state out"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
@@ -31,6 +31,28 @@
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/permission", "params": {"id": "$sid", "request": "$outside", "option": "reject_once"}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
 {"do": "poll", "conn": "c", "json": {"id": 907, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 907, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 20, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write Makefile all:"}}}
+{"do": "expect", "conn": "c", "json": {"id": 20, "result": true}}
+{"do": "poll", "conn": "c", "label": "a file that starts programs asks, with no chat choice", "json": {"id": 920, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 920, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:make", "title": "Write Makefile", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 21, "method": "agents/permission", "params": {"id": "$sid", "request": "$make", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 21, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 921, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 921, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 22, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write .git/hooks/x y"}}}
+{"do": "expect", "conn": "c", "json": {"id": 22, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 922, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 922, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:hook", "title": "Write .git/hooks/x", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 23, "method": "agents/permission", "params": {"id": "$sid", "request": "$hook", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 23, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 923, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 923, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 24, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write out/y.txt z"}}}
+{"do": "expect", "conn": "c", "json": {"id": 24, "result": true}}
+{"do": "poll", "conn": "c", "label": "a link that leads out of the folder asks", "json": {"id": 924, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 924, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:link", "title": "Write out/y.txt", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 25, "method": "agents/permission", "params": {"id": "$sid", "request": "$link", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 25, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 925, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 925, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 26, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write src/b.rs other"}}}
+{"do": "expect", "conn": "c", "json": {"id": 26, "result": true}}
+{"do": "file", "path": "$ROOT/work/src/b.rs", "contains": "other", "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 926, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 926, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
 {"do": "start", "hub": "h2", "same_root_as": "h"}
@@ -59,7 +81,12 @@
 {"do": "expect", "conn": "c2", "json": {"id": 16, "result": true}}
 {"do": "file", "path": "$ROOT/work/f.txt", "contains": "again", "within_ms": 15000}
 {"do": "poll", "conn": "c2", "json": {"id": 914, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 914, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c2", "json": {"id": 30, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"edit\", \"title\": \"Edit loose\", \"rawInput\": {\"file_path\": \"$ROOT/work/loose.txt\"}}"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 30, "result": true}}
+{"do": "sql_expect", "path": "$STATE/hub/operations/operations.db", "sql": "select count(*) from op where state = 'open'", "rows": [[1]], "within_ms": 15000}
+{"do": "poll", "conn": "c2", "json": {"id": 930, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 930, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
 {"do": "send", "conn": "c2", "json": {"id": 17, "method": "agents/stop", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c2", "json": {"id": 17, "result": true}}
+{"do": "sql_expect", "path": "$STATE/hub/operations/operations.db", "sql": "select count(*) from op where state = 'open'", "rows": [[0]], "within_ms": 15000}
 {"do": "poll", "conn": "c2", "json": {"id": 915, "method": "agents/grants", "params": {"id": "$sid"}}, "expect": {"id": 915, "error": "$any"}, "within_ms": 15000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from entity where kind = 'always' and retired_tx is null", "rows": [[0]]}
