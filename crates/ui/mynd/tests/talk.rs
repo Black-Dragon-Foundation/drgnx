@@ -7,7 +7,7 @@ use crate::view::{document, text_of};
 
 use std::sync::Arc;
 
-use common::{File, at, content_prims, engine, files, frame, win};
+use common::{File, Win, at, content_prims, engine, files, frame, win};
 use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
@@ -342,8 +342,15 @@ fn a_long_list_has_a_thumb() {
         let i = docs
             .open(&mut e, "rows", args, at(300.0, 300.0))
             .expect("open");
-        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
-        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        // a frame that changes nothing has no content: the last one that has some is on the screen
+        let shown = |docs: &mut Documents, e: &mut Engine, w: &mut Win, i| {
+            let one = content_prims(&frame(b, docs, e, w, 1.0, &[i]));
+            let two = content_prims(&frame(b, docs, e, w, 1.0, &[i]));
+            let prims = if two.is_empty() { one } else { two };
+            assert!(!prims.is_empty(), "nothing is drawn");
+            prims
+        };
+        let prims = shown(&mut docs, &mut e, &mut w, i);
         assert_eq!(thumb(&prims), None);
         docs.close(&mut e, i);
         let (long, _) = files(&mut e, 40);
@@ -351,14 +358,12 @@ fn a_long_list_has_a_thumb() {
         let i = docs
             .open(&mut e, "rows", args, at(300.0, 300.0))
             .expect("open");
-        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
-        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let prims = shown(&mut docs, &mut e, &mut w, i);
         let (top, high) = thumb(&prims).expect("a thumb");
         // a quarter of the rows is in view
         assert!(top <= 1 && (70..=80).contains(&high), "{top} {high}");
         assert!(docs.wheel(&mut e, 1, (Lp(10.0), Lp(10.0)), Wheel::Px(9_000.0)));
-        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
-        let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let prims = shown(&mut docs, &mut e, &mut w, i);
         let (end, _) = thumb(&prims).expect("a thumb");
         assert!((end + high - 300).abs() <= 1, "{end}");
     })
