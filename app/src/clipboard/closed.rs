@@ -109,27 +109,6 @@ impl Closed {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_read_that_lands_after_its_file_went_private_is_not_taken() {
-        let mut closed = Closed::default();
-        let (open, hidden) = (PathBuf::from("a.txt"), PathBuf::from(".env"));
-        let files = [open.clone(), hidden.clone()].map(|p| (p, Vec::new()));
-        let read = Read {
-            number: 1,
-            of: None,
-            files: files.into(),
-        };
-        assert!(closed.came.0.send(read).is_ok());
-        assert!(closed.take(|p| p == hidden));
-        assert!(closed.files.contains_key(&open));
-        assert!(!closed.files.contains_key(&hidden));
-    }
-}
-
 /// The newest of ROWS that LIMITS let in: as many, and as large, as for the pieces. How old they get is a matter of the
 /// history.
 fn limited(mut rows: Vec<Row>, limits: Limits) -> Vec<Row> {
@@ -212,5 +191,26 @@ impl App {
         if !std::mem::replace(&mut self.clip.closed.all, true) {
             self.read_closed(None);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_read_that_lands_after_its_file_went_private_is_not_taken() {
+        let mut closed = Closed::default();
+        let (open, hidden) = (PathBuf::from("a.txt"), PathBuf::from(".env"));
+        let files = [open.clone(), hidden.clone()].map(|p| (p, Vec::new()));
+        let read = Read {
+            number: 1,
+            of: None,
+            files: files.into(),
+        };
+        assert!(closed.came.0.send(read).is_ok());
+        assert!(closed.take(|p| p == hidden));
+        assert!(closed.files.contains_key(&open));
+        assert!(!closed.files.contains_key(&hidden));
     }
 }
