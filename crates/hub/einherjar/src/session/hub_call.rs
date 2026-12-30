@@ -65,15 +65,14 @@ fn read(tool: &str, input: &Value, root: &Path) -> Option<(HubCall, Map<String, 
         form.insert("locations".into(), json!([{ "path": full }]));
         full
     };
-    let input_as = || input.clone();
     let call = match tool {
         "read_file" => {
-            let args: ReadArgs = serde_json::from_value(input_as()).ok()?;
+            let args: ReadArgs = serde_json::from_value(input.clone()).ok()?;
             file("read", "Read", &args.path);
             HubCall::Read
         }
         "edit_file" => {
-            let args: EditArgs = serde_json::from_value(input_as()).ok()?;
+            let args: EditArgs = serde_json::from_value(input.clone()).ok()?;
             let full = file("edit", "Edit", &args.path);
             form.insert(
                 "content".into(),
@@ -86,7 +85,7 @@ fn read(tool: &str, input: &Value, root: &Path) -> Option<(HubCall, Map<String, 
             })
         }
         "write_file" => {
-            let args: WriteArgs = serde_json::from_value(input_as()).ok()?;
+            let args: WriteArgs = serde_json::from_value(input.clone()).ok()?;
             let full = file("edit", "Write", &args.path);
             form.insert(
                 "content".into(),

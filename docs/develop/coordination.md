@@ -1137,6 +1137,33 @@ restart: false}`: the agent has no rule of its own. From then on a step that it 
 where the matrix allows, until a grant is given again. Revoking a grant twice, or one the session never had, is
 `invalid-params`. Rows: `always/*`.
 
+## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
+
+An agent's program asks before it calls a tool of the hub's MCP server `drgnx`, and its request has only the tool's name
+and input: no kind, no file, no change. `hub_call::shape` is the one reader of such a call. It gives the request and
+the transcript's entry the standard form (kind, title, `locations`, a `diff` content), and the matrix, the card, the
+grant, the steps and the history read that form.
+
+Trust: the reader is on only in a session of a program with the hub's lock (Claude Code with `strictMcpConfig`, so the
+only MCP servers it uses are the ones the hub gave it) to which the hub gave a server `drgnx`. The names per program are
+one small table (`NAMES`); they move into the agent's extension later. A call with a kind of the program's own (a shell
+command is `execute`), a tool of another server, a tool that the reader does not know or an input with an unknown key
+keeps its form and is as strict as before.
+
+In a chat in a project:
+
+- `read_file` and the reading ops (`Writes::None` in `verk::table`) are served with no card, unless `code.read` or
+  `chat.project-read` is never. The tools' own gates still hold.
+- `edit_file` and `write_file` are decided by `chat.project-edit`, not `code.edit`. Each yes (the card, a grant, the
+  matrix) lets exactly that write through the pair door one time (`Door::allow_once`), which also the end of the turn,
+  Pair off and the wheel take back. The door's checks stay: read first, the listed files, outside the project, a never
+  cell.
+- an op that the server refuses to a chat (`Writes::BoundNotChat`: `change`, `tx commit`) goes on to the server, whose
+  refusal names `edit_file` and `write_file`.
+
+A refusal by the hub is an `error` entry with `by: "hub"`: a conversation shows it as a notice of its own and not as
+an agent that stopped.
+
 ## Take the wheel (`einherjar/src/wheel.rs`)
 
 The user can stop an agent after its step, work in its place and give the wheel back with what they changed. User
