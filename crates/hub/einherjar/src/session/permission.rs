@@ -2,6 +2,7 @@
 //! and wait classification of a command.
 
 use super::hub_call::HubCall;
+use super::ruled::Question;
 use super::*;
 
 impl Session {
@@ -275,6 +276,32 @@ impl Session {
                     .await;
                 return;
             }
+            // the rules of the project answer what the matrix would ask
+            let question = Question {
+                call_id: req
+                    .pointer("/toolCall/toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                step: step.clone(),
+                action,
+                facts: facts.clone(),
+                listed_file,
+                lasting_yes: options.iter().any(|(_, k)| k == "allow_always")
+                    && pick_allow(&options).is_some(),
+                pass: pass.clone(),
+            };
+            if s.ruled(&question).await.is_some() {
+                s.note_start(req.get("toolCall")).await;
+                // again when the answer goes: a rule taken back meanwhile asks
+                if let Some(rules) = s.ruled(&question).await {
+                    lock(&s.state).note_ruled(req.get("toolCall"), &rules);
+                    s.changed();
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), pass)
+                        .await;
+                    return;
+                }
+            }
             let ctx = ActionCtx {
                 facts,
                 ..ActionCtx::of_session(&s.scopes, &s.id)
@@ -311,7 +338,7 @@ impl Session {
                         Gate::Ask(card) if card > 0 => Some(card),
                         _ => None,
                     };
-                    let held = Held::Step { listed_file, pass };
+                    let held = Held::Step(Box::new(question));
                     s.hold_permission(&req, options, resp, card, turn, held)
                 }
             }
@@ -403,9 +430,9 @@ impl Session {
         turn: u64,
         held: Held,
     ) {
-        let (pair, listed_file, pass) = match held {
-            Held::Pairing => (true, false, None),
-            Held::Step { listed_file, pass } => (false, listed_file, pass),
+        let (pair, listed_file, pass, question) = match held {
+            Held::Pairing => (true, false, None, None),
+            Held::Step(q) => (false, q.listed_file, q.pass.clone(), Some(q)),
         };
         // an editor never gets a tool call's raw input (a Write carries the file)
         let asked = self.grant_step(req.get("toolCall"));
@@ -454,6 +481,8 @@ impl Session {
             once,
             pass,
             note,
+            question,
+            rules: Vec::new(),
         };
         // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
         // snapshot under the same lock as the core's step
@@ -492,6 +521,16 @@ impl Session {
         request: &RequestId,
         option: Option<&str>,
     ) -> Result<bool, Error> {
+        self.answer_as(request, option, false).await
+    }
+
+    /// [`Self::answer_permission`], with BY_RULE for the answer that a rule of the project gives to a held request.
+    pub(super) async fn answer_as(
+        self: &Arc<Self>,
+        request: &RequestId,
+        option: Option<&str>,
+        by_rule: bool,
+    ) -> Result<bool, Error> {
         // the request is taken first: whoever answers second learns it, and leaves no rule behind
         let (mut stepped, turn, card, allow, always) = {
             let mut st = self.locked();
@@ -527,7 +566,12 @@ impl Session {
             let stepped = st.turn_step(TurnEvent::PermissionAnswered { request: taken });
             for p in &stepped.answered {
                 let what = p.what(p.option(allow, option).as_deref());
-                st.note_answered(p, AnsweredBy::You, what);
+                let by = if by_rule {
+                    AnsweredBy::Rules
+                } else {
+                    AnsweredBy::You
+                };
+                st.note_answered(p, by, what);
             }
             (stepped, turn, card, allow, always)
         };
@@ -704,12 +748,8 @@ pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
 pub(super) enum Held {
     /// A card that pairs the chat.
     Pairing,
-    /// The step itself; LISTED_FILE, it changes a file that a grant never covers; PASS, the write of the hub's own
-    /// tool that it asks for.
-    Step {
-        listed_file: bool,
-        pass: Option<verk::pair::PairWrite>,
-    },
+    /// The step itself, with what the rules of the project are asked again.
+    Step(Box<Question>),
 }
 
 /// What the card of a change of a listed file says.

@@ -135,6 +135,18 @@ impl Place<'_> {
             })
     }
 
+    /// PATH from the top of the checkout, when a rule for files may cover its change: a name inside it that is not
+    /// private, not of git's or an agent's own folder, and not a file that starts programs.
+    pub fn changed(&self, b: &saman::Blocking, path: &str) -> Option<PathBuf> {
+        const OWN: [&str; 4] = [".git", ".claude", ".codex", ".gemini"];
+        let path = self.name(b, path)?;
+        let rel = path.strip_prefix(self.root).ok()?;
+        let own = rel
+            .components()
+            .any(|c| OWN.iter().any(|of| c.as_os_str().eq_ignore_ascii_case(of)));
+        (!own && !starts_programs(rel)).then(|| rel.to_path_buf())
+    }
+
     /// Whether the folder DIR holds a private file at any depth (`.git` aside), or is too large to say.
     pub fn holds_private(&self, b: &saman::Blocking, dir: &Path) -> bool {
         let mut folders = vec![dir.to_path_buf()];

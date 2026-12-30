@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use fylgja::rules::{Checkout, NoRule, Place, Rule, Stored, checkout, judge, read, top_of};
+use fylgja::rules::{
+    Behind, Checkout, NoRule, Place, Reach, Rule, Stored, checkout, judge, read, top_of,
+};
 use norn::store::CoordDb;
 use runstav::wire::Error;
 use stofn::errors::{internal, invalid_at as invalid};
@@ -13,6 +15,7 @@ use vitni::coord::Writer;
 
 use crate::dispatch::Caller;
 
+pub mod behind;
 #[cfg(test)]
 mod tests;
 
@@ -48,6 +51,8 @@ pub struct Part {
     /// The rule that the user can give for it.
     pub proposal: Option<Rule>,
     pub why: Option<NoRule>,
+    /// The files behind it now.
+    pub behind: Vec<Behind>,
 }
 
 /// What a command is to the rules.
@@ -58,10 +63,36 @@ pub struct Reading {
     pub parts: Vec<Part>,
 }
 
+impl Reading {
+    /// The mark of the files behind the command, as the card showed them.
+    pub fn seen(&self) -> String {
+        let parts: Vec<&[Behind]> = self.parts.iter().map(|p| p.behind.as_slice()).collect();
+        behind::seen(&parts)
+    }
+
+    /// The rules that answer the whole command: each part is covered or reads only what the part before it wrote. None
+    /// when one part asks.
+    pub fn answered_by(&self) -> Option<Vec<String>> {
+        if !self.readable || self.parts.is_empty() {
+            return None;
+        }
+        let mut ids: Vec<String> = Vec::new();
+        for part in &self.parts {
+            match &part.covered_by {
+                Some(id) if !ids.contains(id) => ids.push(id.clone()),
+                Some(_) => {}
+                None if part.free => {}
+                None => return None,
+            }
+        }
+        (!ids.is_empty()).then_some(ids)
+    }
+}
+
 async fn blocking<T: Send + 'static>(
     f: impl FnOnce(&saman::Blocking) -> T + Send + 'static,
 ) -> Result<T, Error> {
-    saman::spawn_blocking("einherjar-rules", f)
+    crate::clock::blocking(f)
         .await
         .map_err(|e| internal(format!("the rules of the project: {e}")))
 }
@@ -122,12 +153,12 @@ pub async fn kept(db: &CoordDb, bound: &Bound) -> Result<Vec<Kept>, Error> {
         .collect())
 }
 
-/// COMMAND as the rules see it from BOUND's folder. GIT_OK: the user trusted the folder.
+/// COMMAND as the rules see it from BOUND's folder, for a session of reach REACH. GIT_OK: the user trusted the folder.
 pub fn judge_command(
     b: &saman::Blocking,
     bound: &Bound,
     command: &str,
-    git_ok: bool,
+    (git_ok, reach): (bool, Reach),
     listed: &Listed,
     rules: &[Kept],
 ) -> Reading {
@@ -153,6 +184,7 @@ pub fn judge_command(
                 covered_by: None,
                 proposal: None,
                 why: Some(NoRule::Path),
+                behind: Vec::new(),
             };
             let Some(folder) = &folder else {
                 return said;
@@ -165,11 +197,25 @@ pub fn judge_command(
             };
             match judge(b, &place, part, git_ok) {
                 Ok(judged) => {
-                    said.why = None;
                     said.free = judged.free;
+                    let Some(files) = (match judged.free {
+                        true => Some(Vec::new()),
+                        false => behind::behind(b, &bound.top, folder, &said.words),
+                    }) else {
+                        said.why = Some(NoRule::Behind);
+                        return said;
+                    };
+                    said.why = None;
+                    said.behind = files;
+                    // a rule answers a session with the reach of its yes or less, and only while the files behind
+                    // the command are those that the user saw
                     said.covered_by = rules
                         .iter()
-                        .find(|kept| kept.stored.rule.covers(b, &place, &judged))
+                        .find(|kept| {
+                            kept.stored.reach >= reach
+                                && kept.stored.behind == said.behind
+                                && kept.stored.rule.covers(b, &place, &judged)
+                        })
                         .map(|kept| kept.id.clone());
                     if !said.free && said.covered_by.is_none() {
                         // no history yet: nothing was allowed or denied before
@@ -192,27 +238,62 @@ pub async fn reading(
     db: &CoordDb,
     bound: &Bound,
     command: String,
-    git_ok: bool,
+    as_session: (bool, Reach),
     listed: Listed,
 ) -> Result<Reading, Error> {
     let rules = kept(db, bound).await?;
     let bound = bound.clone();
-    blocking(move |b| judge_command(b, &bound, &command, git_ok, &listed, &rules)).await
+    blocking(move |b| judge_command(b, &bound, &command, as_session, &listed, &rules)).await
+}
+
+/// The rules that answer a change of PATHS (full names) in BOUND, a move with MOVES. None: the change asks.
+pub async fn answers_change(
+    db: &CoordDb,
+    bound: &Bound,
+    (paths, moves): (Vec<String>, bool),
+    reach: Reach,
+    listed: Listed,
+) -> Result<Option<Vec<String>>, Error> {
+    let rules = kept(db, bound).await?;
+    let bound = bound.clone();
+    blocking(move |b| {
+        let refusal = |path: &Path| listed(b, path);
+        let place = Place {
+            root: &bound.top,
+            folder: &bound.top,
+            listed: &refusal,
+        };
+        rules
+            .iter()
+            .find(|kept| {
+                kept.stored.reach >= reach
+                    && kept.stored.rule.covers_change(b, &place, &paths, moves)
+            })
+            .map(|kept| vec![kept.id.clone()])
+    })
+    .await
 }
 
 /// The user's yes to COMMAND in BOUND: the hub derives each rule itself from the parts that ask, never from a text
-/// that a caller sends. ONLY_THIS keeps the exact words.
+/// that a caller sends. ONLY_THIS keeps the exact words. SEEN is the mark of the files that the card showed: a yes to
+/// files that changed since is refused.
 pub async fn add(
     writer: &Writer,
     caller: &Caller,
     bound: &Bound,
     command: String,
-    only_this: bool,
-    git_ok: bool,
+    (only_this, seen): (bool, Option<String>),
+    as_session: (bool, Reach),
     listed: Listed,
 ) -> Result<(), Error> {
-    let reading = reading(&writer.db, bound, command, git_ok, listed).await?;
-    let mut rules: Vec<Rule> = Vec::new();
+    let reading = reading(&writer.db, bound, command, as_session, listed).await?;
+    if seen.is_some_and(|seen| seen != reading.seen()) {
+        return Err(invalid(
+            "seen",
+            "a file that the command runs changed: look at it again",
+        ));
+    }
+    let mut rules: Vec<(Rule, Vec<Behind>)> = Vec::new();
     for part in reading.parts {
         let Some(proposed) = part.proposal else {
             continue;
@@ -222,6 +303,7 @@ pub async fn add(
         } else {
             proposed
         };
+        let rule = (rule, part.behind);
         if !rules.contains(&rule) {
             rules.push(rule);
         }
@@ -232,12 +314,66 @@ pub async fn add(
             "there is nothing to allow: each part runs already or always asks",
         ));
     }
+    keep(writer, caller, bound, as_session.1, rules).await
+}
+
+/// The user's yes to changes of PATH in BOUND: a file, a folder with all in it, or with an empty PATH the whole
+/// project. A file that starts programs gets no rule.
+pub async fn add_files(
+    writer: &Writer,
+    caller: &Caller,
+    bound: &Bound,
+    path: String,
+    reach: Reach,
+    listed: Listed,
+) -> Result<(), Error> {
+    let (top, wanted) = (bound.top.clone(), path);
+    let rule = blocking(move |b| {
+        if wanted.is_empty() {
+            return Some(Rule::Files {
+                at: String::new(),
+                folder: true,
+            });
+        }
+        let refusal = |path: &Path| listed(b, path);
+        let place = Place {
+            root: &top,
+            folder: &top,
+            listed: &refusal,
+        };
+        let at = place.changed(b, &wanted)?;
+        let folder = eitri::fs::is_dir(b, top.join(&at));
+        Some(Rule::Files {
+            at: at.to_str()?.to_owned(),
+            folder,
+        })
+    })
+    .await?;
+    let Some(rule) = rule else {
+        return Err(invalid(
+            "files",
+            "no rule for this path: it leaves the project, is private, or starts programs",
+        ));
+    };
+    keep(writer, caller, bound, reach, vec![(rule, Vec::new())]).await
+}
+
+/// RULES written as grants of BOUND's project, through the user's one writer.
+async fn keep(
+    writer: &Writer,
+    caller: &Caller,
+    bound: &Bound,
+    reach: Reach,
+    rules: Vec<(Rule, Vec<Behind>)>,
+) -> Result<(), Error> {
     let (project, at) = (bound.project, crate::wake::now());
     let mut stored = Vec::new();
-    for rule in rules {
+    for (rule, behind) in rules {
         let title = rule.title();
         let data = serde_json::to_value(Stored {
             rule,
+            reach,
+            behind,
             checkout: bound.checkout.clone(),
             at,
         })

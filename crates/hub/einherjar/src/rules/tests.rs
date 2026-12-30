@@ -98,8 +98,8 @@ async fn yes(w: &World, folder: &Path, command: &str) {
         &crate::runner::user(),
         &here,
         command.into(),
-        false,
-        true,
+        (false, None),
+        (true, Reach::Reads),
         listed(),
     )
     .await
@@ -109,7 +109,7 @@ async fn yes(w: &World, folder: &Path, command: &str) {
 /// Whether a rule covers COMMAND in FOLDER.
 async fn covered(db: &CoordDb, folder: &Path, command: &str) -> bool {
     let here = at(db, folder).await;
-    let said = reading(db, &here, command.into(), true, listed())
+    let said = reading(db, &here, command.into(), (true, Reach::Reads), listed())
         .await
         .unwrap();
     !said.parts.is_empty()
@@ -117,6 +117,258 @@ async fn covered(db: &CoordDb, folder: &Path, command: &str) -> bool {
             .parts
             .iter()
             .all(|part| part.free || part.covered_by.is_some())
+}
+
+async fn put(path: &Path, text: &str) {
+    if let Some(folder) = path.parent() {
+        eitri::fs::create_dir_all_async(folder).await.unwrap();
+    }
+    eitri::fs::write_async(path, text).await.unwrap();
+}
+
+/// The rules that answer a change of the files NAMES of the checkout FOLDER.
+async fn changes(db: &CoordDb, folder: &Path, names: &[&str], moves: bool) -> bool {
+    let here = at(db, folder).await;
+    let paths = names
+        .iter()
+        .map(|n| folder.join(n).display().to_string())
+        .collect();
+    answers_change(db, &here, (paths, moves), Reach::Reads, listed())
+        .await
+        .unwrap()
+        .is_some()
+}
+
+async fn allow_files(w: &World, path: &str) -> Result<(), Error> {
+    let here = at(&w.writer.db, &w.alpha).await;
+    add_files(
+        &w.writer,
+        &crate::runner::user(),
+        &here,
+        path.into(),
+        Reach::Reads,
+        listed(),
+    )
+    .await
+}
+
+#[test]
+fn a_removed_rule_asks_at_once() {
+    saman::block_on_current(async {
+        let w = world().await;
+        yes(&w, &w.alpha, "cargo test").await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        let rules = kept(&w.writer.db, &here).await.unwrap();
+        let id = rules[0].id.clone();
+        assert!(remove(&w.writer, &crate::runner::user(), id).await.unwrap());
+        assert!(!covered(&w.writer.db, &w.alpha, "cargo test").await);
+    });
+}
+
+#[test]
+fn a_changed_makefile_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let makefile = w.alpha.join("Makefile");
+        put(&makefile, "test:\n\ttrue\n").await;
+        yes(&w, &w.alpha, "make test").await;
+        assert!(covered(&w.writer.db, &w.alpha, "make test").await);
+        put(&makefile, "test:\n\tfalse\n").await;
+        assert!(!covered(&w.writer.db, &w.alpha, "make test").await);
+    });
+}
+
+#[test]
+fn a_new_gnumakefile_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        put(&w.alpha.join("Makefile"), "test:\n\ttrue\n").await;
+        yes(&w, &w.alpha, "make test").await;
+        put(&w.alpha.join("GNUmakefile"), "test:\n\tfalse\n").await;
+        assert!(!covered(&w.writer.db, &w.alpha, "make test").await);
+    });
+}
+
+#[test]
+fn a_make_file_with_an_include_gets_no_rule() {
+    saman::block_on_current(async {
+        let w = world().await;
+        put(&w.alpha.join("Makefile"), "include more.mk\ntest:\n").await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        let said = reading(
+            &w.writer.db,
+            &here,
+            "make test".into(),
+            (true, Reach::Reads),
+            listed(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(said.parts[0].why, Some(NoRule::Behind));
+        assert!(said.parts[0].proposal.is_none());
+    });
+}
+
+#[test]
+fn a_changed_pretest_or_npmrc_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let package = w.alpha.join("package.json");
+        put(&package, r#"{"scripts":{"test":"jest"}}"#).await;
+        yes(&w, &w.alpha, "npm test").await;
+        assert!(covered(&w.writer.db, &w.alpha, "npm test").await);
+        put(&package, r#"{"scripts":{"pretest":"x","test":"jest"}}"#).await;
+        assert!(!covered(&w.writer.db, &w.alpha, "npm test").await);
+        put(&package, r#"{"scripts":{"test":"jest"}}"#).await;
+        put(&w.alpha.join(".npmrc"), "script-shell=./sh\n").await;
+        assert!(!covered(&w.writer.db, &w.alpha, "npm test").await);
+    });
+}
+
+#[test]
+fn a_changed_script_behind_an_interpreter_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let script = w.alpha.join("tools/gen.py");
+        put(&script, "print(1)\n").await;
+        yes(&w, &w.alpha, "python3 tools/gen.py").await;
+        assert!(covered(&w.writer.db, &w.alpha, "python3 tools/gen.py").await);
+        put(&script, "print(2)\n").await;
+        assert!(!covered(&w.writer.db, &w.alpha, "python3 tools/gen.py").await);
+    });
+}
+
+#[test]
+fn a_file_that_changes_under_the_card_makes_a_new_card() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let makefile = w.alpha.join("Makefile");
+        put(&makefile, "test:\n\ttrue\n").await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        let as_session = (true, Reach::Reads);
+        let card = reading(
+            &w.writer.db,
+            &here,
+            "make test".into(),
+            as_session,
+            listed(),
+        )
+        .await
+        .unwrap()
+        .seen();
+        put(&makefile, "test:\n\tfalse\n").await;
+        let refused = add(
+            &w.writer,
+            &crate::runner::user(),
+            &here,
+            "make test".into(),
+            (false, Some(card)),
+            as_session,
+            listed(),
+        )
+        .await;
+        assert!(refused.is_err());
+        assert!(!covered(&w.writer.db, &w.alpha, "make test").await);
+    });
+}
+
+#[test]
+fn a_nested_repository_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        yes(&w, &w.alpha, "cargo test").await;
+        yes(&w, &w.alpha, "git status").await;
+        let inner = w.alpha.join("inner");
+        eitri::fs::create_dir_all_async(&inner).await.unwrap();
+        git(&inner, &["init", "-q"]).await;
+        assert!(!covered(&w.writer.db, &w.alpha, "cd inner && cargo test").await);
+        assert!(!covered(&w.writer.db, &w.alpha, "cd inner && git status").await);
+    });
+}
+
+#[test]
+fn a_session_with_more_reach_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        yes(&w, &w.alpha, "cargo test").await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        let said = reading(
+            &w.writer.db,
+            &here,
+            "cargo test".into(),
+            (true, Reach::Writes),
+            listed(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(said.answered_by(), None);
+    });
+}
+
+#[test]
+fn the_strictest_part_decides() {
+    saman::block_on_current(async {
+        let w = world().await;
+        yes(&w, &w.alpha, "cargo test").await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        for (command, answered) in [
+            ("cargo test 2>&1 | tail -20", true),
+            ("cargo test && git push", false),
+            ("cargo test && cargo run", false),
+            ("cargo test $(cat x)", false),
+        ] {
+            let said = reading(
+                &w.writer.db,
+                &here,
+                command.into(),
+                (true, Reach::Reads),
+                listed(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(said.answered_by().is_some(), answered, "{command}");
+        }
+    });
+}
+
+#[test]
+fn a_file_rule_never_covers_a_file_that_starts_programs() {
+    saman::block_on_current(async {
+        let w = world().await;
+        put(&w.alpha.join("src/a.rs"), "a").await;
+        put(&w.alpha.join("Makefile"), "a:\n").await;
+        assert!(allow_files(&w, "Makefile").await.is_err());
+        allow_files(&w, "").await.unwrap();
+        let db = &w.writer.db;
+        assert!(changes(db, &w.alpha, &["src/a.rs"], false).await);
+        assert!(changes(db, &w.alpha, &["src/new.rs"], false).await);
+        for name in [
+            "Makefile",
+            "build.rs",
+            ".github/x.yml",
+            ".claude/settings.json",
+            ".git/config",
+            "run.sh",
+            "../out.rs",
+        ] {
+            assert!(!changes(db, &w.alpha, &[name], false).await, "{name}");
+        }
+        assert!(!changes(db, &w.alpha, &["src/a.rs", "Makefile"], false).await);
+    });
+}
+
+#[test]
+fn a_move_with_one_path_asks() {
+    saman::block_on_current(async {
+        let w = world().await;
+        put(&w.alpha.join("src/a.rs"), "a").await;
+        allow_files(&w, "src").await.unwrap();
+        let db = &w.writer.db;
+        assert!(changes(db, &w.alpha, &["src/a.rs", "src/b.rs"], true).await);
+        assert!(!changes(db, &w.alpha, &["src/a.rs"], true).await);
+        assert!(!changes(db, &w.alpha, &["src/a.rs", "b.rs"], true).await);
+        assert!(!changes(db, &w.alpha, &[], false).await);
+    });
 }
 
 #[test]

@@ -211,6 +211,14 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn private_list<'a>(&'a self) -> Boxed<'a, Result<einherjar::rules::Listed, Error>> {
+        Box::pin(async move {
+            let list = self.search.deny_list().await?;
+            let listed: einherjar::rules::Listed =
+                Arc::new(move |b: &saman::Blocking, path: &Path| list.refusal(b, path));
+            Ok(listed)
+        })
+    }
     fn why_private<'a>(&'a self, path: PathBuf) -> Boxed<'a, villa::Result<Option<String>>> {
         Box::pin(async move {
             let listed = self

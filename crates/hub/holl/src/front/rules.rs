@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use einherjar::rules::{Bound, Kept, Listed, Reading};
-use fylgja::rules::{NoRule, Rule};
+use fylgja::rules::{NoRule, Reach, Rule};
 use runstav::methods::agents::{
     ById, ProjectRule, RuleAdd, RuleCommand, RuleFolder, RuleList, RulePart, RuleReading,
     TrustFolder, TrustedFolders,
@@ -37,13 +37,16 @@ fn why(why: NoRule) -> &'static str {
         NoRule::Flag => "a flag or a word of it is not plain",
         NoRule::Path => "a path leaves the checkout or names a private file",
         NoRule::Untrusted => "git in a folder that you did not trust",
+        NoRule::Behind => "a file that says what it does cannot be followed",
     }
 }
 
 fn said(reading: Reading) -> RuleReading {
     let readable = reading.readable && reading.parts.len() <= MOST;
+    let seen = reading.seen();
     RuleReading {
         readable,
+        seen,
         parts: reading
             .parts
             .into_iter()
@@ -136,7 +139,8 @@ impl Front {
     pub(crate) async fn rules_read(&self, p: RuleCommand) -> Result<RuleReading, Error> {
         let bound = self.rules_bound(p.folder.as_str()).await?;
         let (git_ok, listed) = self.rules_facts(&bound).await?;
-        einherjar::rules::reading(&self.writer.db, &bound, p.command.0, git_ok, listed)
+        let as_session = (git_ok, Reach::Reads);
+        einherjar::rules::reading(&self.writer.db, &bound, p.command.0, as_session, listed)
             .await
             .map(said)
     }
@@ -145,16 +149,35 @@ impl Front {
     pub(crate) async fn rules_add(&self, c: &Caller, p: RuleAdd) -> Result<RuleList, Error> {
         let bound = self.rules_bound(p.folder.as_str()).await?;
         let (git_ok, listed) = self.rules_facts(&bound).await?;
-        einherjar::rules::add(
-            &self.writer,
-            c,
-            &bound,
-            p.command.0,
-            p.only_this,
-            git_ok,
-            listed,
-        )
-        .await?;
+        // the card of a chat: it reads the project. A wider reach is the card's to show (step 4).
+        let reach = if p.writes {
+            Reach::Writes
+        } else {
+            Reach::Reads
+        };
+        match (p.command, p.files) {
+            (Some(command), None) => {
+                let yes = (p.only_this, p.seen.map(|seen| seen.0));
+                einherjar::rules::add(
+                    &self.writer,
+                    c,
+                    &bound,
+                    command.0,
+                    yes,
+                    (git_ok, reach),
+                    listed,
+                )
+                .await?;
+            }
+            (None, Some(path)) => {
+                einherjar::rules::add_files(&self.writer, c, &bound, path.0, reach, listed).await?;
+            }
+            _ => return Err(invalid("command", "give a command or a path, one of them")),
+        }
+        // the questions that wait go through the whole order again
+        for session in einherjar::host::Host::agent_hub(self).live_sessions() {
+            session.answer_held_by_rules().await;
+        }
         Ok(listed_rules(
             einherjar::rules::kept(&self.writer.db, &bound).await?,
         ))

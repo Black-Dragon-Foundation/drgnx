@@ -587,7 +587,7 @@ fn two_paths_outside_in_git_diff_ask() {
     saman::entry(|b| {
         let c = checkout(b);
         assert_eq!(
-            why(b, &c, "git diff /etc/passwd /etc/hosts"),
+            why(b, &c, "git diff /etc/hostname /etc/hosts"),
             Some(NoRule::Path)
         );
     })

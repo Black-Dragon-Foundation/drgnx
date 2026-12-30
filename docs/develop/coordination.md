@@ -1147,7 +1147,24 @@ ASCII; words in quotes with nothing special inside (in quotes, a character that 
 `NO_COLOR` in front. All other text is not readable. A `*` is read only in a word for a file, with a name or a folder
 in front, of a program whose words are files.
 
-## Rules of a project (`fylgja::rules`)
+## Rules of a project
+
+**At a request** (`einherjar/src/session/ruled.rs`). A rule answers only when the matrix would ask. In front of it
+stay: a Never, the hooks and the push gate, the list that always asks, a row that must always ask, a request with no
+lasting yes, and a session with no sandbox. The hub checks the rules again just before the answer goes to the agent. A
+card that waits goes through the same order when the user adds a rule; a card that another request waits on stays.
+
+- A command is read from the raw input of the call. An unknown key, a key that asks for more rights, and a command
+  that is not a text ask.
+- The folder is the one that the agent reports. Else it is the folder of the session; after a command that entered a
+  folder or that drgnx could not read, only a command that begins with `cd` to a full path gets a rule.
+- A rule keeps its reach (a chat reads the project; a worker writes its own copy) and answers a session with the same
+  reach or less.
+- A rule keeps the hash of the file behind the command (the make files; the npm entries and `.npmrc`; a script or a
+  program of the project). A changed file asks. A make file with an `include` gets no rule.
+- A rule for files covers the changes of a file, a folder or the project, with both paths of a move. It never covers
+  a file that starts programs, a private file, `.git` or the folders of an agent.
+- A step that a rule allowed says `rules` and holds the ids of the rules. (`fylgja::rules`)
 
 A rule allows a kind of step that the user can read in one line. It is not a text pattern: it has fixed words and
 holes with a type, and there is no `*`.

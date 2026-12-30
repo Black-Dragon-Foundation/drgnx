@@ -17,11 +17,33 @@ pub struct Checkout {
     pub ino: u64,
 }
 
+/// What a session can change with no question, weakest first: the reach that the user saw at the yes. A session with no
+/// sandbox has none, and no rule answers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reach {
+    /// The project is read-only to it: it writes only a folder of its own.
+    Reads,
+    /// It writes its own copy of the project.
+    Writes,
+}
+
+/// A file that says what a command does, and its hash at the yes; no hash: it was not there.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Behind {
+    /// From the top of the work tree.
+    pub path: String,
+    pub hash: Option<String>,
+}
+
 /// A rule of a project and the checkout where the user said yes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stored {
     pub rule: Rule,
+    pub reach: Reach,
+    pub behind: Vec<Behind>,
     pub checkout: Checkout,
     /// When the user said yes, in seconds since the epoch.
     pub at: f64,

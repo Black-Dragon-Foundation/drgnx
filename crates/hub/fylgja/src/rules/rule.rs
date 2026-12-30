@@ -30,6 +30,8 @@ pub enum Rule {
     File { words: Vec<String>, at: usize },
     /// A kind of command of the table.
     Plain { forms: Vec<Form> },
+    /// Changes of the file AT, or with FOLDER of all in it (AT empty: the whole project). It covers no command.
+    Files { at: String, folder: bool },
 }
 
 /// Why a part of a command can have no rule of a project.
@@ -43,6 +45,8 @@ pub enum NoRule {
     Path,
     /// Git in a folder that the user did not trust.
     Untrusted,
+    /// A file that says what it does cannot be followed.
+    Behind,
 }
 
 /// A part of a command that may have a rule.
@@ -187,7 +191,33 @@ impl Rule {
                         && call.values.iter().all(|(k, _)| form.values.contains(k))
                 })
             }),
+            Rule::Files { .. } => false,
         }
+    }
+
+    /// Whether this rule covers a change of PATHS. A move (MOVES) names both of its ends; a change that names no path
+    /// is never covered, and neither is a file that starts programs.
+    pub fn covers_change(
+        &self,
+        b: &saman::Blocking,
+        place: &Place,
+        paths: &[String],
+        moves: bool,
+    ) -> bool {
+        let Rule::Files { at, folder } = self else {
+            return false;
+        };
+        !paths.is_empty()
+            && !(moves && paths.len() < 2)
+            && paths.iter().all(|path| {
+                place.changed(b, path).is_some_and(|rel| {
+                    if *folder {
+                        at.is_empty() || rel.starts_with(at)
+                    } else {
+                        rel == std::path::Path::new(at)
+                    }
+                })
+            })
     }
 
     /// The rule in one line.
@@ -204,6 +234,11 @@ impl Rule {
             Rule::Plain { forms } => match forms.as_slice() {
                 [one] => one.words.join(" "),
                 _ => "read git".into(),
+            },
+            Rule::Files { at, folder } => match (at.as_str(), folder) {
+                ("", _) => "change files of the project".into(),
+                (at, true) => format!("change files in {at}/"),
+                (at, false) => format!("change {at}"),
             },
         }
     }

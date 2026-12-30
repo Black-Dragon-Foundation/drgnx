@@ -555,6 +555,9 @@ impl State {
         );
         rest.insert("answer".into(), json!(answer));
         rest.insert("by".into(), json!(by));
+        if !p.rules.is_empty() {
+            rest.insert("rules".into(), json!(p.rules));
+        }
         // the places that the question is about: what keeps a private title out of the file
         if let Some(places) = p.public.tool.as_ref().and_then(|t| t.get("locations")) {
             rest.insert("locations".into(), places.clone());
@@ -564,11 +567,23 @@ impl State {
 
     /// A grant of this chat allowed the request for TOOL: the line under its step says so.
     pub(super) fn note_granted(&mut self, tool: Option<&Value>) {
+        self.note_allowed(tool, "chat", &[]);
+    }
+
+    /// The rules RULES of the project allowed the request for TOOL: the line under its step names them.
+    pub(super) fn note_ruled(&mut self, tool: Option<&Value>, rules: &[String]) {
+        self.note_allowed(tool, "rules", rules);
+    }
+
+    fn note_allowed(&mut self, tool: Option<&Value>, by: &str, rules: &[String]) {
         let mut rest = Map::new();
         let title = tool.and_then(|t| t.get("title")).and_then(Value::as_str);
         rest.insert("title".into(), json!(title.unwrap_or_default()));
         rest.insert("answer".into(), json!("allowed once"));
-        rest.insert("by".into(), json!("chat"));
+        rest.insert("by".into(), json!(by));
+        if !rules.is_empty() {
+            rest.insert("rules".into(), json!(rules));
+        }
         if let Some(places) = tool.and_then(|t| t.get("locations")) {
             rest.insert("locations".into(), places.clone());
         }

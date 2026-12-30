@@ -525,9 +525,20 @@ pub struct RuleCommand {
 #[serde(deny_unknown_fields)]
 pub struct RuleAdd {
     pub folder: AbsPath,
-    pub command: Bounded<String, 32768>,
+    /// The command that the rule answers; or `files`.
+    #[serde(default)]
+    pub command: Option<Bounded<String, 32768>>,
+    /// A file or a folder whose changes the rule answers, empty for the whole project; or `command`.
+    #[serde(default)]
+    pub files: Option<Bounded<String, 4096>>,
     #[serde(default)]
     pub only_this: bool,
+    /// The rule also answers an agent that writes its own copy of the project.
+    #[serde(default)]
+    pub writes: bool,
+    /// [`RuleReading::seen`] as the card showed it: a yes to files that changed since is refused.
+    #[serde(default)]
+    pub seen: Option<Bounded<String, 64>>,
 }
 
 /// `agents/rules/list`: the rules of the checkout that FOLDER is in.
@@ -563,6 +574,8 @@ pub struct RuleReading {
     /// Whether drgnx reads the text; false: it always asks.
     pub readable: bool,
     pub parts: Vec<RulePart>,
+    /// A mark of the files behind the command now.
+    pub seen: String,
 }
 
 /// A rule of a project.

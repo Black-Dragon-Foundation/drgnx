@@ -16,7 +16,7 @@ pub use asks::always_asks;
 pub use path::{Place, starts_programs};
 pub use read::{PLAIN_VARIABLES, Part, Reading, Word, read};
 pub use rule::{Form, Judged, NoRule, Rule, judge};
-pub use stored::{Checkout, Stored, checkout, top_of};
+pub use stored::{Behind, Checkout, Reach, Stored, checkout, top_of};
 pub use table::Kind;
 
 use table::Looked;
