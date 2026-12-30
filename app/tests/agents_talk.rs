@@ -340,9 +340,8 @@ fn the_menu_of_a_tab_is_about_its_agent(b) {
     t.press(1, "agent.focus");
     t.key(named(Named::End));
     t.turn();
-    // the tab comes before the panel, whose list has the button of its own
-    t.click(1, "ellipsis");
-    t.turn();
+    let tab = t.app.intent(1, |d, w| Ok(d.active_tab(w))).unwrap().expect("the tab");
+    t.more(&format!("agents-talk-more:tab-{}", tab.0));
     let of_tab = t.menu();
     assert!(of_tab.iter().any(|r| r == "Take over"), "{of_tab:?}");
     assert!(!of_tab.iter().any(|r| r == "Read the conversation"), "{of_tab:?}");

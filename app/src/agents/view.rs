@@ -561,7 +561,7 @@ impl App {
         let Some(mut v) = self.team.views.remove(&os) else {
             return;
         };
-        self.write_agent_lists(os, &mut v, Vec::new(), None);
+        self.write_agent_lists(&mut v, Vec::new(), None);
         let core = v.core;
         self.engine.write(tafl::Origin::Model, |w| {
             core.page.update(w, |m| *m = blank_page());

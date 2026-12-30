@@ -956,14 +956,15 @@ impl App {
         }
     }
 
-    /// The conversation that is selected in the page of window OS, whose list has the keys, and the block of its row.
+    /// The conversation that is selected in the page of window OS, whose list or search has the keys, and the block of its
+    /// row: the arrows move the selection from both.
     pub(crate) fn kept_with_keys(&mut self, os: u64) -> Option<(String, Option<BlockId>)> {
         let docs = self.docs.docs();
-        // the search has the same tag, and the menu of a field
-        let mine = |b: &BlockId| docs.tag(*b) == Some(&group(os)) && docs.kind(*b) != Some("input");
-        let list = docs.focused(os).filter(mine)?;
-        let it = docs.selected_item(&mut self.engine, os, &group(os))?;
-        let row = docs.item_block(list, it.key());
+        let tag = group(os);
+        docs.focused(os).filter(|b| docs.tag(*b) == Some(&tag))?;
+        let it = docs.selected_item(&mut self.engine, os, &tag)?;
+        let mut lists = docs.tagged(os, &tag).into_iter();
+        let row = lists.find_map(|list| docs.item_block(list, it.key()));
         Some((self.kept_at(os, it)?, row))
     }
 
@@ -972,10 +973,8 @@ impl App {
     pub(crate) fn kept_acts(&self, os: u64, session: &str) -> Vec<(&'static str, &'static str)> {
         let read = self.team.chats.past_in(os).map(|p| &p.kept);
         let read = read.filter(|k| self.agents_shown(os) && k.saved.session() == session);
-        let mut out = Vec::new();
-        if read.is_none() {
-            out.push(("agent.open-earlier", "Open"));
-        }
+        let open = read.is_none().then_some(("agent.open-earlier", "Open"));
+        let mut out = Vec::from_iter(open);
         let Some(kept) = read.or_else(|| self.kept_line(os, session).map(|(kept, _)| kept)) else {
             return Vec::new();
         };

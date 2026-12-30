@@ -158,7 +158,8 @@ impl Home {
         app
     }
 
-    /// An editor that was started with the project `one` and shows its files NAMES in tabs. The last one has the keys.
+    /// An editor that was started with the project `one` and shows its files NAMES in tabs. The last one has the keys. The
+    /// agents are read, so what it keeps and what it shows are final.
     fn with(&self, b: &saman::Blocking, rt: &saman::Executor, names: &[&str]) -> App {
         let mut app = self.app(b, rt);
         self.begin(b, &mut app, Some(&self.root("one")));
@@ -166,6 +167,7 @@ impl Home {
         for name in names {
             shows(b, rt, &mut app, &self.file("one", name));
         }
+        until(b, rt, &mut app, |app| there(app, "agents"));
         let text = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(text, 0));
         app
@@ -372,6 +374,8 @@ run!(the_first_picture_of_a_text_is_at_its_place, |b, rt, at| {
     goto(&mut app, b, 5_000);
     let rows = app.window_rows(1);
     assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
+    // the message field of the Agents panel is there now, and is no row of the file
+    assert!(rows.iter().all(|r| r.starts_with("line ")), "{rows:?}");
     killed(b, app);
     let gate = eitri::fs::disk::slow(&file);
     let mut app = at.open(b, &rt);
@@ -1059,6 +1063,47 @@ run!(a_conversation_comes_back_at_its_place, |b, rt, at| {
     });
     assert_eq!(notices(&app).len(), 0, "{:?}", notices(&app));
     drop(app);
+});
+
+// Proves: the tab of a conversation that is hidden behind a file has the name of its agent when the agents are read, and then
+// what the agent does. No word of it goes into the places.
+run!(a_hidden_conversation_has_its_agents_name, |b, rt, at| {
+    let mut app = at.with(b, &rt, &["a.txt"]);
+    let file = at.file("one", "a.txt");
+    let text = views(&mut app)[0];
+    let strip = |app: &mut App, title: &str| {
+        let (from, to) = (text.x.0, text.x.0 + text.w.0);
+        let over = |r: &mynd::LpRect| r.y.0 < text.y.0 && r.x.0 >= from && r.x.0 < to;
+        let all = app.window_boxes(1);
+        all.iter().any(|x| x.text == title && over(&x.rect))
+    };
+    command(&mut app, b, "agent.focus");
+    command(&mut app, b, "agent.open-tab");
+    until(b, &rt, &mut app, |app| says(app, 1, "line 100"));
+    let names = ["Claude", "Gemini"];
+    let name = names.into_iter().find(|n| strip(&mut app, n));
+    let name = name.expect("the name of the agent");
+    shows(b, &rt, &mut app, &file);
+    ends(b, app);
+    let mut app = at.open(b, &rt);
+    assert!(strip(&mut app, "Conversation"), "no agent is read yet");
+    until(b, &rt, &mut app, |app| strip(app, name));
+    ready(b, &rt, &mut app, &file);
+    assert!(!app.window_rows(1).is_empty(), "the file is over it");
+    // it does something else now
+    let task = format!("look for {SECRET}");
+    let rows = [
+        agent("one", "Claude", &json!({"since": 10.0, "task": task})),
+        agent("three", "Gemini", &json!({"since": 20.0, "task": task})),
+    ];
+    let rows = json!({"instance": "i1", "version": 2, "rows": rows, "others": []});
+    at.stub.answer("agents/rows", rows);
+    let ids = json!({"kind": "agents", "ids": ["one", "three"]});
+    at.stub.push(&json!({"event": "bus/change", "data": {
+        "store": "agents", "instance_id": "i1", "version": 2, "delta": ids}}));
+    until(b, &rt, &mut app, |app| strip(app, &task));
+    ends(b, app);
+    assert!(files_with(b, &at.places(), SECRET).is_empty());
 });
 
 run!(

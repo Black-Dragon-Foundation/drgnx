@@ -282,6 +282,15 @@ impl<'b> Bench<'b> {
         assert_eq!(self.menu(), Vec::<String>::new());
     }
 
+    /// The user clicks the button with three dots whose tag is TAG in window 1.
+    pub fn more(&mut self, tag: &str) {
+        let r = self.app.place_of(1, tag);
+        let r = r.unwrap_or_else(|| panic!("no button {tag}"));
+        let at = (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+        common::click(&mut self.app, self.b, 1, at);
+        self.turn();
+    }
+
     /// The user clicks what says WORDS in the panel of window OS.
     pub fn click(&mut self, os: u64, words: &str) {
         let at = place(&self.app, os, words);

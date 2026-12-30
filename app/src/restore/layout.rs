@@ -111,7 +111,7 @@ fn snap_of(t: &Tab, root: Option<&Path>) -> Option<SnapTab> {
     let title = match (&t.title, &r) {
         (Some(title), _) => title.clone(),
         (None, Ref::File { .. }) => name_of(&path_in(t, root)?),
-        // its agent's task or name comes with its first picture
+        // its agent's task or name comes when the agents are read, also while the tab is hidden
         (None, Ref::Session { .. }) => "Conversation".to_owned(),
         (None, Ref::Buffer { name, .. }) => name.clone(),
         (None, _) => t.kind.clone(),

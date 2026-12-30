@@ -43,6 +43,9 @@ use crate::models::Keep;
 /// The bytes of an output that are read at a time.
 const OUTPUT: u64 = 64 << 10;
 
+/// The icon of a tab of a conversation.
+const ICON: &str = "bot";
+
 /// The room that the line of earlier text takes: its gap and its height.
 const EARLY_HIGH: f32 = 32.0;
 
@@ -170,8 +173,6 @@ pub(super) struct Chat {
     info: Info,
     info_of: Option<(String, u64, bool)>,
     pub drawn: TalkPage,
-    /// The title that a tab has.
-    title: String,
 }
 
 /// The conversations of all windows, and what they share.
@@ -317,7 +318,6 @@ impl Chat {
             info: Info::default(),
             info_of: None,
             drawn: blank_page(),
-            title: String::new(),
         }
     }
 
@@ -614,7 +614,6 @@ impl App {
         self.end_drafts();
         let places: Vec<Place> = self.team.chats.all.keys().copied().collect();
         let mut other = Vec::new();
-        let mut titles = Vec::new();
         for place in places {
             let Some(mut c) = self.team.chats.all.remove(&place) else {
                 continue;
@@ -622,29 +621,56 @@ impl App {
             if self.sync_chat(place, &mut c) {
                 other.push(c.os);
             }
-            let title = c.title_now();
-            if let Place::Tab(tab) = place
-                && !title.is_empty()
-                && title != c.title
-            {
-                c.title.clone_from(&title);
-                titles.push((c.os, tab, title));
-            }
             self.team.chats.all.insert(place, c);
         }
-        for (os, tab, title) in titles {
+        self.name_talks();
+        self.tell_focus();
+        other
+    }
+
+    /// Each tab of a conversation has the title of its agent, also a tab that does not show.
+    fn name_talks(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let tabs = snap.parts().tabs.values().filter_map(|t| {
+            let Ref::Session { id } = &t.r else {
+                return None;
+            };
+            let title = self.talk_title(t.id, id);
+            let title = title.unwrap_or_else(|| t.title.clone());
+            (title != t.title || t.icon != ICON).then_some((t.id, title))
+        });
+        let tabs: Vec<(TabId, String)> = tabs.collect();
+        // a title belongs to the tab, not to its window
+        let Some(os) = self.wins.keys().next().copied() else {
+            return;
+        };
+        for (tab, title) in tabs {
             let fields = TabFields {
                 title: Some(title),
-                icon: Some("bot".to_owned()),
+                icon: Some(ICON.to_owned()),
                 ..TabFields::default()
             };
-            let named = self.intent(os, |d, _| d.update_tab(TabId(tab), fields).map(|_| ()));
+            let named = self.intent(os, |d, _| d.update_tab(tab, fields).map(|_| ()));
             if let Err(why) = named {
                 tracing::debug!("the tab of a conversation has no name: {why}");
             }
         }
-        self.tell_focus();
-        other
+    }
+
+    /// The title of the conversation of SESSION in tab TAB: what its agent does, else the agent's name. None: the agent is not
+    /// known, and the tab does not show.
+    fn talk_title(&self, tab: TabId, session: &str) -> Option<String> {
+        if let Some(row) = self.team.feed.as_ref().and_then(|f| f.row(session)) {
+            let task = rows::plain(row.task.as_deref().unwrap_or_default());
+            return Some(if task.is_empty() {
+                row.name.clone()
+            } else {
+                task
+            });
+        }
+        let chat = self.team.chats.get(Place::Tab(tab.0));
+        let name = &chat.filter(|c| c.shown)?.drawn.who.0.name;
+        (!name.is_empty()).then(|| name.clone())
     }
 
     /// The hub knows which view of a conversation has the keys: an agent's first call to the editor goes to its window.
@@ -1763,17 +1789,6 @@ impl Chat {
         a.asked = false;
         self.opened.insert(block, within.clone());
         self.opened_rev += 1;
-    }
-
-    /// The title that a tab of it has.
-    fn title_now(&self) -> String {
-        let who = &self.drawn.who.0;
-        let title = if who.task.is_empty() {
-            &who.name
-        } else {
-            &who.task
-        };
-        title.clone()
     }
 }
 

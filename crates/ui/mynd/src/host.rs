@@ -671,11 +671,16 @@ impl Documents {
     }
 
     /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there. The empty line
-    /// after a view's last newline is left out.
+    /// after a view's last newline is left out, and so is a view of words, which is a field and no code.
     pub fn rows_under(&self, b: BlockId) -> Vec<String> {
+        let is_field = |b: BlockId| {
+            let kind = self.tree.get(b).map(|n| &n.kind);
+            matches!(kind, Some(Kind::View(v)) if v.gutter == crate::view::Gutter::Words)
+        };
         self.tree
             .subtree(b)
             .into_iter()
+            .filter(|x| !is_field(*x))
             .filter_map(|x| self.text.drawn.get(&x))
             .flat_map(|d| &d.rows[..d.rows.len() - usize::from(d.tail)])
             .map(|row| row.1.clone())

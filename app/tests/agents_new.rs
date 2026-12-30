@@ -396,9 +396,7 @@ fn the_keys_open_the_menu_of_an_earlier_conversation(b) {
     t.says("No agent is running");
     shelf(&mut t, &[saved("s1", "the lease page", 2)], &[]);
     t.turn();
-    // from the search, which has the menu of a field, to the list
-    t.key(named(Named::Down));
-    t.turn();
+    // the search has the keys, and the arrows and the menu are for the list
     for key in [named(Named::Menu), KeyEvent { shift: true, ..named(Named::F(10)) }] {
         t.key(key);
         t.turn();
@@ -406,8 +404,7 @@ fn the_keys_open_the_menu_of_an_earlier_conversation(b) {
         t.key(named(Named::Escape));
         t.turn();
     }
-    t.click(1, "ellipsis");
-    t.turn();
+    t.more("agents-earlier-more:1");
     assert_eq!(t.menu(), ["Delete all\u{2026}", ALL]);
     t.key(named(Named::Escape));
     t.click(1, "the lease page");
@@ -489,8 +486,7 @@ fn the_head_of_the_list_leads_to_both_and_esc_goes_back(b) {
     t.turn();
     t.key(named(Named::Escape));
     t.says("1 running");
-    t.click(1, "ellipsis");
-    t.turn();
+    t.more("agents-more:1");
     assert_eq!(t.menu(), ["Earlier conversations", ALL]);
     t.key(named(Named::Enter));
     t.says("No earlier conversation");
