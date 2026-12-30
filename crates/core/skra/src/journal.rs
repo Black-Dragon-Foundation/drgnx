@@ -948,7 +948,12 @@ impl Journal {
         if keep == Keep::NotKnown {
             return Ok(false);
         }
-        if self.is_settled() {
+        let done = {
+            let cur = saman::lock(&self.cur);
+            // a journal that kept the text of a normal file still has it: a file that is private now keeps nothing
+            cur.settled && (keep == Keep::Text || cur.owed.is_some())
+        };
+        if done {
             return Ok(true);
         }
         let history = crate::history::of_journals(self.root());

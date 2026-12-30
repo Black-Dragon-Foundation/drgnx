@@ -1138,6 +1138,13 @@ impl App {
             .ok()?
     }
 
+    /// [`App::after_save`], also when the journal kept already what a normal file keeps.
+    pub(crate) fn saved_text(&self, path: &Path) -> Option<skjal::AfterSave> {
+        let docs = self.docs.docs();
+        docs.text_doc(self.text_at(path)?, skjal::Document::saved_text)
+            .ok()?
+    }
+
     /// Whether the table has the file PATH: its text, or a read of it.
     pub(crate) fn holds_file(&self, path: &Path) -> bool {
         self.panes.files.contains_key(path)

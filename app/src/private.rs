@@ -5,6 +5,8 @@
 //! text is the file's again with no save, when a file closes, and once for the journals of a start. Its word is used once and
 //! never kept for what the disk may have, because the lists change ([`crate::clipboard::copies`] has the last one, for the
 //! mark of a copy). With no word nothing is removed, and the file is asked for again at the next of these.
+//! A word is for the text that it was asked for: a save ends on the pool, so the next text can be saved before this thread
+//! hears of it, and the file is asked for again then.
 //! Nothing here waits: not a key, and not the save.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -14,7 +16,7 @@ use runstav::methods::files::{PATHS_MAX, Privacy, PrivateAnswer};
 use runstav::methods::streams::{Journal, JournalParams, STREAMS_MAX_LIMIT};
 use runstav::path_text;
 use serde_json::json;
-use skra::{DocId, JournalPos, Keep};
+use skra::{DocId, EventId, JournalPos, Keep};
 
 use crate::explorer::DEADLINE;
 use crate::frame::App;
@@ -29,12 +31,15 @@ pub struct Answered {
     pub taken: BTreeMap<DocId, JournalPos>,
 }
 
+/// The text that a file had when the hub was asked ([`skjal::AfterSave::text`]); none for a file that no tab shows.
+type TextAsked = Option<(Option<EventId>, [u8; 32])>;
+
 #[derive(Default)]
 pub(crate) struct Private {
     /// The files that no tab shows and whose journal has some of their text although all of it is saved.
     left: BTreeSet<PathBuf>,
     /// The files of the question that is on its way: one at a time.
-    asked: Option<BTreeSet<PathBuf>>,
+    asked: Option<BTreeMap<PathBuf, TextAsked>>,
     /// Something was saved since that question.
     again: bool,
 }
@@ -49,7 +54,7 @@ impl Private {
     pub(crate) fn asks_for(&self, path: &Path) -> bool {
         self.asked
             .as_ref()
-            .is_some_and(|files| files.contains(path))
+            .is_some_and(|files| files.contains_key(path))
     }
 }
 
@@ -153,7 +158,9 @@ impl App {
         if files.is_empty() {
             return;
         }
-        self.private.asked = Some(files.iter().cloned().collect());
+        let text = |path: &PathBuf| self.after_save(path).map(|a| a.text());
+        let asked = files.iter().map(|p| (p.clone(), text(p))).collect();
+        self.private.asked = Some(asked);
         let root = self.project.as_ref().map(|p| p.root().to_path_buf());
         link.pool()
             .clone()
@@ -167,8 +174,9 @@ impl App {
     /// The hub answered: the journal of each file keeps what it may.
     pub(crate) fn private_told(&mut self, told: &Answered) {
         self.hub_said(told);
-        self.private.asked = None;
+        let asked = self.private.asked.take().unwrap_or_default();
         let again = std::mem::take(&mut self.private.again);
+        let mut stale = false;
         for (path, word) in &told.files {
             let keep = match word {
                 Some(Privacy::Denied | Privacy::Ignored) => Keep::Nothing,
@@ -186,7 +194,19 @@ impl App {
                     Ok(())
                 });
             }
-            if let Some(after) = self.after_save(path) {
+            let after = match keep {
+                Keep::Nothing => self.saved_text(path),
+                Keep::Text | Keep::NotKnown => self.after_save(path),
+            };
+            if keep == Keep::Text
+                && let Some(after) = &after
+                && asked.get(path) != Some(&Some(after.text()))
+            {
+                // the word is on the text before the last save, of which this thread has not heard yet
+                stale = true;
+                continue;
+            }
+            if let Some(after) = after {
                 self.private.left.remove(path);
                 let taken = told.taken.get(&skra::doc_id_of(path));
                 self.settle_journal(after, keep, taken.copied().unwrap_or_default());
@@ -206,7 +226,7 @@ impl App {
                 self.work_then("app:deletions", |_| Ok(()), read);
             }
         }
-        if again {
+        if again || stale {
             self.ask_private();
         }
     }
@@ -277,6 +297,21 @@ impl App {
     /// How many files the question that is on its way names: for a test.
     #[doc(hidden)]
     pub fn journals_asked(&self) -> usize {
-        self.private.asked.as_ref().map_or(0, BTreeSet::len)
+        self.private.asked.as_ref().map_or(0, BTreeMap::len)
+    }
+
+    /// Whether the hub is asked once more after the question that is on its way: for a test.
+    #[doc(hidden)]
+    pub fn journals_ask_again(&self) -> bool {
+        self.private.again
+    }
+
+    /// The hub's WORD on the file PATH comes now, before all that this thread has not heard of yet: for a test.
+    #[doc(hidden)]
+    pub fn journals_told(&mut self, path: &Path, word: Privacy) {
+        self.private_told(&Answered {
+            files: vec![(path.to_path_buf(), Some(word))],
+            taken: BTreeMap::new(),
+        });
     }
 }

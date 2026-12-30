@@ -165,6 +165,25 @@ fn a_private_file_keeps_only_its_unsaved_work() {
     .unwrap();
 }
 
+/// The journal kept the text of a normal file, and then the file is a private one with no save between.
+#[test]
+fn a_file_that_is_private_now_loses_what_a_normal_one_kept() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = root(&sb);
+        let j = open(b, &root, TOKEN);
+        type_in(b, &j, 0, TYPED);
+        let one = format!("{TYPED}{TOKEN}");
+        save(b, &j, 0, &one);
+        assert!(settle(b, &j, 0, &one, Keep::Text));
+        j.sync(b).expect("sync");
+        assert!(has(b, &root, TYPED), "a normal file keeps its text");
+        assert!(settle(b, &j, 0, &one, Keep::Nothing));
+        assert!(!has(b, &root, TOKEN) && !has(b, &root, TYPED));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_file_that_nobody_can_judge_loses_nothing_and_gets_no_text() {
     saman::entry(|b| {
