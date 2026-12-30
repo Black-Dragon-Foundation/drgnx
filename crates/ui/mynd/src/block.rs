@@ -385,8 +385,8 @@ pub(crate) struct Mods {
     pub quiet: bool,
     /// A row of an icon, words and buttons that puts the buttons below the words when it is too narrow.
     pub strip: bool,
-    /// A row of a name, a field in its middle and parts at its end ([`crate::BlockRef::middle`]).
-    pub middle: bool,
+    /// A row of a name, a part beside it, free room and parts at its end ([`crate::BlockRef::free_room`]).
+    pub free_room: bool,
     /// An icon button that is a dot until the pointer is on it or on what holds it.
     pub rest_dot: bool,
     /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.

@@ -23,10 +23,8 @@ tafl::model! {
         pub needs_you: u64,
         pub agents: u64,
         pub maximised: bool,
-        /// The palette is open: the search field shows that its card has the keys.
+        /// The palette is open: the search icon shows that its card is there.
         pub searching: bool,
-        /// The key that opens quick open, as the search field shows it (empty: it has none).
-        pub quick_open_key: String,
     }
 }
 

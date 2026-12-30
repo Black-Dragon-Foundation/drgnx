@@ -114,13 +114,11 @@ fn title_row_is_the_designs() {
         app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         let text = app.window_text(W);
-        // the project's name, and the search field with its key
-        for part in ["orchard", SEARCH, "Ctrl P"] {
-            assert!(
-                text.contains(part),
-                "the title row lacks `{part}`: {text:?}"
-            );
-        }
+        // the project's name, and of the search only its icon, which says to a screen reader what it opens
+        assert!(text.contains("orchard"), "{text:?}");
+        assert!(!text.contains(SEARCH), "a search field: {text:?}");
+        let says = app.role_and_name_of(W, "title-search").map(|x| x.1);
+        assert_eq!(says.as_deref(), Some(SEARCH));
     })
     .unwrap();
 }
@@ -153,8 +151,7 @@ fn a_window_given_room_shows_its_docks() {
     .unwrap();
 }
 
-/// A narrow window still has its project and its search field, which says less, and the field has all its words again after
-/// the window grows back.
+/// A narrow window still has its project and its search icon, and so has the window when it grows back.
 #[test]
 fn the_title_row_keeps_its_parts_over_a_resize() {
     saman::entry(|b| {
@@ -164,22 +161,14 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         eitri::fs::create_dir(b, &project).unwrap();
         app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
-        for (serial, size, search) in [(2, (420, 700), "Search"), (3, (1440, 900), SEARCH)] {
+        for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
             crate::common::shown(&mut app, W);
             assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
-            assert_eq!(
-                text.contains(SEARCH),
-                search == SEARCH,
-                "{size:?}: {text:?}"
-            );
-            for part in ["orchard", search] {
-                assert!(
-                    text.contains(part),
-                    "the title row lacks `{part}` at {size:?}: {text:?}"
-                );
-            }
+            assert!(text.contains("orchard"), "{size:?}: {text:?}");
+            let search = app.place_of(W, "title-search").expect("the search icon");
+            assert_eq!(search.w.0, 26.0, "{size:?}");
         }
     })
     .unwrap();
@@ -400,7 +389,7 @@ fn chrome_part_ids_are_stable_across_rebuilds() {
     .unwrap();
 }
 
-/// Every part of the old chrome's list has a part of the window's documents: the title row (project, search box, the
+/// Every part of the old chrome's list has a part of the window's documents: the title row (project, search icon, the
 /// window's three buttons), the docks (the explorer's and the agent's headers), the status bar, the cards and the focus
 /// ring.
 #[test]
@@ -413,9 +402,8 @@ fn every_chrome_element_of_the_old_list_has_a_document_part() {
         app.open_now(b, &project).unwrap();
         app.commit(b);
         let text = app.window_text(W);
-        for part in [
-            "orchard", SEARCH, "Ctrl P", "Minimise", "Maximise", "Close", "Agents",
-        ] {
+        assert!(app.place_of(W, "title-search").is_some(), "no search icon");
+        for part in ["orchard", "Minimise", "Maximise", "Close", "Agents"] {
             assert!(text.contains(part), "the window lacks `{part}`: {text:?}");
         }
         assert_eq!(

@@ -726,7 +726,6 @@ impl App {
                 listing: self.projects.at == Some(os),
                 searching: self.palette.at == Some(os),
                 maximised: self.windows.get(&os).is_some_and(Win::maximised),
-                quick_open_key: self.chord_of("palette.quick-open"),
             },
             status: StatusBar {
                 branch: on.branch.unwrap_or_default(),
