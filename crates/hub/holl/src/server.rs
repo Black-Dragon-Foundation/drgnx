@@ -751,6 +751,11 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the parts' owners of turns (the gateway's registrations, the settings' and records' reads), before anything calls
     // them; the hub's stop ends them after the tasks that call them
     front.start_owners();
+    // the review's operation list: made at the start, as each other store is, so that an update and a way back find it,
+    // a run that the last hub left is stopped, and the Agents panel has its numbers of files to review
+    if let Err(e) = crate::review::operations(&front).await {
+        tracing::warn!("the operation list is not open: {}", e.message());
+    }
     // before the owners below: the process of the search ends after them
     keep_services(&front, &socket, &hub_dir, kept.numbers(), &service_groups);
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving

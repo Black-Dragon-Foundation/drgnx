@@ -243,7 +243,7 @@ async fn one_file(ops: &Ops, sid: &str, operation: u64) -> villa::Result<bool> {
 }
 
 fn spawn(ops: Arc<Ops>, sid: String, operation: u64) {
-    crate::clock::spawn_untracked(module_path!(), async move {
+    crate::clock::spawn("review:undo", async move {
         if let Err(e) = go(ops, sid, operation).await {
             tracing::warn!("an undo did not end: {}", e.message());
         }

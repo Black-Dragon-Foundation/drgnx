@@ -57,7 +57,8 @@ A file that is private at the moment of the read has `private`: a screen shows i
 
 ## The operation list
 
-It is the numbered store `operations` (`<state>/hub/operations/operations.db`); its one writer is `laekr::ops`. An
+It is the numbered store `operations` (`<state>/hub/operations/operations.db`), opened at the hub's start as each
+other store is; its one writer is `laekr::ops`. An
 operation is a call, a change from outside between two calls, a Keep, an undo, a take-back or a running undo. The
 states of the folder are trees of the checkout's shadow repository, with every conversion of git off. The sessions tell
 it of each call that may write (`einherjar::history::Operations`), before the call runs and after it ends.
