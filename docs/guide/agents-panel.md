@@ -136,9 +136,9 @@ Codex. The newest is first. Write in the field to search their text.
 
 - Click one, or press `Enter` on it, to read it. "Go on" starts its agent again with all that was said. A conversation of
   another project goes on in its own folder, and a notice names the folder.
-- "Delete the conversation" in its menu (`Shift F10`, or the secondary button) deletes one. drgnx asks first. A conversation
+- "Delete…" in its menu (`Shift F10`, or the secondary button) deletes one. drgnx asks first. A conversation
   of Claude Code or Codex is theirs: drgnx can read it, and does not delete it.
-- "Delete all conversations" in the menu at the top asks first too, and says the number: of all projects, and of this one.
+- "Delete all…" in the menu at the top asks first too, and says the number: of all projects, and of this one.
   When the number changed in the meantime, nothing is deleted and you are asked again.
 
 drgnx deletes no conversation by itself. An agent cannot open or delete an earlier conversation.
