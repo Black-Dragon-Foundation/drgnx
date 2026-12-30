@@ -15,7 +15,7 @@ a field and a list.
 A new card and a new text start at the first row. A click outside the card closes it too, and does nothing else. While the card is open, Tab stays in it, and the focus
 goes back to where it was when it closes.
 
-The start page has an "All commands" row that opens the palette too.
+The search field in the title row opens quick open too. The start page has an "All commands" row that opens the palette.
 
 ## Commands
 

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use crate::chooser::Purpose;
 use crate::chrome::Mode;
 use crate::explorer::Intent;
-use crate::frame::{App, Changed, UNTITLED, WindowAct};
+use crate::frame::{App, Changed, Win, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
 use crate::models::notices::NoticeRow;
 use crate::models::view::{ChromeObjs, spec_of};
@@ -176,9 +176,11 @@ pub(crate) fn install_documents(
     docs: &mut mynd::Documents,
     welcome: &crate::start::Welcome,
     palette: &crate::palette::Models,
+    projects: &crate::projects::Models,
 ) {
     welcome.install(docs);
     palette.install(docs);
+    projects.install(docs, welcome);
     docs.present::<crate::clipboard::PieceRow>();
     docs.present::<crate::forget::ForgetRow>();
     docs.present::<crate::history::page::HistoryRow>();
@@ -193,6 +195,7 @@ impl App {
         for id in &ids {
             self.docs.close_window(&mut self.engine, *id);
         }
+        self.projects.at = None;
         // the texts, their undo and the saves on their way go over to the new documents
         let texts = mynd::Documents::succeed(self.docs.documents());
         self.docs = crate::chrome::ChromeDocs::over(
@@ -203,7 +206,12 @@ impl App {
             texts,
         )?;
         self.install_explorer();
-        install_documents(self.docs.documents(), &self.welcome, &self.palette);
+        install_documents(
+            self.docs.documents(),
+            &self.welcome,
+            &self.palette,
+            &self.projects,
+        );
         self.agents_again();
         // the views were the old documents': each tab's place and view is made again
         self.reset_panes();
@@ -493,6 +501,7 @@ impl App {
             self.chord_of("palette.open"),
         );
         self.welcome.set_keys(&mut self.engine, &open, &palette);
+        self.sync_projects(&open);
         // each group's breadcrumb and strip, in every window, before a window's view names them
         let all = snap
             .parts()
@@ -604,7 +613,7 @@ impl App {
         let project = self
             .project
             .as_ref()
-            .map_or_else(|| UNTITLED.to_owned(), crate::project::Project::name);
+            .map_or_else(String::new, crate::project::Project::name);
         let attention = draft.attention().count;
         let words = self.hub_state.words(&self.engine);
         let (hub, tone) = (words.segment, words.tone);
@@ -622,6 +631,10 @@ impl App {
             Some(name) if !self.shows_start(os) => name,
             _ => String::new(),
         };
+        let (branch, ahead, behind) = match empty {
+            true => Default::default(),
+            false => self.branch.clone(),
+        };
         ChromeParts {
             title: TitleRow {
                 project,
@@ -632,11 +645,16 @@ impl App {
                     String::new()
                 },
                 needs_you: attention,
-                maximised: self.windows.get(&os).is_some_and(|w| w.maximised),
+                listing: self.projects.at == Some(os),
+                searching: self.palette.at == Some(os),
+                maximised: self.windows.get(&os).is_some_and(Win::maximised),
                 quick_open_key: self.chord_of("palette.quick-open"),
                 ..TitleRow::default()
             },
             status: StatusBar {
+                branch,
+                ahead,
+                behind,
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date
@@ -721,6 +739,9 @@ impl App {
         if self.palette_mode(os).is_some() && self.docs.docs().hit(os, at).is_none() {
             return self.palette_close(os);
         }
+        if self.beside_projects(os, at) {
+            return self.close_projects(os);
+        }
         if self.click_ends_small(os, at) {
             return self.all_dirty();
         }
@@ -756,8 +777,12 @@ impl App {
             }
             return self.all_dirty();
         }
-        // the click sets the focus and the selection, then gives its command
-        let moved = self.docs.documents().click_focus(&mut self.engine, os, at);
+        // the click sets the focus and the selection, then gives its command. The name and the field of the title row leave
+        // the keys where they are: what they open takes them, and gives them back
+        let opens = self.docs.docs().press_at(os, at).is_some_and(|(cmd, _)| {
+            matches!(cmd.0.as_str(), "project.list" | "palette.quick-open")
+        });
+        let moved = !opens && self.docs.documents().click_focus(&mut self.engine, os, at);
         if moved {
             self.sync_chrome();
         }
@@ -777,6 +802,7 @@ impl App {
     /// The command ID of a click on object ARG in OS window OS.
     pub fn press(&mut self, os: u64, id: &str, arg: Option<tafl::AnyObj>) -> Changed {
         let said = self.hush(os);
+        self.projects_for(os, id);
         let got = self.press_command(os, id, arg);
         match self.do_intents(os) {
             Changed::Nothing if said && !got.redraws() => self.all_dirty(),
@@ -847,7 +873,7 @@ impl App {
             "window.close" => self.shell_act(os, WindowAct::Close),
             "window.minimise" => self.shell_act(os, WindowAct::Minimise),
             "window.maximise" => {
-                let on = !self.windows.get(&os).is_some_and(|w| w.maximised);
+                let on = !self.windows.get(&os).is_some_and(Win::maximised);
                 self.shell_act(os, WindowAct::Maximise(on))
             }
             // the index's buttons: the same commands as the palette's
@@ -887,6 +913,7 @@ impl App {
             "palette.run" | "palette.open-file" => self.palette_press(id, arg),
             "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
             "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
+            "project.list" => self.project_list(os),
             // with no project the Explorer is not made: the start page's own action takes it
             "file.open-folder" if self.project.is_none() => self.welcome_press(os, id, arg),
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
@@ -1043,6 +1070,30 @@ impl App {
         self.counts = (errors, warnings);
         self.sync_chrome();
         self.all_dirty();
+    }
+
+    /// The project is on branch NAME, AHEAD and BEHIND commits from the one it follows: a made state of a picture or of a
+    /// test.
+    #[doc(hidden)]
+    pub fn made_branch(&mut self, name: &str, ahead: u64, behind: u64) {
+        self.branch = (name.to_owned(), ahead, behind);
+        self.sync_chrome();
+        self.all_dirty();
+    }
+
+    /// What a screen reader says of the first block of window ID with the tag TAG: its role and its name (a test reads
+    /// them).
+    pub fn role_and_name_of(&mut self, id: u64, tag: &str) -> Option<(mynd::Role, String)> {
+        let docs = self.docs.documents();
+        let block = docs.tagged(id, tag).first().copied()?;
+        docs.role_and_name(&mut self.engine, block)
+    }
+
+    /// Where the first block of window ID with the tag TAG was placed in the last frame (a test reads it).
+    pub fn place_of(&self, id: u64, tag: &str) -> Option<mynd::LpRect> {
+        let docs = self.docs.docs();
+        let block = docs.tagged(id, tag).first().copied()?;
+        docs.placed(block).map(|p| p.rect)
     }
 
     /// The titles of the tabs that are crossed out, as their file was deleted (a test reads them).

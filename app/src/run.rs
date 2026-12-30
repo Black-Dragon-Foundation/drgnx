@@ -406,6 +406,9 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Close => backend.window_destroy(window),
             WindowAct::Minimise => backend.minimize(window),
             WindowAct::Maximise(on) => backend.set_maximized(window, *on),
+            WindowAct::Move => backend.move_window(window),
+            WindowAct::Resize(edges) => backend.resize(window, *edges),
+            WindowAct::Menu { x, y } => backend.show_menu(window, *x, *y),
             WindowAct::Copy(text) => {
                 backend.selection_own(clipboard, &skel::pasteboard::text_items(text, false))
             }
@@ -416,6 +419,11 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Uncopy => Ok(()),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
+    }
+
+    fn set_title(&mut self, window: u64, title: &str) -> villa::Result<()> {
+        let done = self.shell.backend().set_title(window, title);
+        done.map_err(|e| skel::shell::error(e, "name the window"))
     }
 
     fn choose(&mut self, request: Request) {

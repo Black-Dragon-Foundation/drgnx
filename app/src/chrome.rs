@@ -86,6 +86,8 @@ struct Open {
     small: Option<(InstanceId, LpRect)>,
     /// The drawer of the folded right side, while it is open. The palette and it are never open together.
     drawer: Option<InstanceId>,
+    /// The list of projects, while it is open. Nothing else is open over the window then.
+    projects: Option<InstanceId>,
 }
 
 /// The documents of every window, the two Luau states that define them, and the watch on the overrides.
@@ -623,6 +625,7 @@ impl ChromeDocs {
                 palette: None,
                 small: None,
                 drawer: None,
+                projects: None,
             },
         );
         Ok(())
@@ -760,6 +763,40 @@ impl ChromeDocs {
         self.open.get(&w).and_then(|o| o.drawer)
     }
 
+    /// The list of projects opens over window W (SIZE: the window's, logical px). A list that is open stays.
+    pub(crate) fn open_projects(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        if self.open.get(&w).is_none_or(|o| o.projects.is_some()) {
+            return Ok(());
+        }
+        let at = Placement {
+            window: w,
+            rect: projects_rect(size),
+        };
+        let i = self.docs.open(e, crate::projects::NAME, Args::new(), at)?;
+        self.docs.open_overlay(w, i);
+        if let Some(o) = self.open.get_mut(&w) {
+            o.projects = Some(i);
+        }
+        Ok(())
+    }
+
+    /// The list of projects over window W closes, and the keys go back to where they were.
+    pub(crate) fn close_projects(&mut self, e: &mut Engine, w: u64) {
+        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.projects.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The document of the list of projects over window W, while it is open.
+    pub(crate) fn projects_root(&self, w: u64) -> Option<InstanceId> {
+        self.open.get(&w).and_then(|o| o.projects)
+    }
+
     /// The notices' document of window W.
     pub fn notices_root(&self, w: u64) -> Option<InstanceId> {
         self.open.get(&w).map(|o| o.notices)
@@ -781,6 +818,9 @@ impl ChromeDocs {
         if let Some(d) = drawer {
             places.push((d, drawer_rect(size)));
         }
+        if let Some(p) = o.projects {
+            places.push((p, projects_rect(size)));
+        }
         for (i, rect) in places {
             if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
                 tracing::warn!("window {w}'s chrome is not placed: {err}");
@@ -788,8 +828,8 @@ impl ChromeDocs {
         }
     }
 
-    /// The instances of window W, bottom first: its `window`, its notices, the drawer, the small list of the clipboard and
-    /// the palette (on top, while they are open).
+    /// The instances of window W, bottom first: its `window`, its notices, the drawer, the small list of the clipboard, the
+    /// list of projects and the palette (on top, while they are open).
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
@@ -797,6 +837,7 @@ impl ChromeDocs {
                 let mut v = vec![o.window, o.notices];
                 v.extend(o.drawer);
                 v.extend(o.small.map(|s| s.0));
+                v.extend(o.projects);
                 v.extend(o.palette);
                 v
             })
@@ -814,7 +855,8 @@ impl ChromeDocs {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
             let small = o.small.map(|s| s.0);
-            for over in o.palette.into_iter().chain(small).chain(o.drawer) {
+            let over = o.palette.into_iter().chain(small).chain(o.drawer);
+            for over in over.chain(o.projects) {
                 self.docs.close(e, over);
             }
         }
@@ -873,6 +915,20 @@ fn drawer_rect(size: (f32, f32)) -> LpRect {
         Lp(38.0),
         Lp(w),
         Lp((size.1 - 38.0 - 24.0).max(0.0)),
+    )
+}
+
+/// The area of the list of projects: under the project's name, 360 px wide, and to the window's end. The card in it is only
+/// as high as its rows.
+fn projects_rect(size: (f32, f32)) -> LpRect {
+    const EDGE: f32 = 8.0;
+    const WIDE: f32 = 360.0;
+    const TOP: f32 = 38.0;
+    LpRect::new(
+        Lp(EDGE),
+        Lp(TOP),
+        Lp(WIDE.min((size.0 - 2.0 * EDGE).max(0.0))),
+        Lp((size.1 - TOP - EDGE).max(0.0)),
     )
 }
 

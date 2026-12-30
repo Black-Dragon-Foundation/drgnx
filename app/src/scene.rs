@@ -54,8 +54,11 @@ use std::sync::{Arc, mpsc};
 /// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
-/// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 348] = [
+/// states). A `title` scene is a low window for its title row and its status bar: `title-400` to `title-1920` are that
+/// wide, `title-long` has a project with a long name, `title-two` is one of two windows, `title-none` has no project, and
+/// in `title-hover` the pointer is on the project's name. A `projects` scene is the list of projects: `projects-many` has
+/// more than fit, `projects-none` only the open one. A `kit` scene is every part of the kit in every state, with its name.
+pub const SCENES: [(&str, &str); 362] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -401,6 +404,20 @@ pub const SCENES: [(&str, &str); 348] = [
     ("agents-thin-dark", "dark"),
     ("agents-strip-narrow-dark", "dark"),
     ("agents-drawer-narrow-dark", "dark"),
+    ("title-400-dark", "dark"),
+    ("title-480-dark", "dark"),
+    ("title-960-dark", "dark"),
+    ("title-1920-dark", "dark"),
+    ("title-long-400-dark", "dark"),
+    ("title-long-480-dark", "dark"),
+    ("title-long-960-dark", "dark"),
+    ("title-two-dark", "dark"),
+    ("title-none-dark", "dark"),
+    ("title-hover-dark", "dark"),
+    ("projects-400-dark", "dark"),
+    ("projects-960-dark", "dark"),
+    ("projects-many-dark", "dark"),
+    ("projects-none-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -428,9 +445,18 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
 
-/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
-/// that deletes a text is drawn in a small window.
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, the page
+/// that deletes a text is drawn in a small window, and a `title` or a `projects` one is low, and as wide as its name says.
 fn size_of(name: &str) -> (i32, i32) {
+    let low = match name.split('-').next() {
+        Some("title") => Some(480),
+        Some("projects") => Some(640),
+        _ => None,
+    };
+    if let Some(high) = low {
+        let wide = name.split('-').find_map(|part| part.parse().ok());
+        return (wide.unwrap_or(960), high);
+    }
     let narrow = name.split('-').nth(2) == Some("narrow");
     match name.starts_with("forget") {
         true if narrow => (420, 700),
@@ -622,6 +648,8 @@ pub fn render(
         "forget",
         "history",
         "agents",
+        "title",
+        "projects",
         "kit",
     ]
     .iter()
@@ -643,9 +671,16 @@ pub fn render(
         app
     };
     app.add_window(WINDOW, window, kvardi::snap::scale_120ths(scale));
-    if ["start", "explorer", "file", "goto-line"]
-        .iter()
-        .any(|p| name.starts_with(p))
+    if [
+        "start",
+        "explorer",
+        "file",
+        "goto-line",
+        "title",
+        "projects",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
     {
         made::state(b, &mut app, name)?;
     }
@@ -730,6 +765,15 @@ pub fn render(
         for c in PALETTE_QUERY.chars() {
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
         }
+    }
+    if name.starts_with("title-hover") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let on = app.place_of(WINDOW, "title-name").map(|r| (r.x, r.y));
+        app.docs.documents().hover(WINDOW, on);
+    }
+    if name.starts_with("projects") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.project_list(WINDOW);
     }
     // text that an input method still composes, after what is typed already (the look's `input-method.html`)
     if let Some((typed, composed)) = composing(name) {
@@ -834,6 +878,8 @@ pub fn render(
         "boxes": boxes(&app.window_boxes(WINDOW)),
         // the small list of the clipboard: a document of its own too
         "small": boxes(&app.small_boxes(WINDOW)),
+        // the list of projects: one more
+        "projects": boxes(&app.project_boxes(WINDOW)),
     });
     Ok(Rendered { size, px, facts })
 }

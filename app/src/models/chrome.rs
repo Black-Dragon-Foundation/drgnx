@@ -14,15 +14,18 @@ tafl::model! {
     /// What the title row shows.
     #[derive(Default, Debug)]
     pub struct TitleRow {
+        /// The open project's name (empty: none is open).
         pub project: String,
         /// The number of the window, when there is more than one (else empty).
         pub window: String,
-        pub branch: String,
-        pub ahead: u64,
+        /// The list of projects is open under the name.
+        pub listing: bool,
         pub needs_you: u64,
         pub agents: u64,
         pub maximised: bool,
-        /// The key that opens quick open, as the search box shows it (empty: it has none).
+        /// The palette is open: the search field shows that its card has the keys.
+        pub searching: bool,
+        /// The key that opens quick open, as the search field shows it (empty: it has none).
         pub quick_open_key: String,
     }
 }
@@ -31,7 +34,11 @@ tafl::model! {
     /// What the status bar shows. A segment with no text is not shown.
     #[derive(Default, Debug)]
     pub struct StatusBar {
+        /// The branch that the project is on (empty: none is known), and how many commits it is ahead of and behind the
+        /// one it follows.
         pub branch: String,
+        pub ahead: u64,
+        pub behind: u64,
         pub errors: u64,
         pub warnings: u64,
         pub tests: String,

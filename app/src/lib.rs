@@ -40,6 +40,7 @@ pub mod paste;
 pub mod pointer;
 pub mod private;
 pub mod project;
+pub mod projects;
 pub mod quick;
 pub mod raster;
 pub mod render;
@@ -53,6 +54,7 @@ pub mod trace;
 pub mod turn;
 pub mod unsaved;
 pub mod views;
+pub(crate) mod window_frame;
 pub mod workbench;
 pub mod zoom;
 

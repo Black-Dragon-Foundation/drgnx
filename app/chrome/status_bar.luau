@@ -1,7 +1,7 @@
 -- The status bar: the approved look's `.status`. 24 px high, 8 px of room at
 -- each end, 2 px between the segments (20 px high, 6 px of room, radius 4): each segment has 7 px of room, so that the
 -- two parts of the cursors' words stand together. A segment with no text is not shown; when the bar is narrow, the ones
--- with the lowest `drop` go first, and no part is cut.
+-- with the lowest `drop` go first, and no part but a long branch name is cut.
 local ui = require "drgnx.ui"
 
 local function seg(ui, opts, body)
@@ -33,10 +33,22 @@ end
 
 ui.present("StatusBar", function(ui, s)
   ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
+    -- the branch: only a long name is cut, and it goes after the file's words
     ui.when(function() return s.branch ~= "" end, function(ui)
-      seg(ui, { drop = 8, press = "status.branch" }, function(ui)
-        ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })
-        ui.text(function() return s.branch end, { style = "small" })
+      ui.switch(function() return s.branch .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
+        local ahead, behind = ui.field(s, "ahead"), ui.field(s, "behind")
+        local label, moved = "Branch " .. ui.field(s, "branch"), {}
+        for _, way in ipairs({ { ahead, "↑", " ahead" }, { behind, "↓", " behind" } }) do
+          if way[1] > 0 then
+            moved[#moved + 1] = way[2] .. way[1]
+            label = label .. ", " .. way[1] .. (way[1] == 1 and " commit" or " commits") .. way[3]
+          end
+        end
+        seg(ui, { drop = 13, role = "group", label = label, tag = "branch" }, function(ui)
+          ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })
+          ui.text(ui.field(s, "branch"), { style = "small", cut = true, most = 200 })
+          if #moved > 0 then ui.text(table.concat(moved, " "), { style = "small", colour = "subtle" }) end
+        end)
       end)
     end)
     -- a window with no project shows only the hub
@@ -82,7 +94,7 @@ ui.present("StatusBar", function(ui, s)
     ui.spacer()
     -- a crash would lose what is typed: it stays when the bar is narrow
     ui.when(function() return s.not_kept ~= "" end, function(ui)
-      seg(ui, { drop = 13, role = "status" }, function(ui)
+      seg(ui, { drop = 14, role = "status" }, function(ui)
         ui.icon("triangle-alert", { width = 14, height = 14, colour = "warn" })
         -- the text's own colour, which every ground keeps readable: the icon says that it is a warning
         ui.text(function() return s.not_kept end, { style = "small", colour = "fg" })
@@ -90,27 +102,27 @@ ui.present("StatusBar", function(ui, s)
     end)
     -- the user stopped the keeping of texts: a click starts it again
     ui.when(function() return s.paused ~= "" end, function(ui)
-      seg(ui, { drop = 13, role = "status", press = "history.pause" }, function(ui)
+      seg(ui, { drop = 14, role = "status", press = "history.pause" }, function(ui)
         ui.text(function() return s.paused end, { style = "small" })
       end)
     end)
     -- a paste that has no text yet, and what may wait for it: it is the last word to go
     ui.when(function() return s.pasting ~= "" end, function(ui)
-      seg(ui, { drop = 14, role = "status" }, function(ui)
+      seg(ui, { drop = 15, role = "status" }, function(ui)
         ui.text(function() return s.pasting end, { style = "small" })
       end)
     end)
     -- the answer to a key that changed nothing, until the next one
     ui.when(function() return s.said ~= "" end, function(ui)
-      seg(ui, { drop = 13, role = "status" }, function(ui)
+      seg(ui, { drop = 14, role = "status" }, function(ui)
         ui.text(function() return s.said end, { style = "small", colour = "fg" })
       end)
     end)
     -- what happened to the file on the disk. The words are a button when they are of files that do not show
     ui.when(function() return s.changed ~= "" end, function(ui)
       ui.switch(function() return s.changed_opens and "opens" or "" end, function(ui, key)
-        local opts = { drop = 13, role = "status" }
-        if key == "opens" then opts = { drop = 13, press = "file.open-changed" } end
+        local opts = { drop = 14, role = "status" }
+        if key == "opens" then opts = { drop = 14, press = "file.open-changed" } end
         seg(ui, opts, function(ui)
           ui.text(function() return s.changed end, { style = "small" })
         end)
@@ -119,7 +131,7 @@ ui.present("StatusBar", function(ui, s)
     -- why a save wrote nothing stays when the bar is narrow; the bare words go first, as the tab has the mark
     ui.when(function() return s.unsaved ~= "" end, function(ui)
       ui.switch(function() return s.unsaved == "Not saved" and "" or "why" end, function(ui, key)
-        local opts = key == "why" and { drop = 15, role = "status" } or { drop = 0 }
+        local opts = key == "why" and { drop = 16, role = "status" } or { drop = 0 }
         seg(ui, opts, function(ui)
           ui.text(function() return s.unsaved end, { style = "small" })
         end)

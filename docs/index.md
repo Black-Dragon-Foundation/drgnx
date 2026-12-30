@@ -58,7 +58,8 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (what each ag
 [runners](guide/runners.md) (the machines that run jobs, and how each keeps its disk); [jobs](guide/jobs.md) (`drgnx jobs`: checks, why a job waits, logs); [job packs](guide/job-packs.md)
 (`.drgnx/jobs.toml`: a project's builds and tests as data); [zoom](guide/zoom.md) (the four levels, the commands, several displays, `ui.zoom`);
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
-[projects](guide/projects.md) (`drgnx PATH`, `project.open`, `file.open`, the recent list);
+[the window](guide/window.md) (the title row; move it, change its size);
+[projects](guide/projects.md) (`drgnx PATH`, `project.list`, `project.open`, `file.open`, the recent list);
 [the palette](guide/palette.md) (`palette.open`, `palette.quick-open`, the keys of the start page);
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);

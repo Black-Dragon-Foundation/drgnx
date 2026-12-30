@@ -47,6 +47,11 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
 - `room(widths, heights, f)` is a column that can hold other blocks in a narrow or a low place. F gets a state: how many
   of the widths and of the heights the column has reached. The layout writes it before the frame is drawn, as it writes a
   list's window. A field or a list outside the `when` that reads the state stays the same block at each size.
+- `row(f).middle()` is a row with a name, a field in its middle and parts at its end (the title row). It keeps 60 px free
+  in one piece, for the window to be moved by, and in too little room it gives way in this order
+  (`crates/ui/mynd/src/layout/middle.rs`): the field (440 px) gets shorter in the middle, to 240; it leaves the middle and
+  takes the room there is, to 160; the parts with a `drop_order` go; the field goes to 88; the name is cut, to 76; the field
+  is 26 px, its icon. The first two blocks are the name and the field.
 - `view(v).line_numbers()` is the gutter of a file. `line_numbers_from(n)` is the gutter of a text that was taken out of
   a file: its first line has the number N, and its cursor shows only while the view has the focus.
 - `item_row(says, f)` is for a list whose item has more than its row (a heading over the first of a group): the selection is
@@ -301,11 +306,12 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 - **The builder.** A document's function gets a `ui` and its arguments (an object or a collection each). The `ui` has
   `text`, `label`, `heading`, `input(state, field, opts)`, `row`, `column`, `card(opts, f)`, `spacer`, `list`, `each`,
   `show(obj, form, opts)`, `state { field = first value }`, `match(list, field, query)`, `filter(list, f)`,
-  `canvas(label, f)`, `when(cond, f)`, `button(cmd, obj)`, `icon_button(icon, label, cmd, obj)`,
+  `canvas(label, f)`, `room({ widths }, function(ui, room) … end, opts)` (`room.wide` in a formula is how many of the widths
+  its place has reached), `when(cond, f)`, `button(cmd, obj)`, `icon_button(icon, label, cmd, obj)`,
   `shared { field = first value }` (one state for every instance of the document), `split(f)`, `stack(f)`, `view(v)`
   (with `read_only` and `decorate = { kind, set }` options), `excerpts(x)` and `minimap(v)`. A function where a value is expected is a formula; a string or a number is a
   static value; a table is the options (`hint`, `label`, `role`, `style`, `width`, `height`, `gap`, `focused`,
-  `max_rows`, `drop`, `group`, a card's `level`; a button's `small`, `words` and `rest_dot`; a ring's `ring_width`). Each build has its own `ui`: the outer one used inside a nested build
+  `max_rows`, `drop`, `group`, a row's `middle`, a card's `level`; a button's `small`, `words` and `rest_dot`; a ring's `ring_width`). Each build has its own `ui`: the outer one used inside a nested build
   raises.
 - **Proxies.** An object, a collection and a state table are empty tables with a locked metatable. A read (`f.name`,
   `#list`, `s.q`) goes through the reader of the formula being run, so the engine records it per field; a read outside
@@ -604,9 +610,10 @@ and it keeps nothing: the shape follows from what the last built frame has at th
 | What | Shape |
 |---|---|
 | A held divider, wherever the pointer is | resize, along its axis |
+| An edge or a corner of the window (below) | resize, along it |
 | A held selection of text | text |
 | A held tab or scroll bar's thumb | default |
-| A divider between cards (`smidja`'s 2 px of slack too), when the palette is not over the window | resize, east-west or north-south |
+| A divider between cards (`smidja`'s 2 px of slack too), when neither the palette nor the list of projects is over the window | resize, east-west or north-south |
 | The text of a file's view, or a field (`mynd::Under::Text`) | text |
 | Words with `Style::Link` or `Style::LinkSmall` and a `press` (`Under::Link`) | pointer |
 | All the rest: rows, buttons, tabs, line numbers, a scroll bar, text that is only shown, a disabled part | default |
@@ -624,8 +631,34 @@ A new enter has no shape on Wayland until the client says one: the desktop shows
 shell's reader thread therefore sends the default shape at the enter, with no wait for the UI thread, and the UI thread's
 shape follows it. A desktop without `wp_cursor_shape_v1` gets the UI thread's shape only, from the Xcursor theme.
 
-The edges of the window are the desktop's (it draws the frame and resizes), and so are their shapes. On macOS the shell's
-own band at the edges has its cursors (`crates/ui/skel/src/macos/resize.rs`).
+### The window's own frame
+
+The desktop draws no frame on Wayland, so the app has one (`app/src/window_frame.rs`). The app only finds the place of a
+press. The desktop does the rest: it takes the pointer, and the app sees no more of the gesture (`Held::Given`).
+
+- **The edges.** The band is 6 logical px wide, inside the window: the room between its edge and the cards, so it lies over
+  no scroll bar. A corner reaches 16 px along both of its edges. A block with a `press` in the band keeps its press. A
+  maximised window and one with the full screen have no band, and a tiled one has none at the edges where it is tiled.
+- **The title row.** Its tags say what a place in it is: `title` is the row, and what is free of it moves the window after
+  the distance that a tab needs too. `title-name` and `title-field` are buttons that move the window as well: a press that
+  moves opens nothing. A block with another tag or a `press` keeps its press.
+- **A double click** (the rule for a word: 500 ms, 4 px) on what is free runs `window.maximise`. On the name and the field
+  the second press does nothing, because the first one opened something. The right button asks for the desktop's menu.
+- **The title** that the desktop shows is `main.rs, aurora`. `App::sync_titles` is its one writer and asks the desktop only
+  for a change. Only a file's name goes into it, because the title of another tab can be a text that the user copied.
+
+Each request goes out with the serial of the press that is held (`skel`), in the turn after the event. A press that ended
+before that asks for nothing.
+
+On macOS the system's title bar moves the window, and the shell's own band at the edges has its cursors
+(`crates/ui/skel/src/macos/resize.rs`).
+
+### The list of projects
+
+`app/src/projects.rs` is the card under the project's name. Its rows are the start page's objects (`start::Recent`): one
+list, one writer, one check of the folders, one command. A window has one layer at most, so the list, the palette, the
+drawer and the small list of the Clipboard close each other (`App::covered` says that the keys and the presses are not for
+the window). A command that runs closes the list, except those of the focus and the zoom.
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file
