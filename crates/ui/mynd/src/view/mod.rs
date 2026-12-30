@@ -684,6 +684,7 @@ impl Documents {
             text.spare.push(p.obj);
         }
         text.names = std::mem::take(&mut old.text.names);
+        text.wrap = std::mem::take(&mut old.text.wrap);
         text.saves = std::mem::take(&mut old.text.saves);
         text.save_wake = old.text.save_wake.clone();
         text.copied = old.text.copied.take();
