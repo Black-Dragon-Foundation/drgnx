@@ -89,6 +89,13 @@ pub enum Delta {
     Servers { ids: BTreeSet<String> },
     /// What a language server said by itself about a file: the entries (folder, server and file) that changed.
     Diagnostics { ids: BTreeSet<String> },
+    /// The operation list (store `edits`, `review/*` and `undo/*`): the sessions whose operations, keeps, undos or lines
+    /// for the agent changed, and the undos whose run moved.
+    Edits {
+        sessions: BTreeSet<String>,
+        #[serde(default)]
+        operations: BTreeSet<String>,
+    },
     /// A published snapshot (Hrafn): the change's version is its epoch; there is nothing to name.
     Snapshot,
     /// The editor's open documents (`mynd::DocStore`, in the editor's own process): the documents (by id) edited.
@@ -153,6 +160,7 @@ impl Delta {
         let extra = match self {
             Delta::Streams { docs, .. } => Some(docs),
             Delta::Jobs { checks, .. } => Some(checks),
+            Delta::Edits { operations, .. } => Some(operations),
             _ => None,
         };
         let set = match self {
@@ -176,6 +184,7 @@ impl Delta {
             | Delta::Services { names } => Some(names),
             Delta::State { roots } => Some(roots),
             Delta::Folders { dirs } => Some(dirs),
+            Delta::Edits { sessions, .. } => Some(sessions),
             Delta::Snapshot
             | Delta::Pressure { .. }
             | Delta::DiskPressure { .. }
@@ -241,6 +250,20 @@ impl Delta {
             ) => {
                 sa.extend(sb.iter().cloned());
                 da.extend(db.iter().cloned());
+                true
+            }
+            (
+                Delta::Edits {
+                    sessions: sa,
+                    operations: oa,
+                },
+                Delta::Edits {
+                    sessions: sb,
+                    operations: ob,
+                },
+            ) => {
+                sa.extend(sb.iter().cloned());
+                oa.extend(ob.iter().cloned());
                 true
             }
             (Delta::Snapshot, Delta::Snapshot) => true,

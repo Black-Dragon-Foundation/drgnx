@@ -1,0 +1,78 @@
+{"scenario": "review/only-the-user-reviews-and-undoes", "requires": ["v1", "test-hooks"], "doc": "review/* and undo/* are the user's alone: an agent's connection is not-allowed on each of them. The user's own calls on a session with no record answer empty lists, and a call that names what is not there is an error."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "review/files", "params": {"session": "s1"}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "review/file", "params": {"session": "s1", "path": "a"}}}
+{"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 3, "method": "review/keep", "params": {"session": "s1", "items": []}}}
+{"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 4, "method": "review/unkeep", "params": {"keep": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 5, "method": "review/undo", "params": {"session": "s1", "path": "a", "parts": []}}}
+{"do": "expect", "conn": "a", "json": {"id": 5, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 6, "method": "review/take-back", "params": {"operation": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 6, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 7, "method": "review/kept-texts", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 7, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 8, "method": "review/kept-text", "params": {"id": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 8, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 9, "method": "undo/card", "params": {"session": "s1", "choice": {"kind": "session"}}}}
+{"do": "expect", "conn": "a", "json": {"id": 9, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 10, "method": "undo/start", "params": {"session": "s1", "choice": {"kind": "session"}, "files": []}}}
+{"do": "expect", "conn": "a", "json": {"id": 10, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 11, "method": "undo/stop", "params": {"operation": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 11, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 12, "method": "undo/continue", "params": {"operation": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 12, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 13, "method": "undo/state", "params": {"operation": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 13, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 14, "method": "undo/runs", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 14, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 15, "method": "undo/seen", "params": {"operation": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 15, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 16, "method": "undo/turns", "params": {"session": "s1"}}}
+{"do": "expect", "conn": "a", "json": {"id": 16, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 17, "method": "undo/told", "params": {"session": "s1"}}}
+{"do": "expect", "conn": "a", "json": {"id": 17, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 18, "method": "undo/untell", "params": {"session": "s1", "entries": []}}}
+{"do": "expect", "conn": "a", "json": {"id": 18, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 19, "method": "review/files", "params": {"session": "s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 19, "result": {"files": [], "unreviewed": 0, "keepable": 0}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 20, "method": "review/file", "params": {"session": "s1", "path": "a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 20, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 21, "method": "review/keep", "params": {"session": "s1", "items": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 21, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 22, "method": "review/unkeep", "params": {"keep": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 22, "result": false}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 23, "method": "review/undo", "params": {"session": "s1", "path": "a", "parts": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 23, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 24, "method": "review/take-back", "params": {"operation": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 24, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 25, "method": "review/kept-texts", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 25, "result": {"texts": []}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 26, "method": "review/kept-text", "params": {"id": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 26, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 27, "method": "undo/card", "params": {"session": "s1", "choice": {"kind": "session"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 27, "result": {"files": [], "commands": 0}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 28, "method": "undo/start", "params": {"session": "s1", "choice": {"kind": "session"}, "files": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 28, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 29, "method": "undo/stop", "params": {"operation": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 29, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 30, "method": "undo/continue", "params": {"operation": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 30, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 31, "method": "undo/state", "params": {"operation": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 31, "error": {"code": "internal"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 32, "method": "undo/runs", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 32, "result": {"runs": []}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 33, "method": "undo/seen", "params": {"operation": 1}}}
+{"do": "expect", "conn": "c", "json": {"id": 33, "result": false}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 34, "method": "undo/turns", "params": {"session": "s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 34, "result": {"turns": []}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 35, "method": "undo/told", "params": {"session": "s1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 35, "result": {"entries": [], "names": [], "put_back": false}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 36, "method": "undo/untell", "params": {"session": "s1", "entries": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 36, "result": false}, "within_ms": 15000}

@@ -45,6 +45,8 @@ use stofn::arm;
 /// front makes it: a part that needs the store or the settings takes them from the [`Front`] its functions get).
 #[derive(Default)]
 pub struct Core {
+    /// The operation list of the review and the undo, opened at its first use ([`crate::review`]).
+    pub operations: std::sync::Arc<laekr::ops::Slot>,
     pub agents: crate::agents::Hub,
     pub exec: crate::exec::Runner,
     /// The job keys the user handed over, in memory only, and their audit (`runners/keys`).
@@ -125,7 +127,31 @@ pub async fn serve(
     }
     Ok(match p {
         Params::AgentsList(p) => arm!(answer(agents::session::list(f, c, p).await)),
-        Params::AgentsRows(p) => arm!(answer(agents::agents_list::rows(f, p).await)),
+        Params::AgentsRows(p) => {
+            // the rows carry each session's files to review, which the open of the list says
+            if let Err(e) = crate::review::operations(f).await {
+                tracing::warn!("the operation list is not open: {}", e.message());
+            }
+            arm!(answer(agents::agents_list::rows(f, p).await))
+        }
+        p @ (Params::ReviewFilesOf(_)
+        | Params::ReviewFile(_)
+        | Params::ReviewKeep(_)
+        | Params::ReviewUnkeep(_)
+        | Params::ReviewUndo(_)
+        | Params::ReviewTakeBack(_)
+        | Params::ReviewKeptTexts(_)
+        | Params::ReviewKeptText(_)
+        | Params::UndoCard(_)
+        | Params::UndoStart(_)
+        | Params::UndoStop(_)
+        | Params::UndoContinue(_)
+        | Params::UndoState(_)
+        | Params::UndoRunsOf(_)
+        | Params::UndoSeen(_)
+        | Params::UndoTurns(_)
+        | Params::UndoTold(_)
+        | Params::UndoUntell(_)) => arm!(answer(laekr::review::serve(f, p).await)),
         Params::AgentsProfiles(p) => {
             arm!(answer(agents::agents_list::profiles(f, p).await))
         }

@@ -31,8 +31,9 @@ pub(crate) enum Left {
 #[cfg(feature = "test-hooks")]
 const OLD_UNDO_VAR: &str = "DRGNX_TEST_OLD_UNDO";
 
-const OFF: &str = "undo is switched off: until the new undo is built, drgnx writes no file back from its history. Your \
-                   files stay as they are; use git, or the undo of your editor";
+const OFF: &str = "undo is switched off for this method: drgnx writes no file back from the old history. Undo an \
+                   agent's changes with the new undo (its review, or the undo card of its conversation: review/undo, \
+                   undo/start). Your files stay as they are";
 
 /// Why the hub does not serve an old undo method (`history/revert/*`, `history/take`, `history/redo`): none, only in a
 /// hub built with `test-hooks` (HOOKS) whose test variable is set (ASKED).

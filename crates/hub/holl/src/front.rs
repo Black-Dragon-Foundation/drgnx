@@ -371,6 +371,7 @@ impl Front {
             self.core.records.start(&self.tree, graph.deny.clone());
         }
         self.core.predict.start(&self.tree);
+        self.core.operations.start(&self.tree);
     }
 
     /// The tasks that follow the open projects, until the hub's stop: the merge queue's refs, the checkouts that somebody
@@ -1454,6 +1455,24 @@ impl Front {
             | Params::AgentsRows(_)
             | Params::AgentsProfiles(_)
             | Params::AgentsForget(_)
+            | Params::ReviewFilesOf(_)
+            | Params::ReviewFile(_)
+            | Params::ReviewKeep(_)
+            | Params::ReviewUnkeep(_)
+            | Params::ReviewUndo(_)
+            | Params::ReviewTakeBack(_)
+            | Params::ReviewKeptTexts(_)
+            | Params::ReviewKeptText(_)
+            | Params::UndoCard(_)
+            | Params::UndoStart(_)
+            | Params::UndoStop(_)
+            | Params::UndoContinue(_)
+            | Params::UndoState(_)
+            | Params::UndoRunsOf(_)
+            | Params::UndoSeen(_)
+            | Params::UndoTurns(_)
+            | Params::UndoTold(_)
+            | Params::UndoUntell(_)
             | Params::AgentsConversationList(_)
             | Params::AgentsConversationDelete(_)
             | Params::AgentsConversationClean(_)

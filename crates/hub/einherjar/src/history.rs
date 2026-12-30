@@ -77,6 +77,53 @@ pub trait EditHistory: Send + Sync {
     /// The history of the git worktree ROOT and its tree there; none for a folder that is no git worktree, or a
     /// history that does not open.
     fn of_tree(&self, b: &saman::Blocking, root: &Path) -> Option<Arc<dyn TreeHistory>>;
+
+    /// The operation list, which the review and the undo read; none: nothing is recorded in it.
+    fn operations(&self) -> Option<Arc<dyn Operations>> {
+        None
+    }
+}
+
+/// A call of an agent that may write, as it starts.
+#[derive(Clone, Debug)]
+pub struct CallStart {
+    /// The folder of the session: the states of the operation are of it.
+    pub checkout: PathBuf,
+    pub session: String,
+    /// The agent's name, as a question shows it.
+    pub name: String,
+    pub call: String,
+    pub turn: u64,
+    pub entry: u64,
+    /// The tree from before the call; none when it was not taken in time.
+    pub tree: Option<String>,
+    /// The call runs a command.
+    pub command: bool,
+}
+
+/// The end of a call.
+#[derive(Clone, Debug)]
+pub struct CallEnd {
+    pub session: String,
+    pub call: String,
+    pub reports: Vec<Report>,
+    /// The files that the call named, from the checkout.
+    pub named: Vec<String>,
+}
+
+/// The operation list as the sessions reach it.  A record that fails is told in the log, never to the agent.
+pub trait Operations: Send + Sync {
+    fn begin<'a>(&'a self, call: CallStart) -> hattr::host::Boxed<'a, ()>;
+    fn end<'a>(&'a self, call: CallEnd) -> hattr::host::Boxed<'a, ()>;
+    /// What the next message to SESSION tells its agent of the user's undos, and the entries that it tells.
+    /// FRONT answers whether a name may be told.
+    fn note<'a>(
+        &'a self,
+        front: &'a dyn crate::host::Host,
+        session: &'a str,
+    ) -> hattr::host::Boxed<'a, Option<(Vec<u64>, String)>>;
+    /// The message that told ENTRIES was taken.
+    fn sent<'a>(&'a self, session: &'a str, entries: Vec<u64>) -> hattr::host::Boxed<'a, ()>;
 }
 
 /// An edit tool's report of one file.

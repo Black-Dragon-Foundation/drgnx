@@ -171,6 +171,9 @@ fn comes_back(kind: Kind) -> Option<String> {
         }
         Kind::Search => "search consents that you took back since then are there again",
         Kind::Runtime => "registrations and settings of the hub are as before",
+        Kind::Operations => {
+            "changes that you kept or undid since then are not in the review's list"
+        }
         Kind::Streams => return None,
     };
     Some(format!("  {what}"))

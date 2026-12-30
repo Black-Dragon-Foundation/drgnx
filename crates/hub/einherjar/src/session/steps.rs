@@ -538,12 +538,36 @@ impl super::Session {
             return;
         };
         self.flow.starts.forget(call);
+        let operations = hubs.operations();
         // timer: deadline: a git that waits (a slow or lost file system) tells nobody, so only the clock can end this wait
         let got = crate::clock::timeout(CALL_TREE_WITHIN, self.tree_of_call(snap, hubs)).await;
+        let mut tree = None;
         match got {
-            Ok(Some(start)) => self.flow.starts.before(call, start),
+            Ok(Some(start)) => {
+                tree = Some(start.tree.clone());
+                self.flow.starts.before(call, start);
+            }
             Ok(None) => {}
             Err(late) => tracing::warn!(sid = %self.id, "no tree before a call in time ({late})"),
+        }
+        if let Some(operations) = operations {
+            let (turn, entry) = {
+                let st = lock(&self.state);
+                let entry = st.tools.get(call).copied().unwrap_or(st.entries.len());
+                (st.core().turn(), entry as u64)
+            };
+            operations
+                .begin(crate::history::CallStart {
+                    checkout: self.cwd.clone(),
+                    session: self.id.clone(),
+                    name: self.name.clone(),
+                    call: call.to_owned(),
+                    turn,
+                    entry,
+                    tree,
+                    command: kind == Some("execute"),
+                })
+                .await;
         }
     }
 
@@ -644,6 +668,17 @@ pub async fn claim_steps(
             };
             let (hub, sid, end) = (hub.clone(), ctx.session.clone(), c.end);
             let start = ctx.flow.starts.take(c.open.tool_id.as_deref());
+            let operations = ctx.history.as_ref().and_then(|h| h.operations());
+            if let (Some(operations), Some(call)) = (operations, c.open.tool_id.clone()) {
+                operations
+                    .end(crate::history::CallEnd {
+                        session: ctx.session.clone(),
+                        call,
+                        reports: reports.clone(),
+                        named: named.clone(),
+                    })
+                    .await;
+            }
             let r = crate::clock::blocking(move |b| {
                 hub.claim(
                     b,

@@ -88,6 +88,9 @@ pub struct AgentRow {
     pub waiting_on: Option<String>,
     /// The files that the last turn changed.
     pub files: u32,
+    /// The files of the session that have a change not reviewed (`review/files`): the number of "Review". 0: no line.
+    #[serde(default)]
+    pub review: u32,
     /// The questions that wait, the oldest first.
     pub requests: Vec<RowRequest>,
     /// The messages that wait, the next one first.

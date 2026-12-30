@@ -50,7 +50,9 @@ The folder of a kept store has a number, so that an update can give one store a 
 
 - `Stores::of(env)`, or `Stores::at(data, hub, numbers)` for folders by their true names, is where the stores of an install
   are. `file(kind)` is the database, `folder(kind)` the folder that holds it.
-- Number 0 is the place that the store always had. Another number is `stores/<name>.<number>/`, beside it.
+- Number 0 is the place that the store always had. Another number is `stores/<name>.<number>/`, beside it. The operation
+  list's place at number 0 is `<state>/hub/operations/`. A state file that was written before it names no folder for
+  it; only for this store, that means number 0, to be made.
   `Stores::renumbered(numbers)` and `Stores::first()` are the same install with other numbers.
 - The state file `<data>/install.json` (`runstav::install`) says which folder each version uses. Its one writer is
   `kvedja::update::record`; `serve`, `ensure` and the commands read it. A program that it does not name as current does

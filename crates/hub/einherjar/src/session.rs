@@ -1509,7 +1509,7 @@ impl Session {
         let by = cell::By::Landing {
             process: self,
             epoch,
-            told,
+            told: told.map(Box::new),
             hold,
         };
         let mut done = self.cell.step(life::Event::Launched { epoch }, by);
@@ -2318,13 +2318,32 @@ pub async fn send(f: &dyn Host, c: &Caller, p: SendParams) -> Result<bool, Error
     if c.class != Class::User {
         return Err(refuse("only the user sends a message here"));
     }
-    let text = text_for_intent(p.text.as_str(), p.intent);
+    let mut text = text_for_intent(p.text.as_str(), p.intent);
     let cell = f.agent_hub().cell(f, p.id.as_str()).await?;
+    // what the user undid since the last message goes before it; told once, and only when the message is taken
+    let operations = f.edit_history().and_then(|h| h.operations());
+    let mut telling = Vec::new();
+    if let Some(operations) = &operations {
+        // what a message told is written with it: an entry that a stop left behind goes now
+        operations.sent(p.id.as_str(), cell.told_entries()).await;
+        if let Some((entries, note)) = operations.note(f, p.id.as_str()).await {
+            telling = entries;
+            text = format!("{note}\n\n{text}");
+        }
+    }
     // the one door: a process that runs takes it (queued or steered as its mode says); else the row keeps it and the
     // session is resumed for it (one launch, however many doors ask); with `if_free` only a free session takes it
-    let item =
-        Queued::new(Out::user(text), Origin::User).requested_as(p.request.map(|r| r.into_inner()));
-    cell.send(f, item, p.if_free == Some(true)).await
+    let item = Queued::new(Out::user(text), Origin::User)
+        .requested_as(p.request.map(|r| r.into_inner()))
+        .telling(telling.clone());
+    let taken = cell.send(f, item, p.if_free == Some(true)).await?;
+    if let Some(operations) = operations
+        && taken
+        && !telling.is_empty()
+    {
+        operations.sent(p.id.as_str(), telling).await;
+    }
+    Ok(taken)
 }
 
 pub async fn stop(f: &dyn Host, _: &Caller, p: StopParams) -> Result<bool, Error> {
