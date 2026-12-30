@@ -1375,12 +1375,14 @@ its title is `ID wants METHOD on RECORD`; so another call is another card.
 
 `HubGit` is the hub's `RunGit`. Every git call is async with a deadline and none runs on the runner's tick.
 
-- **Trees.** Worktree mode: `git worktree add -b job/<run>-<task>` under `<root>/<run>/<task>`. Snapshot mode: one
-  bare store per run (`<root>/<run>.git`), copied (reflink where the filesystem can) into the task's `.git`, the task's
-  work comes back as a bundle (`<task>.bundle`). The store is cloned, or fetched from the repository, before every
-  tree is made from it, one store operation at a time (a run's tasks start together). A manager worker's tree that is made again
-  after a restart reads its base in the store, fetched first (its own `.git` holds the integration branch as it was
-  when the tree was made), with the tree's objects lent to it; no git runs in the tree. Whether a snapshot tree's
+- **Trees.** Worktree mode: `git worktree add -b job/<run>-<task>` under `<root>/<run>/<task>`. Snapshot mode (the
+  product's): one bare seed per run and base (`<root>/<run>.seed-<base>.git`), which fetches the base commit only, copied
+  (reflink where the filesystem can) into the task's `.git`; the task's work comes back as a bundle (`<task>.bundle`).
+  A task's tree holds the history of its base and nothing else of the user's repository: no other branch, tag, stash,
+  reflog, remote or loose object, since its agent reads all of its `.git`. A base given by a branch name keeps that one
+  name. One seed or store operation at a time (a run's tasks start together). A manager worker's tree that is made again
+  after a restart reads its base in the run's store (`<root>/<run>.git`, all branches, the hub's alone), fetched first,
+  with the tree's objects lent to it; no git runs in the tree. Whether a snapshot tree's
   branch is there and where its tip is are read from its ref files (`.git/refs/heads/…`, `.git/packed-refs`), which
   the agent writes, as `eitri::read_regular` reads (`runner::git::agent_text`): no link followed below the task folder,
   a FIFO or device refused without blocking, 64 MiB at most; anything else counts as no ref.
