@@ -1,7 +1,7 @@
 //! The shape of the pointer: the one place that decides it (docs/develop/ui.md, "The shape of the pointer"). It is not
-//! kept: it follows from what is held, from the dividers between the cards, and from what the documents' last frame has
-//! at the pointer ([`mynd::Under`]). A view does nothing for it. The run loop asks after each pointer event and after each
-//! turn, and the shell sends only a shape that the desktop does not show yet.
+//! kept: it follows from what is held, from the window's edges and the dividers between the cards, and from what the
+//! documents' last frame has at the pointer ([`mynd::Under`]). A view does nothing for it. The run loop asks after each
+//! pointer event and after each turn, and the shell sends only a shape that the desktop does not show yet.
 
 use mynd::Under;
 use skel::api::{
@@ -27,6 +27,9 @@ impl App {
         let (os, at) = self.pointer?;
         // what is held keeps its shape wherever the pointer goes
         if let Some(shape) = self.held_shape(os) {
+            return Some((os, shape));
+        }
+        if let Some(shape) = crate::window_frame::edge_shape(self.edges_at(os, at)) {
             return Some((os, shape));
         }
         // a divider reaches a little over the cards beside it, and a press there takes it

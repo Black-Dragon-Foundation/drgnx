@@ -13,7 +13,7 @@
 {"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
 {"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:docs/a.md:2-2@27dd8ed44a83", "new": "SESSION ONE\n"}]}}}}}
 {"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["docs/a.md"]}}], "isError": "$absent"}}, "within_ms": 30000}
-{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {}}}}}
+{"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["docs/a.md"]}}}}}
 {"do": "expect", "conn": "a", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["9e77373feea668efb0461a0b28b78d68003976289ebca88e36b6f3face1b8280"]}}], "isError": "$absent"}}, "within_ms": 30000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "printf 'one\\nUSER\\nthree\\nfour\\n' > $ROOT/p/docs/a.md"], "expect_code": 0}
 {"do": "send", "conn": "a", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "9e77373feea668efb0461a0b28b78d68003976289ebca88e36b6f3face1b8280"}}}}}

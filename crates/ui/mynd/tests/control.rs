@@ -400,8 +400,8 @@ fn a_composed_letter_in_a_list_goes_to_its_field() {
     .unwrap();
 }
 
-// Proves: a screen reader hears a choice as one of a group with its state, a switch as a switch with its state, and the
-// key of a button.
+// Proves: a screen reader hears a choice as one of a group with its state, a switch as a switch with its state, the key
+// of a button, and a row that is a button as one.
 #[test]
 fn the_controls_say_what_they_are() {
     use greidi::accesskit::{Role, Toggled};
@@ -413,6 +413,13 @@ fn the_controls_say_what_they_are() {
             ui.choice("Show", &FILTERS, |_| 1);
             ui.toggle("Keep the newest copy", "clip.keep", |_| false);
             ui.command_button("a.run").words("Paste").key_hint("Enter");
+            ui.row(|ui| {
+                ui.label("aurora");
+            })
+            .press("a.run", None)
+            .role(mynd::Role::Button)
+            .label("Project aurora")
+            .key_hint("Ctrl P");
             Ok(())
         });
         let i = docs
@@ -420,7 +427,7 @@ fn the_controls_say_what_they_are() {
             .expect("open");
         frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let mut heard = Vec::new();
-        for _ in 0..3 {
+        for _ in 0..4 {
             docs.walk_focus(1, false);
             let mut t = greidi::Tree::detached(1, true);
             docs.meaning(&mut e, &mut t);
@@ -452,6 +459,12 @@ fn the_controls_say_what_they_are() {
                     "Paste".to_owned(),
                     None,
                     Some("Enter".to_owned())
+                ),
+                (
+                    Role::Button,
+                    "Project aurora".to_owned(),
+                    None,
+                    Some("Ctrl P".to_owned())
                 ),
             ]
         );

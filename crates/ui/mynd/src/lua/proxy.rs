@@ -34,6 +34,8 @@ pub(crate) enum StateH {
     Str(State<String>),
     Num(State<f64>),
     Bool(State<bool>),
+    /// How many steps of its width and its height a `ui.room` has reached: read only, and it reads as the first.
+    Room(State<(usize, usize)>),
 }
 
 impl StateH {
@@ -42,6 +44,7 @@ impl StateH {
             StateH::Str(s) => s.id(),
             StateH::Num(s) => s.id(),
             StateH::Bool(s) => s.id(),
+            StateH::Room(s) => s.id(),
         }
     }
 }
@@ -383,6 +386,7 @@ impl Ctx {
                     }
                     Some(Handle::State(StateH::Num(s))) => Value::Number(s.get(r)),
                     Some(Handle::State(StateH::Bool(s))) => Value::Boolean(s.get(r)),
+                    Some(Handle::State(StateH::Room(s))) => Value::Number(s.get(r).0 as f64),
                     _ => Value::Nil,
                 })
             }

@@ -653,7 +653,7 @@ struct WorkStatus;
 impl CoordTool for WorkStatus {
     type Args = WorkStatusArgs;
     const NAME: &'static str = "work_status";
-    const DESCRIPTION: &'static str = "The work tracker's plans, paged: id, title, path, status, counts (tasks by status) and steps as [done, all]; default the plans not done (status: a word or all; limit, cursor, path_prefix)";
+    const DESCRIPTION: &'static str = "The work tracker's plans, paged: id, title, path, status, counts (tasks by status) and steps as [done, all]; default the plans not done (status: a word or all)";
 
     fn run<'a>(
         &'a self,

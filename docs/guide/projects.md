@@ -20,7 +20,7 @@ terminal ends both. When a signal ends the editor, `drgnx` says so and ends with
 - A file opens its project: the nearest folder above the file that has a `.git`. When no folder above it has one, the
   project is the file's own folder.
 - The project's root is the real path. A link to a folder and the folder are the same project.
-- The window's title is the project's name: the name of its folder.
+- The project's name is the name of its folder. The window's title has the file that shows before it.
 
 The window does not wait for the disk when you open a folder or forget a recent project: the project shows when the
 editor has found it. When you ask to open another folder in the same window before that, the newer request counts. When
@@ -42,6 +42,7 @@ and you can ask again.
 | `file.open-folder` | Asks for a folder and opens it ("Open folder…", also on the start page). |
 | `file.new` | Asks for the name and place of a new file and makes it, empty. |
 | `file.open` | Opens a file in a tab; the project stays (in the palette, you then click the file). |
+| `project.list` | Opens the list of projects under the project's name. |
 | `project.open` | Opens the folder in `path` (not in the palette). |
 | `project.open-recent` | Opens the recent project at `index`, 0 is the newest (not in the palette). |
 
@@ -62,6 +63,22 @@ the filter.
 
 **Keys.** `explorer.focus` gives the keys to the Explorer (the left dock shows if you hid it). It has no key yet. In a
 window that is too narrow for the dock, it says so.
+
+## The list of projects
+
+Click the project's name in the title row, or run `project.list`. The list has the open project with its folder, the
+recent projects with theirs, and "Open folder…".
+
+| Key | What it does |
+|---|---|
+| `Up`, `Down` | moves the mark; it starts at the first recent project |
+| `Enter`, a click | opens the project |
+| `Esc`, a click outside the list or on the name | closes the list |
+
+With more than eight recent projects the list has a filter: type a part of a name or of a folder. A project whose folder
+is gone is grey and says "Folder not found". It stays in the list, because the folder can come back.
+
+The list, the palette and the other cards over a window take each other's place: a window has one at a time.
 
 ## The recent list
 

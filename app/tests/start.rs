@@ -30,14 +30,14 @@ macro_rules! tests {
     };
 }
 
-fn folder(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
+pub(crate) fn folder(b: &saman::Blocking, dir: &Path, name: &str) -> PathBuf {
     let p = dir.join(name);
     eitri::fs::create_dir_all(b, &p).unwrap();
     eitri::fs::canonicalize(b, p).unwrap()
 }
 
 /// An app whose hub is not there, with the recent projects ROOTS (the newest last given: each is remembered in turn).
-fn app_with(
+pub(crate) fn app_with(
     b: &saman::Blocking,
     rt: &saman::Executor,
     dir: &Path,
@@ -87,7 +87,7 @@ fn looks_end(at_most: usize) {
 }
 
 /// The check of the recent folders answered: a row is gone on the page.
-fn checked(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+pub(crate) fn checked(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
     rt.drive(async {
         stund::timeout(std::time::Duration::from_secs(10), async {
             loop {

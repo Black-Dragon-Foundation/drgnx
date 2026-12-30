@@ -234,6 +234,16 @@ impl Welcome {
         self.start
     }
 
+    /// The recent projects' rows, the newest first.
+    pub(crate) fn recent(&self) -> List<Recent> {
+        self.list
+    }
+
+    /// The folder ROOT as a row shows it.
+    pub(crate) fn path_of(&self, root: &Path) -> String {
+        shown_path(root, self.home.as_deref())
+    }
+
     /// What the model holds now.
     pub fn state(&self, e: &mut Engine) -> Start {
         e.pull(self.now)
@@ -502,6 +512,8 @@ impl crate::frame::App {
     pub fn run_start(&mut self) -> villa::Result<crate::frame::Changed> {
         let mut out = crate::frame::Changed::Nothing;
         for (window, root) in self.welcome.take_claimed() {
+            // a row of the list of projects was chosen: the keys go back before the open notes where they are
+            self.close_projects(window);
             out = self.ask_open(window, "project.open-recent", Wanted::Path(root));
         }
         // by folder, as the row named it: the file may have changed since the page read it

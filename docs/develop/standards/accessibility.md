@@ -10,7 +10,7 @@ tree per window. The owner is `greidi` (`greidi::Tree`, on AccessKit). `mynd` bu
 - The roles come from the block kinds: a text is a label (a heading is a heading), a field a text input, a button a
   button, a `ui.list` a list box and its items list box options, a presentation with a default command a link in flow,
   a button in a row and a tab in its tab form. `.role(Role::Status)` is a polite live region, `Role::Alert` an
-  assertive one.
+  assertive one. `Role::Button` is for a row with a `press` that is one control and no item of a list.
 - A list item carries its place in the whole collection (`position_in_set`, from 1) and the collection's length
   (`size_of_set`), not its place among the rows built.
 - The focus is the focused block, or a focused list's selected row.

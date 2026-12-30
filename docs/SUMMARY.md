@@ -13,6 +13,7 @@
 - [The Clipboard](guide/clipboard.md)
 - [The history of your files](guide/history.md)
 - [Large files](guide/large-files.md)
+- [The window](guide/window.md)
 - [The palette and quick open](guide/palette.md)
 - [Settings](guide/settings.md)
 - [Zoom](guide/zoom.md)

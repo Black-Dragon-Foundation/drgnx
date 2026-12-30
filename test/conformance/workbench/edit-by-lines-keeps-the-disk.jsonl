@@ -16,5 +16,5 @@
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q three $ROOT/p/src/a.rs && ! grep -q THREE $ROOT/p/src/a.rs"], "expect_code": 0}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status"}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs"]}}], "isError": "$absent"}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard"}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"paths": ["src/a.rs"]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["discarded"]}}], "isError": "$absent"}}, "within_ms": 20000}

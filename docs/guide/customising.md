@@ -5,7 +5,7 @@ The window's chrome is made of parts. Each part is a small Luau file that drgnx 
 | Part | What it draws |
 |---|---|
 | `window` | the whole window: the title row, the cards, the status bar |
-| `title_row` | the project, the branch, the search box, the chips, the window buttons |
+| `title_row` | the project's name, the search field, the chips, the window buttons |
 | `tabs` | the tabs of a group |
 | `breadcrumb` | the path above a document |
 | `strip` | the line above a text that asks what to do when its file changed ([type in a file](typing.md)) |
@@ -32,6 +32,8 @@ Put a file with the part's name in the `chrome` folder of your config folder (se
 - A problem that shows only when the part runs on real data (a segment that fails, a label that is empty only later)
   does not stop the part. The failing block is skipped, an unnamed button gets the title of its command as its name,
   and one notice says what went wrong.
+- In a `title_row` of yours, the tags say what moves the window ([the window](window.md)): `tag = "title"` on the row,
+  `title-name` and `title-field` on a button that moves it too. With no `title` tag, nothing in the row moves the window.
 - A file whose name is no part is not loaded. One notice says so.
 - The folder does not need to exist when drgnx starts. When you make it, the files in it load.
 

@@ -17,7 +17,7 @@ pub struct ReportSubmitTool;
 impl CoordTool for ReportSubmitTool {
     type Args = ReportSubmit;
     const NAME: &'static str = "report_submit";
-    const DESCRIPTION: &'static str = "End your task with a structured report: tip, commits, checks run, decisions (with origin), differences from the brief, interfaces produced, follow-ups.";
+    const DESCRIPTION: &'static str = "End your task with a structured report.";
 
     fn run<'a>(
         &'a self,

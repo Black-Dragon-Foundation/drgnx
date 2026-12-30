@@ -453,6 +453,7 @@ impl<'a> Pass<'a> {
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
             Kind::Track(Axis::Row) if n.mods.strip => self.strip(b2, b, c),
+            Kind::Track(Axis::Row) if n.mods.middle => self.middle(b2, b, c),
             Kind::Track(Axis::Row) if n.mods.flow.is_some() => self.flow(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
             Kind::Branch { .. }
@@ -782,6 +783,75 @@ impl<'a> Pass<'a> {
             (outer.w.unwrap_or(whole + p.left + p.right), high),
             kids.into_iter().zip(at.into_iter().map(Some)).collect(),
         )
+    }
+
+    /// A row whose second block, a field, stands in its middle: the first block is its name, the others stand at its end
+    /// ([`super::middle`] says what gives way in a narrow one). With no width of its own, or with less than two blocks, it
+    /// is a row as any other.
+    fn middle(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+        let p = pad_of(self.tree, b);
+        let c = inner(outer, p);
+        let gap = pad_gap(self.tree, b).map_or(0.0, |g| g.0);
+        let kids = self.laid(b);
+        let (Some(wide), [_, _, ..]) = (outer.w, kids.as_slice()) else {
+            return self.row(b2, b, outer);
+        };
+        let sizings: Vec<Sizing> = kids.iter().map(|k| self.sizing(*k)).collect();
+        let high = |i: usize| match sizings[i].height {
+            Some(Size::Fixed(l)) => Some(l.0),
+            Some(Size::Fill(_)) => c.h,
+            _ => None,
+        };
+        let mut size = vec![(0.0f32, 0.0f32); kids.len()];
+        for i in (0..kids.len()).filter(|i| *i != 1) {
+            let w = match sizings[i].width {
+                Some(Size::Fixed(l)) => Some(l.0),
+                _ => None,
+            };
+            size[i] = self.lay(b2, kids[i], Cons { w, h: high(i) });
+        }
+        let end = wide - p.right;
+        // where the parts at the end begin, less a gap: an empty one takes no room
+        let before = |all: bool| {
+            let there = (2..kids.len()).filter(|i| size[*i] != (0.0, 0.0));
+            let there = there.filter(|i| all || sizings[*i].drop.is_none());
+            end - there.map(|i| size[i].0 + gap).sum::<f32>()
+        };
+        let fit = super::middle::fit(super::middle::Measured {
+            width: wide,
+            left: p.left,
+            name: size[0].0,
+            gap,
+            all: before(true),
+            least: before(false),
+        });
+        let mut x = before(fit.all) + gap;
+        if fit.name < size[0].0 {
+            let w = Some(fit.name);
+            size[0] = self.lay(b2, kids[0], Cons { w, h: high(0) });
+        }
+        let w = Some(fit.field);
+        size[1] = self.lay(b2, kids[1], Cons { w, h: high(1) });
+        let tall = size.iter().map(|s| s.1).fold(0.0f32, f32::max);
+        let room = c.h.unwrap_or(tall);
+        let mut out = Vec::with_capacity(kids.len());
+        for (i, k) in kids.iter().enumerate() {
+            let y = p.top + ((room - size[i].1) / 2.0).max(0.0);
+            let gone = size[i] == (0.0, 0.0) || (i > 1 && !fit.all && sizings[i].drop.is_some());
+            let at = match i {
+                0 => Some((p.left, y)),
+                1 => Some((fit.x, y)),
+                _ if gone => None,
+                _ => {
+                    let at = x;
+                    x += size[i].0 + gap;
+                    Some((at, y))
+                }
+            };
+            out.push((*k, at));
+        }
+        let high = outer.h.unwrap_or(tall + p.top + p.bottom);
+        Out::of((wide, high), out)
     }
 
     /// A row that goes on in more lines: each block as wide as it says or as its content, and at most as wide as the row;

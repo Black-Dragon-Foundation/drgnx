@@ -24,7 +24,7 @@ layer's committed scene (when it changed), its damage and its properties, and th
 it was laid out at. A window gets a frame only when its state changed, it is configured and not suspended, and the
 compositor has answered its last frame's callback. A frame callback with nothing changed commits nothing.
 
-What the window draws is `draw::window_scene`: the gap, the three cards and the project's name in the title row, as
+What the window draws is `draw::window_scene`: the gap, the cards and the documents of the chrome, as
 `glitnir` primitives committed into a scene. `drgnx scene` calls the same function and composes it the same way
 (`glitnir::backing`), so a scene is the live window's picture (`the_live_frame_path_equals_the_scene`, at scale 1 and 2
 against `ritari`). The root layer's damage is what differs from the window's last frame (`draw::damage`: the old and new
@@ -77,13 +77,10 @@ source or direction) or pixel deltas.
 the next and from the window's edge (`tile_row` lays a row out so), has a hairline edge (`border-subtle`, the focused card's
 is the `focus` colour) and a soft shadow. Every length goes through `Lp::to_px`, every colour is a `mot` token. The primitive
 ids are stable (`card << 8 | part`). `app::frames` holds the look's window (explorer 248 lp, editor, agent panel 392 lp).
-The live window draws them (`App::commit`), with `frames::background` (the gap under everything) and `frames::title_text`
-(the project's name in `ui-strong`, `fg`, 40 lp from the left: the look's padding, the project's mark and its gap) until
-the title row is a document.
+The live window draws them (`App::commit`), with `frames::background` (the gap under everything).
 
-`skel::csd::Csd` is the decoration's geometry: an 8 lp shadow margin, a resize band of that margin and 4 lp inside the
-content's edge, corners 16 lp long, and the cursor each grab shows (`cursor`). It draws nothing; the window's buttons are
-commands of the title-row document.
+The window has no shadow margin of its own, so it does not use `skel::csd::Csd` (the geometry of a frame that has one). Its
+resize band lies inside it (ui.md, "The window's own frame").
 
 ## Scenes
 
@@ -98,6 +95,10 @@ The `start-ready`, `start-waiting` and `start-no-gpu` scenes are the start page 
 projects and what indexing runs on. The `explorer-ready`, `explorer-at-work` and `explorer-paused` scenes are a project
 with its Explorer (folders, a long name, change marks, an empty folder) and the index in that state, which the status
 bar says. The state of these six is made up in the editor's own stores (`scene/made.rs`): no hub, no file.
+
+The `title` scenes are a low window for its title row and status bar: `title-400-dark` to `title-1920-dark` are that wide,
+`title-long-…` has a project with a long name, `title-two-dark` is one of two windows, `title-none-dark` has no project and
+`title-hover-dark` has the pointer on the name. The `projects` scenes are the list of projects.
 
 ## Trace points
 

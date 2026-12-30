@@ -801,6 +801,7 @@ async fn needs_card(root: &Path, files: Vec<String>) -> bool {
         .unwrap()
 }
 
+mod paths;
 mod places;
 mod review;
 mod states;
