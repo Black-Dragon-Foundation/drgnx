@@ -6,9 +6,9 @@ use einherjar::history::Report;
 use hattr::host::Boxed;
 use runstav::methods::files::Privacy;
 use runstav::methods::review::{
-    CardFile, CardParams, FileKind, KeepParams, NoUndo, PartState, ReviewFileParams,
-    ReviewFilesParams, ReviewItem, ReviewPart, ReviewText, ReviewUndoParams, ReviewWriter,
-    RunState, StartParams, StopWhy, TurnUndo, UndoChoice,
+    CardFile, CardParams, FileKind, KeepParams, LaterChange, NoUndo, PartState, ReviewFileParams,
+    ReviewFiles, ReviewFilesParams, ReviewItem, ReviewPart, ReviewText, ReviewUndoParams,
+    ReviewWriter, RunState, StartParams, StopWhy, TurnUndo, UndoChoice,
 };
 use runstav::types::Id;
 use std::path::{Path, PathBuf};
@@ -387,14 +387,18 @@ fn take_back_gives_back_every_edit_of_an_undo() {
         let (op, refused) = w.undo("a.txt", false).await;
         assert_eq!(refused, None);
         assert_eq!(w.get("a.txt").await.unwrap(), first);
-        let back = act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        let back = act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert!(back.refused.is_empty() && back.ask.is_empty(), "{back:?}");
         assert_eq!(w.get("a.txt").await.unwrap(), agent);
 
         // and with my line added above, which does not ask
         let (op, _) = w.undo("a.txt", false).await;
         w.put("a.txt", &format!("mine\n{first}")).await;
-        let back = act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        let back = act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert!(back.refused.is_empty() && back.ask.is_empty(), "{back:?}");
         assert_eq!(w.get("a.txt").await.unwrap(), format!("mine\n{agent}"));
     });
@@ -415,7 +419,9 @@ fn the_line_of_a_turn_shows_an_undo_that_was_made_in_the_review() {
                 one: true
             }
         );
-        act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         let turns = run::turns(&w.ops, "s1").await.unwrap().turns;
         assert_eq!(turns[0].undo, TurnUndo::Can);
     });
@@ -449,6 +455,12 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
             .find(|f| f.path == "s.txt")
             .expect("on the card");
         assert!(s.parts[0].no_take_back, "{s:?}");
+        let params = ReviewFilesParams {
+            session: session(),
+            all: None,
+        };
+        let files = show::files(&w.ops, &w.deny, &params).await.unwrap();
+        assert!(files.files[0].no_take_back, "{files:?}");
         let (op, refused) = w.undo("s.txt", false).await;
         assert_eq!(refused, None);
         for undo in w.ops.undos().await.unwrap() {
@@ -461,7 +473,9 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
                 .texts
                 .is_empty()
         );
-        let back = act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        let back = act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert_eq!(back.refused[0].refused, NoUndo::NotKept, "{back:?}");
         assert!(back.ask.is_empty() && back.operation.is_none(), "{back:?}");
         assert_eq!(w.get("s.txt").await.unwrap(), "s\n");
@@ -552,7 +566,9 @@ fn a_change_of_permissions_is_a_part_that_goes_back() {
         let (op, refused) = w.undo("run.sh", false).await;
         assert_eq!(refused, None);
         assert_eq!(w.mode("run.sh", None).await, 0o644);
-        act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert_eq!(w.mode("run.sh", None).await, 0o755);
         assert_eq!(w.get("run.sh").await.unwrap(), "a\n");
     });
@@ -575,7 +591,9 @@ fn a_changed_link_is_a_part_that_goes_back() {
         assert_eq!(w.link("l", None).await, "a");
         // neither target was written through the link
         assert_eq!(w.get("b").await.unwrap(), "b\n");
-        act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert_eq!(w.link("l", None).await, "b");
         assert_eq!(w.get("a").await.unwrap(), "a\n");
     });
@@ -750,9 +768,11 @@ async fn play(acts: Vec<Act>) {
                     continue;
                 };
                 removed_again = brought;
-                let mut back = act::take_back(&w.ops, op, &[]).await.unwrap();
+                let mut back = act::take_back(&w.ops, &w.deny, op, &[]).await.unwrap();
                 if !back.ask.is_empty() {
-                    back = act::take_back(&w.ops, op, &back.ask).await.unwrap();
+                    back = act::take_back(&w.ops, &w.deny, op, &back.ask)
+                        .await
+                        .unwrap();
                 }
                 // undo and take back, with nothing between: the same bytes
                 if let Some(before) = before
@@ -904,7 +924,7 @@ fn an_undo_of_turn_2_writes_the_text_of_turn_1_and_its_take_back_the_text_of_tur
         let TurnUndo::Undone { operation, .. } = id else {
             panic!("{id:?}");
         };
-        act::take_back(&w.ops, operation, &[]).await.unwrap();
+        assert_eq!(w.take_back_run(operation).await, Vec::new());
         assert_eq!(w.get("a.txt").await.unwrap(), "two\n");
     });
 }
@@ -916,7 +936,9 @@ fn undo_then_take_back_gives_the_same_bytes() {
         w.put("a.txt", "a\nb\nc\n").await;
         w.call("s1", 1, "a.txt", Some("a\nB\nB2\nc\n")).await;
         let (op, _) = w.undo("a.txt", false).await;
-        let back = act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        let back = act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert!(back.refused.is_empty() && back.ask.is_empty(), "{back:?}");
         assert_eq!(w.get("a.txt").await.unwrap(), "a\nB\nB2\nc\n");
         // and the part is open again
@@ -932,10 +954,12 @@ fn take_back_after_a_later_change_asks() {
         w.call("s1", 1, "a.txt", Some("a\nB\nc\n")).await;
         let (op, _) = w.undo("a.txt", false).await;
         w.put("a.txt", "a\nlater\nc\n").await;
-        let back = act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        let back = act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert!(!back.ask.is_empty(), "{back:?}");
         assert_eq!(w.get("a.txt").await.unwrap(), "a\nlater\nc\n");
-        let back = act::take_back(&w.ops, op.unwrap(), &back.ask)
+        let back = act::take_back(&w.ops, &w.deny, op.unwrap(), &back.ask)
             .await
             .unwrap();
         assert!(back.refused.is_empty() && back.ask.is_empty(), "{back:?}");
@@ -1128,13 +1152,17 @@ fn an_undo_is_told_once_and_a_take_back_before_the_send_tells_nothing() {
         tell::sent(&w.ops, "s1", entries).await.unwrap();
         assert!(tell::note(&w.ops, &w.deny, "s1").await.unwrap().is_none());
         // told already: the take-back is told
-        act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         let line = tell::telling(&w.ops, &w.deny, "s1").await.unwrap();
         assert!(line.put_back, "{line:?}");
         tell::untell(&w.ops, "s1", line.entries).await.unwrap();
 
         let (op, _) = w.undo("a.txt", false).await;
-        act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        act::take_back(&w.ops, &w.deny, op.unwrap(), &[])
+            .await
+            .unwrap();
         assert!(tell::note(&w.ops, &w.deny, "s1").await.unwrap().is_none());
     });
 }
@@ -1253,9 +1281,107 @@ fn a_started_undo_runs_to_its_end_and_its_take_back_puts_all_files_back() {
             matches!(turns[0].undo, TurnUndo::Undone { operation, .. } if operation == id),
             "{turns:?}"
         );
-        act::take_back(&w.ops, id, &[]).await.unwrap();
+        let back = act::take_back(&w.ops, &w.deny, id, &[]).await.unwrap();
+        let back = back.operation.unwrap();
+        assert_ne!(back, id, "a run of its own");
+        let within = stund::Instant::now() + std::time::Duration::from_secs(60);
+        let state = loop {
+            let state = run::state(&w.ops, &w.deny, back).await.unwrap();
+            if matches!(state.run, RunState::Done { .. }) {
+                break state;
+            }
+            assert!(stund::Instant::now() < within, "{state:?}");
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(state.takes_back, Some(id));
+        assert_eq!(state.run, RunState::Done { done: 2, of: 2 });
+        assert!(state.refused.is_empty(), "{state:?}");
         assert_eq!(w.get("a.txt").await.unwrap(), "A\n");
         assert_eq!(w.get("b.txt").await.unwrap(), "B\n");
+        let turns = run::turns(&w.ops, "s1").await.unwrap().turns;
+        assert!(matches!(turns[0].undo, TurnUndo::Can), "{turns:?}");
+    });
+}
+
+impl World {
+    /// Takes the running undo OPERATION back and waits for the end of its run; the refusals.
+    async fn take_back_run(&self, operation: u64) -> Vec<NoUndo> {
+        let answer = act::take_back(&self.ops, &self.deny, operation, &[])
+            .await
+            .unwrap();
+        let id = answer.operation.unwrap();
+        let within = stund::Instant::now() + std::time::Duration::from_secs(60);
+        loop {
+            let state = run::state(&self.ops, &self.deny, id).await.unwrap();
+            if matches!(state.run, RunState::Done { .. }) {
+                return state.refused.into_iter().map(|r| r.refused).collect();
+            }
+            assert!(stund::Instant::now() < within, "{state:?}");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    async fn rows(&self) -> ReviewFiles {
+        let params = ReviewFilesParams {
+            session: session(),
+            all: Some(true),
+        };
+        show::files(&self.ops, &self.deny, &params).await.unwrap()
+    }
+}
+
+#[test]
+fn a_file_that_i_deleted_later_says_so_and_no_undo_brings_it_back() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "a\n").await;
+        w.call("s1", 1, "a.txt", Some("agent\n")).await;
+        w.remove("a.txt").await;
+        let files = w.rows().await;
+        assert_eq!(files.unreviewed, 0);
+        let gone = NoUndo::DeletedLater {
+            by: ReviewWriter::Outside,
+        };
+        let row = &files.files[0];
+        assert_eq!((row.open, row.no_undo.clone()), (0, Some(gone.clone())));
+        let card = w.card(UndoChoice::Session).await;
+        assert_eq!(card[0].no_undo, Some(gone.clone()));
+        assert_eq!(w.undo_item(item(&card[0]), Vec::new()).await.1, Some(gone));
+        assert_eq!(w.get("a.txt").await, None);
+    });
+}
+
+#[test]
+fn a_later_change_on_other_lines_is_named_by_its_line_and_stays() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "1\n2\n3\n4\n5\n").await;
+        w.call("s1", 1, "a.txt", Some("one\n2\n3\n4\n5\n")).await;
+        w.save("a.txt", "one\n2\n3\n4\nfive\n").await;
+        let card = w.card(UndoChoice::Session).await;
+        let mine = LaterChange {
+            line: 5,
+            by: ReviewWriter::You,
+        };
+        assert_eq!(card[0].later, Some(mine));
+        assert!(!card[0].marks.mixed);
+    });
+}
+
+#[test]
+fn a_change_that_no_step_names_is_counted_and_not_named() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "a\n").await;
+        w.put("before.txt", "x\n").await;
+        w.call("s1", 1, "a.txt", Some("A\n")).await;
+        assert_eq!(w.rows().await.unnamed, 0);
+        w.put("between.txt", "no step\n").await;
+        w.call("s1", 1, "a.txt", Some("AA\n")).await;
+        w.put("after.txt", "no step\n").await;
+        let files = w.rows().await;
+        assert_eq!(files.unnamed, 2);
+        assert_eq!(files.files.len(), 1);
     });
 }
 

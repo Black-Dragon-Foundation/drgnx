@@ -166,6 +166,11 @@ pub enum NoUndo {
     Changed,
     /// A part has a writer that the question did not name.
     NewWriter,
+    /// Another writer deleted the file after the agent's change.  History brings it back, not the undo.
+    DeletedLater {
+        /// `outside`: there is no record of who did it.
+        by: ReviewWriter,
+    },
     /// Another error of one file, in the words of the system.
     Io {
         text: String,
@@ -188,6 +193,16 @@ pub struct Marks {
     pub not_certain: bool,
     pub mixed: bool,
     pub no_old_text: bool,
+}
+
+/// A change after the chosen ones, away from every chosen part: an undo leaves it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LaterChange {
+    /// Its first line in the file now, as a user counts.
+    pub line: u32,
+    /// `outside`: there is no record of who did it.
+    pub by: ReviewWriter,
 }
 
 /// The name change of a file, one change of its own.
@@ -224,6 +239,9 @@ pub struct ReviewRow {
     /// The id of the text now; none when there is no file or it is private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hash: Option<String>,
+    /// An undo of a part not reviewed cannot be taken back (`ReviewPart.no_take_back`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_take_back: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -249,6 +267,14 @@ pub struct ReviewFiles {
     /// Another program's agent, or a session with no record: there is nothing to review.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub empty_why: Option<String>,
+    /// The files, not in `files`, that changed in the time of the session with no step that names them: drgnx does not
+    /// know who changed them.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unnamed: u32,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -272,6 +298,8 @@ pub struct ReviewText {
     pub hash: Option<String>,
     pub version: u64,
     pub parts: Vec<ReviewPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<LaterChange>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_undo: Option<NoUndo>,
 }
@@ -452,6 +480,8 @@ pub struct CardFile {
     pub selected: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_undo: Option<NoUndo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub later: Option<LaterChange>,
     /// Kept parts that stay ("1 kept change stays").
     pub kept: u32,
     /// The editor has unsaved text in this file; it is not touched.

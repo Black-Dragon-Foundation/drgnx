@@ -515,6 +515,8 @@ impl App {
                 did,
             } => (method, params, did),
         };
+        // an answer that asks names no operation: it is the one that was asked about
+        let of = params.get("operation").and_then(Value::as_u64);
         let call = move |link: Link| async move {
             link.hub().call::<_, Value>(method, &params, DEADLINE).await
         };
@@ -532,7 +534,7 @@ impl App {
                 }
                 _ => {
                     let a: UndoAnswer = serde_json::from_value(value).map_err(odd)?;
-                    (a.refused, a.ask, a.operation)
+                    (a.refused, a.ask, a.operation.or(of))
                 }
             };
             app.review_answered((os, tab), did, &file, (&refused, &ask, operation));
@@ -720,6 +722,8 @@ impl App {
         };
         if answer.ask.is_empty() {
             c.starts_again(answer.refused);
+            // a take-back of a run is a run of its own, and the card shows how far it is
+            c.run = answer.operation.filter(|back| *back != op);
             v.left = Some(op);
         } else {
             c.asks = Some((op, answer.ask));

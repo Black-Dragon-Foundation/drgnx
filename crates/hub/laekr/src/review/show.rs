@@ -183,15 +183,22 @@ async fn seen(
     Ok(out)
 }
 
-fn row(f: &Seen, bytes: Option<Vec<u8>>) -> ReviewRow {
+fn row(sid: &str, f: &Seen, bytes: Option<Vec<u8>>) -> ReviewRow {
     let hash = bytes.as_deref().map(|b| hex(eitri::safe::id(b)));
     let now = lines(&f.parts.now);
-    let open: Vec<&Part> = f.parts.parts.iter().filter(|p| p.open()).collect();
+    let deleted = f.history.deleted_later(sid);
+    let open: Vec<&Part> = match deleted {
+        Some(_) => Vec::new(),
+        None => f.parts.parts.iter().filter(|p| p.open()).collect(),
+    };
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
     let (mut plus, mut minus) = (0, 0);
+    let mut no_take_back = false;
     for p in open.iter().filter(|_| !f.private) {
+        let part = wire(p, &now);
         plus += p.now.end - p.now.start;
-        minus += count(wire(p, &now).old.len());
+        minus += count(part.old.len());
+        no_take_back |= part.no_take_back;
     }
     let mut writers: Vec<ReviewWriter> = Vec::new();
     for w in f.parts.parts.iter().flat_map(|p| &p.writers) {
@@ -202,7 +209,10 @@ fn row(f: &Seen, bytes: Option<Vec<u8>>) -> ReviewRow {
     ReviewRow {
         path: f.path.clone(),
         from: f.history.renamed_from.clone(),
-        kind: kind(&f.history, &f.parts, f.private),
+        kind: match deleted {
+            Some(_) if !f.private => FileKind::Deleted,
+            _ => kind(&f.history, &f.parts, f.private),
+        },
         marks: marks(&open),
         plus,
         minus,
@@ -222,8 +232,12 @@ fn row(f: &Seen, bytes: Option<Vec<u8>>) -> ReviewRow {
                 .count(),
         ),
         writers,
-        no_undo: refused(&f.path, &open, f.private, bytes.as_deref()),
+        no_undo: match deleted {
+            Some(by) if !f.private => Some(NoUndo::DeletedLater { by }),
+            _ => refused(&f.path, &open, f.private, bytes.as_deref()),
+        },
         hash: hash.filter(|_| !f.private),
+        no_take_back,
     }
 }
 
@@ -240,17 +254,20 @@ pub(super) async fn files(
             unreviewed: 0,
             keepable: 0,
             empty_why: Some("drgnx has no record of a change by this session".into()),
+            unnamed: 0,
         });
     };
     let paths = ops.paths_of(sid, &checkout, None, None).await?;
+    let mut unnamed = ops.unnamed(sid, &checkout).await?;
+    unnamed.retain(|p| !paths.contains(p));
     let chosen = of_session(sid);
     let seen = seen(ops, front, &checkout, paths, &chosen).await?;
     let (mut files, mut unreviewed, mut keepable) = (Vec::new(), 0, 0);
     for f in &seen {
-        if f.parts.parts.is_empty() {
+        if f.parts.parts.is_empty() && f.history.deleted_later(sid).is_none() {
             continue;
         }
-        let row = row(f, disk(&checkout, &f.path).await?);
+        let row = row(sid, f, disk(&checkout, &f.path).await?);
         if row.open > 0 && !f.private {
             unreviewed += 1;
             if !row.marks.not_certain && !row.marks.mixed && !row.marks.no_old_text {
@@ -267,6 +284,7 @@ pub(super) async fn files(
         unreviewed,
         keepable,
         empty_why: None,
+        unnamed: u32::try_from(unnamed.len()).unwrap_or(u32::MAX),
     })
 }
 
@@ -306,13 +324,28 @@ pub(super) async fn file(
     let now = lines(&f.parts.now);
     let open: Vec<&Part> = f.parts.parts.iter().filter(|p| p.open()).collect();
     let bytes = disk(&checkout, &f.path).await?;
+    let deleted = f.history.deleted_later(sid);
+    let gone = deleted.is_some();
     Ok(ReviewText {
         name: name_of(&f),
-        kind: kind(&f.history, &f.parts, false),
+        kind: match gone {
+            true => FileKind::Deleted,
+            false => kind(&f.history, &f.parts, false),
+        },
         hash: bytes.as_deref().map(|b| hex(eitri::safe::id(b))),
         version: ops.version().await?,
-        parts: f.parts.parts.iter().map(|p| wire(p, &now)).collect(),
-        no_undo: refused(&f.path, &open, false, bytes.as_deref()),
+        parts: match gone {
+            true => Vec::new(),
+            false => f.parts.parts.iter().map(|p| wire(p, &now)).collect(),
+        },
+        later: match gone {
+            true => None,
+            false => f.history.later(&f.parts, &chosen),
+        },
+        no_undo: match deleted {
+            Some(by) => Some(NoUndo::DeletedLater { by }),
+            None => refused(&f.path, &open, false, bytes.as_deref()),
+        },
         path: f.path.clone(),
     })
 }
@@ -360,14 +393,23 @@ pub(super) async fn card(ops: &Arc<Ops>, front: &dyn Shown, p: &CardParams) -> v
         let marks = marks(&open);
         let during = open.iter().any(|p| p.proof == ReviewProof::During);
         let bytes = disk(&checkout, &f.path).await?;
-        let no_undo = refused(&f.path, &open, f.private, bytes.as_deref());
+        let deleted = f.history.deleted_later(sid).filter(|_| !f.private);
+        let gone = deleted.is_some();
+        let no_undo = match deleted {
+            Some(by) => Some(NoUndo::DeletedLater { by }),
+            None => refused(&f.path, &open, f.private, bytes.as_deref()),
+        };
         let hash = bytes.as_deref().map(|b| hex(eitri::safe::id(b)));
         card.files.push(CardFile {
+            later: match f.private || gone {
+                true => None,
+                false => f.history.later(&f.parts, &chosen),
+            },
             name: name_of(&f),
             kind: kind(&f.history, &f.parts, f.private),
             marks,
             hash: hash.filter(|_| !f.private),
-            parts: match f.private {
+            parts: match f.private || gone {
                 true => Vec::new(),
                 false => open.iter().map(|p| wire(p, &now)).collect(),
             },

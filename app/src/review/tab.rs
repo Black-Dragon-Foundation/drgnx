@@ -586,13 +586,17 @@ pub(super) fn shown(v: &TabView, got: &Got, text: &Got, ctx: &Ctx) -> Shown {
         open
     };
     page.heading.0 = heading(ctx, count, open > 0);
+    let unnamed = rows::unnamed(files.unnamed);
     if files.files.is_empty() {
         page.empty.0 = Some(Empty {
             icon: "circle-check",
             title: "Nothing to review".to_owned(),
-            words: match &files.empty_why {
-                Some(why) => why.clone(),
-                None => format!("{} changed no file.", agent.name),
+            words: match (&files.empty_why, &unnamed) {
+                (Some(why), _) => why.clone(),
+                (None, Some(more)) => {
+                    format!("drgnx has no record of a change by {}. {more}", agent.name)
+                }
+                (None, None) => format!("{} changed no file.", agent.name),
             },
             button: Some(super::close("Close")),
         });
@@ -601,12 +605,20 @@ pub(super) fn shown(v: &TabView, got: &Got, text: &Got, ctx: &Ctx) -> Shown {
     }
     page.choice = if v.all { 2 } else { 1 };
     if open == 0 && !v.all {
-        page.empty.0 = Some(all_reviewed(files));
+        let mut all = all_reviewed(files);
+        if let Some(more) = &unnamed {
+            all.words = format!("{} {more}", all.words).trim_start().to_owned();
+        }
+        page.empty.0 = Some(all);
         page.said = said_of_empty(&page.empty.0);
         return Shown::of(page);
     }
     let items = items(files);
-    let list = rows::listed(&items, false, |group| is_there(v, group, ctx));
+    let mut list = rows::listed(&items, false, |group| is_there(v, group, ctx));
+    if let Some(more) = &unnamed {
+        // under the files, as the last row
+        list.push(super::note(more));
+    }
     let looks = looks_at(v, files, &items, ctx);
     let path = looks.as_ref().map(|(_, path)| path.as_str());
     let row = path.and_then(|p| files.files.iter().find(|r| r.path == p));
@@ -684,6 +696,8 @@ fn all_reviewed(files: &ReviewFiles) -> Empty {
     let rows = files.files.iter();
     let seen: Vec<&ReviewRow> = rows
         .filter(|r| rows::group_of(r) == Group::Reviewed)
+        // a file that was deleted later was neither kept nor undone
+        .filter(|r| !matches!(r.no_undo, Some(NoUndo::DeletedLater { .. })))
         .collect();
     let old = seen.iter().filter(|r| r.undone > 0 && r.kept == 0).count();
     let kept = seen.len() - old;
@@ -829,7 +843,8 @@ fn head(
         .no_undo
         .as_ref()
         .or(text.and_then(|t| t.no_undo.as_ref()));
-    if let Some(no) = no.filter(|_| row.open > 0) {
+    let gone = matches!(no, Some(NoUndo::DeletedLater { .. }));
+    if let Some(no) = no.filter(|_| row.open > 0 || gone) {
         let on = agent.branch.as_deref();
         head.reasons
             .extend(rows::cannot_reason(no, &agent.name, on));
@@ -843,6 +858,8 @@ fn head(
         .find(|p| p.mixed && p.proof != ReviewProof::During);
     if let Some(part) = clash {
         head.reasons.push(clashes(part, ctx));
+    } else if let Some(later) = &text.later {
+        head.reasons.push(rows::later_reason(&later.by));
     }
     if no.is_none() {
         let good = rows::for_good_reason(open.iter().copied());
@@ -992,6 +1009,7 @@ mod tests {
             hash: Some("h".to_owned()),
             version: 1,
             parts,
+            later: None,
             no_undo: None,
         }
     }
@@ -1010,6 +1028,7 @@ mod tests {
             writers: vec![by("s", "Claude")],
             no_undo: None,
             hash: Some("h".to_owned()),
+            no_take_back: false,
         }
     }
 
@@ -1020,6 +1039,7 @@ mod tests {
             keepable: 0,
             files: rows,
             empty_why: None,
+            unnamed: 0,
         }
     }
 

@@ -334,6 +334,9 @@ pub(super) async fn undo_one(ops: &Ops, checkout: &Path, want: &Want<'_>) -> Out
             Ok(seen) => seen,
             Err(why) => return Ok(Err(why)),
         };
+    if let Some(by) = history.deleted_later(want.sid) {
+        return Ok(Err(NoUndo::DeletedLater { by }));
+    }
     let Some(taken) = named(&computed, &item.parts) else {
         return Ok(Err(NoUndo::Changed));
     };
@@ -843,19 +846,39 @@ pub(super) async fn back_one(
     Ok(Ok(()))
 }
 
-/// Takes the undo OPERATION back: of one file, or of each file of a running undo.
+/// Takes the undo OPERATION back: of one file at once, or of each file of a running undo by a run of its own.
 pub(super) async fn take_back(
     ops: &Arc<Ops>,
+    front: &dyn Shown,
     operation: u64,
     also: &[u64],
 ) -> villa::Result<UndoAnswer> {
     let also = also.to_vec();
-    ops.turn(move |ops| async move { take_back_held(&ops, operation, &also).await })
-        .await
+    // private is asked now: a text of a file that is private is not written back
+    let mut hidden = Vec::new();
+    for undo in ops.undos().await? {
+        if undo.id == operation || undo.run == Some(operation) {
+            let path = std::slice::from_ref(&undo.path);
+            if private(front, &PathBuf::from(&undo.checkout), path).await?[0] {
+                hidden.push(undo.id);
+            }
+        }
+    }
+    let shared = ops.clone();
+    ops.turn(
+        move |ops| async move { take_back_held(shared, &ops, operation, &also, &hidden).await },
+    )
+    .await
 }
 
 /// The take-back, as the writer.
-async fn take_back_held(ops: &Ops, operation: u64, also: &[u64]) -> villa::Result<UndoAnswer> {
+async fn take_back_held(
+    shared: Arc<Ops>,
+    ops: &Ops,
+    operation: u64,
+    also: &[u64],
+    hidden: &[u64],
+) -> villa::Result<UndoAnswer> {
     let mut undos: Vec<Undone> = ops
         .undos()
         .await?
@@ -894,15 +917,21 @@ async fn take_back_held(ops: &Ops, operation: u64, also: &[u64]) -> villa::Resul
         answer.ask.dedup();
         return Ok(answer);
     }
+    if undos.iter().any(|u| u.run == Some(operation)) {
+        let id = super::run::back_start(shared, operation, &undos, also, hidden).await?;
+        answer.operation = Some(id);
+        return Ok(answer);
+    }
     for undo in &undos {
         let checkout = PathBuf::from(&undo.checkout);
-        match back_one(ops, &checkout, undo, also).await? {
+        let done = match hidden.contains(&undo.id) {
+            true => Err(NoUndo::Private),
+            false => back_one(ops, &checkout, undo, also).await?,
+        };
+        match done {
             Ok(()) => answer.operation = Some(operation),
             Err(why) => answer.refused.push(refused(&undo.path, why)),
         }
-    }
-    if answer.operation.is_some() {
-        ops.taken_back(operation).await?;
     }
     Ok(answer)
 }

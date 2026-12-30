@@ -23,6 +23,7 @@
 {"do": "poll", "conn": "c", "json": {"id": 902, "method": "undo/state", "params": {"operation": "$op"}}, "expect": {"id": 902, "result": {"operation": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/work/b.txt"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "review/take-back", "params": {"operation": "$op", "also": []}}}
-{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"operation": "$op", "refused": [], "ask": []}}, "within_ms": 15000}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"operation": "$capture:back", "refused": [], "ask": []}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 904, "method": "undo/state", "params": {"operation": "$back"}}, "expect": {"id": 904, "result": {"operation": "$back", "takes_back": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}
 {"do": "poll", "conn": "c", "json": {"id": 903, "method": "review/files", "params": {"session": "$sid", "all": true}}, "expect": {"id": 903, "result": {"files": [{"path": "b.txt", "kind": "new", "open": 1, "undone": 0}]}}, "within_ms": 30000, "every_ms": 200}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/work/b.txt)\" = one"], "expect_code": 0}

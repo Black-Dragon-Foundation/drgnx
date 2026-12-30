@@ -50,7 +50,9 @@ async fn answer(front: &dyn Host, params: Params) -> villa::Result<Value> {
         Params::ReviewKeep(p) => value(act::keep(&ops, &p).await?),
         Params::ReviewUnkeep(p) => value(act::unkeep(&ops, p.keep).await?),
         Params::ReviewUndo(p) => value(act::undo(&ops, front, p).await?),
-        Params::ReviewTakeBack(p) => value(act::take_back(&ops, p.operation, &p.also).await?),
+        Params::ReviewTakeBack(p) => {
+            value(act::take_back(&ops, front, p.operation, &p.also).await?)
+        }
         Params::ReviewKeptTexts(p) => value(show::kept_texts(&ops, p.path).await?),
         Params::ReviewKeptText(p) => value(show::kept_text(&ops, front, p.id).await?),
         Params::UndoCard(p) => value(show::card(&ops, front, &p).await?),

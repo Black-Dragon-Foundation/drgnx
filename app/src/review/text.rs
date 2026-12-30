@@ -325,6 +325,7 @@ mod tests {
             hash: Some("h".to_owned()),
             version: 1,
             parts,
+            later: None,
             no_undo: None,
         }
     }
@@ -378,6 +379,7 @@ mod tests {
             parts: vec![part()],
             selected: true,
             no_undo: None,
+            later: None,
             kept: 0,
             unsaved: false,
         };

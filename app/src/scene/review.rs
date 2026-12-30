@@ -235,6 +235,28 @@ fn review(scene: &str) -> (Vec<(Want, Value)>, &'static str) {
         }
         "nothing" => (vec![files(Vec::new())], ""),
         "reads" => (Vec::new(), ""),
+        // an undo for good, a file that the user deleted later, and files that changed with no step
+        "more" => {
+            let gone = json!({
+                "open": 0, "no_undo": { "why": "deleted-later", "by": you }, "hash": null,
+            });
+            let rows = vec![
+                row(
+                    "src/retry.rs",
+                    "edited",
+                    "",
+                    (14, 6),
+                    json!({ "no_take_back": true }),
+                ),
+                row("src/main.rs", "edited", "", (1, 1), json!({})),
+                row("docs/old-notes.md", "deleted", "", (0, 0), gone),
+            ];
+            let mut all = files(rows);
+            all.1["unnamed"] = json!(3);
+            let later = json!({ "later": { "line": 40, "by": you } });
+            let t = text("src/main.rs", "edited", vec![next_part()], later);
+            (vec![all, t], "src/main.rs")
+        }
         "special" | "private" => {
             let name = json!({ "from": "src/router.rs", "to": "src/routes.rs" });
             let part = part(
@@ -499,6 +521,12 @@ fn card_scene(scene: &str) -> Shows {
     };
     match scene {
         "cardtwo" => of(turn, thirteen(), None, "Cargo.lock"),
+        "cardstays" => {
+            let mut stays = file("src/main.rs", "");
+            stays["later"] = json!({ "line": 9, "by": { "who": "outside" } });
+            let all = vec![file("src/retry.rs", ""), stays];
+            of(turn, all, None, "src/main.rs")
+        }
         "cardlater" => of(turn, thirteen(), None, "src/gateway.rs"),
         "cardunsaved" => of(turn, thirteen(), None, LONG),
         "cardone" => {
@@ -725,7 +753,7 @@ pub(super) fn draw(
         app.hold_made_reviews(all, NOW - 1_800.0)?;
         app.open_review(WINDOW, WHO)?;
         show(b, app, theme)?;
-        let list = name.starts_with("review-list");
+        let list = name.starts_with("review-list") || scene == "more";
         app.pick_made_file(WINDOW, shows, !list);
         show(b, app, theme)?;
         match scene {
