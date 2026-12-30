@@ -373,7 +373,7 @@ impl Emit<'_> {
         self.stale = self.staled(b);
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
-            _ if off => Token::Disabled,
+            _ if off && !n.mods.why => Token::Disabled,
             // it stands on a surface of its own, also in a row that is selected: a key, or the sign of a writer
             Token::OnAccent | Token::Editor => colour,
             c if n.mods.own_ink => c,

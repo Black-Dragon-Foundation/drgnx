@@ -351,10 +351,11 @@ fn words_line(ui: &mut Ui, row: &Row, lit: bool, it: Obj<Line>) {
         }
         ui.label(&row.words).marks(&row.marks).marks_ink().cut();
         if !row.detail.is_empty() {
-            ui.label(&row.detail)
-                .style(Style::Small)
-                .colour(T::Subtle)
-                .cut();
+            let mut detail = ui.label(&row.detail);
+            detail.style(Style::Small).colour(T::Subtle).cut();
+            if row.off {
+                detail.why();
+            }
         }
         ui.spacer();
         if !row.end.is_empty() {

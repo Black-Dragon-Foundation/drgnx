@@ -171,6 +171,29 @@ fn the_found_parts_of_a_text_are_marked_under_their_letters() {
     }
 }
 
+// Proves: in a row that is off the words are grey, and those that say why keep their colour.
+#[test]
+fn the_reason_in_a_row_that_is_off_stays_readable() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn(theme, 1.0, |ui| {
+            ui.row(|ui| {
+                ui.label("Undo");
+                ui.label("Nothing to undo").colour(Token::Subtle).why();
+            })
+            .disabled();
+        });
+        let inks: Vec<u32> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { run, .. } => Some(run.color),
+                _ => None,
+            })
+            .collect();
+        let want = [Token::Disabled, Token::Subtle].map(|c| t.colour(c).to_argb());
+        assert_eq!(inks, want, "{theme}");
+    }
+}
+
 // Proves: with `marks_ink` the found letters have the accent's colour at the places that they had, the others keep theirs,
 // and there is no box; high contrast keeps the line under them.
 #[test]

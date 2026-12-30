@@ -401,6 +401,10 @@ impl BlockRef<'_> {
     pub fn marks_ink(&mut self) -> &mut Self {
         self.mods(|m| m.marks_ink = true)
     }
+    /// The text says why the block around it is disabled: it stays readable there.
+    pub fn why(&mut self) -> &mut Self {
+        self.mods(|m| m.why = true)
+    }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))

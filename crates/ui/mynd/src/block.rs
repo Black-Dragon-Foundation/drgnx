@@ -335,6 +335,8 @@ pub(crate) struct Mods {
     pub struck: bool,
     /// The parts of a text that a search found ([`crate::BlockRef::marks`]).
     pub marks: Vec<(usize, usize)>,
+    /// A text in a disabled block keeps its own colour: it says why the block is off ([`crate::BlockRef::why`]).
+    pub why: bool,
     /// The found parts have the accent's colour in their letters, and no box ([`crate::BlockRef::marks_ink`]).
     pub marks_ink: bool,
     /// The colour of a text or an icon, instead of its style's.
