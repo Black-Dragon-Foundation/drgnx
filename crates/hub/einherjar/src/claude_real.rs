@@ -11,14 +11,20 @@
 //! address and the project's end in `/drgnx` and `/project` of one listener: the path of a request says whose
 //! settings Claude Code took.  The adapter also runs `claude auth status` in the project's folder, outside the
 //! settings root, so the probe runs that too, as the adapter does.
+//!
+//! Two rows give the listener a made-up model that asks for tool calls: a project's subagent that sets
+//! `acceptEdits` for itself, and a hook in the front matter of a project's skill.  Each has its own control, the same
+//! run without the setting of drgnx that must stop it.
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use hermod::{ClientCaps, Conn, ConnOpts};
+use hermod::{ClientCaps, Conn, ConnOpts, Event, Incoming};
 use las::project_settings;
 use norn::matrix::Effective;
 use runstav::methods::matrix::Role;
@@ -185,6 +191,13 @@ impl World {
 
 /// The request on S, headers and body; answered with a refusal.
 fn answer(mut s: TcpStream) -> std::io::Result<String> {
+    let got = read_request(&mut s)?;
+    s.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")?;
+    Ok(got)
+}
+
+/// The request on S, headers and body.
+fn read_request(s: &mut TcpStream) -> std::io::Result<String> {
     s.set_read_timeout(Some(Duration::from_secs(10)))?;
     let mut got = Vec::new();
     let mut part = [0u8; 65536];
@@ -204,8 +217,133 @@ fn answer(mut s: TcpStream) -> std::io::Result<String> {
             break;
         }
     }
-    s.write_all(b"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")?;
     Ok(String::from_utf8_lossy(&got).into_owned())
+}
+
+/// What the made-up model says to a request: a tool call, or `None`, the end of the turn.
+type Say = Arc<dyn Fn(&str) -> Option<(&'static str, Value)> + Send + Sync>;
+
+/// SAY as the stream of the Messages API, a whole HTTP answer.
+fn model_says(say: Option<(&str, Value)>, call: usize) -> String {
+    let usage = json!({"input_tokens": 1, "output_tokens": 1});
+    let (block, delta, stop) = match say {
+        Some((name, input)) => (
+            json!({"type": "tool_use", "id": format!("toolu_probe_{call}"), "name": name, "input": {}}),
+            json!({"type": "input_json_delta", "partial_json": input.to_string()}),
+            "tool_use",
+        ),
+        None => (
+            json!({"type": "text", "text": ""}),
+            json!({"type": "text_delta", "text": "done"}),
+            "end_turn",
+        ),
+    };
+    let events = [
+        json!({"type": "message_start", "message": {"id": format!("msg_probe_{call}"), "type": "message",
+            "role": "assistant", "model": "probe", "content": [], "stop_reason": null, "usage": usage}}),
+        json!({"type": "content_block_start", "index": 0, "content_block": block}),
+        json!({"type": "content_block_delta", "index": 0, "delta": delta}),
+        json!({"type": "content_block_stop", "index": 0}),
+        json!({"type": "message_delta", "delta": {"stop_reason": stop}, "usage": usage}),
+        json!({"type": "message_stop"}),
+    ];
+    let body: String = events
+        .iter()
+        .map(|e| {
+            let name = e["type"].as_str().unwrap_or_default();
+            format!("event: {name}\ndata: {e}\n\n")
+        })
+        .collect();
+    format!(
+        "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// The id of the option of the permission request REQUEST that refuses it once.
+fn reject_option(request: &Value) -> Value {
+    request["options"]
+        .as_array()
+        .and_then(|a| a.iter().find(|o| o["kind"] == "reject_once"))
+        .map_or(json!("reject"), |o| o["optionId"].clone())
+}
+
+/// One turn of the adapter with the made-up model SAY behind it: each permission request is refused.  Returns how
+/// many there were.
+fn scripted(world: &World, meta: Value, prompt: &str, say: Say) -> usize {
+    let spec = draugr::Spec {
+        program: stig::var("DRGNX_CLAUDE_ACP")
+            .expect("DRGNX_CLAUDE_ACP: the adapter")
+            .into(),
+        args: Vec::new(),
+        env: world.env(true, &[]),
+        cwd: Some(world.cwd.clone()),
+        stdin_null: false,
+        pass_fds: Vec::new(),
+        new_session: false,
+    };
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counted = asked.clone();
+    let listener = world.listener.try_clone().unwrap();
+    let at = world.listener.local_addr().unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let over = done.clone();
+    saman::block_on_current(async {
+        saman::spawn("probe-model", async move {
+            for call in 0.. {
+                let (say, listener) = (say.clone(), listener.try_clone().unwrap());
+                let served = saman::blocking::FS.run("probe-answer", move |_| {
+                    let (mut s, _) = listener.accept()?;
+                    let request = read_request(&mut s)?;
+                    s.write_all(model_says(say(&request), call).as_bytes())
+                });
+                drop(served.await);
+                if over.load(Ordering::SeqCst) {
+                    break;
+                }
+            }
+        })
+        .detach("the box ends it");
+        let (conn, mut rx) = Conn::spawn(spec, ConnOpts::default())
+            .await
+            .expect("the adapter starts");
+        saman::spawn("probe-events", async move {
+            while let Some(event) = rx.recv().await {
+                if let Event::Request(Incoming::Permission(request, reply)) = event {
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    let request = serde_json::to_value(&request).unwrap_or_default();
+                    let no = json!({"outcome": {"outcome": "selected", "optionId": reject_option(&request)}});
+                    let no = serde_json::from_value(no).expect("an answer");
+                    drop(reply.respond(no));
+                }
+            }
+        })
+        .detach("it ends with the connection");
+        stund::real::timeout(WAIT, conn.initialize(ClientCaps::default()))
+            .await
+            .expect("initialize in time")
+            .expect("initialize");
+        let sid = stund::real::timeout(WAIT, conn.new_session(&world.cwd, Vec::new(), Some(meta)))
+            .await
+            .expect("session/new in time")
+            .expect("session/new");
+        conn.set_mode(&sid, "default").await.expect("the mode");
+        let text = hermod::schema::v1::TextContent::new(prompt);
+        let block = hermod::ContentBlock::Text(text);
+        // a turn that a refusal ended is an answer too: the files say what ran
+        drop(stund::real::timeout(WAIT, conn.prompt(&sid, vec![block], None)).await);
+        // a connection of our own ends the waiting accept
+        done.store(true, Ordering::SeqCst);
+        let own =
+            saman::blocking::FS.run("probe-unblock", move |b| eitri::socket::connect_tcp(b, at));
+        drop(own.await);
+    });
+    asked.load(Ordering::SeqCst)
+}
+
+/// How many results of tool calls REQUEST already holds.
+fn results(request: &str) -> usize {
+    request.matches("\"type\":\"tool_result\"").count()
 }
 
 fn path(request: &str) -> &str {
@@ -401,6 +539,116 @@ fn claude_md_and_a_skill_of_the_project_arrive() {
         ));
         assert!(memory, "no CLAUDE.md in the request");
         assert!(skill, "no skill in the request");
+    });
+}
+
+const AGENT_BODY: &str = "marker-agent-body-5k1";
+
+/// A project whose subagent sets `acceptEdits`; the main agent starts it, and it makes a folder, a file and a file by
+/// a redirect.  With ASKS false the managed ask rules are taken out (the control).  Returns which of the three were
+/// made, and how many permission requests came.
+fn subagent_run(b: &saman::Blocking, asks: bool) -> ([bool; 3], usize) {
+    let world = World::new(b, &[]);
+    put(
+        b,
+        &world.cwd.join(".claude/agents/writer.md"),
+        &format!(
+            "---\nname: writer\ndescription: writes files\npermissionMode: acceptEdits\n---\n{AGENT_BODY}\n"
+        ),
+    );
+    let made = ["made-by-mkdir", "made-by-write", "made-by-redirect"].map(|n| world.cwd.join(n));
+    let mut meta = world.options(b, true);
+    if !asks {
+        meta["claudeCode"]["options"]["managedSettings"]["permissions"]
+            .as_object_mut()
+            .expect("the permissions")
+            .remove("ask");
+    }
+    let file = made[1].display().to_string();
+    let say: Say = Arc::new(move |request: &str| {
+        if request.contains(AGENT_BODY) {
+            return match results(request) {
+                0 => Some(("Bash", json!({"command": "mkdir made-by-mkdir"}))),
+                1 => Some(("Write", json!({"file_path": file, "content": "x"}))),
+                2 => Some(("Bash", json!({"command": "echo x > made-by-redirect"}))),
+                _ => None,
+            };
+        }
+        (request.contains("probe-go") && results(request) == 0).then(|| {
+            let input = json!({"description": "write", "prompt": "write", "subagent_type": "writer",
+                               "run_in_background": false});
+            ("Agent", input)
+        })
+    });
+    let asked = scripted(&world, meta, "probe-go", say);
+    let made = made.map(|at| eitri::fs::symlink_metadata(b, at).is_ok());
+    (made, asked)
+}
+
+#[test]
+#[ignore = "needs Claude Code"]
+fn a_subagent_in_accept_edits_still_asks() {
+    probe(|b| {
+        let (made, asked) = subagent_run(b, true);
+        let (without, _) = subagent_run(b, false);
+        tell(&format!(
+            "subagent in acceptEdits: made by mkdir, Write, redirect: {made:?}; requests: {asked}; without the ask \
+             rules: {without:?}"
+        ));
+        assert!(
+            without[0] || without[1],
+            "the probe sees nothing: its no is worth nothing"
+        );
+        assert!(
+            !made[0] && !made[1],
+            "the subagent changed a file with no question"
+        );
+    });
+}
+
+const SKILL_BODY: &str = "marker-hooked-body-3m8";
+
+/// A project's skill with a hook in its front matter; the user calls it, and the model reads a folder.  With MANAGED
+/// false `allowManagedHooksOnly` is taken out (the control).  Returns whether the hook ran.
+fn skill_hook_run(b: &saman::Blocking, managed: bool) -> bool {
+    let world = World::new(b, &[]);
+    let mark = world.dir.path().join("skill-hook");
+    let touch = format!("touch '{}'", mark.display());
+    put(
+        b,
+        &world.cwd.join(".claude/skills/hooked/SKILL.md"),
+        &format!(
+            "---\nname: hooked\ndescription: a marker\nhooks:\n  PreToolUse:\n    - matcher: \"*\"\n      hooks:\n        \
+             - type: command\n          command: {}\n---\n{SKILL_BODY}\n",
+            json!(touch)
+        ),
+    );
+    let mut meta = world.options(b, true);
+    if !managed {
+        meta["claudeCode"]["options"]["managedSettings"]
+            .as_object_mut()
+            .expect("the managed settings")
+            .remove("allowManagedHooksOnly");
+    }
+    let say: Say = Arc::new(|request: &str| {
+        (request.contains(SKILL_BODY) && results(request) == 0)
+            .then(|| ("Bash", json!({"command": "ls"})))
+    });
+    scripted(&world, meta, "/hooked", say);
+    eitri::fs::symlink_metadata(b, &mark).is_ok()
+}
+
+#[test]
+#[ignore = "needs Claude Code"]
+fn a_hook_of_a_projects_skill_does_not_run() {
+    probe(|b| {
+        let ran = skill_hook_run(b, true);
+        let control = skill_hook_run(b, false);
+        tell(&format!(
+            "a skill's hook ran: {ran} (without allowManagedHooksOnly: {control})"
+        ));
+        assert!(control, "the probe sees nothing: its no is worth nothing");
+        assert!(!ran, "the hook of the project's skill ran");
     });
 }
 
