@@ -97,14 +97,11 @@ pub struct TabFields {
 const PROGRAM_ONLY_MARKS: &str = "a program may only mark; the user did not ask for this";
 
 impl Draft {
-    /// The origin rule's gate; a user intent during a restore drops the restore's pending part (§4.9).
+    /// The origin rule's gate.
     pub(crate) fn gate(&mut self, origin: Origin, intent: Intent) -> Result<Allowed, Refusal> {
         let a = allowed(origin, intent);
         if a == Allowed::Refuse {
             return refuse(PROGRAM_ONLY_MARKS);
-        }
-        if origin == Origin::User {
-            self.discard_pending();
         }
         Ok(a)
     }

@@ -137,7 +137,7 @@ A window with no project and no file in a tab shows the start page in its editor
 project the page is gone and does not come back on its own. It lists the recent projects, the newest first, numbered `1` to `9` for the first nine,
 and an "Open folder" action. Each row shows the project's folder, with your home folder as `~`; a long path is cut in the
 middle. A folder that is gone stays in the list, says "Folder not found" and has an X that takes it out of the list
-(`project.forget-recent`). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
+(`project.forget-recent`), with its [remembered places](remembered-places.md). When the hub is away, one line at the foot of the page says why. When the hub answers, one line says what indexing runs on
 ("Indexing runs on the GPU (NVIDIA RTX 4090)."), or why there is no GPU for it: indexing never falls back to the CPU in
 silence. The editor reads this once, when it connects; it does not change on the page until the next connection. A click on a
 project opens it. Opening is local, so the page works when the hub is not there. The `welcome` part draws the page (see

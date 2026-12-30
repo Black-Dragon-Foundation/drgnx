@@ -161,14 +161,14 @@ fn the_64_listing_lru_drops_the_oldest() {
         f.run("file.preview", &[d.erase()]);
         f.give(&[n], &[]);
     }
-    assert_eq!(f.x.kept(), 0);
+    assert_eq!(f.x.kept_folders(), 0);
     f.x.take_wants();
     // close them in the order they were opened
     for n in &names {
         let d = f.row(n);
         f.run("file.preview", &[d.erase()]);
     }
-    assert_eq!(f.x.kept(), KEPT);
+    assert_eq!(f.x.kept_folders(), KEPT);
     // the six oldest are dropped, and each one's watch ends
     let ends: Vec<PathBuf> =
         f.x.take_wants()
@@ -185,7 +185,7 @@ fn the_64_listing_lru_drops_the_oldest() {
     let d = f.row(&names[69]);
     f.run("file.preview", &[d.erase()]);
     assert_eq!(f.x.take_wants(), vec![]);
-    assert_eq!(f.x.kept(), KEPT - 1);
+    assert_eq!(f.x.kept_folders(), KEPT - 1);
 }
 
 #[test]
@@ -439,6 +439,8 @@ fn the_document_draws_a_row_per_entry_with_its_name_and_its_letter() {
     };
     let inst = f.docs.open(&mut f.e, "explorer", f.x.args(), at).unwrap();
     let root = f.docs.root(inst).unwrap();
+    // the part below the head depends on whether the folder is there
+    f.docs.sync(&mut f.e);
     let list = f.docs.find(root, "list")[0];
     f.docs.set_window(&mut f.e, list, 0, 10);
     f.docs.sync(&mut f.e);

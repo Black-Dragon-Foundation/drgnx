@@ -1,6 +1,7 @@
 # drgnx opens as it was left
 
-How the editor remembers its window, its tabs and your places in them, and how it brings them back.
+How the editor remembers its window, its tabs and your places in them, and how it brings them back. For users:
+[Remembered places](../guide/remembered-places.md).
 
 ## One editor
 
@@ -56,6 +57,65 @@ keeps is a number, a yes or no, an id or a file; an id has 64 letters at most an
 
 Add a field in `places/record.rs`, in the type and in its `fields!` or `kinds!`. Then raise `places::FORMAT`, and keep the
 reader of the number before it.
+
+## The writer
+
+`app/src/restore/writer.rs`. The UI thread gives changes and never waits; the thread `app:places` writes them.
+
+- **Marks.** Each owner of a place says that it changed (`App::mark_places`). At the end of the turn `App::keep_places` compares
+  the owners with what is remembered and gives the difference. With no mark it does nothing, so an idle editor writes nothing.
+- **What marks:** a command, a change of the layout, a press and a release of a key, a release of the pointer, a step of the wheel, the
+  end of a touchpad movement. A repeat of a held key and a movement that goes on mark nothing.
+- **Sync.** A change of a window, a tab or the layout is synced, and so is the loss of the keyboard. A place alone is not: a crash of the
+  editor does not lose it, a loss of power can.
+- **A slow disk.** The writer has one waiting change for each key, so the list does not grow. The thread takes all of it as one
+  group.
+- **A disk that refuses** is one notice. The next write is a new file with the whole of it, and the notice goes.
+- **The end.** The editor waits at most 5 seconds for the last write.
+
+## The restore
+
+`Restore` (`app/src/restore/mod.rs`) has only what has no other owner: how far the start is, the places that wait for a view that is not
+there yet, the tabs that are held, and the projects whose folder is looked for.
+
+1. `App::start_places` reads the store and says which window the start makes. It comes before the window, so the first picture has
+   the size, the panels and the tabs. This is the one file that the first picture waits for.
+2. `App::begin_places` looks for the project on a thread of its own. A folder that does not answer stops no window.
+3. The file of each tab that shows is read. The others are read when they show. The area of a text stays empty until the text is there.
+4. `App::view_comes` puts a new view at its place before its first picture. A place is exact when the text is the one that it was made
+   for (`Basis`: the size and the time of the file, or the last event of the journal). For another text the line and the column are cut to
+   it, and the folds are dropped.
+5. A place that waits is still what is remembered for its tab, so a start that is ended early loses nothing.
+
+What a start and a change of the project make of the store is in `state.rs`, which reads no file and draws nothing. A change of the project
+is one group: a crash leaves the one project open or the other, never both.
+
+## The safe start
+
+A file can end the editor each time that it is opened, for example in the parser of its language. So a start proves that it is good:
+
+- Before the first file is read, the store has `Trying`, with a number that is one more. The reads wait for that (`Gate`).
+- Each work that can end the process holds a `Token`: the read, the first parse, the first picture, the load of the grammars. The
+  drop of the last one writes `Good`. A normal end writes `Ended`. Both set the number to 0.
+- A start that finds 2 marks each tab as held, reads no file and loads no grammar.
+- A held tab is free when the user opened it and its own token was dropped. A tab whose file ends the editor stays held.
+
+## What a view keeps
+
+Each view says what comes back after a restart, in two places:
+
+1. **The declaration** (`app/src/workbench.rs`) has the field `keeps`: `Keeps::State(kind)`, or `Keeps::Nothing("why")`.
+2. **The function `kept`** of the view takes `self` apart with the name of each field and with no `..`. So a new field does not build
+   before someone says whether it is kept. The rule `kept-names-each-field` of `cargo xtask standards` refuses a `..` there.
+
+To keep one more thing: add the field in `places/record.rs` ("Change the format"), fill it in `kept`, and use it where the view comes
+back. Never keep a text: give an id, a number or a path. The test `each_view_comes_back` (`app/tests/restore.rs`) goes through all declarations;
+a new view needs its line in `touches`.
+
+## The scenes
+
+`restore-held`, `-gone`, `-gone-thin` (a narrow tile), `-right` (no right to read), `-damaged`, `-full` (a full disk), `-forget` and `-folder` (the
+project's folder is gone), each in the three themes.
 
 ## The numbers
 

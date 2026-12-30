@@ -3,6 +3,7 @@
 //! counts for nobody. While a window waits, its chrome says so, with "Cancel" (`open.cancel`).
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::oneshot;
@@ -160,10 +161,12 @@ impl App {
         let Some((window, command)) = self.window_of_open(look) else {
             return false;
         };
-        self.opens.flights.remove(&window);
+        let flight = self.opens.flights.remove(&window);
         self.opens.quiet.remove(&window);
         let lost = villa::Error::unavailable("The open ended with no answer.");
-        self.command_failed_in(window, &command, &lost);
+        if !flight.is_some_and(|f| self.root_not_opened(window, &f.wanted, &lost)) {
+            self.command_failed_in(window, &command, &lost);
+        }
         self.sync_chrome();
         true
     }
@@ -221,9 +224,16 @@ impl App {
 
     /// Window WINDOW waits for its open no more (`open.cancel`).
     pub(crate) fn cancel_open(&mut self, window: u64) -> Changed {
+        let flight = self.opens.flights.get(&window);
+        let own = flight.is_some_and(|f| self.looks_for(window, &f.wanted));
         if !self.end_open(window) {
             let nothing = villa::Error::not_found("This window opens nothing now.");
             return self.command_failed_in(window, "open.cancel", &nothing);
+        }
+        if own {
+            self.leave_project(window);
+        } else {
+            self.look_on(window);
         }
         self.opens_changed()
     }
@@ -251,15 +261,29 @@ impl App {
             Ok(project) => {
                 // asked before the project opens: what it closes takes no focus of the user with it
                 let stayed = self.docs.docs().keys_stayed(window, &f.keys);
-                let changed = self.opened(project.clone());
+                let own = self.looks_for(window, &f.wanted);
+                let file = project.file().map(Path::to_path_buf);
+                // a file does not change the project of a window that has one
+                if file.is_some() && !own && self.root_at(window).is_some() {
+                    self.look_on(window);
+                } else {
+                    let comes = self.comes_as(window, &f.command, &f.wanted, project.root());
+                    self.opened_as(project.clone(), comes);
+                }
+                if let Some(file) = file
+                    && let Err(e) = self.open_tab(window, &file, smidja::How::Pin)
+                {
+                    return self.command_failed(&f.command, &e);
+                }
                 // the window that asked: to the text of its current tab, or with none to what takes the focus; a user
-                // who went elsewhere in the meantime stays there
-                if stayed {
+                // who went elsewhere in the meantime stays there. A start gave the keys to what had them
+                if stayed && !own {
                     let tab = self.current_tab(window);
                     self.keys_to(window, tab);
                 }
-                changed
+                self.all_dirty()
             }
+            Err(e) if self.root_not_opened(window, &f.wanted, e) => self.all_dirty(),
             Err(e) => {
                 let out = self.command_failed(&f.command, e);
                 self.sync_chrome();

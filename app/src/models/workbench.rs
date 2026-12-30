@@ -35,8 +35,6 @@ tafl::model! {
         pub gone: bool,
         pub dirty: bool,
         pub changed: bool,
-        pub placeholder: bool,
-        pub unavailable: bool,
     }
 }
 
@@ -113,8 +111,6 @@ tafl::model! {
         pub version: u64,
         pub gone_buffers: Keep<std::collections::BTreeSet<String>>,
         pub monitors: Keep<Vec<String>>,
-        pub restore: Keep<smidja::persist::Restore>,
-        pub notices: Keep<Vec<String>>,
         pub next_id: u64,
     }
 }
@@ -131,8 +127,6 @@ fn tab_model(t: &smidja::Tab) -> Tab {
         gone: t.marks.iter().any(|m| m == crate::pane::GONE),
         dirty: t.dirty,
         changed: t.changed,
-        placeholder: t.placeholder,
-        unavailable: t.unavailable,
     }
 }
 
@@ -147,8 +141,6 @@ fn tab_data(m: &Tab) -> smidja::Tab {
         marks: m.marks.0.clone(),
         dirty: m.dirty,
         changed: m.changed,
-        placeholder: m.placeholder,
-        unavailable: m.unavailable,
     }
 }
 
@@ -278,8 +270,6 @@ fn patch_root(m: &mut Workbench, r: &Rest) {
     m.version = r.version.0;
     m.gone_buffers = Keep(r.gone_buffers.clone());
     m.monitors = Keep(r.monitors.clone());
-    m.restore = Keep(r.restore.clone());
-    m.notices = Keep(r.notices.clone());
     m.next_id = r.next_id;
 }
 
@@ -384,8 +374,6 @@ fn snapshot(r: &Rd, root: Obj<Workbench>) -> Snap {
         version: smidja::Version(wb.version),
         gone_buffers: wb.gone_buffers.0.clone(),
         monitors: wb.monitors.0.clone(),
-        restore: wb.restore.0.clone(),
-        notices: wb.notices.0.clone(),
         next_id: wb.next_id,
     };
     Snap {
@@ -428,8 +416,6 @@ impl Models {
                 version: 0,
                 gone_buffers: Keep(Default::default()),
                 monitors: Keep(Vec::new()),
-                restore: Keep(Default::default()),
-                notices: Keep(Vec::new()),
                 next_id: 0,
             };
             patch_root(&mut m, &Rest::default());

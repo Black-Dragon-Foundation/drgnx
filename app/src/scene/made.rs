@@ -41,16 +41,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         start(app, "start-ready");
     } else {
         explorer(app, name);
-        // no agent runs in its project
-        let none = Rows {
-            instance: String::new(),
-            version: 1,
-            project: None,
-            rows: Vec::new(),
-            others: Vec::new(),
-        };
-        let away = name.starts_with("explorer-away");
-        app.hold_made_agents(root_of(name), none, super::agents::NOW, away);
+        no_agents(app, name, name.starts_with("explorer-away"));
     }
     if name.starts_with("explorer-away-small") {
         app.intent(super::WINDOW, |d, w| {
@@ -96,6 +87,18 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
     }
     app.sync_chrome();
     Ok(())
+}
+
+/// No agent runs in the project of the scene NAME. AWAY: its hub is not there.
+pub(super) fn no_agents(app: &mut App, name: &str, away: bool) {
+    let none = Rows {
+        instance: String::new(),
+        version: 1,
+        project: None,
+        rows: Vec::new(),
+        others: Vec::new(),
+    };
+    app.hold_made_agents(root_of(name), none, super::agents::NOW, away);
 }
 
 /// The title row and the status bar with all that they can hold: an agent that needs the user, a file, and a branch with a
@@ -518,7 +521,7 @@ pub struct Gateway {
 
 /// The start page: three recent projects, one of them gone, and the embedder of NAME. `start-long` has a project whose
 /// path does not fit.
-fn start(app: &mut App, name: &str) {
+pub(super) fn start(app: &mut App, name: &str) {
     let home = PathBuf::from(HOME);
     let long = "src/a-group-with-a-long-name/and-another-one-under-it/the-project-itself/aurora";
     let first = if name == "start-long" {

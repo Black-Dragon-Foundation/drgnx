@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use skjal::history::{Cannot, Change, Did, MarkKind, Picture, Row, TakeOut, Timeline, moved_along};
 use skra::history::MASK;
+use skra::places;
 use skra::{DocId, EventId, Made, WriterId};
 use vefr::Rope;
 
@@ -26,7 +27,7 @@ const PROJECT_TEXT: usize = 4000;
 const SHA: usize = 7;
 
 /// What a row is of.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum What {
     /// The changes from this one on that a person reads as one.
     Run(EventId),
@@ -43,7 +44,7 @@ pub(super) enum What {
 }
 
 /// Which row it is, also after the list was read again.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) struct RowId {
     pub path: PathBuf,
     pub what: What,
@@ -75,7 +76,7 @@ pub(super) struct Want {
     /// Only the changes of these chars of the text of now.
     pub part: Option<Range<usize>>,
     /// The rows whose single changes show.
-    pub open: BTreeSet<String>,
+    pub open: BTreeSet<RowId>,
     /// The text to look for.
     pub words: String,
     /// The number of what the hub said.
@@ -117,9 +118,38 @@ impl Want {
 }
 
 impl RowId {
-    /// The row as one word, for a set of open rows.
-    pub fn word(&self) -> String {
-        format!("{}\0{:?}", self.path.display(), self.what)
+    /// The row as it is kept for a window with the project ROOT.
+    pub fn kept(&self, root: Option<&Path>) -> places::Step {
+        places::Step {
+            file: places::Path::of(&self.path, root),
+            what: match &self.what {
+                What::Run(id) => places::What::Run(*id),
+                What::Step(id) => places::What::Step(*id),
+                What::Saved(ms) => places::What::Saved(*ms),
+                What::Branch(ms) => places::What::Branch(*ms),
+                What::Gap(ms) => places::What::Gap(*ms),
+                What::Tests(ms) => places::What::Tests(*ms),
+                What::Commit(id) => places::What::Commit(id.clone()),
+                What::Deleted => places::What::Deleted,
+            },
+        }
+    }
+
+    /// The row of STEP, which was kept for a window with the project ROOT.
+    pub fn back(step: &places::Step, root: Option<&Path>) -> RowId {
+        RowId {
+            path: step.file.full(root),
+            what: match &step.what {
+                places::What::Run(id) => What::Run(*id),
+                places::What::Step(id) => What::Step(*id),
+                places::What::Saved(ms) => What::Saved(*ms),
+                places::What::Branch(ms) => What::Branch(*ms),
+                places::What::Gap(ms) => What::Gap(*ms),
+                places::What::Tests(ms) => What::Tests(*ms),
+                places::What::Commit(id) => What::Commit(id.clone()),
+                places::What::Deleted => What::Deleted,
+            },
+        }
     }
 }
 
@@ -535,7 +565,7 @@ impl<'a> Rows<'a> {
             let steps = item
                 .run
                 .clone()
-                .filter(|_| item.parts && want.open.contains(&item.key.word()));
+                .filter(|_| item.parts && want.open.contains(&item.key));
             out.push(item);
             for i in steps.into_iter().flatten().rev() {
                 let one = i..i + 1;

@@ -10,7 +10,6 @@ use crate::decl::{Defaults, KindTable};
 use crate::model::{
     Attention, Draft, Group, GroupId, OsWindow, Refusal, SavedLayout, Tab, TabId, Version, WinId,
 };
-use crate::persist::Restore;
 
 /// What the one store gives `smidja` to read: the whole data, as plain values.
 pub trait WorkbenchRead {
@@ -35,8 +34,6 @@ pub struct Rest {
     pub version: Version,
     pub gone_buffers: BTreeSet<String>,
     pub monitors: Vec<String>,
-    pub restore: Restore,
-    pub notices: Vec<String>,
     pub next_id: u64,
 }
 
@@ -76,8 +73,6 @@ impl Draft {
                 version: self.version,
                 gone_buffers: self.gone_buffers,
                 monitors: self.monitors,
-                restore: self.restore,
-                notices: self.notices,
                 next_id: self.next_id,
             },
             windows: self.windows,
@@ -107,8 +102,6 @@ impl Draft {
             groups: p.groups,
             gone_buffers: p.rest.gone_buffers,
             monitors: p.rest.monitors,
-            restore: p.rest.restore,
-            notices: p.rest.notices,
             next_id: p.rest.next_id,
         }
     }

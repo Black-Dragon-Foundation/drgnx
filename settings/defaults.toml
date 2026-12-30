@@ -1414,6 +1414,12 @@ default = false
 doc = "Tint every changed rectangle for a moment by what drew it (CPU, compositor or GPU), to find needless redraws."
 
 [[setting]]
+name = "start.show"
+kind = "str"
+default = "as-left"
+doc = "When drgnx starts: as-left (open the window, files and places of the last time), or start-page (only the start page)."
+
+[[setting]]
 name = "view.highlight-above"
 kind = "int"
 default = 52428800

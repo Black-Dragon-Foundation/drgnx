@@ -131,6 +131,13 @@ impl Draft {
         Ok(self.bump())
     }
 
+    /// Window W has no tab for Reopen Closed Tab any more.
+    pub fn forget_closed(&mut self, w: WinId) -> Result<Version, Refusal> {
+        let wi = self.wi(w)?;
+        self.windows[wi].closed_tabs.clear();
+        Ok(self.bump())
+    }
+
     /// Take the tabs and all that is of them out of window WI: it is as a new one, of the same size.
     fn empty_window(&mut self, wi: usize) {
         let mut tabs: Vec<TabId> = self.center_tabs(wi);

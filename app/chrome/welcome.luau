@@ -67,6 +67,13 @@ ui.doc("welcome", function(ui, s, v)
         ui.text("drgnx", { style = "display" })
         ui.text("Open a project to start.", { colour = "muted" })
       end)
+      ui.when(function() return s.damaged end, function(ui)
+        ui.row({ gap = 10, center = true }, function(ui)
+          ui.icon("triangle-alert", { colour = "warn" })
+          ui.text("drgnx could not read which files were open. Your files and your unsaved text are safe.",
+                  { colour = "fg", wrap = true, width = "fill" })
+        end)
+      end)
       ui.row({ gap = 28 }, function(ui)
         ui.when(function() return s.has_recent end, function(ui)
           -- the rows follow their title with no gap; 2 px part the rows

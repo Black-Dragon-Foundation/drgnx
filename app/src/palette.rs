@@ -221,7 +221,7 @@ pub struct Models {
     now: Formula<Palette>,
     /// What the user chose since the last [`Models::take_chosen`].
     chosen: Rc<RefCell<Vec<AnyObj>>>,
-    /// The commands that ran since the editor started, the newest first.
+    /// The commands that ran, the newest first: the last ones of the run before too ([`Models::set_ran`]).
     ran: Vec<String>,
     /// The window the palette is open in.
     pub(crate) at: Option<u64>,
@@ -474,6 +474,16 @@ impl Models {
     pub fn ran(&mut self, command: &str) {
         self.ran.retain(|c| c != command);
         self.ran.insert(0, command.to_owned());
+    }
+
+    /// The last N commands that ran, the newest first.
+    pub(crate) fn last_ran(&self, n: usize) -> Vec<String> {
+        self.ran.iter().take(n).cloned().collect()
+    }
+
+    /// COMMANDS ran before, the newest first, and none else.
+    pub(crate) fn set_ran(&mut self, commands: Vec<String>) {
+        self.ran = commands;
     }
 
     /// Quick open's list for a field that says `:`: one row that goes to line LINE, or no row and what to type.
@@ -790,6 +800,7 @@ impl App {
             let ran = match chosen {
                 Chosen::Command(id) => {
                     self.palette.ran(&id);
+                    self.mark_places(false);
                     self.palette_run(b, os, &id)
                 }
                 Chosen::File(path) => {

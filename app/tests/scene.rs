@@ -91,10 +91,16 @@ fn renders_at_s1_and_s2(n: usize) {
                     (1440, 900)
                 };
                 // the scenes of the title row and of the list of projects say their width
-                let low = name.starts_with("title") || name.starts_with("projects");
+                let low = ["title", "projects", "restore"]
+                    .iter()
+                    .any(|p| name.starts_with(p));
                 let (wide, high) = if low {
                     let says = name.split('-').find_map(|part| part.parse().ok());
-                    let high = if name.starts_with("title") { 480 } else { 640 };
+                    let high = if name.starts_with("projects") {
+                        640
+                    } else {
+                        480
+                    };
                     (says.unwrap_or(960), high)
                 } else {
                     (wide, high)
@@ -1237,7 +1243,7 @@ fn the_title_row_and_the_explorer_head_have_the_mockups_sizes() {
         let m = |item: &str, i: usize, key: &str| mockup("explorer", item, i, key);
         near("head height", all[head].h, m("head", 0, "h"));
         let buttons: Vec<usize> = (0..all.len())
-            .filter(|&i| all[i].kind == "button" && all[i].parent == Some(head))
+            .filter(|&i| all[i].kind == "button" && row_of(&all, i) == head)
             .collect();
         let last = *buttons.last().expect("a button of the head");
         near("button size", all[last].w, m("head_button", 0, "w"));

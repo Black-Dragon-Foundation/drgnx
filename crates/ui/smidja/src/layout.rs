@@ -358,8 +358,10 @@ impl Draft {
         let snap_group = |g: GroupId| {
             let grp = &self.groups[&g];
             let tool = grp.temp.as_ref().map(|t| t.tab);
+            // the tab that shows when the tool has ended
+            let next = || grp.mru.iter().copied().find(|t| Some(*t) != tool);
             let active = match &grp.temp {
-                Some(t) => t.return_to,
+                Some(t) => t.return_to.or_else(next),
                 None => grp.active,
             };
             let ids: Vec<TabId> = grp

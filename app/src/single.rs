@@ -345,8 +345,9 @@ impl App {
         }
         let mut out = Changed::Nothing;
         while let Some(window) = self.front() {
-            let looks =
-                |c: &Caller| c.call.path.is_some() && (c.call.folder || self.project.is_none());
+            let looks = |c: &Caller| {
+                c.call.path.is_some() && (c.call.folder || self.root_at(window).is_none())
+            };
             match self.calls.next.front() {
                 Some(c) if looks(c) && self.opens.has(window) => break,
                 None => break,
@@ -387,7 +388,7 @@ impl App {
 
     /// Open the file PATH for the user in window WINDOW: a tab, and with no project its project too.
     pub(crate) fn ask_file(&mut self, window: u64, path: &Path) -> Changed {
-        if self.project.is_none() {
+        if self.root_at(window).is_none() {
             return self.ask_open(window, "file.open", Wanted::Path(path.to_path_buf()));
         }
         self.open_for_user(window, path, How::Pin)

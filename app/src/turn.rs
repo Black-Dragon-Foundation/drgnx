@@ -106,6 +106,7 @@ impl App {
         self.sync_titles(desk);
         // last: the turn may have moved the focus
         self.sync_text_input(desk);
+        self.keep_places();
         Ok(out)
     }
 }

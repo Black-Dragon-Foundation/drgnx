@@ -263,6 +263,25 @@ pub(crate) enum Group {
 }
 
 impl Group {
+    /// The place of a group here is its number in what is kept of the panel: a new one comes last.
+    pub(crate) const ALL: [Group; 7] = [
+        Group::NeedYou,
+        Group::Running,
+        Group::Waiting,
+        Group::Done,
+        Group::Stopped,
+        Group::Failed,
+        Group::Ended,
+    ];
+
+    pub(crate) fn number(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn of(number: u8) -> Option<Group> {
+        Group::ALL.get(usize::from(number)).copied()
+    }
+
     /// The words of its heading over N rows.
     pub(crate) fn heading(self, n: usize) -> String {
         let name = match self {

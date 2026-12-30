@@ -7,7 +7,6 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decl::{Defaults, KindTable};
 use crate::layout::{LayoutSnapshot, SnapTab};
-use crate::persist::Restore;
 
 macro_rules! ids {
     ($($(#[$m:meta])* $name:ident),* $(,)?) => {$(
@@ -125,8 +124,7 @@ impl Ref {
     }
 }
 
-/// A tab. `changed` is the "changed" dot a program display leaves; `placeholder` a restored hub page waiting for its
-/// kind; `unavailable` one whose kind never came.
+/// A tab. `changed` is the "changed" dot a program display leaves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub id: TabId,
@@ -138,8 +136,6 @@ pub struct Tab {
     pub marks: Vec<String>,
     pub dirty: bool,
     pub changed: bool,
-    pub placeholder: bool,
-    pub unavailable: bool,
 }
 
 /// A multi-window tool's lifetime in one group (§5.3.3): its tab is active while it lasts.
@@ -457,8 +453,6 @@ pub struct Draft {
     pub(crate) groups: BTreeMap<GroupId, Group>,
     pub(crate) gone_buffers: BTreeSet<String>,
     pub(crate) monitors: Vec<String>,
-    pub(crate) restore: Restore,
-    pub(crate) notices: Vec<String>,
     pub(crate) next_id: u64,
 }
 
@@ -616,8 +610,6 @@ impl Draft {
             marks: Vec::new(),
             dirty: false,
             changed: false,
-            placeholder: false,
-            unavailable: false,
         };
         self.tabs.insert(id, tab);
         id

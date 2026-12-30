@@ -14,6 +14,7 @@ mod history;
 mod kit;
 mod made;
 mod many;
+mod restore;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -60,7 +61,8 @@ use std::sync::{Arc, mpsc};
 /// more than fit, `projects-none` only the open one. A `kit` scene is every part of the kit in every state, with its name.
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
-pub const SCENES: [(&str, &str); 380] = [
+/// A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
+pub const SCENES: [(&str, &str); 388] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -438,6 +440,14 @@ pub const SCENES: [(&str, &str); 380] = [
     ("projects-960-dark", "dark"),
     ("projects-many-dark", "dark"),
     ("projects-none-dark", "dark"),
+    ("restore-held-dark", "dark"),
+    ("restore-gone-dark", "dark"),
+    ("restore-gone-thin-dark", "dark"),
+    ("restore-right-dark", "dark"),
+    ("restore-damaged-dark", "dark"),
+    ("restore-full-dark", "dark"),
+    ("restore-forget-dark", "dark"),
+    ("restore-folder-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -468,6 +478,9 @@ pub const SIZE: (i32, i32) = (1440, 900);
 /// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, the page
 /// that deletes a text is drawn in a small window, and a `title` or a `projects` one is low, and as wide as its name says.
 fn size_of(name: &str) -> (i32, i32) {
+    if name.starts_with("restore") {
+        return restore::SIZE;
+    }
     let low = match name.split('-').next() {
         Some("title") => Some(480),
         Some("projects") => Some(640),
@@ -670,6 +683,7 @@ pub fn render(
         "agents",
         "title",
         "projects",
+        "restore",
         "kit",
     ]
     .iter()
@@ -723,6 +737,9 @@ pub fn render(
     }
     if name.starts_with("agents") {
         agents::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("restore") {
+        restore::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

@@ -3,7 +3,8 @@
 //! One placement authority: features state intents (open, select, show context, navigate, overlays, layout) and the
 //! model decides regions, groups, tabs, selection and focus; the host realises what it says. Pure Rust with no I/O, no
 //! host types and no drawing: it knows logical sizes (columns on a terminal) and decides what fits. Kinds, places and
-//! pages are data the hub and Lisp declare. Persistence is text in and out; the glue reads and writes the files.
+//! pages are data the hub and Lisp declare. What a window keeps for the next start is a [`KeptLayout`] (`keep`); the
+//! editor writes and reads it.
 //!
 //! `smidja` draws nothing and hit-tests nothing: the caller's documents draw the chrome and say what is under the
 //! pointer (`drag::Over`).
@@ -22,7 +23,6 @@ pub mod keep;
 pub mod layout;
 pub mod model;
 pub mod multi;
-pub mod persist;
 pub mod preset;
 pub mod query;
 pub mod read;
@@ -32,7 +32,7 @@ pub mod sim;
 pub mod temp;
 pub mod val;
 
-pub use decl::{Decl, Defaults, KindTable, PageKind, PanelDecl, Place};
+pub use decl::{Decl, Defaults, Keeps, KeptKind, KindTable, PageKind, PanelDecl, Place};
 pub use drag::{Card, CardId, Cards, Drag, DropCommand, Over, Zone};
 pub use focus::{BottomRef, Dir, FocusTarget, Vis};
 pub use fold::{FOLD_CELLS, FOLD_PX, FoldTable};
@@ -45,7 +45,6 @@ pub use model::{
     Tab, TabId, TempLayout, Version, WinId, WinSize, WindowEdge,
 };
 pub use multi::TearOut;
-pub use persist::{Pending, Resolved, load};
 pub use preset::{CenterSpec, Preset, SideSpec};
 pub use query::{QueryItem, Role, Snapshot};
 pub use read::{Change, Parts, Rest, WorkbenchRead, transact};

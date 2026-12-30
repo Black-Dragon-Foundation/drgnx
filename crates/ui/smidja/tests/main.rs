@@ -14,7 +14,6 @@ mod layout;
 mod multi;
 mod open;
 mod origin;
-mod persist;
 mod preset;
 mod read;
 mod realise;
