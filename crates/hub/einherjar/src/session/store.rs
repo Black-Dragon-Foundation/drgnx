@@ -551,6 +551,16 @@ pub async fn by_start_request(
     .await
 }
 
+/// The ids that the programs of drgnx's sessions gave their conversations.
+pub async fn own_ids(db: &urdr::Handle) -> Result<std::collections::HashSet<String>, urdr::Error> {
+    db.read(|c| {
+        let mut q = c.prepare("select acp from asession where acp is not null")?;
+        let ids = q.query_map([], |r| r.get(0))?;
+        Ok(ids.collect::<Result<_, _>>()?)
+    })
+    .await
+}
+
 /// SID's notes as [`write_meta`] kept them (null: none, or no such session).
 pub async fn read_meta(db: &urdr::Handle, sid: &str) -> Result<Value, urdr::Error> {
     let sid = sid.to_owned();

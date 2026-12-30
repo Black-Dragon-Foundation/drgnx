@@ -9,8 +9,8 @@ use crate::host::Host;
 use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
 use runstav::methods::agents::Entry;
 use runstav::methods::past::{
-    PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
-    PastSession, PastStatus,
+    PastHit, PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned,
+    PastSearch, PastSession, PastStatus,
 };
 use runstav::registry::Class;
 use runstav::wire::Error;
@@ -296,6 +296,15 @@ pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits,
         .await
         .map_err(|e| internal(format!("the search: {e}")))?
         .map_err(internal)?;
+    // a program that drgnx ran wrote its own file too: that conversation is in drgnx's list
+    let ours = match f.agent_hub().db() {
+        Some(db) => crate::session::store::own_ids(db).await.map_err(internal)?,
+        None => Default::default(),
+    };
+    let hits: Vec<PastHit> = hits
+        .into_iter()
+        .filter(|h| h.session.live.is_some() || !ours.contains(&h.session.id))
+        .collect();
     // best first; a hit is named by its place in that order
     let (hits, info) = runstav::page::page_offset(hits, &page, &scope)?;
     Ok(PastHits {

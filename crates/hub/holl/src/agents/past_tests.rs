@@ -103,6 +103,31 @@ fn a_past_claude_session_resumes_through_the_mock_on_the_original() {
     })
 }
 
+/// A past session that drgnx went on with is in the search while nobody can read it elsewhere, and out of it once its own
+/// session is saved with drgnx: the page "Earlier conversations" has each conversation once.
+#[test]
+fn a_conversation_that_drgnx_ran_is_listed_once() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let all = || -> PastSearch { serde_json::from_value(json!({"query": ""})).unwrap() };
+        let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
+        assert_eq!(hits.len(), 1, "nobody went on with it: {hits:?}");
+        let done = resume(
+            &*fx.front,
+            &user(),
+            resume_of(PastRoute::Copy, "mock-claude"),
+        )
+        .await
+        .expect("it goes on");
+        assert_eq!(fx.logged("a.log", "session/resume").await.len(), 1);
+        fx.front.core.agents.kill(&done.session).await.unwrap();
+        let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
+        assert!(hits.is_empty(), "it is one of drgnx's now: {hits:?}");
+        fx.front.end_now().await;
+    })
+}
+
 /// Past sessions turned off (`agents.history`): the index is deleted, and no past session is searched, opened or
 /// resumed.
 #[test]
