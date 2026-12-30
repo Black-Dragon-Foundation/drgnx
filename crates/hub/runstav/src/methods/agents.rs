@@ -578,6 +578,69 @@ pub struct RuleReading {
     pub seen: String,
 }
 
+/// `agents/rules/card`: what the card of the question REQUEST of session ID can give for more than once.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleAsk {
+    pub id: Id,
+    pub request: RequestId,
+}
+
+/// A rule that a yes on a card would give.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RuleOffer {
+    /// The rule in one line.
+    pub title: String,
+    /// What it covers, one sentence a line.
+    pub covers: Vec<String>,
+}
+
+/// A file or a folder that a rule of changes can be for.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RulePlace {
+    /// What `agents/rules/add` takes as `files`; empty for the whole project.
+    pub path: String,
+    /// The words of its button.
+    pub label: String,
+    /// What it covers, one sentence a line.
+    pub covers: Vec<String>,
+}
+
+/// The answer of `agents/rules/card`. Nothing is stored.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RuleCard {
+    /// The name of the project's folder.
+    pub project: String,
+    /// The folder that `agents/rules/add` takes.
+    pub folder: String,
+    /// The command that `agents/rules/add` takes; none for a change of files.
+    pub command: Option<String>,
+    /// The rules that a yes to the command gives.
+    pub rules: Vec<RuleOffer>,
+    /// What the rule of only this command covers; empty when the rules cover no more than it.
+    pub only_this: Vec<String>,
+    /// The places of a change that a rule can be for, the narrowest first.
+    pub places: Vec<RulePlace>,
+    /// The place that is chosen when the card opens.
+    pub place: u32,
+    /// What the sandbox of the session holds.
+    pub sandbox: String,
+    /// What the user has to know of the rule.
+    pub notes: Vec<String>,
+    /// Why no rule of the project is possible; then no rule, no place and no note.
+    pub off: Option<String>,
+    /// What the user allowed before, and why the question still comes.
+    pub before: Option<String>,
+    /// What `agents/rules/add` takes as `seen`.
+    pub seen: String,
+}
+
 /// A rule of a project.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1424,6 +1487,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "what a command is to the rules of the project, and the rules that a yes would give; nothing is stored",
+        ),
+        method!(
+            "agents/rules/card", AgentsRulesCard(RuleAsk) -> RuleCard,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "what the card of a question that waits can give for more than once, and in which words; nothing is stored",
         ),
         method!(
             "agents/rules/add", AgentsRulesAdd(RuleAdd) -> RuleList,

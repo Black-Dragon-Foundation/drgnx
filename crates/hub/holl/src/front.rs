@@ -1157,6 +1157,7 @@ impl Front {
             Params::AgentsRulesPropose(p) | Params::AgentsRulesTry(p) => {
                 arm!(self.rules_read(p).await.map(|r| json!(r)))
             }
+            Params::AgentsRulesCard(p) => arm!(self.rules_card(&caller, p).await.map(|r| json!(r))),
             Params::AgentsRulesAdd(p) => arm!(self.rules_add(&caller, p).await.map(|r| json!(r))),
             Params::AgentsRulesList(p) => arm!(self.rules_list(p).await.map(|r| json!(r))),
             Params::AgentsRulesRemove(p) => {

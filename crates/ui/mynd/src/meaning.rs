@@ -144,7 +144,7 @@ impl Documents {
             },
             _ => match (n.mods.control, n.mods.role) {
                 (Some(Control::Choice), _) => AkRole::RadioGroup,
-                (Some(Control::Part(_)), _) => AkRole::RadioButton,
+                (Some(Control::Part(_) | Control::Radio(_)), _) => AkRole::RadioButton,
                 (Some(Control::Switch(_)), _) => AkRole::Switch,
                 (Some(Control::Mark(_) | Control::Check(_)), _) => AkRole::CheckBox,
                 // the words beside a dot say what it means, and a disc's name does too
@@ -182,7 +182,11 @@ impl Documents {
             node.set_disabled();
         }
         if let Some(
-            Control::Part(on) | Control::Switch(on) | Control::Mark(on) | Control::Check(on),
+            Control::Part(on)
+            | Control::Switch(on)
+            | Control::Mark(on)
+            | Control::Check(on)
+            | Control::Radio(on),
         ) = n.mods.control
         {
             node.set_toggled(if on { Toggled::True } else { Toggled::False });

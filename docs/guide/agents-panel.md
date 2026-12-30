@@ -87,6 +87,10 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 "All lines shown".
 
 - **Allow once** allows it this time. `Ctrl Enter` does the same.
+- **Allow again…** (`Ctrl Shift Enter`) allows nothing yet. It opens a choice in the same card: **In this chat**, which
+  is chosen first, or **In this project** ([below](#allow-again-in-this-project)). `Up` and `Down` choose, the button
+  says what it does (`Ctrl Enter`), and **Back** or `Esc` closes the choice and denies nothing. No single key gives a
+  rule of the project, and a key does nothing for a moment after a card appears or opens.
 - **Allow in this chat** also allows the same again in this chat, without a question:
   - for a command, exactly the same command, with the same text;
   - for a change of a file, each later change of files in the project folder of this chat;
@@ -103,6 +107,19 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
   Your rules still apply: a step that they forbid is refused. The conversation says "Allowed in this chat" under each
   step that was allowed this way. It ends when the chat ends.
 - **Deny** does not allow it. `Esc` does the same.
+
+### Allow again in this project
+
+A rule of the project answers all chats and agents of the project, also new ones, in the folder of your checkout and in
+its worktrees. Before you say yes, the card says what the rule covers: the words that stay, what can change, and where.
+
+- For a command you choose all that the rule covers, or **Only this command**.
+- For a change of a file you choose the file, its folder or the folder above. A rule never covers a file that starts
+  programs, or a private file.
+- When no rule is possible, the row says why ("In this project: not possible"). This is so for the commands that always
+  ask, for a command that drgnx cannot read fully, and for an agent with no sandbox.
+- When you allowed it in another copy of the project, the card asks again for this copy. When a file that the command
+  runs (a `Makefile`, say) changed since your yes, the card says so and asks again.
 
 A chat asks before it runs a command that is not a plain read. In the permission rules this is the row "run a command"
 (`command.run`), which you can set to never or to allow. A plain read is `ls`, `cat`, `head`, `tail`, `wc`, `rg`,

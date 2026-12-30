@@ -39,6 +39,7 @@
   "agents/grants": ["user"],
   "agents/grants/revoke": ["user"],
   "agents/rules/add": ["user"],
+  "agents/rules/card": ["user"],
   "agents/rules/list": ["user"],
   "agents/rules/propose": ["user"],
   "agents/rules/remove": ["user"],

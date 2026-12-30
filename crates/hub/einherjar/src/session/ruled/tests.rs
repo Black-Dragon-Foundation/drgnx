@@ -3,6 +3,22 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn the_card_names_the_real_sandbox() {
+    assert_eq!(
+        sandbox_says(reach_of(true, norn::matrix::Role::Chat), false),
+        "The sandbox holds it: no open internet, and your files are read only."
+    );
+    assert_eq!(
+        sandbox_says(reach_of(true, norn::matrix::Role::Worker), true),
+        "The sandbox holds it: it can use the internet, and it writes only its own copy of the project."
+    );
+    assert_eq!(
+        sandbox_says(reach_of(false, norn::matrix::Role::Chat), false),
+        "This agent runs with no sandbox."
+    );
+}
+
 fn question(kind: &str, command: &str, lasting_yes: bool) -> Question {
     Question {
         call_id: "t1".into(),

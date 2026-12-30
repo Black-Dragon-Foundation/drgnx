@@ -126,6 +126,21 @@ impl Emit<'_> {
                     self.edge(name.item(4), r, round, wide, ink);
                 }
             }
+            Control::Radio(on) => {
+                let round = r.h as f32 / 2.0;
+                let wide = Lp(size::SWITCH_RING).to_px(s).0.max(1);
+                let wide = u32::try_from(wide).unwrap_or(1);
+                if on {
+                    self.surface(name.item(3), r, round, Token::AccentFill);
+                    let dot = r.w / 3;
+                    let (x, y) = (Px(r.x + (r.w - dot) / 2), Px(r.y + (r.h - dot) / 2));
+                    let at = Rect::new(x, y, Px(dot), Px(dot));
+                    self.surface(name.item(23), at, dot as f32 / 2.0, Token::OnAccent);
+                } else {
+                    let ink = if off { Token::Disabled } else { Token::Subtle };
+                    self.edge(name.item(4), r, round, wide, ink);
+                }
+            }
             Control::Disc(colour) => {
                 self.surface(name.item(3), r, r.h as f32 / 2.0, colour);
             }

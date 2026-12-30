@@ -295,6 +295,7 @@ params! {
     AgentsGrants(agents::ById),
     AgentsGrantsRevoke(agents::GrantRevoke),
     AgentsRulesPropose(agents::RuleCommand),
+    AgentsRulesCard(agents::RuleAsk),
     AgentsRulesAdd(agents::RuleAdd),
     AgentsRulesList(agents::RuleFolder),
     AgentsRulesRemove(agents::ById),

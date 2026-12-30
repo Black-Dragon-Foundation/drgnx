@@ -2,6 +2,8 @@
 use std::ffi::{OsStr, OsString};
 use std::time::Duration;
 
+use runstav::methods::agents::RuleCard;
+
 use super::*;
 
 fn sh(b: &saman::Blocking, dir: &Path, args: &[&str]) {
@@ -150,6 +152,120 @@ async fn allow_files(w: &World, path: &str) -> Result<(), Error> {
         listed(),
     )
     .await
+}
+
+/// The card of COMMAND asked in FOLDER.
+async fn card_of(w: &World, folder: &Path, command: &str) -> RuleCard {
+    let here = at(&w.writer.db, folder).await;
+    let rules = kept_anywhere(&w.writer.db, &here).await.unwrap();
+    let command = command.to_owned();
+    blocking(move |b| {
+        let rules = card::Rules::part(rules, &here);
+        card::of_command(b, &here, &command, (true, Reach::Reads), &listed(), &rules)
+    })
+    .await
+    .unwrap()
+}
+
+#[test]
+fn the_card_says_all_that_the_rule_lets_through() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let card = card_of(&w, &w.alpha, "cargo test -p norn grants").await;
+        assert_eq!(card.off, None);
+        assert_eq!(card.rules.len(), 1);
+        assert_eq!(card.rules[0].title, "cargo test");
+        let covers = card.rules[0].covers.join("\n");
+        assert!(
+            covers.starts_with("These words stay: cargo test."),
+            "{covers}"
+        );
+        assert!(covers.contains("Can change: a name."), "{covers}");
+        assert!(covers.contains("--no-default-features"), "{covers}");
+        assert!(covers.contains(&w.alpha.display().to_string()), "{covers}");
+        assert_eq!(
+            card.only_this[0],
+            "Only these words: cargo test -p norn grants."
+        );
+        // the yes to the card gives what it said
+        yes(&w, &w.alpha, "cargo test -p norn grants").await;
+        assert!(covered(&w.writer.db, &w.alpha, "cargo test --release skra").await);
+        assert!(!covered(&w.writer.db, &w.alpha, "cargo test --config x=1").await);
+    });
+}
+
+#[test]
+fn the_card_names_the_file_that_changed_since_the_yes() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let makefile = w.alpha.join("Makefile");
+        put(&makefile, "test:\n\ttrue\n").await;
+        yes(&w, &w.alpha, "make test").await;
+        put(&makefile, "test:\n\tfalse\n").await;
+        let card = card_of(&w, &w.alpha, "make test").await;
+        assert_eq!(
+            card.before.as_deref(),
+            Some(
+                "You allow \u{201c}make test\u{201d} in this project, but Makefile changed since your yes."
+            )
+        );
+        assert!(
+            card.notes
+                .iter()
+                .any(|n| n.starts_with("It runs what Makefile says."))
+        );
+    });
+}
+
+#[test]
+fn the_card_of_another_copy_asks_for_this_copy() {
+    saman::block_on_current(async {
+        let w = world().await;
+        yes(&w, &w.alpha, "cargo test").await;
+        git(&w.base, &["clone", "-q", "alpha", "beta"]).await;
+        let card = card_of(&w, &w.base.join("beta"), "cargo test").await;
+        assert_eq!(
+            card.before.as_deref(),
+            Some("You allow this in beta. Also in this copy?")
+        );
+        assert_eq!(card.rules.len(), 1);
+    });
+}
+
+#[test]
+fn the_card_of_what_drgnx_cannot_read_gives_no_rule() {
+    saman::block_on_current(async {
+        let w = world().await;
+        for command in ["cargo test $(cat tests.txt)", "cargo test && git push"] {
+            let card = card_of(&w, &w.alpha, command).await;
+            assert!(card.off.is_some(), "{command}");
+            assert!(card.rules.is_empty(), "{command}");
+        }
+    });
+}
+
+#[test]
+fn the_card_of_a_change_offers_the_file_and_its_folders() {
+    saman::block_on_current(async {
+        let w = world().await;
+        put(&w.alpha.join("docs/guide/protocol.md"), "x\n").await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        let paths = vec![w.alpha.join("docs/guide/protocol.md").display().to_string()];
+        let card = blocking(move |b| {
+            let rules = card::Rules::default();
+            card::of_change(b, &here, (&paths, false), Reach::Reads, &listed(), &rules)
+        })
+        .await
+        .unwrap();
+        let labels: Vec<&str> = card.places.iter().map(|p| p.label.as_str()).collect();
+        assert_eq!(labels, ["This file", "docs/guide/", "docs/"]);
+        assert_eq!(card.place, 1);
+        assert_eq!(card.places[1].path, "docs/guide");
+        assert_eq!(
+            card.places[1].covers[0],
+            "Changes of all files in docs/guide/ and below."
+        );
+    });
 }
 
 #[test]

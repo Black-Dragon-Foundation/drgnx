@@ -695,6 +695,32 @@ command = "agent.deny"
 keys = "escape"
 when = "agentAsk"
 
+[[bind]]
+command = "agent.allow-again"
+keys = "C-S-RET"
+when = "agentAsk"
+
+# The open choice of "Allow again…".
+[[bind]]
+command = "agent.again-yes"
+keys = "C-RET"
+when = "agentAgain"
+
+[[bind]]
+command = "agent.again-back"
+keys = "escape"
+when = "agentAgain"
+
+[[bind]]
+command = "agent.again-chat"
+keys = "up"
+when = "agentAgain"
+
+[[bind]]
+command = "agent.again-project"
+keys = "down"
+when = "agentAgain"
+
 # The card that shows what an undo of an agent's work does.
 [[bind]]
 command = "undo.start"

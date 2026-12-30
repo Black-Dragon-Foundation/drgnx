@@ -411,7 +411,14 @@ impl App {
             .with_flag("reviewChange", free && keys == crate::review::Keys::Change)
             .with_flag("undoCard", free && keys == crate::review::Keys::Card)
             .with_flag("agents", agents)
-            .with_flag("agentAsk", agents && self.agents_ask_has_keys(os))
+            .with_flag(
+                "agentAsk",
+                agents && self.agents_ask_has_keys(os) && !self.agents_choosing(os),
+            )
+            .with_flag(
+                "agentAgain",
+                agents && self.agents_ask_has_keys(os) && self.agents_choosing(os),
+            )
     }
 
     /// EV in window OS ends a chord, whose command runs, or is one of its first keys, which wait for the next one; none

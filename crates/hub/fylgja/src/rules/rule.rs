@@ -220,6 +220,52 @@ impl Rule {
             })
     }
 
+    /// What the rule covers, one sentence a line: the words that stay and what can change. The card shows these, so
+    /// they say all that [`Rule::covers`] lets through.
+    pub fn says(&self) -> Vec<String> {
+        match self {
+            Rule::Exact { words } => vec![format!("Only these words: {}.", words.join(" "))],
+            Rule::File { .. } => vec![
+                format!("These words stay: {}.", self.title()),
+                "The file can be any file of the project.".into(),
+            ],
+            Rule::Plain { forms } => plain_says(forms),
+            Rule::Files { at, folder } => vec![match (at.as_str(), folder) {
+                ("", _) => "Changes of all files of the project.".into(),
+                (at, true) => format!("Changes of all files in {at}/ and below."),
+                (at, false) => format!("Changes of the file {at}."),
+            }],
+        }
+    }
+
+    /// What the user has to know of a command that this rule covers: git runs programs of the repository, and some
+    /// commands can show private text.
+    pub fn warns(&self) -> Vec<&'static str> {
+        let starts: Vec<Vec<&str>> = match self {
+            Rule::Exact { words } | Rule::File { words, .. } => {
+                vec![words.iter().map(String::as_str).collect()]
+            }
+            Rule::Plain { forms } => forms
+                .iter()
+                .map(|f| f.words.iter().map(String::as_str).collect())
+                .collect(),
+            Rule::Files { .. } => Vec::new(),
+        };
+        let mut warns = Vec::new();
+        if starts.iter().any(|w| w.first() == Some(&"git")) {
+            warns.push("It reads, and runs programs that this repository's git settings name.");
+        }
+        if starts.iter().any(|w| {
+            w.first() == Some(&"rg")
+                || (w.first() == Some(&"git")
+                    && w.get(1)
+                        .is_some_and(|c| matches!(*c, "diff" | "log" | "show")))
+        }) {
+            warns.push("It can also show text of private files that git does not ignore.");
+        }
+        warns
+    }
+
     /// The rule in one line.
     pub fn title(&self) -> String {
         match self {
@@ -291,6 +337,62 @@ impl Rule {
         };
         wider.filter(|rule| !denied_inside(rule)).unwrap_or(exact)
     }
+}
+
+/// What a value or a word of KIND can be.
+fn kind_words(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Number => "a number",
+        Kind::Name => "a name",
+        Kind::Lint => "a lint name",
+        Kind::Range => "a line number or a range",
+        Kind::Lines => "a range of lines",
+        Kind::Text => "any text",
+        Kind::Commit => "a commit or a file of the project",
+        Kind::Path => "a file or a folder of the project",
+        Kind::GoPath => "a package path of the project",
+        Kind::PytestPath => "a test file of the project, also with ::name",
+        Kind::FileType => "f or d",
+    }
+}
+
+/// [`Rule::says`] of the forms of a kind of command.
+fn plain_says(forms: &[Form]) -> Vec<String> {
+    let names: Vec<String> = forms.iter().map(|f| f.words.join(" ")).collect();
+    let mut lines = vec![match names.as_slice() {
+        [one] => format!("These words stay: {one}."),
+        _ => format!("One of these, and its words stay: {}.", names.join(", ")),
+    }];
+    let (mut values, mut flags, mut after) = (Vec::new(), Vec::new(), Vec::new());
+    for form in forms {
+        for kind in &form.values {
+            let words = kind_words(*kind);
+            if !values.contains(&words) {
+                values.push(words);
+            }
+        }
+        for flag in &form.flags {
+            if !flags.contains(&flag.as_str()) {
+                flags.push(flag.as_str());
+            }
+        }
+        for flag in &form.after {
+            if !after.contains(&flag.as_str()) {
+                after.push(flag.as_str());
+            }
+        }
+    }
+    lines.push(match values.is_empty() {
+        true => "No other words can change.".into(),
+        false => format!("Can change: {}.", values.join("; ")),
+    });
+    if !flags.is_empty() {
+        lines.push(format!("Flags it can have: {}.", flags.join(" ")));
+    }
+    if !after.is_empty() {
+        lines.push(format!("Behind --: {}.", after.join(" ")));
+    }
+    lines
 }
 
 /// The rule with a hole for a file, when ALLOWED and WORDS differ in one word that is a file of the project each time.

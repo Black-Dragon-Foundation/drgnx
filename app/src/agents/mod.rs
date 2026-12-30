@@ -14,6 +14,7 @@
 //! ([`earlier`]).
 
 mod act;
+mod again;
 mod ask;
 mod chat;
 mod drafts;
@@ -139,6 +140,12 @@ enum Got {
         place: Place,
         holder: String,
         info: chat::Info,
+    },
+    /// What the card of the question KEY in window OS can give for more than once.
+    Card {
+        os: u64,
+        key: AskKey,
+        result: Arc<villa::Result<runstav::methods::agents::RuleCard>>,
     },
     /// What became of the message REQUEST.
     Sent {
@@ -448,6 +455,10 @@ impl App {
                 }
                 self.sync_agents().redraws()
             }
+            Got::Card { os, key, result } => {
+                self.card_told(*os, key, result);
+                self.sync_agents().redraws()
+            }
             Got::Minute(number) => {
                 if self.team.minute.take_if(|m| m.1 == *number).is_none() {
                     return false;
@@ -533,6 +544,7 @@ impl App {
             | Got::Rows { .. }
             | Got::Did { .. }
             | Got::Runs { .. }
+            | Got::Card { .. }
             | Got::Minute(_) => {}
         }
     }

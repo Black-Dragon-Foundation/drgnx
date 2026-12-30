@@ -45,6 +45,17 @@ fn bytes(b: &saman::Blocking, root: &Path, path: &Path) -> Option<Option<Vec<u8>
     eitri::fs::read(b, &real).ok().map(Some)
 }
 
+/// The files that are not in NOW as they are in AT_YES: other bytes, new or gone.
+pub fn changed(at_yes: &[Behind], now: &[Behind]) -> Vec<String> {
+    let mut paths: Vec<String> = Vec::new();
+    for file in at_yes.iter().chain(now) {
+        if !(at_yes.contains(file) && now.contains(file)) && !paths.contains(&file.path) {
+            paths.push(file.path.clone());
+        }
+    }
+    paths
+}
+
 fn named(root: &Path, path: &Path) -> String {
     path.strip_prefix(root)
         .unwrap_or(path)

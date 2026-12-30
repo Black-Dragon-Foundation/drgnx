@@ -16,6 +16,7 @@ use vitni::coord::Writer;
 use crate::dispatch::Caller;
 
 pub mod behind;
+pub mod card;
 #[cfg(test)]
 mod tests;
 
@@ -31,6 +32,17 @@ pub struct Bound {
     /// The top of the work tree that the folder is in.
     pub top: PathBuf,
     pub folder: PathBuf,
+}
+
+/// Why a part of a command can have no rule, in the words of a sentence about it.
+pub fn why(why: NoRule) -> &'static str {
+    match why {
+        NoRule::AlwaysAsks => "it is on the list that always asks",
+        NoRule::Flag => "a flag or a word of it is not plain",
+        NoRule::Path => "a path leaves the checkout or names a private file",
+        NoRule::Untrusted => "git in a folder that you did not trust",
+        NoRule::Behind => "a file that says what it does cannot be followed",
+    }
 }
 
 /// A rule of the store.
@@ -53,6 +65,8 @@ pub struct Part {
     pub why: Option<NoRule>,
     /// The files behind it now.
     pub behind: Vec<Behind>,
+    /// The files that are not as at the yes of a rule that would cover it.
+    pub changed: Vec<String>,
 }
 
 /// What a command is to the rules.
@@ -133,6 +147,13 @@ pub async fn bound(db: &CoordDb, folder: &Path) -> Result<Option<Bound>, Error> 
 /// The active rules of BOUND's project that the user gave in this checkout. A rule of a form that this version does
 /// not know is no rule. An error: the store cannot be read, and then there is no rule.
 pub async fn kept(db: &CoordDb, bound: &Bound) -> Result<Vec<Kept>, Error> {
+    let mut rules = kept_anywhere(db, bound).await?;
+    rules.retain(|kept| kept.stored.checkout == bound.checkout);
+    Ok(rules)
+}
+
+/// [`kept`] with the rules that the user gave in other checkouts of the project too: none of those answers here.
+pub async fn kept_anywhere(db: &CoordDb, bound: &Bound) -> Result<Vec<Kept>, Error> {
     let (project, at) = (bound.project, crate::wake::now());
     let grants = db
         .read(move |c| Ok(norn::grants::rules_of(c, project, at)?))
@@ -145,7 +166,7 @@ pub async fn kept(db: &CoordDb, bound: &Bound) -> Result<Vec<Kept>, Error> {
                 return None;
             };
             let stored = Stored::parse(data)?;
-            (stored.checkout == bound.checkout).then_some(Kept {
+            Some(Kept {
                 id: grant.id,
                 stored,
             })
@@ -185,6 +206,7 @@ pub fn judge_command(
                 proposal: None,
                 why: Some(NoRule::Path),
                 behind: Vec::new(),
+                changed: Vec::new(),
             };
             let Some(folder) = &folder else {
                 return said;
@@ -218,6 +240,13 @@ pub fn judge_command(
                         })
                         .map(|kept| kept.id.clone());
                     if !said.free && said.covered_by.is_none() {
+                        let stale = rules.iter().find(|kept| {
+                            kept.stored.reach >= reach
+                                && kept.stored.rule.covers(b, &place, &judged)
+                        });
+                        if let Some(kept) = stale {
+                            said.changed = behind::changed(&kept.stored.behind, &said.behind);
+                        }
                         // no history yet: nothing was allowed or denied before
                         said.proposal = Some(Rule::propose(b, &place, &judged, &[], &[]));
                     }

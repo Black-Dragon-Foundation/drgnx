@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
 use runstav::methods::agent_rows::{AgentRow, Elsewhere, Rows};
-use runstav::methods::agents::BackgroundItem;
+use runstav::methods::agents::{BackgroundItem, RuleCard};
 use serde_json::{Value, json};
 use smidja::{Region, Vis};
 
@@ -289,6 +289,10 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             vec![asks("Claude", 0, &[&command])?, codex?]
         }
         "change" => vec![asks_change("Claude", 200)?, codex?],
+        "againcard" | "again" | "againp" | "againoff" | "againcopy" | "againthin" => {
+            vec![asks("Claude", 0, &["cargo test -p norn grants"])?, codex?]
+        }
+        "againf" => vec![asks_change("Claude", 2)?, codex?],
         "thin" => vec![
             asks("Claude", 0, &[MIGRATE_LONG])?,
             codex?,
@@ -301,6 +305,51 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             done("opencode", 12, 3)?,
         ],
     })
+}
+
+/// What the hub says the card of the scene SCENE can give.
+fn rule_card(scene: &str) -> villa::Result<RuleCard> {
+    const WHERE: &str = "Where: any folder of /projects/aurora and of its worktrees.";
+    let mut card = json!({
+        "project": "aurora", "folder": "/projects/aurora",
+        "command": "cargo test -p norn grants",
+        "rules": [{"title": "cargo test", "covers": [
+            "These words stay: cargo test.", "Can change: a name.",
+            "Flags it can have: -p --workspace --lib --release --features.",
+            "Behind --: --exact --nocapture --test-threads.", WHERE,
+        ]}],
+        "only_this": ["Only these words: cargo test -p norn grants.", WHERE],
+        "places": [], "place": 0,
+        "sandbox": "The sandbox holds it: no open internet, and your files are read only.",
+        "notes": ["An agent with its own copy of the project can also change files there."],
+        "off": null, "before": null, "seen": "s",
+    });
+    match scene {
+        "againoff" => {
+            card["rules"] = json!([]);
+            card["only_this"] = json!([]);
+            card["off"] =
+                json!("drgnx cannot read all of it, so it cannot say what it would allow.");
+        }
+        "againcopy" => card["before"] = json!("You allow this in aurora. Also in this copy?"),
+        "againf" => {
+            card["command"] = Value::Null;
+            card["rules"] = json!([]);
+            card["only_this"] = json!([]);
+            card["places"] = json!([
+                {"path": "src/retry.rs", "label": "This file", "covers": []},
+                {"path": "src", "label": "src/", "covers": [
+                    "Changes of all files in src/ and below.",
+                    "Not files that start programs, and not private files.", WHERE,
+                ]},
+                {"path": "", "label": "The whole project", "covers": []},
+            ]);
+            card["place"] = json!(1);
+        }
+        _ => {}
+    }
+    serde_json::from_value(card)
+        .map_err(|e| villa::Error::internal("The scene's card is none.").with_source(e))
 }
 
 /// What the hub answers in the scene SCENE.
@@ -371,7 +420,7 @@ pub(super) fn draw(
     app.hub_state.set(&mut app.engine, hub);
     app.project = Some(Project::unread(PathBuf::from(ROOT)));
     // the dock is not narrower than 320
-    let width = if matches!(scene, "thin" | "talkthin") {
+    let width = if matches!(scene, "thin" | "talkthin" | "againthin") {
         320
     } else {
         392
@@ -418,6 +467,17 @@ pub(super) fn draw(
         "strip" | "quiet" | "empty" | "away" => {}
         "askkeys" | "commandhint" | "commandkeys" => {
             app.agents_command(WINDOW, "agent.next-needs-you", None)?;
+        }
+        "againcard" | "again" | "againp" | "againf" | "againoff" | "againcopy" | "againthin" => {
+            app.agents_command(WINDOW, "agent.next-needs-you", None)?;
+            show(b, app, theme)?;
+            app.hold_made_card(WINDOW, rule_card(scene)?);
+            if !matches!(scene, "againcard" | "againcopy") {
+                app.agents_command(WINDOW, "agent.allow-again", None)?;
+            }
+            if matches!(scene, "againp" | "againf" | "againthin") {
+                app.agents_command(WINDOW, "agent.again-project", None)?;
+            }
         }
         _ => {
             app.agents_command(WINDOW, "agent.focus", None)?;

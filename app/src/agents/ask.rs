@@ -29,9 +29,34 @@ pub(crate) struct Card {
     pub reason: String,
     /// The question after it.
     pub then: String,
-    /// What Ctrl Enter and Esc do, with their keys; empty when the agent has no such option.
-    pub yes: Option<(String, String)>,
-    pub no: Option<(String, String)>,
+    /// The keys of the card, each with what it does.
+    pub keys: Vec<(String, String)>,
+    /// "Allow again…" is open.
+    pub open: Option<Choosing>,
+}
+
+/// The choice of "Allow again…": in this chat, or in this project.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Choosing {
+    /// The row of the project is chosen.
+    pub project: bool,
+    /// What a yes in this chat gives.
+    pub chat: String,
+    /// Why a rule of the project is not possible, or not yet; empty when it is.
+    pub off: String,
+    /// Whom a rule of the project is for.
+    pub whom: String,
+    /// The rules that a yes would give, each in one line.
+    pub rules: Vec<String>,
+    /// What the chosen rule covers, one sentence a line.
+    pub covers: Vec<String>,
+    /// Only this command is chosen; none when there is no narrower rule.
+    pub exact: Option<bool>,
+    /// The words of the places of a change, and the one that is chosen.
+    pub places: Vec<String>,
+    pub place: usize,
+    /// The sandbox of the session, and what else the user has to know.
+    pub notes: Vec<String>,
 }
 
 /// A thing that runs and stops with its chat.
@@ -100,26 +125,30 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 })
                 .gap(Lp(size::TREE_GAP));
             }
+            if let Some(open) = &c.open {
+                choosing(ui, open);
+            }
             ui.row(move |ui| {
                 ui.each(core.choices, choice);
             })
             .gap(Lp(size::TREE_GAP))
             .pad(ABOVE)
             .flow();
-            let (yes, no) = (c.yes.clone(), c.no.clone());
-            if yes.is_some() || no.is_some() {
+            let keys = c.keys.clone();
+            if !keys.is_empty() {
                 ui.when(
                     move |r| p.ask_keys(r),
                     move |ui| {
-                        let keys = [yes.clone(), no.clone()];
+                        let keys = keys.clone();
                         ui.row(move |ui| {
-                            for (key, words) in keys.into_iter().flatten() {
+                            for (key, words) in keys {
                                 ui.key_words(&key, &words);
                             }
                         })
                         .gap(Lp(size::CHOICE_PAD))
                         .pad(ABOVE)
-                        .centre();
+                        .centre()
+                        .flow();
                     },
                 );
                 // the first "Show more" gives the card the keys: the buttons of a long question do not move for it
@@ -162,6 +191,90 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
     .width(Size::Fill(1.0));
 }
 
+/// The two rows of "Allow again…": what each gives, before the user says yes.
+fn choosing(ui: &mut Ui, open: &Choosing) {
+    let muted = |ui: &mut Ui, words: &str| {
+        ui.label(words)
+            .style(Style::Label)
+            .colour(T::Muted)
+            .width(Size::Fill(1.0))
+            .wrap();
+    };
+    ui.label("Do not ask again for this")
+        .style(Style::LabelStrong)
+        .width(Size::Fill(1.0))
+        .wrap();
+    let chat = open.chat.clone();
+    ui.radio_row(
+        !open.project,
+        false,
+        "In this chat",
+        "agent.again-chat",
+        |ui| {
+            muted(ui, &chat);
+        },
+    );
+    let off = !open.off.is_empty();
+    let title = match off {
+        true => "In this project: not possible",
+        false => "In this project",
+    };
+    let open = open.clone();
+    ui.radio_row(open.project, off, title, "agent.again-project", move |ui| {
+        if off {
+            muted(ui, &open.off);
+            return;
+        }
+        muted(ui, &open.whom);
+        if !open.rules.is_empty() {
+            ui.row(|ui| {
+                for rule in &open.rules {
+                    ui.row(|ui| {
+                        ui.label(rule).style(Style::SmallCode).cut();
+                    })
+                    .fill(T::Control)
+                    .round(T::RBtn)
+                    .pad(Pad::xy(size::S1, 0.0));
+                }
+            })
+            .gap(Lp(size::S1))
+            .width(Size::Fill(1.0))
+            .flow();
+        }
+        if !open.project {
+            return;
+        }
+        for line in &open.covers {
+            muted(ui, line);
+        }
+        if let Some(exact) = open.exact {
+            let parts = [
+                ("agent.rule-wide", "All of these"),
+                ("agent.rule-exact", "Only this command"),
+            ];
+            ui.small_choice("How much the rule covers", &parts, move |_| {
+                usize::from(exact)
+            });
+        }
+        if !open.places.is_empty() {
+            let commands = [
+                "agent.rule-place-0",
+                "agent.rule-place-1",
+                "agent.rule-place-2",
+            ];
+            let parts: Vec<(&str, &str)> = commands
+                .into_iter()
+                .zip(open.places.iter().map(String::as_str))
+                .collect();
+            let place = open.place;
+            ui.small_choice("Which files the rule covers", &parts, move |_| place);
+        }
+        for note in &open.notes {
+            muted(ui, note);
+        }
+    });
+}
+
 /// The button of an answer.
 fn choice(ui: &mut Ui, it: Obj<Choice>) {
     ui.switch(
@@ -173,7 +286,7 @@ fn choice(ui: &mut Ui, it: Obj<Choice>) {
             }
             let mut b = ui.button_any(command, Some(it.erase()));
             b.words(words);
-            if command == "agent.allow-once" {
+            if command == "agent.allow-once" || command == "agent.again-yes" {
                 b.primary();
             }
         },

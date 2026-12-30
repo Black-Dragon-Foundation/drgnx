@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use fylgja::rules::{Reach, read};
 use norn::matrix::Action;
+use runstav::methods::agents::RuleCard;
 use runstav::methods::matrix::{Facts, Verdict};
 use runstav::types::RequestId;
 use serde_json::{Map, Value, json};
@@ -14,7 +15,7 @@ use verk::pair::PairWrite;
 
 use super::permission::{BY_HUB, pick_allow};
 use super::{EntryType, RpcId, Session, lock};
-use crate::rules::{self, Listed};
+use crate::rules::{self, Listed, card};
 
 #[cfg(test)]
 mod tests;
@@ -63,6 +64,22 @@ fn reach_of(enforced: bool, role: norn::matrix::Role) -> Option<Reach> {
             Reach::Writes
         }
     })
+}
+
+/// What the sandbox of a session of reach REACH holds, in one sentence; WEB: it has the browser's web proxy.
+fn sandbox_says(reach: Option<Reach>, web: bool) -> String {
+    let Some(reach) = reach else {
+        return "This agent runs with no sandbox.".to_owned();
+    };
+    let net = match web {
+        true => "it can use the internet",
+        false => "no open internet",
+    };
+    let files = match reach {
+        Reach::Reads => "your files are read only",
+        Reach::Writes => "it writes only its own copy of the project",
+    };
+    format!("The sandbox holds it: {net}, and {files}.")
 }
 
 /// The requests of HELD (each its card and the rules that answer it) that go on: a card that another request waits on,
@@ -137,6 +154,9 @@ fn moves_shell(input: Option<&Value>) -> bool {
 /// A request that waits: its number, its card, what the rules are asked, and the id that an answer names.
 type Held = (u64, Option<i64>, Option<Question>, Option<RequestId>);
 
+/// Why a question of another kind than a command or a change of files has no rule.
+const NO_RULE_HERE: &str = "drgnx has no rule for this kind of question.";
+
 /// Said one time in a chat whose rules cannot be read.
 const UNREADABLE: &str = "drgnx cannot read what you allowed, so it asks.";
 
@@ -194,14 +214,10 @@ impl Session {
         self.cell.changed();
     }
 
-    async fn ruled_command(
-        &self,
-        q: &Question,
-        reach: Reach,
-        listed: Listed,
-    ) -> Result<Option<Vec<String>>, runstav::wire::Error> {
+    /// The command that Q asks for and the folder that it runs in; or why drgnx does not know them.
+    fn command_in(&self, q: &Question) -> Result<(String, PathBuf), &'static str> {
         let Some(call) = call_of(&q.step.input) else {
-            return Ok(None);
+            return Err("It asks for more than drgnx knows.");
         };
         // the folder is the reported one; else the session's, unless its shell can be elsewhere: then only a command
         // that enters a folder by its full path says where it runs
@@ -211,26 +227,16 @@ impl Session {
                 .and_then(|r| r.cd)
                 .is_some_and(|cd| cd.starts_with('/'))
         {
-            return Ok(None);
+            return Err("drgnx does not know in which folder it runs.");
         }
         let folder = call
             .folder
             .map_or_else(|| self.cwd.clone(), |f| self.cwd.join(f));
-        let Some(bound) = rules::bound(&self.writer.db, &folder).await? else {
-            return Ok(None);
-        };
-        let as_session = (self.cwd_trusted().await, reach);
-        let reading =
-            rules::reading(&self.writer.db, &bound, call.command, as_session, listed).await?;
-        Ok(reading.answered_by())
+        Ok((call.command, folder))
     }
 
-    async fn ruled_change(
-        &self,
-        q: &Question,
-        reach: Reach,
-        listed: Listed,
-    ) -> Result<Option<Vec<String>>, runstav::wire::Error> {
+    /// The files that Q changes, by their full names, and whether it moves one; none when Q is no change.
+    fn change_of(&self, q: &Question) -> Option<(Vec<String>, bool)> {
         let paths: Vec<String> = match &q.pass {
             Some(PairWrite::Edit { path, .. } | PairWrite::Whole { path, .. }) => {
                 vec![path.clone()]
@@ -241,13 +247,135 @@ impl Session {
                 .iter()
                 .map(|p| self.cwd.join(p).display().to_string())
                 .collect(),
-            None => return Ok(None),
+            _ => return None,
+        };
+        Some((paths, q.step.kind == "move"))
+    }
+
+    async fn ruled_command(
+        &self,
+        q: &Question,
+        reach: Reach,
+        listed: Listed,
+    ) -> Result<Option<Vec<String>>, runstav::wire::Error> {
+        let Ok((command, folder)) = self.command_in(q) else {
+            return Ok(None);
+        };
+        let Some(bound) = rules::bound(&self.writer.db, &folder).await? else {
+            return Ok(None);
+        };
+        let as_session = (self.cwd_trusted().await, reach);
+        let reading = rules::reading(&self.writer.db, &bound, command, as_session, listed).await?;
+        Ok(reading.answered_by())
+    }
+
+    async fn ruled_change(
+        &self,
+        q: &Question,
+        reach: Reach,
+        listed: Listed,
+    ) -> Result<Option<Vec<String>>, runstav::wire::Error> {
+        let Some(change) = self.change_of(q) else {
+            return Ok(None);
         };
         let Some(bound) = rules::bound(&self.writer.db, &self.cwd).await? else {
             return Ok(None);
         };
-        let change = (paths, q.step.kind == "move");
         rules::answers_change(&self.writer.db, &bound, change, reach, listed).await
+    }
+
+    /// What the card of the question REQUEST can give for more than once (`agents/rules/card`).
+    pub(crate) async fn rule_card(
+        &self,
+        request: &RequestId,
+    ) -> Result<RuleCard, runstav::wire::Error> {
+        let question = {
+            let st = self.locked();
+            let Some(p) = st.permissions.iter().find(|p| p.is(request)) else {
+                return Err(st.no_such_request(request));
+            };
+            p.question.as_deref().cloned()
+        };
+        let reach = reach_of(self.enforced, self.role());
+        let mut card = match (question, reach) {
+            (_, None) => card::off("This agent runs with no sandbox, so no rule answers it."),
+            (None, _) => card::off(NO_RULE_HERE),
+            (Some(q), Some(reach)) => self.card_of(&q, reach).await?,
+        };
+        let web = lock(&self.net)
+            .as_ref()
+            .is_some_and(crate::net::SessionNet::has_web);
+        card.sandbox = sandbox_says(reach, web);
+        Ok(card)
+    }
+
+    /// Why no rule answers Q, whatever its words are.
+    async fn never_ruled(&self, q: &Question) -> Option<&'static str> {
+        let verdict = self.dry_verdict(q.action, &q.facts).await;
+        let run = self.dry_verdict(Action::CommandRun, &q.facts).await;
+        let why = if q.listed_file {
+            "It changes a file that starts programs, so it always asks."
+        } else if matches!(q.action, Action::PushMain | Action::PushCi) {
+            "A push always asks."
+        } else if q.step.always_asks() || norn::matrix::always_ask(q.action) {
+            "A command of this kind always asks."
+        } else if !q.lasting_yes {
+            "The agent asks each time for this."
+        } else if verdict != Verdict::Ask || (q.action == Action::Commit && run == Verdict::Never) {
+            "Your settings do not leave this to a rule."
+        } else {
+            return None;
+        };
+        Some(why)
+    }
+
+    /// [`Session::rule_card`] of a question that rules are asked about, for a session of reach REACH.
+    async fn card_of(&self, q: &Question, reach: Reach) -> Result<RuleCard, runstav::wire::Error> {
+        if let Some(why) = self.never_ruled(q).await {
+            return Ok(card::off(why));
+        }
+        let listed = match self.hub.get() {
+            Some(hub) => hub.private_list().await.ok(),
+            None => None,
+        };
+        let Some(listed) = listed else {
+            return Ok(card::off(UNREADABLE));
+        };
+        let change = match q.action {
+            Action::CodeEdit | Action::ChatProjectEdit => self.change_of(q),
+            _ => None,
+        };
+        let command = match q.action {
+            Action::CommandRun | Action::Commit | Action::CodeRead if q.step.kind == "execute" => {
+                Some(self.command_in(q))
+            }
+            _ => None,
+        };
+        let (command, folder) = match (command, &change) {
+            (Some(Ok((command, folder))), _) => (Some(command), folder),
+            (Some(Err(why)), _) => return Ok(card::off(why)),
+            (None, Some(_)) => (None, self.cwd.clone()),
+            (None, None) => return Ok(card::off(NO_RULE_HERE)),
+        };
+        let Some(bound) = rules::bound(&self.writer.db, &folder).await? else {
+            return Ok(card::off("This folder is not a checkout of a project."));
+        };
+        let kept = rules::kept_anywhere(&self.writer.db, &bound).await?;
+        let trusted = self.cwd_trusted().await;
+        crate::clock::blocking(move |b| {
+            let kept = card::Rules::part(kept, &bound);
+            match (command, change) {
+                (Some(command), _) => {
+                    card::of_command(b, &bound, &command, (trusted, reach), &listed, &kept)
+                }
+                (None, Some((paths, moves))) => {
+                    card::of_change(b, &bound, (&paths, moves), reach, &listed, &kept)
+                }
+                (None, None) => card::off(NO_RULE_HERE),
+            }
+        })
+        .await
+        .map_err(|e| stofn::errors::internal(format!("the card of the question: {e}")))
     }
 
     /// The held requests that the rules answer now go on: a new rule goes through the same order again, with a new look

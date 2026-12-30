@@ -586,3 +586,29 @@ when = "agentAsk"
 command = "agent.deny"
 keys = "escape"
 when = "agentAsk"
+
+[[bind]]
+command = "agent.allow-again"
+keys = "ctrl+shift+enter"
+when = "agentAsk"
+
+# The open choice of "Allow again…".
+[[bind]]
+command = "agent.again-yes"
+keys = "ctrl+enter"
+when = "agentAgain"
+
+[[bind]]
+command = "agent.again-back"
+keys = "escape"
+when = "agentAgain"
+
+[[bind]]
+command = "agent.again-chat"
+keys = "up"
+when = "agentAgain"
+
+[[bind]]
+command = "agent.again-project"
+keys = "down"
+when = "agentAgain"

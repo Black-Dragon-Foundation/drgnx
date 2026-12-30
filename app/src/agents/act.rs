@@ -228,6 +228,16 @@ impl App {
             "agent.allow-once" | "agent.allow-chat" | "agent.deny" | "agent.answer" => {
                 self.answer(os, id, arg, &row)
             }
+            "agent.allow-again"
+            | "agent.again-yes"
+            | "agent.again-back"
+            | "agent.again-chat"
+            | "agent.again-project"
+            | "agent.rule-wide"
+            | "agent.rule-exact"
+            | "agent.rule-place-0"
+            | "agent.rule-place-1"
+            | "agent.rule-place-2" => self.allow_again(os, id, &row),
             _ => Err(villa::Error::unavailable("The editor cannot do this yet.")),
         }
     }
@@ -267,7 +277,7 @@ impl App {
     }
 
     /// The hub is asked for METHOD with PARAMS, for the command ID of window OS. UNDO is what is shown as done already.
-    fn ask_hub(
+    pub(super) fn ask_hub(
         &self,
         os: u64,
         id: &'static str,
@@ -693,7 +703,7 @@ impl App {
     /// The answer of the command ID, or of the button ARG, to the question of ROW. It is for the question that the user
     /// saw: a key from before the card was drawn, or a click on a card that changed in between, answers nothing, and
     /// a held key never does.
-    fn answer(
+    pub(super) fn answer(
         &mut self,
         os: u64,
         id: &str,
@@ -710,6 +720,14 @@ impl App {
             None => self.agents_seen(os),
         };
         if seen.as_ref() != Some(&key) {
+            return Ok(());
+        }
+        // a key that answers waits until the card is seen
+        let view = self.team.views.get(&os);
+        let young = view
+            .and_then(|v| v.asked.as_ref())
+            .is_some_and(super::again::Asked::young);
+        if self.team.press.is_some() && young && id != "agent.deny" {
             return Ok(());
         }
         let answers = rows::answers(&ask);
@@ -861,10 +879,11 @@ impl App {
             }
             Some(Named::Escape) if in_card => {
                 let v = self.team.views.get(&os);
-                let denies = v
-                    .and_then(|v| v.drawn.ask.0.as_ref()?.no.as_ref())
-                    .is_some();
-                if !denies {
+                // Esc is the card's: it denies, or it goes back from the open choice
+                let cards = v
+                    .and_then(|v| v.drawn.ask.0.as_ref())
+                    .is_some_and(|c| c.keys.iter().any(|(_, w)| w == "deny" || w == "back"));
+                if !cards {
                     self.agents_home(os);
                     return Some(self.all_dirty());
                 }
@@ -1278,6 +1297,66 @@ agent_command!(
     "agent.allow-chat",
     "Allow in this chat",
     "Allow what the agent asks for, and the same again in this chat.",
+    KeyOnly
+);
+agent_command!(
+    "agent.allow-again",
+    "Allow again…",
+    "Open the choice of what to allow from now on. Nothing is allowed yet.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-yes",
+    "Allow what is chosen",
+    "Allow what the open choice says.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-back",
+    "Back",
+    "Close the choice. Nothing is denied.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-chat",
+    "In this chat",
+    "Choose this chat in the open choice.",
+    KeyOnly
+);
+agent_command!(
+    "agent.again-project",
+    "In this project",
+    "Choose the project in the open choice.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-wide",
+    "All of these",
+    "The rule of the project covers all that the card says.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-exact",
+    "Only this command",
+    "The rule of the project covers only this command.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-place-0",
+    "The first place",
+    "The rule of the project covers the first place of the card.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-place-1",
+    "The second place",
+    "The rule of the project covers the second place of the card.",
+    KeyOnly
+);
+agent_command!(
+    "agent.rule-place-2",
+    "The third place",
+    "The rule of the project covers the third place of the card.",
     KeyOnly
 );
 agent_command!(

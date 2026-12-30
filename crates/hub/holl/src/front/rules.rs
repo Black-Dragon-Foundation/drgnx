@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use einherjar::rules::{Bound, Kept, Listed, Reading};
-use fylgja::rules::{NoRule, Reach, Rule};
+use fylgja::rules::{Reach, Rule};
 use runstav::methods::agents::{
-    ById, ProjectRule, RuleAdd, RuleCommand, RuleFolder, RuleList, RulePart, RuleReading,
-    TrustFolder, TrustedFolders,
+    ById, ProjectRule, RuleAdd, RuleAsk, RuleCard, RuleCommand, RuleFolder, RuleList, RulePart,
+    RuleReading, TrustFolder, TrustedFolders,
 };
 use runstav::wire::Error;
 use stofn::errors::{internal, invalid_at as invalid};
@@ -31,16 +31,6 @@ fn trust_files() -> Result<(PathBuf, String), Error> {
     ))
 }
 
-fn why(why: NoRule) -> &'static str {
-    match why {
-        NoRule::AlwaysAsks => "it is on the list that always asks",
-        NoRule::Flag => "a flag or a word of it is not plain",
-        NoRule::Path => "a path leaves the checkout or names a private file",
-        NoRule::Untrusted => "git in a folder that you did not trust",
-        NoRule::Behind => "a file that says what it does cannot be followed",
-    }
-}
-
 fn said(reading: Reading) -> RuleReading {
     let readable = reading.readable && reading.parts.len() <= MOST;
     let seen = reading.seen();
@@ -57,7 +47,7 @@ fn said(reading: Reading) -> RuleReading {
                 covered_by: part.covered_by,
                 exact: matches!(part.proposal, Some(Rule::Exact { .. })),
                 proposal: part.proposal.map(|rule| rule.title()),
-                why: part.why.map(|w| why(w).to_owned()),
+                why: part.why.map(|w| einherjar::rules::why(w).to_owned()),
             })
             .collect(),
     }
@@ -145,11 +135,18 @@ impl Front {
             .map(said)
     }
 
+    /// `agents/rules/card`.
+    pub(crate) async fn rules_card(&self, c: &Caller, p: RuleAsk) -> Result<RuleCard, Error> {
+        einherjar::host::Host::agent_hub(self)
+            .rule_card(c, p.id.as_str(), &p.request)
+            .await
+    }
+
     /// `agents/rules/add`.
     pub(crate) async fn rules_add(&self, c: &Caller, p: RuleAdd) -> Result<RuleList, Error> {
         let bound = self.rules_bound(p.folder.as_str()).await?;
         let (git_ok, listed) = self.rules_facts(&bound).await?;
-        // the card of a chat: it reads the project. A wider reach is the card's to show (step 4).
+        // the card says that an agent which writes its own copy is in the rule, and sends WRITES
         let reach = if p.writes {
             Reach::Writes
         } else {
