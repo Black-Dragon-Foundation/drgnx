@@ -129,7 +129,8 @@ fn feed(app: &mut App, id: u64, ev: ScrollEv) {
 
 /// The lines that one notch moves, by the setting.
 fn notch_lines(app: &App) -> usize {
-    app.settings().get("ui.scroll.wheel-lines").unwrap()
+    let lines: i64 = app.settings().get("ui.scroll.wheel-lines").unwrap();
+    usize::try_from(lines).unwrap()
 }
 
 /// The factor of a touchpad's movement, by the setting.
