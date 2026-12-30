@@ -28,7 +28,9 @@ A review is a gate. Do not skip it because the change is small. A review of your
 ## The controller: start a review
 
 1. When the implementer's report is done and the hub accepts it, the task is in review.
-2. Start a fresh reviewer with your harness's subagent tool. Give it `reviewer.md`, the task's id and the worktree.
+2. Give the review to one reviewer that did not write the code. A reviewer of your session that knows this part can do
+   it (`drgnx-agents`); if there is none, start one with your harness's subagent tool. Never two for the same task. Give it
+   `reviewer.md`, the task's id and the worktree.
    Choose a tier: standard or more. Choose capable for a subtle change (concurrency, state, security).
 3. Do not give the reviewer your history. Do not give it the implementer's report: the reviewer reads the hub's records
    and the code.
@@ -42,8 +44,9 @@ When the review records a critical or important finding, the task goes to its fi
 1. Call `work op=dispatch` with the task, the implementer's session, the tier and the round that `work op=next` gives. Rounds one to
    three: the same implementer. Rounds four and five: a fresh implementer, one tier up. Tell a fresh one: "An earlier
    implementer tried this task N times. You own it now. Read the task's notes and dead ends."
-2. When the implementer reports, start a re-reviewer with `re-reviewer.md`, the task's id and the round. A small fix
-   diff takes a lower tier.
+2. When the implementer reports, send `re-reviewer.md`, the task's id and the round to the reviewer that made the
+   findings: it knows them. Start a new one only when you cannot continue that one. A small fix diff then takes a lower
+   tier.
 3. Repeat until no critical or important finding is open.
 
 Do not fix findings yourself. Your fix gets no review.
@@ -71,7 +74,7 @@ When each task of the plan is done:
    Tell it the rulings and the findings that stayed open, so that it can decide which must be fixed before the merge.
 2. If it records findings, send ONE fix round with all of them, to one implementer. Not one implementer for each
    finding.
-3. Start exactly one re-review of that fix.
+3. Get exactly one re-review of that fix, from the same reviewer.
 4. Rule on what stays open, as after round five. There is no second fix wave.
 5. The task goes to finish by itself when each critical or important finding is closed or ruled (`findings_closed`)
    and the hub has a green run at the head of the branch (`branch_green`). Use `drgnx-finish`.

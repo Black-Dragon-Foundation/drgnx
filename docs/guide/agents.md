@@ -63,8 +63,12 @@ description.
   the hub runs the tools. The relay decodes no answer, so a hub of a newer build changes nothing for it. While the hub
   restarts, a call waits a few seconds, then answers "drgnx hub restarting; retry". You do not run `/mcp` or restart
   the agent.
-- **The rules** are five texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
-  `drgnx-knowledge` and `drgnx-design`.
+- **The rules** are seven texts shipped with drgnx: `drgnx-search-and-read`, `drgnx-edit`, `drgnx-wait`,
+  `drgnx-knowledge`, `drgnx-design`, `drgnx-track` and `drgnx-agents`. `drgnx-track` says which call keeps a task, a
+  plan, a design, research or a lesson in the hub, and when. `drgnx-agents` says when to give work to an agent that already
+  knows the part, when to start a new one, when to retire one, and how to use reviewers. The block itself says the three
+  rules that matter most: several places in one call, no new agent for work that another one knows, and records in the
+  hub in place of plan files.
 - **The work loop's skills** are eight more: `drgnx-next`, `drgnx-brainstorm`, `drgnx-plan`, `drgnx-build`,
   `drgnx-debug`, `drgnx-review`, `drgnx-finish` and `drgnx-remember`. Each is a folder in the open skill format
   (`SKILL.md`, and for `drgnx-build` and `drgnx-review` the briefs for the agents they dispatch). The block lists every
@@ -169,7 +173,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 |---|---|---|
 | a name or an exact string grepped over code, also to count or to list files (`grep -rn 'create_dir_all' crates`, `grep -rlF a app crates`) | `deny-name` | the `code op=search` call that asks the same: `query` or `any`, `mode`, `answer` (`files` for `-l`, `count` for `-c` of one file), `path` or `include`; for one name, its definition by `code op=symbols` too. With no such call, a list or a count goes through, and a grep for lines is told to use `grep -l`. A regex over code is refused with the same call in `mode: "regex"`. Code is a repository inside the project, or the project's own folder when the hub serves no repository inside it (then only Markdown keeps its grep) |
 | a definition by grep (`grep 'fn dial'`, `'struct A\|struct B'`) | `deny-def` | `code op=symbols args={name: "dial", match: "exact"}`, or `args={names: ["A","B"]}` |
-| a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then a Read with offset and limit |
+| a body through grep context (`-A`, `-B`, `-C`) | `deny-body` | `code op=symbols` or `code op=outline`, then `code op=read` with the line range |
 | a regex search over the project's files | `deny-regex` | `code op=search` with a question |
 | the listing of a markdown file's headings (`grep '^#' x.md`, `'^## '`, `'^#{1,3} '`) | `deny-headings` | `code op=outline` with the file's path; a search for one heading by its words (`grep '^## Lane 2' x.md`) is an exact string and is allowed |
 | a project file read through a pipe (`cat F \| grep`, `git show REV:F \| …`) | `deny-pipe` | Read, `code op=outline` |

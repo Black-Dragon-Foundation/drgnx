@@ -1,6 +1,6 @@
 ---
 name: drgnx-edit
-description: How to change files: drgnx's `change` tool for many places, your Read, Edit and Write tools for one, never a sed, perl or python script. Use before any change to a file.
+description: How to change files: drgnx's `change` tool for one place or many, your own Edit and Write only for a file it does not serve, never a sed, perl or python script. Use before any change to a file.
 ---
 
 # Editing files
@@ -15,6 +15,8 @@ overlay). `at` is the path with the last line of the read; `code op=read args={s
 text and that line at once.
 
 ## Several places or files: one `change` call
+
+Collect the edits that belong together and send them in one call, also over several files.
 
 With `changes` (and with `patch`, `replace` and the other ops) a change goes into your overlay, not to the disk.
 `tx op=check args={paths: [...]}` shows the parse errors and other problems (it runs no compiler) and gives a token;

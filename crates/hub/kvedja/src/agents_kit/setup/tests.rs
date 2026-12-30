@@ -221,7 +221,7 @@ fn the_texts_that_a_session_starts_with_stay_small() {
             mimir::server::INSTRUCTIONS.len(),
             320,
         ),
-        ("the block of CLAUDE.md", names_block().len(), 750),
+        ("the block of CLAUDE.md", names_block().len(), 1100),
         (
             "the hook's start text",
             crate::agents_kit::events::BOOTSTRAP.len(),
