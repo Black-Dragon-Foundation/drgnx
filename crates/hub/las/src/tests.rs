@@ -392,6 +392,9 @@ fn kimi_strips_yolo_and_asks_for_subscribed_kinds() {
             "[[permission.rules]]",
             "tool = \"Read\"",
             "decision = \"ask\"",
+            // with no hook on edits too: Kimi Code would approve them by itself in a git work tree
+            "tool = \"Write\"\ndecision = \"ask\"",
+            "tool = \"Edit\"\ndecision = \"ask\"",
         ] {
             assert!(config.contains(want), "{want} in {config}");
         }

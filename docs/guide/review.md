@@ -60,8 +60,10 @@ Also in the list:
 
 - "You deleted this file later": the review shows the file only with "All", and no undo brings it back. History does.
 - "N more files changed in this time, and drgnx does not know by whom": these files changed while the agent worked,
-  and no step of it names them. An agent that writes without asking first leaves no record, and neither does a program
-  of your own. drgnx does not see such changes in files that git ignores.
+  and no step of it names them. drgnx has no record of a command that goes on to run after its step ended, of an agent
+  that you started in your own terminal, or of your other programs. When you tell an agent "always" (or "for this
+  session"), it can stop asking drgnx, and its later changes of that kind then have no record. drgnx does not see such
+  changes in files that git ignores.
 
 Over a change, "You changed this file later" says that you changed other lines of the file. An undo leaves them.
 
