@@ -27,6 +27,7 @@
   "agents/history/status": ["user"],
   "agents/hook-call": ["user"],
 "agents/hook-session": ["user"],
+"agents/id-check": ["user"],
   "agents/huddle/get": ["user"],
   "agents/huddle/start": ["user"],
   "agents/kill": ["user"],

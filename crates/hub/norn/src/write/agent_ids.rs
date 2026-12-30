@@ -161,22 +161,24 @@ fn sql(e: impl std::fmt::Display) -> CoordError {
     CoordError::Sql(e.to_string())
 }
 
-/// The outside records whose `data` holds the JSON text of WORD, the newest first.
-fn holding(c: &Tx, word: &str) -> Result<Vec<(Ent, Data)>, CoordError> {
+/// The search for a name of an agent: one pass over the entities, and only the rows that hold the name come out of it.
+const HOLDING: &str = "select n from entity where kind = 'session' and retired_tx is null and instr(data, ?1) > 0 \
+     order by n desc";
+
+/// The row numbers of the records whose `data` holds the JSON text of WORD, the newest first.
+fn rows_holding(c: &Tx, word: &str) -> Result<Vec<i64>, CoordError> {
     let needle = serde_json::to_string(word).map_err(sql)?;
-    let mut st = c
-        .prepare(
-            "select n from entity where kind = 'session' and retired_tx is null and instr(data, ?1) > 0 \
-             order by n desc",
-        )
-        .map_err(sql)?;
-    let ns: Vec<i64> = st
-        .query_map([&needle], |r| r.get(0))
+    let mut st = c.prepare(HOLDING).map_err(sql)?;
+    st.query_map([&needle], |r| r.get(0))
         .map_err(sql)?
         .collect::<Result<_, _>>()
-        .map_err(sql)?;
+        .map_err(sql)
+}
+
+/// The outside records whose `data` holds the JSON text of WORD, the newest first.
+fn holding(c: &Tx, word: &str) -> Result<Vec<(Ent, Data)>, CoordError> {
     let mut out = Vec::new();
-    for n in ns {
+    for n in rows_holding(c, word)? {
         if let Some(e) = entity::by_n(c, n).map_err(sql)?
             && let Ok(d) = serde_json::from_value::<Data>(e.data.clone())
             && d.outside
@@ -318,6 +320,8 @@ fn main_seen_as(
         && d.newest_session() == Some(k.as_str())
         && d.conversation == s.session
         && s.nested == Some(false)
+        // a process with no start time proves nothing after it ended: its number may be another's now
+        && !d.aliases.iter().any(|a| matches!(a, Alias::Process { start: None, .. }))
         && d.all_ended(&s.boot, procs)
     {
         let older = d
@@ -559,16 +563,14 @@ pub fn check(c: &Tx, procs: &dyn Processes) -> Result<Vec<String>, CoordError> {
         for a in &d.aliases {
             let key = match a {
                 Alias::Process {
-                    name,
-                    pid,
-                    start,
-                    boot,
+                    name, pid, start, ..
                 } => {
                     live += usize::from(procs.ended(*pid, *start) != Some(true));
-                    format!(
-                        "{name} {start:?} {}",
-                        if start.is_none() { boot } else { "" }
-                    )
+                    // with no start time a name is no one process: a later agent can have it again, rightly
+                    if start.is_none() {
+                        continue;
+                    }
+                    format!("{name} {start:?}")
                 }
                 Alias::Session { id, .. } => format!("session {id}"),
             };

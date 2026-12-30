@@ -209,6 +209,9 @@ pub struct Stats {
     pub sent: BTreeMap<String, u64>,
     /// What sending them added to the calls.
     pub mark_times: Times,
+    /// The faults the hub found in the records of outside agents (empty is right); none when it was not asked or did not
+    /// answer.
+    pub record_faults: Option<Vec<String>>,
 }
 
 /// One agent's calls.
@@ -371,6 +374,18 @@ pub fn render(stats: &Stats) -> String {
             ms(t.p95),
             ms(t.max)
         ));
+    }
+    match &stats.record_faults {
+        None => out.push_str("records of agents: not checked (the hub did not answer)\n"),
+        Some(faults) if faults.is_empty() => out.push_str(
+            "records of agents: no fault (no name at two ids, no id with two live processes, no helper with two ids)\n",
+        ),
+        Some(faults) => {
+            out.push_str(&format!("records of agents: {} faults\n", faults.len()));
+            for fault in faults {
+                out.push_str(&format!("  {fault}\n"));
+            }
+        }
     }
     if !stats.ops.is_empty() {
         out.push_str("drgnx calls by tool and op:\n");

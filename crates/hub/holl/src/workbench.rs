@@ -17,7 +17,7 @@ use hefill::seen::{ResetWhy, SeenEvent};
 use hefill::session::{AgentId, SessionEvent, StartSource};
 use muninn::index::{AnswerOp, CanAnswer};
 use runstav::methods::agents::{
-    HookCallAnswer, HookCallParams, HookSessionAnswer, HookSessionParams, HookSource,
+    HookCallAnswer, HookCallParams, HookSessionAnswer, HookSessionParams, HookSource, IdCheckAnswer,
 };
 use runstav::wire::{Error, ErrorCode};
 
@@ -128,6 +128,13 @@ pub async fn hook_call(f: &Front, _c: &Caller, p: HookCallParams) -> Result<Hook
     Ok(HookCallAnswer {
         bridge: Some(bridge.id),
     })
+}
+
+/// `agents/id-check`: the faults of the records of the agents outside drgnx, read now.
+pub async fn id_check(f: &Front) -> Result<IdCheckAnswer, Error> {
+    let faults = crate::agent_ids::faults(f).await.map_err(internal)?;
+    let (faults, omitted) = runstav::types::Capped::new(faults);
+    Ok(IdCheckAnswer { faults, omitted })
 }
 
 /// One line in the hub's count of the marks (`drgnx agents hook stats`).

@@ -259,6 +259,9 @@ of the one before. `drgnx agents hook stats
 - for the calls of agents outside drgnx, how many the hub joined to their agent (`joined`), and why it did not join the
   others (`no-number`, `no-mark`, `no-hooks`, `late`, `type-mismatch`); what became of the marks the hook sent; and the
   time the hook added to a call (median, 95 % and most).
+- whether the records of those agents are sound, as the running hub reads them then (no name at two ids, no id with two
+  live processes, no helper with two ids); with no hub they are not checked. A helper's task claim links to the record
+  of its main agent.
 
 The counts are of what the two halves of each log hold. They start with the entries that `agents setup` writes for `pre-mcp`: run it again after an update. opencode's
 plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are only in the bridge's counts.

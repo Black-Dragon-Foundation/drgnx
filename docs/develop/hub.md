@@ -151,6 +151,7 @@ the open. The parts below the hub read the list through the port `stjorn::host::
     is not kept.
   - `agents/hook-call` is the hook's mark of which agent makes a drgnx call, kept in memory until the call takes it
   ([agent-tools.md](agent-tools.md), "Which agent makes a call").
+- `agents/id-check` is a read: the faults of the records of outside agents, for `drgnx agents hook stats`.
 - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
     `Index::can_answer` does.
   A ratatoskr test counts the git processes of a whole `pre-edit` call: none.

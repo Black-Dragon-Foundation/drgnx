@@ -342,6 +342,18 @@ async fn resumed(f: &Front, who: &Identity, id: &str, older: Vec<String>) -> vil
         .map_err(failed)
 }
 
+/// What is wrong with the records of the agents outside drgnx ([`agent_ids::check`]): a read.
+pub(crate) async fn faults(f: &Front) -> villa::Result<Vec<String>> {
+    let table = Table {
+        broken: HashSet::new(),
+    };
+    f.writer()
+        .db
+        .read(move |c| agent_ids::check(c, &table))
+        .await
+        .map_err(failed)
+}
+
 /// The agents outside drgnx that run now, as their records name them: the main agents first, then their helpers.
 pub(crate) async fn listed(f: &Front) -> Vec<Listed> {
     let Some(runtime) = f.mcp.runtime_db() else {

@@ -10,5 +10,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "invalid-params", "path": "pids"}}}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [1, 2, 3, 4, 5, 6, 7, 8, 9], "session": "s1", "tool_use_id": "toolu_4"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "error": {"code": "invalid-params", "path": "pids"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/id-check", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"faults": []}}}
 {"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/hook-call", "params": {"kind": "claude", "pids": [1], "session": "s1", "tool_use_id": ""}}}
 {"do": "expect", "conn": "c", "json": {"id": 5, "error": {"code": "invalid-params", "path": "tool_use_id"}}}

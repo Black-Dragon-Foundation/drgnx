@@ -1497,12 +1497,26 @@ fn stats(b: &saman::Blocking, env: &Env, since: Option<&str>, as_json: bool) -> 
             return 1;
         }
     }
+    s.record_faults = record_faults(b, env);
     if as_json {
         annall::out_line(&json!(s).to_string());
     } else {
         annall::out_text(&log::render(&s));
     }
     0
+}
+
+/// The faults of the records of outside agents, as the running hub reads them now; none with no hub (it is not started).
+fn record_faults(b: &saman::Blocking, env: &Env) -> Option<Vec<String>> {
+    let within = Duration::from_secs(5);
+    let answer = Client::user(b, env, within)
+        .and_then(|mut c| c.call("agents/id-check", json!({}), within))
+        .ok()?;
+    let mut faults: Vec<String> = serde_json::from_value(answer["faults"].clone()).ok()?;
+    if let Some(more) = answer["omitted"].as_u64() {
+        faults.push(format!("and {more} more"));
+    }
+    Some(faults)
 }
 
 /// What the user asked of one `setup` run, besides the kind and the place.

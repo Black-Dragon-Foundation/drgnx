@@ -280,6 +280,7 @@ params! {
     AgentsProbe(agents::ProbeParams),
     AgentsHookSession(agents::HookSessionParams),
     AgentsHookCall(agents::HookCallParams),
+    AgentsIdCheck(Empty),
     AgentsBackgroundCancel(agents::BackgroundCancelParams),
     AgentsBackgroundOutput(agents::BackgroundOutputParams),
     AgentsContextDrop(agents::ContextDropParams),

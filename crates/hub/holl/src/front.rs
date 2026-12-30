@@ -1494,6 +1494,7 @@ impl Front {
             | Params::AgentsProbe(_)
             | Params::AgentsHookSession(_)
             | Params::AgentsHookCall(_)
+            | Params::AgentsIdCheck(_)
             | Params::MessagesRetract(_)
             | Params::JobPropose(_)
             | Params::JobStartTask(_)

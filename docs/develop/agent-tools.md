@@ -29,6 +29,10 @@ makes a new id. The hub's row of the agent process (`agent_session` in `runtime.
 The `hello` name is the agent's name; else it is its type and a number. A resume that joins writes a status event
 with the agent and its unwritten files.
 
+A resume never joins a record that has a process with no start time. `agents/id-check` reads the records and names
+each fault (`hook stats` shows it). One limit of this step: a task claim by a helper links to the record of its main
+agent; no second record is made.
+
 **The counts.** The hub writes one line for each call to `<state>/hub/agents-marks.jsonl` (`joined`, `no-number`,
 `no-mark`, `no-hooks`, `late`, `type-mismatch`). The hook's log holds what became of each mark and how long sending it
 took. `drgnx agents hook stats` shows both.

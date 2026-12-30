@@ -1157,6 +1157,21 @@ pub struct HookCallAnswer {
     pub bridge: Option<String>,
 }
 
+/// What is wrong with the records of the agents outside drgnx.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct IdCheckAnswer {
+    /// One line for each fault: a name at two ids, an id with two live processes, a helper with two ids. Empty is right.
+    pub faults: crate::types::Capped<String, 256>,
+    /// The faults left out beyond the first 256.
+    #[serde(default, skip_serializing_if = "none_left")]
+    pub omitted: u64,
+}
+
+fn none_left(n: &u64) -> bool {
+    *n == 0
+}
+
 /// The agent session the hook session joined.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1365,6 +1380,12 @@ pub(crate) fn methods() -> Vec<Method> {
             classes: [User], writes: true,
             doc: "the agent hook says which agent makes the drgnx call with this number (`pre-mcp`, before the call starts): the hub keeps it in memory for the bridge of the agent process until the call takes it; with no such bridge it is dropped",
             check: check_hook_call,
+        ),
+        method!(
+            "agents/id-check", AgentsIdCheck(Empty) -> IdCheckAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "reads the records of the agents outside drgnx and names each fault: a name at two ids, an id with two live processes, a helper with two ids (`drgnx agents hook stats`)",
         ),
         method!(
             "agents/background-cancel", AgentsBackgroundCancel(BackgroundCancelParams) -> bool,

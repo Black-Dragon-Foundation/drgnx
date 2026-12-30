@@ -422,11 +422,10 @@ fn two_profiles_have_their_own_agents() {
     assert!(listed(&a.c, &[in_b.id]).unwrap().is_empty());
 }
 
-#[test]
-fn ten_thousand_agents_are_searched_in_five_ms() {
-    let mut w = World::new();
+/// COUNT records of agents, each with a process and a session of its own.
+fn agents(w: &mut World, count: u32) {
     let mut tx = tx_of(&mut w.c);
-    for i in 0..10_000 {
+    for i in 0..count {
         let d = Data {
             kind: "claude".into(),
             outside: true,
@@ -447,6 +446,32 @@ fn ten_thousand_agents_are_searched_in_five_ms() {
         create(&mut tx, "Claude", &d).unwrap();
     }
     tx.commit_for_test().unwrap();
+}
+
+/// The way of the search, with no clock: the store does the matching, so only the rows that hold the name reach the hub,
+/// and it is one pass over the table with nothing sorted or joined on the side.
+#[test]
+fn the_search_for_an_agent_reads_only_the_rows_that_hold_its_name() {
+    let mut w = World::new();
+    agents(&mut w, 200);
+    let key = "claude:239156a6-2f0e-4a63-9d0e-000000000077";
+    assert_eq!(rows_holding(&w.c, key).unwrap().len(), 1);
+    let mut st =
+        w.c.prepare(&format!("explain query plan {HOLDING}"))
+            .unwrap();
+    let plan: Vec<String> = st
+        .query_map(["x"], |r| r.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(plan, ["SCAN entity"]);
+}
+
+#[test]
+#[ignore = "timing: ten_thousand_agents_are_searched_in_five_ms"]
+fn ten_thousand_agents_are_searched_in_five_ms() {
+    let mut w = World::new();
+    agents(&mut w, 10_000);
     let key = "claude:239156a6-2f0e-4a63-9d0e-000000007777";
     let best = (0..5)
         .map(|_| {
@@ -456,5 +481,6 @@ fn ten_thousand_agents_are_searched_in_five_ms() {
         })
         .min()
         .unwrap();
+    annall::out_line(&format!("MEASURE search of 10000 agents: {best:?}"));
     assert!(best < std::time::Duration::from_millis(5), "{best:?}");
 }
