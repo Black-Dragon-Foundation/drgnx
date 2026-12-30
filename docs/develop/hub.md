@@ -2492,6 +2492,10 @@ checkout read-only for it.
   allow: paired from the start), never the chat's `code.edit`; `chat.project-read` too; an absolute path inside the
   checkout, links resolved, never `.git/`, the protected agent-config paths, a CI or build file or a credential file.
   `pair::read_gate` (every hub-served read): `chat.project-read`, inside the checkout, never a credential file.
+  Before it, each read of a file's text for an agent (`read_file`, `fs/read_text_file`, of a project chat and of every
+  other session) asks `norn::deny::why_private`: a file with the name of a secret, or of the user's deny list, is
+  refused, also through a link. It is the rule of `files/private`, without git. While the deny list cannot be read,
+  nothing is read.
 - **A write** goes to the editor as `pair-apply` with a relative `ttl_ms` (2000) the editor counts from its arrival.
   `edit_file` travels as it is (the editor needs one match at apply time); `write_file` of an existing file needs a
   read the editor served to that session (`read_file`, `fs/read_text_file`), and is diffed into line hunks against it
@@ -4117,6 +4121,11 @@ Two other keepers of text ask before they take it:
   rule keeps out is in the tree as a commit entry that names no commit: it has no bytes, and a restore, a revert and a
   redo leave it as it is and list it as `protected`. While the rule cannot answer, no tree is taken. The debugger's
   launch snapshots, forks and bisects use the same folder and rule.
+- **A file with a secret inside** (`stig::secret::content`) has such an entry too, with an id that says which bytes
+  it had, so that a change of it shows; a restore lists it as left for a password or key. New objects of a tree are
+  written to a folder of their own (`new-*` in the shadow repository) and only those of judged files without a secret
+  go in; the index takes its place only then. A blob is judged once in the life of the hub (by its id). When it
+  cannot be judged, no tree is taken. Trees written before this rule stay as they are.
 ### The Explorer's listing as a tree (`explorer/subscribe`)
 
 > Switched off in the ratatoskr split (Wave 0b): not compiled, kept as reference until the Living Document UI replaces it; see the `REPLACED.md` next to the code (`crates/hub/holl/src/view/`, `work/`, `einherjar/src/session/`).

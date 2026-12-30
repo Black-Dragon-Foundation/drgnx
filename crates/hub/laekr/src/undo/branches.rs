@@ -397,7 +397,7 @@ fn redo_plan(
     for c in snapshot::changed(b2, root, cwd, checkpoint, undone)? {
         let rel = c.path.to_string_lossy().into_owned();
         if c.no_copy || !super::tree::restorable(&c.path, &[]) {
-            skipped.push((c.path, "protected".into()));
+            skipped.push((c.path.clone(), c.why_left()));
             continue;
         }
         if c.from_mode == 0o160000 || c.to_mode == 0o160000 {

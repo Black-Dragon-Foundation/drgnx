@@ -123,6 +123,9 @@ pub trait Host: hattr::host::Base + 'static {
     fn mirror_lines<'a>(&'a self, path: &'a str) -> Boxed<'a, Option<Lines>>;
     /// The projects ROOTS debug: their sessions get the debugger's tools.
     fn debug_seen<'a>(&'a self, roots: Vec<String>) -> Boxed<'a, ()>;
+    /// Whether the folder ROOT is one the user trusted (`drgnx trust`): only there the debugger starts a program. A
+    /// list that cannot be read trusts nothing.
+    fn trusted<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool>;
 }
 
 impl<H: Host + ?Sized> Host for Arc<H> {
@@ -183,6 +186,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn mirror_lines<'a>(&'a self, path: &'a str) -> Boxed<'a, Option<Lines>> {
         (**self).mirror_lines(path)
+    }
+    fn trusted<'a>(&'a self, root: &'a Path) -> Boxed<'a, bool> {
+        (**self).trusted(root)
     }
     fn debug_seen<'a>(&'a self, roots: Vec<String>) -> Boxed<'a, ()> {
         (**self).debug_seen(roots)

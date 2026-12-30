@@ -2,8 +2,8 @@
 {"do": "start", "hub": "h"}
 {"do": "write_file", "path": "$ROOT/proj/.vscode/launch.json", "json": {"version": "0.2.0", "configurations": [{"type": "mocka", "request": "attach", "name": "Attach"}, {"type": "mocka", "request": "launch", "name": "Run", "program": "p"}], "compounds": [{"name": "Both", "configurations": ["Run"]}]}}
 {"do": "connect", "conn": "e", "hub": "h"}
-{"do": "send", "conn": "e", "json": {"id": 1, "method": "debug/trust", "params": {"root": "$ROOT/proj", "trusted": true}}}
-{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "agents/trust-folder", "params": {"path": "$ROOT/proj"}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"folders": ["$ROOT/proj/"]}}}
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/start", "params": {"root": "$ROOT/proj", "config": "compound:0", "on_runner": {"stage": "build"}}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "error": {"code": "invalid-params", "message": "a compound does not run on a runner: start one configuration"}}}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "debug/start", "params": {"root": "$ROOT/proj", "config": "launch:0", "on_runner": {"stage": "build"}, "adapters": [{"id": "mocka", "name": "Mock A", "types": ["mocka"], "find": {"path": "$HUB_BIN"}, "start": {"stdio": ["{program}"]}}]}}}

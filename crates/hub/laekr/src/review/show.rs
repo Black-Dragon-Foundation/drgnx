@@ -120,7 +120,9 @@ pub(super) fn no_undo(path: &str, parts: &[&Part], private: bool) -> Option<NoUn
         return Some(NoUndo::Private);
     }
     let lost = parts.iter().find(|p| p.open() && !p.undoable())?;
-    Some(if lost.proof == ReviewProof::NoState {
+    Some(if matches!(lost.old, Old::File(Content::Secret(_))) {
+        NoUndo::SecretText
+    } else if lost.proof == ReviewProof::NoState {
         NoUndo::NoState
     } else {
         NoUndo::NoCopy {

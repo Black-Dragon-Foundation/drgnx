@@ -17,8 +17,10 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
 - A text with a password or a key is not kept. A write that would take text that is not surely the chosen agent's
   (a mixed or `during` part, or lines changed since the undo) is then refused with `secret-text`. An undo of the
   agent's own lines is done, but the lines that it replaces are not stored in `operations.db`, so it cannot be taken
-  back: `ReviewPart.no_take_back` says so before the click, and the take-back is refused with `not-kept`. The stored
-  states still hold the files as they were at each step.
+  back: `ReviewPart.no_take_back` says so before the click, and the take-back is refused with `not-kept`.
+- The stored states have no copy of a file with a password or a key. A change of such a file is listed. Where the
+  disk still has the text of a step, it is read there; an older text is gone, and the undo that needs it is refused
+  with `secret-text`.
 - An undo closes a part only when it takes all of its lines. Else the part stays open; in another agent's review it
   is mixed.
 - A take-back writes every place of the undo again, also after lines were added elsewhere in the file. If a later

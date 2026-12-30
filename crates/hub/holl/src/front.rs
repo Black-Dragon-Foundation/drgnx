@@ -847,6 +847,7 @@ impl Front {
             villa::Kind::Invalid => settings_refused(e),
             _ => internal(e.message().to_owned()),
         })?;
+        skyggna::wire::stop_untrusted(self).await;
         Ok(runstav::methods::agents::TrustedFolders {
             file: shown.display().to_string(),
             folders: listed.folders,
@@ -1725,7 +1726,6 @@ impl Front {
             | Params::DebugStart(_)
             | Params::DebugControl(_)
             | Params::DebugSelect(_)
-            | Params::DebugTrust(_)
             | Params::DebugInstall(_)
             | Params::DebugSource(_)
             | Params::DebugBreakpointLocations(_)

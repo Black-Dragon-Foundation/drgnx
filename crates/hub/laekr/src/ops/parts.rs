@@ -25,6 +25,9 @@ pub enum Content {
     Text(Arc<str>),
     /// Binary, too large, a link: one part, told apart by its id (with the mode).
     Whole(Arc<str>),
+    /// A text with a secret inside, of which no state has a copy and which the disk no longer has: one part, told apart
+    /// by the id of its entry. It cannot be restored.
+    Secret(Arc<str>),
     /// There is no state: it cannot be restored.
     Unknown,
 }
@@ -42,7 +45,7 @@ impl Content {
         match self {
             Content::Absent | Content::Unknown => 0,
             Content::Text(t) => count(t.split_inclusive('\n').count()),
-            Content::Whole(_) => 1,
+            Content::Whole(_) | Content::Secret(_) => 1,
         }
     }
 }
@@ -132,7 +135,7 @@ pub struct Part {
 impl Part {
     /// Whether an undo of it is possible: there is a state from before.
     pub fn undoable(&self) -> bool {
-        !matches!(self.old, Old::File(Content::Unknown))
+        !matches!(self.old, Old::File(Content::Unknown | Content::Secret(_)))
     }
 
     pub fn open(&self) -> bool {
@@ -874,7 +877,7 @@ pub fn undone(now: &Content, taken: &[&Part]) -> Option<(Content, Vec<(LineRange
         .map(|p| &p.old)
         .find(|o| matches!(o, Old::File(_)))
     {
-        if *old == Content::Unknown {
+        if matches!(old, Content::Unknown | Content::Secret(_)) {
             return None;
         }
         let edit = (

@@ -8,9 +8,6 @@ use runstav::methods::review::{LaterChange, LineRange, ReviewProof, ReviewWriter
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-/// The id of the entry of a file that has no copy in a tree.
-const NO_COPY: &str = "0000000000000000000000000000000000000001";
-
 /// What a tree holds at PATH, which it has with MODE (0: not there); with no tree it is not known.
 pub fn content_at(
     b: &saman::Blocking,
@@ -29,9 +26,11 @@ pub fn content_at(
     let id = || snapshot::blob_id(b, trees, checkout, tree, path).unwrap_or_default();
     if mode == 0o160000 {
         let id = id();
-        return match id == NO_COPY || id.is_empty() {
-            true => Content::Unknown,
-            false => Content::Whole(format!("{mode:o}:{id}").into()),
+        return match snapshot::no_copy(&id) {
+            Some(snapshot::NoCopy::Secret) => Content::Secret(id.into()),
+            Some(snapshot::NoCopy::KeptOut) => Content::Unknown,
+            None if id.is_empty() => Content::Unknown,
+            None => Content::Whole(format!("{mode:o}:{id}").into()),
         };
     }
     let whole = || Content::Whole(format!("{mode:o}:{}", id()).into());
@@ -391,15 +390,28 @@ fn built(
     rows: Vec<Row>,
 ) -> FileHistory {
     let first = rows.first();
+    // a text with a secret has no copy in a tree: where the disk still has it, that is where it is read
+    let on_disk = |content: Content, path: &str| match &content {
+        Content::Secret(id) => eitri::fs::read(b, at.1.join(path))
+            .ok()
+            .filter(|bytes| *snapshot::secret_entry(bytes) == **id)
+            .and_then(text_of)
+            .unwrap_or(content),
+        _ => content,
+    };
     let initial = first.map_or(Content::Absent, |r| {
-        held_content(b, at, held, r.op.before.as_deref(), r.from_mode, &r.path)
+        let held = held_content(b, at, held, r.op.before.as_deref(), r.from_mode, &r.path);
+        on_disk(held, &r.path)
     });
     let entries = rows
         .iter()
         .map(|r| {
             let after = match r.proof {
                 ReviewProof::NoState => Content::Unknown,
-                _ => held_content(b, at, held, r.op.after.as_deref(), r.to_mode, &r.path),
+                _ => on_disk(
+                    held_content(b, at, held, r.op.after.as_deref(), r.to_mode, &r.path),
+                    &r.path,
+                ),
             };
             let maybe = match r.proof {
                 ReviewProof::During => rows
