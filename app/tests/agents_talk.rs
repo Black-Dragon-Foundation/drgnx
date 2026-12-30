@@ -285,6 +285,25 @@ fn letters_typed_before_a_message_is_read_are_kept_over_another_project(b) {
     t
 }
 
+// Proves: letters that wait for the read of a message at a project change are not lost without a word when the agent
+// ends before the user comes back.
+fn letters_of_an_agent_that_ends_while_another_project_shows_are_not_lost(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    let hold = typed_before_the_read(&mut t);
+    let other = t.dir.path().join("other");
+    eitri::fs::create_dir_all(b, &other).unwrap();
+    let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
+    hold.wait();
+    t.app.open_now(b, &other).unwrap();
+    t.goes("a", &[]);
+    t.app.open_now(b, &root).unwrap();
+    t.until("the notice", |app| {
+        notices(app).iter().any(|n| n == "Your message to the agent was not sent")
+    });
+    t
+}
+
 // Proves: when the conversation goes, its text is not lost without a word, and no journal keeps it for nobody.
 fn a_deleted_conversation_does_not_leave_a_draft_without_an_owner(b) {
     let c = agent("c", "Codex", &json!({}));
