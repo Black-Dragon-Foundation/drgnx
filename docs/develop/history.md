@@ -95,7 +95,8 @@ file was private, so it is asked for each lost text. With no hub, the request wa
   the text round it is judged, over line ends, and also the text that was taken out there. What goes on from a masked
   character without a blank is masked too, and in a key block each next line of 16 or more letters.
 - When a saved text holds a secret, a start of one (`AKIA`, `-----BEGIN `) near a new change is enough.
-- A change that is not kept (a gap) ends what is followed.
+- A change that is not kept (a gap) ends what is followed. After a gap for a secret, what is typed without a blank where
+  the masked text ended is masked too.
 - A new pack is judged with the packs before it, up to 512 changes and whole packs, and each older pack that changes is
   written again. A damaged pack is not written again.
 - Each reader masks what it reads, so also the records that are still in the journal and the packs that an older drgnx

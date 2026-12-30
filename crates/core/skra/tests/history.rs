@@ -578,7 +578,7 @@ fn a_damaged_older_pack_stays_and_stops_no_save() {
         assert_eq!(eitri::fs::read(b, &all[0]).expect("there"), b"not a pack");
         let kept: String = packs(b, &bed.folder())
             .iter()
-            .skip(1)
+            .filter(|p| **p != all[0])
             .flat_map(|p| pack_entries(b, p).expect("a pack"))
             .filter_map(|e| match e {
                 Entry::Step(s) => Some(s.edits[0].ins.clone()),

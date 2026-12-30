@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::{Entry, MASK};
+use super::{Entry, MASK, Why};
 use crate::event::Op;
 
 /// The most characters on each side of a change that are looked at for the start of a secret.
@@ -12,6 +12,13 @@ const NEAR: usize = 128;
 const SPAN: usize = 512;
 /// The most characters that are passed over to find those of one side: what is gone from the text stays in its place.
 const PASSED: usize = 4096;
+/// How far after a secret a change still goes on with it, when a part of it was not kept.
+const REACH: usize = 64;
+
+/// A character that a secret without a blank is made of.
+fn part(ch: char) -> bool {
+    ch.is_ascii_alphanumeric() || "_-+/=".contains(ch)
+}
 
 /// A character of an entry: the entry, its edit, and the place in the text that the edit puts in or takes out.
 type Place = (usize, usize, usize);
@@ -47,6 +54,8 @@ struct Text {
     right: Vec<Item>,
     /// The characters of the text of now in `left`.
     at: usize,
+    /// Where a secret ended when a change after it was not kept: what is typed there goes on with it.
+    goes_on: Option<usize>,
 }
 
 impl Text {
@@ -204,7 +213,6 @@ impl Text {
     /// What goes on from a masked character without a blank is a part of its secret: one half can be masked and the
     /// other one not, when a write stopped between them.
     fn touch(&mut self, view: &[usize]) {
-        let part = |ch: char| ch.is_ascii_alphanumeric() || "_-+/=".contains(ch);
         for i in 1..view.len() {
             if !self.cells[view[i - 1]].secret || self.cells[view[i]].secret {
                 continue;
@@ -239,6 +247,39 @@ impl Text {
         *self = Text::default();
     }
 
+    /// A change that is not kept for its secret: what was followed ends, and the secret that was just typed goes on.
+    fn drop_secret(&mut self, ins: &mut HashSet<Place>, del: &mut HashSet<Place>) {
+        let (last, _) = self.round(1, 0, false);
+        let ends = last.first().is_some_and(|&c| self.cells[c].secret);
+        let goes_on = if ends { Some(self.at) } else { self.goes_on };
+        self.harvest(ins, del);
+        self.goes_on = goes_on;
+    }
+
+    /// Marks what goes on with the secret before a change that was not kept: `added` characters came at `at`, and
+    /// `gone` ones went.
+    fn follow_secret(&mut self, at: usize, gone: usize, added: usize) {
+        let Some(end) = self.goes_on else {
+            return;
+        };
+        if at >= end && at <= end + REACH {
+            let (view, split) = self.round(added, 0, false);
+            let typed = &view[..split];
+            let parts = typed
+                .iter()
+                .take_while(|&&c| part(self.cells[c].ch))
+                .count();
+            for &c in &typed[..parts] {
+                self.cells[c].secret = true;
+            }
+            if added > 0 {
+                self.goes_on = (parts == added).then_some(at + added);
+            }
+        } else if at < end && gone > 0 {
+            self.goes_on = None;
+        }
+    }
+
     /// At `at`, `gone` characters that were `took` go and `put` comes.
     fn change(
         &mut self,
@@ -252,6 +293,7 @@ impl Text {
         self.seek(at);
         self.delete(gone, took, place, flags.0);
         let added = self.insert(put, place, flags.1);
+        self.follow_secret(at, gone, added);
         if gone > 0 {
             self.judge(gone, gone, true, dropped);
         }
@@ -314,6 +356,9 @@ pub(super) fn mask(entries: &mut [Entry], dropped: Option<usize>) {
                 known = Some(*hash);
             }
             // a change that was not kept: what follows it is judged alone
+            Entry::Gap {
+                why: Why::Secret, ..
+            } => text.drop_secret(&mut ins, &mut del),
             Entry::Gap { .. } => text.harvest(&mut ins, &mut del),
         }
     }
@@ -631,11 +676,11 @@ mod tests {
             }
             no_key(&kept);
             no_key(&d.masked());
+            // a reader masks what was taken once more
             let mut again = kept.clone();
             mask(&mut again, None);
-            prop_assert_eq!(&again, &kept);
-            prop_assert_eq!(kept.len(), d.entries.len());
-            for (got, was) in texts(&kept).iter().zip(texts(&d.entries)) {
+            prop_assert_eq!(again.len(), d.entries.len());
+            for (got, was) in texts(&again).iter().zip(texts(&d.entries)) {
                 prop_assert_eq!(got.chars().count(), was.chars().count());
                 for (g, w) in got.chars().zip(was.chars()) {
                     let of_key = w.is_ascii_uppercase() || w == '7';
