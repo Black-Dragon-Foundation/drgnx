@@ -293,7 +293,7 @@ struct Suggest;
 impl RichTool for Suggest {
     type Args = SuggestArgs;
     const NAME: &'static str = "extensions_suggest";
-    const DESCRIPTION: &'static str = "Suggest an extension (pkg:NAME, plugin:NAME) to the user: a card, and the user decides. You never install, approve or trust one. At most 3 a session";
+    const DESCRIPTION: &'static str = "Suggest an extension (pkg:NAME, plugin:NAME) to the user: a card. You never install, approve or trust one. At most 3 a session";
 
     fn run<'a>(
         &'a self,

@@ -515,7 +515,7 @@ struct MyGrants;
 impl RichTool for MyGrants {
     type Args = MyGrantsArgs;
     const NAME: &'static str = "my_grants";
-    const DESCRIPTION: &'static str = "The user's grants that apply to you now: what each lets you do (read a project, write tasks, change settings), where and until when. Only yours";
+    const DESCRIPTION: &'static str = "The user's grants that apply to you now: what each lets you do (read a project, write tasks, change settings), where and until when";
 
     fn run<'a>(
         &'a self,

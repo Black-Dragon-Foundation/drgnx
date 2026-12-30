@@ -346,6 +346,8 @@ fn typing_goes_by_its_writer_and_an_agent_cannot_ask() {
     assert!(!format!("{:?}", ask(KEY)).contains(KEY), "no log has it");
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world().await;
+        // with no list to ask, no file is known to be normal and the hub takes no text of it
+        let _kept = w.search_keeps_out(&[]).await;
         let svc = streams_as_the_hub_has_them(&w).await;
         let (trunk, _) = svc.open_project(&w.root, "main").await.unwrap();
         let path = w.root.join("mine.rs");

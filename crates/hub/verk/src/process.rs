@@ -45,7 +45,7 @@ pub struct Dispatch;
 impl CoordTool for Dispatch {
     type Args = DispatchArgs;
     const NAME: &'static str = "dispatch";
-    const DESCRIPTION: &'static str = "Send a task to an implementer's session at a model tier, to build or to fix. Refused without a tier, on a wrong round, and when its owned paths overlap a task of the same wave that is dispatched.";
+    const DESCRIPTION: &'static str = "Send a task to an implementer's session at a model tier, to build or to fix. Refused on a wrong round, and when its owned paths overlap a task of the same wave that is dispatched.";
     fn run<'a>(
         &'a self,
         coord: &'a Coord,
