@@ -79,30 +79,25 @@ fn a_narrow_title_row_keeps_room_to_move_the_window() {
         let dir = tempfile::tempdir().unwrap();
         let (stub, mut app, _file) = file_of(b, &rt, dir.path(), "one");
         let whole = part(&app, "title-name").w.0;
-        let mut before = f32::MAX;
         for wide in [1920, 1440, 960, 800, 640, 560, 480, 400] {
             common::configure(&mut app, 1, (wide, 600));
             common::draw(&mut app, b, 1);
-            let (name, field) = (part(&app, "title-name"), part(&app, "title-field"));
+            let (name, search) = (part(&app, "title-name"), part(&app, "title-search"));
             let buttons = part(&app, "title-buttons");
-            let free = (field.x.0 - end(name)).max(buttons.x.0 - end(field));
+            let free = buttons.x.0 - end(search);
             assert!(free >= 60.0, "{wide}: {free} px are free");
             assert!(end(buttons) <= wide as f32, "{wide}: {buttons:?}");
-            assert!((26.0..=440.0).contains(&field.w.0), "{wide}: {field:?}");
-            assert!(field.w.0 <= before, "{wide}: the field got wider");
+            assert_eq!(search.w.0, 26.0, "{wide}: only the icon");
+            assert_eq!(search.x.0, end(name) + 10.0, "{wide}: beside the name");
             assert_eq!(name.w.0, whole, "{wide}: a short name is whole");
             assert_eq!(name.x.0, 8.0);
-            if wide >= 960 {
-                assert!((mid(field).0 - wide as f32 / 2.0).abs() <= 1.0, "{field:?}");
-            }
-            before = field.w.0;
         }
-        let says = app.role_and_name_of(1, "title-field");
+        let says = app.role_and_name_of(1, "title-search");
         let want = (Role::Button, "Search files and commands".to_owned());
         assert_eq!(
             says,
             Some(want),
-            "a short field says all to a screen reader"
+            "the icon says to a screen reader what it opens"
         );
         drop((stub, app, rt));
     })
@@ -194,9 +189,9 @@ mod gestures {
             let dir = tempfile::tempdir().unwrap();
             let (stub, mut app, _file) = file_of(b, &rt, dir.path(), "one");
             let name = mid(part(&app, "title-name"));
-            let field = mid(part(&app, "title-field"));
+            let search = mid(part(&app, "title-search"));
             common::acts();
-            for at in [FREE, name, field] {
+            for at in [FREE, name, search] {
                 motion(&mut app, 1, at);
                 button(&mut app, LEFT, at, true, 0);
                 motion(&mut app, 1, (at.0 + 3.0, at.1));
@@ -229,8 +224,8 @@ mod gestures {
             click(&mut app, b, LEFT, name, 0);
             assert!(!app.project_boxes(1).is_empty(), "the name's list");
             click(&mut app, b, LEFT, name, 0);
-            click(&mut app, b, LEFT, field, 0);
-            assert!(app.palette_mode(1).is_some(), "the field's palette");
+            click(&mut app, b, LEFT, search, 0);
+            assert!(app.palette_mode(1).is_some(), "the icon's palette");
             drop((stub, app, rt));
         })
         .unwrap();
@@ -242,7 +237,7 @@ mod gestures {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
             let (stub, mut app, _file) = file_of(b, &rt, dir.path(), "one");
-            let field = mid(part(&app, "title-field"));
+            let search = mid(part(&app, "title-search"));
             let name = mid(part(&app, "title-name"));
             common::acts();
             assert_eq!(click(&mut app, b, LEFT, FREE, 1000), []);
@@ -260,14 +255,14 @@ mod gestures {
             assert_eq!(click(&mut app, b, LEFT, FREE, 5600), []);
             click(&mut app, b, LEFT, FREE, 7000);
             assert_eq!(click(&mut app, b, LEFT, (320.0, 19.0), 7100), []);
-            // on the name and the field the second press does nothing: what the first one opened stays
+            // on the name and the icon the second press does nothing: what the first one opened stays
             click(&mut app, b, LEFT, name, 9000);
             assert_eq!(click(&mut app, b, LEFT, name, 9200), []);
             assert!(!app.project_boxes(1).is_empty(), "the list stays");
             click(&mut app, b, LEFT, name, 11_000);
             quiet(&mut app, "a click on the name of the open list");
-            click(&mut app, b, LEFT, field, 13_000);
-            assert_eq!(click(&mut app, b, LEFT, field, 13_200), []);
+            click(&mut app, b, LEFT, search, 13_000);
+            assert_eq!(click(&mut app, b, LEFT, search, 13_200), []);
             assert!(app.palette_mode(1).is_some(), "the palette stays");
             drop((stub, app, rt));
         })
@@ -280,12 +275,12 @@ mod gestures {
             let rt = pool();
             let dir = tempfile::tempdir().unwrap();
             let (stub, mut app, _file) = file_of(b, &rt, dir.path(), "one");
-            let field = mid(part(&app, "title-field"));
+            let search = mid(part(&app, "title-search"));
             common::acts();
             let menu = [(1, WindowAct::Menu { x: 300, y: 19 })];
             assert_eq!(click(&mut app, b, RIGHT, FREE, 0), menu);
             assert_eq!(click(&mut app, b, MIDDLE, FREE, 0), []);
-            assert_eq!(click(&mut app, b, RIGHT, field, 0), []);
+            assert_eq!(click(&mut app, b, RIGHT, search, 0), []);
             drop((stub, app, rt));
         })
         .unwrap();

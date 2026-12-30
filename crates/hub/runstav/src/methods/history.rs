@@ -523,9 +523,12 @@ pub struct ForgetTextParams {
     pub from_seq: Option<u64>,
     #[serde(default)]
     pub delete: bool,
-    /// With `delete`: the `id` of each file to clean; empty for each file that has it.
+    /// With `delete`: the `id` of each file to clean; empty for each file that has it, but for no file with `copies`.
     #[serde(default)]
     pub files: Vec<String>,
+    /// With `delete`: the copies and the replaced lines that an undo of an agent's work keeps lose the text too.
+    #[serde(default)]
+    pub copies: bool,
     /// Without `delete`: absolute paths whose commits and snapshots are looked at too, beside those of the answer.
     #[serde(default)]
     pub paths: Vec<String>,
@@ -567,6 +570,8 @@ pub struct ForgottenText {
     pub commits: Vec<CommitWithText>,
     /// The sessions of agents whose snapshots of a step have it.
     pub snapshots: Vec<String>,
+    /// The files whose copies or replaced lines of an undo have it.
+    pub copies: Vec<String>,
     /// False: a reader held the old pages of the hub's database, so the call must be made again.
     pub clean: bool,
 }

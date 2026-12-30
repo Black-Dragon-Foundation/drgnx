@@ -53,6 +53,7 @@ fn told(records: u64) -> Value {
         "files": if records > 0 { files } else { json!([]) },
         "commits": [{ "path": "/p/a.txt", "sha": "7310cfb0", "summary": "first" }],
         "snapshots": ["s1"],
+        "copies": [],
         "clean": true,
     })
 }

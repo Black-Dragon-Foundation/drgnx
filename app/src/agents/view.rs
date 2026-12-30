@@ -47,8 +47,10 @@ pub(super) enum Side {
 }
 
 pub(super) enum Open {
+    /// The chat of the agent SESSION ends; NAME is what the question calls it.
     End {
         session: String,
+        name: String,
         items: Vec<ask::Item>,
     },
     Raise {
@@ -708,14 +710,21 @@ impl App {
         if read {
             v.take_back(&lines);
         }
-        if away || v.dialog.as_ref().is_some_and(|d| !self.team.still(d)) {
-            let had = v.dialog.take().is_some();
-            if had {
+        let items = v.items_of(&lines, lines.len() > after);
+        v.settle(&items, read);
+        // the question goes when what it is about goes; the one of the budget names no agent, so it goes with its agent's
+        // place in the panel too
+        let gone = v.dialog.as_ref().is_some_and(|d| {
+            let other = matches!(d, Open::Raise { session, .. }
+                if v.pick() != Some(&Pick::Agent(session.clone())));
+            away || other || !self.team.still(d)
+        });
+        if gone {
+            v.dialog = None;
+            if self.keys_free(os, self.agents_have_keys(os)) {
                 self.agents_home_of(os, v.side);
             }
         }
-        let items = v.items_of(&lines, lines.len() > after);
-        v.settle(&items, read);
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
         let mut page = self.agents_page(v, &lines, line, &stamp);
         // the card that had the keys is another one now, or none: the keys leave it, so no key answers the next one
@@ -877,22 +886,20 @@ impl App {
             page.others = format!("{name}: {}{more}", need(u64::from(o.needs_you)));
         }
         page.low = v.side == Side::List && v.items_of(lines, now.after < lines.len()).len() > 1;
-        page.dialog = Keep(v.dialog.as_ref().and_then(|open| {
-            Some(match open {
-                Open::End { items, .. } => ask::Dialog::End {
-                    name: line?.row.name.clone(),
-                    items: items.clone(),
-                },
-                Open::Raise { limit, .. } => {
-                    let (says, yes) = rows::raise_words(limit);
-                    ask::Dialog::Raise { says, yes }
-                }
-                Open::Forget { says, .. } => ask::Dialog::Forget { says: says.clone() },
-                Open::ForgetAll { all, here } => {
-                    let (says, here, all) = earlier::all_words(*all, *here);
-                    ask::Dialog::ForgetAll { says, here, all }
-                }
-            })
+        page.dialog = Keep(v.dialog.as_ref().map(|open| match open {
+            Open::End { name, items, .. } => ask::Dialog::End {
+                name: name.clone(),
+                items: items.clone(),
+            },
+            Open::Raise { limit, .. } => {
+                let (says, yes) = rows::raise_words(limit);
+                ask::Dialog::Raise { says, yes }
+            }
+            Open::Forget { says, .. } => ask::Dialog::Forget { says: says.clone() },
+            Open::ForgetAll { all, here } => {
+                let (says, here, all) = earlier::all_words(*all, *here);
+                ask::Dialog::ForgetAll { says, here, all }
+            }
         }));
         // the rest is about the selected agent, which no other side has
         let Some(line) = line.filter(|_| v.side == Side::List) else {

@@ -11,8 +11,8 @@ Two roles use this skill:
 - **The implementer** does one task: red, then green, then the report. If you are an implementer, read
   `implementer.md` in this folder first, and `writing-good-tests.md` before you write a test.
 
-One agent can have both roles for a small task. Then do the implementer's part, and give the review to a fresh
-reviewer (`drgnx-review`).
+One agent can have both roles for a small task. Then do the implementer's part, and give the review to a
+reviewer that did not write the code (`drgnx-review`).
 
 ## The law
 
@@ -68,8 +68,9 @@ Never send work that you are not sure of as done.
 ## The controller's loop
 
 1. Call `work op=plan` for the tasks, their dependencies and their state. Call `work op=status` for other plans.
-2. For each task that is ready, start an implementer with your harness's subagent tool. Give it `implementer.md`, the
-   task's id and the worktree. Do not paste the plan or the history of other tasks. The brief from the hub is the
+2. For each task that is ready, first look for an implementer of your session that knows its files, also a finished one,
+   and send it the task (`drgnx-agents`). Start a new one with your harness's subagent tool only when there is none, or
+   when it is busy or its context is nearly full. Give it `implementer.md`, the task's id and the worktree. Do not paste the plan or the history of other tasks. The brief from the hub is the
    requirement.
 3. Record the dispatch with `work op=dispatch`: the task, the implementer's session id, the model tier and the round (0 for the
    first build). The hub refuses a dispatch with no tier, because a missing tier takes the session's model.

@@ -24,7 +24,7 @@ fn balanced_is_the_mockups_table() {
     use Action::*;
     use Verdict::*;
     let p = preset(Preset::Balanced);
-    let rows: [(Action, [Verdict; 3]); 41] = [
+    let rows: [(Action, [Verdict; 3]); 42] = [
         (JobMove, [Allow, Allow, Never]),
         (JobForce, [Allow, Allow, Never]),
         (JobSendMode, [Allow, Allow, Never]),
@@ -66,10 +66,11 @@ fn balanced_is_the_mockups_table() {
         (DebugDrive, [Ask, Ask, Ask]),
         (StreamAccept, [Ask, Never, Never]),
         (AcceptLevelChange, [Never, Never, Never]),
+        (CommandRun, [Allow, Allow, Ask]),
     ];
-    // the table above is the 41 rows before the two UI rows, which have their own test
+    // the table above is the rows before the two UI rows, which have their own test
     assert_eq!(p.cells.len(), Action::ALL.len() * 3);
-    assert_eq!(Action::ALL.len(), 41 + 3);
+    assert_eq!(Action::ALL.len(), 42 + 3);
     for (a, vs) in rows {
         for (r, want) in [Role::Manager, Role::Worker, Role::Chat]
             .into_iter()
@@ -119,7 +120,7 @@ fn browser_rows_per_preset() {
             assert_eq!(decide(&eff(&[&m], &who(r)), a, None), want);
         }
     }
-    assert_eq!(Action::ALL.len(), 44);
+    assert_eq!(Action::ALL.len(), 45);
     let at = |a| Action::ALL.iter().position(|x| *x == a).unwrap();
     assert_eq!(
         (at(Browser), at(BrowserWeb), at(BrowserPrivate)),
@@ -166,6 +167,40 @@ fn chat_project_edit_per_preset_and_column() {
         Some(Action::ChatProjectEdit)
     );
     assert!(Action::ALL.contains(&Action::ChatProjectEdit));
+}
+
+/// A chat asks before a command in every preset; a manager and a worker run one as far as they edit; a never of the
+/// user's holds for each.
+#[test]
+fn a_managers_and_a_workers_commands_are_never_wider_than_their_edits() {
+    use Action::*;
+    for p in [Preset::Cautious, Preset::Balanced, Preset::Autonomous] {
+        let base = preset(p);
+        let run = |layers: &[&Matrix], r| decide(&eff(layers, &who(r)), CommandRun, None);
+        assert_eq!(run(&[&base], Role::Chat), Verdict::Ask, "{p:?}");
+        for r in [Role::Manager, Role::Worker] {
+            assert_eq!(run(&[&base], r), Verdict::Allow, "{p:?} {r:?}");
+            for v in [Verdict::Ask, Verdict::Never] {
+                let mut mine = Matrix::default();
+                mine.set(CodeEdit, Column::Role(r), cell(v));
+                assert_eq!(run(&[&base, &mine], r), v, "{p:?} {r:?}");
+            }
+        }
+        for r in [Role::Manager, Role::Worker, Role::Chat] {
+            let mut mine = Matrix::default();
+            mine.set(CommandRun, Column::Role(r), cell(Verdict::Never));
+            assert_eq!(run(&[&base, &mine], r), Verdict::Never, "{p:?} {r:?}");
+        }
+    }
+    // a delegation that names the edits only
+    let mut asked = Effective {
+        cells: [(CodeEdit, cell(Verdict::Allow))].into(),
+    };
+    let parent = Effective {
+        cells: [(CommandRun, cell(Verdict::Ask))].into(),
+    };
+    commands_with_edits(&mut asked, Some(&parent));
+    assert_eq!(asked.cell(CommandRun).verdict, Verdict::Ask);
 }
 
 #[test]
@@ -789,11 +824,12 @@ fn the_ui_rows_follow_their_presets() {
 /// The rows an outside agent's cells take from the matrix as they are (the others are [`OUTSIDE_NEVER`] or
 /// [`OUTSIDE_ASK_AT_MOST`]): a new action fails [`every_action_is_classified_for_outside_agents`] until it is placed
 /// in one list or the other.
-const OUTSIDE_BY_MATRIX: [Action; 15] = [
+const OUTSIDE_BY_MATRIX: [Action; 16] = [
     Action::UiRead,
     Action::GraphChange,
     Action::CodeRead,
     Action::CodeEdit,
+    Action::CommandRun,
     Action::Commit,
     Action::CodeCiConfig,
     Action::Network,

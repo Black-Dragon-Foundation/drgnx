@@ -128,6 +128,14 @@ impl App {
         tab.map(|(tab, _)| *tab)
     }
 
+    /// Whether the keys of window OS are in the review of tab TAB, its question included.
+    pub(super) fn in_review(&self, os: u64, tab: u64) -> bool {
+        let docs = self.docs.docs();
+        let dialog = page::dialog(tab);
+        let asks = docs.focused(os).and_then(|b| docs.tag(b));
+        self.has_review_keys(os, tab) || asks.is_some_and(|t| *t == dialog)
+    }
+
     pub(super) fn has_review_keys(&self, os: u64, tab: u64) -> bool {
         let docs = self.docs.docs();
         docs.focused(os)
@@ -350,7 +358,13 @@ impl App {
         };
         // to stop an undo is always right
         if (id != "undo.stop" && !self.saw_review(os, v)) || v.busy {
-            return Ok(Changed::Nothing);
+            // a held key says nothing
+            if self.agents_press_now().is_some_and(|(held, _)| held) {
+                return Ok(Changed::Nothing);
+            }
+            return Err(villa::Error::refused(
+                "Nothing was done: the page changed just now, or it still works. Look, then press again.",
+            ));
         }
         if self.agents_away() {
             return Err(villa::Error::unavailable("The hub is not connected."));

@@ -449,7 +449,9 @@ fn block(name: &str, text: &str) -> String {
 const SERVED: &str = "## drgnx\n\nThis project's code and docs, and its work, are served by drgnx's one MCP server `drgnx`: \
 the tool `code` answers about the code, and `work`, `memory` and `hub` are the rest (each takes `op` and `args`). \
 A shell hook refuses a grep, sed or cat lookup that one of these tools answers better, and names the call to make \
-instead.";
+instead. Ask for several places, names or edits in one call. Give work to an agent that already knows the part before \
+you start a new one, and start none for a few calls. Keep tasks, plans, designs, research and progress as records in \
+the hub (`work`, `memory`), never in a file of your own.";
 
 /// The block of Claude Code, which lists each skill with its description by itself: only their names.
 fn names_block() -> String {
@@ -459,14 +461,14 @@ fn names_block() -> String {
         .map(|t| format!("`{}`", t.name))
         .collect();
     format!(
-        "{SERVED} Before a lookup, an edit, a wait or a design, read the skill that fits: {}.\n",
+        "{SERVED} Before a lookup, an edit, a wait, a design or a new agent, read the skill that fits: {}.\n",
         names.join(", ")
     )
 }
 
 fn skills_block() -> String {
     let mut s = format!(
-        "{SERVED}\n\nBefore a lookup, an edit, a wait or a design, read the skill that fits:\n\n"
+        "{SERVED}\n\nBefore a lookup, an edit, a wait, a design or a new agent, read the skill that fits:\n\n"
     );
     for t in TEXTS.iter().chain(PROCESS) {
         s.push_str(&format!("- `{}`: {}\n", t.name, t.description()));

@@ -395,6 +395,30 @@ run!(
     }
 );
 
+// Proves: `ctrl+z` in the search of a History takes back what was typed there, while there is something to take back.
+run!(
+    ctrl_z_in_the_search_of_a_history_repairs_the_word_first,
+    plain,
+    |b, rt, _dir, _stub, app, _file| {
+        two_changes(b, &rt, &mut app);
+        keys(&mut app, b, &["ctrl+alt+z"]);
+        rows(b, &rt, &mut app);
+        let search = |app: &mut App| {
+            let boxes = app.window_boxes(1).into_iter();
+            let mut found = boxes.filter(|x| x.kind == "input");
+            found.next_back().expect("the search field")
+        };
+        let r = search(&mut app).rect;
+        common::click(&mut app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
+        common::type_keys(&mut app, b, 1, "qq");
+        rows(b, &rt, &mut app);
+        assert_eq!(search(&mut app).text, "qq");
+        keys(&mut app, b, &["ctrl+z"]);
+        rows(b, &rt, &mut app);
+        assert_ne!(search(&mut app).text, "qq");
+    }
+);
+
 fn delete_after_a_question(
     b: &saman::Blocking,
     rt: &saman::Executor,
@@ -445,6 +469,24 @@ fn deleted(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, file: &std:
     pick(b, rt, app, "long.txt \u{b7} deleted");
     assert!(app.window_text(1).contains("Make long.txt again"));
 }
+
+// Proves: the History of the project shows no old text of a file that is private now.
+run!(
+    the_history_of_a_project_leaves_out_a_private_file,
+    plain,
+    |b, rt, _dir, stub, app, file| {
+        two_changes(b, &rt, &mut app);
+        save(b, &rt, &mut app);
+        command(&mut app, b, "history.open-project");
+        let all = rows(b, &rt, &mut app);
+        assert!(all.iter().any(|r| r.contains("long.txt")), "{all:#?}");
+        keys(&mut app, b, &["escape"]);
+        stub.answer(PRIVATE, json!({ "files": ["ignored"] }));
+        command(&mut app, b, "history.open-project");
+        let all = rows(b, &rt, &mut app);
+        assert!(!all.iter().any(|r| r.contains("long.txt")), "{all:#?}");
+    }
+);
 
 // Proves: a deleted file opens with its last text, which is not saved.
 run!(

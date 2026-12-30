@@ -512,8 +512,8 @@ pub struct GrantRevoke {
     pub grant: String,
 }
 
-/// Whether the agent's own rule is gone: `cleared` when its adapter took the grant back, `kept` when only the hub's
-/// ledger did (the agent may still go on without asking until it starts again: a restart at the current step clears it).
+/// Whether the agent has a rule of its own left after a revoke. `cleared`: none, which is so of each grant now, as the
+/// agent only ever gets "allow once". `kept` (an agent that goes on without asking until it starts again) is not sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentRule {
@@ -527,7 +527,7 @@ pub enum AgentRule {
 pub struct Revoked {
     pub grant: String,
     pub agent_rule: AgentRule,
-    /// Whether a restart at the current step would clear the agent's rule (a session with steps to restart at).
+    /// Whether a restart at the current step is needed to clear the agent's rule: false, as it has none.
     pub restart: bool,
 }
 
@@ -1328,7 +1328,7 @@ pub(crate) fn methods() -> Vec<Method> {
             "agents/grants/revoke", AgentsGrantsRevoke(GrantRevoke) -> Revoked,
             size: Small,
             classes: [User], writes: true,
-            doc: "the user takes back an Always: the ledger marks it revoked, so the hub asks again for a matching request; says whether the agent's own rule is cleared or kept until it starts again, and whether a restart at the current step would clear it",
+            doc: "the user takes back an Always: the ledger marks it revoked, so the hub asks again for a matching request; the agent has no rule of its own (it only ever got allow once), so the answer says cleared and no restart",
         ),
         method!(
             "agents/huddle/get", AgentsHuddleGet(ById) -> Huddle,

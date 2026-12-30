@@ -64,8 +64,8 @@ impl Page {
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Does {
     Command(String),
-    /// This command on the thing of "Here".
-    On(&'static str),
+    /// This command on the thing of "Here", with the words of its row.
+    On(&'static str, String),
     File(PathBuf),
     Line(u64),
     Kept(String),
@@ -399,6 +399,7 @@ impl App {
         let mut rows: Vec<(Row, Does)> = Vec::new();
         for r in of {
             let key = r.key.unwrap_or_else(|| self.chord_of(r.id));
+            let saw = r.words.clone();
             let row = Row {
                 over: if rows.is_empty() {
                     Over::Title(name.clone(), tile.clone())
@@ -411,7 +412,7 @@ impl App {
                 off: r.off.is_some(),
                 ..Row::default()
             };
-            rows.push((row, Does::On(r.id)));
+            rows.push((row, Does::On(r.id, saw)));
         }
         let now = self.card_now(os);
         let all = self.card_commands();

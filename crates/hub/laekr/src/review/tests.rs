@@ -7,8 +7,8 @@ use hattr::host::Boxed;
 use runstav::methods::files::Privacy;
 use runstav::methods::review::{
     CardFile, CardParams, FileKind, KeepParams, LaterChange, NoUndo, PartState, ReviewFileParams,
-    ReviewFiles, ReviewFilesParams, ReviewItem, ReviewPart, ReviewText, ReviewUndoParams,
-    ReviewWriter, RunState, StartParams, StopWhy, TurnUndo, UndoChoice,
+    ReviewFiles, ReviewFilesParams, ReviewItem, ReviewPart, ReviewProof, ReviewText,
+    ReviewUndoParams, ReviewWriter, RunState, StartParams, StopWhy, TurnUndo, UndoChoice,
 };
 use runstav::types::Id;
 use std::path::{Path, PathBuf};
@@ -626,6 +626,11 @@ enum Act {
     Undo(usize),
     /// The last undo is taken back, with a yes to its question.
     TakeBack,
+    /// A call of the other agent starts and runs on, or ends.
+    Begin,
+    End,
+    /// A line goes in at this place, with no record of who wrote it.
+    Unrecorded(usize),
 }
 
 fn act() -> impl proptest::strategy::Strategy<Value = Act> {
@@ -636,6 +641,9 @@ fn act() -> impl proptest::strategy::Strategy<Value = Act> {
         1 => Just(Act::Keep),
         2 => (0usize..4).prop_map(Act::Undo),
         2 => Just(Act::TakeBack),
+        1 => Just(Act::Begin),
+        1 => Just(Act::End),
+        2 => (0usize..8).prop_map(Act::Unrecorded),
     ]
 }
 
@@ -684,6 +692,8 @@ async fn play(acts: Vec<Act>) {
     let (mut next, mut turn) = (0, 1);
     // the last undo, the text before it while nothing else was done, and the lines that it brought back
     let mut last: Option<(u64, Option<String>, Vec<String>)> = None;
+    // a call of the other agent that runs
+    let mut running: Option<String> = None;
     for a in acts {
         let was = w.get("f.txt").await.unwrap_or_default();
         let kept_before = kept_parts(&w.review().await);
@@ -757,10 +767,34 @@ async fn play(acts: Vec<Act>) {
                     parts: vec![part.now],
                     name: None,
                 };
-                if let (Some(op), _) = w.undo_item(item, part.also.clone()).await {
+                let can = review.no_undo.is_none() && part.proof != ReviewProof::NoState;
+                let (op, refused) = w.undo_item(item, part.also.clone()).await;
+                // the page was read just now: what it offers is done
+                assert!(!can || op.is_some(), "{refused:?} of {was:?}: {review:?}");
+                if let Some(op) = op {
                     let mut brought = others(&w.get("f.txt").await.unwrap_or_default());
                     brought.retain(|line| !was.contains(line.as_str()));
                     last = Some((op, Some(was.clone()), brought));
+                }
+            }
+            Act::Begin => {
+                if running.is_none() {
+                    turn += 1;
+                    running = Some(w.begin("s2", turn).await);
+                }
+            }
+            Act::End => {
+                if let Some(call) = running.take() {
+                    w.end("s2", &call, Vec::new()).await;
+                }
+            }
+            Act::Unrecorded(at) => {
+                let mut lines: Vec<String> = was.split_inclusive('\n').map(str::to_owned).collect();
+                next += 1;
+                lines.insert(at.min(lines.len()), format!("w9-{next}\n"));
+                w.put("f.txt", &lines.concat()).await;
+                if let Some((_, before, _)) = &mut last {
+                    *before = None;
                 }
             }
             Act::TakeBack => {
@@ -809,7 +843,8 @@ async fn play(acts: Vec<Act>) {
 proptest::proptest! {
     #![proptest_config(proptest::prelude::ProptestConfig::with_cases(24))]
 
-    /// Saves, two agents, keeps, undos of single parts and take-backs in any order.
+    /// Saves, two agents, keeps, undos of single parts, take-backs, a call that runs on and writes that no record
+    /// has yet, in any order.
     #[test]
     fn no_line_goes_without_a_question_and_a_kept_text(
         acts in proptest::collection::vec(act(), 1..12),
@@ -842,6 +877,261 @@ fn each_step_has_its_state_and_an_undo_writes_the_old_text() {
         let (op, refused) = w.undo("a.txt", false).await;
         assert!(op.is_some() && refused.is_none(), "{refused:?}");
         assert_eq!(w.get("a.txt").await.unwrap(), "one\ntwo\n");
+    });
+}
+
+/// ITEM as a caller would send it who read the file's text now but the parts of before.
+async fn with_hash_of_now(w: &World, mut it: ReviewItem) -> ReviewItem {
+    let now = w.get(&it.path).await.unwrap();
+    it.hash = Some(show::hex(eitri::safe::id(now.as_bytes())));
+    it
+}
+
+const LINES: &str = "one\ntwo\nc\nd\ne\n";
+const AGENTS: &str = "one\nTWO\nc\nd\ne\n";
+const SAVED: &str = "one\nTWO\nc\nd\ne\nmine";
+
+#[test]
+fn an_undo_never_writes_over_a_save_that_an_open_step_keeps_from_the_list() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", LINES).await;
+        w.call("s1", 1, "a.txt", Some(AGENTS)).await;
+        let card = w.card(UndoChoice::Session).await;
+        let open = w.begin("s2", 1).await;
+        w.save("a.txt", SAVED).await;
+        // no page shows the old text as the text of now
+        let shown = w.card(UndoChoice::Session).await;
+        assert!(shown[0].parts.is_empty(), "{shown:?}");
+        assert_eq!(shown[0].no_undo, Some(NoUndo::StepRuns));
+        let p = ReviewFileParams {
+            session: session(),
+            path: "a.txt".into(),
+        };
+        let page = show::file(&w.ops, &w.deny, &p).await.unwrap();
+        assert!(page.parts.is_empty(), "{page:?}");
+        assert_eq!(page.no_undo, Some(NoUndo::StepRuns));
+        let it = with_hash_of_now(&w, item(&card[0])).await;
+        let (op, refused) = w.undo_item(it, Vec::new()).await;
+        assert_eq!((op, refused), (None, Some(NoUndo::StepRuns)));
+        assert_eq!(w.get("a.txt").await.unwrap(), SAVED);
+        w.end("s2", &open, Vec::new()).await;
+        let (op, refused) = w.undo("a.txt", true).await;
+        assert!(op.is_some(), "{refused:?}");
+        assert_eq!(w.get("a.txt").await.unwrap(), "one\ntwo\nc\nd\ne\nmine");
+    });
+}
+
+#[test]
+fn a_take_back_never_writes_over_a_save_that_an_open_step_keeps_from_the_list() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", LINES).await;
+        w.call("s1", 1, "a.txt", Some(AGENTS)).await;
+        let op = w.undo("a.txt", false).await.0.unwrap();
+        let open = w.begin("s2", 1).await;
+        let saved = format!("{LINES}mine\n");
+        w.save("a.txt", &saved).await;
+        let back = act::take_back(&w.ops, &w.deny, op, &[]).await.unwrap();
+        assert_eq!(back.refused[0].refused, NoUndo::StepRuns, "{back:?}");
+        assert_eq!(w.get("a.txt").await.unwrap(), saved);
+        w.end("s2", &open, Vec::new()).await;
+        let back = act::take_back(&w.ops, &w.deny, op, &[]).await.unwrap();
+        assert!(back.refused.is_empty() && back.ask.is_empty(), "{back:?}");
+        assert_eq!(w.get("a.txt").await.unwrap(), format!("{AGENTS}mine\n"));
+    });
+}
+
+#[test]
+fn an_undo_of_a_rename_leaves_text_that_an_open_step_keeps_from_the_list() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", LINES).await;
+        let call = w.begin("s1", 1).await;
+        w.remove("a.txt").await;
+        w.put("b.txt", LINES).await;
+        w.end("s1", &call, Vec::new()).await;
+        let card = w.card(UndoChoice::Session).await;
+        let file = card.iter().find(|f| f.path == "b.txt").unwrap();
+        let _open = w.begin("s2", 1).await;
+        w.save("b.txt", SAVED).await;
+        let it = with_hash_of_now(&w, item(file)).await;
+        let (op, refused) = w.undo_item(it, Vec::new()).await;
+        assert_eq!((op, refused), (None, Some(NoUndo::StepRuns)));
+        assert_eq!(w.get("b.txt").await.unwrap(), SAVED);
+        assert_eq!(w.get("a.txt").await, None);
+    });
+}
+
+#[test]
+fn an_undo_of_a_whole_file_leaves_bytes_that_an_open_step_keeps_from_the_list() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.bin", "\0one").await;
+        w.call("s1", 1, "a.bin", Some("\0two")).await;
+        let card = w.card(UndoChoice::Session).await;
+        let _open = w.begin("s2", 1).await;
+        w.put("a.bin", "\0mine").await;
+        let it = with_hash_of_now(&w, item(&card[0])).await;
+        let (op, refused) = w.undo_item(it, Vec::new()).await;
+        assert_eq!((op, refused), (None, Some(NoUndo::StepRuns)));
+        assert_eq!(w.get("a.bin").await.unwrap(), "\0mine");
+    });
+}
+
+#[test]
+fn a_run_undoes_the_other_files_and_leaves_the_one_with_unrecorded_text() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", LINES).await;
+        w.put("b.txt", LINES).await;
+        w.call("s1", 1, "a.txt", Some(AGENTS)).await;
+        w.call("s1", 1, "b.txt", Some(AGENTS)).await;
+        let card = w.card(UndoChoice::Session).await;
+        let _open = w.begin("s2", 1).await;
+        w.save("b.txt", SAVED).await;
+        let mut files: Vec<ReviewItem> = card.iter().map(item).collect();
+        for it in &mut files {
+            *it = with_hash_of_now(&w, it.clone()).await;
+        }
+        let params = StartParams {
+            session: session(),
+            choice: UndoChoice::Session,
+            files,
+            also: Vec::new(),
+        };
+        let answer = run::start(&w.ops, &w.deny, params).await.unwrap();
+        let id = answer.operation.unwrap();
+        let within = stund::Instant::now() + std::time::Duration::from_secs(60);
+        let state = loop {
+            let state = run::state(&w.ops, &w.deny, id).await.unwrap();
+            if matches!(state.run, RunState::Done { .. }) {
+                break state;
+            }
+            assert!(stund::Instant::now() < within, "{state:?}");
+            tokio::task::yield_now().await;
+        };
+        assert_eq!(state.refused.len(), 1, "{state:?}");
+        assert_eq!(state.refused[0].refused, NoUndo::StepRuns);
+        assert_eq!(w.get("a.txt").await.unwrap(), LINES);
+        assert_eq!(w.get("b.txt").await.unwrap(), SAVED);
+    });
+}
+
+/// The hub ends after the write of a file and before the entry of its operation.
+async fn end_before_the_entry(w: &mut World, undo: ReviewItem) {
+    w.ops
+        .no_entry
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let p = ReviewUndoParams {
+        session: session(),
+        path: undo.path,
+        hash: undo.hash,
+        parts: undo.parts,
+        name: undo.name,
+        also: Vec::new(),
+        with: Vec::new(),
+    };
+    act::undo(&w.ops, &w.deny, p).await.unwrap_err();
+    w.reopen().await;
+}
+
+#[test]
+fn a_file_that_was_written_when_the_hub_ended_has_its_undo_and_its_take_back() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", LINES).await;
+        w.call("s1", 1, "a.txt", Some(AGENTS)).await;
+        let card = w.card(UndoChoice::Session).await;
+        end_before_the_entry(&mut w, item(&card[0])).await;
+        assert_eq!(w.get("a.txt").await.unwrap(), LINES);
+        let texts = show::kept_texts(&w.ops, None).await.unwrap().texts;
+        assert_eq!(texts.len(), 1, "{texts:?}");
+        let back = act::take_back(&w.ops, &w.deny, texts[0].operation, &[])
+            .await
+            .unwrap();
+        assert!(back.refused.is_empty() && back.ask.is_empty(), "{back:?}");
+        assert_eq!(w.get("a.txt").await.unwrap(), AGENTS);
+    });
+}
+
+#[test]
+fn a_run_that_the_hub_left_after_a_write_counts_that_file_as_done() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", LINES).await;
+        w.call("s1", 1, "a.txt", Some(AGENTS)).await;
+        let card = w.card(UndoChoice::Session).await;
+        w.ops
+            .no_entry
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let params = StartParams {
+            session: session(),
+            choice: UndoChoice::Session,
+            files: card.iter().map(item).collect(),
+            also: Vec::new(),
+        };
+        let id = run::start(&w.ops, &w.deny, params)
+            .await
+            .unwrap()
+            .operation
+            .unwrap();
+        let within = stund::Instant::now() + std::time::Duration::from_secs(60);
+        while matches!(
+            run::state(&w.ops, &w.deny, id).await.unwrap().run,
+            RunState::Running { .. }
+        ) {
+            assert!(stund::Instant::now() < within);
+            tokio::task::yield_now().await;
+        }
+        // the run's task holds the list until it has ended
+        while Arc::strong_count(&w.ops) > 1 {
+            assert!(stund::Instant::now() < within);
+            tokio::task::yield_now().await;
+        }
+        w.reopen().await;
+        run::resume(&w.ops, &w.deny, id).await.unwrap();
+        let state = loop {
+            let state = run::state(&w.ops, &w.deny, id).await.unwrap();
+            if matches!(state.run, RunState::Done { .. }) {
+                break state;
+            }
+            assert!(stund::Instant::now() < within, "{state:?}");
+            tokio::task::yield_now().await;
+        };
+        assert!(state.refused.is_empty(), "{state:?}");
+        assert_eq!(w.get("a.txt").await.unwrap(), LINES);
+    });
+}
+
+#[test]
+fn a_text_that_is_forgotten_goes_from_the_copies_and_the_lines_of_an_undo() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "one\n").await;
+        w.call("s1", 1, "a.txt", Some("one\nabc-marker\n")).await;
+        let op = w.undo("a.txt", false).await.0.unwrap();
+        let text = || hulda::Secret::new("abc-marker".to_owned());
+        let had = crate::streams::forget::in_copies(&w.ops, text(), false)
+            .await
+            .unwrap();
+        assert_eq!(had, [w.root().join("a.txt")]);
+        crate::streams::forget::in_copies(&w.ops, text(), true)
+            .await
+            .unwrap();
+        let left = crate::streams::forget::in_copies(&w.ops, text(), false)
+            .await
+            .unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        assert!(
+            show::kept_texts(&w.ops, None)
+                .await
+                .unwrap()
+                .texts
+                .is_empty()
+        );
+        let back = act::take_back(&w.ops, &w.deny, op, &[]).await.unwrap();
+        assert_eq!(back.refused[0].refused, NoUndo::NotKept, "{back:?}");
     });
 }
 

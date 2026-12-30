@@ -27,3 +27,9 @@
 {"do": "poll", "conn": "c", "json": {"id": 904, "method": "undo/state", "params": {"operation": "$back"}}, "expect": {"id": 904, "result": {"operation": "$back", "takes_back": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}
 {"do": "poll", "conn": "c", "json": {"id": 903, "method": "review/files", "params": {"session": "$sid", "all": true}}, "expect": {"id": 903, "result": {"files": [{"path": "b.txt", "kind": "new", "open": 1, "undone": 0}]}}, "within_ms": 30000, "every_ms": 200}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/work/b.txt)\" = one"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "history/forget-text", "params": {"text": "one"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"copies": {"$contains": ["$ROOT/work/b.txt"]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "history/forget-text", "params": {"text": "one", "delete": true, "copies": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"clean": true}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "history/forget-text", "params": {"text": "one"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": {"copies": []}}, "within_ms": 30000}

@@ -55,6 +55,8 @@ fn row(a: Action, p: Preset) -> [Cell; 3] {
         (SpendOver, _) => [ASK, NEVER, ASK],
         (CodeRead, _) => [ALLOW, ALLOW, ASK],
         (CodeEdit, _) | (Commit, _) => [ALLOW, ALLOW, NEVER],
+        // a chat asks before it runs a command; a manager's and a worker's cell follows `code.edit` (`effective`)
+        (CommandRun, _) => [ALLOW, ALLOW, ASK],
         (MergeIntegration, Cautious) => [ASK, NEVER, NEVER],
         (MergeIntegration, _) => [ALLOW, NEVER, NEVER],
         (PushCi, Cautious) => [ASK, NEVER, NEVER],

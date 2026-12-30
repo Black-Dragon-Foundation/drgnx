@@ -481,7 +481,7 @@ impl<'a> Pass<'a> {
             | Kind::Minimap { .. }
             | Kind::Spacer => self.leaf(b2, b, c),
             Kind::Track(Axis::Row) if n.mods.strip => self.strip(b2, b, c),
-            Kind::Track(Axis::Row) if n.mods.middle => self.middle(b2, b, c),
+            Kind::Track(Axis::Row) if n.mods.free_room => self.free_room(b2, b, c),
             Kind::Track(Axis::Row) if n.mods.flow.is_some() => self.flow(b2, b, c),
             Kind::Track(Axis::Row) => self.row(b2, b, c),
             Kind::Branch { .. }
@@ -860,10 +860,10 @@ impl<'a> Pass<'a> {
         )
     }
 
-    /// A row whose second block, a field, stands in its middle: the first block is its name, the others stand at its end
-    /// ([`super::middle`] says what gives way in a narrow one). With no width of its own, or with less than two blocks, it
-    /// is a row as any other.
-    fn middle(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
+    /// A row whose first block is its name and whose second stands beside it: the others stand at its end, and the room
+    /// between is free ([`super::free_room`] says what gives way in a narrow one). With no width of its own, or with less
+    /// than two blocks, it is a row as any other.
+    fn free_room(&mut self, b2: &saman::Blocking, b: BlockId, outer: Cons) -> Out {
         let p = pad_of(self.tree, b);
         let c = inner(outer, p);
         let gap = pad_gap(self.tree, b).map_or(0.0, |g| g.0);
@@ -878,12 +878,12 @@ impl<'a> Pass<'a> {
             _ => None,
         };
         let mut size = vec![(0.0f32, 0.0f32); kids.len()];
-        for i in (0..kids.len()).filter(|i| *i != 1) {
+        for (i, k) in kids.iter().enumerate() {
             let w = match sizings[i].width {
                 Some(Size::Fixed(l)) => Some(l.0),
                 _ => None,
             };
-            size[i] = self.lay(b2, kids[i], Cons { w, h: high(i) });
+            size[i] = self.lay(b2, *k, Cons { w, h: high(i) });
         }
         let end = wide - p.right;
         // where the parts at the end begin, less a gap: an empty one takes no room
@@ -892,21 +892,21 @@ impl<'a> Pass<'a> {
             let there = there.filter(|i| all || sizings[*i].drop.is_none());
             end - there.map(|i| size[i].0 + gap).sum::<f32>()
         };
-        let fit = super::middle::fit(super::middle::Measured {
-            width: wide,
+        let fit = super::free_room::fit(super::free_room::Measured {
             left: p.left,
             name: size[0].0,
+            beside: size[1].0,
             gap,
             all: before(true),
             least: before(false),
         });
         let mut x = before(fit.all) + gap;
+        // in a window with no room at all it lies over the name, not over the parts at the end
+        let beside = (p.left + fit.name + gap).min(x - gap - size[1].0);
         if fit.name < size[0].0 {
             let w = Some(fit.name);
             size[0] = self.lay(b2, kids[0], Cons { w, h: high(0) });
         }
-        let w = Some(fit.field);
-        size[1] = self.lay(b2, kids[1], Cons { w, h: high(1) });
         let tall = size.iter().map(|s| s.1).fold(0.0f32, f32::max);
         let room = c.h.unwrap_or(tall);
         let mut out = Vec::with_capacity(kids.len());
@@ -915,7 +915,7 @@ impl<'a> Pass<'a> {
             let gone = size[i] == (0.0, 0.0) || (i > 1 && !fit.all && sizings[i].drop.is_some());
             let at = match i {
                 0 => Some((p.left, y)),
-                1 => Some((fit.x, y)),
+                1 => Some((beside, y)),
                 _ if gone => None,
                 _ => {
                     let at = x;

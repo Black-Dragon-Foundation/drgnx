@@ -698,14 +698,17 @@ fn kimi_tools(kind: &str) -> &'static [&'static str] {
 
 /// Kimi Code's config: manual mode, no plan mode at start (`default_plan_mode` would enter it,
 /// `packages/agent-core-v2/src/features/plan/configSection.ts:5-13`), and a user ask rule (which beats its default
-/// approval of reads) for each tool of KINDS.
+/// approvals) for its edit tools and for each tool of KINDS. The edit tools always ask: in manual mode Kimi Code
+/// approves `Write` and `Edit` in a git work tree by itself (`git-cwd-write-approve`), and a write that does not ask
+/// skips the matrix and has no record.
 fn kimi_config(kinds: &[&str], record: Option<&Path>) -> Vec<u8> {
     let mut t = String::from(
         "# drgnx: the hub's config for this session's Kimi Code (read-only inside its sandbox).\n\
          default_permission_mode = \"manual\"\n\
          default_plan_mode = false\n",
     );
-    for tool in kinds.iter().flat_map(|k| kimi_tools(k)) {
+    let others = kinds.iter().copied().filter(|k| *k != "edit");
+    for tool in std::iter::once("edit").chain(others).flat_map(kimi_tools) {
         t.push_str(&format!(
             "\n[[permission.rules]]\ntool = \"{tool}\"\ndecision = \"ask\"\nscope = \"user\"\n"
         ));

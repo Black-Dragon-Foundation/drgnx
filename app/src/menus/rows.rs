@@ -540,6 +540,18 @@ fn agent_rows(acts: &[(&'static str, &'static str)], working: bool) -> Vec<Row> 
     rows.collect()
 }
 
+/// Whether the row of ROWS that runs what SAW runs says something else now: it would not do what the user read.
+pub(super) fn says_another(rows: &[Row], saw: &Row) -> bool {
+    let mut now = rows.iter().filter(|r| r.id == saw.id && r.to == saw.to);
+    now.next()
+        .is_some_and(|r| (&r.words, r.on) != (&saw.words, saw.on))
+}
+
+/// Why such a row does nothing.
+pub(super) fn other_words() -> villa::Error {
+    villa::Error::refused("It changed while the menu was open. Open the menu again.")
+}
+
 fn gone() -> villa::Error {
     villa::Error::not_found("It is not there any more.")
 }
@@ -727,6 +739,22 @@ impl App {
         let same = (!asks).then_some("No difference");
         rows.push(row("file.compare", "Compare with the disk").off(same));
         rows
+    }
+
+    /// [`App::run_here`] for a row of the card that the user read as SAW: one that says another thing now does nothing.
+    pub(crate) fn run_here_as_read(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        (id, saw): (&'static str, &str),
+        on: &Target,
+    ) -> Changed {
+        let rows = self.here_rows(os, on);
+        let now = rows.iter().find(|r| r.id == id);
+        if now.is_some_and(|r| r.words != saw) {
+            return self.command_failed_in(os, id, &other_words());
+        }
+        self.run_here(b, os, id, on)
     }
 
     /// The command ID of the card runs on ON in window OS.

@@ -1,6 +1,6 @@
 # The reviewer's prompt
 
-The controller gives this text to a fresh reviewer, with: the task's id (or, for a final review, the plan and the branch),
+The controller gives this text to a reviewer that did not write the code, with: the task's id (or, for a final review, the plan and the branch),
 the worktree, the base and the head. Nothing else goes with it: not the controller's history, not the implementer's
 report, not a list of things to leave out.
 

@@ -1,0 +1,92 @@
+{"scenario": "always/a-grant-answers-and-each-step-keeps-its-record", "requires": ["v1", "test-hooks"], "doc": "Allow in this chat is the hub's grant. The mock Claude, like the real one, would ask no more after allow_always (acceptEdits, with no report), so the hub gives it allow_once. A second file change in the folder then comes to the hub, is allowed by the grant with a line in the conversation, has its record and can be undone. A change outside the folder asks. The grant holds after a restart of the hub; a matrix 'never' wins over it; a revoke asks again at once; the end of the chat takes it away."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init && mkdir src && ln -s $ROOT/state out"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"ask\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write b.txt one\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:first", "title": "Write b.txt"}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$first", "option": "allow_always"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "file", "path": "$ROOT/work/b.txt", "contains": "one", "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 902, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write c.txt two\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "file", "path": "$ROOT/work/c.txt", "contains": "two", "within_ms": 15000}
+{"do": "poll", "conn": "c", "label": "the step says that the grant allowed it, and the agent got allow_once", "json": {"id": 903, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 903, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "answered", "title": "Write c.txt", "answer": "allowed once", "by": "chat"}]}}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 904, "method": "review/files", "params": {"session": "$sid", "all": true}}, "expect": {"id": 904, "result": {"files": [{"path": "b.txt"}, {"path": "c.txt"}]}}, "within_ms": 30000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "review/file", "params": {"session": "$sid", "path": "c.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"path": "c.txt", "hash": "$capture:hash"}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "undo/start", "params": {"session": "$sid", "choice": {"kind": "session"}, "files": [{"path": "c.txt", "hash": "$hash", "parts": [{"start": 0, "end": 1}]}], "also": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"operation": "$capture:op", "refused": [], "ask": []}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 905, "method": "undo/state", "params": {"operation": "$op"}}, "expect": {"id": 905, "result": {"operation": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/work/c.txt"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write ../out.txt out"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "poll", "conn": "c", "label": "a change outside the folder asks", "json": {"id": 906, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 906, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:outside", "title": "Write ../out.txt"}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/permission", "params": {"id": "$sid", "request": "$outside", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 907, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 907, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 20, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write Makefile all:"}}}
+{"do": "expect", "conn": "c", "json": {"id": 20, "result": true}}
+{"do": "poll", "conn": "c", "label": "a file that starts programs asks, with no chat choice", "json": {"id": 920, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 920, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:make", "title": "Write Makefile", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 21, "method": "agents/permission", "params": {"id": "$sid", "request": "$make", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 21, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 921, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 921, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 22, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write .git/hooks/x y"}}}
+{"do": "expect", "conn": "c", "json": {"id": 22, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 922, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 922, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:hook", "title": "Write .git/hooks/x", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 23, "method": "agents/permission", "params": {"id": "$sid", "request": "$hook", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 23, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 923, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 923, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 24, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write out/y.txt z"}}}
+{"do": "expect", "conn": "c", "json": {"id": 24, "result": true}}
+{"do": "poll", "conn": "c", "label": "a link that leads out of the folder asks", "json": {"id": 924, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 924, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:link", "title": "Write out/y.txt", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 25, "method": "agents/permission", "params": {"id": "$sid", "request": "$link", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 25, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 925, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 925, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 26, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write src/b.rs other"}}}
+{"do": "expect", "conn": "c", "json": {"id": 26, "result": true}}
+{"do": "file", "path": "$ROOT/work/src/b.rs", "contains": "other", "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 926, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 926, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "poll", "conn": "c2", "json": {"id": 910, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 910, "result": {"session": {"status": "idle"}}}, "within_ms": 20000}
+{"do": "send", "conn": "c2", "json": {"id": 9, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write d.txt three"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 9, "result": true}}
+{"do": "file", "path": "$ROOT/work/d.txt", "contains": "three", "within_ms": 20000}
+{"do": "poll", "conn": "c2", "json": {"id": 911, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 911, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "confirm": true, "conn": "c2", "json": {"id": 10, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "code.edit", "column": {"role": "worker"}, "verdict": "never"}]}}]}}}
+{"do": "expect", "conn": "c2", "json": {"id": 10, "result": {"applied": 1}}}
+{"do": "send", "conn": "c2", "json": {"id": 11, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write e.txt no"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 11, "result": true}}
+{"do": "poll", "conn": "c2", "label": "never wins over the grant", "json": {"id": 912, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 912, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "agent", "text": "permission: reject_once"}]}}}, "within_ms": 15000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/work/e.txt"], "expect_code": 0}
+{"do": "send", "confirm": true, "conn": "c2", "json": {"id": 12, "method": "config/settings", "params": {"overrides": [{"name": "agents.matrix", "source": "row", "value": {"cells": [{"action": "code.edit", "column": {"role": "worker"}, "verdict": "ask"}]}}]}}}
+{"do": "expect", "conn": "c2", "json": {"id": 12, "result": {"applied": 1}}}
+{"do": "send", "conn": "c2", "json": {"id": 13, "method": "agents/grants", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 13, "result": {"grants": [{"id": "$capture:grant", "tool": "edit", "revoked": false}]}}}
+{"do": "send", "conn": "c2", "json": {"id": 14, "method": "agents/grants/revoke", "params": {"id": "$sid", "grant": "$grant"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 14, "result": {"agent_rule": "cleared", "restart": false}}}
+{"do": "send", "conn": "c2", "json": {"id": 15, "method": "agents/send", "params": {"id": "$sid", "text": "ask:write f.txt again"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 15, "result": true}}
+{"do": "poll", "conn": "c2", "label": "a revoke asks again with no restart", "json": {"id": 913, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 913, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:again", "title": "Write f.txt"}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c2", "json": {"id": 16, "method": "agents/permission", "params": {"id": "$sid", "request": "$again", "option": "allow_always"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 16, "result": true}}
+{"do": "file", "path": "$ROOT/work/f.txt", "contains": "again", "within_ms": 15000}
+{"do": "poll", "conn": "c2", "json": {"id": 914, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 914, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c2", "json": {"id": 30, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"edit\", \"title\": \"Edit loose\", \"rawInput\": {\"file_path\": \"$ROOT/work/loose.txt\"}}"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 30, "result": true}}
+{"do": "sql_expect", "path": "$STATE/hub/operations/operations.db", "sql": "select count(*) from op where state = 'open'", "rows": [[1]], "within_ms": 15000}
+{"do": "poll", "conn": "c2", "json": {"id": 930, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 930, "result": {"session": {"status": "idle"}}}, "within_ms": 15000}
+{"do": "send", "conn": "c2", "json": {"id": 17, "method": "agents/stop", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 17, "result": true}}
+{"do": "sql_expect", "path": "$STATE/hub/operations/operations.db", "sql": "select count(*) from op where state = 'open'", "rows": [[0]], "within_ms": 15000}
+{"do": "poll", "conn": "c2", "json": {"id": 915, "method": "agents/grants", "params": {"id": "$sid"}}, "expect": {"id": 915, "error": "$any"}, "within_ms": 15000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from entity where kind = 'always' and retired_tx is null", "rows": [[0]]}

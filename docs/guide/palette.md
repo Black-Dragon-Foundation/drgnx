@@ -1,11 +1,12 @@
 # The search field: files, commands and the menus
 
-The search field in the title row opens one card for files and commands. It has all commands in groups: File, Edit,
-Selection, View, Go, Agents, Window and Help. Type a part of a name to find a file or a command.
+The search icon in the title row, beside the project's name, opens one card for files and commands. The card has the
+search field, and all commands in groups: File, Edit, Selection, View, Go, Agents, Window and Help. Type a
+part of a name to find a file or a command.
 
 | Key | What it does |
 |---|---|
-| `Ctrl+P`, a click on the search field | opens the card with the recent files (`palette.quick-open`) |
+| `Ctrl+P`, a click on the search icon | opens the card with the recent files (`palette.quick-open`) |
 | `Ctrl+Shift+P`, `F1` | opens it for commands only, on those of the thing that has the keys (`palette.open`) |
 | `F10` | opens it on the group File (`palette.file-menu`) |
 | `Up`, `Down` | moves the mark; the keys stay in the field |

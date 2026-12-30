@@ -297,7 +297,9 @@ fn a_text_with_a_secret_inside_is_kept_nowhere() {
         let rt = pool();
         let (mut stub, mut app, file) = in_file(b, &rt, dir, SECRET);
         stub.answer(ASKS, says("normal"));
-        let gone = json!({ "files": [], "commits": [], "snapshots": [], "clean": true });
+        let gone = json!({
+            "files": [], "commits": [], "snapshots": [], "copies": [], "clean": true,
+        });
         stub.answer("history/forget-text", gone);
         // first only the file's text has it, then only the user's
         for (typed, theirs) in [("mine", "clean"), (SECRET, "other")] {

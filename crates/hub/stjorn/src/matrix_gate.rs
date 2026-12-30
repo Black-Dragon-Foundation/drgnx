@@ -720,6 +720,8 @@ impl MatrixGate {
         now: f64,
     ) -> Result<(), Widening> {
         let parent = self.effective_for(conn, manager, manager_ctx, now);
+        let mut asked = asked;
+        norn::matrix::commands_with_edits(&mut asked, Some(&parent));
         let granted = narrow(&parent, &asked)?;
         let d = Delegation {
             cells: granted,

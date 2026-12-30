@@ -194,7 +194,7 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
         ),
         Dialog::Raise { yes, .. } => (
             "Raise the budget?".to_owned(),
-            "Keep it",
+            "Do not raise it",
             yes.clone(),
             "agent.raise-yes",
         ),

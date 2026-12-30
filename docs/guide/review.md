@@ -47,7 +47,7 @@ After a restart the review shows the same file at the same place.
 
 - You or another agent changed the same lines later. You see three texts: from before the agent, from the agent, and the one
   in the file now. "Undo both…" says whose text goes.
-- Two agents worked at the same time, so the change can be the other one's. Or you saved the file, or another program changed
+- Two agents worked at the same time, so the change may be the other one's. Or you saved the file, or another program changed
   it, while the agent worked.
 - The text that goes looks like a password or key. drgnx does not keep such a text, so you cannot take this undo back. The
   change says "cannot be taken back" before you press "Undo…".
@@ -56,12 +56,17 @@ The question starts on "Cancel". Another text that goes is kept in Kept texts.
 
 When the file changes while you look at it, your click or key changes nothing, and you see the new text.
 
+While a step of an agent runs, drgnx records no change in the folder until the step ends. A file that has newer text in
+that time, for example your save, says "a step runs": the review shows no parts of it, and no undo and no take-back
+writes it. Both work when the step ends. The other files are not held.
+
 Also in the list:
 
 - "You deleted this file later": the review shows the file only with "All", and no undo brings it back. History does.
 - "N more files changed in this time, and drgnx does not know by whom": these files changed while the agent worked,
-  and no step of it names them. An agent that writes without asking first leaves no record, and neither does a program
-  of your own. drgnx does not see such changes in files that git ignores.
+  and no step of it names them. drgnx has no record of a command that goes on to run after its step ended, of an agent
+  that you started in your own terminal, or of your other programs. drgnx does not see such changes in files that git
+  ignores.
 
 Over a change, "You changed this file later" says that you changed other lines of the file. An undo leaves them.
 

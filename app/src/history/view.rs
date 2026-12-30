@@ -23,7 +23,7 @@ use vefr::{Anchor, Rope};
 
 use super::act::Ready;
 use super::job::{
-    Done, HubKind, HubMark, HubMarks, Item, Job, Look, RowId, Sign, Taken, Text, Want,
+    Done, HubKind, HubMark, HubMarks, Item, Job, Look, RowId, Sign, Taken, Text, Want, judged,
 };
 use super::page::{self, Core, HistoryRow, Page};
 use super::source::Held;
@@ -895,6 +895,7 @@ impl App {
         let taken = v.file.as_ref().and_then(|p| self.past.taken.get(p));
         let job = Job {
             want,
+            private: BTreeSet::new(),
             rope,
             source,
             taken: taken.cloned().unwrap_or_default(),
@@ -904,8 +905,8 @@ impl App {
         };
         let before = v.done.clone();
         let back = self.back_here();
-        let started = saman::spawn_thread("app:history", move |b| {
-            let got = job.run(b).map(|done| {
+        let work = move |b: &saman::Blocking, job: Job| {
+            job.run(b).map(|done| {
                 // with no row it is the text of the file that was asked
                 let path_of = |d: &Done| match (&d.look.key, &d.want.text) {
                     (Some(k), _) => Some(k.path.clone()),
@@ -923,11 +924,34 @@ impl App {
                     Box::new(made(number, path.as_deref(), &done.look.picture.text))
                 });
                 (done, doc)
-            });
-            back.run(move |app| app.looked_back(tab, number, got));
-        });
+            })
+        };
+        let link = self.link.clone().filter(|l| l.connection().is_some());
+        let started = match link.filter(|_| matches!(job.want.text, Text::Project { .. })) {
+            // the list of a project leaves out what is private now, which only the hub knows
+            Some(link) => {
+                let pool = link.pool().clone();
+                pool.spawn("app:history-private", async move {
+                    let got = async {
+                        let job = judged(&link, job).await?;
+                        saman::blocking::FS
+                            .run("app:history", move |b| work(b, job))
+                            .await?
+                    };
+                    let got = got.await;
+                    back.run(move |app| app.looked_back(tab, number, got));
+                })
+                .detach("a list of a project ends with its job");
+                Ok(())
+            }
+            None => saman::spawn_thread("app:history", move |b| {
+                let got = work(b, job);
+                back.run(move |app| app.looked_back(tab, number, got));
+            })
+            .map(drop),
+        };
         match started {
-            Ok(_) => v.running = Some(number),
+            Ok(()) => v.running = Some(number),
             Err(e) => {
                 tracing::error!("a history has no thread: {e}");
                 v.error = Some(e.to_string());

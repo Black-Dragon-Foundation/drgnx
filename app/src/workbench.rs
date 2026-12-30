@@ -121,7 +121,7 @@ bod::command! {
     doc: "Close this window. The last window closed ends the editor.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
-    group: bod::Group::at(bod::Menu::Window, 2, 1).short("Close"),
+    group: bod::Group::at(bod::Menu::Window, 2, 1).short("Close the window"),
     handler: |_cx, _args| Ok(json!({ "window": "close" })),
 }
 
@@ -438,6 +438,13 @@ impl App {
         snap.read().active_tab(w)
     }
 
+    /// Whether something that comes by itself, a question with an answer of the hub, may take the keys of window OS: they
+    /// are in the part that asks, as HERE says, or they are nowhere. Every such question asks this first.
+    pub(crate) fn keys_free(&self, os: u64, here: bool) -> bool {
+        let docs = self.docs.docs();
+        here || (docs.focused(os).is_none() && docs.wanted_view(os).is_none())
+    }
+
     /// A command says where window OS's keys go: the text of tab TAB (when it is built). With no tab the window has no
     /// focus, and an `autofocus` block (the start page's) takes it. No other window changes.
     pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
@@ -719,7 +726,6 @@ impl App {
                 listing: self.projects.at == Some(os),
                 searching: self.palette.at == Some(os),
                 maximised: self.windows.get(&os).is_some_and(Win::maximised),
-                quick_open_key: self.chord_of("palette.quick-open"),
             },
             status: StatusBar {
                 branch: on.branch.unwrap_or_default(),
@@ -908,7 +914,13 @@ impl App {
                     let done = self.copy_notice_path(os, Some(notice));
                     return done.unwrap_or_else(|e| self.command_failed(&action, &e));
                 }
-                if matches!(action.as_str(), "agent.copy-setup" | "agent.copy-draft") {
+                let lost = self.lost_of(tidindi::NoticeId(notice));
+                if action == "agent.copy-draft"
+                    && let Some(session) = &lost
+                {
+                    return self.copy_lost(os, session);
+                }
+                if action == "agent.copy-setup" {
                     return self.agents_press(os, &action, None);
                 }
                 if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {
@@ -916,6 +928,9 @@ impl App {
                     return Changed::Nothing;
                 }
                 self.undo_notice_gone(tidindi::NoticeId(notice));
+                if let Some(session) = lost {
+                    self.drop_lost(&session);
+                }
                 let done = match action.as_str() {
                     "file.open-unsaved" => self.open_unsaved(os),
                     "file.open-changed" => self.open_changed(os),
@@ -923,6 +938,10 @@ impl App {
                     "places.forget-now" => Ok(self.forget_places(&action)),
                     "agent.next-needs-you" => self.agents_command(os, &action, None),
                     a if a.starts_with(crate::review::SHOW) => Ok(self.show_undo(os, a)),
+                    a if a.starts_with(crate::agents::SHOW_AGENT) => {
+                        let session = &a[crate::agents::SHOW_AGENT.len()..];
+                        self.show_agent(os, session).map(|()| self.all_dirty())
+                    }
                     "window.close" => Ok(self.shell_act(os, WindowAct::Close)),
                     a => match a.strip_prefix(OPEN_PROJECT) {
                         Some(root) => {

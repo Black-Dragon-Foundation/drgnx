@@ -80,6 +80,11 @@ session's call ran at that time), `during` (calls overlapped), `no-state` (no tr
 
 A rename is a path that went and a path that came in one operation, with the same bytes or half of the lines.
 
+Before an undo or a take-back writes a file, `intent` has what it is about to write. The entry of the list goes in the
+same transaction that drops the row. A hub that ended between the two finds the row at its start, and before it reads the
+checkout: a file that has the bytes of the row gets its entry, so it has its take-back. No write is made while the list
+does not have the bytes that are on the disk (`step-runs` while a call is open).
+
 ## What a step did not do
 
 The editor's journals say what was saved (`Saving` records), and the hub notes each commit of an overlay and each
@@ -103,9 +108,15 @@ are from outside.
 
 ## A write with no record
 
-The hub records a call when the agent asks for permission first, or when its adapter runs `_drgnx/before_tool`. A
-write with neither has no record: an agent in a mode that does not ask (accept edits, bypass, full access), and Codex
-for a call that needs no approval, as its managed hook runs the hooks and records nothing.
+The hub records a call when the agent asks for permission first, or when its adapter runs `_drgnx/before_tool`. The
+lock of a session that drgnx starts keeps the agent in a mode that asks: a switch to accept edits, bypass or full
+access is refused, and one that the agent reports ends the session. A write still has no record in these cases:
+
+- A command that runs on after its call ended (a background command, or a server that a command started).
+- Antigravity CLI and DeepSeek Harness: their locks are not proven, so nothing shows that each write asks.
+- An agent in a terminal that drgnx did not start, and any other program.
+
+Kimi Code approves `Write` and `Edit` in a git work tree by itself, so its config always has an ask rule for both.
 
 The hub still sees that such a file changed: the next state of the folder differs from the last one, and it writes an
 `outside` operation. `ReviewFiles.unnamed` counts these files for a session: those between its first and its last

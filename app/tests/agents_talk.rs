@@ -97,6 +97,7 @@ fn a_conversation_opens_over_the_list_and_goes_back(b) {
     t.says("I read the gateway first.");
     assert!(says(&t.app, 1, "repair the retry"));
     assert!(!says(&t.app, 1, "1 running"), "the list is not there");
+    field(&mut t, "a");
     typed(&mut t, 1, "one");
     t.key(shift(Named::Enter));
     typed(&mut t, 1, "two");
@@ -252,6 +253,57 @@ fn a_deleted_conversation_does_not_leave_a_draft_without_an_owner(b) {
     common::click(&mut t.app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
     let clip = common::clipboard().map(|(text, _)| text);
     assert_eq!(clip.as_deref(), Some("do not lose this"));
+    t
+}
+
+// Proves: two conversations that end at once leave two notices, and each button copies the message of its own.
+fn two_messages_to_conversations_that_end_at_once_are_both_kept(b) {
+    let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &json!({}))];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.says("2 running");
+    open(&mut t, 1);
+    typed(&mut t, 1, "for the first");
+    t.press(1, "agent.back");
+    t.click(1, "Codex");
+    t.press(1, "agent.open");
+    field(&mut t, "c");
+    typed(&mut t, 1, "for the second");
+    t.goes("a", &[]);
+    t.goes("c", &[]);
+    let buttons = |app: &mut App| {
+        let boxes = app.notice_boxes(1).into_iter();
+        boxes.filter(|x| x.text == "Copy the text").map(|x| x.rect).collect::<Vec<_>>()
+    };
+    t.until("both notices", |app| buttons(app).len() == 2);
+    t.turn();
+    let mut copied = Vec::new();
+    for r in buttons(&mut t.app) {
+        common::click(&mut t.app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
+        copied.extend(common::clipboard().map(|(text, _)| text));
+    }
+    copied.sort();
+    assert_eq!(copied, ["for the first", "for the second"]);
+    t
+}
+
+// Proves: "Delete a text" finds a message that is not sent, and takes it out of its journal and its field.
+fn delete_a_text_finds_a_message_that_is_not_sent(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    let none = json!({"files": [], "commits": [], "snapshots": [], "copies": [], "clean": true});
+    t.stub.answer("history/forget-text", none);
+    t.says("1 running");
+    open(&mut t, 1);
+    typed(&mut t, 1, "the-word-of-the-day");
+    t.key(shift(Named::Home));
+    t.app.run_id(b, 1, "history.forget-text", Value::Null);
+    let message = |app: &App| {
+        let rows = app.forget_rows(1).filter(|(rests, _)| *rests);
+        rows.map(|(_, rows)| rows.iter().any(|r| r.contains("A message to an agent")))
+    };
+    t.until("the row of the message", |app| message(app) == Some(true));
+    crate::cursor::keys(&mut t.app, b, &["space", "ctrl+enter"]);
+    t.until("no row of the message", |app| message(app) == Some(false));
+    assert_eq!(t.app.agents_draft("a").unwrap_or_default(), "");
     t
 }
 

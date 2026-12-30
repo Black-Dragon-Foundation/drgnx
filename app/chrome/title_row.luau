@@ -1,8 +1,8 @@
 -- The title row: the approved look's `.titlebar`. 38 px high, 8 px of room at each end, 10 px between the parts: the
--- project's name, a button that opens the list of projects; the search field in the middle (440 px); then the needs-you
--- and agents chips and the window's buttons. The window moves with what is free of it (`app/src/window_frame.rs`), so
--- `middle` keeps 60 px free in one piece and says what gives way in a narrow window; `drop` marks the part that may go.
--- The tags `title`, `title-name` and `title-field` say what a press there does.
+-- project's name, a button that opens the list of projects; the search icon, which opens the card of files and commands;
+-- then, at the end, the needs-you and agents chips and the window's buttons. The window moves with what is free of it
+-- (`app/src/window_frame.rs`), so `free_room` keeps 60 px free in one piece and says what gives way in a narrow window;
+-- `drop` marks the part that may go. The tags `title`, `title-name` and `title-search` say what a press there does.
 local ui = require "drgnx.ui"
 
 local function chip(ui, opts, body)
@@ -30,36 +30,23 @@ local function name(ui, t)
   end)
 end
 
--- The field holds what its width has room for: from 260 px all its words, from 160 its key, from 88 a word, else its icon.
-local function search(ui, t, ring)
-  ui.row({ height = 26, center = true, fill = "panel", ring = ring, round = "r-btn", tag = "title-field",
-           role = "button", label = "Search files and commands", press = "palette.quick-open" }, function(ui)
-    ui.room({ 88, 160, 260 }, function(ui, room)
-      ui.switch(function() return room.wide end, function(ui, reached)
-        local wide = tonumber(reached)
-        ui.row({ width = "fill", center = true, gap = 8, pad = { x = wide > 0 and 10 or 6 } }, function(ui)
-          ui.icon("search", { colour = "subtle", width = 14 })
-          if wide == 0 then return end
-          ui.text(wide > 2 and "Search files and commands" or "Search", { colour = "subtle", cut = true })
-          if wide > 1 then
-            ui.spacer()
-            ui.when(function() return t.quick_open_key ~= "" end, function(ui)
-              ui.keycap(function() return t.quick_open_key end)
-            end)
-          end
-        end)
-      end)
-    end, { width = "fill" })
+-- The icon has a ground only under the pointer and while its card is open, as the name has.
+local function search(ui, open)
+  ui.row({ width = 26, height = 26, center = true, pad = { x = 6 }, round = "r-btn", tag = "title-search",
+           role = "button", label = "Search files and commands", press = "palette.quick-open",
+           fill = open and "control" or nil, ring = open and "current" or nil, colour = open and "border-strong" or nil },
+         function(ui)
+    ui.icon("search", { colour = "muted", width = 14 })
   end)
 end
 
 ui.present("TitleRow", function(ui, t)
-  ui.row({ height = 38, middle = true, gap = 10, pad = { x = 8 }, role = "toolbar", label = "Title row",
+  ui.row({ height = 38, free_room = true, gap = 10, pad = { x = 8 }, role = "toolbar", label = "Title row",
            tag = "title" }, function(ui)
     ui.switch(function() return t.project .. "\n" .. t.window .. (t.listing and "\nopen" or "") end, function(ui)
       name(ui, t)
     end)
-    ui.switch(function() return t.searching and "focus" or "border" end, function(ui, ring) search(ui, t, ring) end)
+    ui.switch(function() return t.searching and "open" or "" end, function(ui, open) search(ui, open ~= "") end)
     ui.when(function() return t.needs_you > 0 end, function(ui)
       chip(ui, { fill = "attention-tint", colour = "attention", round = "r-card", role = "status" }, function(ui)
         ui.text(function() return "● " .. t.needs_you .. (t.needs_you == 1 and " needs you" or " need you") end,

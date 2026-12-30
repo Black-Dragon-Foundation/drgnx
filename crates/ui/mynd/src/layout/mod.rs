@@ -4,8 +4,8 @@
 //! (an item's key and its offset, never a pixel), with summed heights for the rows not built.
 
 pub mod bar;
+mod free_room;
 mod heights;
-mod middle;
 pub(crate) mod pass;
 pub mod text;
 

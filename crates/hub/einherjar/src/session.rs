@@ -130,6 +130,8 @@ pub use stofn::errors::{internal, invalid_at as invalid};
 /// A permission request the agent waits on.
 struct Pending {
     request: u64,
+    /// The request as a grant reads it, its raw input included (the public copy has none).
+    asked: crate::grants::Step,
     /// The matrix card the request waits on: its id is the request's (the user answers the card).
     card: Option<i64>,
     public: Permission,
@@ -138,6 +140,8 @@ struct Pending {
     /// A card that pairs the chat: a yes turns pair mode on and the request itself is refused (the change is made
     /// again through the pair door).
     pair: bool,
+    /// It offers no "Allow in this chat", and an answer records no grant.
+    once: bool,
 }
 
 impl Pending {
@@ -2044,19 +2048,7 @@ impl Session {
         else {
             return SeamHooks::Today;
         };
-        self.gate.refresh_from(&self.settings);
-        let ctx = ActionCtx {
-            facts: facts.clone(),
-            ..ActionCtx::of_session(&self.scopes, &self.id)
-        };
-        let (g, who, at) = (self.gate.clone(), self.who(), now());
-        // a store that fails asks the user, as `decide` does
-        let verdict = self
-            .writer
-            .db
-            .read(move |c| Ok(g.dry(c, &who, action, &ctx, at).verdict))
-            .await
-            .unwrap_or(runstav::methods::matrix::Verdict::Ask);
+        let verdict = self.dry_verdict(action, facts).await;
         if verdict == runstav::methods::matrix::Verdict::Never {
             return SeamHooks::Answer(pick_reject(options));
         }
@@ -2075,6 +2067,26 @@ impl Session {
             }
             _ => SeamHooks::Decide,
         }
+    }
+
+    /// What the matrix says of ACTION with FACTS for this session, with no card.
+    async fn dry_verdict(
+        &self,
+        action: Action,
+        facts: &runstav::methods::matrix::Facts,
+    ) -> runstav::methods::matrix::Verdict {
+        self.gate.refresh_from(&self.settings);
+        let ctx = ActionCtx {
+            facts: facts.clone(),
+            ..ActionCtx::of_session(&self.scopes, &self.id)
+        };
+        let (g, who, at) = (self.gate.clone(), self.who(), now());
+        // a store that fails asks the user, as `decide` does
+        self.writer
+            .db
+            .read(move |c| Ok(g.dry(c, &who, action, &ctx, at).verdict))
+            .await
+            .unwrap_or(runstav::methods::matrix::Verdict::Ask)
     }
 
     /// First call for decision-log version V: true (the gate tells the agent once per version).

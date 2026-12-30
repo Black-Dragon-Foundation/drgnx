@@ -31,7 +31,9 @@ With more than 10 agents (setting `agents.panel.group-after`) the list has group
 another heading, or press `Enter` on it, to open or close the group.
 
 When an agent of another project needs you, a line at the foot names the project, and says how many more projects have
-such an agent. "Show" opens the one that it names. When no window shows the panel, a notice says that an agent needs you.
+such an agent. "Show" opens the one that it names and selects the first of them that needs you. Its question takes the
+keys only when you did not put them somewhere else in the meantime. Cancel the open, or open another project, and no
+agent is selected. When no window shows the panel, a notice says that an agent needs you.
 
 ## Start an agent
 
@@ -71,12 +73,50 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 "All lines shown".
 
 - **Allow once** allows it this time. `Ctrl Enter` does the same.
-- **Allow in this chat** also allows the same again in this chat.
+- **Allow in this chat** also allows the same again in this chat, without a question:
+  - for a command, exactly the same command, with the same text;
+  - for a change of a file, each later change of files in the project folder of this chat;
+  - for another step, exactly the same step.
+
+  It never covers a change of these files, and their card has no **Allow in this chat**:
+  - a file under `.git` or `.drgnx`;
+  - the agents' own configuration (`.claude`, `.codex`, `.gemini`);
+  - a file that starts programs (CI and build files, `Makefile`, `build.rs`, `*.sh`, `.envrc`, `mise.toml`, the
+    cargo configuration, toolchain files);
+  - a file whose name is that of a secret;
+  - a path that leads out of the project folder, also through a link.
+
+  Your rules still apply: a step that they forbid is refused. The conversation says "Allowed in this chat" under each
+  step that was allowed this way. It ends when the chat ends.
 - **Deny** does not allow it. `Esc` does the same.
+
+A chat asks before it runs a command that is not a plain read. In the permission rules this is the row "run a command"
+(`command.run`), which you can set to never or to allow.
+
+Some commands always ask in a chat. Their card has **Allow once** and **Deny** only, also when you allowed the same
+text before, and also when you set the chat's row for commands or for pushes to allow. A change of one of the files
+above asks in the same way when you set the chat's row for file changes to allow. A manager and a worker run with nobody there, so for them
+the rules decide alone:
+
+- it sends or publishes something (`git push`, `cargo publish`), or goes to another computer (`ssh`, `curl`, `git
+  fetch`);
+- it needs administrator rights (`sudo`);
+- it installs something (`npm install`, `cargo add`, `npx`);
+- it can throw work away (`git reset --hard`, `git checkout`, `rm`, `mv`);
+- it runs a text that drgnx does not read (`bash -c`, `python -c`, a pipe into `sh`);
+- drgnx cannot read it fully: it has a variable, `$( )`, a redirect to a file or another such form, or the agent does
+  not give its text.
+
+Each part of a list of commands counts. A word such as `install` or `push` in any place is enough, so a harmless
+command can be on this list too.
 
 A question never takes the keys while you type. The two keys answer only while the card has the keys: after a click in it,
 after `F6`, or after "Go to the next agent that needs you". A key that you hold down gives one answer at most, and after an
-answer the next question does not get the keys by itself.
+answer the next question does not get the keys by itself. The same holds for a question that drgnx asks after the hub
+answered, such as "End the chat of Claude?": it takes the keys only when they are in the panel, or nowhere. Such a
+question names its agent and acts on that one. It goes when the agent ends or goes; "Raise the budget?" also goes when
+you select another agent. When you selected another agent before the hub said what runs in a chat, the chat does not
+end and a notice says so.
 
 When a question goes, a line says how: you allowed or denied it, the rules denied it, or it ended.
 

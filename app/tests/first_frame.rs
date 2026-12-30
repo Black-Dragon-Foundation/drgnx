@@ -412,7 +412,7 @@ pub(crate) mod live_frame_path {
                     n(ex, "y") + n(ex, "h") / 2,
                 );
                 assert_ne!(at(mid.0, mid.1), panel, "s{m}: no gap between the cards");
-                // the title row between the project's name and the search box, far from the cards' shadows: the gap colour
+                // the title row between the search icon and the window's buttons, far from the cards' shadows: the gap colour
                 let title_h = dark.metric(Token::TitleH).to_px(&s).0;
                 assert_eq!(
                     at(i64::from(330 * m), i64::from(title_h / 2)),

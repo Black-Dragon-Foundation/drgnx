@@ -2,6 +2,7 @@
 //! the agent that is selected in its window, and only while the panel shows there. An answer is only for the question
 //! that was on the screen when the user pressed the key or the button.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use kvardi::Lp;
@@ -20,7 +21,7 @@ use super::list;
 use super::rows::{self, Group, RowState};
 use super::start::Chooses;
 use super::view::{Open, Pick, Side, limit_of};
-use super::{AskKey, Got, Told, Undo, drafts};
+use super::{AskKey, Got, Hurry, SHOW_AGENT, Told, Undo, drafts};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -88,7 +89,7 @@ impl App {
                 if side != Some(Side::Earlier) || !self.agents_shown(os) {
                     self.open_shelf(os)?;
                 }
-                self.ask_before_all(os);
+                self.ask_before_all(os, false);
             }
             "agent.delete-yes" | "agent.delete-here" | "agent.delete-all" => {
                 let what = match (self.close_question(os), id) {
@@ -149,7 +150,8 @@ impl App {
             }
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
             "agent.copy-draft" => {
-                let words = self.team.drafts.lost.clone();
+                let lost = self.team.drafts.lost.values().map(|l| l.text.as_str());
+                let words = lost.collect::<Vec<_>>().join("\n\n");
                 return Ok(self.copied_words(os, &words));
             }
             "agent.show-more" => {
@@ -180,6 +182,18 @@ impl App {
 
     /// The commands on the selected agent.
     fn agent_act(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> villa::Result<()> {
+        // a yes is for the agent of its question, whatever is selected now
+        match id {
+            "agent.end-yes" => {
+                let Some(Open::End { session, .. }) = self.close_question(os) else {
+                    return Ok(());
+                };
+                let by_id = json!({ "id": session });
+                return self.ask_hub(os, "agent.end", "agents/kill", by_id, Undo::Nothing);
+            }
+            "agent.raise-yes" => return self.raise(os),
+            _ => {}
+        }
         let row = self.agent_of(os, arg.as_ref())?;
         let by_id = json!({ "id": row.id });
         match id {
@@ -210,16 +224,7 @@ impl App {
                 self.ask_hub(os, "agent.forget", "agents/forget", session, Undo::Nothing)
             }
             "agent.end" => self.end_agent(os, &row),
-            "agent.end-yes" => {
-                let open = self.close_question(os);
-                let Some(Open::End { session, .. }) = open else {
-                    return Ok(());
-                };
-                let by_id = json!({ "id": session });
-                self.ask_hub(os, "agent.end", "agents/kill", by_id, Undo::Nothing)
-            }
             "agent.raise-budget" => self.ask_raise(os, &row),
-            "agent.raise-yes" => self.raise(os),
             "agent.allow-once" | "agent.allow-chat" | "agent.deny" | "agent.answer" => {
                 self.answer(os, id, arg, &row)
             }
@@ -360,7 +365,7 @@ impl App {
             .collect();
         for (os, session) in here {
             self.team.expect.remove(&os);
-            let stays = self.agents_have_keys(os) || self.docs.docs().focused(os).is_none();
+            let stays = self.keys_free(os, self.agents_have_keys(os));
             if !stays || !self.agents_shown(os) {
                 continue;
             }
@@ -388,7 +393,7 @@ impl App {
     }
 
     /// The panel of window OS shows with the agent SESSION selected.
-    pub(super) fn show_agent(&mut self, os: u64, session: &str) -> villa::Result<()> {
+    pub(crate) fn show_agent(&mut self, os: u64, session: &str) -> villa::Result<()> {
         self.show_agents(os)?;
         if let Some(v) = self.team.views.get_mut(&os) {
             v.choose(Pick::Agent(session.to_owned()));
@@ -441,16 +446,61 @@ impl App {
         let Some(folder) = other else {
             return Err(invalid("No agent needs you."));
         };
-        self.team.hurry = Some(os);
-        Ok(self.open_path(os, std::path::Path::new(&folder)))
+        let out = self.open_path(os, Path::new(&folder));
+        let look = self.opens.look_of(os);
+        self.team.hurry = look.map(|look| Hurry {
+            os,
+            look,
+            root: None,
+        });
+        Ok(out)
     }
 
-    /// The rows of the project that [`App::show_other`] opened are here.
+    /// The open LOOK of window OS is answered: ROOT is the project that it opened, none when it failed. Whether a question
+    /// of that project comes, so that the keys wait for it.
+    pub(crate) fn hurry_answered(&mut self, os: u64, look: u64, root: Option<&Path>) -> bool {
+        let Some(h) = self.team.hurry.as_mut() else {
+            return false;
+        };
+        if h.os != os || h.look != look {
+            return false;
+        }
+        match root {
+            Some(root) => h.root = Some(root.to_path_buf()),
+            None => self.team.hurry = None,
+        }
+        root.is_some()
+    }
+
+    /// Window OS does not go to the agent that needs the user: the open was cancelled, or another took its place.
+    pub(crate) fn hurry_over(&mut self, os: u64) {
+        self.team.hurry.take_if(|h| h.os == os);
+    }
+
+    /// The rows of a project are here. When it is the one that [`App::show_other`] opened, the first agent of it that needs
+    /// the user is selected; its question takes the keys only when they are free for it.
     pub(super) fn agents_hurry(&mut self) {
-        if let Some(os) = self.team.hurry.take()
-            && let Err(e) = self.next_needs(os)
-        {
-            tracing::debug!("the agent that needed the user does not need them now: {e}");
+        let root = self.team.feed.as_ref().map(|f| f.root());
+        let here = |h: &mut Hurry| h.root.as_deref().is_some_and(|r| Some(r) == root);
+        let Some(Hurry { os, .. }) = self.team.hurry.take_if(here) else {
+            return;
+        };
+        self.sync_agents();
+        let feed = self.team.feed.as_ref();
+        let lines = rows::in_order(feed.into_iter().flat_map(|f| f.rows()));
+        let first = lines.iter().find(|l| l.group == Group::NeedYou);
+        let Some(next) = first.map(|l| l.row.id.clone()) else {
+            return;
+        };
+        if !self.keys_free(os, self.agents_have_keys(os)) {
+            if let Some(v) = self.team.views.get_mut(&os) {
+                v.choose(Pick::Agent(next));
+            }
+            self.sync_agents();
+        } else if let Err(e) = self.show_agent(os, &next) {
+            tracing::debug!("the agent that needed the user does not show: {e}");
+        } else {
+            self.keys_to_question(os);
         }
     }
 
@@ -482,12 +532,38 @@ impl App {
         Some(open)
     }
 
-    /// The question OPEN stands over the panel of window OS. Its safe button takes the keys.
+    /// The question OPEN stands over the panel of window OS, which the user just asked for. Its safe button takes the keys.
     pub(super) fn open_question(&mut self, os: u64, open: Open) {
         if let Some(v) = self.team.views.get_mut(&os) {
             (v.dialog, v.dirty) = (Some(open), true);
             self.docs.documents().clear_focus(os);
         }
+    }
+
+    /// [`App::open_question`] for a question that comes with an answer of the hub: it takes the keys only when they are
+    /// free for it.
+    pub(super) fn open_late_question(&mut self, os: u64, open: Open) {
+        if self.keys_free(os, self.agents_have_keys(os)) {
+            self.open_question(os, open);
+        } else if let Some(v) = self.team.views.get_mut(&os) {
+            (v.dialog, v.dirty) = (Some(open), true);
+        }
+    }
+
+    /// The chat of NAME did not end: the user was elsewhere when the hub said that something runs in it.
+    fn say_not_ended(&mut self, session: &str, name: &str) {
+        self.notices.post(Notice {
+            source: "agents".into(),
+            level: Level::Warning,
+            title: format!("The chat of {name} did not end"),
+            text: format!("The chat of {name} did not end: something still runs in it."),
+            actions: vec![Action {
+                id: format!("{SHOW_AGENT}{session}"),
+                label: "Show".to_owned(),
+            }],
+            key: Some(DedupTag(format!("agents:not-ended:{session}"))),
+            ..Notice::default()
+        });
     }
 
     /// The chat of ROW ends: at once when nothing runs in it. The hub says what does.
@@ -558,15 +634,16 @@ impl App {
         let picked = self.team.views.get(&os).and_then(|v| v.pick());
         let there = picked == Some(&Pick::Agent(session.to_owned())) && self.agents_shown(os);
         if !runs.is_empty() {
+            let (session, name) = (session.to_owned(), row.name.clone());
             if there {
-                let session = session.to_owned();
-                self.open_question(
-                    os,
-                    Open::End {
-                        session,
-                        items: runs,
-                    },
-                );
+                let open = Open::End {
+                    session,
+                    name,
+                    items: runs,
+                };
+                self.open_late_question(os, open);
+            } else {
+                self.say_not_ended(&session, &name);
             }
             return;
         }

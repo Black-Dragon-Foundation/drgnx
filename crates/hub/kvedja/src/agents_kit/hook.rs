@@ -1767,7 +1767,11 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
         _ => None,
     };
     let wt = wt_path.as_deref();
-    let read = "then Read with offset and limit at the line range it gives";
+    // never the native Read tool: the hook refuses it for these files
+    let read = format!(
+        "then {} with the line range it gives",
+        code_call(cx, "read", &args(&[("path", jstr("FILE:A-B"))], wt))
+    );
     let path = v
         .paths
         .first()
@@ -1832,8 +1836,13 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             ),
         ),
         "deny-pipe" => format!(
-            "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read it with \
-             offset and limit; for its sections use {}; to find something in it use {}.",
+            "Refused: a project file read through a pipe (cat/head/tail/git show FILE | grep/sed/awk). Read its \
+             lines with {}; for its sections use {}; to find something in it use {}.",
+            code_call(
+                cx,
+                "read",
+                &args(&[("path", jstr(&format!("{rel}:A-B")))], wt)
+            ),
             code_call(cx, "outline", &args(&[("path", jstr(&rel))], wt)),
             code_call(
                 cx,
@@ -1849,7 +1858,12 @@ pub fn message(v: &Verdict, cx: &Context) -> String {
             ),
         ),
         "deny-read" => format!(
-            "Refused: sed/awk/perl reading a project file. Read it (offset and limit). To change it: {}",
+            "Refused: sed/awk/perl reading a project file. Read its lines with {}. To change it: {}",
+            code_call(
+                cx,
+                "read",
+                &args(&[("path", jstr(&format!("{rel}:A-B")))], wt)
+            ),
             write_words(cx, &rel)
         ),
         "deny-read-file" => {

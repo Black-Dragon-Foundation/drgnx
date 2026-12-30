@@ -1,4 +1,4 @@
-{"scenario": "always/an-always-answer-is-recorded", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The user answers a permission request with its allow_always option: the hub's ledger holds one grant for the session (the tool kind, not revoked), written as a hub record; an allow_once answer would leave none. The agent's reply shows the option it got."}
+{"scenario": "always/an-always-answer-is-recorded", "requires": ["v1", "test-hooks"], "doc": "Gated (B). The user answers a permission request with its allow_always option: the hub's ledger holds one grant for the session (the tool kind, not revoked), written as a hub record; an allow_once answer would leave none. The agent's reply shows that it got allow_once: the grant is the hub's, never the agent's rule."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
@@ -17,5 +17,5 @@
 {"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"status": "busy", "permissions": {"$contains": [{"id": "$capture:req", "options": "$any"}]}}}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_always"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
-{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [[ "$any", {"type": "agent", "text": "permission: allow_always"}]]}}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [[ "$any", {"type": "agent", "text": "permission: allow_once"}]]}}}, "within_ms": 10000}
 {"do": "poll", "conn": "c", "json": {"id": 4, "method": "agents/grants", "params": {"id": "$sid"}}, "expect": {"id": 4, "result": {"grants": {"$contains": [{"session": "$sid", "tool": "edit", "revoked": false, "id": "$capture:grant"}]}}}, "within_ms": 10000, "every_ms": 50}

@@ -22,7 +22,10 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
 | who calls it | `code op=usages args={name}` |
 | an exact string or name in code (an error text, a setting key) | `code op=search args={text: "…"}` lists every exact match with its line; `code op=usages args={name}` for a name |
 | several words, or only which files or how many (`grep -l`, `-c`) | `code op=search args={any: ["a","b"], answer: "files"}` (or `"count"`), with `path` to keep to one place |
-| part of a file | your Read tool with an offset and a limit |
+
+**Fewer, fuller calls.** Each call sends your whole context again. Before you call, collect what you need to know: several
+places in one `read` (`paths`), several names in one `symbols` (`names`), several words in one `search` (`any`). Read the
+range that `outline` or `symbols` gives, not the whole file. Do not read again what an answer already showed.
 
 - A `search` with no `scope` answers the code first, then up to 3 documents marked `[docs]`; `scope: code` or
   `scope: docs` answers one kind alone.
@@ -35,5 +38,9 @@ args={tool: "code", op: "symbols"}` shows an op's arguments.
   a secret, a binary: before it refuses, the hook asks Hrafn, and a file Hrafn "does not hold" is allowed), for `-L`,
   `-v` and a `-l` or `-c` with a flag, path or pattern that `code` has no form for, and for filtering a command's own output (git, a log). `code op=why args={path}`
   says why a file is or is not in the index.
+- Your own Read tool is for a file that Hrafn does not hold (a log, a picture, a git-ignored file). For a file that it
+  holds, the hook refuses Read and names the `code op=read` call with the same lines.
+- When an answer is wrong or empty for a thing that exists, say so to the user or in a note, with the exact call. Do not
+  only go round it.
 - If `symbols` answers "no definitions" for code that exists, the hub has no grammars for that language yet
   (`drgnx packs install`).

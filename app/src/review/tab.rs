@@ -348,7 +348,7 @@ fn question_of(text: &ReviewText, part: &ReviewPart, ctx: &Ctx) -> Question {
             ),
         };
         return Question {
-            title: format!("Undo a change that can be {whose}?"),
+            title: format!("Undo a change that may be {whose}?"),
             words: vec![
                 (Ink::Plain, format!("{who} {}", gets("its old text"))),
                 (Ink::Strong, "This text goes:".to_owned()),
@@ -1095,7 +1095,7 @@ mod tests {
             };
             assert_eq!(
                 asks.question.title,
-                "Undo a change that can be Codex\u{2019}s?"
+                "Undo a change that may be Codex\u{2019}s?"
             );
         });
     }

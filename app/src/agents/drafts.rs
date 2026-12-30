@@ -57,12 +57,23 @@ struct Draft {
     early: Vec<Early>,
 }
 
+/// A message whose conversation is gone, until the user closes its notice.
+#[derive(Default)]
+pub(super) struct Lost {
+    pub text: String,
+    /// Its journal still keeps the text: the user has not copied it.
+    journal: bool,
+}
+
+/// The key of the notice of a lost message is this and its session.
+const LOST: &str = "agents:lost-draft:";
+
 /// The drafts of the open project, by session.
 #[derive(Default)]
 pub(super) struct Drafts {
     all: BTreeMap<String, Draft>,
-    /// The text of a draft whose conversation is gone, for the button of its notice.
-    pub lost: String,
+    /// The messages of conversations that are gone, by session.
+    pub lost: BTreeMap<String, Lost>,
 }
 
 impl Drafts {
@@ -129,6 +140,16 @@ pub(super) fn takes_text(row: &AgentRow) -> bool {
 impl App {
     /// The document of the draft for SESSION; none while its journal is read.
     pub(super) fn draft_doc(&mut self, session: &str) -> Option<DocId> {
+        // the conversation is gone: its journal is for the notice, and no field reads it
+        if self
+            .team
+            .drafts
+            .lost
+            .get(session)
+            .is_some_and(|l| l.journal)
+        {
+            return None;
+        }
         let draft = self.team.drafts.all.entry(session.to_owned()).or_default();
         if draft.doc.is_some() || draft.reads {
             return draft.doc;
@@ -189,8 +210,12 @@ impl App {
             None => d.kept,
         };
         let all = self.team.drafts.all.iter();
+        let lost = self.team.drafts.lost.iter();
         all.filter(|(session, d)| !session.starts_with(NEW) && has(d))
-            .map(|(session, _)| (session.clone(), id_of(session)))
+            .map(|(session, _)| session)
+            // a message whose notice stands is read again after a restart
+            .chain(lost.filter(|(_, l)| l.journal).map(|(session, _)| session))
+            .map(|session| (session.clone(), id_of(session)))
             .collect()
     }
 
@@ -206,6 +231,15 @@ impl App {
 
     /// Another project opens: the drafts of this one are in their journals.
     pub(super) fn close_drafts(&mut self) {
+        // the notices of lost messages come back with their project
+        for session in std::mem::take(&mut self.team.drafts.lost).into_keys() {
+            self.notices.post(Notice {
+                source: "agents".into(),
+                key: Some(DedupTag(format!("{LOST}{session}"))),
+                clear: true,
+                ..Notice::default()
+            });
+        }
         for draft in std::mem::take(&mut self.team.drafts.all).into_values() {
             if let Some(doc) = draft.doc {
                 let doc = self.docs.documents().close_text(doc);
@@ -511,7 +545,7 @@ impl App {
     pub(super) fn draft_takes(&mut self, b: &saman::Blocking, session: &str, text: &str) {
         let Some(doc) = self.draft_doc(session) else {
             // no field shows it: it is not lost
-            self.lose_draft("the agent", text);
+            self.lose_draft(session, "the agent", text, false);
             return;
         };
         let now = self.draft_text(doc);
@@ -545,27 +579,115 @@ impl App {
             let text = self.draft_text(doc);
             self.team.drafts.all.remove(&session);
             let closed = self.docs.documents().close_text(doc);
-            if let Some(files) = self.unsaved.journals.as_deref() {
-                let root = runstav::paths::draft_journals_by(files);
-                self.work_then(
-                    "app:agents-draft-end",
-                    move |b| {
-                        drop(closed);
-                        forget(b, &root, doc);
-                        Ok(())
-                    },
-                    |_, _| {},
-                );
-            }
-            if !text.trim().is_empty() {
-                self.lose_draft(&name, &text);
+            self.drop_later(Box::new(closed));
+            if text.trim().is_empty() {
+                self.forget_draft(doc);
+            } else {
+                let journal = self.unsaved.journals.is_some();
+                self.lose_draft(&session, &name, &text, journal);
             }
         }
     }
 
-    /// The user can still copy TEXT, a message to the agent NAME that has no field.
-    fn lose_draft(&mut self, name: &str, text: &str) {
-        self.team.drafts.lost = text.to_owned();
+    /// The messages of open fields that have TEXT.
+    pub(crate) fn fields_with(&self, text: &str) -> Vec<DocId> {
+        let docs = self.team.drafts.all.values().filter_map(|d| d.doc);
+        docs.filter(|doc| self.draft_text(*doc).contains(text))
+            .collect()
+    }
+
+    /// The fields of the messages DOCS close, and stay closed until [`App::fields_again`]. The documents, to be dropped
+    /// before their journals are forgotten.
+    pub(crate) fn close_fields(&mut self, docs: &[DocId]) -> Vec<Box<dyn std::any::Any + Send>> {
+        let mut closed: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
+        for (session, draft) in &mut self.team.drafts.all {
+            if !docs.contains(&id_of(session)) {
+                continue;
+            }
+            draft.reads = true;
+            if let Some(doc) = draft.doc.take() {
+                closed.push(Box::new(self.docs.documents().close_text(doc)));
+            }
+        }
+        // a lost message goes too, with its notice
+        let lost = self.team.drafts.lost.keys();
+        let lost: Vec<String> = lost.filter(|s| docs.contains(&id_of(s))).cloned().collect();
+        for session in lost {
+            self.team.drafts.lost.remove(&session);
+            self.notices.post(Notice {
+                source: "agents".into(),
+                key: Some(DedupTag(format!("{LOST}{session}"))),
+                clear: true,
+                ..Notice::default()
+            });
+        }
+        self.team.revision += 1;
+        closed
+    }
+
+    /// The journals of the messages DOCS were seen to: their fields read them again.
+    pub(crate) fn fields_again(&mut self, docs: &[DocId]) {
+        for (session, draft) in &mut self.team.drafts.all {
+            if docs.contains(&id_of(session)) {
+                (draft.reads, draft.kept) = (false, false);
+            }
+        }
+        self.team.revision += 1;
+    }
+
+    /// The journal of the draft ID keeps nothing from now on.
+    fn forget_draft(&self, id: DocId) {
+        let Some(files) = self.unsaved.journals.as_deref() else {
+            return;
+        };
+        let root = runstav::paths::draft_journals_by(files);
+        self.work_then(
+            "app:agents-draft-end",
+            move |b| {
+                forget(b, &root, id);
+                Ok(())
+            },
+            |_, _| {},
+        );
+    }
+
+    /// The session of the lost message that the notice NOTICE is for; none for another notice.
+    pub(crate) fn lost_of(&self, notice: tidindi::NoticeId) -> Option<String> {
+        let key = self.notices.get(notice)?.key?;
+        key.0.strip_prefix(LOST).map(str::to_owned)
+    }
+
+    /// The lost message of SESSION goes to the clipboard of window OS: the user has it, so its journal keeps it no more.
+    pub(crate) fn copy_lost(&mut self, os: u64, session: &str) -> Changed {
+        let Some(lost) = self.team.drafts.lost.get_mut(session) else {
+            return Changed::Nothing;
+        };
+        let words = lost.text.clone();
+        let kept = std::mem::take(&mut lost.journal);
+        let changed = self.copied_words(os, &words);
+        if kept {
+            self.forget_draft(id_of(session));
+        }
+        changed
+    }
+
+    /// The user closed the notice of the lost message of SESSION.
+    pub(crate) fn drop_lost(&mut self, session: &str) {
+        let lost = self.team.drafts.lost.remove(session);
+        if lost.is_some_and(|l| l.journal) {
+            self.forget_draft(id_of(session));
+        }
+    }
+
+    /// The user can still copy TEXT, a message to the agent NAME of SESSION that has no field. JOURNAL: the draft's
+    /// journal has it too.
+    fn lose_draft(&mut self, session: &str, name: &str, text: &str, journal: bool) {
+        let lost = self.team.drafts.lost.entry(session.to_owned()).or_default();
+        if !lost.text.is_empty() {
+            lost.text.push_str("\n\n");
+        }
+        lost.text.push_str(text);
+        lost.journal |= journal;
         self.notices.post(Notice {
             source: "agents".into(),
             level: Level::Warning,
@@ -575,7 +697,7 @@ impl App {
                 id: "agent.copy-draft".to_owned(),
                 label: "Copy the text".to_owned(),
             }],
-            key: Some(DedupTag("agents:lost-draft".to_owned())),
+            key: Some(DedupTag(format!("{LOST}{session}"))),
             ..Notice::default()
         });
     }

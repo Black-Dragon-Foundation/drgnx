@@ -83,6 +83,8 @@ pub(super) struct Actor<W: World> {
     run: u64,
     born: stund::Instant,
     control: Option<Box<dyn Control>>,
+    /// The run was to be killed before its control came.
+    kill_due: bool,
     client: Option<Arc<Client>>,
     me: mpsc::WeakUnboundedSender<Message>,
     phase: watch::Sender<Phase>,
@@ -103,6 +105,7 @@ impl<W: World> Actor<W> {
             run: 0,
             born: clock::now(),
             control: None,
+            kill_due: false,
             client: None,
             me: tx.downgrade(),
             phase,
@@ -140,7 +143,12 @@ impl<W: World> Actor<W> {
                 }
                 self.step(event);
             }
-            Message::Control(run, control) if run == self.run => self.control = Some(control),
+            Message::Control(run, control) if run == self.run => {
+                self.control = Some(control);
+                if self.kill_due {
+                    self.acted(Action::Kill, &Reason::Deadline);
+                }
+            }
             Message::Connected(run, client) if run == self.run => {
                 // asked to end while it started
                 if matches!(self.state.phase(), Phase::Stopping(_)) {
@@ -185,6 +193,7 @@ impl<W: World> Actor<W> {
             Action::Start => {
                 self.run += 1;
                 self.control = None;
+                self.kill_due = false;
                 self.client = None;
                 let (world, key, run, to) = (
                     self.world.clone(),
@@ -199,11 +208,10 @@ impl<W: World> Actor<W> {
                     shut_down(client.clone());
                 }
             }
-            Action::Kill => {
-                if let Some(control) = &self.control {
-                    control.kill();
-                }
-            }
+            Action::Kill => match &self.control {
+                Some(control) => control.kill(),
+                None => self.kill_due = true,
+            },
             // nobody asked has no event: a one-shot timer, and an older one is ignored by its number
             Action::ArmIdle { number, after_ms } => {
                 self.later(after_ms, Message::Event(Event::IdleFired(number)));

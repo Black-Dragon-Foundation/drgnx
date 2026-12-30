@@ -275,10 +275,10 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     b.centre();
                 }
             }
-            // a row with a name, a field in its middle and parts at its end
-            "middle" => {
+            // a row with a name, a part beside it, room that stays free, and parts at its end
+            "free_room" => {
                 if truthy(&v) {
-                    b.middle();
+                    b.free_room();
                 }
             }
             "wrap" => {

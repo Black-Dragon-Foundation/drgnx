@@ -40,6 +40,9 @@ pub enum Action {
     CodeRead,
     #[serde(rename = "code.edit")]
     CodeEdit,
+    // a command that is not a plain read; a manager's and a worker's is never wider than their `code.edit`
+    #[serde(rename = "command.run")]
+    CommandRun,
     #[serde(rename = "commit")]
     Commit,
     #[serde(rename = "merge.integration")]
@@ -126,7 +129,7 @@ pub enum Action {
 
 impl Action {
     /// Every action, in the matrix's row order.
-    pub const ALL: [Action; 44] = [
+    pub const ALL: [Action; 45] = [
         Action::AgentsStart,
         Action::AgentsModel,
         Action::AgentsControl,
@@ -136,6 +139,7 @@ impl Action {
         Action::SpendOver,
         Action::CodeRead,
         Action::CodeEdit,
+        Action::CommandRun,
         Action::Commit,
         Action::MergeIntegration,
         Action::PushCi,
@@ -185,6 +189,7 @@ impl Action {
             Action::SpendOver => "spend.over",
             Action::CodeRead => "code.read",
             Action::CodeEdit => "code.edit",
+            Action::CommandRun => "command.run",
             Action::Commit => "commit",
             Action::MergeIntegration => "merge.integration",
             Action::PushCi => "push.ci",

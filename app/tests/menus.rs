@@ -425,6 +425,30 @@ fn the_menu_of_an_explorer_row_is_of_the_clicked_row() {
     .unwrap();
 }
 
+// Proves: a row whose switch changed while its menu was open does nothing, and a notice says so.
+#[test]
+fn a_row_that_says_another_thing_now_does_nothing() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&["src"], &["a.rs"]));
+        right_click(&mut app, b, 1, (100.0, 700.0));
+        assert!(words(&app).contains(&"Changed files only".to_owned()));
+        app.press(1, "explorer.toggle-changed", None);
+        common::turn(&mut app, b, 1);
+        choose(&mut app, b, "Changed files only");
+        let said = app.notice_boxes(1).into_iter().map(|x| x.text);
+        let said: Vec<String> = said.collect();
+        assert!(
+            said.iter()
+                .any(|w| w.contains("changed while the menu was open")),
+            "{said:?}"
+        );
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
 #[test]
 fn new_file_goes_into_the_clicked_folder() {
     saman::entry(|b| {

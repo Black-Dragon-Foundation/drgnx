@@ -120,6 +120,9 @@ impl Session {
                 draugr::kill_group(self.conn.pid(), grace, &draugr::RealSignaller).await;
             }
         }
+        // the last steps first: each ends its own operation, with what its tool reported
+        self.steps_written().await;
+        self.flow.end_begun(self.history.as_ref(), &self.id).await;
         self.remove_stubs().await;
         self.end_net().await;
         let Some(front) = self.front() else { return };

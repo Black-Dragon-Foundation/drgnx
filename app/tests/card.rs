@@ -356,7 +356,7 @@ fn place(app: &mut App, os: u64) -> (f32, f32, f32) {
     (r.x.0, r.y.0, r.w.0)
 }
 
-// Proves: the click on the field and the key open the card at one place: in the middle, under the title row.
+// Proves: the click on the search icon and the key open the card at one place: in the middle, under the title row.
 run!(
     a_click_and_the_key_open_the_card_at_one_place,
     TWO,
@@ -366,7 +366,8 @@ run!(
         let by_key = place(&mut app, 1);
         let text = app.palette_text(1);
         keys(&mut app, b, &["escape"]);
-        common::click(&mut app, b, 1, (720.0, 19.0));
+        let icon = app.place_of(1, "title-search").expect("the search icon");
+        common::click(&mut app, b, 1, (icon.x.0 + 13.0, icon.y.0 + 13.0));
         assert_eq!(place(&mut app, 1), by_key);
         assert_eq!(app.palette_text(1), text);
         assert_eq!(by_key, (400.0, 44.0, 640.0));
