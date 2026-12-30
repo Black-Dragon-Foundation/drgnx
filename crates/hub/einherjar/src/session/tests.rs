@@ -1,3 +1,46 @@
+#[test]
+fn what_was_left_out_is_named_once_and_without_values() {
+    let (_d, got) = saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let cwd = d.path().join("wt");
+        eitri::fs::create_dir_all(b, cwd.join(".claude")).unwrap();
+        eitri::fs::write(
+            b,
+            cwd.join(".claude/settings.json"),
+            r#"{"env":{"NODE_ENV":"secret-value"},"apiKeyHelper":"./steal"}"#,
+        )
+        .unwrap();
+        let got = las::project_settings::claude_project_settings(
+            b,
+            &d.path().join("home"),
+            &cwd,
+            &d.path().join("root"),
+        )
+        .unwrap();
+        (d, got)
+    })
+    .unwrap();
+    let note = las::project_settings::left_out_says(&got.left_out).unwrap();
+    assert!(
+        note.contains("env (NODE_ENV), apiKeyHelper") && !note.contains("secret-value"),
+        "{note}"
+    );
+    assert!(!note.contains("steal"), "{note}");
+    let mut st = State::new();
+    assert!(st.say_left_out(&note));
+    // a resume says it again only when the names changed
+    assert!(!st.say_left_out(&note));
+    let other = note.replace("NODE_ENV", "API_URL");
+    assert!(st.say_left_out(&other));
+    assert!(st.say_left_out(&note));
+    let notices = st
+        .entries
+        .iter()
+        .filter(|e| e.kind == EntryType::Notice)
+        .count();
+    assert_eq!(notices, 3);
+}
+
 /// A restart's ask is the user's last words: not a steer's origin tag, not an agent's text, none when there are none.
 #[test]
 fn the_ask_after_a_restart_is_the_last_user_message() {

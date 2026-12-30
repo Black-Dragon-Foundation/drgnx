@@ -378,6 +378,8 @@ fn claude_options() -> Value {
         },
         "strictMcpConfig": true,
         "settings": {"sandbox": {"enabled": false}},
+        // the project's own settings only through a root the hub makes (`project_settings`)
+        "settingSources": ["user"],
     })
 }
 
@@ -1510,6 +1512,8 @@ pub async fn verify(
         None => Err(LockBroken("this agent has no lock".into())),
     }
 }
+
+pub mod project_settings;
 
 #[cfg(test)]
 mod tests;

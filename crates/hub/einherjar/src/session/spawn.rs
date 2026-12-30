@@ -42,6 +42,10 @@ pub(crate) struct Prepared {
     pub(super) hooked: Option<runstav::methods::agents::Hooked>,
     /// The writing style the plan carries, and the ways it reaches the agent (none: no style).
     pub(super) style: Option<plock::StyleApplied>,
+    /// The chat's row on what was left out of the project's Claude settings (none: nothing was).
+    pub(super) project_note: Option<String>,
+    /// The text of the user's `CLAUDE.local.md`, which the hub gives the agent itself.
+    pub(super) local_memory: Option<String>,
 }
 
 /// What a session's browser came to at its launch: the hub's side of it (the session has one), or why it has none
@@ -568,6 +572,30 @@ pub(crate) async fn prepare(
         .await
         .map_err(|e| internal(format!("the session's lock files: {e}")))?
         .with_gateway_env(profile);
+    // Claude Code takes the project's settings from a root the hub makes, never from the project itself: with the
+    // SDK their `env` and helper commands run with no question.  No root, no session.
+    let (mut project_note, mut local_memory) = (None, None);
+    if profile.provider() == Some(crate::settings::profiles::Provider::Claude) {
+        let config = stig::var_os(stig::HOME_VAR)
+            .map(PathBuf::from)
+            .unwrap_or_default()
+            .join(".claude");
+        let (at, root) = (cwd.to_path_buf(), run.join("claude-project"));
+        let got = crate::clock::blocking(move |b| {
+            plock::project_settings::claude_project_settings(b, &config, &at, &root)
+        })
+        .await
+        .map_err(|e| internal(format!("the project's settings: {e}")))?
+        .map_err(|e| {
+            refuse(&format!(
+                "drgnx could not make the filtered copy of this project's Claude settings, so the session does not \
+                 start: {e}"
+            ))
+        })?;
+        plan = plan.with_project_settings(&got.root);
+        project_note = plock::project_settings::left_out_says(&got.left_out);
+        local_memory = got.local_memory;
+    }
     // the writing style: the session's own choice, else the setting of its project
     let style_text = resolve_style(front, project.as_deref(), style).await?;
     let (styled, style_applied) = plan.with_style(profile, style_text.as_ref());
@@ -653,7 +681,14 @@ pub(crate) async fn prepare(
         (cell, sandbox),
     )
     .await?;
+    // the wrapper of shell steps again in the tier above the settings files, whose `env` would else replace it
+    let plan = match shell_prefix(&plan, &run, sandbox) {
+        Some(prefix) => plan.with_shell_prefix(&prefix),
+        None => plan,
+    };
     Ok(Prepared {
+        project_note,
+        local_memory,
         spec,
         status,
         enforced: why.is_none() && unsandboxed.is_none(),
@@ -665,6 +700,32 @@ pub(crate) async fn prepare(
         hooked,
         style: style_applied,
     })
+}
+
+/// The wrapper of shell steps as the agent's process is given it (`spawn_spec`).
+#[cfg(any(test, feature = "test-hooks", feature = "test-support"))]
+fn shell_prefix(
+    plan: &plock::LaunchPlan,
+    run: &Path,
+    _: Option<&gleipnir::Sandbox>,
+) -> Option<String> {
+    (plan.trace == Some(gleipnir::trace::Scope::Step)).then(|| {
+        run.join(gleipnir::trace::WRAPPER_NAME)
+            .display()
+            .to_string()
+    })
+}
+
+/// The wrapper of shell steps as the agent's process is given it (`dromi::session_spec`).
+#[cfg(not(any(test, feature = "test-hooks", feature = "test-support")))]
+fn shell_prefix(
+    plan: &plock::LaunchPlan,
+    _: &Path,
+    sandbox: Option<&gleipnir::Sandbox>,
+) -> Option<String> {
+    let bwrap = sandbox.and_then(gleipnir::Sandbox::target) == Some(gleipnir::Target::LinuxBwrap);
+    (bwrap && plan.trace == Some(gleipnir::trace::Scope::Step))
+        .then(|| gleipnir::TRACE_INSIDE.to_string())
 }
 
 /// Session SID's Urdr project: its plan's when a plan runs it, else the repository of CWD (`None` outside one). Runs
@@ -914,6 +975,7 @@ pub async fn open_with(
         document: p.document.as_ref().map(|d| PathBuf::from(d.as_str())),
     };
     let level = l.level;
+    let project_note = l.project_note.clone();
     let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
     let Some(first) = s.landed(1, None, false) else {
         // a stop or a kill reached the session while its agent launched, as for a relaunch
@@ -954,6 +1016,7 @@ pub async fn open_with(
         )));
     }
     follow_folder(front, &s);
+    s.say_left_out(project_note);
     crate::stall::spawn("session:run", s.clone().run(rx, done));
     s.perform(first);
     record_entities(front, caller, &s).await;
@@ -1423,9 +1486,24 @@ pub(super) async fn launch_steps(
             r => r?,
         };
         *lock(&settled) = (Some(info.proto), info.v2_fallback.clone());
-        // the writing style for every session this connection opens: by the ACP field when the agent has it
-        if let Some((text, fallback)) = style_acp {
-            conn.set_style(text, *fallback);
+        // an agent program whose Claude Code would not read the settings root takes the project's own: not started
+        if profile.provider() == Some(crate::settings::profiles::Provider::Claude)
+            && let Some(why) = plock::project_settings::too_old_for_project_settings(
+                info.name.as_deref(),
+                info.version.as_deref(),
+            )
+        {
+            return Err(hermod::Error::Decode(why));
+        }
+        // the standing text of every session this connection opens: the user's `CLAUDE.local.md` and the writing
+        // style, by the ACP field when the agent has it
+        match (style_acp, &prep.local_memory) {
+            (Some((text, fallback)), Some(local)) => {
+                conn.set_style(&format!("{local}\n\n{text}"), *fallback);
+            }
+            (Some((text, fallback)), None) => conn.set_style(text, *fallback),
+            (None, Some(local)) => conn.set_style(local, hermod::StyleFallback::Meta),
+            (None, None) => {}
         }
         stages.at("the agent initialized");
         if let Some(meta) = &signin {
@@ -1542,6 +1620,7 @@ pub(super) async fn launch_steps(
     });
     Ok::<_, Error>((
         Launched {
+            project_note: prep.project_note,
             style,
             conn,
             acp,
