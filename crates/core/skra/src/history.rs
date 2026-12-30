@@ -8,6 +8,7 @@
 //! says that they are on the disk. A reader reads the files with no lock: each pack is replaced whole.
 
 mod forget;
+mod secrets;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{Permissions, TryLockError};
@@ -16,10 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use crate::event::{Event, EventId, Op, Reader, Record, decode, encode, put_bytes, put_var};
+use crate::event::{Event, EventId, Reader, Record, decode, encode, put_bytes, put_var};
 use crate::frame::{frame, unframe};
 use crate::journal::{Journal, now_ms};
-use crate::step::{Step, StepEdit, StepKind, decode_step, encode_step};
+use crate::step::{Step, decode_step, encode_step};
 
 pub(crate) use self::forget::has;
 pub use self::forget::{Damaged, FileWithText, Journals, Places, journals_with};
@@ -890,10 +891,15 @@ pub fn unpacked(bytes: &[u8]) -> villa::Result<Vec<u8>> {
 
 /// The entries of the pack at `path`, as they are on the disk.
 pub fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
+    Ok(read_pack(b, path)?.0)
+}
+
+/// [`pack_entries`], and whether they are all that the file holds.
+fn read_pack(b: &saman::Blocking, path: &Path) -> villa::Result<(Vec<Entry>, bool)> {
     let bytes = match eitri::fs::read_capped(b, path, MOST) {
         Ok(bytes) => bytes,
         // removed by the owner since the folder was listed
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((Vec::new(), true)),
         Err(e) => return Err(e.into()),
     };
     let bytes = unpacked(&bytes)?;
@@ -906,7 +912,7 @@ pub fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry
         entries.push(entry);
         at += n;
     }
-    Ok(entries)
+    Ok((entries, at == bytes.len()))
 }
 
 /// A file of the history is replaced whole, for the user only: a crash leaves the old bytes or the new ones.
@@ -922,239 +928,11 @@ fn write_pack(b: &saman::Blocking, path: &Path, entries: &[Entry]) -> villa::Res
     put_file(b, path, &zstd::bulk::compress(&bytes, LEVEL)?)
 }
 
-/// The places of the secret characters in the text after the entries, as ranges of characters.
-type Masks = Vec<(usize, usize)>;
-
-/// Writes MASK over every secret of `entries`, and follows the places of those that stay in the text.
-struct Masker {
-    at: Masks,
-}
-
-impl Masker {
-    fn holds(&self, at: usize) -> bool {
-        self.at.iter().any(|(from, to)| (*from..*to).contains(&at))
-    }
-
-    /// The places after the step with `edits` (from the last to the first); `secret[i]`: what edit `i` puts in is one.
-    fn follow(&mut self, edits: &[StepEdit], secret: &[bool]) {
-        let mut chars: Vec<(usize, usize)> = std::mem::take(&mut self.at);
-        for (e, secret) in edits.iter().zip(secret) {
-            let (del, ins) = (e.del.chars().count(), e.ins.chars().count());
-            let end = e.at + del;
-            let mut next = Vec::with_capacity(chars.len() + 1);
-            for (from, to) in chars {
-                if to <= e.at {
-                    next.push((from, to));
-                    continue;
-                }
-                if from >= end {
-                    next.push((from - del + ins, to - del + ins));
-                    continue;
-                }
-                if from < e.at {
-                    next.push((from, e.at));
-                }
-                if to > end {
-                    next.push((e.at + ins, to - del + ins));
-                }
-            }
-            if *secret && ins > 0 {
-                next.push((e.at, e.at + ins));
-            }
-            chars = next;
-        }
-        self.at = chars;
-    }
-
-    fn step(&mut self, step: &mut Step, ins_secret: bool) {
-        let mut secret = Vec::with_capacity(step.edits.len());
-        for e in &mut step.edits {
-            if e.secret.0 || stig::secret::content(e.del.as_bytes()) {
-                e.secret.0 = !e.del.is_empty();
-                e.del = e.del.chars().map(|_| MASK).collect();
-            } else if (0..e.del.chars().count()).any(|i| self.holds(e.at + i)) {
-                e.secret.0 = true;
-                e.del = e
-                    .del
-                    .chars()
-                    .enumerate()
-                    .map(|(i, c)| if self.holds(e.at + i) { MASK } else { c })
-                    .collect();
-            }
-            let hit = ins_secret || e.secret.1 || stig::secret::content(e.ins.as_bytes());
-            secret.push(hit && !e.ins.is_empty());
-        }
-        self.follow(&step.edits, &secret);
-        for (e, hit) in step.edits.iter_mut().zip(secret) {
-            if hit {
-                e.secret.1 = true;
-                e.ins = e.ins.chars().map(|_| MASK).collect();
-            }
-        }
-    }
-}
-
-/// The steps that are one run of typing, by their place in `entries`.
-fn runs(entries: &[Entry]) -> Vec<Vec<usize>> {
-    let mut runs: Vec<Vec<usize>> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        let Entry::Step(s) = e else {
-            continue;
-        };
-        match (&s.kind, runs.last_mut()) {
-            (StepKind::Typed { continues: true }, Some(run)) => run.push(i),
-            _ => runs.push(vec![i]),
-        }
-    }
-    runs
-}
-
 /// How many entries of the packs before the new ones are looked at, at least: a secret that was typed key by key, with
 /// saves between, begins that far back at most.
 const BACK: usize = 512;
-/// The most stretches of typed text that are followed at one time.
-const STRETCHES: usize = 64;
-/// The most characters before and after a change, in its line, that are looked at for a secret.
-const SEEN: usize = 4096;
-/// How far after a stretch a change still goes on with it, when a secret was not kept between them.
-const REACH: usize = 64;
-
-/// Text that changes put in one beside the other, at its place in the text of now: a secret that was typed key by key
-/// shows only so, whatever saves and undo steps are between its keys.
-struct Stretch {
-    from: usize,
-    /// Each character, and the entry that put it in.
-    chars: Vec<(char, usize)>,
-    /// A secret was not kept after it: what goes on with it is of the secret.
-    cut: bool,
-}
-
-impl Stretch {
-    fn end(&self) -> usize {
-        self.from + self.chars.len()
-    }
-}
-
-/// The changes of an entry: where, how many characters go, and what comes.
-fn edits_of(e: &Entry) -> Vec<(usize, usize, &str)> {
-    match e {
-        Entry::Step(s) => s
-            .edits
-            .iter()
-            .map(|e| (e.at, e.del.chars().count(), e.ins.as_str()))
-            .collect(),
-        Entry::Other(ev) => match &ev.op {
-            Op::Insert { pos, text, .. } => vec![(*pos, 0, text.as_str())],
-            Op::Delete { pos, len, .. } => vec![(*pos, *len, "")],
-            _ => Vec::new(),
-        },
-        _ => Vec::new(),
-    }
-}
-
-/// Makes one of the stretch `k` and those that touch it; gives its new place in `open`.
-fn join(open: &mut Vec<Stretch>, mut k: usize) -> usize {
-    loop {
-        let (from, end) = (open[k].from, open[k].end());
-        let near = |(j, s): (usize, &Stretch)| j != k && (s.from == end || s.end() == from);
-        let Some(j) = open.iter().enumerate().position(near) else {
-            return k;
-        };
-        let other = open.remove(j);
-        k -= usize::from(j < k);
-        let s = &mut open[k];
-        s.cut |= other.cut;
-        if other.from == end {
-            s.chars.extend(other.chars);
-        } else {
-            s.from = other.from;
-            s.chars.splice(0..0, other.chars);
-        }
-    }
-}
-
-/// The entries of `entries` that put a part of a line with a secret into the text. `dropped`: the entries from this one
-/// on are of a text that holds a secret and are not kept, so the lines that they go on with are of it too.
-fn of_secrets(entries: &[Entry], dropped: Option<usize>) -> HashSet<usize> {
-    let flagged =
-        |i: &usize| matches!(&entries[*i], Entry::Step(s) if s.edits.iter().any(|e| e.secret.1));
-    let mut found: HashSet<usize> = runs(entries)
-        .into_iter()
-        .filter(|run| run.iter().any(flagged))
-        .flatten()
-        .collect();
-    let mut open: Vec<Stretch> = Vec::new();
-    for (i, e) in entries.iter().enumerate() {
-        if matches!(
-            e,
-            Entry::Gap {
-                why: Why::Secret,
-                ..
-            }
-        ) {
-            open.iter_mut().for_each(|s| s.cut = true);
-            continue;
-        }
-        for (at, del, ins) in edits_of(e) {
-            let added = ins.chars().count();
-            let hit = open.iter().position(|s| {
-                let reach = if s.cut { REACH } else { 0 };
-                at >= s.from && at <= s.end() + reach
-            });
-            for (k, s) in open.iter_mut().enumerate() {
-                if Some(k) == hit {
-                    continue;
-                }
-                if s.from >= at + del {
-                    s.from = s.from - del + added;
-                } else if s.end() > at {
-                    // only a change from before the stretch reaches into it
-                    s.chars.drain(..(at + del - s.from).min(s.chars.len()));
-                    s.from = at + added;
-                }
-            }
-            let k = match hit {
-                Some(k) => k,
-                None if added == 0 => continue,
-                None => {
-                    if open.len() == STRETCHES {
-                        open.remove(0);
-                    }
-                    open.push(Stretch {
-                        from: at,
-                        chars: Vec::new(),
-                        cut: false,
-                    });
-                    open.len() - 1
-                }
-            };
-            let s = &mut open[k];
-            let off = (at - s.from).min(s.chars.len());
-            let end = (off + del).min(s.chars.len());
-            s.chars.splice(off..end, ins.chars().map(|c| (c, i)));
-            let place = s.from + off;
-            let k = join(&mut open, k);
-            if added == 0 {
-                continue;
-            }
-            let s = &mut open[k];
-            let off = place - s.from;
-            let back = s.chars[off.saturating_sub(SEEN)..off].iter().rev();
-            let lo = off - back.take_while(|(c, _)| *c != '\n').count();
-            let on = s.chars[off + added..].iter().take(SEEN);
-            let hi = off + added + on.take_while(|(c, _)| *c != '\n').count();
-            let line: String = s.chars[lo..hi].iter().map(|(c, _)| *c).collect();
-            let goes_on = std::mem::take(&mut s.cut) && hi - lo > added;
-            if goes_on
-                || dropped.is_some_and(|from| i >= from)
-                || stig::secret::content(line.as_bytes())
-            {
-                found.extend(s.chars[lo..hi].iter().map(|(_, entry)| *entry));
-            }
-        }
-    }
-    found
-}
+/// The walk back ends also after this many bytes of entries.
+const BACK_BYTES: usize = 8 << 20;
 
 /// Masks the secrets of `new`, which follow `old`; `old` too, when a secret is complete only with `new`. `dropped`:
 /// `new` is of a text that holds a secret and is not kept. A step of `new` that is too large becomes a gap. Whether
@@ -1163,33 +941,23 @@ fn of_secrets(entries: &[Entry], dropped: Option<usize>) -> HashSet<usize> {
 /// The one place that says what of a history is a secret: the owner asks it for what it writes into the packs, and each
 /// reader for what it reads.
 fn masked(old: Vec<Entry>, new: Vec<Entry>, dropped: bool) -> (bool, Vec<Entry>, Vec<Entry>) {
-    let before = old.clone();
     let at = old.len();
     let mut all = old;
     all.extend(new);
-    let secrets = of_secrets(&all, dropped.then_some(at));
-    let mut masker = Masker { at: Vec::new() };
-    for (i, e) in all.iter_mut().enumerate() {
-        if let Entry::Other(ev) = e
-            && let Op::Insert { text, .. } = &mut ev.op
-            && (secrets.contains(&i) || stig::secret::content(text.as_bytes()))
+    // before the pass: it follows no text of a change that is not kept
+    for e in all.iter_mut().skip(at) {
+        if let Entry::Step(s) = e
+            && secrets::too_large(s)
         {
-            *text = text.chars().map(|_| MASK).collect();
-        }
-        let Entry::Step(s) = e else {
-            continue;
-        };
-        masker.step(s, secrets.contains(&i));
-        let bytes: usize = s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum();
-        if i >= at && bytes > CHANGE_BYTES {
             *e = Entry::Gap {
                 time_ms: s.time_ms,
                 why: Why::TooLarge,
             };
         }
     }
+    let changed = secrets::mask(&mut all, dropped.then_some(at));
     let new = all.split_off(at);
-    (all != before, all, new)
+    (changed.is_some_and(|first| first < at), all, new)
 }
 
 struct Owner {
@@ -1405,13 +1173,22 @@ impl Owner {
         let packs = packs_in(b, &folder)?;
         let mut no = packs.last().map_or(1, |(no, _)| *no);
         // the last pack, and as many before it as a secret that was typed key by key can begin in
-        let (mut first, mut count) = (packs.len(), 0);
+        let (mut first, mut count, mut bytes) = (packs.len(), 0, 0);
         let mut read = Vec::new();
-        while first > 0 && count < BACK {
+        while first > 0 && count < BACK && bytes < BACK_BYTES {
+            // a pack that does not read whole ends the walk back, and stays as it is
+            let Ok((entries, true)) = read_pack(b, &packs[first - 1].1) else {
+                break;
+            };
             first -= 1;
-            let entries = pack_entries(b, &packs[first].1)?;
             count += entries.len();
+            bytes += entries.iter().map(size_of_entry).sum::<usize>();
             read.push(entries);
+        }
+        // the changes go into a new pack when the last one is damaged
+        if read.is_empty() && !packs.is_empty() {
+            no += 1;
+            first = packs.len();
         }
         let mut joined = Joined::default();
         let (mut old, mut lens) = (Vec::new(), Vec::new());
@@ -1488,8 +1265,9 @@ impl Owner {
         }
         let mut total: u64 = sizes.iter().sum();
         for ((_, pack), size) in packs.iter().zip(sizes) {
-            let newest = pack_entries(b, pack)?.iter().map(Entry::time_ms).max();
-            let aged = newest.is_none_or(|t| t < old);
+            // a damaged pack goes by the size limit only: it does not stop the saves that follow
+            let aged = pack_entries(b, pack)
+                .is_ok_and(|e| e.iter().map(Entry::time_ms).max().is_none_or(|t| t < old));
             if !aged && total <= self.limits.total / 4 {
                 break;
             }

@@ -557,6 +557,41 @@ fn a_secret_typed_one_key_is_not_given_before_it_is_packed() {
 }
 
 #[test]
+fn a_damaged_older_pack_stays_and_stops_no_save() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let limits = Limits {
+            pack: 300,
+            ..Limits::default()
+        };
+        let history = owner(b, &sb, limits);
+        let mut bed = Bed::new(b, sb);
+        for s in ["a", "b", "c", "d", "e", "f", "g", "h"] {
+            bed.save(b, s);
+        }
+        let all = packs(b, &bed.folder());
+        assert!(all.len() > 2, "one pack only");
+        eitri::fs::write(b, &all[0], "not a pack").expect("damaged");
+        for s in ["i", "j", "k"] {
+            bed.save(b, s);
+        }
+        assert_eq!(eitri::fs::read(b, &all[0]).expect("there"), b"not a pack");
+        let kept: String = packs(b, &bed.folder())
+            .iter()
+            .filter(|p| **p != all[0])
+            .flat_map(|p| pack_entries(b, p).expect("a pack"))
+            .filter_map(|e| match e {
+                Entry::Step(s) => Some(s.edits[0].ins.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(kept.contains('j'), "{kept:?}");
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
 fn what_a_crash_left_of_a_write_is_swept_and_the_packs_stay() {
     saman::entry(|b| {
         let sb = raun::Sandbox::new();

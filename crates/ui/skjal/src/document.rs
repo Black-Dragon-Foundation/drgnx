@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
+use skra::history::MASK;
 use skra::{Caret, DocId, Event, EventId, Head, Journal, JournalPos, Keep, Made, Probe};
 use skra::{Settled, Step, StepEdit, StepKind, StreamId, Trouble, Version, WriterId};
 use vefr::{Buffer, Edit, Rope, Stamp, WriterKey};
@@ -1237,6 +1238,13 @@ impl Document {
     /// for one writer: the numbers are drawn here and taken there.
     pub fn stage(&self, new: NewStep) -> villa::Result<Option<Staged>> {
         self.state.editable()?;
+        // the last place before the text changes: an earlier text has [`MASK`] where a secret was not kept
+        let earlier = matches!(new.made, Made::GoneBack | Made::TakenOut);
+        if earlier && new.edits.iter().any(|e| e.ins.contains(MASK)) {
+            return Err(villa::Error::invalid(
+                "a secret of that text was not kept, so it cannot be brought back",
+            ));
+        }
         let edits = self.step_edits(new.edits, new.secret)?;
         if edits.is_empty() {
             return Ok(None);

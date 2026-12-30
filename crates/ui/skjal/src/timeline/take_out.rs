@@ -138,6 +138,10 @@ impl Timeline {
             None => play(places, after.text, &later).ok_or(Cannot::Unknown)?,
         };
         let places = whole_lines(places, now, |p| p.by.is_some()).ok_or(Cannot::Unknown)?;
+        // a later change that took a secret out is in the lines of a place that asks
+        if places.iter().any(|p| p.old.contains(MASK)) {
+            return Err(Cannot::Secret);
+        }
         Ok(TakeOut {
             places,
             found: !exact,
