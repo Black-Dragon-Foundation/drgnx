@@ -1169,10 +1169,10 @@ fn subscribed_kinds_become_asks() {
         assert_eq!(hooked(&p, &[], &with), None);
         // nothing subscribed: the lock is today's
         let none = plan(&p, Role::Worker, &Effective::default()).with_hook_asks(&[]);
-        assert!(
+        assert_eq!(
             none.session_meta.unwrap()["claudeCode"]["options"]["managedSettings"]["permissions"]
-                .get("ask")
-                .is_none()
+                ["ask"],
+            json!(CLAUDE_ALWAYS_ASK)
         );
         // Codex: apply_patch asks; its shell steps (reads and searches too) reach the managed hook
         let c = profile(&["codex-acp"], None, &[], None);
