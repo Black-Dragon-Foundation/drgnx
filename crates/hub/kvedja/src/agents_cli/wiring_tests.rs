@@ -306,6 +306,10 @@ fn records_of(b: &saman::Blocking, s: &Sandbox) -> (PathBuf, FakeHub) {
     let hub = serving(s, &top)
         .answering("settings/get:agents.hook-generators", json!({"value": []}))
         .answering(
+            "settings/get:agents.hook-stop-decisions",
+            json!({"value": []}),
+        )
+        .answering(
             "settings/get:agents.record-folders",
             json!({"value": ["docs/plans"]}),
         )
