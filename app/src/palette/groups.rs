@@ -525,9 +525,15 @@ impl App {
     /// The row of the command C, with why it cannot run.
     fn card_command(&self, now: &Now, c: &Cmd) -> (Row, Does) {
         let off = now.off(&c.id);
+        let on = match c.id.as_str() {
+            "keys.use-emacs" => self.key_profile == "emacs",
+            "keys.use-vscode" => self.key_profile == "vscode",
+            _ => false,
+        };
         let row = Row {
             words: c.short.clone(),
             detail: off.unwrap_or_default().to_owned(),
+            end: if on { "On".to_owned() } else { String::new() },
             keys: caps(&self.chord_of(&c.id)),
             off: off.is_some(),
             ..Row::default()

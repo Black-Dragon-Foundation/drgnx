@@ -1069,7 +1069,7 @@ strip_command!(
 strip_command!(
     "file.show-kept",
     "Show kept texts",
-    "List the texts that you did not save and that left their window. Enter compares one with its file, Ctrl+C copies it.",
+    "List the texts that you did not save and that left their window. Enter compares one with its file, the copy key copies it.",
     bod::Group::at(bod::Menu::File, 3, 2)
 );
 

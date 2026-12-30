@@ -442,6 +442,12 @@ default = "dark"
 doc = "The theme: dark, light or high-contrast. A change shows at once."
 
 [[setting]]
+name = "keys.profile"
+kind = "str"
+default = "vscode"
+doc = "The keys: vscode or emacs. A change works at once in every window."
+
+[[setting]]
 name = "clipboard.pieces"
 kind = "int"
 default = 1000

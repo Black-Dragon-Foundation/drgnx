@@ -40,9 +40,15 @@ use crate::turn::Desktop;
 /// wakes for it.
 pub(crate) const CHORD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// The keymap the app starts with: the rows of the profile `vscode`.
+/// The setting that names the key profile.
+pub(crate) const KEY_PROFILE: &str = "keys.profile";
+
+/// The profile the app starts with, until the setting is read.
+pub(crate) const DEFAULT_PROFILE: &str = "vscode";
+
+/// The keymap the app starts with: the rows of [`DEFAULT_PROFILE`].
 pub fn default_keymap() -> Keymap {
-    Profile::builtin("vscode").map_or_else(Keymap::new, |p| Keymap::from_profile(&p))
+    Profile::builtin(DEFAULT_PROFILE).map_or_else(Keymap::new, |p| Keymap::from_profile(&p))
 }
 
 /// One thing the user typed, waiting for the turn.
@@ -87,13 +93,78 @@ impl App {
             .unwrap_or_default()
     }
 
-    /// The keys resolve through the rows of the shipped profile NAME from now on: for a test.
+    /// The keys resolve through the rows of the shipped profile NAME from now on; whether that is another one than before.
+    /// The one writer of the keymap: the setting `keys.profile` ([`App::take_key_setting`]) and a test call it. A chord
+    /// that is half typed ends.
     #[doc(hidden)]
-    pub fn use_profile(&mut self, name: &str) -> villa::Result<()> {
-        let profile = Profile::builtin(name)
-            .ok_or_else(|| villa::Error::not_found(format!("There is no key profile {name}.")))?;
+    pub fn use_profile(&mut self, name: &str) -> villa::Result<bool> {
+        let found = lykill::builtin_names()
+            .find(|n| *n == name)
+            .and_then(|n| Some((n, Profile::builtin(n)?)));
+        let Some((name, profile)) = found else {
+            let names: Vec<&str> = lykill::builtin_names().collect();
+            return Err(villa::Error::not_found(format!(
+                "There is no key profile `{name}`. The profiles are: {}.",
+                names.join(", ")
+            )));
+        };
+        if name == self.key_profile {
+            return Ok(false);
+        }
         self.keymap = Keymap::from_profile(&profile);
-        Ok(())
+        self.key_profile = name;
+        self.chord.1 = Session::new(CHORD_WAIT);
+        Ok(true)
+    }
+
+    /// Take the setting `keys.profile`; whether the keys are other ones now. A name that is no profile keeps the keys that
+    /// work, and a notice says which names there are.
+    pub(crate) fn take_key_setting(&mut self) -> villa::Result<bool> {
+        let name: String = self.settings.skipan().get(KEY_PROFILE)?;
+        match self.use_profile(&name) {
+            Ok(changed) => Ok(changed),
+            Err(e) => {
+                self.notices.post(Notice {
+                    source: "editor".into(),
+                    level: Level::Warning,
+                    title: "The keys did not change".into(),
+                    text: e.to_string(),
+                    key: Some(DedupTag("keys-profile".into())),
+                    ..Notice::default()
+                });
+                Ok(false)
+            }
+        }
+    }
+
+    /// Every place that shows a key shows the ones of the profile now on. The pages that are made again at each turn need
+    /// nothing here.
+    pub(crate) fn keys_changed(&mut self) {
+        self.close_menu(crate::menus::Why::Replaced);
+        if self.palette.at.is_some() {
+            self.card_fill();
+        }
+        self.sync_chrome();
+    }
+
+    /// `C-g` of the Emacs keys cancels, as Esc does: it closes a menu and the card and ends a chord. A row of the keys
+    /// that has `C-g` for itself where it is typed (one cursor, back in the Clipboard) wins.
+    fn cancel_key(&self, os: u64, ev: KeyEvent) -> KeyEvent {
+        let emacs = self
+            .keymap
+            .bindings_of("cursor.single")
+            .iter()
+            .any(|b| b.chord == [ev]);
+        if !(emacs && ev.ctrl) {
+            return ev;
+        }
+        let cx = self.key_context(os);
+        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        let busy = !self.chord.1.pending().is_empty() || self.menu_over(os);
+        if !busy && matches!(at, Resolution::Command(_)) {
+            return ev;
+        }
+        KeyEvent::plain(KeyCode::Named(Named::Escape))
     }
 
     /// A key of window OS waits for the run loop ([`App::run_keys`]).
@@ -390,6 +461,7 @@ impl App {
     }
 
     fn key_in(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
+        let ev = self.cancel_key(os, ev);
         // an open menu takes every key
         if let Some(did) = self.menu_key(b, os, ev) {
             return did;
@@ -679,6 +751,8 @@ impl App {
                 self.strip_command(os, id, None)
             }
             "pack.install" | "pack.later" | "pack.refuse" => self.pack_command(os, id, None),
+            "keys.use-emacs" => self.change_setting(b, KEY_PROFILE, "emacs".into()),
+            "keys.use-vscode" => self.change_setting(b, KEY_PROFILE, "vscode".into()),
             "focus.next" | "focus.previous" => {
                 let docs = self.docs.documents();
                 docs.walk_focus(os, id == "focus.previous");
@@ -721,6 +795,26 @@ pub(crate) fn digit_row(ev: &KeyEvent) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+bod::command! {
+    id: "keys.use-emacs",
+    title: "Use the Emacs keys",
+    doc: "Turn on the Emacs keys (C-x C-s saves). The choice is the setting keys.profile and works at once in every window.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 4, 1),
+    handler: |_cx, _args| Ok(serde_json::json!({ "keys": "emacs" })),
+}
+
+bod::command! {
+    id: "keys.use-vscode",
+    title: "Use the VS Code keys",
+    doc: "Turn on the VS Code keys (Ctrl S saves). The choice is the setting keys.profile and works at once in every window.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 4, 2),
+    handler: |_cx, _args| Ok(serde_json::json!({ "keys": "vscode" })),
 }
 
 bod::command! {

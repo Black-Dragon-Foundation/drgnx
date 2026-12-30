@@ -233,6 +233,10 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 - **`ui.theme`** (default `"dark"`): the editor's theme, `dark`, `light` or `high-contrast`. A change shows at once in
   every window. A name that is no theme keeps the theme you have (at the start: `dark`), and the editor's log says so.
 
+- **`keys.profile`** (default `"vscode"`): the keys of the editor, `vscode` or `emacs` ([turn on the Emacs
+  keys](typing.md#turn-on-the-emacs-keys)). A change works at once in every window. A name that is neither keeps the keys you
+  have, and a notice says so.
+
 - **`render.gpu`** (default `"auto"`): whether the editor may use the graphics card. `auto` lets it decide per change
   (an animation or a wide blur goes to the card; typing stays on the processor), `never` never wakes the card (a wide
   blur is then not drawn when it cannot keep the frame rate), `always` sends every drawn change to the card once it is

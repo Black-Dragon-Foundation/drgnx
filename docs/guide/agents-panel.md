@@ -1,7 +1,9 @@
 # The Agents panel
 
 The Agents panel is on the right of the window. It shows the agents of the open project: what each one does, what it waits
-for, and its questions to you. Press `Ctrl L` (command `agent.focus`) to go to it. All windows of a project show the same
+for, and its questions to you. Press `Ctrl L` (command `agent.focus`) to go to it. This page names the VS Code keys; with [the Emacs
+keys](typing.md#turn-on-the-emacs-keys), `C-c a` goes to the panel, `C-c n` starts an agent, `C-c k` stops it, `C-RET` allows
+and `C-g` closes or denies. All windows of a project show the same
 agents. Each window has its own selection.
 
 In a narrow window the panel is a strip with one button. The number on the button says how many agents need you. The

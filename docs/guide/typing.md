@@ -3,10 +3,39 @@
 Open a file ([read a file](reading-files.md)), click in its text and type. The text on the screen changes at once. The file
 on the disk changes only when you save.
 
+## Turn on the Emacs keys
+
+The editor starts with the VS Code keys. To use the Emacs keys, run **Use the Emacs keys** in [the palette](palette.md) (it is
+also in the **View** group), or write this line in your settings file ([settings](settings.md)):
+
+```toml
+keys.profile = "emacs"
+```
+
+**Use the VS Code keys**, or `keys.profile = "vscode"`, brings the VS Code keys back. The command whose keys are on says
+**On**. A change works at once in every window, with no restart; a chord that you have half typed ends. The menus, the
+palette and the key hints show the keys that are on. A name that is no profile keeps your keys, and a notice says which names
+there are.
+
+With the Emacs keys, `C-g` cancels as `escape` does: it closes a menu or the palette, ends a half-typed chord, ends the mark
+and goes back to one cursor. These keys have no Emacs key yet: open a folder (`ctrl+o`), keep a preview (`ctrl+k enter`),
+and scroll with no move of the cursor (`ctrl+up`, `ctrl+down`); their commands are in the palette. In the field of the
+palette, `C-y`, `C-k` and `C-SPC` do nothing, as `ctrl+v` does with the VS Code keys.
+
+| To | VS Code | Emacs |
+|---|---|---|
+| move by a word | `ctrl+left`, `ctrl+right` | `M-b`, `M-f`, `C-left`, `C-right`, `M-left`, `M-right` |
+| go to the start or the end of the file | `ctrl+home`, `ctrl+end` | `M-<`, `M->`, `C-home`, `C-end` |
+| go to the Agents panel | `ctrl+l` | `C-c a` |
+| start a new agent | `ctrl+shift+a` | `C-c n` |
+| stop what the agent does, in the panel | `ctrl+shift+backspace` | `C-c k` |
+| answer the question of an agent: allow once, deny | `ctrl+enter`, `escape` | `C-RET`, `escape`, `C-g` |
+
 ## The keys
 
 | To | VS Code | Emacs |
 |---|---|---|
+| select all | `ctrl+a` | `C-x h` |
 | start a new line | `enter` | `RET` |
 | delete the character before the cursor | `backspace` | `backspace` |
 | delete the character after the cursor | `delete` | `delete`, `C-d` |
