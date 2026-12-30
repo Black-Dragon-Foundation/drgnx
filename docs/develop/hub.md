@@ -7434,7 +7434,9 @@ template files, which left the turn without its checkpoint (a revert to its firs
 tree). The secret files (the one list of names, `stig::secret`, and the settings' secret paths) are never in a tree. Over
 `agents.checkpoint-cap` (summed over the shadow repositories), the refs of finished sessions go oldest first and
 the repositories are collected (`git gc --prune=now`); with nothing finished left, snapshots stop and the editors get
-one `notice` (a running task's refs are never removed). Restore and fork are part 4's.
+one `notice` (a running task's refs are never removed). After a collection each `index-*` of the repository goes, as
+one can name objects that are gone; the next tree makes it again. No tree is taken while a collection runs. Restore and
+fork are part 4's.
 
 `timeline/get {scope, id, since?, rollup?}` answers the steps of a session, task, plan or project (500 a page, `next`
 continues) and their rollup: seconds by class (closed steps), cost by unit (never summed across units) and tokens.

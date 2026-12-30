@@ -483,6 +483,21 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
 }
 
 #[test]
+fn an_undo_of_a_binary_file_with_a_secret_says_why() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("b.bin", "a\n").await;
+        let mine = format!("{}\0", secret_text());
+        w.call("s1", 1, "b.bin", Some(&mine)).await;
+        let card = w.card(UndoChoice::Session).await;
+        assert_eq!(card[0].no_undo, Some(NoUndo::SecretText), "{card:?}");
+        let (op, refused) = w.undo("b.bin", false).await;
+        assert_eq!((op, refused), (None, Some(NoUndo::SecretText)));
+        assert_eq!(w.get("b.bin").await.unwrap(), mine);
+    });
+}
+
+#[test]
 fn a_file_that_held_a_secret_before_the_agent_has_no_undo_and_says_why() {
     run_on(async {
         let mut w = World::new().await;
