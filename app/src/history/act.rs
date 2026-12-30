@@ -827,6 +827,8 @@ impl App {
             hub: std::sync::Arc::default(),
             before: None,
             now_ms: now_ms(),
+            // one open file: no list of a project
+            private: std::collections::BTreeSet::new(),
         };
         let back = self.back_here();
         saman::spawn_thread("app:undo-in-selection", move |b| {

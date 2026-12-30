@@ -13,4 +13,5 @@ CREATE TABLE review(session text not null, path text not null, open integer not 
 CREATE TABLE run(operation integer primary key, session text not null, data text not null, seen integer not null);
 CREATE TABLE untold(id integer primary key, session text not null, operation integer not null,
   names text not null, back integer not null);
+CREATE TABLE intent(id integer primary key, checkout text not null, data text not null);
 CREATE TABLE counter(key text primary key, n integer not null) without rowid;

@@ -64,6 +64,8 @@ answer has left the list.
   last 64 request ids.
 - `agents/stop` takes `turn`. It stops only that turn; when it does not run, it answers `false` and changes nothing.
 - `agents/do` names a waiting message by `item`, not by its place.
+- A message that is not sent to a conversation that is gone has one notice for each conversation. Its draft journal keeps
+  it until the user copies it or closes the notice, also over a restart.
 - `agents/permission` takes the request before it records "always", and records it only when the matrix, checked again
   after the answer, still allows. The second answer gets an error with data `{kind: "already-answered", by, what}`.
 

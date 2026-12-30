@@ -446,6 +446,24 @@ fn deleted(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, file: &std:
     assert!(app.window_text(1).contains("Make long.txt again"));
 }
 
+// Proves: the History of the project shows no old text of a file that is private now.
+run!(
+    the_history_of_a_project_leaves_out_a_private_file,
+    plain,
+    |b, rt, _dir, stub, app, file| {
+        two_changes(b, &rt, &mut app);
+        save(b, &rt, &mut app);
+        command(&mut app, b, "history.open-project");
+        let all = rows(b, &rt, &mut app);
+        assert!(all.iter().any(|r| r.contains("long.txt")), "{all:#?}");
+        keys(&mut app, b, &["escape"]);
+        stub.answer(PRIVATE, json!({ "files": ["ignored"] }));
+        command(&mut app, b, "history.open-project");
+        let all = rows(b, &rt, &mut app);
+        assert!(!all.iter().any(|r| r.contains("long.txt")), "{all:#?}");
+    }
+);
+
 // Proves: a deleted file opens with its last text, which is not saved.
 run!(
     a_deleted_file_comes_back,

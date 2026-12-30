@@ -2,10 +2,19 @@
 
 use super::parts::{Content, MODE};
 use super::record::Data;
-use super::{Ops, content_at};
+use super::{Ops, content_at, store};
 use runstav::methods::review::{LineRange, ReviewWriter};
 use std::path::Path;
 use std::sync::Arc;
+
+/// One file of an undo or a take-back, for a text that goes everywhere.
+pub(crate) struct CopyOf {
+    pub op: i64,
+    pub checkout: String,
+    pub path: String,
+    pub before: Option<String>,
+    pub data: Data,
+}
 
 /// One file of one undo.
 #[derive(Clone, Debug)]
@@ -142,6 +151,53 @@ impl Ops {
             Ok(rows)
         })
         .await
+    }
+
+    /// Each file of each undo and take-back: its operation, checkout, path, the tree with the text before, and what
+    /// the list says of it.
+    pub(crate) async fn copies(&self) -> villa::Result<Vec<CopyOf>> {
+        self.read(|c| {
+            let mut st = c.prepare(
+                "select op.id, op.checkout, path.path, op.before, op.data
+                 from op join path on path.op = op.id where op.kind in ('undo', 'takeback')",
+            )?;
+            let rows = st
+                .query_map([], |r| {
+                    Ok(CopyOf {
+                        op: r.get(0)?,
+                        checkout: r.get(1)?,
+                        path: r.get(2)?,
+                        before: r.get(3)?,
+                        data: serde_json::from_str(&r.get::<_, String>(4)?).unwrap_or_default(),
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })
+        .await
+    }
+
+    /// The operations OPS keep no text of their file any more: no line that they replaced, no kept text, and so no
+    /// take-back.  The old cells are overwritten and the log of the database is cut.
+    pub(crate) async fn forget_lines(&self, ops: Vec<i64>) -> villa::Result<()> {
+        self.put(move |c| {
+            c.pragma_update(None, "secure_delete", "ON")?;
+            for op in ops {
+                c.execute(
+                    "update op set data = json_set(data, '$.replaced', json('[]'), '$.not_kept', json('true'),
+                     '$.no_copy', json('true')) where id = ?1",
+                    [op],
+                )?;
+            }
+            Ok(())
+        })
+        .await?;
+        if !self.db.checkpoint_truncate().await.map_err(store)? {
+            return Err(villa::Error::io(
+                "operations.db: a reader holds the old pages; try again",
+            ));
+        }
+        Ok(())
     }
 
     /// The file of UNDO as it was before it.

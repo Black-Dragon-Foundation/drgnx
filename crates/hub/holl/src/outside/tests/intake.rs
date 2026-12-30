@@ -334,6 +334,7 @@ fn typing_goes_by_its_writer_and_an_agent_cannot_ask() {
         writer: None,
         from_seq: None,
         delete: false,
+        copies: false,
         files: Vec::new(),
         paths: Vec::new(),
     };
@@ -346,6 +347,19 @@ fn typing_goes_by_its_writer_and_an_agent_cannot_ask() {
     assert!(!format!("{:?}", ask(KEY)).contains(KEY), "no log has it");
     saman::Executor::new(2).unwrap().block_on(async move {
         let w = world().await;
+        // the operation list is looked at too: the front has its stores, as the hub's has at its start
+        let hub = w.dir.path().join("hub");
+        let dirs = crate::graph::StoreDirs {
+            home: w.dir.path().join("home"),
+            config: w.dir.path().join("config"),
+            hub: hub.clone(),
+            checkpoints: laekr::snapshot::Checkpoints::unguarded(hub.join("checkpoints")),
+        };
+        annall::done(w.f.dirs.set(dirs), "intake");
+        annall::done(
+            w.f.stores.set(runstav::stores::Stores::under(&hub)),
+            "intake",
+        );
         // with no list to ask, no file is known to be normal and the hub takes no text of it
         let _kept = w.search_keeps_out(&[]).await;
         let svc = streams_as_the_hub_has_them(&w).await;

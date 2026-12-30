@@ -17,7 +17,7 @@ pub(super) const TEXT_LIMIT: usize = 2 << 20;
 pub use einherjar::history::{CallEnd as Step, CallStart as Call};
 
 /// One path of an operation: its two sides in the operation's two trees.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PathChange {
     pub path: String,
     /// The path that it had before, when the operation renamed it.
@@ -350,6 +350,8 @@ impl Ops {
                 Ok(rows.next().transpose()?)
             })
             .await?;
+        // a write of an undo that has no entry yet gets it now, and is no change from outside
+        let ended = self.finish_left(checkout).await?;
         let Some(last) = last.filter(|l| l != tree) else {
             return Ok(());
         };
@@ -365,6 +367,7 @@ impl Ops {
             Ok(paths)
         })
         .await??;
+        paths.retain(|p| !ended.contains(&p.path));
         if paths.is_empty() {
             return Ok(());
         }
@@ -756,6 +759,21 @@ impl Ops {
             Ok(())
         })
         .await?;
+        // before anything reads the checkout: a file that an undo wrote gets its entry
+        let left: Vec<String> = self
+            .read(|c| {
+                let mut st = c.prepare("select distinct checkout from intent")?;
+                let rows = st
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
+            })
+            .await?;
+        for checkout in left {
+            if let Err(e) = self.finish_left(Path::new(&checkout)).await {
+                tracing::warn!("an undo has no entry yet: {}", e.message());
+            }
+        }
         self.stop_the_runs().await?;
         self.tell_counts().await
     }
@@ -782,7 +800,7 @@ impl Ops {
         Ok(())
     }
 
-    /// Writes the operation of a Keep, an undo or a take-back of one file, and answers its id.
+    /// Writes the operation of a Keep, an undo or a take-back of one file, and answers its id. INTENT goes with it.
     pub(crate) async fn entry(
         &self,
         kind: &'static str,
@@ -790,7 +808,7 @@ impl Ops {
         sid: &str,
         (before, after): (Option<String>, Option<String>),
         changes: Vec<PathChange>,
-        data: Data,
+        (data, intent): (Data, Option<i64>),
     ) -> villa::Result<i64> {
         let at = checkout.to_string_lossy().into_owned();
         let (sid, now) = (sid.to_owned(), crate::clock::wall_secs());
@@ -808,6 +826,10 @@ impl Ops {
                 )?;
                 let id = c.last_insert_rowid();
                 insert_paths(c, id, &changes)?;
+                // the entry and the end of its intent, in one
+                if let Some(intent) = intent {
+                    c.execute("delete from intent where id = ?1", [intent])?;
+                }
                 Ok(id)
             })
             .await?;

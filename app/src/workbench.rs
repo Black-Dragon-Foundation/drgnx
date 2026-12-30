@@ -908,7 +908,13 @@ impl App {
                     let done = self.copy_notice_path(os, Some(notice));
                     return done.unwrap_or_else(|e| self.command_failed(&action, &e));
                 }
-                if matches!(action.as_str(), "agent.copy-setup" | "agent.copy-draft") {
+                let lost = self.lost_of(tidindi::NoticeId(notice));
+                if action == "agent.copy-draft"
+                    && let Some(session) = &lost
+                {
+                    return self.copy_lost(os, session);
+                }
+                if action == "agent.copy-setup" {
                     return self.agents_press(os, &action, None);
                 }
                 if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {
@@ -916,6 +922,9 @@ impl App {
                     return Changed::Nothing;
                 }
                 self.undo_notice_gone(tidindi::NoticeId(notice));
+                if let Some(session) = lost {
+                    self.drop_lost(&session);
+                }
                 let done = match action.as_str() {
                     "file.open-unsaved" => self.open_unsaved(os),
                     "file.open-changed" => self.open_changed(os),
