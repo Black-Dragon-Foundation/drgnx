@@ -532,8 +532,7 @@ impl Highlighter {
             let (mark, halt) = (late.clone(), stopped.clone());
             let limit = parse_time(text.0.len());
             let watch = saman::spawn_thread("highlight-limit", move |b| {
-                if let Err(mpsc::RecvTimeoutError::Timeout) = saman::recv_timeout(b, &ended, limit)
-                {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = saman::recv_within(b, &ended, limit) {
                     mark.store(true, Ordering::Relaxed);
                     halt.cancel();
                 }

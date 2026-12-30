@@ -290,18 +290,23 @@ A grammar is a native library. The rule, which no change of an extension breaks:
 loads in the process of the editor or of the hub.** It runs in the parse worker (`hrafn-parse`, below); the editor
 gets one when extensions bring grammars.
 
-The built-in grammars run in process, with these limits against a hostile or broken file:
+A built-in grammar has these limits against a hostile or broken file:
 
 - **Hub.** A tree with a run of more than 100 unnamed siblings, or more than 1000 levels, is read as text: the pack's
-  chunk query takes cubic time on such a run. The parse and the walks of one file have 10 s. The log names the file
-  and the reason (`hrafn::chunk::bounds`).
+  chunk query takes cubic time on such a run. The parse and the walks of one file have 10 s. The log and
+  `drgnx search status` name the file and the reason (`hrafn::chunk::bounds`), and the editor shows the first.
+  The resolver and the check of a change run no query of a pack, so they take a tree of any depth.
+- **Hub workers.** The index (chunks, folds, references, the inline scan) and the structural search run the built-in
+  grammars in parse workers, one for each pack. A file that ends its worker is read as text and is not tried again
+  until its text changes (the hub keeps this in memory until it ends). The other files go on.
 - **Editor.** A parse has 5 s and 4 s more for each MiB (`skuggsja::highlight::parse_time`); past it the file shows
   no colour, the status bar says so, and the text changes as before. The queries of one frame have a bound of work;
   rows past it get their colours in the next frames.
 
 **Open risk, accepted:** a fault in a built-in grammar's own code (a crash, an assert, a loop that never asks the
-parser's callback) still ends the editor or the hub's thread. The limits do not contain it. A scanner of the YAML
-grammar had such a fault once; a new pin is the repair.
+parser's callback) still ends the editor. It also ends the hub where a call of a user or an agent parses in the hub's
+own process: code moves and renames, signature changes, imports, reach, the check of a change and origin. The limits
+do not contain it.
 
 ## Migrating the build before packs
 

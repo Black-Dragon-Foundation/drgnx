@@ -535,7 +535,10 @@ pub fn stores(
         .filter_map(|(f, plain)| Some((Pattern::new(set, lang, f, None).ok()?, *plain)))
         .collect();
     let mut out: Vec<StoreLine> = Vec::new();
-    for (path, text) in files {
+    for (path, text) in files
+        .iter()
+        .filter(|(_, t)| hrafn::structural::shaped(set, lang, t))
+    {
         let mut found: Vec<StoreLine> = Vec::new();
         for (p, plain) in &patterns {
             for m in p.find(text.as_bytes()).unwrap_or_default() {
@@ -690,7 +693,10 @@ pub fn candidates(
         })
         .collect();
     let mut out: Vec<Link> = Vec::new();
-    for (path, text) in files {
+    for (path, text) in files
+        .iter()
+        .filter(|(_, t)| hrafn::structural::shaped(set, Lang::parse("python"), t))
+    {
         let mut found: Vec<(u32, String)> = Vec::new();
         for p in &patterns {
             for m in p.find(text.as_bytes()).unwrap_or_default() {

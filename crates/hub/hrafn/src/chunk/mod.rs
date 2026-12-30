@@ -5,7 +5,7 @@
 //! into `body`. The path goes into the FTS `path` column only: the embedded text is the same wherever the file is, so a
 //! move or a copy embeds no chunk again (a path has a vector of its own, `store::path_key`).
 
-mod bounds;
+pub(crate) mod bounds;
 mod engine;
 pub mod folds;
 mod merge;
@@ -164,13 +164,50 @@ pub fn chunk_file_refs(
     text: &str,
     budget: usize,
 ) -> (Vec<Chunk>, Vec<Symbol>, Vec<Ref>) {
+    chunk_file_why(b, set, path, lang, generated, text, budget).0
+}
+
+/// [`chunk_file_refs`], and why the file reads as text when its grammar was asked and could not cut it.
+pub fn chunk_file_why(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    lang: Lang,
+    generated: bool,
+    text: &str,
+    budget: usize,
+) -> (worker::Chunked, Option<String>) {
+    let mut why = None;
+    let done = chunked(b, set, path, lang, generated, text, budget, &mut why);
+    if let Some(why) = &why {
+        tracing::warn!("{path} reads as text: {why}");
+    }
+    (done, why)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn chunked(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    lang: Lang,
+    generated: bool,
+    text: &str,
+    budget: usize,
+    why: &mut Option<String>,
+) -> worker::Chunked {
     // a fetched pack's file: its grammar runs in a sandboxed worker, never here; when the worker cannot, the file is text
     if lang == Lang::TEXT
         && let Some(pack) = set.claims(path)
     {
         match pack.chunk(b, path, generated, text, budget) {
             Ok(done) => return done,
-            Err(e) => set.say(pack.pack(), Unavailable::Worker(e.to_string())),
+            Err(e) => {
+                if matches!(e, worker::WorkerError::File(_)) {
+                    *why = Some(e.to_string());
+                }
+                set.say(pack.pack(), Unavailable::Worker(e.to_string()));
+            }
         }
     }
     // a TOML file: plain text chunks, and its tables and keys as the symbols of its outline
@@ -185,7 +222,10 @@ pub fn chunk_file_refs(
         Lang::ORG => outlined(outline::Flavor::Org),
         Lang::MARKDOWN => outlined(outline::Flavor::Markdown),
         Lang::NOTEBOOK => crate::notebook::chunk(b, set, path, generated, text, budget),
-        _ => ts::chunk(set, lang, path, generated, text, budget),
+        _ => ts::chunk(b, set, lang, path, generated, text, budget).unwrap_or_else(|e| {
+            *why = Some(e);
+            None
+        }),
     }
     .unwrap_or_else(|| none(text::chunk(path, generated, text, budget)))
 }

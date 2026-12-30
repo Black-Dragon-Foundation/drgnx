@@ -1,12 +1,12 @@
 //! A language with a built-in grammar: top-level items from the pack's tree-sitter grammar and `queries/chunks.scm`, merged greedily and split at their members.
 
+use super::Nws;
 use super::bounds::{self, Refused, Until};
 use super::engine::Spec;
 use super::merge::{self, Form};
 use super::parsers::ParserSet;
-use super::refs::{self, Ref};
+use super::refs;
 use super::registry;
-use super::{Chunk, Nws, Symbol};
 use crate::files::Lang;
 use skald::manifest::Helper;
 use tree_sitter::Node;
@@ -172,15 +172,30 @@ fn nested_cuts(root: Node, text: &str, nws: &Nws, budget: usize, out: &mut Vec<(
 }
 
 pub(super) fn chunk(
+    b: &saman::Blocking,
     set: &ParserSet,
     lang: Lang,
     path: &str,
     generated: bool,
     text: &str,
     budget: usize,
-) -> Option<(Vec<Chunk>, Vec<Symbol>, Vec<Ref>)> {
-    let spec = set.spec(lang)?;
-    let language = set.language(lang)?;
+) -> Result<Option<super::worker::Chunked>, String> {
+    // the hub's set: the grammar parses in its own process
+    if let Some(worker) = set.worker(lang) {
+        use super::Unavailable;
+        use super::worker::WorkerError;
+        return match worker.chunk(b, path, generated, text, budget) {
+            Ok(done) => Ok(Some(done)),
+            Err(WorkerError::Dead(why)) => {
+                set.say(worker.pack(), Unavailable::Worker(why));
+                Ok(None)
+            }
+            Err(e) => Err(e.to_string()),
+        };
+    }
+    let (Some(spec), Some(language)) = (set.spec(lang), set.language(lang)) else {
+        return Ok(None);
+    };
     match chunk_with(
         registry::helpers(lang),
         spec,
@@ -191,11 +206,8 @@ pub(super) fn chunk(
         text,
         budget,
     ) {
-        Ok(done) => Some(done),
-        Err(why) => {
-            tracing::warn!("{path} reads as text: {why}");
-            None
-        }
+        Ok(done) => Ok(Some(done)),
+        Err(why) => Err(why.to_string()),
     }
 }
 

@@ -119,6 +119,13 @@ pub(super) fn folds_source(lang: Lang) -> &'static str {
     text_of(lang, "queries/folds.scm")
 }
 
+/// LANG's doc rules.
+pub(super) fn docs(lang: Lang) -> skald::manifest::Docs {
+    pack(lang)
+        .and_then(|(_, h)| h.docs.clone())
+        .unwrap_or_default()
+}
+
 fn doc_kind(m: &DocMember) -> DocKind {
     match m {
         DocMember::Line => DocKind::Line,

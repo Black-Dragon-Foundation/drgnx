@@ -9,7 +9,7 @@
 
 use crate::cache::VectorCache;
 use crate::chunk::{
-    BUDGET, CHUNKER_VERSION, PARSE_VERSION, ParserSet, chunk_file_refs, embed_text_and_key,
+    BUDGET, CHUNKER_VERSION, PARSE_VERSION, ParserSet, chunk_file_why, embed_text_and_key,
 };
 use crate::files::Listed;
 use crate::memo;
@@ -20,9 +20,9 @@ use crate::tree::View;
 use crate::unread::{Found, Unread};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 /// How tier 1 reads a listed file's bytes (the hub's reads go through `eitri`). It runs on a blocking thread of saman's
@@ -64,6 +64,8 @@ pub(crate) const META_PARSE: &str = "parse_version";
 /// The language stamp the stored rows were parsed under ([`crate::chunk::ParserSet::stamp`]): a pack changed or a grammar
 /// was built since.
 pub(crate) const META_LANGS: &str = "lang_stamp";
+/// The [`refused`] files, as JSON.
+pub(crate) const META_REFUSED: &str = "refused";
 /// The commit the index was last built from (the pass that named one wrote it).
 pub const META_BUILT_FROM: &str = "built_from";
 
@@ -161,6 +163,19 @@ pub(crate) struct Built {
     pub(crate) refs: Vec<RefIn>,
     /// The n-gram index's grams of the bytes (a file listed unparsed is not indexed: its bytes are not read).
     pub(crate) grams: Option<crate::ngram::Grams>,
+    /// Why the file's grammar could not cut it, so it reads as text.
+    pub(crate) refused: Option<String>,
+}
+
+/// The most files the store names as ones that read as text.
+const REFUSED_MOST: usize = 200;
+
+/// The base files that read as text because their grammar could not cut them, each with why, in path order: what the
+/// last passes found. It is what `search status` says.
+pub fn refused(c: &rusqlite::Connection) -> urdr::Result<BTreeMap<String, String>> {
+    Ok(urdr::meta(c, META_REFUSED)?
+        .and_then(|v| serde_json::from_str(&v).ok())
+        .unwrap_or_default())
 }
 
 /// A listed file's `file` row.
@@ -285,9 +300,9 @@ fn build_with(
     bytes: &[u8],
     budget: usize,
 ) -> Built {
-    let (chunks, symbols, refs) = if l.parsed {
+    let ((chunks, symbols, refs), refused) = if l.parsed {
         let text = String::from_utf8_lossy(bytes);
-        chunk_file_refs(
+        chunk_file_why(
             b,
             set,
             &l.path,
@@ -300,6 +315,7 @@ fn build_with(
         Default::default()
     };
     Built {
+        refused,
         force: false,
         grams: l.parsed.then(|| crate::ngram::build_all(bytes)),
         row: row_of(l),
@@ -468,7 +484,7 @@ async fn refresh_files(
         .apply(vec![Change::BeginPass(pass.clone())])
         .await?
         .outcomes()?;
-    let (known, flags, chunker, parse, langs, dirty) = store
+    let (known, flags, chunker, parse, langs, dirty, was_refused) = store
         .work()
         .read(move |c| {
             Ok((
@@ -478,6 +494,7 @@ async fn refresh_files(
                 urdr::meta(c, META_PARSE)?,
                 urdr::meta(c, META_LANGS)?,
                 crate::state::dirty_causes(c)?,
+                refused(c)?,
             ))
         })
         .await?;
@@ -505,10 +522,15 @@ async fn refresh_files(
             .get(&l.path)
             .is_some_and(|g| *g != (l.generated || !l.embed))
     };
+    // the files of this pass that their grammar could not cut
+    let now_refused = Mutex::new(Vec::<(String, String)>::new());
     let counter = store.token_count();
     let built = async |l: &Listed, bytes: &[u8]| {
         let mut b = build_fitted(&set, l, bytes, counter.as_deref()).await?;
         b.force = flipped(l);
+        if let Some(why) = &b.refused {
+            saman::lock(&now_refused).push((l.path.clone(), why.clone()));
+        }
         Ok::<_, StoreError>(b)
     };
     let changed: Vec<&Listed> = listed
@@ -706,6 +728,25 @@ async fn refresh_files(
         at: pass.at,
         mark: pass.mark,
     });
+    let mut files = was_refused.clone();
+    if rebuild {
+        files.clear();
+    } else {
+        for p in changed.iter().map(|l| &l.path).chain(&gone) {
+            files.remove(p);
+        }
+    }
+    for (p, why) in saman::lock(&now_refused).drain(..) {
+        if files.len() < REFUSED_MOST {
+            files.insert(p, why);
+        }
+    }
+    if files != was_refused {
+        last.push(Change::Meta {
+            key: META_REFUSED.to_string(),
+            value: serde_json::to_string(&files).unwrap_or_default(),
+        });
+    }
     // a held file stays dirty and is built by a later pass: it does not make every pass build all again
     if rebuild {
         last.push(Change::PathKeys(None));

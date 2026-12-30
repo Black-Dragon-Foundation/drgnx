@@ -11,7 +11,7 @@ use super::engine::Spec;
 use super::folds::FoldQuery;
 use super::refs;
 use super::registry::{self, grammar_name, pack_name, source};
-use super::worker::{Fetched, FetchedPack, Launch, Started, WorkerSpec};
+use super::worker::{Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
 use crate::files::Lang;
 use skald::registry::{Grammars, Loaded, Missing};
 use std::collections::BTreeMap;
@@ -74,6 +74,8 @@ pub struct ParserSet {
     /// By [`Kind`]'s number. Field order is drop order: the queries and workers go before the grammars they point into.
     slots: Vec<Slot>,
     fetched: Vec<FetchedPack>,
+    /// The built-in kinds' parse workers, by their slot; none: this process parses (a tool, a test).
+    workers: Vec<Option<Arc<FetchedPack>>>,
     said: Mutex<BTreeMap<String, Unavailable>>,
     stamp: String,
     version: u64,
@@ -108,10 +110,51 @@ impl ParserSet {
         ParserSet {
             slots,
             fetched,
+            workers: Vec::new(),
             said: Mutex::new(BTreeMap::new()),
             stamp,
             version,
         }
+    }
+
+    /// The set with a parse worker for each built-in grammar, started by LAUNCH on first use: then this process parses
+    /// no file for the chunks, the folds, inline values or a structural search.
+    pub fn isolate(mut self, launch: Arc<dyn Launch>) -> ParserSet {
+        let inline = crate::inline_scan::builtin_lists();
+        self.workers = registry::langs()
+            .iter()
+            .zip(&self.slots)
+            .map(|(k, slot)| {
+                let loaded = slot.grammar.as_ref().ok()?;
+                let tags = registry::tags_source(*k);
+                let f = Fetched {
+                    spec: WorkerSpec {
+                        pack: pack_name(*k).to_owned(),
+                        lib: loaded.path().to_owned(),
+                        grammar: grammar_name(*k).to_owned(),
+                        sha256: loaded.sha256().to_owned(),
+                    },
+                    init: Init {
+                        chunks_scm: source(*k).1.to_owned(),
+                        tags_scm: (!tags.is_empty()).then(|| tags.to_owned()),
+                        docs: registry::docs(*k),
+                        inline: Some(inline.clone()),
+                        sigil: Some(registry::sigil(*k)),
+                        folds_scm: Some(registry::folds_source(*k).to_owned()),
+                        builtin: Some(k.as_str().to_owned()),
+                    },
+                    extensions: Vec::new(),
+                };
+                Some(Arc::new(FetchedPack::new(f, launch.clone()).per_file()))
+            })
+            .collect();
+        self
+    }
+
+    /// The parse worker of the built-in kind LANG, when the set has one.
+    pub fn worker(&self, lang: Lang) -> Option<&Arc<FetchedPack>> {
+        let i = registry::langs().iter().position(|l| *l == lang)?;
+        self.workers.get(i)?.as_ref()
     }
 
     /// The set of GRAMMARS and no fetched pack (the doctor's, a tool's, a test's).
@@ -291,7 +334,11 @@ impl ParserSet {
                 ));
             }
         }
-        for p in &self.fetched {
+        for p in self
+            .fetched
+            .iter()
+            .chain(self.workers.iter().flatten().map(|p| &**p))
+        {
             if let Some(why) = p.dead(b) {
                 out.push((p.pack().to_owned(), Unavailable::Worker(why)));
             }

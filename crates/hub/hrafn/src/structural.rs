@@ -3,7 +3,8 @@
 //! template that uses the same names. The engine is `ast-grep-core`, fed Hrafn's own grammars; it stays behind this
 //! module, so a bump or a swap touches nothing else.
 
-use crate::chunk::registry;
+use crate::chunk::worker::FetchedPack;
+use crate::chunk::{bounds, registry};
 use crate::files::Lang;
 use ast_grep_core::matcher::PatternBuilder;
 use ast_grep_core::matcher::PatternNode;
@@ -13,6 +14,7 @@ use ast_grep_core::tree_sitter::{LanguageExt, StrDoc, TSLanguage};
 use ast_grep_core::{AstGrep, Language, PatternError as AgError};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// One of Hrafn's grammars as ast-grep's language: its tree-sitter language and the character a metavariable's `$`
 /// becomes before the pattern is parsed (`µ` where `$` cannot start a name).
@@ -58,6 +60,17 @@ impl Grammar {
             _keep: None,
         }
     }
+}
+
+/// Whether TEXT of LANG parses in one file's time into a tree shaped like code (`chunk::bounds`): asked before a parse
+/// that has no bound of its own. A language with no grammar: true.
+pub fn shaped(set: &crate::chunk::ParserSet, lang: Lang, text: &str) -> bool {
+    let Some(language) = language(set, lang) else {
+        return true;
+    };
+    let mut parser = tree_sitter::Parser::new();
+    parser.set_language(&language).is_ok()
+        && bounds::parse(&mut parser, text, bounds::Until::start()).is_ok()
 }
 
 /// LANG's tree-sitter language in the set SET, for callers that walk the tree themselves (the debugger's inline values);
@@ -171,6 +184,10 @@ pub enum Skip {
     NoTree,
     /// The pattern compares two places of a file whose syntax tree is deeper than the comparison can go.
     TooDeep,
+    /// The file's time ran out.
+    Slow,
+    /// The parse worker could not search the file.
+    Worker,
 }
 
 impl Skip {
@@ -179,6 +196,8 @@ impl Skip {
             Skip::NotUtf8 => "not UTF-8",
             Skip::NoTree => "the parser gave no tree",
             Skip::TooDeep => "nested too deeply to compare two places of the pattern",
+            Skip::Slow => "it takes more than its time for one file",
+            Skip::Worker => "the parse worker could not search it",
         }
     }
 }
@@ -204,6 +223,8 @@ pub struct Pattern {
     literals: Vec<String>,
     /// A metavariable stands twice, so a match compares two subtrees of the file.
     compares: bool,
+    /// The parse worker that searches the files, with the pattern as typed: the hub's set, and no rewrite.
+    worker: Option<(Arc<FetchedPack>, String)>,
     /// Last: it keeps the grammar's library open, so it drops after the compiled pattern that points into it.
     grammar: Grammar,
 }
@@ -225,7 +246,11 @@ impl Pattern {
                 too_deep: false,
             });
         };
-        Pattern::in_grammar(grammar, pattern, rewrite)
+        let mut built = Pattern::in_grammar(grammar, pattern, rewrite)?;
+        if rewrite.is_none() {
+            built.worker = set.worker(lang).map(|w| (w.clone(), pattern.to_owned()));
+        }
+        Ok(built)
     }
 
     /// PATTERN parsed in GRAMMAR, with the template REWRITE.
@@ -268,6 +293,7 @@ impl Pattern {
             rewrite,
             literals,
             compares,
+            worker: None,
         })
     }
 
@@ -282,9 +308,30 @@ impl Pattern {
         &self.literals
     }
 
+    /// [`Pattern::find`] in the set's parse worker, when it has one: the grammar then parses TEXT in that process.
+    pub fn find_isolated(&self, b: &saman::Blocking, text: &[u8]) -> Result<Vec<Match>, Skip> {
+        let Some((worker, pattern)) = &self.worker else {
+            return self.find(text);
+        };
+        let text = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
+        worker.find(b, pattern, text).map_err(|e| {
+            tracing::warn!("a structural search: {e}");
+            Skip::Worker
+        })
+    }
+
     /// The matches in TEXT, in order, outermost only (a match inside another is not reported).
     pub fn find(&self, text: &[u8]) -> Result<Vec<Match>, Skip> {
         let text = std::str::from_utf8(text).map_err(|_| Skip::NotUtf8)?;
+        let until = bounds::Until::start();
+        // the parse with a limit of time first: the matcher's own parse has none
+        let mut parser = tree_sitter::Parser::new();
+        parser
+            .set_language(&self.grammar.ts)
+            .map_err(|_| Skip::NoTree)?;
+        if let Err(bounds::Refused::Slow) = bounds::timed(&mut parser, text, until) {
+            return Err(Skip::Slow);
+        }
         if self.compares && depth_of(&self.grammar, text).is_some_and(|d| d > DEPTH_MAX) {
             return Err(Skip::TooDeep);
         }
@@ -294,6 +341,9 @@ impl Pattern {
         let mut out = Vec::new();
         let mut last_end = 0;
         for nm in root.root().find_all(&self.pattern) {
+            if until.passed() {
+                return Err(Skip::Slow);
+            }
             let r = nm.range();
             if r.start < last_end {
                 continue;

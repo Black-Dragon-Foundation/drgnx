@@ -45,6 +45,35 @@ pub(crate) fn started(
     (stub, app, file)
 }
 
+/// A file whose parse is past its limit of time (the clock is the test's, so no real time is waited for it): the status
+/// bar says that the language has no colour, and one notice says why.
+#[test]
+fn the_status_bar_says_that_a_file_past_its_parse_time_has_no_colour() {
+    saman::entry(|b| {
+        let clock = stund::Manual::default();
+        stund::install(std::sync::Arc::new(clock.clone()));
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        // the shell grammar takes near a minute over this
+        let text = "<".repeat(100_000);
+        let (stub, mut app, _file) = started(b, &rt, dir.path(), ("x.sh", text.as_bytes(), false));
+        // the check sets both: the lock and the libraries of the built-in grammars
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
+        let grammars = stig::var("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
+        app.load_grammars_from(lock.into(), grammars.into())
+            .unwrap();
+        skuld::wait_until("the status bar says no colour", 60, || {
+            clock.advance(std::time::Duration::from_secs(2));
+            app.poll_hub_told(b).unwrap();
+            common::draw(&mut app, b, 1);
+            app.window_text(1).contains("no colour").then_some(())
+        });
+        drop((stub, app));
+        stund::uninstall();
+    })
+    .unwrap();
+}
+
 /// The texts inside the card NTH of window WINDOW, in reading order: the Explorer's card is the first, then the centre's
 /// groups.
 fn said_in_card(app: &mut App, window: u64, nth: usize) -> Vec<String> {

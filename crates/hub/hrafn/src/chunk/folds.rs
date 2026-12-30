@@ -163,6 +163,9 @@ pub fn of_file(
     if lang == Lang::TEXT {
         return set.claims(path)?.folds(b, text).ok();
     }
+    if let Some(worker) = set.worker(lang) {
+        return worker.folds(b, text).ok();
+    }
     let q = set.folds(lang)?;
     let language = set.language(lang)?;
     let mut parser = tree_sitter::Parser::new();

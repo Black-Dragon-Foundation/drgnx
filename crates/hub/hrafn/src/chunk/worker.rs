@@ -17,12 +17,15 @@
 
 use super::{Chunk, Symbol, refs, refs::Ref, registry, ts};
 use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// The most texts a worker remembers as the ones that ended it.
+const KILLED_MOST: usize = 4096;
 /// The longest frame either side accepts.
 pub const MAX_FRAME: usize = 32 << 20;
 /// The longest file text the hub sends (a larger file reads as text).
@@ -121,6 +124,10 @@ pub struct Init {
     /// definitions).
     #[serde(default)]
     pub folds_scm: Option<String>,
+    /// A built-in pack's language (its name); none for a fetched pack. Its cut helpers are code of the worker, not data
+    /// of the pack.
+    #[serde(default)]
+    pub builtin: Option<String>,
 }
 
 impl Init {
@@ -145,6 +152,7 @@ impl Init {
                 .and_then(|h| h.sigil.as_deref())
                 .and_then(|s| s.chars().next()),
             folds_scm: None,
+            builtin: None,
         }
     }
 }
@@ -173,6 +181,16 @@ pub enum Request {
 }
 
 impl Request {
+    /// The file's text.
+    fn text(&self) -> &str {
+        match self {
+            Request::Chunk { text, .. }
+            | Request::Find { text, .. }
+            | Request::Scan { text, .. }
+            | Request::Folds { text, .. } => text,
+        }
+    }
+
     fn id(&self) -> u64 {
         match self {
             Request::Chunk { id, .. }
@@ -332,11 +350,18 @@ fn serve_inner(
     let spec = registry::spec_from(&language, &init.chunks_scm, &init.docs)
         .map_err(|e| format!("chunks.scm: {e}"))?;
     let tags = match &init.tags_scm {
-        Some(t) => Some(
-            refs::compile_tags(&language, t).ok_or_else(|| "tags.scm does not build".to_owned())?,
-        ),
+        Some(t) => match refs::compile_tags(&language, t) {
+            Some(q) => Some(q),
+            // a built-in pack's references are lost, never its chunks (as in the hub's own parse)
+            None if init.builtin.is_some() => None,
+            None => return Err("tags.scm does not build".to_owned()),
+        },
         None => None,
     };
+    let helpers = init
+        .builtin
+        .as_deref()
+        .map_or(&[][..], |l| registry::helpers(crate::files::Lang::parse(l)));
     // a fold query that does not build costs the folds only (the editor folds by indentation), never the worker
     let folds = match (&init.folds_scm, &init.tags_scm) {
         (Some(f), _) => {
@@ -369,6 +394,7 @@ fn serve_inner(
                 &lists,
                 &mut patterns,
                 &folds,
+                helpers,
             )
         }))
         .unwrap_or_else(|_| Reply::Failed {
@@ -408,6 +434,7 @@ fn answer(
     lists: &crate::inline_scan::Lists,
     patterns: &mut Vec<(String, Result<crate::structural::Pattern, String>)>,
     folds: &Result<super::folds::FoldQuery, String>,
+    helpers: &[skald::manifest::Helper],
 ) -> Reply {
     let too_big = |id: u64, text: &str| {
         (text.len() > MAX_TEXT).then(|| Reply::Failed {
@@ -426,7 +453,9 @@ fn answer(
             if let Some(r) = too_big(id, &text) {
                 return r;
             }
-            match ts::chunk_with(&[], spec, language, tags, &path, generated, &text, budget) {
+            match ts::chunk_with(
+                helpers, spec, language, tags, &path, generated, &text, budget,
+            ) {
                 Ok((chunks, symbols, refs)) => Reply::Chunked {
                     id,
                     chunks,
@@ -789,6 +818,11 @@ pub struct Worker {
     /// `state`; its window of restarts is the one count of this worker's crashes.
     sup: saman::supervise::Supervised,
     next_id: u64,
+    /// A failed request is the file's alone, never counted against the pack (a built-in pack: one file must not take
+    /// the language from every other file). A start that fails still counts.
+    per_file: bool,
+    /// Per file only: the SHA-256 of each text that ended a run. It is not tried again until it changes.
+    killed: std::collections::BTreeSet<[u8; 32]>,
     pub request_deadline: Duration,
     pub start_deadline: Duration,
 }
@@ -799,17 +833,23 @@ impl Worker {
             spec,
             init,
             launch,
-            sup: saman::supervise::Supervised::new(
-                "hrafn-parse",
-                saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
-            ),
+            sup: Self::supervised(),
             state: WorkerState::Idle {
                 why: IdleWhy::NotStarted,
             },
             next_id: 1,
+            per_file: false,
+            killed: std::collections::BTreeSet::new(),
             request_deadline: REQUEST_DEADLINE,
             start_deadline: START_DEADLINE,
         }
+    }
+
+    fn supervised() -> saman::supervise::Supervised {
+        saman::supervise::Supervised::new(
+            "hrafn-parse",
+            saman::supervise::Policy::on_spawn(saman::supervise::Restart::Transient),
+        )
     }
 
     #[cfg(test)]
@@ -878,7 +918,11 @@ impl Worker {
             }
             Event::Stop(_) | Event::Refused(_) => self.sup.stop(),
             Event::Failed(_) if !ended => {
-                self.sup.ended(false);
+                if self.per_file && matches!(self.state, WorkerState::Live { .. }) {
+                    self.sup = Self::supervised();
+                } else {
+                    self.sup.ended(false);
+                }
             }
             _ => {}
         }
@@ -1073,10 +1117,33 @@ impl Worker {
         b2: &saman::Blocking,
         make: impl FnOnce(u64) -> Request,
     ) -> Result<Reply, WorkerError> {
+        let request = make(self.next_id);
+        let text = <[u8; 32]>::from(sha2::Sha256::digest(request.text().as_bytes()));
+        if self.per_file && self.killed.contains(&text) {
+            return Err(WorkerError::File(
+                "the parse worker ended on this text before: it is not tried again until it changes"
+                    .to_owned(),
+            ));
+        }
         self.ensure(b2)?;
         let id = self.next_id;
         self.next_id += 1;
-        let body = serde_json::to_vec(&make(id)).map_err(|e| WorkerError::File(e.to_string()))?;
+        let body = serde_json::to_vec(&request).map_err(|e| WorkerError::File(e.to_string()))?;
+        let out = self.exchange(b2, id, body);
+        // a run that ended on this request: the process is not live any more
+        if self.per_file && out.is_err() && !self.running() && self.killed.len() < KILLED_MOST {
+            self.killed.insert(text);
+        }
+        out
+    }
+
+    /// The request BODY of number ID on the live worker, and its answer.
+    fn exchange(
+        &mut self,
+        b2: &saman::Blocking,
+        id: u64,
+        body: Vec<u8>,
+    ) -> Result<Reply, WorkerError> {
         let (request_deadline, live) = (self.request_deadline, self.live());
         // a frame nobody asked for, from a worker that wrote while idle: it is not served
         if live.unsolicited() {
@@ -1386,6 +1453,14 @@ pub struct FetchedPack {
 }
 
 impl FetchedPack {
+    /// The pack's worker takes a failed request as the file's alone ([`Worker`]): for a built-in pack.
+    pub(super) fn per_file(self) -> FetchedPack {
+        if let Some(w) = saman::lock(&self.worker).as_mut() {
+            w.per_file = true;
+        }
+        self
+    }
+
     /// The pack F, its worker started by LAUNCH on first use.
     pub fn new(f: Fetched, launch: Arc<dyn Launch>) -> FetchedPack {
         use sha2::{Digest, Sha256};
@@ -1713,6 +1788,57 @@ mod tests {
             extensions: vec!["x".into()],
         };
         (FetchedPack::new(fetched, launch), starts)
+    }
+
+    /// A built-in pack's worker: each file that ends it is lost alone and not tried again until its text changes, and
+    /// however many do, the next file is chunked. Catches a count of crashes that takes the language from every file,
+    /// and a file that starts a worker again at each pass.
+    #[test]
+    fn a_file_that_ends_a_built_in_packs_worker_costs_that_file_alone() {
+        saman::entry(|b| {
+            let (pack, starts) = pack_with(|r, w| {
+                if !ready(r, w) {
+                    return;
+                }
+                while let Some(body) = read_frame(r, MAX_FRAME).ok().flatten() {
+                    let Ok(Request::Chunk { id, text, .. }) = serde_json::from_slice(&body) else {
+                        return;
+                    };
+                    if text.starts_with("die") {
+                        return;
+                    }
+                    let reply = Reply::Chunked {
+                        id,
+                        chunks: whole(&text),
+                        symbols: Vec::new(),
+                        refs: Vec::new(),
+                    };
+                    if send(w, &reply).is_err() {
+                        return;
+                    }
+                }
+            });
+            let pack = pack.per_file();
+            for text in ["die 1", "die 2", "die 3", "die 4", "die 5"] {
+                assert!(matches!(
+                    pack.chunk(b, "a.x", false, text, 100),
+                    Err(WorkerError::File(_))
+                ));
+            }
+            assert_eq!(starts.load(Ordering::SeqCst), 5);
+            assert!(matches!(
+                pack.chunk(b, "a.x", false, "die 1", 100),
+                Err(WorkerError::File(_))
+            ));
+            assert_eq!(
+                starts.load(Ordering::SeqCst),
+                5,
+                "the same text started a worker"
+            );
+            assert!(pack.chunk(b, "b.x", false, "fine", 100).is_ok());
+            assert!(pack.dead(b).is_none());
+        })
+        .unwrap();
     }
 
     /// The chunk a test worker answers for TEXT (one line): the whole text, so each caller can tell its own answer.

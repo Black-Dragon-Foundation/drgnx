@@ -941,8 +941,52 @@ pub fn test_parsers(b: &saman::Blocking) -> Arc<hrafn::chunk::Parsers> {
     Arc::new(hrafn::chunk::Parsers::new(test_set(b)))
 }
 
-/// [`load_with`] with the hub's own launcher: the workers under the sandbox where it is usable (it is looked for only
-/// when a fetched pack exists). A lock that cannot be read gives the text-only set, logged: every file reads as text.
+/// The launcher of a built-in pack's grammar: the fetched packs' sandbox where this machine has one, else this binary
+/// started plainly. A built-in grammar is shipped code: the process is there so that its fault costs no more than one
+/// file.
+struct BuiltIn {
+    sandbox: Option<Sandboxed>,
+    exe: PathBuf,
+}
+
+impl Launch for BuiltIn {
+    fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
+        if let Some(s) = &self.sandbox {
+            match s.start(b, w) {
+                Ok(started) => return Ok(started),
+                Err(e) => tracing::warn!("a parse worker starts with no sandbox: {e}"),
+            }
+        }
+        let args = [
+            "hrafn-parse".into(),
+            "--lib".into(),
+            w.lib.clone().into_os_string(),
+            "--grammar".into(),
+            w.grammar.clone().into(),
+            "--sha256".into(),
+            w.sha256.clone().into(),
+        ];
+        Sandboxed::spawned(
+            draugr::Spec {
+                program: self.exe.clone(),
+                args: args.into(),
+                env: vec![
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                    ("LANG".into(), "C.UTF-8".into()),
+                ],
+                cwd: Some(PathBuf::from("/")),
+                stdin_null: false,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            None,
+        )
+    }
+}
+
+/// [`load_with`] with the hub's own launchers: the workers of fetched packs under the sandbox where it is usable, and
+/// a worker for each built-in grammar, so the hub parses no file of a project for the index, the folds, inline values
+/// or a structural search. A lock that cannot be read gives the text-only set, logged: every file reads as text.
 pub fn load(b: &saman::Blocking, env: &runstav::paths::Env) -> hrafn::chunk::ParserSet {
     let launch: Arc<dyn Launch> = if fetched(b, env).is_empty() {
         Arc::new(Unavailable("no fetched pack".into()))
@@ -950,7 +994,16 @@ pub fn load(b: &saman::Blocking, env: &runstav::paths::Env) -> hrafn::chunk::Par
         launcher(b, env)
     };
     match load_with(b, env, launch) {
-        Ok(set) => set,
+        Ok(set) => match std::env::current_exe() {
+            Ok(exe) => set.isolate(Arc::new(BuiltIn {
+                sandbox: sandboxed(b, env).ok(),
+                exe,
+            })),
+            Err(e) => {
+                tracing::warn!("no path for the hub's binary, so the hub parses itself: {e}");
+                set
+            }
+        },
         Err(e) => {
             tracing::warn!("no grammars ({e}): every file reads as text");
             hrafn::chunk::ParserSet::text_only()

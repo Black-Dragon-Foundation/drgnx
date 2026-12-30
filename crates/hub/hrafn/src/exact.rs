@@ -247,7 +247,7 @@ pub fn scan_with(
         },
         q,
         &|_, _| true,
-        &|path, blob, bytes, room| {
+        &|_, path, blob, bytes, room| {
             // a searcher per file: the workers share nothing mutable
             let mut searcher = SearcherBuilder::new()
                 .line_number(true)
@@ -375,8 +375,8 @@ pub fn scan_pattern(
         Some(e) => e.lang == lang.as_str(),
         None => crate::files::classify(path, b"").0 == lang,
     };
-    over(b, reads, q, &of_lang, &|path, blob, bytes, room| {
-        let found = match pattern.find(bytes) {
+    over(b, reads, q, &of_lang, &|b, path, blob, bytes, room| {
+        let found = match pattern.find_isolated(b, bytes) {
             Ok(f) => f,
             Err(_) => return Ok(Err(Skip::NotParsed)),
         };
@@ -425,7 +425,7 @@ fn first_line(bytes: &[u8], at: usize) -> String {
 type FileHits = Result<Result<Vec<ExactHit>, Skip>, ExactError>;
 
 /// The search of one file: its path, its blob, its bytes and how many hits it may still add.
-type SearchFile<'a> = dyn Fn(&str, &str, &[u8], usize) -> FileHits + Sync + 'a;
+type SearchFile<'a> = dyn Fn(&saman::Blocking, &str, &str, &[u8], usize) -> FileHits + Sync + 'a;
 
 /// What a scan reads: the snapshot, the checkout its files are read under, the door for the blobs of files that differ,
 /// the hub's deny-list and the index's candidates (none: every file).
@@ -600,7 +600,7 @@ fn over(
             // a file that changed after the snapshot is searched in the bytes read now, and its hits carry the blob of
             // those bytes (the door's blob applies git's conversions): a later check finds the file moved again
             out.newer.push(path.to_string());
-            let f = search_bytes(search, path, &blob.id, &bytes, room);
+            let f = search_bytes(b, search, path, &blob.id, &bytes, room);
             let mut again = Vec::new();
             if let Some(hits) = settle(path, f, &mut out, &mut again, i)? {
                 by_file.insert(path, hits);
@@ -648,6 +648,7 @@ struct Filed {
 
 /// BYTES of PATH (taken to be BLOB) searched, or skipped when they are binary.
 fn search_bytes(
+    b: &saman::Blocking,
     search: &SearchFile<'_>,
     path: &str,
     blob: &str,
@@ -657,7 +658,7 @@ fn search_bytes(
     if bytes[..bytes.len().min(BINARY_PROBE)].contains(&0) {
         return Done::Searched(Err(Skip::Binary));
     }
-    match search(path, blob, bytes, room) {
+    match search(b, path, blob, bytes, room) {
         Ok(r) => Done::Searched(r),
         Err(e) => Done::Failed(e),
     }
@@ -696,7 +697,7 @@ fn read_one(
         None => (blob_id(&bytes), true),
     };
     Filed {
-        done: search_bytes(search, item.path, &blob, &bytes, room),
+        done: search_bytes(b2, search, item.path, &blob, &bytes, room),
         read: true,
         hashed,
     }

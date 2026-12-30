@@ -68,6 +68,31 @@ impl Until {
 
 /// The tree of TEXT, when its parse ends in time and the tree is shaped like code.
 pub(crate) fn parse(parser: &mut Parser, text: &str, until: Until) -> Result<Tree, Refused> {
+    bounded(parser, text, until, DEPTH_MOST)
+}
+
+/// [`parse`] with no bound of levels, for a reader that runs no query of a pack and walks a tree of any depth with a
+/// loop (the resolver, the check of a change).
+pub(crate) fn parse_deep(parser: &mut Parser, text: &str, until: Until) -> Result<Tree, Refused> {
+    bounded(parser, text, until, usize::MAX)
+}
+
+fn bounded(
+    parser: &mut Parser,
+    text: &str,
+    until: Until,
+    depth_most: usize,
+) -> Result<Tree, Refused> {
+    let tree = timed(parser, text, until)?;
+    if shaped(&tree, depth_most) {
+        Ok(tree)
+    } else {
+        Err(Refused::Shape)
+    }
+}
+
+/// The tree of TEXT, when its parse ends in time: for what may walk a tree of any shape.
+pub(crate) fn timed(parser: &mut Parser, text: &str, until: Until) -> Result<Tree, Refused> {
     let bytes = text.as_bytes();
     let mut ask = |_: &ParseState| until.go();
     let tree = parser.parse_with_options(
@@ -75,28 +100,22 @@ pub(crate) fn parse(parser: &mut Parser, text: &str, until: Until) -> Result<Tre
         None,
         Some(ParseOptions::new().progress_callback(&mut ask)),
     );
-    let Some(tree) = tree else {
-        return Err(if until.passed() {
-            Refused::Slow
-        } else {
-            Refused::NoTree
-        });
-    };
-    if shaped(&tree) {
-        Ok(tree)
-    } else {
-        Err(Refused::Shape)
+    match tree {
+        _ if until.passed() => Err(Refused::Slow),
+        Some(tree) => Ok(tree),
+        None => Err(Refused::NoTree),
     }
 }
 
-/// Whether no run of unnamed siblings and no level of TREE is past the bounds. A loop: a tree can be very deep.
-fn shaped(tree: &Tree) -> bool {
+/// Whether no run of unnamed siblings of TREE is past the bound, and no level past DEPTH_MOST. A loop: a tree can be
+/// very deep.
+fn shaped(tree: &Tree, depth_most: usize) -> bool {
     let mut cursor = tree.walk();
     // the run of unnamed nodes that ends at the cursor, one for each level above it too
     let mut runs = vec![0usize];
     loop {
         if cursor.goto_first_child() {
-            if runs.len() > DEPTH_MOST {
+            if runs.len() > depth_most {
                 return false;
             }
             runs.push(0);
@@ -118,5 +137,32 @@ fn shaped(tree: &Tree) -> bool {
                 return false;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_past_its_time_is_refused() {
+        saman::entry(|b| {
+            let set = super::super::parsers::set_from_env(b);
+            let mut parser = Parser::new();
+            let rust = set
+                .language(crate::files::Lang::RUST)
+                .expect("the rust grammar");
+            parser.set_language(rust).unwrap();
+            let text = "fn f() {}\n".repeat(2000);
+            let clock = stund::Manual::default();
+            let _on = clock.on_this_thread();
+            let until = Until::start();
+            assert!(parse(&mut parser, &text, until).is_ok());
+            clock.advance(FILE_MOST - Duration::from_millis(1));
+            assert!(parse(&mut parser, &text, until).is_ok(), "inside its time");
+            clock.advance(Duration::from_millis(1));
+            assert_eq!(parse(&mut parser, &text, until).err(), Some(Refused::Slow));
+        })
+        .unwrap();
     }
 }

@@ -21,6 +21,7 @@ fn read(state: IndexState) -> View {
         state,
         files: 12,
         chunks: 30,
+        gaps: String::new(),
         version: None,
     }
 }
