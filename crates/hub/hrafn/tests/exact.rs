@@ -248,6 +248,165 @@ fn multiline_matches_only_when_asked() {
     .unwrap();
 }
 
+/// Line ends of both kinds, empty lines, a last line with no line break and a file of no bytes.
+const AROUND: &[(&str, &str)] = &[
+    ("blank.rs", "\n\nmod editor;\n\n"),
+    (
+        "crlf.rs",
+        "mod editor;\r\n\r\nuse mod_editor;\r\nmod editor;\r\n",
+    ),
+    ("empty.rs", ""),
+    (
+        "lf.rs",
+        "mod editor;\n\nmod editors;\nuse x; \nmy_mod editor;\nx\ny\nmod editor;",
+    ),
+    ("newline.rs", "\n"),
+];
+
+/// Where a hit stands: its path, line, column and length in bytes.
+type Place = (String, u32, u32, usize);
+
+/// What a plain run of Q's pattern over AROUND finds: line by line without the `\n`, or over the whole text when Q is
+/// multi-line.
+fn plain_run(q: &ExactQuery) -> Vec<Place> {
+    let re = regex::bytes::RegexBuilder::new(&q.pattern)
+        .multi_line(q.multiline)
+        .build()
+        .unwrap();
+    let mut out = Vec::new();
+    for (path, text) in AROUND {
+        let bytes = text.as_bytes();
+        if q.multiline {
+            for m in re.find_iter(bytes) {
+                // no line stands after the last line end
+                if m.start() == bytes.len() && (bytes.is_empty() || bytes.ends_with(b"\n")) {
+                    continue;
+                }
+                let before = &bytes[..m.start()];
+                let line = before.iter().filter(|b| **b == b'\n').count() + 1;
+                let col = m.start()
+                    - before
+                        .iter()
+                        .rposition(|b| *b == b'\n')
+                        .map_or(0, |i| i + 1);
+                out.push(((*path).to_owned(), line as u32, col as u32, m.len()));
+            }
+        } else {
+            for (i, line) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
+                let line = line.strip_suffix(b"\n").unwrap_or(line);
+                for m in re.find_iter(line) {
+                    out.push(((*path).to_owned(), i as u32 + 1, m.start() as u32, m.len()));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// HITS in the files of AROUND.
+fn places(hits: &[hrafn::exact::ExactHit]) -> Vec<Place> {
+    hits.iter()
+        .filter(|h| h.path.ends_with(".rs"))
+        .map(|h| (h.path.clone(), h.line, h.col, h.range.len()))
+        .collect()
+}
+
+/// Pattern D. A pattern that looks at what stands around its match (`^`, `$`, `\b`, the line ends) finds what a plain run
+/// of it finds: in the indexed files, in files that changed after the snapshot and in texts that are not saved.
+#[test]
+fn what_stands_around_a_match_is_what_a_plain_run_sees() {
+    let held: Vec<(&str, Option<&str>)> = AROUND.iter().map(|(p, t)| (*p, Some(*t))).collect();
+    let unsaved = crate::exact_texts::texts(&held);
+    let by_line = [
+        ";$",
+        "^mod editor;$",
+        "^mod editor;",
+        "mod editor;$",
+        r"\bmod\b",
+        r"\bedit",
+        r"editor\b",
+        r"editor;\b",
+        "^",
+        "$",
+        "^$",
+        r"^\s*$",
+        r";\s*$",
+        r"\s+",
+        "[^;]$",
+        r";\r$",
+        "(?m);$",
+        r"editor;\z",
+    ];
+    let multiline = [
+        r";\n",
+        r"^\n",
+        r"$\nmod",
+        r"x$\ny",
+        r"editor;$|x\ny",
+        r"^$|x\ny",
+        r"^[^\n]*$",
+        r";\r?$\n",
+    ];
+    let queries: Vec<ExactQuery> = by_line
+        .iter()
+        .map(|p| (p, false))
+        .chain(multiline.iter().map(|p| (p, true)))
+        .map(|(p, multiline)| ExactQuery {
+            multiline,
+            limit: 10_000,
+            ..regex(p)
+        })
+        .collect();
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            // files that hold none of the words, so that the index has files to leave out
+            let decoys: Vec<(String, String)> = (0..40)
+                .map(|i| (format!("z{i:02}.txt"), format!("{i}")))
+                .collect();
+            let older: Vec<(&str, String)> = AROUND
+                .iter()
+                .map(|(p, t)| (*p, format!("{t}\nolder\n")))
+                .collect();
+            let decoys = decoys.iter().map(|(p, t)| (p.as_str(), t.as_bytes()));
+            let now: Vec<(&str, &[u8])> = AROUND
+                .iter()
+                .map(|(p, t)| (*p, t.as_bytes()))
+                .chain(decoys.clone())
+                .collect();
+            let then: Vec<(&str, &[u8])> = older
+                .iter()
+                .map(|(p, t)| (*p, t.as_bytes()))
+                .chain(decoys)
+                .collect();
+            let indexed = Repo::new(b, &now).await;
+            let changed = Repo::new(b, &then).await;
+            for (path, text) in AROUND {
+                write(&changed.root, path, text.as_bytes()).await;
+            }
+            let mut narrowed = false;
+            for q in &queries {
+                let want = plain_run(q);
+                for (route, repo) in [("indexed", &indexed), ("changed", &changed)] {
+                    let (snap, narrow) = repo
+                        .store
+                        .snapshot_narrowed(View::Base, hrafn::exact::need(q))
+                        .await
+                        .unwrap();
+                    narrowed |= narrow.is_some();
+                    let a = crate::scan_on(&snap, &repo.root, ALLOW_ALL, q, narrow.as_ref())
+                        .await
+                        .unwrap();
+                    assert_eq!(places(&a.hits), want, "{route}: {:?}", q.pattern);
+                }
+                let hits = hrafn::exact::scan_texts(q, &unsaved).unwrap();
+                assert_eq!(places(&hits), want, "unsaved: {:?}", q.pattern);
+            }
+            assert!(narrowed, "the index left files out for some pattern");
+        });
+    })
+    .unwrap();
+}
+
 /// Pattern D. A file with a NUL in its first 8 KiB is binary: skipped and said, and the answer is still complete
 /// over the visible text files.
 #[test]

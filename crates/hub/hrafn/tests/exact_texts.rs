@@ -9,7 +9,7 @@ use hrafn::files::Caller;
 use std::sync::Arc;
 
 /// PAIRS (path and text; none: deleted) as a session's overlay, over a folder that has none of them.
-fn texts(files: &[(&str, Option<&str>)]) -> Asides {
+pub(crate) fn texts(files: &[(&str, Option<&str>)]) -> Asides {
     let root = tempfile::tempdir().unwrap();
     let overlay: Vec<(String, Body)> = files
         .iter()

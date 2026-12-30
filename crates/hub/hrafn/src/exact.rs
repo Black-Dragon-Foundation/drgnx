@@ -715,17 +715,28 @@ struct Hits<'a> {
 impl Sink for Hits<'_> {
     type Error = std::io::Error;
 
-    fn matched(&mut self, _s: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
+    fn matched(&mut self, s: &Searcher, mat: &SinkMatch<'_>) -> Result<bool, Self::Error> {
         let lines = mat.bytes();
+        // The matches are found again in the text the searcher matched: a line search tries each line without its `\n`,
+        // so `$` and `^$` hold only there.
+        let hay = if s.multi_line_with_matcher(self.m) {
+            lines
+        } else {
+            lines.strip_suffix(b"\n").unwrap_or(lines)
+        };
         let base = mat.absolute_byte_offset() as usize;
         let first = mat.line_number().unwrap_or(1);
         let mut caps = self.m.new_captures().map_err(std::io::Error::other)?;
         let mut found: Vec<(Range<usize>, Vec<Option<String>>)> = Vec::new();
         self.m
-            .captures_iter(lines, &mut caps, |c| {
+            .captures_iter(hay, &mut caps, |c| {
                 let Some(whole) = c.get(0) else {
                     return true;
                 };
+                // past the last line end of a block stands the next line, which is not in this block
+                if whole.start() == lines.len() && (lines.is_empty() || lines.ends_with(b"\n")) {
+                    return true;
+                }
                 let groups = (0..c.len())
                     .map(|i| {
                         c.get(i).map(|g| {
