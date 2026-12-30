@@ -1,71 +1,76 @@
-//! The built-in packs' manifests, compiled in (`packs/NAME/pack.toml`): what the hub reads for its own languages without
-//! an install (Hrafn's chunker, the debug adapters, inline values and origin trails), as the manifests of installed
-//! packs are read from disk.
+//! The built-in extensions' folders, compiled in as they are (`packs/NAME/`): what the hub reads for its own languages
+//! without an install (Hrafn's chunker, the debug adapters, inline values and origin trails), as the folders of installed
+//! packs are read from disk. Every part of drgnx asks here: none has a list of languages of its own.
 
-use crate::manifest::{Manifest, read};
+use crate::manifest::{Manifest, read_extension};
 use std::path::Path;
 use std::sync::OnceLock;
 
-/// (name, manifest text) of every built-in pack, by name.
-pub const SOURCES: &[(&str, &str)] = &[
-    ("c", include_str!("../../../../packs/c/pack.toml")),
-    ("cpp", include_str!("../../../../packs/cpp/pack.toml")),
-    ("csharp", include_str!("../../../../packs/csharp/pack.toml")),
-    ("css", include_str!("../../../../packs/css/pack.toml")),
-    ("dart", include_str!("../../../../packs/dart/pack.toml")),
-    (
-        "dockerfile",
-        include_str!("../../../../packs/dockerfile/pack.toml"),
-    ),
-    ("elisp", include_str!("../../../../packs/elisp/pack.toml")),
-    ("elixir", include_str!("../../../../packs/elixir/pack.toml")),
-    ("go", include_str!("../../../../packs/go/pack.toml")),
-    (
-        "haskell",
-        include_str!("../../../../packs/haskell/pack.toml"),
-    ),
-    ("html", include_str!("../../../../packs/html/pack.toml")),
-    ("java", include_str!("../../../../packs/java/pack.toml")),
-    (
-        "javascript",
-        include_str!("../../../../packs/javascript/pack.toml"),
-    ),
-    ("json", include_str!("../../../../packs/json/pack.toml")),
-    ("kotlin", include_str!("../../../../packs/kotlin/pack.toml")),
-    ("lua", include_str!("../../../../packs/lua/pack.toml")),
-    (
-        "markdown",
-        include_str!("../../../../packs/markdown/pack.toml"),
-    ),
-    ("php", include_str!("../../../../packs/php/pack.toml")),
-    ("python", include_str!("../../../../packs/python/pack.toml")),
-    ("ruby", include_str!("../../../../packs/ruby/pack.toml")),
-    ("rust", include_str!("../../../../packs/rust/pack.toml")),
-    ("shell", include_str!("../../../../packs/shell/pack.toml")),
-    ("sql", include_str!("../../../../packs/sql/pack.toml")),
-    ("swift", include_str!("../../../../packs/swift/pack.toml")),
-    (
-        "terraform",
-        include_str!("../../../../packs/terraform/pack.toml"),
-    ),
-    ("toml", include_str!("../../../../packs/toml/pack.toml")),
-    ("tsx", include_str!("../../../../packs/tsx/pack.toml")),
-    (
-        "typescript",
-        include_str!("../../../../packs/typescript/pack.toml"),
-    ),
-    ("yaml", include_str!("../../../../packs/yaml/pack.toml")),
-    ("zig", include_str!("../../../../packs/zig/pack.toml")),
+/// The files of the folder of one extension: (name in the folder, text).
+type Folder = &'static [(&'static str, &'static str)];
+
+macro_rules! pack {
+    ($p:literal: $($f:literal),*) => {
+        (
+            $p,
+            &[$(($f, include_str!(concat!("../../../../packs/", $p, "/", $f)))),*] as Folder,
+        )
+    };
+}
+
+/// (name, folder) of every built-in extension, by name. A test holds it equal to `packs/`.
+pub const FOLDERS: &[(&str, Folder)] = &[
+    pack!("c": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("cpp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("csharp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("css": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("dart": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("dockerfile": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("elisp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/tags.scm"),
+    pack!("elixir": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("go": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("haskell": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("html": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("java": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("javascript": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("json": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("kotlin": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("lua": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("markdown": "extension.toml", "pack.toml", "queries/highlights-inline.scm", "queries/highlights.scm"),
+    pack!("php": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("python": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("ruby": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("rust": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("shell": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("sql": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("swift": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("terraform": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("toml": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("tsx": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("typescript": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
+    pack!("yaml": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("zig": "extension.toml", "pack.toml", "queries/highlights.scm", "queries/tags.scm"),
 ];
+
+/// The text of the file FILE in the folder of the built-in extension PACK.
+pub fn file(pack: &str, file: &str) -> Option<&'static str> {
+    let (_, folder) = FOLDERS.iter().find(|(name, _)| *name == pack)?;
+    folder
+        .iter()
+        .find(|(f, _)| *f == file)
+        .map(|(_, text)| *text)
+}
 
 /// Every built-in manifest, read once, by name. An unreadable shipped manifest is a bug (a test reads each).
 pub fn manifests() -> &'static [Manifest] {
     static ALL: OnceLock<Vec<Manifest>> = OnceLock::new();
     ALL.get_or_init(|| {
-        SOURCES
+        FOLDERS
             .iter()
-            .map(|(name, text)| {
-                read(text.as_bytes()).unwrap_or_else(|e| panic!("the {name} pack: {e}"))
+            .map(|(name, _)| {
+                let text = |f| file(name, f).unwrap_or_default().as_bytes();
+                read_extension(text("extension.toml"), text("pack.toml"))
+                    .unwrap_or_else(|e| panic!("the {name} pack: {e}"))
             })
             .collect()
     })

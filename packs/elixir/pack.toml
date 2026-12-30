@@ -1,11 +1,6 @@
 # elixir: a built-in language pack (docs/develop/packs.md)
-pack = "elixir"
 schema = 1
-version = "1"
-name = "Elixir"
 summary = "Elixir language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["ex", "exs"]

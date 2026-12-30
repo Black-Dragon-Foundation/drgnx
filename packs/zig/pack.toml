@@ -1,11 +1,6 @@
 # zig: a built-in language pack (docs/develop/packs.md)
-pack = "zig"
 schema = 1
-version = "1"
-name = "Zig"
 summary = "Zig language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["zig", "zon"]

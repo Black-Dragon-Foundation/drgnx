@@ -1,11 +1,6 @@
 # json: a built-in language pack (docs/develop/packs.md)
-pack = "json"
 schema = 1
-version = "1"
-name = "JSON"
 summary = "JSON language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["json", "jsonl", "ndjson", "jsonc", "geojson", "topojson", "webmanifest", "har", "code-workspace"]

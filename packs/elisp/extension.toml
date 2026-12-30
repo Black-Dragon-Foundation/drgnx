@@ -1,0 +1,11 @@
+# elisp: what every part of the extension shares (docs/develop/packs.md)
+schema = 1
+id = "elisp"
+name = "Emacs Lisp"
+version = "1"
+license = "GPL-3.0-or-later"
+maintainers = ["drgnx"]
+needs = "0.1"
+
+[parts]
+language = "pack.toml"

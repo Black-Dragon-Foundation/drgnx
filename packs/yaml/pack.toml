@@ -1,11 +1,6 @@
 # yaml: a built-in language pack (docs/develop/packs.md)
-pack = "yaml"
 schema = 1
-version = "1"
-name = "YAML"
 summary = "YAML language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["yml", "yaml"]

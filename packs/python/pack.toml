@@ -1,11 +1,6 @@
 # python: a built-in language pack (docs/develop/packs.md)
-pack = "python"
 schema = 1
-version = "1"
-name = "Python"
 summary = "Python language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["py", "pyi", "pyw"]

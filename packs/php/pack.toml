@@ -1,11 +1,6 @@
 # php: a built-in language pack (docs/develop/packs.md)
-pack = "php"
 schema = 1
-version = "1"
-name = "PHP"
 summary = "PHP language support"
-license = "GPL-3.0-or-later"
-maintainers = ["drgnx"]
 
 [files]
 extensions = ["php", "phtml"]

@@ -755,10 +755,9 @@ pub fn fetched(
         if skald::builtin::get(&p.name).is_some() {
             continue;
         }
-        let Ok(bytes) = eitri::fs::read(b2, p.dir.join("pack.toml")) else {
+        let Ok(m) = skald::dir::manifest_of(b2, &p.dir) else {
             continue;
         };
-        let Ok(m) = skald::read(&bytes) else { continue };
         let (Some(h), Some(g)) = (&m.hrafn, m.grammars.first()) else {
             continue;
         };

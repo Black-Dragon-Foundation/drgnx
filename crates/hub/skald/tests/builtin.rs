@@ -336,14 +336,55 @@ fn the_compiled_in_manifests_are_the_packs_folder() {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         folders.sort();
-        let compiled: Vec<&str> = skald::builtin::SOURCES.iter().map(|s| s.0).collect();
+        let compiled: Vec<&str> = skald::builtin::FOLDERS.iter().map(|s| s.0).collect();
         assert_eq!(compiled, folders);
-        for (name, text) in skald::builtin::SOURCES {
-            let on_disk =
-                eitri::read_string(b, &packs_dir().join(name).join("pack.toml"), 1 << 24).unwrap();
-            assert_eq!(*text, on_disk, "{name}");
+        for (name, files) in skald::builtin::FOLDERS {
+            // every file that a reader of drgnx may ask for: the two manifests and each query
+            let queries = eitri::fs::read_dir(b, packs_dir().join(name).join("queries"));
+            let mut want = vec!["extension.toml".to_owned(), "pack.toml".to_owned()];
+            for e in queries.into_iter().flatten().flatten() {
+                let file = e.file_name().to_string_lossy().into_owned();
+                if file.ends_with(".scm") {
+                    want.push(format!("queries/{file}"));
+                }
+            }
+            want.sort();
+            let mut got: Vec<String> = files.iter().map(|f| f.0.to_owned()).collect();
+            got.sort();
+            assert_eq!(got, want, "{name}");
             assert_eq!(skald::builtin::get(name).unwrap().pack, *name);
         }
+    })
+    .unwrap();
+}
+
+// Proves: no key of an extension stands in two of its files, and a part that says one again is refused.
+#[test]
+fn each_key_has_one_owner() {
+    saman::entry(|b| {
+        for (name, _) in all(b) {
+            let read = |file: &str| {
+                let path = packs_dir().join(&name).join(file);
+                eitri::read_string(b, &path, 1 << 24).unwrap()
+            };
+            let top: toml::Table = toml::from_str(&read("extension.toml")).unwrap();
+            let part: toml::Table = toml::from_str(&read("pack.toml")).unwrap();
+            assert_eq!(
+                top["parts"]["language"].as_str(),
+                Some("pack.toml"),
+                "{name}"
+            );
+            let twice: Vec<&String> = part
+                .keys()
+                .filter(|k| *k != "schema" && (*k == "pack" || top.contains_key(*k)))
+                .collect();
+            assert_eq!(twice, Vec::<&String>::new(), "{name}");
+        }
+        let top = "schema = 1\nid = \"x\"\nname = \"X\"\nversion = \"1\"\nlicense = \"MIT\"\n[parts]\n\
+                   language = \"pack.toml\"\n";
+        let part = "schema = 1\nsummary = \"x\"\nversion = \"2\"\n";
+        let e = skald::read_extension(top.as_bytes(), part.as_bytes()).unwrap_err();
+        assert_eq!(e.path.as_deref(), Some("version"), "{e}");
     })
     .unwrap();
 }

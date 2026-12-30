@@ -44,9 +44,9 @@ fn doc_kind(m: &DocMember) -> DocKind {
 /// KIND's chunking rules built on LANGUAGE (its grammar). A pack that does not compile against its grammar is a bug a
 /// test pins.
 pub(super) fn build_with(kind: Kind, language: &tree_sitter::Language) -> Result<Spec, String> {
-    let (manifest, scm) = source(kind);
-    let m = skald::read(manifest.as_bytes()).map_err(|e| e.to_string())?;
-    let docs = m.hrafn.and_then(|h| h.docs).unwrap_or_default();
+    let (_, scm) = source(kind);
+    let m = skald::builtin::get(pack_name(kind)).ok_or("no such pack")?;
+    let docs = m.hrafn.clone().and_then(|h| h.docs).unwrap_or_default();
     spec_from(language, scm, &docs)
 }
 
