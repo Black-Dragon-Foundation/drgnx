@@ -82,6 +82,12 @@ fn reads_talk(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
         app.agents_reads(1) && field && !lines_shown(app).is_empty()
     });
     types(app, b, SECRET);
+    // the field above can be of the other agent: the letters for a message that is still read from the disk are in it when
+    // the app took that read, which a key alone does not do
+    until(b, rt, app, |app| {
+        let mut all = ["one", "three"].iter();
+        all.any(|s| app.agents_draft(s).is_some_and(|t| t.contains(SECRET)))
+    });
     if says(app, 1, "line 100") {
         goes_up(b, app);
     }
@@ -1050,6 +1056,27 @@ fn each_view_comes_back() {
         .unwrap();
     }
 }
+
+run!(
+    letters_typed_before_the_message_is_read_come_into_it,
+    |b, rt, at| {
+        let mut app = at.with(b, &rt, &["a.txt"]);
+        until(b, &rt, &mut app, |app| app.agents_draft("three").is_some());
+        command(&mut app, b, "agent.focus");
+        keys(&mut app, b, &["down"]);
+        command(&mut app, b, "agent.open");
+        types(&mut app, b, SECRET);
+        // the read of its journal is off this thread, and no key takes it
+        assert_eq!(app.agents_draft("one"), None);
+        let Kept::Agents(kept) = kept_of(&app.places_now(), "agents") else {
+            panic!("the panel keeps nothing");
+        };
+        assert!(kept.drafts.is_empty(), "{kept:?}");
+        until(b, &rt, &mut app, |app| app.agents_draft("one").is_some());
+        assert_eq!(app.agents_draft("one").as_deref(), Some(SECRET));
+        drop(app);
+    }
+);
 
 run!(
     an_agent_that_is_gone_leaves_no_line_selected,
