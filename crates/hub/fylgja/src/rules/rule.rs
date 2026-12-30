@@ -60,6 +60,16 @@ pub struct Judged {
     call: Option<Call>,
 }
 
+impl Judged {
+    /// Whether the table says that this program runs code of the project. A git command of the table does not count: what
+    /// it runs, its repository's settings name.
+    pub fn runs_code(&self) -> bool {
+        self.call
+            .as_ref()
+            .is_some_and(|call| call.entry.runs && !call.entry.git)
+    }
+}
+
 /// PART checked at PLACE; GIT_OK when the user trusted the folder.
 pub fn judge(
     b: &saman::Blocking,
@@ -220,15 +230,12 @@ impl Rule {
             })
     }
 
-    /// What the rule covers, one sentence a line: the words that stay and what can change. The card shows these, so
-    /// they say all that [`Rule::covers`] lets through.
+    /// What the rule covers, one sentence a line: what can change beyond the words of its title. The card shows the title
+    /// and these, so they say all that [`Rule::covers`] lets through.
     pub fn says(&self) -> Vec<String> {
         match self {
             Rule::Exact { words } => vec![format!("Only these words: {}.", words.join(" "))],
-            Rule::File { .. } => vec![
-                format!("These words stay: {}.", self.title()),
-                "The file can be any file of the project.".into(),
-            ],
+            Rule::File { .. } => vec!["The file can be any file of the project.".into()],
             Rule::Plain { forms } => plain_says(forms),
             Rule::Files { at, folder } => vec![match (at.as_str(), folder) {
                 ("", _) => "Changes of all files of the project.".into(),
@@ -339,34 +346,20 @@ impl Rule {
     }
 }
 
-/// What a value or a word of KIND can be.
-fn kind_words(kind: Kind) -> &'static str {
-    match kind {
-        Kind::Number => "a number",
-        Kind::Name => "a name",
-        Kind::Lint => "a lint name",
-        Kind::Range => "a line number or a range",
-        Kind::Lines => "a range of lines",
-        Kind::Text => "any text",
-        Kind::Commit => "a commit or a file of the project",
-        Kind::Path => "a file or a folder of the project",
-        Kind::GoPath => "a package path of the project",
-        Kind::PytestPath => "a test file of the project, also with ::name",
-        Kind::FileType => "f or d",
-    }
-}
-
 /// [`Rule::says`] of the forms of a kind of command.
 fn plain_says(forms: &[Form]) -> Vec<String> {
     let names: Vec<String> = forms.iter().map(|f| f.words.join(" ")).collect();
-    let mut lines = vec![match names.as_slice() {
-        [one] => format!("These words stay: {one}."),
-        _ => format!("One of these, and its words stay: {}.", names.join(", ")),
-    }];
+    // the one form is the title of the rule: the card shows it
+    let mut lines = match names.as_slice() {
+        [_] => Vec::new(),
+        _ => vec![format!(
+            "One of these, and its words stay: {}.",
+            names.join(", ")
+        )],
+    };
     let (mut values, mut flags, mut after) = (Vec::new(), Vec::new(), Vec::new());
     for form in forms {
-        for kind in &form.values {
-            let words = kind_words(*kind);
+        for words in can_change(form) {
             if !values.contains(&words) {
                 values.push(words);
             }
@@ -384,15 +377,95 @@ fn plain_says(forms: &[Form]) -> Vec<String> {
     }
     lines.push(match values.is_empty() {
         true => "No other words can change.".into(),
-        false => format!("Can change: {}.", values.join("; ")),
+        false => format!("Can change: {}.", values.join(", ")),
     });
+    let mut flag_words = Vec::new();
     if !flags.is_empty() {
-        lines.push(format!("Flags it can have: {}.", flags.join(" ")));
+        flag_words.push(format!("Flags: {}", flags.join(" ")));
     }
     if !after.is_empty() {
-        lines.push(format!("Behind --: {}.", after.join(" ")));
+        flag_words.push(format!("behind --: {}", after.join(" ")));
+    }
+    if !flag_words.is_empty() {
+        lines.push(format!("{}.", flag_words.join("; ")));
     }
     lines
+}
+
+/// What can change in FORM, in plain words: the name of a package is "any package". A kind of the form that no flag and
+/// no word of the table explains is named by itself, so nothing that makes the rule wider is left out.
+fn can_change(form: &Form) -> Vec<&'static str> {
+    let entry = table::TABLE.iter().find(|e| {
+        form.words.len() >= e.words.len() && e.words.iter().zip(&form.words).all(|(a, b)| a == b)
+    });
+    let mut out = Vec::new();
+    let mut told: Vec<Kind> = Vec::new();
+    let mut say = |words: &'static str, kind: Kind| {
+        if !out.contains(&words) {
+            out.push(words);
+        }
+        told.push(kind);
+    };
+    if let Some(entry) = entry {
+        let tests = entry.words == ["cargo", "test"];
+        let after = entry.after.as_ref();
+        // the flags that name a package come first, then the words
+        let flags = entry
+            .flags
+            .iter()
+            .filter(|(flag, _)| form.flags.iter().any(|f| f == flag));
+        let behind = after
+            .into_iter()
+            .flat_map(|a| a.flags)
+            .filter(|(flag, _)| form.after.iter().any(|f| f == flag));
+        if flags.clone().any(|(flag, _)| *flag == "-p") {
+            say("any package", Kind::Name);
+        }
+        for kind in entry
+            .positional
+            .iter()
+            .chain(after.and_then(|a| a.positional.as_ref()))
+        {
+            say(if tests { "any test" } else { any_of(*kind) }, *kind);
+        }
+        for (flag, kind) in flags.chain(behind) {
+            let Some(kind) = kind else {
+                continue;
+            };
+            say(
+                match *flag {
+                    "-p" => "any package",
+                    "--test" | "--skip" => "any test",
+                    "--features" => "any feature",
+                    _ => any_of(*kind),
+                },
+                *kind,
+            );
+        }
+    }
+    for kind in &form.values {
+        if !told.contains(kind) && !out.contains(&any_of(*kind)) {
+            out.push(any_of(*kind));
+        }
+    }
+    out
+}
+
+/// A value of KIND, any one of them.
+fn any_of(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Number => "any number",
+        Kind::Name => "any name",
+        Kind::Lint => "any lint",
+        Kind::Range => "any line range",
+        Kind::Lines => "any range of lines",
+        Kind::Text => "any text",
+        Kind::Commit => "any commit or file of the project",
+        Kind::Path => "any file or folder of the project",
+        Kind::GoPath => "any package path of the project",
+        Kind::PytestPath => "any test file of the project, also with ::name",
+        Kind::FileType => "f or d",
+    }
 }
 
 /// The rule with a hole for a file, when ALLOWED and WORDS differ in one word that is a file of the project each time.

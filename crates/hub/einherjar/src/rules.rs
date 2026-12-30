@@ -67,6 +67,9 @@ pub struct Part {
     pub behind: Vec<Behind>,
     /// The files that are not as at the yes of a rule that would cover it.
     pub changed: Vec<String>,
+    /// Whether drgnx knows that it runs code of the project: its program does, or a file of the project says what it
+    /// does.
+    pub runs: bool,
 }
 
 /// What a command is to the rules.
@@ -207,6 +210,7 @@ pub fn judge_command(
                 why: Some(NoRule::Path),
                 behind: Vec::new(),
                 changed: Vec::new(),
+                runs: false,
             };
             let Some(folder) = &folder else {
                 return said;
@@ -228,6 +232,7 @@ pub fn judge_command(
                         return said;
                     };
                     said.why = None;
+                    said.runs = judged.runs_code() || files.iter().any(|file| file.hash.is_some());
                     said.behind = files;
                     // a rule answers a session with the reach of its yes or less, and only while the files behind
                     // the command are those that the user saw

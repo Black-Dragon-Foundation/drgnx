@@ -368,7 +368,7 @@ fn the_buttons_are_the_options_of_the_agent() {
             ("own", "Use the other one", "agent.answer"),
         ]
     );
-    assert_eq!(ask_reason("Claude", &row.requests[0]), "Outside its grant.");
+    assert_eq!(ask_reason(&row.requests[0]), "Outside its grant.");
     assert_eq!(
         ask_title("Claude", &row.requests[0]),
         "Claude asks for your answer"
@@ -386,7 +386,7 @@ fn a_question_with_its_own_answers_says_nothing_of_a_grant() {
             "options": [{ "id": "a", "name": "ledger_row", "kind": "" }],
         }] }),
     );
-    assert_eq!(ask_reason("Claude", &row.requests[0]), "");
+    assert_eq!(ask_reason(&row.requests[0]), "");
 }
 
 // Proves: a command of several lines keeps them, a file that its title names is not there twice, and only a command and a

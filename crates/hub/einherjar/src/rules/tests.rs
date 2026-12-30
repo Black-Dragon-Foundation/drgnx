@@ -177,10 +177,13 @@ fn the_card_says_all_that_the_rule_lets_through() {
         assert_eq!(card.rules[0].title, "cargo test");
         let covers = card.rules[0].covers.join("\n");
         assert!(
-            covers.starts_with("These words stay: cargo test."),
+            covers.starts_with("Can change: any package, any test, any feature, any number."),
             "{covers}"
         );
-        assert!(covers.contains("Can change: a name; a number."), "{covers}");
+        assert!(!covers.contains("These words stay"), "{covers}");
+        assert!(covers.contains("Flags: -p "), "{covers}");
+        assert!(covers.contains("; behind --: --exact "), "{covers}");
+        assert!(card.runs);
         assert!(covers.contains("--no-default-features"), "{covers}");
         assert!(covers.contains(&w.alpha.display().to_string()), "{covers}");
         assert_eq!(

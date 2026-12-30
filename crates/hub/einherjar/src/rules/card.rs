@@ -82,6 +82,7 @@ pub fn of_command(
     let mut card = base(bound);
     card.command = Some(command.to_owned());
     card.seen = reading.seen();
+    card.runs = reading.parts.iter().any(|part| part.runs);
     card.before = before(b, bound, command, as_session, listed, rules, &reading);
     if !reading.readable || reading.parts.is_empty() || reading.parts.len() > MOST {
         card.off =

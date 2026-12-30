@@ -342,7 +342,7 @@ fn asks_with_again(id: &str) -> Value {
 fn rule_card(before: Option<&str>) -> Value {
     json!({
         "project": "aurora", "folder": "/srv/aurora", "command": "cargo test -p norn",
-        "rules": [{"title": "cargo test", "covers": ["These words stay: cargo test."]}],
+        "rules": [{"title": "cargo test", "covers": ["Can change: any test."]}], "runs": true,
         "only_this": ["Only these words: cargo test -p norn."], "places": [], "place": 0,
         "sandbox": "The sandbox holds it: no open internet, and your files are read only.",
         "notes": [], "before": before, "seen": "s1",
@@ -470,7 +470,7 @@ fn the_project_is_chosen_and_then_confirmed(b) {
     t.key(allow_again());
     t.says("All chats and agents of aurora, also new ones.");
     t.key(named(Named::Down));
-    t.says("These words stay: cargo test.");
+    t.says("Can change: any test.");
     t.says("Allow in this project");
     t.key(allow());
     assert_eq!(
@@ -514,6 +514,11 @@ fn the_open_card_stays_inside_the_panel(b) {
         let mut t = Bench::start(b, size, &[]);
         t.stub.answer("agents/rules/card", card);
         t.becomes(&[asks_with_again("a")]);
+        // the narrow window shows the panel only when the user goes to it
+        if size == NARROW {
+            t.until("the question", |app| app.window_text(1).contains("1 needs you"));
+            t.press(1, "agent.next-needs-you");
+        }
         t.says("Claude wants to run a command");
         t.press(1, "agent.next-needs-you");
         t.turn();

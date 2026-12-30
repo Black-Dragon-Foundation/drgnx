@@ -314,13 +314,14 @@ fn rule_card(scene: &str) -> villa::Result<RuleCard> {
         "project": "aurora", "folder": "/projects/aurora",
         "command": "cargo test -p norn grants",
         "rules": [{"title": "cargo test", "covers": [
-            "These words stay: cargo test.", "Can change: a name.",
-            "Flags it can have: -p --workspace --lib --release --features.",
-            "Behind --: --exact --nocapture --test-threads.", WHERE,
+            "Can change: any package, any test, any feature, any number.",
+            "Flags: -p --workspace --lib --release --features; behind --: --exact --nocapture --test-threads.",
+            WHERE,
         ]}],
         "only_this": ["Only these words: cargo test -p norn grants.", WHERE],
         "places": [], "place": 0,
         "sandbox": "The sandbox holds it: no open internet, and your files are read only.",
+        "runs": true,
         "notes": ["An agent with its own copy of the project can also change files there."],
         "off": null, "before": null, "seen": "s",
     });
@@ -334,6 +335,8 @@ fn rule_card(scene: &str) -> villa::Result<RuleCard> {
         "againcopy" => card["before"] = json!("You allow this in aurora. Also in this copy?"),
         "againf" => {
             card["command"] = Value::Null;
+            card["sandbox"] = json!("");
+            card["runs"] = json!(false);
             card["rules"] = json!([]);
             card["only_this"] = json!([]);
             card["notes"] = json!([

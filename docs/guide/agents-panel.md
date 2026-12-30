@@ -111,7 +111,8 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 ### Allow again in this project
 
 A rule of the project answers all chats and agents of the project, also new ones, in the folder of your checkout and in
-its worktrees. Before you say yes, the card says what the rule covers: the words that stay, what can change, and where.
+its worktrees. Before you say yes, the card says what the rule covers: its words, what can change, and where. When
+drgnx knows that a command runs code of the project, which agents can change, the card says so before you choose.
 
 - For a command you choose all that the rule covers, or **Only this command**.
 - For a change of a file you choose the file, its folder or the folder above. A rule never covers a file that starts

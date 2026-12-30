@@ -1011,7 +1011,9 @@ impl App {
         let reason = match asked.and_then(again::Asked::before) {
             _ if choosing.is_some() => String::new(),
             Some(before) => before.to_owned(),
-            None => rows::ask_reason(&row.name, ask),
+            None => asked
+                .and_then(|a| a.reason(ask))
+                .unwrap_or_else(|| rows::ask_reason(ask)),
         };
         Some(ask::Card {
             key: super::key_of(row, ask),

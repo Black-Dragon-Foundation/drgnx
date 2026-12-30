@@ -297,6 +297,10 @@ impl Session {
             p.question.as_deref().cloned()
         };
         let reach = reach_of(self.enforced, self.role());
+        // what the sandbox holds is about what a command does, not about a change of files
+        let change = question
+            .as_ref()
+            .is_some_and(|q| self.change_of(q).is_some());
         let mut card = match (question, reach) {
             (_, None) => card::off("This agent runs with no sandbox, so no rule answers it."),
             (None, _) => card::off(NO_RULE_HERE),
@@ -305,7 +309,9 @@ impl Session {
         let web = lock(&self.net)
             .as_ref()
             .is_some_and(crate::net::SessionNet::has_web);
-        card.sandbox = sandbox_says(reach, web);
+        if !change {
+            card.sandbox = sandbox_says(reach, web);
+        }
         Ok(card)
     }
 

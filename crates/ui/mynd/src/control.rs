@@ -270,8 +270,9 @@ impl Ui<'_> {
             .width(Size::Fill(1.0))
             .round(Token::RBtn)
             .label(title);
+        // the chosen row has the calm ground of the panel, also on a tinted card
         if on {
-            b.ring(Token::Accent);
+            b.fill(Token::Panel).ring(Token::Accent);
         }
         if !off {
             b.press(cmd, None);

@@ -629,8 +629,10 @@ pub struct RuleCard {
     pub places: Vec<RulePlace>,
     /// The place that is chosen when the card opens.
     pub place: u32,
-    /// What the sandbox of the session holds.
+    /// What the sandbox of the session holds; empty for a change of files.
     pub sandbox: String,
+    /// Whether drgnx knows that the command runs code of the project.
+    pub runs: bool,
     /// What the user has to know of the rule.
     pub notes: Vec<String>,
     /// Why no rule of the project is possible; then no rule, no place and no note.

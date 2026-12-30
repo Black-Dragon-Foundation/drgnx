@@ -1167,8 +1167,10 @@ card that waits goes through the same order when the user adds a rule; a card th
 - A step that a rule allowed says `rules` and holds the ids of the rules. (`fylgja::rules`)
 
 **The card** (`einherjar/src/rules/card.rs`, `agents/rules/card`). The hub derives what the card says from the question
-that waits, with the reader and the check that answer later: each rule with the words that stay and what can change,
-or the places of a change; the sandbox of the session; why no rule is possible; and an earlier yes that does not answer
+that waits, with the reader and the check that answer later: each rule with its words and what can change in plain
+words ("any package"), or the places of a change; for a command, what the sandbox of the session holds and whether it
+runs code of the project (the table says so of its program, or a file of the project says what it does); why no rule
+is possible; and an earlier yes that does not answer
 this time (another copy, or a file behind the rule that changed). Only the user reads it. The yes is `agents/rules/add`
 with `writes`, as the card says that an agent with its own copy is in the rule.
 

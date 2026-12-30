@@ -58,6 +58,20 @@ impl Asked {
         card.before.as_deref()
     }
 
+    /// Why the closed card of the command ASK asks: that it runs code of the project, when drgnx knows it, and what the
+    /// sandbox holds. None while the hub has not said, and for another kind of question.
+    pub(super) fn reason(&self, ask: &RowRequest) -> Option<String> {
+        let card = self.facts.as_ref()?.as_ref().ok()?;
+        if ask.kind.as_deref() != Some("execute") || card.sandbox.is_empty() {
+            return None;
+        }
+        let first = match card.runs {
+            true => "It runs code of the project, which agents can change.",
+            false => "Outside its grant.",
+        };
+        Some(format!("{first} {}", card.sandbox))
+    }
+
     /// The open choice as the card draws it; ASK is the question.
     pub(super) fn choosing(&self, ask: &RowRequest) -> Option<ask::Choosing> {
         let open = self.open?;
@@ -95,6 +109,7 @@ impl Asked {
         }
         choosing.whom = format!("All chats and agents of {}, also new ones.", card.project);
         choosing.notes = std::iter::once(card.sandbox.clone())
+            .filter(|sandbox| !sandbox.is_empty())
             .chain(card.notes.iter().cloned())
             .collect();
         if card.places.is_empty() {
