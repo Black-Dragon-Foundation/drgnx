@@ -200,7 +200,10 @@ fn a_full_answer_says_that_there_are_more_files(b) {
     let first = asked(&rt, &mut stub);
     let many: Vec<String> = (0..200).map(|i| format!("f{i:03}.rs")).collect();
     answer(b, &rt, &stub, &mut app, &first, &many);
-    assert!(app.palette_text(1).contains("first 200"), "{}", app.palette_text(1));
+    // it is the last row, below what the card has room for
+    let lines = app.palette_lines();
+    let said = &lines.last().expect("a row").0;
+    assert!(said.contains("first 200"), "{said}");
     (stub, app, rt)
 }
 
@@ -283,6 +286,31 @@ fn an_error_is_not_kept_over_a_lost_link(b) {
     lose_the_link(b, &rt, &stub, &mut app);
     let again = asked(&rt, &mut stub);
     assert_eq!(again["params"]["query"], json!(""));
+    (stub, app, rt)
+}
+
+// Proves: the row that the user marked keeps its mark when the files of the typed text come, wherever it stands then.
+fn a_late_answer_does_not_change_the_marked_row(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["held.rs"]));
+    type_keys(&mut app, b, 1, "sav");
+    let second = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &second, &names(&[]));
+    let third = asked(&rt, &mut stub);
+    let marked = |app: &App| {
+        let rows = app.palette_lines().into_iter();
+        rows.filter(|r| r.2).map(|r| r.0).next()
+    };
+    assert_eq!(marked(&app).as_deref(), Some("Save"));
+    key(&mut app, b, 1, named(Named::Down));
+    let before = marked(&app).expect("a row has the mark");
+    assert_ne!(before, "Save");
+    answer(b, &rt, &stub, &mut app, &third, &names(&["save.rs", "saved.rs"]));
+    assert!(app.palette_text(1).contains("saved.rs"), "{}", app.palette_text(1));
+    assert_eq!(marked(&app), Some(before));
     (stub, app, rt)
 }
 

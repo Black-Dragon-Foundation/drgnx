@@ -52,10 +52,7 @@ impl Documents {
     }
 
     /// The command of the innermost button or `press` among BLOCKS (innermost first), with its object.
-    pub(crate) fn press_of(
-        &self,
-        blocks: &[BlockId],
-    ) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
+    pub fn press_of(&self, blocks: &[BlockId]) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
         blocks.iter().find_map(|x| {
             let n = self.tree.get(*x)?;
             match &n.kind {

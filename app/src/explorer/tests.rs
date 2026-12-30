@@ -445,7 +445,7 @@ fn the_document_draws_a_row_per_entry_with_its_name_and_its_letter() {
     // the head (the view's name and its buttons), then a row per entry with its name and its letter
     assert_eq!(
         f.docs.text(&mut f.e, root),
-        "Explorer New file Filter Changed files only d m.rs M"
+        "Explorer New file Filter More d m.rs M"
     );
 }
 

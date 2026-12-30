@@ -544,7 +544,7 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
 // list names those that only a click on their object runs; a command that is neither
 // handled nor listed fails here, and so does a listed one that is handled now.
 fn every_registered_command_is_one_the_app_handles(b) {
-    const NOT_BY_NAME: [&str; 12] = [
+    const NOT_BY_NAME: [&str; 13] = [
         "file.copy-path",
         "file.move",
         "file.preview",
@@ -553,6 +553,7 @@ fn every_registered_command_is_one_the_app_handles(b) {
         "file.reveal",
         "file.show-all",
         "file.stop-wait",
+        "menu.choose",
         "notices.act",
         "notices.dismiss",
         "tab.activate",

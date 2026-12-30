@@ -396,6 +396,11 @@ impl BlockRef<'_> {
         let marks = marks.to_vec();
         self.mods(|m| m.marks = marks)
     }
+    /// The found parts ([`BlockRef::marks`]) are letters in the accent's colour, with no box. High contrast keeps its line
+    /// under them.
+    pub fn marks_ink(&mut self) -> &mut Self {
+        self.mods(|m| m.marks_ink = true)
+    }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.colour = Some(colour))

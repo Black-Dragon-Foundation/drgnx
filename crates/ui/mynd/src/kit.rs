@@ -168,7 +168,7 @@ impl MenuRow {
         let why = if self.why.is_empty() {
             0.0
         } else {
-            size::MENU_WHY + size::S1
+            size::MENU_WHY
         };
         line + size::TREE_ROW + why
     }
@@ -273,13 +273,8 @@ fn menu_row_of(
                 .width(Size::Fill(1.0))
                 .cut();
         })
-        .pad(Pad {
-            left: size::S3,
-            top: 0.0,
-            right: size::S3,
-            bottom: size::S1,
-        })
-        .height(Lp(size::MENU_WHY + size::S1))
+        .pad(Pad::xy(size::S3, 0.0))
+        .height(Lp(size::MENU_WHY))
         .width(Size::Fill(1.0));
     }
 }
@@ -477,7 +472,11 @@ impl Ui<'_> {
             move |ui| {
                 ui.switch(
                     move |r| (row(r), lit(r)),
-                    move |ui, (row, lit)| menu_row_of(ui, row, *lit, (cmd, arg)),
+                    move |ui, (row, lit)| {
+                        ui.column(|ui| menu_row_of(ui, row, *lit, (cmd, arg)))
+                            .gap(Lp(0.0))
+                            .width(Size::Fill(1.0));
+                    },
                 );
             },
         )

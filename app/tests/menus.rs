@@ -115,8 +115,10 @@ run!(
         assert_eq!(words(&app), OF_TEXT);
         let r = app.menu_place(1).expect("the menu");
         let from = |x: f32, w: f32, at: f32| (x - at).min((at - x - w).abs()).abs();
-        assert_eq!(from(r.x.0, r.w.0, place.0), 2.0, "{r:?} at {place:?}");
-        assert_eq!(r.y.0 - place.1, 2.0);
+        // the pointer is at a pixel, and PLACE is between two
+        let beside = |by: f32| (by - 2.0).abs() < 1.0;
+        assert!(beside(from(r.x.0, r.w.0, place.0)), "{r:?} at {place:?}");
+        assert!(beside(r.y.0 - place.1), "{r:?} at {place:?}");
         assert_eq!(
             marked(&app),
             None,
@@ -255,7 +257,13 @@ run!(
         assert!(!words(&app).is_empty(), "the menu stays");
         assert_eq!(texts(&app).len(), 2);
         choose(&mut app, b, "Delete");
-        assert_eq!(texts(&app), ["gamma"]);
+        // the row of a deleted piece stays while its view shows, so that it can come back
+        right_click(&mut app, b, 1, older);
+        assert_eq!(words(&app), ["Bring back", "All commands\u{2026}"]);
+        keys(&mut app, b, &["escape"]);
+        let selected = last(&mut app, "gamma");
+        right_click(&mut app, b, 1, selected);
+        assert!(runs(&app, "Paste"), "the other piece is still there");
     }
 );
 

@@ -37,8 +37,8 @@ impl App {
     /// The thing at AT in window OS. A row of the Agents, the Clipboard or the History is the selected one then; a text has
     /// its cursor there, or keeps its selection; nothing opens.
     pub(super) fn thing_at(&mut self, os: u64, at: (Lp, Lp)) -> Option<Found> {
-        // a question is answered first, and the card and the list of projects have no menu
-        if self.agents_ask_over(os) || self.covered(os) {
+        // the card and the list of projects have no menu
+        if self.covered(os) {
             return None;
         }
         let docs = self.docs.docs();
@@ -64,6 +64,8 @@ impl App {
         }
         let mut found = found?;
         match &found.on {
+            // the question over the panel is answered first
+            Target::Agent(_) if self.agents_ask_over(os) => return None,
             Target::Agent(agent) => {
                 let agent = agent.clone();
                 self.choose_agent(os, &agent);
@@ -73,7 +75,13 @@ impl App {
                 let (tab, step) = (*tab, step.clone());
                 self.choose_step(tab, &step);
             }
-            Target::Tab(_) | Target::File(_) | Target::Folder(_) => found.ring = acts,
+            // the whole tab, also when its close button was clicked
+            Target::Tab(_) => {
+                let docs = self.docs.docs();
+                let acts = |b: &&BlockId| docs.press_of(&[**b]).is_some();
+                found.ring = blocks.iter().rev().find(acts).copied();
+            }
+            Target::File(_) | Target::Folder(_) => found.ring = acts,
             _ => {}
         }
         Some(found)
@@ -81,7 +89,8 @@ impl App {
 
     /// The thing that has the keys of window OS, and where its menu stands.
     pub(crate) fn thing_with_keys(&mut self, os: u64) -> Option<(Target, At)> {
-        if self.agents_ask_over(os) || self.covered(os) {
+        // the question over the agents is answered first
+        if self.covered(os) || (self.agents_ask_over(os) && self.agents_have_keys(os)) {
             return None;
         }
         let nowhere = LpRect::new(Lp(0.0), Lp(0.0), Lp(0.0), Lp(0.0));
@@ -125,6 +134,12 @@ impl App {
 
     /// What one of BLOCKS, the innermost first, stands for in window OS.
     fn thing_in(&mut self, os: u64, blocks: &[BlockId]) -> Option<Found> {
+        // a tab is no presentation of its own: its row and its close button say which one it is
+        let pressed = self.docs.docs().press_of(blocks).and_then(|(_, arg)| arg);
+        if let Some(tab) = pressed.and_then(|o| o.downcast::<Tab>()) {
+            let id = self.workbench.snapshot(&mut self.engine).tab_id(tab)?;
+            return Some(quiet(Target::Tab(TabId(id))));
+        }
         blocks.iter().find_map(|b| self.thing_of(os, *b)).map(quiet)
     }
 
@@ -158,10 +173,6 @@ impl App {
             return None;
         }
         let object = object?;
-        if let Some(tab) = object.downcast::<Tab>() {
-            let id = self.workbench.snapshot(&mut self.engine).tab_id(tab)?;
-            return Some(Target::Tab(TabId(id)));
-        }
         if object.downcast::<File>().is_some() {
             return self.explorer_thing(object);
         }

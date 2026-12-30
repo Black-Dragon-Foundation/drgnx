@@ -604,11 +604,9 @@ impl Emit<'_> {
                         Cut::Folder => ellipsize_folder,
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
-                    self.marks(b2, b, role, &words, r);
-                    self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
+                    self.found_text(b2, b, style, &words, Placed { r, clip })?;
                 } else {
-                    self.marks(b2, b, role, text, r);
-                    self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                    self.found_text(b2, b, style, text, Placed { r, clip })?;
                 }
                 if n.mods.struck {
                     let wide = self
@@ -999,6 +997,44 @@ impl Emit<'_> {
         Ok(())
     }
 
+    /// WORDS, what is drawn of B's text, with its found parts: a box under them, or their letters in the accent's colour.
+    fn found_text(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        (role, colour): (TextRole, Token),
+        words: &str,
+        at: Placed,
+    ) -> villa::Result<()> {
+        let tree = self.tree;
+        let Some(n) = tree.get(b) else {
+            return Ok(());
+        };
+        let marks = &n.mods.marks;
+        if marks.is_empty() || !n.mods.marks_ink || self.theme.current_rings() {
+            self.marks(b2, b, role, words, at.r);
+            return self.text(b2, n.key.item(0), (role, colour), words, at, 0);
+        }
+        let run = self
+            .cache
+            .get(b2, self.fonts, role, words, None, self.scale);
+        let (found, rest): (Vec<_>, Vec<_>) = run.glyphs.iter().copied().partition(|g| {
+            let at = g.cluster as usize;
+            marks.iter().any(|(from, to)| (*from..*to).contains(&at))
+        });
+        // the sub ids 16.. are the marks', and these are in place of their boxes
+        for (id, glyphs, colour) in [(0, rest, colour), (16, found, Token::Accent)] {
+            if glyphs.is_empty() {
+                continue;
+            }
+            let mut part = (*run).clone();
+            part.glyphs = glyphs;
+            let part = self.placed_run(b2, n.key.item(id), (role, colour), part, at, 0)?;
+            self.push(part);
+        }
+        Ok(())
+    }
+
     /// The marked parts of B's text ([`crate::BlockRef::marks`]) under it, where WORDS, what is drawn of the text, has
     /// them. High contrast has no tint: there a mark is a line under the letters.
     fn marks(&mut self, b2: &saman::Blocking, b: BlockId, role: TextRole, words: &str, r: Rect) {
@@ -1060,23 +1096,38 @@ impl Emit<'_> {
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        (role, colour): (TextRole, Token),
+        style: (TextRole, Token),
         text: &str,
-        Placed { r, clip }: Placed,
+        at: Placed,
         inset: i32,
     ) -> villa::Result<Option<Prim>> {
         if text.is_empty() {
             return Ok(None);
         }
-        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        let run = self
+            .cache
+            .get(b, self.fonts, style.0, text, None, self.scale);
+        let run = (*run).clone();
+        self.placed_run(b, id, style, run, at, inset).map(Some)
+    }
+
+    /// The item ID of the shaped RUN, placed as [`Emit::text`] says.
+    fn placed_run(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        (role, colour): (TextRole, Token),
+        mut run: glitnir::text::TextRun,
+        Placed { r, clip }: Placed,
+        inset: i32,
+    ) -> villa::Result<Prim> {
         let m = self.fonts.metrics(b, role, self.scale);
-        let mut run = (*run).clone();
         stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
-        Ok(Some(Prim::Text { id, run }))
+        Ok(Prim::Text { id, run })
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.

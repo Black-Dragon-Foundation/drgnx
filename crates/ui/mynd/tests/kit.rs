@@ -1378,6 +1378,61 @@ fn the_rows_of_a_list_stand_its_gap_apart() {
     .unwrap();
 }
 
+// Proves: a menu's row is as high as it says: the line stands over it, the reason under it, and both are as wide as it is.
+#[test]
+fn a_row_of_a_menu_has_its_line_above_and_its_reason_below() {
+    use mynd::kit::{MENU_ROW, MenuRow};
+    let row = MenuRow {
+        words: "Cut".into(),
+        key: "Ctrl X".into(),
+        part: true,
+        off: true,
+        why: "Nothing is selected".into(),
+        ..MenuRow::default()
+    };
+    let high = row.height();
+    assert_eq!(high, size::MENU_RULE + size::TREE_ROW + size::MENU_WHY);
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 2);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            let row = row.clone();
+            ui.menu(l, ("Menu", "menu"), move |ui, f| {
+                let row = row.clone();
+                ui.menu_item(move |_| row.clone(), |_| None, ("menu.choose", f.erase()));
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(240.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let of = |t: &str| -> Vec<mynd::LpRect> {
+            all.iter()
+                .filter(|x| x.kind == "text" && x.text == t)
+                .map(|x| x.rect)
+                .collect()
+        };
+        let (cut, why) = (of("Cut"), of("Nothing is selected"));
+        assert_eq!((cut.len(), why.len()), (2, 2));
+        assert_eq!(
+            cut[1].y.0 - cut[0].y.0,
+            high,
+            "the second row stands under the first"
+        );
+        assert!(why[0].y.0 >= cut[0].y.0 + cut[0].h.0, "{why:?} {cut:?}");
+        assert_eq!(why[0].x.0, cut[0].x.0, "the reason stands under the words");
+        let presses = all.iter().filter(|x| docs.tag(x.id) == Some(MENU_ROW));
+        let wide: Vec<f32> = presses.map(|x| x.rect.w.0).collect();
+        assert_eq!(wide, [240.0 - 2.0 * size::S1; 2]);
+    })
+    .unwrap();
+}
+
 // Proves: a dialog stands under the top of its pane with the pane around it, and its buttons at the end edge.
 #[test]
 fn a_dialog_stands_over_its_pane() {

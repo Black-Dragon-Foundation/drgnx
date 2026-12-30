@@ -9,11 +9,13 @@ use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
 use mynd::ScrollBy;
 use skra::pieces::How;
+use smidja::{Region, Vis};
 
 use super::made::{item, ready};
 use super::{WINDOW, agents, clipboard, colour, coloured};
 use crate::clipboard::owner::Made;
 use crate::frame::App;
+use crate::history::source::Held;
 use crate::menus::Ask;
 use crate::palette::Mode;
 use crate::project::Project;
@@ -67,9 +69,10 @@ pub(super) fn size(name: &str) -> Option<(i32, i32)> {
     let mut parts = name.split('-');
     let (kind, scene) = (parts.next()?, parts.next()?);
     Some(match (kind, scene) {
-        ("menu", "text" | "off" | "offkey") => (900, 600),
+        // the pictures are 900 wide with an Explorer; a real window folds it until 1072
+        ("menu", "text" | "off" | "offkey") => (1100, 600),
         ("menu", "agent") => (480, 460),
-        ("menu", _) => (900, 500),
+        ("menu", _) => (1100, 500),
         ("card", "400") => (400, 600),
         ("card", "480") => (480, 540),
         ("card", "1920") => (1920, 640),
@@ -134,6 +137,19 @@ fn project(app: &mut App, root: &Path, agents: &str) -> villa::Result<()> {
     let rows = agents::answer(agents)?;
     app.hold_made_agents(root.to_path_buf(), rows, agents::NOW, false);
     app.made_branch("main", 0, 0);
+    app.hold_past(Held::default());
+    let refused = |r: smidja::Refusal| villa::Error::refused(r.to_string());
+    // the "1 needs you" of the title row, with no notice over the menu
+    app.intent(WINDOW, |d, _| Ok(d.set_attention(1, Vec::new())))
+        .map_err(refused)?;
+    if app.palette_area(WINDOW).0 >= 700.0 {
+        let user = smidja::Origin::User;
+        app.intent(WINDOW, |d, w| {
+            d.side(w, Region::Right, Vis::Hide, user)?;
+            d.side(w, Region::Left, Vis::Show, user)
+        })
+        .map_err(refused)?;
+    }
     Ok(())
 }
 
@@ -232,7 +248,7 @@ pub(super) fn draw(
     app.hub_state.set(&mut app.engine, hub);
     let agent = scene == "agent";
     let root = PathBuf::from(if agent { LONG_ROOT } else { ROOT });
-    project(app, &root, if agent { "need" } else { "two" })?;
+    project(app, &root, if agent { "need" } else { "empty" })?;
     if matches!(scene, "tab" | "tiles") {
         open(app, &root, "src/ledger.rs", false)?;
     }

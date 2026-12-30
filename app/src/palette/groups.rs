@@ -159,7 +159,11 @@ fn headed(title: &str, mut rows: Vec<(Row, Does)>) -> Vec<(Row, Does)> {
 }
 
 fn file_row(e: &Entry, marks: Vec<(usize, usize)>, kept: bool) -> (Row, Does) {
-    let icon = if e.icon.is_empty() { "file" } else { e.icon };
+    let icon = if e.icon.is_empty() {
+        crate::explorer::file_icon(&e.name)
+    } else {
+        e.icon
+    };
     let row = Row {
         icon,
         words: e.name.clone(),

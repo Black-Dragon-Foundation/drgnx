@@ -171,6 +171,48 @@ fn the_found_parts_of_a_text_are_marked_under_their_letters() {
     }
 }
 
+// Proves: with `marks_ink` the found letters have the accent's colour at the places that they had, the others keep theirs,
+// and there is no box; high contrast keeps the line under them.
+#[test]
+fn the_found_letters_have_the_accents_colour_and_no_box() {
+    for theme in ["dark", "light", "high-contrast"] {
+        let (prims, _, t) = drawn(theme, 1.0, |ui| {
+            let mut b = ui.label("fn retry_after(headers)");
+            b.style(mynd::Style::Code).marks(&[(9, 14)]).marks_ink();
+        });
+        let runs: Vec<_> = prims
+            .iter()
+            .filter_map(|p| match p {
+                Prim::Text { run, .. } => Some(run),
+                _ => None,
+            })
+            .collect();
+        let marks = [Token::AccentTint, Token::Fg].map(|c| t.colour(c).to_argb());
+        let mark = |p: &&Prim| matches!(p, Prim::Quad { fill, .. } if marks.contains(fill));
+        let quads = prims.iter().filter(mark).count();
+        if theme == "high-contrast" {
+            assert_eq!((runs.len(), quads), (1, 1));
+            continue;
+        }
+        assert_eq!((runs.len(), quads), (2, 0), "{theme}");
+        let accent = t.colour(Token::Accent).to_argb();
+        let places = |found: bool| -> Vec<(i32, i32)> {
+            let run = runs.iter().find(|r| (r.color == accent) == found);
+            let run = run.expect("the letters");
+            let place = |g: &glitnir::text::PlacedGlyph| (i32::try_from(g.cluster).unwrap(), g.x);
+            run.glyphs.iter().map(place).collect()
+        };
+        let (found, rest) = (places(true), places(false));
+        let at: Vec<i32> = found.iter().map(|g| g.0).collect();
+        assert_eq!(at, [9, 10, 11, 12, 13], "{theme}");
+        assert_eq!(found.len() + rest.len(), 23, "{theme}");
+        let wide = rest[1].1 - rest[0].1;
+        let mut all = found.iter().chain(&rest);
+        assert!(all.all(|(at, x)| *x == at * wide), "{theme}");
+        assert!(!has_ring(&prims, accent, 1), "{theme}");
+    }
+}
+
 // Proves: a choice is one stop of Tab; Left and Right give the command of the part beside the one that is on and stop
 // at the ends; a click on a part runs that part's command and puts the keys on the choice.
 #[test]

@@ -437,7 +437,10 @@ impl App {
             Target::Tab(tab) => self.tab_rows(*tab),
             Target::File(path) if self.has_row(path) => vec![
                 row("file.open", "Open").key("Enter"),
-                row("history.open", "Show history").off(self.no_history()),
+                // the key of the command is about the file that shows, not about this row
+                row("history.open", "Show history")
+                    .off(self.no_history())
+                    .key(""),
                 row(COPY, "Copy path").part(),
                 row("file.new", "New file here\u{2026}"),
             ],

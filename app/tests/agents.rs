@@ -169,6 +169,41 @@ impl<'b> Bench<'b> {
         self.turn();
     }
 
+    /// The secondary button goes down on what says WORDS in the panel of window 1, and up.
+    fn secondary(&mut self, words: &str) {
+        let at = place(&self.app, 1, words);
+        let ev = |state| PointerEv {
+            x: f64::from(at.0),
+            y: f64::from(at.1),
+            button: 0x111,
+            state,
+        };
+        let down = ShellEvent::Button(ev(NHSHELL_BUTTON_PRESSED));
+        for event in [
+            ShellEvent::PointerMotion(ev(0)),
+            down,
+            ShellEvent::Button(ev(0)),
+        ] {
+            self.app.step(Record::new(event, 1, 0)).unwrap();
+            self.turn();
+        }
+    }
+
+    /// The words of the rows of the menu of window 1.
+    fn menu(&self) -> Vec<String> {
+        self.app.menu_rows(1).into_iter().map(|r| r.0).collect()
+    }
+
+    /// The user clicks the row WORDS of that menu.
+    fn choose(&mut self, words: &str) {
+        let boxes = self.app.menu_boxes(1);
+        let row = boxes.iter().find(|x| x.text == words);
+        let r = row.unwrap_or_else(|| panic!("no row {words}")).rect;
+        let at = (r.x.0 + 4.0, r.y.0 + r.h.0 / 2.0);
+        common::click(&mut self.app, self.b, 1, at);
+        assert_eq!(self.menu(), Vec::<String>::new());
+    }
+
     /// The user clicks what says WORDS in the panel of window OS.
     fn click(&mut self, os: u64, words: &str) {
         let at = place(&self.app, os, words);
@@ -601,26 +636,52 @@ fn the_menu_is_about_the_agent_under_the_pointer(b) {
     let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &ended)];
     let mut t = Bench::start(b, WIDE, &rows);
     t.says("You ended it");
-    let at = place(&t.app, 1, "You ended it");
-    let ev = PointerEv {
-        x: f64::from(at.0),
-        y: f64::from(at.1),
-        button: 0x111,
-        state: NHSHELL_BUTTON_PRESSED,
-    };
-    for event in [ShellEvent::PointerMotion(ev), ShellEvent::Button(ev)] {
-        t.app.step(Record::new(event, 1, 0)).unwrap();
-    }
-    t.turn();
-    t.turn();
-    let rows: Vec<String> = t.app.menu_rows(1).into_iter().map(|r| r.0).collect();
+    t.secondary("You ended it");
+    let rows = t.menu();
     assert!(!rows.iter().any(|r| r == "Take over"), "{rows:?}");
-    let row = t.app.menu_boxes(1).into_iter().find(|x| x.text == "Remove from the list");
-    let r = row.unwrap_or_else(|| panic!("no such row: {rows:?}")).rect;
-    common::click(&mut t.app, b, 1, (r.x.0 + 4.0, r.y.0 + r.h.0 / 2.0));
+    t.choose("Remove from the list");
     let sent = t.asked("agents/forget");
     assert_eq!(sent["params"], json!({"session": "c"}));
-    assert_eq!(t.app.menu_rows(1), []);
+    t
+}
+
+// Proves: "End" of the menu asks about the agent that was clicked, and ends that one.
+fn end_from_the_menu_ends_the_clicked_agent(b) {
+    let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &json!({}))];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.says("2 running");
+    t.stub.answer("agents/get", json!({"seq": 1, "session": {"id": "c"}}));
+    t.secondary("Codex");
+    t.choose("End\u{2026}");
+    assert_eq!(t.asked("agents/get")["params"]["id"], "c");
+    let bound = stund::Instant::now() + Duration::from_secs(10);
+    while t.stub.waiting("agents/kill") == 0 {
+        let left = bound.saturating_duration_since(stund::Instant::now());
+        let app = &t.app;
+        let woke = t.rt.block_on(async { stund::timeout(left, woken(app)).await });
+        assert!(woke.is_ok(), "the chat never ended");
+        t.app.poll_hub(b).unwrap();
+        t.turn();
+    }
+    assert_eq!(t.asked("agents/kill")["params"], json!({"id": "c"}));
+    t
+}
+
+// Proves: a menu over the drawer of a narrow window leaves the drawer open, and Esc ends the menu first.
+fn a_menu_over_the_drawer_leaves_it_open(b) {
+    let mut t = Bench::start(b, NARROW, &[agent("a", "Claude", &json!({}))]);
+    t.press(1, "agent.focus");
+    t.says("1 running");
+    t.secondary("Claude");
+    assert!(t.menu().iter().any(|r| r == "Take over"), "{:?}", t.menu());
+    assert!(says(&t.app, 1, "1 running"));
+    t.key(named(Named::Escape));
+    t.turn();
+    assert_eq!(t.menu(), Vec::<String>::new());
+    assert!(says(&t.app, 1, "1 running") && t.app.agents_have_keys(1));
+    t.key(named(Named::Escape));
+    t.turn();
+    assert_eq!(words(&t.app, 1), Vec::<String>::new());
     t
 }
 

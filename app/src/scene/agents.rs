@@ -159,7 +159,6 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             codex?,
             works("Antigravity", 6, "Running tests")?,
         ],
-        "two" => vec![asks("Claude", 0, &["run the migration?"])?, codex?],
         "gone" => vec![works("Claude", 0, "Running aurora migrate")?, codex?],
         // an agent that offers answers of its own
         "own" => vec![asks_own("Kimi", 1, "Which name shall the table have?")?],

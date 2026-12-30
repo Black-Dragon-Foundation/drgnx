@@ -112,6 +112,13 @@ pub(super) fn caps(key: &str) -> Vec<String> {
     whole
         .split(' ')
         .filter(|k| !k.is_empty())
+        .map(|k| match k {
+            "Up" => "\u{2191}",
+            "Down" => "\u{2193}",
+            "Left" => "\u{2190}",
+            "Right" => "\u{2192}",
+            k => k,
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -342,7 +349,7 @@ fn words_line(ui: &mut Ui, row: &Row, lit: bool, it: Obj<Line>) {
             let icon = Icon(row.icon);
             ui.icon(move |_| icon).colour(T::Subtle);
         }
-        ui.label(&row.words).marks(&row.marks).cut();
+        ui.label(&row.words).marks(&row.marks).marks_ink().cut();
         if !row.detail.is_empty() {
             ui.label(&row.detail)
                 .style(Style::Small)

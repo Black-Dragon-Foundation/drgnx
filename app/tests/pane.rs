@@ -463,6 +463,7 @@ fn a_file_whose_name_is_not_utf8_shows_its_text_from_quick_open_its_row_and_its_
     until_app(b, &rt, &mut app, |app| app.palette_text(1).contains("could not list"));
     let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
     common::key(&mut app, b, 1, enter);
+    assert_eq!(app.palette_mode(1), None, "{:?}", app.palette_lines());
     read_done(b, &rt, &mut app, &odd);
     assert_eq!(app.window_rows(1), ["odd text"]);
     assert_eq!(app.selected_explorer_row(1).as_deref(), Some(name));
