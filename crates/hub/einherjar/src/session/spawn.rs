@@ -1266,7 +1266,7 @@ pub(super) fn local_memory_untracked(b: &saman::Blocking, dir: &Path) -> bool {
 }
 
 /// Whether the agent's process gets a Claude Code of its own, by the profile or by what the plan adds.
-fn own_claude_set(profile: &AgentProfile, plan: &plock::LaunchPlan) -> bool {
+pub(super) fn own_claude_set(profile: &AgentProfile, plan: &plock::LaunchPlan) -> bool {
     let name = plock::project_settings::OWN_CLAUDE;
     plan.env.iter().any(|(k, _)| k == name)
         || profile

@@ -19,6 +19,41 @@ fn only_a_local_memory_that_git_says_it_does_not_track_is_the_one_to_give() {
 }
 
 #[test]
+fn a_claude_program_of_the_profile_or_the_plan_is_known_as_one_of_its_own() {
+    let profile = |env: &[&str]| crate::settings::profiles::AgentProfile {
+        name: "claude".into(),
+        command: vec!["claude-agent-acp".into()],
+        env: env.iter().map(|e| (*e).into()).collect(),
+        mode: None,
+        ai: None,
+        model: None,
+        tracker_tools: None,
+        doc: None,
+        provider: None,
+        job_safe: false,
+        acp_v2: None,
+        login: None,
+    };
+    let plan = |p: &crate::settings::profiles::AgentProfile| {
+        las::plan(
+            p,
+            runstav::methods::matrix::Role::Worker,
+            &norn::matrix::Effective::default(),
+        )
+    };
+    let own = super::spawn::own_claude_set;
+    let none = profile(&["CLAUDE_CODE_EXECUTABLE_NOT=1"]);
+    let mut added = plan(&none);
+    assert!(!own(&none, &added));
+    added
+        .env
+        .push(("CLAUDE_CODE_EXECUTABLE".into(), "claude".into()));
+    assert!(own(&none, &added));
+    let set = profile(&["CLAUDE_CODE_EXECUTABLE=claude"]);
+    assert!(own(&set, &plan(&none)));
+}
+
+#[test]
 fn what_was_left_out_is_named_once_and_without_values() {
     let (_d, got) = saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
