@@ -219,7 +219,7 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 - **Folders of records.** A project can say which of its folders hold only records of the hub:
   `agents.record-folders = ["docs/plans"]` (folders below the project's git top; empty by default, then this rule
   does nothing). No agent writes an md file there, new or existing: not with its own Edit or Write, not with a shell
-  redirect, `tee` or `sed -i`, not with `change` or `tx commit`. The refusal names the call to make instead: `work
+  redirect or `tee` (or `sed -i` on a file that Hrafn holds), not with `change` or `tx commit`. The refusal names the call to make instead: `work
   op=plan_write` for a plan, `op=records_write` for a design, `op=note` for progress. Your editor is never refused,
   the hub still writes its mirrors, and files outside these folders are as before. To let an agent write there, give
   it a grant: `drgnx graph grants grant WHO WHAT --access edit-records`, with WHO `agent:ID`, `kind:claude`,
