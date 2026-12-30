@@ -1129,7 +1129,7 @@ pub async fn launch(
     // said before anything starts: no session reaches the keyring, where Antigravity CLI keeps its Google sign-in
     if plock::no_sign_in(profile) {
         return Err(refuse(&format!(
-            "{} cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. It starts only with GEMINI_API_KEY in the env of this profile, in your settings file.",
+            "{} cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. Choose another agent. The guide for Antigravity says what it needs.",
             profile.name
         )));
     }

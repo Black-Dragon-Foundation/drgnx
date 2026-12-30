@@ -371,7 +371,7 @@ pub(super) fn draw(
     app.hub_state.set(&mut app.engine, hub);
     app.project = Some(Project::unread(PathBuf::from(ROOT)));
     // the dock is not narrower than 320
-    let width = if matches!(scene, "thin" | "talkthin") {
+    let width = if matches!(scene, "thin" | "talkthin" | "newnosignthin") {
         320
     } else {
         392

@@ -524,7 +524,7 @@ fn says(ui: &mut Ui, problem: &Problem) {
             "triangle-alert",
             Tone::Warn,
             format!(
-                "{name} cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. It starts only with GEMINI_API_KEY in the env of its profile, in your settings file."
+                "{name} cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what {name} needs."
             ),
         ),
         Problem::Failed(name, words, _) => (
@@ -551,9 +551,8 @@ fn says(ui: &mut Ui, problem: &Problem) {
         }
         Problem::Reading(_) => Some(("Try again", "agent.read-agents")),
         Problem::NoKey(..) => None,
-        Problem::Failed(_, _, true) | Problem::NoSignIn(_) => {
-            Some(("How to sign in", "agent.how-to-sign-in"))
-        }
+        Problem::Failed(_, _, true) => Some(("How to sign in", "agent.how-to-sign-in")),
+        Problem::NoSignIn(_) => Some(("What you can do", "agent.how-to-sign-in")),
         Problem::Unread(_) => Some(("Try again", "agent.read-agents")),
         Problem::Failed(..) | Problem::Unsure(_) => None,
     };

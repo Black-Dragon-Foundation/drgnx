@@ -274,15 +274,15 @@ fn an_agent_that_cannot_sign_in_says_why_before_start(b) {
     t.stub.answer("agents/profiles", answer);
     t.says("No agent is running");
     form(&mut t, 1);
-    t.says("Claude cannot sign in: drgnx does not open your keyring to agents, so the Google sign-in does not work in drgnx for now. It starts only with GEMINI_API_KEY in the env of its profile, in your settings file.");
+    t.says("Claude cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what Claude needs.");
     let shown = words(&t.app, 1);
     assert!(shown.iter().any(|w| w == "default \u{b7} cannot sign in"), "{shown:?}");
     typed(&mut t, 1, "repair it");
     t.key(go());
     t.turn();
     assert_eq!(got(&mut t, "agents/start"), 0);
-    t.click(1, "How to sign in");
-    t.until("the page", |app| window_says(app, "GEMINI_API_KEY"));
+    t.click(1, "What you can do");
+    t.until("the guide's page", |app| window_says(app, "Guide: Claude Code"));
     t
 }
 
