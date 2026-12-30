@@ -30,6 +30,12 @@ pub(super) enum Place {
     Aside(PathBuf),
     /// The records that the hub has of the document with this id.
     Hub(String),
+    /// The copies and the replaced lines that an undo of an agent's work keeps of this file.
+    Copies(String),
+    /// A message to an agent that is not sent: the journal of its draft.
+    Draft(DocId),
+    /// The folder of the journal of a message that cannot be read.
+    DamagedDraft(PathBuf),
     /// The folder of a journal that cannot be read.
     Damaged(PathBuf),
     /// A text in the list of kept texts.
@@ -60,6 +66,9 @@ impl Place {
                 | Place::History(_)
                 | Place::Aside(_)
                 | Place::Hub(_)
+                | Place::Copies(_)
+                | Place::Draft(_)
+                | Place::DamagedDraft(_)
                 | Place::Damaged(_)
                 | Place::Kept(_)
                 | Place::Replaced { .. }
@@ -70,7 +79,13 @@ impl Place {
     pub fn goes_whole(&self) -> bool {
         matches!(
             self,
-            Place::Aside(_) | Place::Damaged(_) | Place::Kept(_) | Place::Replaced { .. }
+            Place::Aside(_)
+                | Place::Copies(_)
+                | Place::Draft(_)
+                | Place::DamagedDraft(_)
+                | Place::Damaged(_)
+                | Place::Kept(_)
+                | Place::Replaced { .. }
         )
     }
 
@@ -138,6 +153,8 @@ pub(super) struct Stores {
     pub backups: Option<PathBuf>,
     /// The file that the user took the text from.
     pub from: Option<PathBuf>,
+    /// The messages of open fields that have the text: their journals can be behind.
+    pub drafts: Vec<DocId>,
 }
 
 /// What a look at the disk found.
@@ -373,7 +390,38 @@ impl Stores {
             found.push(Found::new(Place::Unread(path), "file-text", name, words));
         }
         found.extend(self.sets(b));
+        found.extend(self.messages(b));
         Local { found, files }
+    }
+
+    /// The messages to agents that are not sent and have the text.
+    fn messages(&self, b: &saman::Blocking) -> Vec<Found> {
+        let Some(files) = &self.journals else {
+            return Vec::new();
+        };
+        let root = runstav::paths::draft_journals_by(files);
+        let places = skra::history::journals_with(b, &root, self.text());
+        let mut docs: Vec<DocId> = self.drafts.clone();
+        docs.extend(places.docs);
+        docs.sort();
+        docs.dedup();
+        let message = |place| {
+            let name = "A message to an agent that is not sent";
+            Found::new(place, "bot", name, "the whole message goes".to_owned())
+        };
+        let mut found: Vec<Found> = docs.into_iter().map(|d| message(Place::Draft(d))).collect();
+        found.extend(
+            places
+                .damaged
+                .into_iter()
+                .map(|d| message(Place::DamagedDraft(d))),
+        );
+        for path in places.unread {
+            let words = "drgnx could not look there".into();
+            let name = "A message to an agent that is not sent";
+            found.push(Found::new(Place::Unread(path), "bot", name, words));
+        }
+        found
     }
 
     /// What drgnx put aside before an update. It is in the format of an older drgnx, so nobody looks into it.
@@ -437,6 +485,18 @@ impl Stores {
         for place in chosen {
             let done = match (place, &self.journals) {
                 (Place::Damaged(folder), Some(root)) => Journal::remove_damaged(b, root, folder),
+                (Place::DamagedDraft(folder), Some(files)) => {
+                    let root = runstav::paths::draft_journals_by(files);
+                    Journal::remove_damaged(b, &root, folder)
+                }
+                (Place::Draft(doc), Some(files)) => {
+                    let root = runstav::paths::draft_journals_by(files);
+                    match Journal::forget_left(b, &root, *doc, &|_| Ok(true), &|_| true) {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(villa::Error::conflict("a message is still open")),
+                        Err(e) => Err(e),
+                    }
+                }
                 (Place::Kept(id), Some(root)) => KeptText::delete(b, root, id),
                 (Place::Replaced { file, kept }, _) => {
                     eitri::safe::remove_kept(b, file, kept).map_err(Into::into)
@@ -522,6 +582,11 @@ pub(super) fn hub_rows(told: Option<ForgottenText>) -> Vec<Found> {
         return vec![Found::new(Place::HubKeeps, "shield", "The hub", words)];
     };
     let mut out = Vec::new();
+    for path in told.copies {
+        let name = format!("Copy before an undo of {}", name_of(Path::new(&path)));
+        let words = WHOLE_COPY.into();
+        out.push(Found::new(Place::Copies(path), "history", name, words));
+    }
     for f in told.files {
         let of = f.path.as_deref().map(|p| name_of(Path::new(p)));
         let of = of.unwrap_or_else(|| "a file with no name".to_owned());

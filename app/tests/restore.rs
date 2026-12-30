@@ -1072,7 +1072,14 @@ run!(
             panic!("the panel keeps nothing");
         };
         assert_eq!(kept.chosen, None);
-        assert_eq!((kept.tops, kept.drafts), (Vec::new(), Vec::new()));
+        assert_eq!(kept.tops, Vec::new());
+        // until the user has the text or closes the notice, the message is kept and said again
+        assert_eq!(kept.drafts.len(), 1, "{:?}", kept.drafts);
+        ends(b, app);
+        let mut app = at.open(b, &rt);
+        until(b, &rt, &mut app, |app| {
+            notices(app).iter().any(|n| n.0 == lost)
+        });
         drop(app);
     }
 );

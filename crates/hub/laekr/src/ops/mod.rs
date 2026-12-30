@@ -15,6 +15,7 @@ mod query;
 mod record;
 
 pub use history::{FileHistory, OpInfo, content_at};
+pub(crate) use query::CopyOf;
 pub use query::Undone;
 pub use record::{Call, Data, PathChange, Step};
 
@@ -39,6 +40,7 @@ create table review(session text not null, path text not null, open integer not 
 create table run(operation integer primary key, session text not null, data text not null, seen integer not null);
 create table untold(id integer primary key, session text not null, operation integer not null,
   names text not null, back integer not null);
+create table intent(id integer primary key, checkout text not null, data text not null);
 create table counter(key text primary key, n integer not null) without rowid;";
 
 fn create() -> String {
@@ -82,6 +84,9 @@ pub struct Ops {
     /// The editor's journals, which say what was saved and what is not.
     journals: std::path::PathBuf,
     writes: Arc<editor::HubWrites>,
+    /// A test's end of the hub between a write and its entry.
+    #[cfg(test)]
+    pub(crate) no_entry: std::sync::atomic::AtomicBool,
 }
 
 /// The hub's one list, opened at its first use, and the owner of its writes.
@@ -174,6 +179,8 @@ impl Ops {
             told,
             journals,
             writes,
+            #[cfg(test)]
+            no_entry: std::sync::atomic::AtomicBool::new(false),
         });
         ops.after_a_stop().await?;
         Ok(ops)

@@ -2,7 +2,8 @@
 
 drgnx keeps what you typed, pasted and deleted in your files for 90 days, on this computer only. So undo goes on after a
 save, a close and a restart ([type in a file](typing.md)). A private file has no history: one on your deny list, one with
-the name of a secret file, and one that git ignores.
+the name of a secret file, and one that git ignores. When a file becomes private, its history is deleted, and the History of
+the project does not list it. If drgnx cannot delete it, it tells you.
 
 ## Look at the older changes
 
@@ -76,8 +77,8 @@ the [Clipboard](clipboard.md). The command **Delete a text everywhere** (`histor
 The page shows each place that has the text, before it deletes anything:
 
 - **drgnx deletes it here**: the Clipboard, the history of each file, and what the hub has. Only the changes with the text go.
-  Some places go only as a whole: the text of a file that was set aside, a damaged history, a kept text, and a copy from before
-  a save. Their rows say so (`the whole text goes`), and they are not selected at first, because more is lost there than the
+  Some places go only as a whole: the text of a file that was set aside, a damaged history, a kept text, a copy from before
+  a save or before an undo of an agent's work, and a message to an agent that is not sent. Their rows say so (`the whole text goes`), and they are not selected at first, because more is lost there than the
   text that you look for.
 - **It stays here**: a text that is not saved yet (delete it in the window), the file itself (with the line), a commit of
   git, the work of an agent, and the backups that drgnx made before an update. **Delete the whole set** deletes such a
@@ -95,7 +96,7 @@ There is no way back. After the delete, drgnx looks at all places again and show
 page names the places that were cleaned and the ones that were not, and you can delete again. The undo of a file does not give
 the text back: its steps that had the text are gone, and so are all steps before them.
 
-Other programs and the backups of this computer can also have the text. If it is a key or a password, change it.
+drgnx does not look in the conversations with agents. Other programs and the backups of this computer can also have the text. If it is a key or a password, change it.
 
 ## Your own backup
 

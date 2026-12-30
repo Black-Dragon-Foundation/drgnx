@@ -185,9 +185,11 @@ impl View {
             (_, false) => "",
             (Stage::Looks(_), _) => "drgnx looks for the text\u{2026}",
             (_, true) if self.done.is_some() => {
-                "drgnx does not have this text any more. If it is a key or a password, change it."
+                "The text is gone from every place that drgnx looked at. Conversations with agents can still have it. If it is a key or a password, change it."
             }
-            (_, true) => "drgnx has this text at no place.",
+            (_, true) => {
+                "drgnx found this text at no place that it looked at. It does not look in conversations with agents."
+            }
         };
         let foot = match (self.stage, &self.done) {
             (Stage::Asks | Stage::Looks(_), _) => Says::default(),
@@ -316,6 +318,7 @@ async fn ask_hub(
     text: &Text,
     delete: bool,
     files: Vec<String>,
+    copies: bool,
     paths: Vec<String>,
 ) -> Option<ForgottenText> {
     let params = ForgetTextParams {
@@ -323,6 +326,7 @@ async fn ask_hub(
         writer: None,
         from_seq: None,
         delete,
+        copies,
         files,
         paths,
     };
@@ -341,6 +345,7 @@ pub(crate) async fn typing_gone(link: &Link, doc: DocId, writer: WriterId, from:
         writer: Some(format!("{:032x}", u128::from_be_bytes(writer.0))),
         from_seq: Some(from),
         delete: true,
+        copies: false,
         files: vec![format!("{:016x}", doc.0)],
         paths: Vec::new(),
     };
@@ -514,6 +519,7 @@ impl App {
             journals: self.unsaved.journals.clone(),
             backups: self.forgets.backups.clone(),
             from,
+            drafts: Vec::new(),
         }
     }
 
@@ -528,7 +534,8 @@ impl App {
         v.pieces = None;
         let (os, from) = (v.os, v.from.clone());
         self.docs.documents().clear_group(os, &page::group(tab));
-        let stores = self.stores(text, from);
+        let mut stores = self.stores(Arc::clone(&text), from);
+        stores.drafts = self.fields_with(text.expose());
         let unsaved = self.unsaved_texts();
         let docs = self.docs.docs();
         let mut open = Vec::new();
@@ -583,7 +590,7 @@ impl App {
         let back = self.back_here();
         let pool = link.pool().clone();
         pool.spawn("app:forget-look", async move {
-            let told = ask_hub(&link, &text, false, Vec::new(), paths).await;
+            let told = ask_hub(&link, &text, false, Vec::new(), false, paths).await;
             back.run(move |app| app.looked_all(tab, number, found, told));
         })
         .detach("a look ends with the hub's answer");
@@ -628,26 +635,55 @@ impl App {
             _ => None,
         };
         let ids: Vec<String> = chosen.iter().filter_map(hub).collect();
+        let copies: Vec<Place> = chosen
+            .iter()
+            .filter(|p| matches!(p, Place::Copies(_)))
+            .cloned()
+            .collect();
+        // the fields of the chosen messages go first: their journals are forgotten by the delete
+        let chosen_drafts: Vec<DocId> = chosen
+            .iter()
+            .filter_map(|p| match p {
+                Place::Draft(doc) => Some(*doc),
+                _ => None,
+            })
+            .collect();
+        let fields = self.close_fields(&chosen_drafts);
         let open = self.open_texts().into_iter().collect();
         let stores = self.stores(Arc::clone(&text), from);
         let back = self.back_here();
         let lost = done.clone();
+        let closed = chosen_drafts.clone();
         let started = saman::spawn_thread("app:forget", move |b| {
+            drop(fields);
             done.failed = stores.delete(b, &chosen, &open);
-            back.run(move |app| app.delete_in_hub((tab, number), text, ids, done));
+            back.run(move |app| {
+                app.fields_again(&chosen_drafts);
+                app.delete_in_hub((tab, number), text, (ids, copies), done);
+            });
         });
         if let Err(e) = started {
+            self.fields_again(&closed);
             self.no_thread(tab, lost, &e);
         }
     }
 
     /// The hub deletes TEXT in the documents IDS, after the editor did.
-    fn delete_in_hub(&mut self, of: (u64, u64), text: Text, ids: Vec<String>, mut done: Done) {
-        if ids.is_empty() {
+    fn delete_in_hub(
+        &mut self,
+        of: (u64, u64),
+        text: Text,
+        (ids, copies): (Vec<String>, Vec<Place>),
+        mut done: Done,
+    ) {
+        if ids.is_empty() && copies.is_empty() {
             self.deleted(of, done);
             return;
         }
-        let in_hub: Vec<Place> = ids.iter().cloned().map(Place::Hub).collect();
+        let mut in_hub: Vec<Place> = ids.iter().cloned().map(Place::Hub).collect();
+        let copied = !copies.is_empty();
+        in_hub.extend(copies);
+        let copies = copied;
         let Some(link) = self.link.clone() else {
             done.failed.extend(in_hub);
             self.deleted(of, done);
@@ -659,7 +695,7 @@ impl App {
             let mut clean = false;
             // a reader of the hub's store can hold its old pages one time
             for _ in 0..2 {
-                let told = ask_hub(&link, &text, true, ids.clone(), Vec::new()).await;
+                let told = ask_hub(&link, &text, true, ids.clone(), copies, Vec::new()).await;
                 clean = told.as_ref().is_some_and(|t| t.clean);
                 if clean || told.is_none() {
                     break;

@@ -287,7 +287,10 @@ async fn one_file(ops: &Ops, sid: &str, operation: u64) -> villa::Result<bool> {
         choice: &job.choice,
         private: file.private,
     };
+    // a hub that ended after the write of this file left its entry, which the next one finished: it is done
+    let written = has_entry(ops, operation, job.takes_back, &file.item.path).await?;
     let done = match job.takes_back {
+        _ if written => Ok(Ok(())),
         None => undo_one(ops, &job.checkout, &want)
             .await
             .map(|r| r.map(drop)),
@@ -314,6 +317,28 @@ async fn one_file(ops: &Ops, sid: &str, operation: u64) -> villa::Result<bool> {
     job.done += 1;
     ops.save(operation, &job).await?;
     Ok(true)
+}
+
+/// Whether the run OPERATION has written PATH already: the undo of it, or the take-back of TAKES_BACK.
+async fn has_entry(
+    ops: &Ops,
+    operation: u64,
+    takes_back: Option<u64>,
+    path: &str,
+) -> villa::Result<bool> {
+    Ok(match takes_back {
+        None => {
+            let undos = ops.undos().await?;
+            undos
+                .iter()
+                .any(|u| u.run == Some(operation) && u.path == path)
+        }
+        Some(of) => {
+            let back = ops.written_back("takeback").await?;
+            back.iter()
+                .any(|u| u.id > operation && u.data.of == of as i64 && u.path == path)
+        }
+    })
 }
 
 fn spawn(ops: Arc<Ops>, sid: String, operation: u64) {

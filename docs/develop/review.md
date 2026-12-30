@@ -80,6 +80,11 @@ session's call ran at that time), `during` (calls overlapped), `no-state` (no tr
 
 A rename is a path that went and a path that came in one operation, with the same bytes or half of the lines.
 
+Before an undo or a take-back writes a file, `intent` has what it is about to write. The entry of the list goes in the
+same transaction that drops the row. A hub that ended between the two finds the row at its start, and before it reads the
+checkout: a file that has the bytes of the row gets its entry, so it has its take-back. No write is made while the list
+does not have the bytes that are on the disk (`step-runs` while a call is open).
+
 ## What a step did not do
 
 The editor's journals say what was saved (`Saving` records), and the hub notes each commit of an overlay and each

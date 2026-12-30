@@ -171,6 +171,22 @@ impl App {
             .detach("a question ends with the hub's answer");
     }
 
+    /// The history of the file PATH, which is private now, could not be deleted: the user hears it.
+    fn history_stays(&mut self, path: &Path) {
+        let name = crate::strip::name_of(path);
+        self.notices.post(tidindi::Notice {
+            source: "history".into(),
+            level: tidindi::Level::Warning,
+            title: format!("The older text of {name} is still kept"),
+            text: "The file is private now, and drgnx could not delete its history.".to_owned(),
+            key: Some(tidindi::DedupTag(format!(
+                "history-stays:{}",
+                path.display()
+            ))),
+            ..tidindi::Notice::default()
+        });
+    }
+
     /// The hub answered: the journal of each file keeps what it may.
     pub(crate) fn private_told(&mut self, told: &Answered) {
         self.hub_said(told);
@@ -188,9 +204,11 @@ impl App {
             if keep == Keep::Nothing
                 && let Some(history) = self.history.clone()
             {
-                let path = path.clone();
+                let (path, back) = (path.clone(), self.back_here());
                 self.io.run("app:history", move |b| {
-                    history.forget_file(b, &path);
+                    if !history.forget_file(b, &path) {
+                        back.run(move |app| app.history_stays(&path));
+                    }
                     Ok(())
                 });
             }

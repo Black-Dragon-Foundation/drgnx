@@ -2,6 +2,7 @@
 //! operation list ([`crate::ops`]).
 
 mod act;
+pub(crate) mod intent;
 mod run;
 mod show;
 pub mod tell;

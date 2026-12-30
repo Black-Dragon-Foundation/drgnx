@@ -430,11 +430,12 @@ fn transition(
             log,
             killed_for_memory,
         } => exited(state, facts, log, *killed_for_memory, settings, out),
-        Event::StartFailed(refusal) => {
-            if state.phase == Phase::Starting {
-                state.phase = Phase::Refused(refusal.clone());
-            }
-        }
+        Event::StartFailed(refusal) => match state.phase {
+            Phase::Starting => state.phase = Phase::Refused(refusal.clone()),
+            // it was told to stop while it started: no process comes, so this is its end
+            Phase::Stopping(_) => exited(state, facts, "", None, settings, out),
+            _ => {}
+        },
         Event::TurnBegan(view) => {
             if matches!(state.phase, Phase::Ready { .. }) {
                 state.phase = Phase::Turn { view: *view };

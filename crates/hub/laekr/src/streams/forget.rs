@@ -6,8 +6,9 @@
 //!   objects, and the bytes are compared here.
 //! - A row of the quarantine is overwritten in the database file, and the log of the database is cut after it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use runstav::methods::history as w;
 use runstav::wire::Error;
@@ -17,6 +18,7 @@ use spor::{Found, Lost};
 use super::methods::{invalid, service, wire};
 use crate::git_actions::blob;
 use crate::host::Host;
+use crate::ops::{CopyOf, Ops};
 use crate::undo::revert::{checkpoints, user_only};
 use einherjar::session::internal;
 use stofn::caller::Caller;
@@ -174,6 +176,145 @@ fn places(b: &saman::Blocking, found: &[Found], named: &[PathBuf]) -> Vec<Place>
         .collect()
 }
 
+/// How many files of the trees are read by one question to git.
+const BLOBS: usize = 200;
+
+/// Looks for TEXT in the copies and the replaced lines that the undos keep, and takes it out of them with DELETE. The
+/// files that had it, as absolute paths.
+pub(crate) async fn in_copies(
+    ops: &Arc<Ops>,
+    text: hulda::Secret<String>,
+    delete: bool,
+) -> villa::Result<Vec<PathBuf>> {
+    ops.turn(move |ops| async move {
+        let rows = ops.copies().await?;
+        let trees = ops.trees().to_path_buf();
+        let (paths, hit) = crate::clock::blocking(move |b| {
+            search_copies(b, &trees, &rows, text.expose().as_bytes(), delete)
+        })
+        .await??;
+        if delete && !hit.is_empty() {
+            ops.forget_lines(hit).await?;
+        }
+        Ok(paths)
+    })
+    .await
+}
+
+/// The files of TREE: the id of the blob of each, and its path.
+fn files_of(b: &saman::Blocking, repo: &Path, tree: &str) -> villa::Result<Vec<(String, String)>> {
+    let listed = crate::snapshot::run_git(b, repo, None, None, &["ls-tree", "-r", "-z", tree])?;
+    Ok(listed
+        .split('\0')
+        .filter_map(|line| {
+            let (head, path) = line.split_once('\t')?;
+            let mut words = head.split(' ');
+            let kind = words.nth(1)?;
+            let id = words.next()?;
+            (kind == "blob").then(|| (id.to_owned(), path.to_owned()))
+        })
+        .collect())
+}
+
+/// [`in_copies`] in the states: the files that had TEXT, and the operations of the list whose lines or kept text have
+/// it. With DELETE the kept copies that have it go.
+fn search_copies(
+    b: &saman::Blocking,
+    trees: &Path,
+    rows: &[CopyOf],
+    text: &[u8],
+    delete: bool,
+) -> villa::Result<(Vec<PathBuf>, Vec<i64>)> {
+    let (mut paths, mut hit) = (BTreeSet::new(), BTreeSet::new());
+    let mut roots: BTreeSet<&str> = BTreeSet::new();
+    for row in rows {
+        roots.insert(&row.checkout);
+        let lines = &row.data.replaced;
+        if lines.iter().any(|l| has(l.concat().as_bytes(), text)) {
+            hit.insert(row.op);
+            paths.insert(Path::new(&row.checkout).join(&row.path));
+        }
+    }
+    for root in roots {
+        let root = Path::new(root);
+        let repo = crate::snapshot::repo_of(trees, root);
+        if !eitri::fs::is_dir(b, &repo) {
+            continue;
+        }
+        let args = ["for-each-ref", "--format=%(refname)", "refs/drgnx/kept"];
+        let kept = crate::snapshot::run_git(b, &repo, None, None, &args)?;
+        // the trees that hold a copy: the kept ones, and those that a kept text is read from
+        let shown = rows
+            .iter()
+            .filter(|r| !r.data.no_copy && Path::new(&r.checkout) == root)
+            .filter_map(|r| r.before.as_deref());
+        let holds: BTreeSet<&str> = kept.lines().chain(shown).collect();
+        // each blob once, with a tree and a path that it can be read by
+        let mut listed: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
+        for tree in holds {
+            listed.insert(tree, files_of(b, &repo, tree)?);
+        }
+        let mut one: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
+        for (tree, files) in &listed {
+            for (id, path) in files {
+                one.entry(id).or_insert((tree, path));
+            }
+        }
+        let mut bad: BTreeSet<&str> = BTreeSet::new();
+        let all: Vec<(&str, (&str, &str))> = one.into_iter().collect();
+        for part in all.chunks(BLOBS) {
+            let wanted: Vec<(&str, &str)> = part.iter().map(|p| p.1).collect();
+            let got = crate::snapshot::blobs(b, trees, root, &wanted)?;
+            for ((id, _), got) in part.iter().zip(got) {
+                if got.is_some_and(|(_, bytes)| has(&bytes, text)) {
+                    bad.insert(id);
+                }
+            }
+        }
+        if bad.is_empty() {
+            continue;
+        }
+        let mut dead: Vec<&str> = Vec::new();
+        for (tree, files) in &listed {
+            let of_tree = files.iter().filter(|(id, _)| bad.contains(id.as_str()));
+            for (_, path) in of_tree {
+                paths.insert(root.join(path));
+                if kept.lines().any(|k| k == *tree) {
+                    dead.push(tree);
+                }
+                let of_row = rows.iter().filter(|r| {
+                    !r.data.no_copy && r.path == *path && r.before.as_deref() == Some(tree)
+                });
+                hit.extend(of_row.map(|r| r.op));
+            }
+        }
+        if !delete {
+            continue;
+        }
+        dead.dedup();
+        for name in dead {
+            crate::snapshot::run_git(b, &repo, None, None, &["update-ref", "-d", name])?;
+        }
+        // what nothing else holds goes from the disk now, not when git next cleans up
+        let args = ["rev-list", "--objects", "--all", "--indexed-objects"];
+        let reached = crate::snapshot::run_git(b, &repo, None, None, &args)?;
+        let reached: BTreeSet<&str> = reached
+            .lines()
+            .filter_map(|l| l.split(' ').next())
+            .collect();
+        for id in bad.iter().filter(|id| !reached.contains(**id)) {
+            let (folder, file) = id.split_at(2.min(id.len()));
+            let at = repo.join("objects").join(folder).join(file);
+            if let Err(e) = eitri::fs::remove_file(b, &at)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(villa::Error::io(format!("{}: {e}", at.display())));
+            }
+        }
+    }
+    Ok((paths.into_iter().collect(), hit.into_iter().collect()))
+}
+
 /// `history/forget-text`.
 pub async fn forget_text(
     f: &dyn Host,
@@ -182,7 +323,7 @@ pub async fn forget_text(
 ) -> Result<w::ForgottenText, Error> {
     user_only(c)?;
     let what = lost(&p)?;
-    let named: Vec<PathBuf> = p.paths.iter().map(PathBuf::from).collect();
+    let mut named: Vec<PathBuf> = p.paths.iter().map(PathBuf::from).collect();
     if named.iter().any(|path| !path.is_absolute()) {
         return Err(invalid("paths", "absolute paths"));
     }
@@ -200,10 +341,23 @@ pub async fn forget_text(
         .map_err(|e| internal(e.to_string()))?
         .map_err(wire)?;
 
+    let copies = match &what {
+        Lost::Text(text) => {
+            let ops = f.operations().await.map_err(|e| internal(e.to_string()))?;
+            let text = hulda::Secret::new(text.clone());
+            in_copies(&ops, text, p.delete && p.copies)
+                .await
+                .map_err(|e| internal(e.to_string()))?
+        }
+        _ => Vec::new(),
+    };
+    // the snapshots of the steps of these files are looked at too
+    named.extend(copies.iter().cloned());
     let (delete, query) = (p.delete, what.clone());
     let (found, cut) = svc
         .call(move |b, st| {
-            if !delete {
+            // copies alone are chosen: no record of a file goes
+            if !delete || (p.copies && files.is_empty()) {
                 return st.find_lost(b, &query).map(|found| (found, None));
             }
             let of = (!files.is_empty()).then_some(files.as_slice());
@@ -257,6 +411,10 @@ pub async fn forget_text(
             .collect(),
         commits,
         snapshots,
+        copies: copies
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect(),
         clean,
     })
 }

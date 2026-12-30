@@ -47,6 +47,11 @@ the streams, their forks and snapshots, and the refused records of the journals 
 are read first. Without `delete` it also names the commits (the newest 200 of a file) and the agents' sessions whose
 snapshots have the text: these cannot be cleaned. The text is a `hulda::Secret`, and no command line of git gets it.
 
+It also looks at what an undo of an agent's work keeps: the lines that the undo replaced (`operations.db`) and the kept
+copies of the files (`refs/drgnx/kept` and the trees before an undo). `copies` names those files. With `delete` and
+`copies: true` the lines leave the row, the row keeps no text, so there is no take-back for it, and each kept ref that
+holds the text goes, with its object when nothing else holds it.
+
 - `live`: the file has the text now. The hub keeps that part, or the next write of an agent would put another text into
   the file. Remove it from the file first.
 - `clean: false`: a reader still had the old pages of the database. Call again.
@@ -65,8 +70,11 @@ delete runs in this order, so that no place gives the text back to one that was 
 3. The packs (`History::forget_text_in`). The text is masked with the sign of a secret. It is found also when it was typed
    key by key: the search goes through the text before and after each change, and not only through the changes.
 4. The undo steps in memory (`Document::forget_undo`): a step that has the text, and all steps before it.
-5. Damaged journals, kept texts and the copies of the safe write, when the user selected them.
-6. The records of the hub.
+5. Damaged journals, kept texts, the copies of the safe write and messages to agents that are not sent (their draft
+   journals), when the user selected them. The field of such a message closes before its journal is forgotten.
+6. The records and the copies of the hub.
+
+The page does not look in the conversations with agents, and its last sentence says so.
 
 Then the page looks at all places again: its rows are never from the memory of what was deleted. What it cannot clean, it
 names. The text is a `hulda::Secret`. It is in no message and in no log.
@@ -78,7 +86,9 @@ file was private, so it is asked for each lost text. With no hub, the request wa
 
 ## What is not kept
 
-- A private, denied or ignored file has no history. The history of a file that becomes private goes.
+- A private, denied or ignored file has no history. The history of a file that becomes private goes, with the
+  older histories that a rename set aside under its name. The History of a project asks `files/private` for its files and
+  leaves out those that are not normal; with no answer of the hub they stay, as in the History of one file.
 - A secret inside a text (`stig::secret::content`) is masked, also when you typed it key by key over many saves. An undo
   stops there.
 - A change above 1 MiB is named and not kept.

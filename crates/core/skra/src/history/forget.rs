@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::{Entry, MASK, NAME, pack_entries, packs_in};
-use crate::event::{Op, Record};
+use crate::event::{DocId, Op, Record};
 use crate::journal::{self, Journal};
 
 /// Characters that stand one after the other: their numbers go up by one.
@@ -385,6 +385,40 @@ fn of_journal(records: Vec<Record>, needle: &str) -> (Vec<Entry>, bool) {
         }
     }
     (entries, whole)
+}
+
+/// The journals under a folder that have a text ([`journals_with`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Journals {
+    pub docs: Vec<DocId>,
+    /// The folders of the damaged ones that have it.
+    pub damaged: Vec<PathBuf>,
+    /// What could not be read: it may have the text.
+    pub unread: Vec<PathBuf>,
+}
+
+/// Which journals under `root`, which are of no file, have `needle`: in what is in them now, or in what was.
+pub fn journals_with(b: &saman::Blocking, root: &Path, needle: &str) -> Journals {
+    let mut out = Journals::default();
+    for doc in Journal::documents(b, root).unwrap_or_default() {
+        match journal::records_of(b, root, doc, |_| true) {
+            Ok(records) => {
+                let (entries, whole) = of_journal(records, needle);
+                if whole || count(&entries, needle) > 0 {
+                    out.docs.push(doc);
+                }
+            }
+            Err(_) => out.unread.push(Journal::folder(root, doc)),
+        }
+    }
+    for folder in journal::damaged(b, root) {
+        let (records, bytes) = journal::left_of(b, &folder);
+        let (entries, whole) = of_journal(records, needle);
+        if whole || has(&bytes, needle) || count(&entries, needle) > 0 {
+            out.damaged.push(folder);
+        }
+    }
+    out
 }
 
 /// How many of `entries` have some of `needle`.

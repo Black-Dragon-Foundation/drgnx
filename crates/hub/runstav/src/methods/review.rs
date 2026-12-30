@@ -164,6 +164,8 @@ pub enum NoUndo {
     OpenForWriting,
     /// The file changed since the caller saw it.
     Changed,
+    /// The file has newer text that the list has not recorded yet, because a step of an agent still runs.
+    StepRuns,
     /// A part has a writer that the question did not name.
     NewWriter,
     /// Another writer deleted the file after the agent's change.  History brings it back, not the undo.

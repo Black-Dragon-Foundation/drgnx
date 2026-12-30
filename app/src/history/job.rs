@@ -7,6 +7,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use runstav::methods::files::Privacy;
 use skjal::history::{Cannot, Change, Did, MarkKind, Picture, Row, TakeOut, Timeline, moved_along};
 use skra::history::MASK;
 use skra::places;
@@ -15,6 +16,7 @@ use vefr::Rope;
 
 use super::source::Source;
 use super::words::{self, Mode, Of, Who};
+use crate::link::Link;
 use crate::parts::plural;
 use crate::strip::name_of;
 
@@ -376,6 +378,31 @@ pub(super) struct Job {
     pub hub: Arc<HubMarks>,
     pub before: Option<Arc<Done>>,
     pub now_ms: u64,
+    /// The files of a project that the hub says are private now ([`judged`]): none of their older text shows.
+    pub private: BTreeSet<PathBuf>,
+}
+
+/// JOB with the files of its project that are private now, as the hub behind LINK says. With no answer of the hub
+/// nothing is known, as in the History of one file.
+pub(super) async fn judged(link: &Link, job: Job) -> villa::Result<Job> {
+    let listed = saman::blocking::FS.run("app:history-files", move |b| {
+        let files = match &job.want.text {
+            Text::Project { root, .. } => {
+                job.source.catch_up(b)?;
+                let all = job.source.files(b).into_iter();
+                all.filter(|p| p.starts_with(root)).collect()
+            }
+            Text::File { .. } => Vec::new(),
+        };
+        Ok::<_, villa::Error>((job, files))
+    });
+    let (mut job, files) = listed.await??;
+    let told = crate::private::answered(link, files, None).await;
+    let private = |(path, word): (PathBuf, Option<Privacy>)| {
+        word.filter(|w| *w != Privacy::Normal).map(|_| path)
+    };
+    job.private = told.files.into_iter().filter_map(private).collect();
+    Ok(job)
 }
 
 /// Who made the change C, and which one of the agents of the file it is.
@@ -797,7 +824,7 @@ impl Job {
         let mut out = Files::new();
         let mut held = 0;
         for path in self.source.files(b) {
-            if !path.starts_with(root) {
+            if !path.starts_with(root) || self.private.contains(&path) {
                 continue;
             }
             let version = open.get(&path).copied();
@@ -865,7 +892,9 @@ impl Job {
     /// The rows of FILES with the words of the search, the newest first.
     fn of_files(&self, files: &Files) -> Vec<Item> {
         let words = self.want.words.to_lowercase();
-        let rows = files.values().flat_map(|f| &f.rows);
+        // the list of before can have a file that is private now
+        let shown = files.iter().filter(|(p, _)| !self.private.contains(*p));
+        let rows = shown.flat_map(|(_, f)| &f.rows);
         let rows =
             rows.filter(|(_, text)| words.is_empty() || text.to_lowercase().contains(&words));
         let mut items: Vec<Item> = rows.map(|(item, _)| item.clone()).collect();
@@ -1161,6 +1190,7 @@ mod tests {
                     hub: Arc::new(names),
                     before,
                     now_ms: 2000,
+                    private: BTreeSet::new(),
                 };
                 job.run(b).unwrap()
             };

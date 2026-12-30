@@ -205,6 +205,8 @@ enum Step {
     Give(Event),
     /// The process ends, when there is one.
     Exit,
+    /// The start fails: there is no process. Only a server that starts, or stops while it starts, can say so.
+    StartFails,
     Wait(u64),
     /// The newest idle timer fires.
     Idle,
@@ -241,6 +243,7 @@ fn step_strategy() -> impl Strategy<Value = Step> {
     prop_oneof![
         8 => event.prop_map(Step::Give),
         2 => Just(Step::Exit),
+        1 => Just(Step::StartFails),
         1 => (0..1_000_000u64).prop_map(Step::Wait),
         1 => Just(Step::Idle),
         1 => Just(Step::Restart),
@@ -257,6 +260,12 @@ proptest! {
             match step {
                 Step::Give(event) => { o.give(event); }
                 Step::Exit => { if o.alive { o.exit(); } }
+                Step::StartFails => {
+                    if o.alive && matches!(o.phase(), Phase::Starting | Phase::Stopping(_)) {
+                        o.alive = false;
+                        o.give(Event::StartFailed(Refusal::NotTrusted));
+                    }
+                }
                 Step::Wait(ms) => o.now_ms += ms,
                 Step::Idle => { if let Some(n) = o.idle { o.give(Event::IdleFired(n)); } }
                 Step::Restart => o = Owner { now_ms: o.now_ms, ..Owner::default() },

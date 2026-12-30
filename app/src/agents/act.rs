@@ -150,7 +150,8 @@ impl App {
             }
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
             "agent.copy-draft" => {
-                let words = self.team.drafts.lost.clone();
+                let lost = self.team.drafts.lost.values().map(|l| l.text.as_str());
+                let words = lost.collect::<Vec<_>>().join("\n\n");
                 return Ok(self.copied_words(os, &words));
             }
             "agent.show-more" => {

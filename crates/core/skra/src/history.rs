@@ -22,7 +22,7 @@ use crate::journal::{Journal, now_ms};
 use crate::step::{Step, StepEdit, StepKind, decode_step, encode_step};
 
 pub(crate) use self::forget::has;
-pub use self::forget::{Damaged, FileWithText, Places};
+pub use self::forget::{Damaged, FileWithText, Journals, Places, journals_with};
 
 /// What stands in a pack for each character of a secret text. The side of the change has its secret bit too.
 pub const MASK: char = '\0';
@@ -1143,7 +1143,12 @@ impl Owner {
             }
             Job::ForgetFile(path, tell) => {
                 let done = kept && {
-                    let gone = self.remove(b, &self.folder(&path)).is_ok();
+                    let folder = self.folder(&path);
+                    let mut gone = self.remove(b, &folder).is_ok();
+                    // what a rename set aside of this name goes too
+                    for older in older_of(b, &folder) {
+                        gone &= self.remove(b, &older).is_ok();
+                    }
                     self.cut_up_to_now(b, Why::Off, path);
                     gone && !self.cuts_unsaved
                 };
@@ -1409,6 +1414,20 @@ impl Owner {
             std::os::unix::ffi::OsStrExt::as_bytes(to.as_os_str()),
         )
     }
+}
+
+/// The folders that [`Owner::renamed`] set aside of the history in `folder`.
+fn older_of(b: &saman::Blocking, folder: &Path) -> Vec<PathBuf> {
+    let all = folder.parent().and_then(|p| eitri::fs::read_dir(b, p).ok());
+    all.into_iter()
+        .flatten()
+        .filter_map(|e| Some(e.ok()?.path()))
+        .filter(|p| p.file_stem() == folder.file_name())
+        .filter(|p| {
+            let ext = p.extension().and_then(|e| e.to_str());
+            ext.is_some_and(|e| e.starts_with("older-"))
+        })
+        .collect()
 }
 
 fn size_of_entry(e: &Entry) -> usize {

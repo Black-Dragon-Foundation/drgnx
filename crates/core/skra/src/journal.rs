@@ -959,6 +959,7 @@ impl Journal {
         let history = crate::history::of_journals(self.root());
         if keep == Keep::Nothing {
             if let (Some(history), Some(path)) = (&history, &s.path) {
+                // the editor deletes it too when the hub says the word, and tells the user there if it stays
                 history.forget_file(b, path);
             }
             return self.forget(b, s, Aside::Stays);
