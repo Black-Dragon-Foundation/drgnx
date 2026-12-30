@@ -545,6 +545,7 @@ fn a_secret_typed_one_key_is_not_given_before_it_is_packed() {
             let saving = bed.saving();
             bed.saved(b, &saving);
         }
+        history.caught_up(b).expect("the journal on the disk");
         assert!(packs(b, &bed.folder()).is_empty());
         let steps = bed.entries(b, &history);
         let steps = steps.iter().filter(|e| matches!(e, Entry::Step(_)));
