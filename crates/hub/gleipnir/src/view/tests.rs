@@ -283,13 +283,15 @@ proptest! {
             for (step, act) in acts.iter().enumerate() {
                 match act {
                     Act::Save(n) => {
-                        let _ = eitri::replace_file(b, &f.at(NAMES[*n]), step.to_string().as_bytes());
+                        // a name that a folder has now is refused: the row goes on
+                        let _made =
+                            eitri::replace_file(b, &f.at(NAMES[*n]), step.to_string().as_bytes());
                     }
                     Act::Rename(from, to) => {
-                        let _ = eitri::fs::rename(b, f.at(NAMES[*from]), f.at(NAMES[*to]));
+                        let _moved = eitri::fs::rename(b, f.at(NAMES[*from]), f.at(NAMES[*to]));
                     }
                     Act::Link(to, at) => {
-                        let _ = eitri::fs::symlink(b, f.at(NAMES[*to]), f.at(NAMES[*at]));
+                        let _linked = eitri::fs::symlink(b, f.at(NAMES[*to]), f.at(NAMES[*at]));
                     }
                     Act::List(names) => {
                         let paths: Vec<PathBuf> = names.iter().map(|n| f.at(NAMES[*n])).collect();
