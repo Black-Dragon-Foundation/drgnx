@@ -243,11 +243,13 @@ impl Ops {
     }
 
     /// Tells that what the next message to SID tells its agent changed.
-    pub(crate) fn told_of_session(&self, sid: &str) {
+    pub(crate) async fn told_of_session(&self, sid: &str) -> villa::Result<()> {
+        let open = self.unreviewed(sid).await?;
         (self.told)(Changed {
-            sessions: vec![sid.to_owned()],
+            sessions: vec![(sid.to_owned(), open)],
             operations: Vec::new(),
         });
+        Ok(())
     }
 
     /// The states' folder.
