@@ -43,6 +43,9 @@ use tafl::Engine;
 use tidindi::Notices;
 /// The title of a window with no project open.
 pub const UNTITLED: &str = "drgnx";
+/// The settings of the lines of a wheel's notch and of a touchpad's speed (defined by the shipped settings file).
+const WHEEL_LINES: &str = "ui.scroll.wheel-lines";
+const TOUCHPAD_SPEED: &str = "ui.scroll.touchpad-speed";
 
 /// What an event did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
