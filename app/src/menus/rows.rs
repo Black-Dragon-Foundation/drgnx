@@ -740,7 +740,10 @@ impl App {
         let asks = ask.is_some_and(|ask| ask.answers().contains(&"file.compare"));
         let docs = self.docs.documents();
         let unsaved = doc
-            .and_then(|doc| docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state())))
+            .and_then(|doc| {
+                docs.text_doc(doc, |d| crate::unsaved::is_unsaved(d.state()))
+                    .ok()
+            })
             .unwrap_or(false);
         let mut rows = vec![
             row("file.save", "Save"),
