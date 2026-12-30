@@ -797,6 +797,8 @@ impl App {
         let (had, mut stamp) = (v.file.clone(), stamp);
         if shown.file != had {
             v.file.clone_from(&shown.file);
+            // the list has to show it
+            v.select |= v.pick != shown.picked;
             v.pick.clone_from(&shown.picked);
             let text = self.text_of(v, &main);
             stamp.revisions = revisions(&text);

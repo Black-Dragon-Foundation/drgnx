@@ -244,7 +244,12 @@ impl App {
                 Some(Pick::Group(_)) => v.fold(pick, None),
                 Some(pick) => {
                     v.choose(pick);
-                    v.text_open = true;
+                    // the menu of a row does not move the list's own selection
+                    (v.text_open, v.select) = (true, true);
+                    // in a narrow page the text comes in the place of the files, which had the keys
+                    if self.docs.docs().tagged(os, &page::text(tab)).is_empty() {
+                        self.docs.documents().want_list(os, &page::text(tab));
+                    }
                 }
                 None => {}
             },
@@ -1066,7 +1071,7 @@ impl View {
         match (group(at), open) {
             (Some((g, is)), want) => {
                 self.open.insert(g, want.unwrap_or(!is));
-                (self.pick, self.dirty) = (Some(Pick::Group(g)), true);
+                (self.pick, self.select, self.dirty) = (Some(Pick::Group(g)), true, true);
             }
             (None, Some(false)) => {
                 let over = (0..at).rev().find_map(group);

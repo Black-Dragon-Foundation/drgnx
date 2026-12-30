@@ -924,11 +924,14 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             until(b, rt, app, |app| there(app, "agents"));
             command(app, b, "agent.review");
             until(b, rt, app, |app| there(app, kind));
+            // the list has the keys from the frame after the one that shows it
+            common::turn(app, b, 1);
             keys(app, b, &["down"]);
-            command(app, b, "review.all");
             until(b, rt, app, |app| app.window_text(1).contains("Line 11"));
+            command(app, b, "review.all");
             let at = common::middle(app, 1, "Line 11");
-            common::wheel(app, b, 1, at, -900.0, 0);
+            common::wheel(app, b, 1, at, 900.0, 0);
+            lifts(app, b);
             until(b, rt, app, |app| {
                 let kept = kept_of(&app.places_now(), kind);
                 matches!(kept, Kept::Review(r) if r.top > 0)

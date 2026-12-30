@@ -21,6 +21,7 @@
 //! | `moves N [SECONDS]` | one read call whose `locations` line advances N times per second for SECONDS (default 1) |
 //! | `tool:write N` | a tool call (pending, then completed) whose raw input is a Write of N bytes (nothing is written) |
 //! | `fs:write PATH TEXT` | an edit tool call during which the client writes TEXT (`\n` a line break) to PATH in the cwd (`fs/write_text_file`); its output says `written` or `refused: …` |
+//! | `ask:write PATH TEXT` | an edit tool call that asks first, as Claude's Write does; when allowed the agent itself writes TEXT (`\n` a line break) to PATH in the cwd, and the call ends; says `permission: OPTION` |
 //! | `ask:permission KIND` | `session/request_permission` for a tool call of KIND (read, edit, execute, ...); says `permission: OPTION` |
 //! | `ask:tool JSON` | `session/request_permission` for the tool call JSON (`kind`, `title`, `rawInput`, `locations`, `_meta` …; its id is added); says `permission: OPTION` |
 //! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls); says `burst: A/N allowed` |
@@ -1370,6 +1371,31 @@ impl Agent {
                     json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": "completed",
                     "content": [{"type": "content", "content": {"type": "text", "text": out}}]}),
                 );
+            }
+            "ask:write" => {
+                let (rel, text) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+                let tid = format!("tc-{turn}-{}", self.next_out_id);
+                let path = cwd.join(rel);
+                let content = text.replace("\\n", "\n");
+                // the file is new, so the text has no old one
+                let diff = json!([{"type": "diff", "path": path.to_string_lossy(),
+                    "oldText": null, "newText": content}]);
+                let call = json!({"title": format!("Write {rel}"), "kind": "edit",
+                    "locations": [{"path": path.to_string_lossy()}], "content": diff,
+                    "rawInput": {"file_path": path.to_string_lossy(), "content": content}});
+                let answer = self.permission_for(b2, sid, turn, call, Fold::Announced);
+                if answer.starts_with("allow") {
+                    let status = match eitri::fs::write(b2, &path, &content) {
+                        Ok(()) => "completed",
+                        Err(_) => "failed",
+                    };
+                    self.update(
+                        sid,
+                        json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": status,
+                            "content": diff}),
+                    );
+                }
+                self.say(sid, turn, &format!("permission: {answer}"));
             }
             "ask:permission" => {
                 let kind = if rest.is_empty() { "execute" } else { rest };

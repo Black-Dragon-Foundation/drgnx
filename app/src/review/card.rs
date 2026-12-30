@@ -601,7 +601,8 @@ fn away_branch(card: &Card, agent: &Agent) -> Option<Strip> {
         &format!("{} changed these files on another branch:", agent.name),
         "",
     );
-    narrow.push((Ink::Plain, format!("\n{branch}\n{now}")));
+    narrow.push((Ink::Strong, format!("\n{branch}\n")));
+    narrow.push((Ink::Plain, now.clone()));
     Some(Strip {
         narrow,
         ..warns(

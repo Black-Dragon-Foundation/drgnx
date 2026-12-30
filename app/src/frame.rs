@@ -1793,7 +1793,13 @@ impl App {
             .get(&id)
             .ok_or_else(|| villa::Error::not_found("There is no such window."))?
             .size_px(scale.output);
-        self.frame_layers(b, id, size, scale, Some(theme))
+        let layers = self.frame_layers(b, id, size, scale, Some(theme))?;
+        // no compositor answers here: a scene's frame is seen as soon as it is made
+        let review = self.reviews.revision();
+        if let Some(w) = self.windows.get_mut(&id) {
+            (w.review_drawn, w.review_seen) = (review, review);
+        }
+        Ok(layers)
     }
 
     /// Window `id`'s submitted frame is committed; ASKED: the commit asked the compositor for a frame callback, and the

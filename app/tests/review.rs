@@ -78,13 +78,13 @@ fn run(paths: &[&str], state: &Value, refused: &Value) -> Value {
     })
 }
 
-/// The editor in a window of SIZE with the agent "a", whose side panels are closed when the window has room for them.
-fn start(b: &saman::Blocking, size: (i32, i32)) -> Bench<'_> {
-    start_with(b, size, &[])
+/// The editor with the agent "a", whose panel has the keys.
+fn start(b: &saman::Blocking) -> Bench<'_> {
+    start_with(b, &[])
 }
 
 /// The same, and the hub has these answers from the start.
-fn start_with<'b>(b: &'b saman::Blocking, size: (i32, i32), more: &[(&str, Value)]) -> Bench<'b> {
+fn start_with<'b>(b: &'b saman::Blocking, more: &[(&str, Value)]) -> Bench<'b> {
     let row = agent("a", "Claude", &json!({"working": false, "review": 2}));
     let mut t = Bench::start(b, WIDE, &[row]);
     t.stub.answer("undo/runs", json!({"runs": []}));
@@ -95,10 +95,13 @@ fn start_with<'b>(b: &'b saman::Blocking, size: (i32, i32), more: &[(&str, Value
     t.says("2 files changed");
     t.press(1, "agent.focus");
     t.turn();
-    // the size of the tile is what counts: the panel is a strip in a small window
+    t
+}
+
+/// Window 1 has SIZE now: in a small one the panel of the agents is a strip.
+fn resize(t: &mut Bench, size: (i32, i32)) {
     common::configure(&mut t.app, 1, size);
     t.turn();
-    t
 }
 
 fn says(app: &mut App, os: u64, words: &str) -> bool {
@@ -112,6 +115,7 @@ fn sees(t: &mut Bench, words: &str) {
 
 /// The button of a notice in window OS.
 fn show_it(t: &mut Bench, os: u64) {
+    common::draw(&mut t.app, t.b, os);
     let boxes = t.app.notice_boxes(os);
     let r = boxes
         .iter()
@@ -186,7 +190,7 @@ tests! {
 
 // Proves: a keep and an undo name the file by the hash and the lines that the page showed, and nothing else.
 fn an_act_names_the_text_that_showed(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[part(4, &json!({})), part(9, &json!({}))]);
     t.asked("review/files");
     t.stub.answer("review/keep", json!({"keep": 3, "refused": []}));
@@ -213,7 +217,7 @@ fn an_act_names_the_text_that_showed(b) {
 // Proves: the menu of a change has the acts of its buttons, acts on that change and not on the one that has the keys, and
 // ends when the review shows another text.
 fn the_menu_of_a_change_acts_on_that_change(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[part(4, &json!({})), part(9, &json!({}))]);
     t.stub.answer("review/undo", json!({"operation": 5, "refused": [], "ask": []}));
     let at = common::middle(&mut t.app, 1, "Line 10");
@@ -238,7 +242,7 @@ fn the_menu_of_a_change_acts_on_that_change(b) {
 
 // Proves: the menu of a file that does not show opens it, and the menu of a private file does not copy its path.
 fn the_menu_of_a_file_is_about_that_file(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     let mut private = row("local.env", 0);
     private["kind"] = json!("private");
     private["hash"] = Value::Null;
@@ -271,7 +275,7 @@ fn the_menu_of_a_step_opens_its_card(b) {
         edit(2, "src/first.rs"),
         edit(3, "src/last.rs"),
     ];
-    let mut t = start_with(b, WIDE, &[("agents/talk/open", talk(&blocks, false, false))]);
+    let mut t = start_with(b, &[("agents/talk/open", talk(&blocks, false, false))]);
     t.stub.answer("undo/card", card(&[of_card("src/first.rs", "h1", true)]));
     t.press(1, "agent.focus");
     t.press(1, "agent.open");
@@ -292,7 +296,7 @@ fn the_menu_of_a_step_opens_its_card(b) {
 
 // Proves: what cannot be taken back says so before the click, and asks.
 fn an_undo_for_good_says_so_first(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[part(4, &json!({"no_take_back": true}))]);
     assert!(says(&mut t.app, 1, "cannot be taken back"));
     t.press(1, "review.undo");
@@ -304,7 +308,7 @@ fn an_undo_for_good_says_so_first(b) {
 // Proves: when the user changed the same lines later, the three texts show, and the undo asks and names the operation that
 // goes too; a yes sends it.
 fn the_same_lines_changed_later_show_three_texts_and_ask(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[mixed(4)]);
     for words in ["it was old", "the agent wrote this", "you wrote this"] {
         assert!(says(&mut t.app, 1, words), "{words}");
@@ -321,7 +325,7 @@ fn the_same_lines_changed_later_show_three_texts_and_ask(b) {
 
 // Proves: Enter on a question that just came is Cancel, and so is Esc.
 fn the_question_starts_on_cancel(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[mixed(4)]);
     let title = "Undo Claude\u{2019}s change and yours?";
     t.press(1, "review.undo");
@@ -341,7 +345,7 @@ fn the_question_starts_on_cancel(b) {
 
 // Proves: a held key undoes nothing, and an undo is about the text that shows now.
 fn a_held_key_undoes_nothing(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[part(4, &json!({}))]);
     t.key(named(Named::Enter));
     t.turn();
@@ -363,7 +367,7 @@ fn a_held_key_undoes_nothing(b) {
 
 // Proves: the reviews of two agents are two tabs, each with its own state.
 fn two_reviews_stand_side_by_side(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     let two = [
         agent("a", "Claude", &json!({"working": false, "review": 2})),
         agent("c", "Codex", &json!({"working": false, "review": 1, "since": 1.0})),
@@ -389,7 +393,7 @@ fn two_reviews_stand_side_by_side(b) {
 
 // Proves: one review in two windows shows one state of the hub, and what is selected is the window's own.
 fn one_review_open_in_two_windows_shows_one_state(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     review(&mut t, &[part(4, &json!({}))]);
     t.second_window();
     t.press(2, "agent.focus");
@@ -406,11 +410,12 @@ fn one_review_open_in_two_windows_shows_one_state(b) {
 
 // Proves: with no room for both the files show first, a file shows its text, and the arrow and Esc go back.
 fn a_narrow_pane_shows_the_list_or_the_text(b) {
-    let mut t = start(b, HALF);
+    let mut t = start(b);
     t.stub.answer("review/files", files(&[row("src/a.rs", 1), row("src/b.rs", 1)]));
     t.stub.answer("review/file", text("src/a.rs", "h1", &[part(4, &json!({}))]));
     t.press(1, "agent.review");
-    sees(&mut t, "a.rs");
+    sees(&mut t, "b.rs");
+    resize(&mut t, HALF);
     assert!(!says(&mut t.app, 1, "Line 5"), "the list has the page");
     click(&mut t, 1, "a.rs");
     sees(&mut t, "Line 5");
@@ -421,15 +426,29 @@ fn a_narrow_pane_shows_the_list_or_the_text(b) {
     t
 }
 
+// Proves: the arrows go through the files, and the text of the selected one shows.
+fn an_arrow_shows_the_next_file(b) {
+    let mut t = start(b);
+    t.stub.answer("review/files", files(&[row("src/a.rs", 1), row("src/b.rs", 1)]));
+    t.stub.answer("review/file", text("src/b.rs", "h1", &[part(4, &json!({}))]));
+    t.press(1, "agent.review");
+    sees(&mut t, "b.rs");
+    assert!(!says(&mut t.app, 1, "Line 5"), "the first file is selected");
+    t.key(named(Named::Down));
+    sees(&mut t, "Line 5");
+    t
+}
+
 // Proves: at 400 px a long line goes on in the next rows, and nothing is wider than the window.
 fn a_long_line_can_be_read_in_a_narrow_pane(b) {
-    let mut t = start(b, NARROW);
+    let mut t = start(b);
     let long = "let the_name_of_this_value = the_name_of_a_function(with, many, arguments, in, it); ".repeat(3);
     let more = json!({"text": [format!("{long}\n")]});
     t.stub.answer("review/files", files(&[row("src/a.rs", 1), row("src/b.rs", 1)]));
     t.stub.answer("review/file", text("src/a.rs", "h1", &[part(4, &more)]));
     t.press(1, "agent.review");
-    sees(&mut t, "a.rs");
+    sees(&mut t, "b.rs");
+    resize(&mut t, NARROW);
     click(&mut t, 1, "a.rs");
     sees(&mut t, "Line 5");
     let boxes = t.app.window_boxes(1);
@@ -443,7 +462,7 @@ fn a_long_line_can_be_read_in_a_narrow_pane(b) {
 // Proves: the card starts with what the hub selected, a check of the user adds a file, and the undo names exactly those
 // files with the text that showed, and the operations that the user accepted.
 fn an_undo_writes_only_what_the_card_showed(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     let first = [of_card("src/a.rs", "h1", true), of_card("src/b.rs", "h1", false), of_card("src/c.rs", "h1", true)];
     undo_card(&mut t, &first, "Undo 2 files");
     // the text of one file is another one now: it is not selected any more
@@ -480,7 +499,7 @@ fn an_undo_writes_only_what_the_card_showed(b) {
 
 // Proves: an undo whose card is closed says which files it left in a notice, and its button opens the card with them.
 fn an_undo_whose_tab_is_closed_shows_its_refused_files(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     let refused = json!([{"path": "src/b.rs", "refused": {"why": "open-for-writing"}}]);
     let done = run(&["src/a.rs", "src/b.rs"], &json!({"state": "done", "done": 2, "of": 2}), &refused);
     t.stub.answer("undo/card", card(&[of_card("src/b.rs", "h1", true)]));
@@ -500,7 +519,7 @@ fn an_undo_whose_tab_is_closed_shows_its_refused_files(b) {
 
 // Proves: the notice of an undo goes in all windows when its card opens in one.
 fn a_notice_seen_in_one_window_goes_in_all(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     t.second_window();
     let stopped = run(&["src/a.rs", "src/b.rs"], &json!({"state": "stopped", "done": 1, "of": 2, "why": "crash"}), &json!([]));
     t.stub.answer("undo/card", card(&[of_card("src/b.rs", "h1", true)]));
@@ -521,7 +540,7 @@ fn a_notice_seen_in_one_window_goes_in_all(b) {
 
 // Proves: the text of a private file is not asked for, and the page says only its name.
 fn a_private_file_shows_its_name_only(b) {
-    let mut t = start(b, WIDE);
+    let mut t = start(b);
     let mut private = row("local.env", 0);
     private["kind"] = json!("private");
     private["hash"] = Value::Null;
@@ -543,7 +562,7 @@ fn a_private_file_shows_its_name_only(b) {
 // Proves: the line over the message field is there while the hub says so, and its cross tells the hub which undos the
 // agent does not hear of.
 fn the_agent_hears_of_an_undo_until_the_user_says_no(b) {
-    let mut t = start_with(b, WIDE, &[
+    let mut t = start_with(b, &[
         ("agents/talk/open", talk(&[json!({"id": 1, "kind": "text", "text": "done"})], false, false)),
         ("undo/told", json!({"entries": [4, 7], "names": ["src/a.rs", "src/b.rs"], "put_back": false})),
     ]);
@@ -569,7 +588,7 @@ fn the_line_of_a_turn_opens_its_card(b) {
     ];
     let turns = json!({"turns": [
         {"turn": 3, "entry": 1, "at": 1_700_000_000.0, "works": false, "undo": {"line": "can"}}]});
-    let mut t = start_with(b, WIDE, &[
+    let mut t = start_with(b, &[
         ("agents/talk/open", talk(&blocks, false, false)),
         ("undo/turns", turns),
     ]);

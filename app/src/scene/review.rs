@@ -699,7 +699,7 @@ pub(super) fn draw(
         app.open_card(WINDOW, WHO, choice, None)?;
         show(b, app, theme)?;
         let text = matches!(
-            name.trim_end_matches("-dark"),
+            name.rsplit_once('-').map_or(name, |(scene, _theme)| scene),
             "review-cardtwo-half"
                 | "review-cardlater-half"
                 | "review-cardunsaved-half"

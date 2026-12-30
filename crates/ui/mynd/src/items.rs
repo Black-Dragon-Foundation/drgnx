@@ -690,7 +690,18 @@ impl Emit<'_> {
                     _ => ICON,
                 };
                 let colour = n.mods.colour.unwrap_or(Token::Subtle);
+                // a picture has no clip of its own: one that the edge of its list cuts gets it here
+                let cut = r.intersect(&clip) != r;
+                if cut {
+                    self.push(Prim::Clip {
+                        id: name.item(24),
+                        rect: r.intersect(&clip),
+                    });
+                }
                 self.icon(name.item(0), text, size, r, ink(colour));
+                if cut {
+                    self.push(Prim::Unclip { id: name.item(25) });
+                }
             }
             Kind::Button { icon, .. } => {
                 // the look's button: a quiet surface with a hairline ring; the primary one the accent; an icon button

@@ -241,7 +241,8 @@ pub(super) fn cannot(no: &NoUndo) -> End {
         NoUndo::SecretText => plain("password or key inside"),
         NoUndo::NotKept => plain("its text was not kept"),
         NoUndo::NoState => plain("no old text"),
-        NoUndo::OtherBranch { branch } => plain(&format!("changed on {branch}")),
+        // the name of the branch is with the text: a long one would leave no room for the name of the file
+        NoUndo::OtherBranch { .. } => plain("on another branch"),
         NoUndo::PlaceTaken => plain("its old place is taken"),
         NoUndo::NoPermission => signed("triangle-alert", Tone::Warn, "no permission to write"),
         NoUndo::OpenForWriting => signed("lock", Tone::Warn, "open in another program"),

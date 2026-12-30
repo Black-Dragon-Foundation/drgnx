@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use kvardi::Lp;
 use lykill::KeyEvent;
 use mot::Theme;
 use runstav::methods::agent_rows::AgentRow;
@@ -15,6 +16,7 @@ use super::agents::{MIGRATE, NOW, agent, asks, ended, show, works};
 use super::review::TURN;
 use crate::agents::{Made, MadeInside};
 use crate::frame::App;
+use crate::menus::Ask;
 use crate::review::Want;
 
 fn wrong(e: serde_json::Error) -> villa::Error {
@@ -368,23 +370,15 @@ fn mark(app: &mut App) -> villa::Result<()> {
 }
 
 /// The secondary button is clicked on what has WORDS in the panel.
-fn menu_of(app: &mut App, words: &str) -> villa::Result<()> {
+fn menu_of(b: &saman::Blocking, app: &mut App, words: &str) -> villa::Result<()> {
     let boxes = app.agents_boxes(WINDOW);
     let it = boxes.iter().find(|x| x.text.contains(words));
     let r = it.ok_or_else(|| villa::Error::internal("The scene has no such step."))?;
-    let at = |state: u32| PointerEv {
-        x: f64::from(r.rect.x.0 + r.rect.w.0 / 2.0),
-        y: f64::from(r.rect.y.0 + r.rect.h.0 / 2.0),
-        button: 0x111,
-        state,
-    };
-    for event in [
-        ShellEvent::PointerMotion(at(0)),
-        ShellEvent::Button(at(NHSHELL_BUTTON_PRESSED)),
-        ShellEvent::Button(at(0)),
-    ] {
-        app.step(Record::new(event, WINDOW, 0))?;
-    }
+    let at = (
+        Lp(r.rect.x.0 + r.rect.w.0 / 2.0),
+        Lp(r.rect.y.0 + r.rect.h.0 / 2.0),
+    );
+    app.run_menu(b, WINDOW, Ask::At(at));
     Ok(())
 }
 
@@ -457,7 +451,7 @@ pub(super) fn draw(
             app.open_made_step(WINDOW, 10)?;
             app.open_made_step(WINDOW, 11)?;
         }
-        "stepmenu" => menu_of(app, "retry.rs")?,
+        "stepmenu" => menu_of(b, app, "retry.rs")?,
         "told" => {
             app.agents_command(WINDOW, "agent.told", None)?;
         }

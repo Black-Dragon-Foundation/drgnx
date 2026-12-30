@@ -798,7 +798,11 @@ impl<'a> Pass<'a> {
             .sum::<f32>();
         let mut at = Vec::with_capacity(kids.len());
         let high = if room.is_none_or(|room| whole <= room) {
-            let tall = sizes.iter().map(|s| s.1).fold(size::HEAD, f32::max);
+            let mut tall = sizes.iter().map(|s| s.1).fold(size::HEAD, f32::max);
+            // words of several lines do not touch the edges
+            if tall > size::HEAD {
+                tall += 2.0 * size::STRIP_PAD;
+            }
             let mut x = 0.0;
             for (i, s) in sizes.iter().enumerate() {
                 if i == head {
