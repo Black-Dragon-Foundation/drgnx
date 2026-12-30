@@ -103,6 +103,7 @@ fn only_visible_lines_are_shaped() {
         let scroll = Scroll {
             top_line: 50_000,
             left_col: 0,
+            top_sub: 0,
         };
         let vis = layout_visible(
             b2,
@@ -287,6 +288,7 @@ fn a_10mb_line_shapes_only_its_visible_slice() {
         let scroll = Scroll {
             top_line: 0,
             left_col: 5_000_000,
+            top_sub: 0,
         };
         let vis = layout_visible(
             b2,
@@ -420,4 +422,18 @@ fn a_place_in_a_long_line_copies_no_whole_line() {
     );
     assert_eq!(map.to_buffer(&buf, DisplayPoint { row: 0, col: 80 }), 80);
     assert!(map.copied() < 10_000, "{} chars", map.copied());
+}
+
+#[test]
+fn a_wrapped_line_of_code_keeps_its_indent_and_breaks_after_a_blank() {
+    let b = Buffer::from_bytes(b"    let alpha = beta + gamma;");
+    let mut v = view();
+    v.wrap = Wrap::Soft;
+    let width = Lp(cfg().cell.0 * 16.0);
+    let m = DisplayMap::new(&b, &v, DisplayCfg { width, ..cfg() }).expect("map");
+    let rows: Vec<String> = (0..m.display_lines()).map(|r| m.line(&b, r).text).collect();
+    assert_eq!(rows, ["    let alpha = ", "    beta + ", "    gamma;"]);
+    for c in 0..=b.len_chars() {
+        assert_eq!(m.to_buffer(&b, m.to_display(&b, c)), c);
+    }
 }

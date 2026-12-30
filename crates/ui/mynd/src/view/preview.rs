@@ -244,7 +244,7 @@ impl Preview {
             c.sync(&self.code);
         }
         let sels = self.place.now(buf)?;
-        let top = map.row_of_line(view.scroll.top_line);
+        let top = map.top_row(&view.scroll);
         let mut order: Vec<usize> = (0..sels.len()).collect();
         order.sort_by_key(|i| sels[*i].range().start);
         let seen: Vec<(usize, usize)> = order

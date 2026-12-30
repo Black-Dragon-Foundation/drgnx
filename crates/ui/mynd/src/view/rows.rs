@@ -623,6 +623,7 @@ impl Emit<'_> {
         // the advance of one column, as the shaper gives it (not rounded to a px: columns add it up)
         let cell_px = stafr::advance(b, self.fonts, letters, "0", None, s);
         // one read of the store for the whole view: its buffer and its cursors (no IO, nothing waits under it)
+        self.text.apply_wrap(pane);
         let store = self.text.store.clone();
         let st = store.state();
         let Texts {
@@ -757,29 +758,25 @@ impl Emit<'_> {
         if let Some(line) = line {
             p.reveal.get_or_insert(view.scroll.left_col);
             let to = p.map.as_ref().and_then(|map| {
-                let (row, top) = (map.row_of_line(line), map.row_of_line(top_line));
+                let (row, top) = (map.row_of_line(line), map.top_row(&view.scroll));
                 if row >= top && row < top + fit {
                     return None;
                 }
                 let to = row.saturating_sub(fit / 2).min(total.saturating_sub(fit));
-                let (at, part) = map.line_of_row(to);
-                Some(if part > 0 {
-                    (at + 1).min(buf.lines() - 1)
-                } else {
-                    at
-                })
+                Some(map.line_of_row(to))
             });
-            if let Some(to) = to {
+            if let Some((to, part)) = to {
                 let n = p.n;
                 drop(st);
-                store.scroll(n, to);
+                store.scroll_at(n, to, part);
                 let at = Placed { r: whole, clip };
                 return self.view_rows(b, (name, gutter_of, card), pane, at, vin, float);
             }
         }
         let (n, reveal, looks) = (p.n, p.reveal.take(), p.looks.clone());
         // a row of words is never wider than its view
-        let reveal = reveal.filter(|_| words.is_none());
+        let wraps = p.map.as_ref().is_some_and(DisplayMap::wraps);
+        let reveal = reveal.filter(|_| words.is_none() && !wraps);
         let Some(map) = p.map.as_ref() else {
             return Ok(Drawn::default());
         };
@@ -817,6 +814,7 @@ impl Emit<'_> {
             let scroll = skjal::Scroll {
                 top_line: line,
                 left_col: 0,
+                top_sub: 0,
             };
             (scroll, Lp(rows * code_lh as f32 / eff))
         });
@@ -826,7 +824,7 @@ impl Emit<'_> {
             scale: s,
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
-        let top = down.unwrap_or_else(|| map.row_of_line(view.scroll.top_line));
+        let top = down.unwrap_or_else(|| map.top_row(&view.scroll));
         // the strip of the scroll bar stays out: its thumb goes the other way
         let area = Rect::new(Px(whole.x), Px(r.y), Px(gutter + r.w), Px(r.h));
         self.stands.push(crate::layers::Stand {
@@ -1043,6 +1041,7 @@ impl Emit<'_> {
             let right = at.saturating_add(2 * px(FOLD_PAD) + lines.width() + count);
             let tail_x = right.saturating_add(px(FOLD_AFTER) + columns::cells(1, cell_px));
             let closing = skuggsja::DisplayLine {
+                pad: 0,
                 row: line.row,
                 buffer_line: line.buffer_line,
                 chars: f.tail_from..f.tail_from + f.tail.chars().count(),

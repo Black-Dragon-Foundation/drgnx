@@ -33,7 +33,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use kvardi::Lp;
-use skjal::{Document, Excerpts, Sel};
+use skjal::{Document, Excerpts, Sel, Wrap};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
 use skuggsja::highlight::Highlighter;
@@ -211,6 +211,25 @@ pub(crate) struct Texts {
     pub copied: Option<Taken>,
     /// How wide the letters of a text of words are, and for which scale and which fonts.
     pub letters: Option<((u32, u64), skuggsja::wrap::Words)>,
+    /// Which texts wrap their lines, unless the user chose for a view ([`crate::Documents::set_wrap_rule`]).
+    pub wrap: WrapRule,
+}
+
+/// Which texts wrap their long lines: every one, or those of the languages named.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WrapRule {
+    pub all: bool,
+    pub languages: Vec<String>,
+}
+
+impl WrapRule {
+    fn of(&self, language: &str) -> Wrap {
+        if self.all || self.languages.iter().any(|l| l == language) {
+            Wrap::Soft
+        } else {
+            Wrap::Off
+        }
+    }
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -242,6 +261,7 @@ impl Texts {
             spare: Vec::new(),
             copied: None,
             letters: None,
+            wrap: WrapRule::default(),
         }
     }
 }
@@ -249,6 +269,59 @@ impl Texts {
 impl Default for Texts {
     fn default() -> Texts {
         Texts::over(crate::DocStore::new())
+    }
+}
+
+impl Texts {
+    /// The view of pane PANE wraps as the user chose for it, else as the rule says for its language. A view that starts
+    /// to wrap has nothing to the side.
+    pub(super) fn apply_wrap(&mut self, pane: Key) {
+        let Some(n) = self.panes.get(&pane).map(|p| p.n) else {
+            return;
+        };
+        let rule = &self.wrap;
+        self.store.update(|s| {
+            let crate::store::State { docs, views, .. } = s;
+            let Some(view) = views.get_mut(&n) else {
+                return;
+            };
+            let Ok(doc) = docs.get(view.doc) else {
+                return;
+            };
+            let want = view.chosen_wrap.unwrap_or_else(|| rule.of(&doc.language.0));
+            if view.wrap != want {
+                view.wrap = want;
+                view.scroll.top_sub = 0;
+            }
+            if want == Wrap::Soft {
+                view.scroll.left_col = 0;
+            }
+        });
+    }
+}
+
+impl Documents {
+    /// Which texts wrap their lines from now on; whether that changed.
+    pub fn set_wrap_rule(&mut self, rule: WrapRule) -> bool {
+        let changed = self.text.wrap != rule;
+        self.text.wrap = rule;
+        changed
+    }
+
+    /// The user turns the wrap of view V to what it is not; the new state.
+    pub fn toggle_wrap(&mut self, v: Obj<ViewModel>) -> Option<bool> {
+        let key = v.key();
+        self.text.apply_wrap(key);
+        let n = self.text.panes.get(&key)?.n;
+        let soft = self.text.store.state().view(n).ok()?.wrap == Wrap::Soft;
+        let next = if soft { Wrap::Off } else { Wrap::Soft };
+        self.text.store.update(|s| {
+            if let Some(view) = s.views.get_mut(&n) {
+                view.chosen_wrap = Some(next);
+            }
+        });
+        self.text.apply_wrap(key);
+        Some(!soft)
     }
 }
 

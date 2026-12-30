@@ -118,6 +118,7 @@ impl Documents {
         self.text.store.update(|s| {
             if let Some(view) = s.views.get_mut(&n) {
                 view.wrap = skjal::Wrap::Soft;
+                view.chosen_wrap = Some(skjal::Wrap::Soft);
             }
         });
         Ok(v)

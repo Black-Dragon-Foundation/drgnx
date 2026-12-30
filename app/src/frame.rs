@@ -45,6 +45,8 @@ use tidindi::Notices;
 pub const UNTITLED: &str = "drgnx";
 /// The settings of the lines of a wheel's notch and of a touchpad's speed (defined by the shipped settings file).
 const WHEEL_LINES: &str = "ui.scroll.wheel-lines";
+const WRAP_ALL: &str = "editor.wrap";
+const WRAP_LANGUAGES: &str = "editor.wrap-languages";
 const TOUCHPAD_SPEED: &str = "ui.scroll.touchpad-speed";
 
 /// What an event did.
@@ -628,6 +630,7 @@ impl App {
         };
         app.check_recent();
         app.take_key_setting()?;
+        app.take_wrap_setting()?;
         Ok(app)
     }
 
@@ -1153,13 +1156,24 @@ impl App {
         }
     }
 
+    /// The views wrap as the settings say now; whether that changed.
+    fn take_wrap_setting(&mut self) -> villa::Result<bool> {
+        let skipan = self.settings.skipan();
+        let rule = mynd::WrapRule {
+            all: skipan.get(WRAP_ALL)?,
+            languages: skipan.get(WRAP_LANGUAGES)?,
+        };
+        Ok(self.docs.documents().set_wrap_rule(rule))
+    }
+
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
         let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
-        let mut keyed = false;
+        let (mut keyed, mut wraps) = (false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
             keyed |= c.key == crate::keys::KEY_PROFILE;
+            wraps |= c.key == WRAP_ALL || c.key == WRAP_LANGUAGES;
             limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
             font_changed |=
                 c.key.starts_with(fonts::PREFIX) || c.key.starts_with(fonts::TEXT_PREFIX);
@@ -1189,6 +1203,9 @@ impl App {
             if self.all_dirty().redraws() {
                 out = Changed::Redraw(Marked(()));
             }
+        }
+        if wraps && self.take_wrap_setting()? && self.all_dirty().redraws() {
+            out = Changed::Redraw(Marked(()));
         }
         // a new theme draws every window again at once; a name that is no theme keeps the current one
         match self.theme.poll() {

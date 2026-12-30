@@ -214,19 +214,12 @@ impl Documents {
         self.on_text(v, |t| (t.seen, t.top_row()))
     }
 
-    /// Put row ROW of the display at the top of view V, as far as the text allows; whether the view moved. The top of a
-    /// view is a line: of a wrapped line only the first row can be there, so a way down goes on to the next line. Only a
-    /// view of words has any row there.
+    /// Put row ROW of the display at the top of view V, as far as the text allows; whether the view moved.
     pub(super) fn scroll_to_row(&mut self, v: Obj<ViewModel>, row: i64) -> bool {
-        let Some((line, row)) = self.on_text(v, |t| {
+        let Some(((line, part), row)) = self.on_text(v, |t| {
             let last = t.seen.total.saturating_sub(t.seen.rows);
             let row = u64::try_from(row.max(0)).unwrap_or(0).min(last);
-            let (line, part) = t.map.line_of_row(row);
-            if part > 0 && row > t.top_row() {
-                ((line + 1).min(t.lines - 1), row)
-            } else {
-                (line, row)
-            }
+            (t.map.line_of_row(row), row)
         }) else {
             return false;
         };
@@ -238,7 +231,7 @@ impl Documents {
             return row != was;
         }
         let n = p.n;
-        self.text.store.scroll(n, line)
+        self.text.store.scroll_at(n, line, part)
     }
 
     /// Scroll view V by BY; whether it moved.
@@ -430,7 +423,7 @@ impl Documents {
         let view = st.view(p.n).ok()?;
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
         let top = p.words_top();
-        let top = top.unwrap_or_else(|| map.row_of_line(view.scroll.top_line));
+        let top = top.unwrap_or_else(|| map.top_row(&view.scroll));
         let row = (top + row).min(map.display_lines().max(1) - 1);
         // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
         let edges = p.rows.row(row);
@@ -531,12 +524,18 @@ impl crate::DocStore {
 
     /// Line LINE is at the top of view N; whether that changed.
     pub(crate) fn scroll(&self, n: u64, line: usize) -> bool {
+        self.scroll_at(n, line, 0)
+    }
+
+    /// Row SUB of line LINE is at the top of view N; whether that changed.
+    pub(crate) fn scroll_at(&self, n: u64, line: usize, sub: usize) -> bool {
         self.update(|s| {
             s.views.get_mut(&n).is_some_and(|v| {
-                let moved = v.scroll.top_line != line;
+                let moved = (v.scroll.top_line, v.scroll.top_sub) != (line, sub);
                 v.scroll = Scroll {
                     top_line: line,
                     left_col: v.scroll.left_col,
+                    top_sub: sub,
                 };
                 moved
             })

@@ -82,6 +82,8 @@ pub struct DisplayLine {
     pub buffer_line: usize,
     /// The buffer chars the row shows (its slice, for a line cut to the window).
     pub chars: Range<usize>,
+    /// The blank cells that `text` starts with and the buffer does not have: a wrapped line keeps its indent.
+    pub pad: u32,
     /// The text that is drawn: tabs expanded, the inlay in. A fold's mark is no part of it.
     pub text: String,
     pub fold: Option<FoldSummary>,
@@ -132,6 +134,8 @@ struct Shown {
     /// Where the inlay is (a char of the line) and how many chars it has.
     inlay: Option<(usize, usize)>,
     breaks: Vec<usize>,
+    /// The indent of the rows after the first; only a text of code has one.
+    indent: u32,
 }
 
 impl Shown {
@@ -153,6 +157,11 @@ impl Shown {
     }
 
     /// The first and the end index of row SUB.
+    /// The blank cells before row SUB of the line.
+    fn pad(&self, sub: usize) -> u32 {
+        if sub == 0 { 0 } else { self.indent }
+    }
+
     fn seg(&self, sub: usize) -> (usize, usize) {
         let a = if sub == 0 {
             0
@@ -424,6 +433,26 @@ impl DisplayMap {
         (!self.wrap && r.len() > LONG_LINE && !self.is_head(line)).then_some(r)
     }
 
+    /// Whether long lines go on in the next row.
+    pub fn wraps(&self) -> bool {
+        self.wrap
+    }
+
+    /// The row at the top of a view that stands at SCROLL.
+    pub fn top_row(&self, scroll: &skjal::Scroll) -> u64 {
+        let row = self.row_of_line(scroll.top_line);
+        if !self.wrap || scroll.top_sub == 0 {
+            return row;
+        }
+        let line = self.visible_line(scroll.top_line.min(self.nlines - 1));
+        let rows = if self.is_head(line) {
+            1
+        } else {
+            self.counts.get(line).max(1)
+        };
+        row + (scroll.top_sub as u64).min(u64::from(rows) - 1)
+    }
+
     /// The rows of the display.
     pub fn display_lines(&self) -> u64 {
         if self.wrap {
@@ -547,7 +576,12 @@ impl DisplayMap {
             _ => (raw, rel_breaks),
         };
         let total = text.chars().count();
+        let indent = match self.cfg.words {
+            None if !breaks.is_empty() => wrap::indent(&text, self.cols(), self.cfg.tab_width),
+            _ => 0,
+        };
         Shown {
+            indent,
             start: r.start,
             len,
             text,
@@ -571,7 +605,11 @@ impl DisplayMap {
         let head = folds::cover(&self.hides, line).filter(|h| h.head == line);
         let sh = self.shown(buf, line, head.is_some());
         let (a, b) = sh.seg(sub);
-        let text = tabs::expand(cut(&sh.text, a, b), self.cfg.tab_width);
+        let pad = sh.pad(sub);
+        let mut text = tabs::expand(cut(&sh.text, a, b), self.cfg.tab_width);
+        if pad > 0 {
+            text.insert_str(0, &" ".repeat(pad as usize));
+        }
         let fold = head.map(|h| {
             let (tail_from, tail) = self.closing(buf, h.last);
             FoldSummary {
@@ -585,6 +623,7 @@ impl DisplayMap {
             row,
             buffer_line: line,
             chars: sh.start + sh.to_line(a)..sh.start + sh.to_line(b),
+            pad,
             text,
             fold,
             spans: Vec::new(),
@@ -609,6 +648,7 @@ impl DisplayMap {
             buffer_line: line,
             text: tabs::expand(&buf.slice(chars.clone()), self.cfg.tab_width),
             chars,
+            pad: 0,
             fold: None,
             spans: Vec::new(),
         }
@@ -659,6 +699,7 @@ impl DisplayMap {
         if past {
             col += 1;
         }
+        col += sh.pad(sub);
         DisplayPoint {
             row: self.row_of_line(line) + sub as u64,
             col,
@@ -682,12 +723,9 @@ impl DisplayMap {
         }
         let sh = self.shown(buf, line, self.is_head(line));
         let (a, b) = sh.seg(sub);
-        let (found, acc) = self.under(cut(&sh.text, a, b), a, p.col);
-        if found.is_none()
-            && self.ends_nl
-            && line == self.nlines - 1
-            && b == sh.total
-            && p.col > acc
+        let col = p.col.saturating_sub(sh.pad(sub));
+        let (found, acc) = self.under(cut(&sh.text, a, b), a, col);
+        if found.is_none() && self.ends_nl && line == self.nlines - 1 && b == sh.total && col > acc
         {
             return buf.len_chars();
         }
@@ -719,9 +757,14 @@ impl DisplayMap {
     pub fn chars_in(&self, buf: &Buffer, row: u64, lo: u32, hi: u32) -> Option<Range<usize>> {
         let (line, sub) = self.line_of_row(row);
         let r = buf.line_chars(line)?;
+        let (mut lo, mut hi) = (lo, hi);
         let (a, b) = if self.wrap && !self.is_head(line) {
             let sh = self.shown(buf, line, false);
             let (a, b) = sh.seg(sub);
+            (lo, hi) = (
+                lo.saturating_sub(sh.pad(sub)),
+                hi.saturating_sub(sh.pad(sub)),
+            );
             (sh.to_line(a), sh.to_line(b))
         } else {
             (0, r.len().min(hi as usize + SLICE_MARGIN))

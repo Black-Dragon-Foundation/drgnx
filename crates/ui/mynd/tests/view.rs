@@ -17,10 +17,10 @@ use glitnir::prim::Prim;
 use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
 use mot::Token;
-use mynd::view::{Deco, Ranged, TextPos, ViewModel};
+use mynd::view::{Deco, Motion, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
-    TextEv, Ui, Wheel, WindowFrame,
+    TextEv, Ui, Wheel, WindowFrame, WrapRule,
 };
 use skjal::{Document, ExcerptPos, Excerpts, Sel};
 use skra::{DocId, WriterId};
@@ -1037,6 +1037,47 @@ fn a_text_that_is_read_again_keeps_its_colours_while_it_is_parsed() {
             let kept = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
             assert!(kept.iter().any(|r| r.0 == kw), "{kept:?}");
         });
+    })
+    .unwrap();
+}
+
+/// The column where End brings the cursor of view V, from the start of the text.
+fn end_col(docs: &mut Documents, e: &mut Engine, v: Obj<ViewModel>) -> usize {
+    docs.move_cursor(e, v, Motion::DocStart, false);
+    docs.move_cursor(e, v, Motion::LineEnd, false);
+    docs.view_cursor(v).expect("a cursor").1
+}
+
+#[test]
+fn a_file_wraps_as_the_rule_says_for_its_language_and_as_the_user_turns_it() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.set_wrap_rule(WrapRule {
+            all: false,
+            languages: vec!["markdown".into()],
+        });
+        let long = "word ".repeat(100);
+        let mut d = document(b2, &sb, "a.md", &long);
+        d.language = skjal::LanguageId("markdown".into());
+        let doc = docs.open_text(d);
+        let (i, v) = editor(&mut docs, &mut e, doc, 400.0, 300.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(400.0)).height(Lp(300.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let row = end_col(&mut docs, &mut e, v);
+        assert!(row < long.len(), "End stops at the row's end: {row}");
+        assert_eq!(row % 5, 4, "a row ends after a word: {row}");
+        docs.move_cursor(&mut e, v, Motion::LineEnd, false);
+        assert_eq!(docs.view_cursor(v).map(|c| c.1), Some(long.len()));
+
+        assert_eq!(docs.toggle_wrap(v), Some(false));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(end_col(&mut docs, &mut e, v), long.len());
+        assert_eq!(docs.toggle_wrap(v), Some(true));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(end_col(&mut docs, &mut e, v), row);
     })
     .unwrap();
 }

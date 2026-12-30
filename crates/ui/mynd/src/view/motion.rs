@@ -149,7 +149,7 @@ pub(super) struct Text<'a> {
     /// The user's selections, the main one first: never none.
     pub sels: Vec<Sel>,
     pub seen: Seen,
-    pub top: usize,
+    pub scroll: skjal::Scroll,
     /// The row at the top of a view of words, which has its rows there and not its lines.
     pub down: Option<u64>,
     pub left: usize,
@@ -340,7 +340,7 @@ impl<'a> Body<'a> {
 impl Text<'_> {
     /// The row of the display at the top of the view.
     pub(super) fn top_row(&self) -> u64 {
-        self.down.unwrap_or_else(|| self.map.row_of_line(self.top))
+        self.down.unwrap_or_else(|| self.map.top_row(&self.scroll))
     }
 
     /// The main selection: the newest one.
@@ -381,8 +381,21 @@ impl Text<'_> {
             Motion::Right => self.right(head),
             Motion::WordLeft => self.word_left(head),
             Motion::WordRight => self.word_right(head),
-            Motion::LineStart => self.range(self.line_of(head)).start,
-            Motion::LineEnd => self.end_of(self.line_of(head)),
+            // of a wrapped line first the row's end, then, from there, the line's
+            Motion::LineStart => {
+                let start = self.range(self.line_of(head)).start;
+                match self.row_ends(head) {
+                    Some((row, _)) if row != head => row,
+                    _ => start,
+                }
+            }
+            Motion::LineEnd => {
+                let end = self.end_of(self.line_of(head));
+                match self.row_ends(head) {
+                    Some((_, row)) if row != head => row,
+                    _ => end,
+                }
+            }
             Motion::DocStart => 0,
             Motion::DocEnd => self.end(),
             Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
@@ -396,6 +409,23 @@ impl Text<'_> {
             }
         };
         (to, 0)
+    }
+
+    /// Where the cursor at HEAD stands first and last on its row: with wrap on only, and never on the next row.
+    fn row_ends(&self, head: usize) -> Option<(usize, usize)> {
+        if !self.map.wraps() {
+            return None;
+        }
+        let row = self.map.to_display(self.buf, head).row;
+        let at = |col| self.map.to_buffer(self.buf, DisplayPoint { row, col });
+        let (start, end) = (at(0), at(u32::MAX));
+        // the end of a row that goes on is the start of the next: the cursor stops before the character there
+        let end = if self.map.to_display(self.buf, end).row > row {
+            end.saturating_sub(1)
+        } else {
+            end.min(self.end_of(self.line_of(head)))
+        };
+        Some((start, end))
     }
 
     /// The selections of a drag of columns from FROM to TO: one for each row whose text goes into the columns, the row of
@@ -461,7 +491,7 @@ impl Documents {
             map: p.map.as_ref()?,
             sels,
             seen: p.seen?,
-            top: view.scroll.top_line,
+            scroll: view.scroll,
             down: p.words_top(),
             left: view.scroll.left_col,
             rows: &p.rows,
@@ -556,11 +586,11 @@ impl Documents {
     /// to the next frame too ([`super::Pane::reveal`]): the frame has the cursor's row shaped, so it sets the edge right
     /// for a row that the last frame did not draw.
     pub(super) fn show_cursor(&mut self, v: Obj<ViewModel>) -> bool {
-        let Some((n, at, top, left, seen)) =
+        let Some((n, at, top, left, seen, wrapped)) =
             self.text.panes.get(&v.key()).map(|p| p.n).and_then(|n| {
                 self.on_text(v, |t| {
                     let at = t.map.to_display(t.buf, t.main().head);
-                    (n, at, t.top_row(), t.left, t.seen)
+                    (n, at, t.top_row(), t.left, t.seen, t.map.wraps())
                 })
             })
         else {
@@ -577,7 +607,7 @@ impl Documents {
         let Some(p) = self.text.panes.get_mut(&v.key()) else {
             return false;
         };
-        if p.words_top().is_some() {
+        if p.words_top().is_some() || wrapped {
             // its rows are never wider than it is
             return to != top && self.scroll_to_row(v, i64::try_from(to).unwrap_or(i64::MAX));
         }
