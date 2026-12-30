@@ -983,6 +983,48 @@ fn a_hovered_button_has_a_ring_that_shows_in_dark_and_high_contrast() {
     }
 }
 
+// Proves: all of a field that is selected has the surface of a selection with the keys, in each theme, and the text reads on
+// it; without the keys nothing lies behind it.
+#[test]
+fn the_selected_value_of_a_field_with_the_keys_has_the_stronger_tint() {
+    saman::entry(|b| {
+        for (theme, least) in [("dark", 4.5), ("light", 4.5), ("high-contrast", 7.0)] {
+            let (_sb, mut e) = engine();
+            let mut w = win(theme);
+            let field = std::rc::Rc::new(std::cell::Cell::new(None::<mynd::BlockId>));
+            let out = field.clone();
+            let mut docs = Documents::new();
+            docs.register("field", move |ui, _| {
+                let q = ui.state("q", "orchard".to_owned());
+                out.set(Some(ui.input(q).label("Query").id()));
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "field", Args::new(), at(400.0, 100.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let block = field.get().expect("the field");
+            assert!(docs.set_focus(1, block));
+            assert!(docs.field_select_all(&e, block));
+            let fill = w.theme.colour(Token::Sel).to_argb();
+            let ink = w.theme.colour(Token::Fg).to_argb();
+            let lies = |commits: &[glitnir::layer::LayerCommit]| {
+                content_prims(commits)
+                    .into_iter()
+                    .any(|p| matches!(p, Prim::Quad { fill: f, .. } if f == fill))
+            };
+            let commits = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert!(lies(&commits), "{theme}: no selection tint");
+            let ratio = contrast(ink, fill);
+            assert!(ratio >= least, "{theme}: {ratio:.2}");
+            docs.clear_focus(1);
+            let commits = frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            assert!(!lies(&commits), "{theme}: a tint without the keys");
+        }
+    })
+    .unwrap();
+}
+
 /// The contrast of the premultiplied colour INK, laid on the opaque colour GROUND.
 fn contrast(ink: u32, ground: u32) -> f32 {
     let alpha = (ink >> 24) as f32 / 255.0;

@@ -31,7 +31,9 @@ With more than 10 agents (setting `agents.panel.group-after`) the list has group
 another heading, or press `Enter` on it, to open or close the group.
 
 When an agent of another project needs you, a line at the foot names the project, and says how many more projects have
-such an agent. "Show" opens the one that it names. When no window shows the panel, a notice says that an agent needs you.
+such an agent. "Show" opens the one that it names and selects the first of them that needs you. Its question takes the
+keys only when you did not put them somewhere else in the meantime. Cancel the open, or open another project, and no
+agent is selected. When no window shows the panel, a notice says that an agent needs you.
 
 ## Start an agent
 
@@ -76,7 +78,11 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 
 A question never takes the keys while you type. The two keys answer only while the card has the keys: after a click in it,
 after `F6`, or after "Go to the next agent that needs you". A key that you hold down gives one answer at most, and after an
-answer the next question does not get the keys by itself.
+answer the next question does not get the keys by itself. The same holds for a question that drgnx asks after the hub
+answered, such as "End the chat of Claude?": it takes the keys only when they are in the panel, or nowhere. Such a
+question names its agent and acts on that one. It goes when the agent ends or goes; "Raise the budget?" also goes when
+you select another agent. When you selected another agent before the hub said what runs in a chat, the chat does not
+end and a notice says so.
 
 When a question goes, a line says how: you allowed or denied it, the rules denied it, or it ended.
 

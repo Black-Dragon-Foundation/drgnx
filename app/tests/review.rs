@@ -188,6 +188,24 @@ macro_rules! tests {
 
 tests! {
 
+// Proves: a button that is pressed while the page still works does nothing, and a notice says so.
+fn a_press_while_the_page_works_says_that_nothing_was_done(b) {
+    let mut t = start(b);
+    review(&mut t, &[part(4, &json!({})), part(9, &json!({}))]);
+    t.stub.hold("review/keep");
+    t.press(1, "review.keep");
+    t.asked("review/keep");
+    assert!(!notices(&mut t.app).iter().any(|w| w.contains("Nothing was done")));
+    t.press(1, "review.keep");
+    assert!(
+        notices(&mut t.app).iter().any(|w| w.contains("Nothing was done")),
+        "{:?}",
+        notices(&mut t.app)
+    );
+    assert_eq!(sent(&mut t, "review/keep"), 0);
+    t
+}
+
 // Proves: a keep and an undo name the file by the hash and the lines that the page showed, and nothing else.
 fn an_act_names_the_text_that_showed(b) {
     let mut t = start(b);

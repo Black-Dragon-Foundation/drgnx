@@ -250,9 +250,19 @@ pub(crate) struct Team {
     noticed: bool,
     /// How many agents have not ended, as the title rows say it.
     running: u64,
-    /// This window went to another project for an agent that needs the user: it is selected when the rows are here.
-    hurry: Option<u64>,
+    /// A window went to another project for an agent that needs the user: it is selected when the rows are here.
+    hurry: Option<Hurry>,
 }
+
+/// The window that went for an agent of another project: the open that it asked, and the project that this opened.
+struct Hurry {
+    os: u64,
+    look: u64,
+    root: Option<PathBuf>,
+}
+
+/// The start of the id of a notice's button that shows the agent whose session follows.
+pub(crate) const SHOW_AGENT: &str = "agent.show:";
 
 /// The key of the one notice that says that agents need the user.
 const NEED: &str = "agents:need";

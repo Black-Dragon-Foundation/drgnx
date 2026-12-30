@@ -97,6 +97,7 @@ fn a_conversation_opens_over_the_list_and_goes_back(b) {
     t.says("I read the gateway first.");
     assert!(says(&t.app, 1, "repair the retry"));
     assert!(!says(&t.app, 1, "1 running"), "the list is not there");
+    field(&mut t, "a");
     typed(&mut t, 1, "one");
     t.key(shift(Named::Enter));
     typed(&mut t, 1, "two");

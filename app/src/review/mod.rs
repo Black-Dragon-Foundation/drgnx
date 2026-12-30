@@ -924,7 +924,8 @@ impl App {
             v.changed_at = self.reviews.revision;
         }
         // a question came or went by itself: its safe button has the keys, or the page has them again
-        if asks != asked && v.front {
+        // and only when the keys are free for it: a question that comes with an answer of the hub takes none from a file
+        if asks != asked && v.front && self.keys_free(os, self.in_review(os, tab)) {
             self.review_home(os, tab, v);
         }
         changed

@@ -47,7 +47,7 @@ After a restart the review shows the same file at the same place.
 
 - You or another agent changed the same lines later. You see three texts: from before the agent, from the agent, and the one
   in the file now. "Undo both…" says whose text goes.
-- Two agents worked at the same time, so the change can be the other one's. Or you saved the file, or another program changed
+- Two agents worked at the same time, so the change may be the other one's. Or you saved the file, or another program changed
   it, while the agent worked.
 - The text that goes looks like a password or key. drgnx does not keep such a text, so you cannot take this undo back. The
   change says "cannot be taken back" before you press "Undo…".

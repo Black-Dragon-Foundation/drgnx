@@ -943,7 +943,7 @@ impl Emit<'_> {
                     r: Rect::new(Px(r.x - moved), Px(r.y), Px(r.w + moved), Px(r.h)),
                     clip: clip.intersect(&r),
                 };
-                // the selected value has the quiet surface behind it, as a selection of a text has
+                // the selected value has the surface of a selection behind it, as a selection of a text that has the keys has
                 if focused
                     && preedit.is_none()
                     && self.edits.get(&b).is_some_and(|x| x.selects(text))
@@ -959,7 +959,7 @@ impl Emit<'_> {
                         id: name.item(3),
                         rect: under.intersect(&r.intersect(&clip)),
                         radius: 0.0,
-                        fill: t.colour(Token::SelQuiet).to_argb(),
+                        fill: t.colour(Token::Sel).to_argb(),
                     });
                 }
                 match n.mods.hint.as_deref() {
