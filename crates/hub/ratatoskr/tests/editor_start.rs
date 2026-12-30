@@ -122,7 +122,7 @@ fn wait_keeps_the_terminal_until_the_editor_ends() {
         assert_eq!(code, Some(9), "{out}\n{err}");
         assert!(err.contains("late"), "{err}");
         // the editor is not told to drop the terminal
-        assert!(err.contains("args: --announce-window\n"), "{err}");
+        assert!(err.contains("args: --announce-window --wait\n"), "{err}");
     })
     .unwrap();
 }

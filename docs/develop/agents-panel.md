@@ -23,9 +23,9 @@ All of these are for the class `user` only.
 | Method | What it does |
 |---|---|
 | `agents/rows {project?, ids?}` | `{instance, version, project?, rows, others}`. `project` is a folder. `others` counts, for each other project, the agents that need you |
-| `agents/profiles {}` | the profiles, each with `installed`. No program is started |
+| `agents/profiles {project?}` | the profiles, each with its `word` and `sign` and `installed`. No program is started. With `project`, a folder, also `folders`: that folder first, then the worktrees of its repository, each with its `branch`; the `last` of them, and the `default` profile, are those of the last agent that you started in the project |
 | `agents/forget {session}` | an ended session's row leaves the list. Refused for a session that has not ended |
-| `agents/conversation/list {project?, none?}` | the saved conversations, the newest first, at most 1000, with the total `count`. `none` gives those with no stored row |
+| `agents/conversation/list {project?, none?}` | the saved conversations, the newest first, at most 1000, with the total `count`. Each has the `name`, `number` and `sign` of its row, when it has one. `none` gives those with no stored row |
 | `agents/conversation/delete {sessions \| project \| all, count}` | the one end of a conversation. When the number is not `count`, nothing is deleted and the error's data is `{kind: "count-changed", count}` |
 | `agents/conversation/clean {apply?, count?}` | takes the text of private files out of the conversations saved before the hub did this ([hub.md](hub.md), "Saved conversations of agents"). Without `apply` nothing is written: `{files: [{session, name?, steps, private}], count, unreadable, applied: false}`. With `apply: true`, `count` must be the number that the answer without it gave, else the error's data is `{kind: "count-changed", count}`. Each file is written with a temporary file and a rename; no file is deleted, and a file that cannot be read is left as it is. Command: `drgnx transcripts clean [--apply --count N]` |
 
@@ -58,6 +58,8 @@ answer has left the list.
 - `agents/start` takes `request` and `message`. A second start with the same `request` answers the same session and
   sends `message` once, also after a restart of the hub. A `message` that no process of the session took is not lost: it
   waits in the row's `queue` with the hold `failed {kind: "not-sent"}`, also when the session has ended.
+- `agents/resume` also takes a session that ended: it is the same session again, on its own conversation, and it is in the
+  list again when it had left it. It keeps its number, or gets a free one when another agent has that now.
 - `agents/send` takes `request`. A message whose request the session took already is not sent again. The queue keeps the
   last 64 request ids.
 - `agents/stop` takes `turn`. It stops only that turn; when it does not run, it answers `false` and changes nothing.
@@ -68,27 +70,38 @@ answer has left the list.
 ## A conversation
 
 A view of an editor **holds** a session's conversation. The hub folds the session's entries into blocks: from the
-running process, else from the saved file. Nothing is kept for a session that no view holds, and nothing is kept for a
-saved one: each page reads the file again.
+running process, else from the saved file. The fold is kept while a view holds the session, so a page does not read the
+whole file again (`SavedTalks`); each use looks whether the file is still the one that was read. The file is read line by
+line, and the output of a step and the text of a thought are not kept: no block shows them. Nothing is kept for a session
+that no view holds.
+
+The session `claude:ID` or `codex:ID` is a past session of Claude Code or Codex, which `agents/history/search` lists (all of
+them when `query` is empty). Its conversation is read from the program's own file, which is not changed, for the user
+only. A step on a private file has no text there either. `agents/history/resume` goes on with a copy of it.
 
 | Method | What it does |
 |---|---|
-| `agents/talk/open {session, holder, last?}` | the view `holder` of this connection holds the session (and no other): `{source, epoch, blocks, earlier, later, tail}`. `last` is 100 without one, at most 200. `source.from`: `live`, `stored`, `gone` (no conversation), `unreadable {why}` |
+| `agents/talk/open {session, holder, last?}` | the view `holder` of this connection holds the session (and no other): `{source, epoch, seq, blocks, earlier, later, tail}`. `last` is 100 without one, at most 200. `source.from`: `live`, `stored`, `gone` (no conversation), `unreadable {why}` |
 | `agents/talk/page {session, epoch, before \| after, limit?}` | the blocks before or after one. With an old epoch: the last blocks of the current one |
 | `agents/talk/block {session, epoch, block}` | the inside of a block: `steps`, `diffs` (each side cut at 256 KiB), the whole `text`, or `output`, the tool call that `agents/tool-output` reads |
 | `agents/talk/close {holder}` | the view holds nothing now. The end of the connection does the same for all its views |
 | `agents/talk/focus {holder}` | the user's last key or click was in this view |
 
 The event `agent-talk {session, epoch, seq, from?, blocks, tail?, reset}` goes to the connections with a view (a
-connection gets events once it has sent `subscribe`), at most
-once in 50 ms for a session. The blocks from `from` on are `blocks` now. `reset: true`: the change does not fit one
-event, or the epoch is new, so the view asks again. An event of an old epoch is dropped.
+connection gets events once it has sent `subscribe`), at most once in 50 ms for a session. The blocks from `from` on are
+`blocks` now. `reset: true`: the change does not fit one event, or the epoch is new, so the view asks again. An event of an
+old epoch is dropped.
+
+`seq` in an answer is the number of the last event that the answer has in it (0 for a saved conversation). An event with
+this number or a lower one is dropped, the next number is applied, and after a gap the view opens the conversation again.
 
 - A block's `id` is the number of its first entry. It does not change within an epoch. The number of an entry never
   moves: a line of the file that cannot be read is a block `lost`.
 - `epoch` is 0 for a saved conversation. A new process, a step back and a turn that was taken back give a new number.
 - `kind`: `you`, `explored`, `text`, `finding`, `edit`, `step`, `answered`, `subagent`, `notice`, `cut` (you went
-  back to an earlier step), `lost`. A `text` over 64 KiB is cut, with `more: true`.
+  back to an earlier step), `lost`. A `text` over 64 KiB is cut, with `more: true`. `explored`, `edit` and `step` have
+  `secs` and the `status` of the (last) step; `explored` has the `names` of the last 3 files that were read. A step on
+  a private file is a `step` with `private: true`, also when it is a read.
 - What has no entry is the `tail`: the questions that wait, what the turn does now and the queue.
 - A page and an event have at most 200 blocks and 1 MiB, and are cut at a whole block.
 
@@ -117,7 +130,8 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 - The memory of answered permission requests is per process.
 - An outside agent has no time, no steps and no holds: the hub knows its kind, project and folder.
 - A question has no reason text: the card says only that it is outside the agent's grant.
-- An ended session cannot start again.
+- `agents/send` and `agents/start` take text only: the hub cannot take an attachment, so the message field has no button for
+  one.
 
 ## The editor's part
 
@@ -130,7 +144,16 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 | `rows.rs` | Pure: the state of a row, its words, dot, group, the rows of its menu (`app/src/menus` draws it), notes, and the words of a question |
 | `view.rs` | `View`: what one window selected and opened, and the models that its documents draw |
 | `list.rs`, `ask.rs` | The layout: the list, the strip, the drawer; the card and the dialogs |
+| `start.rs` | `Starts`: the form of each window, the agents that can start, the start that runs for a project |
+| `earlier.rs` | `Shelves`: the page of earlier conversations of each window: its search, its lines, go on and delete |
 | `act.rs` | The commands, the keys and the clicks |
+| `talks.rs` | Pure: the blocks of one conversation that a view holds, the pages it asks for, and the news of the hub |
+| `words.rs`, `steps.rs` | Pure: the Markdown of a text as words with styles; a block as the lines that are drawn |
+| `talk.rs` | The layout of a conversation: its head, its lines, the queue line and the message field |
+| `chat.rs` | `Chats`: the open conversations by place, their scroll, their fields and what is opened in them |
+| `pointed.rs` | What a menu is about in the panel and in a conversation, and its commands on that thing (`app/src/menus` is the menu) |
+| `select.rs` | The text that is selected in a conversation: the pointer, the keys and the copy |
+| `drafts.rs` | `Drafts`: the text of the message fields and the message that is on its way |
 
 **The rows.** The UI thread is the one writer of `Feed`. The bus says which agents changed; one question at a time goes to
 `agents/rows`, and what changes meanwhile goes together in the next one. An answer of an older version, of a question that
@@ -151,6 +174,56 @@ does nothing. `budget/raise` sends the limit that the question named as `seen`.
 **A command is never cut without a sign.** The card draws it with the kit's `code_reader`: the layout counts the lines below
 the view, and the line under it says the number.
 
+**A conversation** has its place as its key: the panel of a window, or a tab. Two places with the same session have their own
+scroll and their own opened blocks, and the same draft. The holder that the hub sees is `dock-OS:N` or `tab-ID:N`. Only the
+blocks round the place where the user reads are held; a page is asked for when the view comes near an end of them, and
+blocks far from the view go. The view keeps the line at its top edge where it is when text comes, at any end. At the end of
+the conversation it follows the new text.
+
+**After a restart** a conversation is at the same line. The store has the number of the line at its top and the pixels over it
+(`Stand::kept`), never a text: for the panel one for each agent in the list, for a tab its own. The hub counts the blocks again
+when no view held the conversation, and the same conversation gives the same count, so the number holds without its epoch
+(`Talk::resume`). The panel opens with its list. The store also names the drafts that have a text; they are read at the start,
+and the notice of a draft without an agent comes then.
+
+**The colour of an agent** comes from `agents::identity`: each known program starts at a colour of its own, and its number counts
+up from there.
+
+**A draft** is a document, one for each session, with the id of `agents-draft/SESSION`. So it has the undo, the cursors and
+the journal of any other unsaved text, and two windows write in the same text. Its journal is in the folder `drafts` beside
+the journals of files, so no list of unsaved files names it. When the agent's row goes, the draft is closed, its journal
+ends and a notice offers its text.
+
+**What the panel shows** is `View::side`: the list, the form or the earlier conversations. A conversation that is read is over
+all three, and "back" goes to the one it came from.
+
+**An agent is started once.** The request id is made from the project, the profile, the folder, the version of the draft and the
+text, so the same form gives the same id, in any window and after a lost connection. One start runs for a project at a time.
+The draft of a form is kept as `agents-draft/new/…`, one for each project. Its text goes at the hub's yes.
+
+**The conversation that opens by itself** (`Team::expect`): a window that started an agent, or went on with a conversation,
+waits for its row. The next command of the user, or keys that went to another part, end the wait.
+
+**Keys before the field is there.** A command sends the keys to a message field whose draft is still read. What is typed
+meanwhile is kept in the order of the keys (`Draft::early`), goes into the text when it is there, and a send that was pressed
+goes last. No key is dropped and none goes to a file.
+
+**Earlier conversations** come from two questions: `agents/conversation/list` (drgnx's own) and `agents/history/search` (those
+of Claude Code and Codex). The hub leaves the sessions that drgnx ran out of the second one, so none is there twice. The methods
+are the user's: an agent's call is refused. A delete sends the number that the question named, and the hub refuses it when the
+number is another one now.
+
+**The guide's pages** (`app/src/guide.rs`) are the files of `docs/guide`, which the build takes in. A page has a tab of its own
+(`Ref::Buffer` with the id `guide:NAME`). After a restart the tab comes back at the top of the page that this editor has. Its document is read only with the reason
+`ReadOnlyWhy::Guide`. A page of an agent names the headings that the links go to, and a test looks for them.
+
+**A message is sent once.** Its request id is made from the session, the version of the draft and the text. When the
+connection ends before the answer, the message is `unsure`: it is sent again with the same id on the next connection, and
+the hub takes an id once. The text goes out of the field only at the hub's yes, and what was written after it stays.
+
+**Private files.** The hub takes the text out before it sends a block. The editor asks `files/private` before it puts the
+path of a file into a message.
+
 **Events only.** The one timer is a single wait for the next minute at which a time in a visible row changes. There is none
 when no panel shows.
 
@@ -161,8 +234,19 @@ it is `user_only`: no agent and no extension reads it.
 another project has one), `states`, `ask` and `askkeys` (a question, without and with the keys), `own` (answers of the
 agent's own), `gone` (after an answer), `budget`, `raise`, `took` (you took over), `broken` (a program ended), `many` and
 `menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock, 320), `strip` and
-`drawer` (a narrow window).
+`drawer` (a narrow window), `commandhint` and `commandkeys` (a long command with the keys, and read to its end), `endone` (the end of a chat in
+which one thing runs).
+
+The scenes of a conversation are in `app/src/scene/agents_talk.rs`: `talk`, `newer` (an old part, with text that came),
+`talkask` and `talktwo` (one and two questions), `failed`, `talkaway` (the hub is away), `past` (ended), `early` (an earlier
+page is on its way), `back` (a private file and a step back), `inside` (opened steps), `unread` (it cannot be read),
+`talkmenu`, `talkthin` (the narrowest dock), `tab`, `tabask` and `marked` (selected text).
+
+The scenes of the form and of the earlier conversations are in `app/src/scene/agents_new.rs`: `new`, `newmissing` (the agent is not
+installed), `newfailed` (the start failed), `newpick` (the list of agents), `earlier`, `earliermenu`, `earlierone` and
+`earlierall` (the two questions), `earlierfound` (a search), `earliernone` (nothing is found), `earliermany` (a long list, with a long
+title and one with no agent), `earlierread` (one of them is read) and `panelmenu`.
 
 ### Not there yet
 
-The steps of an agent, its messages, a new agent, the saved conversations, and marks of agents in other views.
+Files that wait for a review, marks of agents in other views, and an attachment in a message (see "Limits").

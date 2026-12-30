@@ -29,11 +29,12 @@ impl Judge for dyn Host {
 const MOST_WORDS: usize = 50_000;
 
 /// What a private entry keeps: its kind of work, its state and its times, never its text.
-const KEPT: [&str; 7] = [
+const KEPT: [&str; 8] = [
     "id",
     "kind",
     "status",
     "step",
+    "secs",
     "orphaned",
     "messageId",
     "at",

@@ -103,6 +103,31 @@ fn a_past_claude_session_resumes_through_the_mock_on_the_original() {
     })
 }
 
+/// A past session that drgnx went on with is in the search while nobody can read it elsewhere, and out of it once its own
+/// session is saved with drgnx: the page "Earlier conversations" has each conversation once.
+#[test]
+fn a_conversation_that_drgnx_ran_is_listed_once() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        past_session(&fx).await;
+        let all = || -> PastSearch { serde_json::from_value(json!({"query": ""})).unwrap() };
+        let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
+        assert_eq!(hits.len(), 1, "nobody went on with it: {hits:?}");
+        let done = resume(
+            &*fx.front,
+            &user(),
+            resume_of(PastRoute::Copy, "mock-claude"),
+        )
+        .await
+        .expect("it goes on");
+        assert_eq!(fx.logged("a.log", "session/resume").await.len(), 1);
+        fx.front.core.agents.kill(&done.session).await.unwrap();
+        let hits = search(&*fx.front, &user(), all()).await.unwrap().hits;
+        assert!(hits.is_empty(), "it is one of drgnx's now: {hits:?}");
+        fx.front.end_now().await;
+    })
+}
+
 /// Past sessions turned off (`agents.history`): the index is deleted, and no past session is searched, opened or
 /// resumed.
 #[test]
@@ -180,6 +205,85 @@ fn a_resume_through_a_link_out_of_the_clis_root_is_refused() {
             assert!(fx.front.core.agents.granted().is_empty(), "no grant");
             fx.front.end_now().await;
         }
+    })
+}
+
+/// The page "Earlier conversations": with no word asked, every past session is in the answer; its conversation reads as
+/// one of drgnx, a step on a private file with its name and without its text, and only for the user.
+#[test]
+fn a_past_session_is_listed_and_its_conversation_is_read_by_the_user_only() {
+    use runstav::methods::agent_talk::{BlockBody, OpenParams, TalkSource};
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let file = past_session(&fx).await;
+        let private = fx.work().join("private.txt");
+        eitri::fs::write_async(&private, "canary-private")
+            .await
+            .unwrap();
+        let list = fx.dir.path().join("config/personal-notes-deny.json");
+        let entries = json!({"version": 1, "entries": [{"kind": "file", "path": &private}]});
+        eitri::fs::write_async(&list, entries.to_string())
+            .await
+            .unwrap();
+        let step = |id: &str, tool: &str, input: serde_json::Value| {
+            json!({"type": "assistant", "uuid": id, "sessionId": ID, "timestamp": "2026-11-01T10:00:09Z",
+                "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": id, "name": tool, "input": input}]}})
+        };
+        let mut text = eitri::fs::read_to_string_async(&file).await.unwrap();
+        for line in [
+            step("t1", "Bash", json!({"command": "cargo test"})),
+            step(
+                "t2",
+                "Edit",
+                json!({"file_path": &private, "old_string": "canary-private", "new_string": "x"}),
+            ),
+        ] {
+            text.push_str(&format!("{line}\n"));
+        }
+        eitri::fs::write_async(&file, text).await.unwrap();
+        scan_now(&*fx.front).await.unwrap();
+
+        let all: PastSearch = serde_json::from_value(json!({"query": ""})).unwrap();
+        let hits = search(&*fx.front, &user(), all).await.unwrap().hits;
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert_eq!(hits[0].session.id, ID);
+
+        let asked = || -> OpenParams {
+            serde_json::from_value(json!({"session": format!("claude:{ID}"), "holder": "v"}))
+                .unwrap()
+        };
+        let talk = crate::agents::session::talk_open(&*fx.front, &user(), asked())
+            .await
+            .unwrap();
+        assert_eq!(talk.source, TalkSource::Stored);
+        assert!(
+            talk.blocks.iter().any(
+                |b| matches!(&b.body, BlockBody::You { text, .. } if text == "count the apples")
+            ),
+            "{talk:?}"
+        );
+        assert!(
+            talk.blocks.iter().any(|b| matches!(&b.body,
+                BlockBody::Step { title, tool, .. } if title == "cargo test" && tool == "execute")),
+            "{talk:?}"
+        );
+        let shown = format!("{talk:?}");
+        assert!(!shown.contains("canary-private"), "{shown}");
+        assert!(
+            talk.blocks.iter().any(|b| matches!(&b.body,
+                BlockBody::Edit { path, plus: 0, minus: 0, .. } if path == "private.txt")),
+            "{shown}"
+        );
+
+        let agent = Caller {
+            class: runstav::registry::Class::Agent,
+            ..user()
+        };
+        let refused = crate::agents::session::talk_open(&*fx.front, &agent, asked()).await;
+        let e = refused.expect_err("an agent reads no past session");
+        assert!(e.message.contains("for the user only"), "{}", e.message);
+        fx.front.end_now().await;
     })
 }
 

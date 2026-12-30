@@ -8,8 +8,8 @@ use std::panic::AssertUnwindSafe;
 use std::time::Duration;
 
 use annall::out_line;
-use smidja::Decl;
 use smidja::sim::{run, start};
+use smidja::{Decl, Keeps};
 use stund::Instant;
 
 fn s(x: &str) -> String {
@@ -36,6 +36,7 @@ fn decls() -> Vec<Decl> {
             sections: Vec::new(),
             home: home.map(s),
             foot,
+            keeps: Keeps::Nothing("made for the fuzzer"),
         });
     }
     for (kind, place) in [
@@ -56,6 +57,7 @@ fn decls() -> Vec<Decl> {
             place: place.map(s),
             selects: None,
             view: None,
+            keeps: Keeps::Nothing("made for the fuzzer"),
         });
     }
     for k in ["problems", "output", "terminal", "debug-console", "results"] {

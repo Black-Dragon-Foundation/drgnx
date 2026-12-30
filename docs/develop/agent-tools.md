@@ -1,5 +1,44 @@
 # The hub's agent tools
 
+Two things are on this page: which agent outside drgnx makes a call, and the programs that the hub runs for some
+agents.
+
+## Which agent makes a call
+
+An agent CLI and its helpers share one process and one MCP bridge, so the bridge's identity (`ext:KIND:PID-HASH`) does
+not say which of them calls. Each agent has one id that the hub makes. Nothing uses the id as a key yet: no call is
+refused and no permission depends on it.
+
+**The mark.** Claude Code numbers each tool call. Before the call, the hook `pre-mcp` sends `agents/hook-call` with the
+number, the session id, the helper's `agent_id` and `agent_type`, and its parent processes. The MCP request carries the
+same number in `_meta` (`claudecode/toolUseId`), which `mimir` gives to the hub's `Provider::before`. The hub keeps a
+mark in memory for the bridge (`holl::agent_marks`: taken once, at most 256 for a bridge, no timer, dropped with the
+bridge). The hook has one deadline of 100 ms for connect, handshake and answer together; it prints nothing and ends
+with 0 also after an error.
+
+**Who calls** (`agent_marks::caller_of`): the mark's helper, or the main agent, or unknown. Each doubt is unknown: a
+number that two agents used, no mark from a session whose hooks are known to run, a main agent of another type than its
+session started with. An unknown caller makes no record.
+
+**The record** is the entity `session:ID` in `work.db`, the one kind of record that drgnx's own agents have too. One
+writer, `norn::write::agent_ids::agent_seen_as`, makes or finds it in one transaction. Its outside names are aliases:
+the process with its start time, and the session id (marked `shared` when another agent used it too). A process joins
+only when it is the live process now. A resumed session joins only by the newest session id, not shared, when the old
+process has ended and no live agent process is among the parents. Each doubt, and each condition that cannot be read,
+makes a new id. The hub's row of the agent process (`agent_session` in `runtime.db`) holds pointers to the ids only.
+The `hello` name is the agent's name; else it is its type and a number. A resume that joins writes a status event
+with the agent and its unwritten files.
+
+A resume never joins a record that has a process with no start time. `agents/id-check` reads the records and names
+each fault (`hook stats` shows it). One limit of this step: a task claim by a helper links to the record of its main
+agent; no second record is made.
+
+**The counts.** The hub writes one line for each call to `<state>/hub/agents-marks.jsonl` (`joined`, `no-number`,
+`no-mark`, `no-hooks`, `late`, `type-mismatch`). The hook's log holds what became of each mark and how long sending it
+took. `drgnx agents hook stats` shows both.
+
+## The pinned programs
+
 Some agents need a program that drgnx does not build in Rust: codex-acp (Codex's ACP adapter) and DeepSeek Harness. The
 hub runs them from pins in `etc/agents/tools/`, each checked against a digest, never from what is on your `PATH`.
 

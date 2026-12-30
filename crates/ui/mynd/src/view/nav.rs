@@ -11,7 +11,7 @@ use crate::block::{BlockId, Kind};
 use crate::host::Documents;
 use crate::layout::LpRect;
 
-use super::{Seen, Source, ViewModel};
+use super::{Seen, Source, Start, ViewModel};
 
 /// How many lines above and below the old place are looked at to find a line again: the UI thread looks.
 const NEAR: usize = 500;
@@ -84,6 +84,8 @@ impl Documents {
     /// The text before is given back ([`Documents::close_text`]).
     pub fn reload_text(&mut self, e: &mut Engine, d: skjal::Document) -> Option<skjal::Document> {
         let doc = d.id;
+        // the text before can be a part of the file, from a later line on
+        let from = self.text_doc(doc, |d| d.begins().line).unwrap_or(0);
         let panes: Vec<(Obj<ViewModel>, u64)> = {
             let st = self.text.store.state();
             self.text
@@ -102,19 +104,18 @@ impl Documents {
                 if let Some(k) = last.filter(|k| k.top == top) {
                     return Some((v, n, top, k.lines, k.cursor));
                 }
-                let cursor = self.view_cursor(v);
+                let cursor = self
+                    .view_cursor(v)
+                    .map(|(line, col)| (line.saturating_sub(from), col));
                 let st = self.text.store.state();
                 let buf = st.docs.get(doc).ok()?.buffer();
                 Some((v, n, top, lines_from(buf, top).unwrap_or_default(), cursor))
             })
             .collect();
-        // a jump that waits for this text: it is made after the views are on it
-        let targets: Vec<_> = kept
+        // where a view waits to go: it goes there after the views are on this text
+        let starts: Vec<_> = kept
             .iter()
-            .filter_map(|(v, ..)| {
-                let target = self.text.panes.get_mut(&v.key())?.target.take()?;
-                Some((*v, target))
-            })
+            .filter_map(|(v, ..)| Some((*v, self.text.panes.get_mut(&v.key())?.start.take()?)))
             .collect();
         let old = self.text.store.replace(d);
         if let Some(h) = self.text.highlights.get_mut(&doc)
@@ -123,6 +124,7 @@ impl Documents {
             h.replaced(d.buffer());
         }
         for (v, n, top, block, cursor) in kept {
+            let (top, cursor) = (top + from, cursor.map(|(line, col)| (line + from, col)));
             let found = {
                 let st = self.text.store.state();
                 st.docs.get(doc).ok().and_then(|d| {
@@ -149,8 +151,15 @@ impl Documents {
             }
             e.write(tafl::Origin::Model, |w| v.update(w, |m| m.version += 1));
         }
-        for (v, (line, col)) in targets {
-            self.goto_line(e, v, line, col);
+        for (v, start) in starts {
+            match start {
+                Start::Jump {
+                    to: Some((line, col)),
+                    ..
+                } => self.goto_line(e, v, line, col),
+                Start::Jump { to: None, .. } => {}
+                Start::Place(place) => self.start_at(e, v, &place),
+            }
         }
         old
     }
@@ -206,23 +215,29 @@ impl Documents {
     }
 
     /// Put row ROW of the display at the top of view V, as far as the text allows; whether the view moved. The top of a
-    /// view is a line: of a wrapped line only the first row can be there, so a way down goes on to the next line.
+    /// view is a line: of a wrapped line only the first row can be there, so a way down goes on to the next line. Only a
+    /// view of words has any row there.
     pub(super) fn scroll_to_row(&mut self, v: Obj<ViewModel>, row: i64) -> bool {
-        let Some(line) = self.on_text(v, |t| {
+        let Some((line, row)) = self.on_text(v, |t| {
             let last = t.seen.total.saturating_sub(t.seen.rows);
             let row = u64::try_from(row.max(0)).unwrap_or(0).min(last);
             let (line, part) = t.map.line_of_row(row);
             if part > 0 && row > t.top_row() {
-                (line + 1).min(t.lines - 1)
+                ((line + 1).min(t.lines - 1), row)
             } else {
-                line
+                (line, row)
             }
         }) else {
             return false;
         };
-        let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
+        let Some(p) = self.text.panes.get_mut(&v.key()) else {
             return false;
         };
+        if let Some(was) = p.words_top() {
+            p.down = row;
+            return row != was;
+        }
+        let n = p.n;
         self.text.store.scroll(n, line)
     }
 
@@ -244,10 +259,10 @@ impl Documents {
         self.scroll_to_row(v, to)
     }
 
-    /// The jump of view V that waits for its text ends.
+    /// View V waits no more to go somewhere.
     pub(super) fn end_target(&mut self, v: Obj<ViewModel>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
-            (p.target, p.first) = (None, None);
+            p.start = None;
         }
     }
 
@@ -266,16 +281,23 @@ impl Documents {
         whole != 0.0 && self.scroll_view(v, ScrollBy::Lines(whole as i64))
     }
 
-    /// The user's main cursor in view V: its line and column, from 0.
+    /// The user's main cursor in view V: its line in the file and its column, from 0. While the text at the place of an
+    /// earlier time is still read, that place has it.
     pub fn view_cursor(&self, v: Obj<ViewModel>) -> Option<(usize, usize)> {
-        let n = self.text.panes.get(&v.key())?.n;
+        let p = self.text.panes.get(&v.key())?;
+        if let Some(Start::Place(place)) = &p.start
+            && let Some((_, head)) = place.selections.first()
+        {
+            return Some((head.line as usize, head.col as usize));
+        }
         let st = self.text.store.state();
-        let view = st.view(n).ok()?;
-        let buf = st.docs.get(view.doc).ok()?.buffer();
+        let view = st.view(p.n).ok()?;
+        let doc = st.docs.get(view.doc).ok()?;
+        let buf = doc.buffer();
         let head = view.cursors.get(st.me, buf).ok()?.first()?.head;
         let line = buf.line_of_char(head);
         let start = buf.line_chars(line)?.start;
-        Some((line, head.saturating_sub(start)))
+        Some((line + doc.begins().line, head.saturating_sub(start)))
     }
 
     /// The box of view V's text in the last frame (window logical px), and in it the row of the user's main cursor; no row
@@ -312,16 +334,17 @@ impl Documents {
             return;
         };
         self.put_cursor(e, v, at.0);
-        if at.1 < line
-            && self.is_partial(v)
-            && let Some(p) = self.text.panes.get_mut(&v.key())
+        let to = (at.1 + self.begins_at(v) != line && self.is_partial(v)).then_some((line, col));
+        if let Some(p) = self.text.panes.get_mut(&v.key())
+            && to.is_some()
         {
-            p.target = Some((line, col));
+            p.start = Some(Start::Jump { to, line: None });
         }
         let rows = self.on_text(v, |t| (t.map.row_of_line(at.1), t.top_row(), t.seen.rows));
         let Some((row, top, rows)) = rows else {
             if let Some(p) = self.text.panes.get_mut(&v.key()) {
-                p.first = Some(at.1);
+                let line = Some(at.1);
+                p.start = Some(Start::Jump { to, line });
             }
             return;
         };
@@ -354,8 +377,15 @@ impl Documents {
         self.put_many(e, v, &sels, None);
     }
 
-    /// Whether view V's text is the start of a file whose whole is not there yet.
-    fn is_partial(&self, v: Obj<ViewModel>) -> bool {
+    /// The line of its file that view V's text begins with.
+    fn begins_at(&self, v: Obj<ViewModel>) -> usize {
+        self.view_doc(v)
+            .and_then(|doc| self.text_doc(doc, |d| d.begins().line))
+            .unwrap_or(0)
+    }
+
+    /// Whether view V's text is a part of a file whose whole is not there yet.
+    pub(super) fn is_partial(&self, v: Obj<ViewModel>) -> bool {
         let Some(n) = self.text.panes.get(&v.key()).map(|p| p.n) else {
             return false;
         };
@@ -366,7 +396,7 @@ impl Documents {
             .is_some_and(|d| d.buffer().rope().is_pending())
     }
 
-    /// The char of line LINE and column COL of view V's text, and the line it really is.
+    /// The char of line LINE of the file and column COL in view V's text, and the line of the text that it really is.
     fn view_line_char(&self, v: Obj<ViewModel>, line: usize, col: usize) -> Option<(usize, usize)> {
         let p = self.text.panes.get(&v.key())?;
         let st = self.text.store.state();
@@ -374,7 +404,9 @@ impl Documents {
         let doc = st.docs.get(view.doc).ok()?;
         let buf = doc.buffer();
         // the empty place after a last newline is not always a line that is drawn
-        let line = line.min(super::drawn_lines(doc) - 1);
+        let line = line
+            .saturating_sub(doc.begins().line)
+            .min(super::drawn_lines(doc) - 1);
         let range = buf.line_chars(line)?;
         Some((range.start + col.min(range.len()), line))
     }
@@ -397,7 +429,9 @@ impl Documents {
         let st = self.text.store.state();
         let view = st.view(p.n).ok()?;
         let row = ((at.1.0 - seen.y) / seen.line_h.max(1.0)).floor().max(0.0) as u64;
-        let row = (map.row_of_line(view.scroll.top_line) + row).min(map.display_lines().max(1) - 1);
+        let top = p.words_top();
+        let top = top.unwrap_or_else(|| map.row_of_line(view.scroll.top_line));
+        let row = (top + row).min(map.display_lines().max(1) - 1);
         // the pointer's place from where column 0 of the row is, and no further than a cursor that shows
         let edges = p.rows.row(row);
         let origin = edges.edge_of(u32::try_from(view.scroll.left_col).unwrap_or(u32::MAX));

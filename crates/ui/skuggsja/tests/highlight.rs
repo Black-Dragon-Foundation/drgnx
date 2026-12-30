@@ -57,6 +57,7 @@ fn cfg() -> DisplayCfg {
         width: Lp(640.0),
         cell: Lp(8.0),
         last_empty: false,
+        words: None,
     }
 }
 

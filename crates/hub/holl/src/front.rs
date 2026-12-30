@@ -40,6 +40,8 @@ use stofn::exit::Exit;
 mod cut_tests;
 #[cfg(test)]
 mod gateway_host_tests;
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod give_back_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
 pub(crate) mod index;
@@ -171,22 +173,6 @@ pub struct Front {
 
 /// The bound of the question `status` puts to the jobs service.
 const JOBS_STATUS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// A front dropped without [`Front::end`] is a leak: its owners were never asked to end. The drop never blocks: it logs an
-/// error and asks the hub to stop, and in tests (`cfg(test)`) it panics, unless the thread is already panicking.
-impl Drop for Front {
-    fn drop(&mut self) {
-        if self.ended.load(Ordering::SeqCst) {
-            return;
-        }
-        tracing::error!("the front was dropped without `end()`: its owners were not ended");
-        self.stop.ask(false);
-        #[cfg(test)]
-        if !std::thread::panicking() {
-            panic!("the front was dropped without `end()`");
-        }
-    }
-}
 
 /// The records views' port: a synced file's paragraph comments find their paragraphs again.
 fn reanchor<'a>(
@@ -533,6 +519,7 @@ impl Front {
             "the holds of a connection that ended",
         );
         self.editors.gone(conn);
+        self.core.agents.list.views_ended(&self.editors);
         self.bus.gone(conn);
         self.pair.editor_gone(conn);
         self.follows.gone(conn);
@@ -1509,6 +1496,8 @@ impl Front {
             | Params::AgentsUnfollow(_)
             | Params::AgentsProbe(_)
             | Params::AgentsHookSession(_)
+            | Params::AgentsHookCall(_)
+            | Params::AgentsIdCheck(_)
             | Params::MessagesRetract(_)
             | Params::JobPropose(_)
             | Params::JobStartTask(_)
@@ -2186,7 +2175,7 @@ mod tests {
     }
 
     /// [`front`] for an async test: made on a blocking thread.
-    async fn front_on(dir: &std::path::Path) -> Front {
+    pub(super) async fn front_on(dir: &std::path::Path) -> Front {
         let dir = dir.to_path_buf();
         let f = crate::clock::blocking(move |b| front(b, &dir))
             .await
@@ -2396,31 +2385,6 @@ mod tests {
             assert_eq!(heard[0]["event"], "notice");
             assert_eq!(heard[0]["data"]["key"], "child-down:t-front-child");
             assert_eq!(heard[0]["data"]["source"], "hub");
-            f.end_now().await;
-        })
-    }
-
-    /// The hub's own process gives its free pages back at the end of a call that found it much larger, once, and not
-    /// again at the end of a call after which it did not grow.
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    #[test]
-    fn the_end_of_a_call_gives_back_what_the_hub_grew_by() {
-        saman::block_on_current(async move {
-            let dir = tempfile::tempdir().unwrap();
-            let f = front_on(dir.path()).await;
-            let mut s = Session::new(f.next_conn(), Socket::Main);
-            s.class = Class::User;
-            let out = Arc::new(Outbox::new(s.conn));
-            let ping = r#"{"id":1,"method":"ping"}"#;
-            f.line(&mut s, &out, ping).await;
-            // 96 MiB in small blocks, held: the private memory has grown past the limit
-            let held: Vec<Vec<u8>> = (0..24_576).map(|_| vec![1u8; 4096]).collect();
-            let before = draugr::heap::trims();
-            f.line(&mut s, &out, ping).await;
-            assert_eq!(draugr::heap::trims(), before + 1);
-            f.line(&mut s, &out, ping).await;
-            assert_eq!(draugr::heap::trims(), before + 1, "nothing grew since");
-            drop(held);
             f.end_now().await;
         })
     }

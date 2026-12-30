@@ -24,8 +24,10 @@ mod motion;
 mod nav;
 mod paste;
 mod picture;
+mod place;
 mod preview;
 mod rows;
+pub(crate) mod words;
 
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
@@ -47,7 +49,7 @@ pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, th
 pub use motion::{Grip, Motion, Pointed, Press, Taken};
 pub use nav::ScrollBy;
 pub use paste::{PASTE_MAX, PastePlace};
-pub(crate) use rows::ViewIn;
+pub(crate) use rows::{ViewIn, piece_id};
 
 use crate::block::{BlockId, Kind, Size, Tree};
 use crate::host::Documents;
@@ -85,12 +87,8 @@ pub(crate) struct Pane {
     pub wheel_rest: f32,
     /// What the last good draw stood on: what a text that is read again is found by.
     pub kept: Option<nav::Kept>,
-    /// The line and column of a jump that the text does not reach yet: the start of a huge file shows while its whole
-    /// is read. A scroll, a click or another jump ends it.
-    pub target: Option<(usize, usize)>,
-    /// The line that is to be in the view at its next frame: a jump of a view that no frame drew yet, so that nobody knows
-    /// how many rows it has.
-    pub first: Option<usize>,
+    /// Where the view is to be, for what cannot be done yet. A scroll, a click or a jump of the user ends it.
+    pub start: Option<Start>,
     /// The column that Up and Down keep for each cursor, in the order of the cursors, set by the first of them; any other
     /// move and a press end them.
     pub goal: Vec<u32>,
@@ -106,6 +104,23 @@ pub(crate) struct Pane {
     pub through: Option<preview::Through>,
     /// The text is two texts in one, and how its lines are drawn.
     pub looks: Option<std::sync::Arc<picture::Looks>>,
+    /// The row at the top of a view of words ([`ViewBlock::words`]): it is scrolled by its rows, not by its lines.
+    pub down: u64,
+}
+
+/// Where a view goes when it can.
+#[derive(Clone, Debug)]
+pub(crate) enum Start {
+    /// A jump to a line.
+    Jump {
+        /// The line and column that the text does not reach yet: a part of a huge file shows while its whole is read.
+        to: Option<(usize, usize)>,
+        /// The line that is to be in the view at its next frame: no frame drew the view yet, so nobody knows how many rows
+        /// it has.
+        line: Option<usize>,
+    },
+    /// The place of an earlier time, while only a part of the text is there ([`Documents::start_at`]).
+    Place(Box<skra::places::Place>),
 }
 
 /// What a view's last frame drew, logical px.
@@ -188,10 +203,14 @@ pub(crate) struct Texts {
     pub colour: Option<Highlighting>,
     /// Each document's highlighting, made at its first draw. It follows its buffer's `local_version`.
     pub highlights: HashMap<DocId, Highlighter>,
+    /// What the first parse of a text has until it ends ([`crate::Documents::guard_parse`]).
+    pub guards: HashMap<DocId, Vec<skuggsja::highlight::Guard>>,
     /// The models of closed views, for the next ones: the engine keeps a model for its life.
     pub spare: Vec<Obj<ViewModel>>,
     /// What the last copy took from several cursors: a paste of the same text gives each cursor its part.
     pub copied: Option<Taken>,
+    /// How wide the letters of a text of words are, and for which scale and which fonts.
+    pub letters: Option<((u32, u64), skuggsja::wrap::Words)>,
 }
 
 /// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
@@ -219,8 +238,10 @@ impl Texts {
             save_wake: None,
             colour: None,
             highlights: HashMap::new(),
+            guards: HashMap::new(),
             spare: Vec::new(),
             copied: None,
+            letters: None,
         }
     }
 }
@@ -251,6 +272,8 @@ pub(crate) enum Gutter {
     Part {
         first: usize,
     },
+    /// Nothing: the text is words, not the lines of a file ([`ViewBlock::words`]).
+    Words,
 }
 
 impl Gutter {
@@ -258,7 +281,7 @@ impl Gutter {
     fn first(self) -> usize {
         match self {
             Gutter::Part { first } => first,
-            Gutter::None | Gutter::File => 1,
+            Gutter::None | Gutter::File | Gutter::Words => 1,
         }
     }
 }
@@ -337,6 +360,27 @@ impl ViewBlock<'_> {
         self
     }
 
+    /// The text is words: it has the letters of the interface, and with no height of its own the view is as high as its rows
+    /// and at most MOST rows high. Its document has a view of [`Documents::open_words`].
+    pub fn words(mut self, most: usize) -> Self {
+        if let Some(v) = self.kind() {
+            v.gutter = Gutter::Words;
+        }
+        self.mods(|m| m.max_rows = Some(most))
+    }
+
+    /// What a view of [`Self::words`] says while it is empty.
+    pub fn hint(self, h: &str) -> Self {
+        let h = h.to_string();
+        self.mods(|m| m.hint = Some(h))
+    }
+
+    /// What the view is to its host ([`Documents::tag`]).
+    pub fn tag(self, t: &str) -> Self {
+        let t = t.to_string();
+        self.mods(|m| m.tag = Some(t))
+    }
+
     /// Decorate the view with SET's ranges as KIND: each item's range comes from its type's [`Ranged`], and a
     /// [`Deco::Presented`] item is drawn as its type's presentation (its menu and its default command work on it).
     pub fn decorate<T: Ranged>(mut self, set: List<T>, kind: Deco) -> Self {
@@ -402,6 +446,21 @@ impl Documents {
         self.text.colour = Some(h);
     }
 
+    /// GUARD is dropped when the first parse of document DOC has ended, or when there is none, or it began already.
+    pub fn guard_parse(&mut self, doc: DocId, guard: skuggsja::highlight::Guard) {
+        if !self.text.highlights.contains_key(&doc) {
+            self.text.guards.entry(doc).or_default().push(guard);
+        }
+    }
+
+    /// The guards of the parses that did not start go: of document DOC, or of all with none.
+    pub fn drop_guards(&mut self, doc: Option<DocId>) {
+        match doc {
+            Some(doc) => drop(self.text.guards.remove(&doc)),
+            None => self.text.guards.clear(),
+        }
+    }
+
     /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they
     /// are there, and the next frame draws them.
     pub fn colours_wait(&self) -> bool {
@@ -423,6 +482,7 @@ impl Documents {
     pub fn close_text(&mut self, doc: DocId) -> Option<Document> {
         let old = self.text.store.remove_doc(doc);
         self.text.highlights.remove(&doc);
+        self.text.guards.remove(&doc);
         let st = self.text.store.state();
         let spare = &mut self.text.spare;
         self.text.panes.retain(|_, p| {
@@ -470,8 +530,7 @@ impl Documents {
                 reveal: None,
                 wheel_rest: 0.0,
                 kept: None,
-                target: None,
-                first: None,
+                start: None,
                 goal: Vec::new(),
                 mark: false,
                 many: many::Many::default(),
@@ -479,6 +538,7 @@ impl Documents {
                 preview: None,
                 through: None,
                 looks: None,
+                down: 0,
             },
         );
         Ok(obj)

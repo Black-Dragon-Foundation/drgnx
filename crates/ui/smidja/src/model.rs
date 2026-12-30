@@ -1,13 +1,12 @@
 //! The data (design §4.1): OS windows with their regions, the center's tree of groups, tabs, selection and focus.
 //!
 //! Sizes are logical px on a graphical window and columns/lines on a terminal one; the realiser and chrome scale them.
-//! Tab and group ids are stable for the session; persistence stores refs, not ids.
+//! A tab's id is never used again for another tab, also after a restart (`keep`). A group's id is of this run.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decl::{Defaults, KindTable};
-use crate::layout::LayoutSnapshot;
-use crate::persist::Restore;
+use crate::layout::{LayoutSnapshot, SnapTab};
 
 macro_rules! ids {
     ($($(#[$m:meta])* $name:ident),* $(,)?) => {$(
@@ -125,8 +124,7 @@ impl Ref {
     }
 }
 
-/// A tab. `changed` is the "changed" dot a program display leaves; `placeholder` a restored hub page waiting for its
-/// kind; `unavailable` one whose kind never came.
+/// A tab. `changed` is the "changed" dot a program display leaves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tab {
     pub id: TabId,
@@ -138,8 +136,6 @@ pub struct Tab {
     pub marks: Vec<String>,
     pub dirty: bool,
     pub changed: bool,
-    pub placeholder: bool,
-    pub unavailable: bool,
 }
 
 /// A multi-window tool's lifetime in one group (§5.3.3): its tab is active while it lasts.
@@ -414,8 +410,8 @@ pub struct OsWindow {
     /// The toast lane: the first is the one shown.
     pub toasts: Vec<Overlay>,
     pub layout_undo: Vec<LayoutSnapshot>,
-    /// Closed tabs' refs, oldest first, for Reopen Closed Tab.
-    pub closed_tabs: Vec<Ref>,
+    /// The closed tabs, oldest first, for Reopen Closed Tab.
+    pub closed_tabs: Vec<SnapTab>,
     pub place_state: BTreeMap<String, PlaceState>,
     /// Refs a program wanted to show and could only mark (no tab shows them).
     pub program_marks: Vec<Ref>,
@@ -457,8 +453,6 @@ pub struct Draft {
     pub(crate) groups: BTreeMap<GroupId, Group>,
     pub(crate) gone_buffers: BTreeSet<String>,
     pub(crate) monitors: Vec<String>,
-    pub(crate) restore: Restore,
-    pub(crate) notices: Vec<String>,
     pub(crate) next_id: u64,
 }
 
@@ -474,6 +468,16 @@ impl Draft {
 
     pub(crate) fn fresh(&mut self) -> u64 {
         self.next_id += 1;
+        self.next_id
+    }
+
+    /// No id up to LAST is given to a new thing from now on.
+    pub fn ids_after(&mut self, last: u64) {
+        self.next_id = self.next_id.max(last);
+    }
+
+    /// The last id that was given.
+    pub fn last_id(&self) -> u64 {
         self.next_id
     }
 
@@ -560,7 +564,38 @@ impl Draft {
         kind: Option<String>,
         title: Option<String>,
     ) -> TabId {
-        let id = TabId(self.fresh());
+        self.make_tab(None, r, preview, kind, title)
+    }
+
+    /// A tab of a snapshot, made again.
+    pub(crate) fn tab_again(&mut self, t: &SnapTab) -> TabId {
+        self.make_tab(
+            Some(t.id),
+            t.r.clone(),
+            t.preview,
+            Some(t.kind.clone()),
+            Some(t.title.clone()),
+        )
+    }
+
+    /// [`Draft::new_tab`]; WAS is the id that it had before. A fresh id is never one that a tab had.
+    pub(crate) fn make_tab(
+        &mut self,
+        was: Option<TabId>,
+        r: Ref,
+        preview: bool,
+        kind: Option<String>,
+        title: Option<String>,
+    ) -> TabId {
+        let id = match was.filter(|t| t.0 > 0 && !self.tabs.contains_key(t)) {
+            Some(t) => t,
+            None => TabId(self.fresh()),
+        };
+        self.ids_after(id.0);
+        // a tab is open or closed, not both
+        for w in &mut self.windows {
+            w.closed_tabs.retain(|c| c.id != id);
+        }
         let icon = match r.page_kind().and_then(|k| self.kinds.page(k)) {
             Some(p) => p.icon.clone(),
             None => String::new(),
@@ -575,8 +610,6 @@ impl Draft {
             marks: Vec::new(),
             dirty: false,
             changed: false,
-            placeholder: false,
-            unavailable: false,
         };
         self.tabs.insert(id, tab);
         id

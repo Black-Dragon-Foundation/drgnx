@@ -251,6 +251,7 @@ impl App {
         if self.paste.is_some() {
             return Ok(out);
         }
+        self.run_early(b);
         let mut waiting = std::mem::take(&mut self.keys_in).into_iter();
         while let Some((os, input)) = waiting.next() {
             match &input {
@@ -303,8 +304,8 @@ impl App {
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
     /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
     /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
-    /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel has them, and
-    /// `agentAsk`, the question in it.
+    /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
+    /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none() && !self.covered(os);
@@ -316,12 +317,13 @@ impl App {
         let clipboard = !edit && self.clip_at(os).is_some();
         let forget = self.forget_at(os).is_some();
         let history = self.past_at(os).is_some();
-        let agents = self.agents_have_keys(os);
+        let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
+        let writes = view.is_some_and(|v| self.is_field(v));
         let page = clipboard || forget || history;
         KeyContext::new()
             .with_flag(
                 "fileView",
-                free && !docs.text_focused(os) && (text || !page) && !agents,
+                free && !docs.text_focused(os) && (text || !page) && (!agents || writes),
             )
             .with_flag("fileText", free && text)
             .with_flag("selection", free && selection)
@@ -364,7 +366,7 @@ impl App {
     }
 
     /// EV is the one key of `edit.copy`, as it is over the text of a file.
-    fn copies(&self, ev: KeyEvent) -> bool {
+    pub(crate) fn copies(&self, ev: KeyEvent) -> bool {
         let cx = KeyContext::new().with_flag("fileView", true);
         let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
         matches!(at, Resolution::Command(id) if id == "edit.copy")
@@ -533,6 +535,11 @@ impl App {
         if matches!(text, TextEv::Commit(_)) && self.in_strip(os) {
             self.leave_strip(os);
         }
+        if let TextEv::Commit(t) = &text
+            && self.early_text(b, os, t)
+        {
+            return self.all_dirty();
+        }
         if let Some(view) = self.docs.docs().keys_view(os) {
             self.hush(os);
             return self.view_input(b, os, view, text);
@@ -654,6 +661,8 @@ impl App {
             "file.open-changed" => self.open_changed(os),
             "file.show-kept" => self.show_kept(os),
             "notices.copy-path" => self.copy_notice_path(os, None),
+            "places.forget" | "places.forget-now" => Ok(self.forget_places(id)),
+            "tab.open-closed" => self.open_closed(os),
             "strip.focus" | "file.compare" | "file.keep-mine" | "file.keep-disk"
             | "file.close-changed" | "file.look-again" | "file.go-back" => {
                 self.strip_command(os, id, None)

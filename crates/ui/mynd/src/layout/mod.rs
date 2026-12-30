@@ -9,11 +9,11 @@ mod middle;
 pub(crate) mod pass;
 pub mod text;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glitnir::geom::Rect;
 use kvardi::{Lp, Px, Scale};
-use tafl::{AnyObj, Key};
+use tafl::{AnyList, AnyObj, Engine, Key};
 
 pub use heights::Heights;
 
@@ -90,8 +90,20 @@ pub(crate) struct Layout {
     /// Where each window's last frame drew the caret of its focused field, and that field (window device px).
     pub carets: HashMap<u64, (BlockId, Rect)>,
     pub anchors: HashMap<BlockId, Anchor>,
+    /// The rows that the last layout of each list had built, each with its place under the list's top: when the row of the
+    /// anchor goes, a row beside it holds the list ([`Layout::held`]).
+    pub tops: HashMap<BlockId, Vec<(Key, f32)>>,
+    /// How much of each list with a thumb is over its view, and how high all its rows are (logical px).
+    pub bars: HashMap<BlockId, (f32, f32)>,
+    /// Where the letters of each text that can be selected are.
+    pub words: HashMap<BlockId, crate::picked::Words>,
+    /// The lists that follow their end ([`crate::Ui::talk_list`]) and that the user moved away from it.
+    pub loose: HashSet<BlockId>,
     /// The row that each list must show, asked for before its layout: the next one brings the row into view.
     pub shows: HashMap<BlockId, tafl::Key>,
+    /// By the name of a group in a window: the row, and the part of it, that its list starts with when it is there and
+    /// has rows ([`crate::Documents::start_list`]).
+    pub starts: HashMap<String, f32>,
     pub heights: HashMap<BlockId, Heights>,
     /// Layout passes per block (a test's look at what a change laid out).
     pub runs: HashMap<BlockId, u64>,
@@ -107,4 +119,28 @@ pub(crate) struct Layout {
     pub places: HashMap<BlockId, (f32, f32)>,
     /// Each canvas's shapes in the last frame, for its items and its hit test.
     pub shapes: HashMap<BlockId, Vec<crate::spatial::ShapeSpec>>,
+}
+
+impl Layout {
+    /// Where list block B of the rows LIST stands: the row that holds it, and its place under the list's top. A row that is
+    /// gone gives the list to the next one of the last layout, else to the one before it, so nothing on the screen moves.
+    pub fn held(&self, e: &mut Engine, b: BlockId, list: AnyList) -> (usize, f32) {
+        let Some(anchor) = self.anchors.get(&b) else {
+            return (0, 0.0);
+        };
+        if let Some(i) = list.index_now(e, anchor.key) {
+            return (i, anchor.offset.0);
+        }
+        let tops = self.tops.get(&b).map_or(&[][..], Vec::as_slice);
+        let Some(at) = tops.iter().position(|(k, _)| *k == anchor.key) else {
+            return (0, 0.0);
+        };
+        let near = tops[at..].iter().chain(tops[..at].iter().rev());
+        for (k, y) in near {
+            if let Some(i) = list.index_now(e, *k) {
+                return (i, *y);
+            }
+        }
+        (0, 0.0)
+    }
 }

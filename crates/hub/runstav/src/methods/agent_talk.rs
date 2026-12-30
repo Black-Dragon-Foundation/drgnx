@@ -67,6 +67,13 @@ pub enum BlockBody {
         reads: u32,
         searches: u32,
         secs: u32,
+        /// The names of the last files that were read, at most 3.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 3))]
+        names: Vec<String>,
+        /// The status of the last step.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        status: String,
     },
     /// What the agent said; MORE: it is longer than 64 KiB and is cut here.
     Text {
@@ -82,6 +89,10 @@ pub enum BlockBody {
         path: String,
         plus: u32,
         minus: u32,
+        #[serde(default)]
+        secs: u32,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        status: String,
     },
     Step {
         title: String,
@@ -90,6 +101,8 @@ pub enum BlockBody {
         /// The text of the step was not saved: it names a private file.
         #[serde(default)]
         private: bool,
+        #[serde(default)]
+        secs: u32,
     },
     Answered {
         title: String,
@@ -147,6 +160,9 @@ pub struct Talk {
     /// 0 for a saved conversation. Another number: the numbers of the blocks can mean other entries, so the view asks
     /// again.
     pub epoch: u64,
+    /// The number of the last event `agent-talk` that these blocks hold: the next one is this and one. 0 for a saved one.
+    #[serde(default)]
+    pub seq: u64,
     /// At most 200 and 1 MiB, the oldest first.
     pub blocks: Vec<TalkBlock>,
     /// There are blocks before the first one.

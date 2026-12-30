@@ -11,8 +11,8 @@ use runstav::methods::agents::BackgroundItem;
 use serde_json::{Value, json};
 use smidja::{Region, Vis};
 
-use super::WINDOW;
 use super::made::{COMPANION, MAIN, ROOT, open, ready};
+use super::{WINDOW, agents_new, agents_talk};
 use crate::agents::made;
 use crate::frame::App;
 use crate::project::Project;
@@ -21,20 +21,25 @@ use crate::project::Project;
 pub(super) const NOW: f64 = 1_800_000_000.0;
 
 /// The agent NAME, which is in its state for so many MINUTES, with the fields of MORE.
-fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
+pub(super) fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
     let (sign, number) = match name {
         "Antigravity" => ("A", 1),
-        "Claude" => ("C", 2),
-        "opencode" => ("O", 3),
-        "Codex 3" => ("X3", 3),
-        "Codex" => ("X", 4),
-        "Claude 5" => ("C5", 4),
-        "Claude 2" => ("C2", 5),
-        long if long.starts_with("Claude of") => ("C", 2),
-        _ => ("K", 6),
+        "opencode" => ("O", 1),
+        "Codex" => ("X", 1),
+        "Codex 3" => ("X", 3),
+        "Claude 2" => ("C", 2),
+        "Claude 5" => ("C", 5),
+        one if one.starts_with("Claude") => ("C", 1),
+        _ => ("K", 1),
+    };
+    let (task, branch) = match name {
+        "Codex" => ("repair the retry", "fix/retry"),
+        "Claude" => ("move the store", "main"),
+        "Claude 2" => ("the protocol page", "main"),
+        _ => ("", "main"),
     };
     let mut all = json!({
-        "name": name, "sign": sign, "number": number,
+        "name": name, "sign": sign, "number": number, "task": task, "branch": branch,
         "since": NOW - f64::from(minutes) * 60.0,
     });
     if let (Some(all), Value::Object(more)) = (all.as_object_mut(), more) {
@@ -44,7 +49,7 @@ fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
         .map_err(|e| villa::Error::internal("The scene's row is not one.").with_source(e))
 }
 
-fn works(name: &str, minutes: u32, doing: &str) -> villa::Result<AgentRow> {
+pub(super) fn works(name: &str, minutes: u32, doing: &str) -> villa::Result<AgentRow> {
     agent(name, minutes, json!({ "working": true, "doing": doing }))
 }
 
@@ -52,7 +57,7 @@ fn done(name: &str, minutes: u32, files: u32) -> villa::Result<AgentRow> {
     agent(name, minutes, json!({ "files": files }))
 }
 
-fn ended(name: &str, minutes: u32, reason: Value) -> villa::Result<AgentRow> {
+pub(super) fn ended(name: &str, minutes: u32, reason: Value) -> villa::Result<AgentRow> {
     let life = json!({ "state": "ended", "reason": reason });
     agent(name, minutes, json!({ "life": life }))
 }
@@ -71,7 +76,7 @@ fn options() -> Value {
 }
 
 /// The agent NAME asks to run each of COMMANDS.
-fn asks(name: &str, minutes: u32, commands: &[&str]) -> villa::Result<AgentRow> {
+pub(super) fn asks(name: &str, minutes: u32, commands: &[&str]) -> villa::Result<AgentRow> {
     let requests: Vec<Value> = (1..)
         .zip(commands)
         .map(|(id, title): (u64, _)| {
@@ -104,7 +109,7 @@ fn out_of_budget(name: &str, minutes: u32) -> villa::Result<AgentRow> {
     agent(name, minutes, json!({ "needs_you": true, "holds": [hold] }))
 }
 
-const MIGRATE: &str = "aurora migrate --to 14";
+pub(super) const MIGRATE: &str = "aurora migrate --to 14";
 const MIGRATE_LONG: &str = "aurora migrate --to 14 --store /srv/aurora/store";
 
 /// More than ten agents: the list has groups.
@@ -135,6 +140,9 @@ fn many() -> villa::Result<Vec<AgentRow>> {
 
 /// The agents of the scene SCENE.
 fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
+    if let Some(rows) = agents_talk::rows(scene).or_else(|| agents_new::rows(scene)) {
+        return rows;
+    }
     let codex = works("Codex", 3, "Editing src/gateway.rs");
     Ok(match scene {
         "empty" => Vec::new(),
@@ -208,7 +216,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
                 json!({ "why": "profile-gone", "name": "kimi" }),
             )?,
         ],
-        "end" => vec![works("Codex", 6, "Running tests")?],
+        "end" | "endone" => vec![works("Codex", 6, "Running tests")?],
         "forty" => {
             const PROGRAMS: [(&str, &str); 5] = [
                 ("Codex", "X"),
@@ -219,19 +227,17 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             ];
             let some = (0..40u32).map(|n| {
                 let (name, sign) = PROGRAMS[n as usize % PROGRAMS.len()];
+                let number = n / PROGRAMS.len() as u32 + 1;
                 // the first one of a program has no number in its name
-                let of = match n as usize / PROGRAMS.len() {
-                    0 => (name.to_owned(), sign.to_owned()),
-                    more => (
-                        format!("{name} {}", more + 1),
-                        format!("{sign}{}", more + 1),
-                    ),
+                let of = match number {
+                    1 => name.to_owned(),
+                    more => format!("{name} {more}"),
                 };
                 works(name, n + 1, "Running tests").map(|r| AgentRow {
                     id: format!("run-{n:02}"),
-                    name: of.0,
-                    sign: of.1,
-                    number: n + 1,
+                    name: of,
+                    sign: sign.to_owned(),
+                    number,
                     ..r
                 })
             });
@@ -241,7 +247,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             let long = "Claude of the team that looks after the store and its leases";
             vec![works(long, 3, "Editing src/gateway.rs")?, codex?]
         }
-        "command" => {
+        "command" | "commandhint" | "commandkeys" => {
             let command: String = "aurora migrate --to 14 --store /srv/aurora/store "
                 .chars()
                 .cycle()
@@ -287,7 +293,7 @@ fn refused(why: smidja::Refusal) -> villa::Error {
     villa::Error::refused(why.to_string())
 }
 
-fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
+pub(super) fn show(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<()> {
     app.sync_agents();
     app.sync_chrome();
     app.scene_frame(b, WINDOW, theme)?;
@@ -319,7 +325,7 @@ pub(super) fn draw(
     name: &str,
 ) -> villa::Result<()> {
     let scene = name.split('-').nth(1).unwrap_or_default();
-    let away = scene == "away";
+    let away = matches!(scene, "away" | "talkaway");
     let hub = if away {
         erindi::State::GaveUp {
             why: erindi::DialFailure::NoSocket,
@@ -330,7 +336,11 @@ pub(super) fn draw(
     app.hub_state.set(&mut app.engine, hub);
     app.project = Some(Project::unread(PathBuf::from(ROOT)));
     // the dock is not narrower than 320
-    let width = if scene == "thin" { 320 } else { 392 };
+    let width = if matches!(scene, "thin" | "talkthin") {
+        320
+    } else {
+        392
+    };
     app.intent(WINDOW, |d, w| {
         d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
         // in a narrow window this opens the drawer, and the strip is the dock that nobody opened
@@ -353,7 +363,11 @@ pub(super) fn draw(
         let asked = answer("ask")?;
         app.hold_made_agents(PathBuf::from(ROOT), asked, NOW, false);
     }
+    agents_talk::hold(app, scene)?;
     app.hold_made_agents(PathBuf::from(ROOT), answer(scene)?, NOW, away);
+    if agents_talk::draw(b, app, theme, scene)? || agents_new::draw(b, app, theme, scene)? {
+        return Ok(());
+    }
     let picked = match scene {
         "need" | "states" | "took" | "drawer" => "Codex",
         "broken" => "Claude 2",
@@ -366,7 +380,7 @@ pub(super) fn draw(
     match scene {
         // the strip stays closed, and the list of these has no keys
         "strip" | "quiet" | "empty" | "away" => {}
-        "askkeys" => {
+        "askkeys" | "commandhint" | "commandkeys" => {
             app.agents_command(WINDOW, "agent.next-needs-you", None)?;
         }
         _ => {
@@ -379,6 +393,8 @@ pub(super) fn draw(
         "ended" | "menu" => &[Named::End, Named::Enter, Named::End],
         // the only heading opens
         "forty" => &[Named::Home, Named::Enter],
+        // to the last line of the command
+        "commandkeys" => &[Named::PageDown; 12],
         _ => &[],
     };
     for key in keys {
@@ -393,6 +409,7 @@ pub(super) fn draw(
             app.agents_command(WINDOW, "agent.raise-budget", None)?;
         }
         "end" => app.ask_before_end(WINDOW, "Codex", &runs()?),
+        "endone" => app.ask_before_end(WINDOW, "Codex", &runs()?[..1]),
         _ => {}
     }
     show(b, app, theme)?;

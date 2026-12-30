@@ -9,6 +9,7 @@ use serde_json::Value;
 use smidja::{Origin, TabId};
 use vefr::{Anchor, Bias};
 
+use crate::agents::Chooses;
 use crate::chooser::Purpose;
 use crate::clipboard::rows::RowId;
 use crate::explorer::path_of;
@@ -50,7 +51,17 @@ pub(crate) enum Target {
     /// A step of the History view in a tab, and the file that its head names.
     Step(u64, StepId),
     Past(u64, PathBuf),
+    /// An agent of the list, and the one of the conversation in a tab.
     Agent(String),
+    Talk(u64),
+    /// An earlier conversation, by its session, and all of them.
+    Kept(String),
+    Shelf,
+    /// The Agents panel itself.
+    Agents,
+    /// A field of the form that starts an agent, and one of its choices by name.
+    Start(Chooses),
+    Choice(Chooses, String),
     /// A text field.
     Field(BlockId),
     Notice(u64),
@@ -73,6 +84,11 @@ pub(crate) enum Place {
     Step,
     Past,
     Agent,
+    Talk,
+    Kept,
+    Shelf,
+    Agents,
+    Start,
     Field,
     Notice,
 }
@@ -94,6 +110,11 @@ impl Target {
             Target::Step(..) => Place::Step,
             Target::Past(..) => Place::Past,
             Target::Agent(_) => Place::Agent,
+            Target::Talk(_) => Place::Talk,
+            Target::Kept(_) => Place::Kept,
+            Target::Shelf => Place::Shelf,
+            Target::Agents => Place::Agents,
+            Target::Start(_) | Target::Choice(..) => Place::Start,
             Target::Field(_) => Place::Field,
             Target::Notice(_) => Place::Notice,
         }
@@ -109,7 +130,7 @@ impl Target {
 }
 
 /// A row of a menu.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub(crate) struct Row {
     pub id: &'static str,
     pub words: String,
@@ -121,8 +142,12 @@ pub(crate) struct Row {
     pub danger: bool,
     /// It is a switch that is on.
     pub on: bool,
-    /// The name of its key, when that is not the one of its command.
-    pub key: Option<&'static str>,
+    /// What stands at its end, when that is not the key of its command.
+    pub key: Option<String>,
+    /// What it runs on, when that is not the thing of the menu.
+    pub to: Option<Target>,
+    /// The letters and the number of the agent that it names.
+    pub sign: Option<(String, u32)>,
 }
 
 fn row(id: &'static str, words: &str) -> Row {
@@ -134,6 +159,8 @@ fn row(id: &'static str, words: &str) -> Row {
         danger: false,
         on: false,
         key: None,
+        to: None,
+        sign: None,
     }
 }
 
@@ -159,8 +186,8 @@ impl Row {
         self
     }
 
-    fn key(mut self, key: &'static str) -> Row {
-        self.key = Some(key);
+    fn key(mut self, key: &str) -> Row {
+        self.key = Some(key.to_owned());
         self
     }
 }
@@ -347,6 +374,7 @@ const ACTS: &[Act] = &[
     Act {
         place: Place::Agent,
         ids: &[
+            "agent.open",
             "agent.stop",
             "agent.take-over",
             "agent.give-back",
@@ -359,6 +387,57 @@ const ACTS: &[Act] = &[
                 return Err(gone());
             };
             app.act_on_agent(os, id, agent)
+        },
+    },
+    Act {
+        place: Place::Talk,
+        ids: &[
+            "agent.stop",
+            "agent.take-over",
+            "agent.give-back",
+            "agent.resume",
+            "agent.end",
+            "agent.forget",
+        ],
+        run: |app, _, os, id, on| {
+            let Target::Talk(tab) = *on else {
+                return Err(gone());
+            };
+            app.act_on_talk(os, id, tab)
+        },
+    },
+    Act {
+        place: Place::Kept,
+        ids: &[
+            "agent.open-earlier",
+            "agent.go-on",
+            "agent.delete-conversation",
+        ],
+        run: |app, _, os, id, on| {
+            let Target::Kept(session) = on else {
+                return Err(gone());
+            };
+            app.act_on_kept(os, id, session)
+        },
+    },
+    Act {
+        place: Place::Shelf,
+        ids: &["agent.delete-all-conversations"],
+        run: |app, _, os, id, _| app.agents_command(os, id, None),
+    },
+    Act {
+        place: Place::Agents,
+        ids: &["agent.earlier"],
+        run: |app, _, os, id, _| app.agents_command(os, id, None),
+    },
+    Act {
+        place: Place::Start,
+        ids: &[Chooses::Agent.command(), Chooses::Folder.command()],
+        run: |app, _, os, _, on| {
+            let Target::Choice(of, name) = on else {
+                return Err(gone());
+            };
+            Ok(app.choose_start(os, *of, name))
         },
     },
     Act {
@@ -387,6 +466,21 @@ const ACTS: &[Act] = &[
         },
     },
 ];
+
+/// The rows of ACTS on an agent: what ends it is a part of its own.
+fn agent_rows(acts: &[(&'static str, &'static str)]) -> Vec<Row> {
+    let ends = |id: &str| matches!(id, "agent.end" | "agent.forget");
+    let first = acts.iter().position(|(id, _)| ends(id));
+    let rows = acts.iter().enumerate().map(|(i, (id, words))| {
+        let r = row(id, words);
+        if Some(i) == first && i > 0 {
+            r.part()
+        } else {
+            r
+        }
+    });
+    rows.collect()
+}
 
 fn gone() -> villa::Error {
     villa::Error::not_found("It is not there any more.")
@@ -493,7 +587,33 @@ impl App {
                 );
                 shows.then(|| forget.danger()).into_iter().collect()
             }
-            Target::Agent(agent) => self.agent_rows(agent),
+            Target::Agent(agent) => agent_rows(&self.agent_acts(agent)),
+            Target::Talk(tab) => agent_rows(&self.talk_acts(*tab)),
+            Target::Kept(session) => {
+                let acts = self.kept_acts(os, session).into_iter();
+                acts.map(|(id, words)| match id {
+                    "agent.delete-conversation" => row(id, words).part().danger(),
+                    _ => row(id, words),
+                })
+                .collect()
+            }
+            Target::Shelf => {
+                let all = row("agent.delete-all-conversations", "Delete all\u{2026}").danger();
+                let some = self.shelf_has_some(os);
+                some.then_some(all).into_iter().collect()
+            }
+            Target::Agents => {
+                let earlier = row("agent.earlier", "Earlier conversations");
+                let list = self.agents_listed(os);
+                list.then_some(earlier).into_iter().collect()
+            }
+            // a choice is no command of the editor
+            Target::Start(of) => return self.choice_rows(os, *of),
+            Target::Choice(of, _) => {
+                let mut rows = self.choice_rows(os, *of);
+                rows.retain(|r| r.to.as_ref() == Some(on));
+                return rows;
+            }
             // what it holds is only pasted into: a field has no selection
             Target::Field(field) => {
                 let there = self.docs.docs().placed(*field).is_some();
@@ -511,6 +631,8 @@ impl App {
     /// The rows of the card's page "Here" about ON: the ones of its menu, and for a file what its tab is asked most.
     pub(crate) fn here_rows(&mut self, os: u64, on: &Target) -> Vec<Row> {
         let file = match on {
+            // the card has no choices of a field
+            Target::Start(_) | Target::Choice(..) => return Vec::new(),
             Target::Tab(tab) if self.path_of_ref(*tab).is_some() => Some(*tab),
             _ => None,
         };
@@ -578,18 +700,23 @@ impl App {
         let matches = row("cursor.all-matches", "Select all matches").part();
         // the text of a piece, or an older text in the History, is no file: it is only read
         let tab = self.tab_of_view(view);
-        if tab.and_then(|t| self.view_of_tab(t)) != Some(view) {
+        let message = self.is_field(view);
+        if !message && tab.and_then(|t| self.view_of_tab(t)) != Some(view) {
             return vec![copy, matches];
         }
         let fixed = docs.editable(view).is_err().then_some(READ_ONLY);
-        vec![
+        let mut rows = vec![
             row("edit.cut", "Cut").off(fixed.or(nothing)),
             copy,
             row("edit.paste", "Paste").off(fixed),
             row("edit.paste-older", "Paste an older piece\u{2026}").off(fixed),
             matches,
-            row("history.open", "Show history").off(self.no_history()),
-        ]
+        ];
+        // a message to an agent and a page of the guide are no files
+        if !message && tab.is_some_and(|t| self.path_of_tab(t).is_some()) {
+            rows.push(row("history.open", "Show history").off(self.no_history()));
+        }
+        rows
     }
 
     fn tab_rows(&mut self, tab: TabId) -> Vec<Row> {
@@ -669,17 +796,13 @@ impl App {
         ]
     }
 
-    fn agent_rows(&self, agent: &str) -> Vec<Row> {
-        let acts = self.agent_acts(agent);
-        let ends = |id: &str| matches!(id, "agent.end" | "agent.forget");
-        let first = acts.iter().position(|(id, _)| ends(id));
-        let rows = acts.iter().enumerate().map(|(i, (id, words))| {
-            let r = row(id, words);
-            if Some(i) == first && i > 0 {
-                r.part()
-            } else {
-                r
-            }
+    /// The choices of the field OF in the form of window OS, each with what the card of the agent says after its name.
+    fn choice_rows(&self, os: u64, of: Chooses) -> Vec<Row> {
+        let options = self.start_options(os, of).into_iter();
+        let rows = options.map(|(name, c)| Row {
+            to: Some(Target::Choice(of, name)),
+            sign: (!c.sign.is_empty()).then_some((c.sign, c.number)),
+            ..row(of.command(), &c.words).key(&c.more)
         });
         rows.collect()
     }

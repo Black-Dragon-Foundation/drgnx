@@ -19,11 +19,16 @@ All commands, in groups such as File, Edit and View, are in the card of the sear
 | a piece of the [Clipboard](clipboard.md) | paste, replace, copy, edit, name, pin, show where it is from, delete |
 | a step of the [history](history.md) | go back to it, take it out, compare |
 | the file's name at the head of its history | forget the history of the file |
-| an [agent](agents-panel.md) | stop, take over, give back, end |
-| a text field | paste an older piece |
+| an [agent](agents-panel.md), also at the head of its conversation in the panel or in a tab | read its conversation, stop, take over, give back, end |
+| an earlier conversation, in the list or at its head | open it, go on with it, delete it |
+| the head of the list of agents, and of the earlier conversations | the earlier conversations; delete all of them |
+| the agent and the folder in "New agent" | the agents and the folders that you can choose |
+| a message to an agent | cut, copy, paste, paste an older piece, select all matches |
+| another text field | paste an older piece |
 | a notice | its button, copy its path, close it |
 
-The last row, "All commands…", opens the card of the search field with the commands of the same thing.
+The last row, "All commands…", opens the card of the search field with the commands of the same thing. The choices of "New
+agent" and a text field do not have it.
 
 A click in the selected text keeps the selection. A click beside it puts the cursor there first. A row of the Explorer and a
 tab have a ring while their menu is open; nothing opens and nothing is selected by the click.
@@ -48,5 +53,8 @@ A row that cannot run now is grey, and the menu says why: "Nothing is selected",
 | `Enter`, `Space` | runs the row |
 | `Esc`, `Left`, `Tab` | closes the menu |
 
-When the menu closes, the keys go back to where they were. A window has one menu at a time. The menu closes when its thing
+A button with three dots opens the menu of what it stands on.
+
+When the menu closes, the keys go back to where they were. A window has one menu at a time. It is not there again after a
+restart. The menu closes when its thing
 goes away, when its window loses the keys, and when the window changes its size.

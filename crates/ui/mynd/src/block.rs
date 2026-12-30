@@ -353,6 +353,8 @@ pub(crate) struct Mods {
     pub share: Option<f32>,
     /// The most width that a block of a row has when it has no width of its own.
     pub at_most: Option<Lp>,
+    /// How high a line of words of several looks is; else as its letters say.
+    pub line_high: Option<Lp>,
     /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
     pub stale: bool,
     /// A text that breaks into lines at its width.
@@ -422,6 +424,17 @@ pub(crate) struct Mods {
     pub item_row: Option<Val<String>>,
     /// No agent can read the block or what it holds.
     pub user_only: bool,
+    /// The text's words with the look of each ([`crate::Ui::rich`]).
+    pub rich: Option<Rc<[(Ink, String)]>>,
+    /// The number of a text of several looks among those of its list's row that the user can select
+    /// ([`crate::BlockRef::selectable`]).
+    pub part: Option<usize>,
+    /// A list that shows with a thumb which part of it is in view.
+    pub thumb: bool,
+    /// A list that stands on its end until the user scrolls it ([`crate::Ui::talk_list`]).
+    pub follow: bool,
+    /// In a stack, the block stands in the middle over the lower edge.
+    pub foot: bool,
 }
 
 /// The steps of a [`crate::Ui::room`], and how many of each the column has reached.
@@ -432,11 +445,26 @@ pub(crate) struct RoomSteps {
 }
 
 /// What a list that scrolls says of itself: NOW is how many lines, each LINE high (logical px), are below its view, and
-/// whether it is higher than its view at all. The layout writes it.
+/// whether it is higher than its view at all; with no LINE, how many of its rows are below its view, and whether it is
+/// away from its end. The layout writes it.
 #[derive(Clone, Copy)]
 pub(crate) struct Rest {
-    pub line: f32,
+    pub line: Option<f32>,
     pub now: State<(usize, bool)>,
+}
+
+/// The look of some words in a text of several ([`crate::Ui::rich`]).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Ink {
+    Plain,
+    Strong,
+    Italic,
+    /// Code: small code letters on a surface of their own.
+    Code,
+    Link,
+    /// How many lines came, and how many went.
+    Added,
+    Gone,
 }
 
 /// One block.

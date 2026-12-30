@@ -15,6 +15,7 @@ use runstav::methods::agents::Sessions;
 use runstav::methods::files::Privacy;
 use runstav::methods::history::{MARKS_MAX_LIMIT, MarkKind, Marks, MarksParams};
 use skjal::{Document, LanguageId};
+use skra::places::{self, Kept};
 use skra::{DocId, WriterId};
 use smidja::TabId;
 use tafl::{AnyObj, Engine};
@@ -109,7 +110,7 @@ pub(super) struct View {
     pub picked: Option<RowId>,
     pub choices: BTreeMap<usize, bool>,
     /// The rows whose single changes show.
-    pub parts: BTreeSet<String>,
+    pub parts: BTreeSet<RowId>,
     /// The place of the picture that F7 went to last.
     pub spot: usize,
     /// The history that the user is asked about: a file, or with true all files under a folder.
@@ -206,6 +207,70 @@ impl View {
             names_asked: false,
             private: None,
         }
+    }
+
+    /// What it keeps for a window with the project ROOT. UNDER is the place in the text of its file.
+    pub(crate) fn kept(&self, root: Option<&Path>, under: Option<places::Place>) -> Kept {
+        let View {
+            file,
+            mode,
+            picked,
+            parts,
+            // a part of the text is a selection of one moment: the list comes back with all changes of the file
+            span: _,
+            part: _,
+            // what the user is in the middle of
+            choices: _,
+            spot: _,
+            asks: _,
+            more: _,
+            enter: _,
+            look_again: _,
+            back: _,
+            at_time: _,
+            // read again
+            os: _,
+            core: _,
+            front: _,
+            select: _,
+            asked: _,
+            running: _,
+            done: _,
+            error: _,
+            covers: _,
+            settled: _,
+            listed: _,
+            fresh: _,
+            doc: _,
+            shown: _,
+            text_no: _,
+            items: _,
+            own: _,
+            drawn_for: _,
+            drawn: _,
+            hub: _,
+            hub_no: _,
+            hub_for: _,
+            nameless: _,
+            names_asked: _,
+            private: _,
+        } = self;
+        Kept::History(places::History {
+            file: file.as_deref().map(|f| places::Path::of(f, root)),
+            chosen: picked.as_ref().map(|k| k.kept(root)),
+            mode: Mode::ALL.iter().position(|m| m == mode).unwrap_or(0) as u8,
+            open: parts.iter().map(|k| k.kept(root)).collect(),
+            under,
+        })
+    }
+
+    /// It had KEPT in a window with the project ROOT when it was left.
+    fn come_back(&mut self, kept: &places::History, root: Option<&Path>) {
+        let chosen = kept.chosen.as_ref().map(|s| RowId::back(s, root));
+        self.pick(chosen);
+        let mode = Mode::ALL.get(usize::from(kept.mode));
+        self.mode = mode.copied().unwrap_or_default();
+        self.parts = kept.open.iter().map(|s| RowId::back(s, root)).collect();
     }
 
     /// It starts as START says.
@@ -457,7 +522,42 @@ impl App {
         }
         let core = self.past.core(&mut self.engine);
         page::install(self.docs.documents(), name, tab, &core);
-        self.past.open.insert(tab, View::new(os, core, None));
+        let mut v = View::new(os, core, None);
+        if let Some(Kept::History(kept)) = self.page_comes(tab) {
+            v.come_back(&kept, self.root_at(os));
+        }
+        self.past.open.insert(tab, v);
+    }
+
+    /// The text of the file FILE in tab TAB of window OS is there, and the History view KEPT was over it when it was left.
+    /// KEYS: the window works in that tab.
+    pub(crate) fn past_comes(
+        &mut self,
+        os: u64,
+        tab: TabId,
+        file: PathBuf,
+        kept: &places::History,
+        keys: bool,
+    ) {
+        let core = self.past.core(&mut self.engine);
+        page::install(self.docs.documents(), &page::name_of(tab.0), tab.0, &core);
+        let mut v = View::new(os, core, Some(file));
+        v.come_back(kept, self.root_at(os));
+        v.front = keys;
+        self.past.open.insert(tab.0, v);
+        if keys {
+            self.keys_to_past(os, tab.0);
+        }
+    }
+
+    /// What the History view of tab TAB keeps for a window with the project ROOT. UNDER is the place in the text of its file.
+    pub(crate) fn past_kept(
+        &self,
+        tab: u64,
+        root: Option<&Path>,
+        under: Option<places::Place>,
+    ) -> Option<Kept> {
+        self.past.open.get(&tab).map(|v| v.kept(root, under))
     }
 
     /// The History view of tab TAB goes, and a file has its text back.

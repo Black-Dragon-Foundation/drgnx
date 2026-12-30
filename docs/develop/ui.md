@@ -83,6 +83,7 @@ and `ui.keycap`.
 | `chip` | 20 | A short word on a tint, with an optional icon. With `.cut()` a row that is too narrow may cut its word |
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
+| `notice_link` | as high as its text | A `notice` of one sentence that goes on in a link: on its line, or under it when there is no room |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `note` | as high as its text | What is so with the thing that the pane shows, and buttons under the words. With no tone nothing is wrong: the box has no tint |
 | `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys (high contrast: 2 px wide then) |
@@ -92,6 +93,12 @@ and `ui.keycap`.
 | `dialog` | 400 wide, 96 under the top (108 over a list of two rows or more) | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
 | `menu`, `menu_item` | 220 to 320 wide; 26 | The one form of a menu, and its rows (`MenuRow`: the words, the key, a line over it, why it is off, a check, red) |
 | `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
+| `talk_list` | | A list that is only read and stands on its end while more comes, until the user scrolls it. It says how many rows are below its view. `newer_pill` over its foot goes back to the end |
+| `rich` | the line of its style | Static words of several looks (`Ink`: strong, italic, code, link, added, gone) as one text, with its lines broken at its width |
+| `said_by_user` | at most 300 wide | What the user said, on a surface at the end edge |
+| `step_line`, `parting_line` | 24 | A line of what was done; words between two hairlines |
+| `.selectable(part)` on a `rich` | | The user selects its words with the pointer, on over the other texts of its list (`mynd/src/picked.rs`). A place in them is the key of the row, the number PART of the text in the row and a byte ([`Spot`]). The kit keeps the selection of a list by its group; its host says what is copied, as it knows the rows that are not in view |
+| `composer` | 1 to 8 rows of 20 | The field of a talk: a view of words (`Documents::open_words`) with a hint, over a row of buttons. `queue_line` is what waits for its turn, over it |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
 | `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
 | `disc` | 16; 22 wide with two letters | One or two letters on a colour |
@@ -101,6 +108,7 @@ and `ui.keycap`.
 | `.gap(lp)` on a list | | The room after each row, the last one too |
 | `.flow()`, `.flow_end()` on a row | | Blocks that do not fit go on in the next line, at the start or at the end edge |
 | `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
+| `.thumb()` on a list | 4 wide | Where the part in view is, at the end edge; none while all rows are in view. It takes no click |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |

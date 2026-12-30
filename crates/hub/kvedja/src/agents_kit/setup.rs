@@ -784,10 +784,13 @@ pub fn plan_with(
                     if let Some(m) = matcher {
                         entry.insert("matcher".into(), json!(m));
                     }
-                    entry.insert(
-                        "hooks".into(),
-                        json!([{"type": "command", "command": command}]),
-                    );
+                    let mut hook = json!({"type": "command", "command": command});
+                    // each drgnx call waits for this hook: the CLI itself ends it after a second, should the hook's
+                    // own 100 ms deadline ever fail
+                    if command.contains(" agents hook pre-mcp") {
+                        hook["timeout"] = json!(1);
+                    }
+                    entry.insert("hooks".into(), json!([hook]));
                     Value::Object(entry)
                 })
                 .collect();

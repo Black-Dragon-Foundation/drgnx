@@ -17,8 +17,8 @@ intents that change them. It knows nothing of drawing or of the host: the realis
   tabs again from their refs and skips what is gone.
 - **Queries** (`query.rs`, `realise.rs`): the realisation in device pixels, the roles tree for accessibility and
   tests, and `query(window, path)` as tokens.
-- **Persistence** (`persist.rs`): `save` writes the layout as text ("smidja-layout 1"), `load` reads it, and the
-  restore state machine resolves its refs as the host and the hub find them. Smidja does no I/O: drgnx writes the files.
+- **What a window keeps** (`keep.rs`): `keep_layout` gives a window's layout with its tabs' ids as data, and `put_layout`
+  makes it again. Smidja does no I/O: drgnx writes the files (docs/develop/restore.md).
 - **The rules** (`rules.rs`): W1–W10 (the design's §4.5) as checks over a state and over one step; `sim.rs` steps
   random intents of both origins over 1–3 OS windows, pixel and cell sizes.
 

@@ -6,6 +6,17 @@ use serde_json::{Value, json};
 
 use super::*;
 
+#[test]
+fn the_first_agents_of_the_known_programs_have_five_colours() {
+    let signs = ["C", "X", "A", "O", "K"];
+    let colours: Vec<_> = signs.map(|s| crate::agents::identity(s, 1)).into();
+    for (i, colour) in colours.iter().enumerate() {
+        assert!(!colours[..i].contains(colour), "{}", signs[i]);
+    }
+    let second = crate::agents::identity("C", 2);
+    assert_ne!(second, colours[0]);
+}
+
 fn made(id: &str, more: Value) -> AgentRow {
     super::made(id, more).expect("a row of the hub")
 }
@@ -445,7 +456,7 @@ fn each_hold_has_a_line_of_its_own() {
     assert_eq!(notes(&one, &row_state(&one), None), Vec::new());
 }
 
-// Proves: a menu offers only what the hub takes in that state: an ended chat does not start again, and an agent of
+// Proves: a menu offers only what the hub takes in that state: an ended chat starts again or leaves the list, and an agent of
 // another program has nothing.
 #[test]
 fn the_menu_has_only_what_the_hub_takes() {
@@ -458,7 +469,10 @@ fn the_menu_has_only_what_the_hub_takes() {
         [Act::Stop, Act::TakeOver, Act::End]
     );
     assert_eq!(of(json!({ "life": { "state": "starting" } })), [Act::Stop]);
-    assert_eq!(of(ended_by(json!({ "why": "user-stop" }))), [Act::Remove]);
+    assert_eq!(
+        of(ended_by(json!({ "why": "user-stop" }))),
+        [Act::StartAgain, Act::Remove]
+    );
     assert_eq!(
         of(json!({ "life": { "state": "program-ended", "code": 1, "last": [] } })),
         [Act::StartAgain, Act::End]

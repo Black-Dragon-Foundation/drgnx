@@ -177,6 +177,18 @@ impl BlockRef<'_> {
         self.mods(|m| m.reader = true)
     }
 
+    /// A list that is longer than its room has a thumb at its end edge: where the part in view is, and how much it is of
+    /// the whole.
+    pub fn thumb(&mut self) -> &mut Self {
+        self.mods(|m| m.thumb = true)
+    }
+
+    /// The user can select the words of this text of several looks ([`Ui::rich`]) and of its neighbours in one go: it is
+    /// the text with the number PART in its list's row, counted from the top ([`crate::Documents::press_words`]).
+    pub fn selectable(&mut self, part: usize) -> &mut Self {
+        self.mods(|m| m.part = Some(part))
+    }
+
     /// An icon button with a small number on its upper corner; none for an empty one.
     pub fn badge(&mut self, words: &str) -> &mut Self {
         let words = (!words.is_empty()).then(|| words.to_owned());
@@ -254,6 +266,10 @@ impl BlockRef<'_> {
     pub fn shows(&mut self, state: crate::kit::State) -> &mut Self {
         self.mods(|m| m.shows = Some(state))
     }
+    /// In a stack, the block has its content's size and stands in the middle over the stack's lower edge.
+    pub fn foot(&mut self) -> &mut Self {
+        self.mods(|m| m.foot = true)
+    }
     /// A row centres its blocks on its cross axis.
     pub fn centre(&mut self) -> &mut Self {
         self.mods(|m| m.centre = true)
@@ -284,9 +300,13 @@ impl BlockRef<'_> {
             m.share = Some(share);
         })
     }
-    /// A block with no width of its own that is in a row is at most MOST wide.
+    /// A block with no width of its own that is in a row is at most MOST wide, and never wider than the row.
     pub fn at_most(&mut self, most: Lp) -> &mut Self {
         self.mods(|m| m.at_most = Some(most))
+    }
+    /// Each line of a [`Ui::rich`] text is HIGH: more than its letters need, for words that are read.
+    pub fn line_high(&mut self, high: Lp) -> &mut Self {
+        self.mods(|m| m.line_high = Some(high))
     }
     /// The first block of the row, when it is a text, may be [`Self::cut`].
     pub(crate) fn cut_first_text(&mut self) -> &mut Self {
@@ -531,6 +551,15 @@ impl<'a> Ui<'a> {
         })
     }
 
+    /// Static words of several looks, in lines that break at its width: RUNS in their order, each with its look. A newline
+    /// starts a line.
+    pub fn rich(&mut self, runs: &[(crate::Ink, String)]) -> BlockRef<'_> {
+        let words: String = runs.iter().map(|(_, words)| words.as_str()).collect();
+        let mut b = self.label(&words);
+        b.mods(|m| m.rich = Some(runs.into()));
+        b
+    }
+
     /// A key as its cap (the look's `kbd`/`.k`: the key's name in subtle caption text, one line in `border-strong` around it
     /// that is two px thick below, the chip radius, 5 logical px of room inside the line).
     pub fn keycap(&mut self, key: &str) -> BlockRef<'_> {
@@ -692,6 +721,15 @@ impl<'a> Ui<'a> {
 
     /// F's blocks while COND holds; built when it becomes true, dropped when it becomes false.
     pub fn when(&mut self, cond: impl Fn(&Rd) -> bool + 'static, f: impl Fn(&mut Ui) + 'static) {
+        self.when_block(cond, f);
+    }
+
+    /// [`Ui::when`], and the block that F's blocks stand in: a track asks that one where it stands.
+    pub(crate) fn when_block(
+        &mut self,
+        cond: impl Fn(&Rd) -> bool + 'static,
+        f: impl Fn(&mut Ui) + 'static,
+    ) -> BlockRef<'_> {
         let key = self
             .e
             .formula(self.slab, Stage::Structure, move |r| u64::from(cond(r)));
@@ -705,7 +743,7 @@ impl<'a> Ui<'a> {
             build,
             shown: None,
             slab: None,
-        });
+        })
     }
 
     /// The arm for V's value: built again when the value changes.
@@ -800,7 +838,25 @@ impl<'a> Ui<'a> {
     ) -> (BlockRef<'_>, State<(usize, bool)>) {
         let now = self.e.state(self.slab, (0, false));
         let mut b = self.list(l, f);
+        let line = Some(line);
         b.mods(|m| m.rest = Some(crate::block::Rest { line, now }));
+        (b, now)
+    }
+
+    /// The list L as [`Ui::list`] makes it, for a talk: it is only read, and it stands on its end while more comes, until
+    /// the user scrolls it away. The state says how many rows are below its view, and whether it is away from its end.
+    pub fn talk_list<T: Model>(
+        &mut self,
+        l: List<T>,
+        f: impl Fn(&mut Ui, Obj<T>) + 'static,
+    ) -> (BlockRef<'_>, State<(usize, bool)>) {
+        let now = self.e.state(self.slab, (0, false));
+        let mut b = self.list(l, f);
+        b.mods(|m| {
+            m.rest = Some(crate::block::Rest { line: None, now });
+            m.follow = true;
+            m.reader = true;
+        });
         (b, now)
     }
 

@@ -37,8 +37,8 @@ impl App {
     /// The thing at AT in window OS. A row of the Agents, the Clipboard or the History is the selected one then; a text has
     /// its cursor there, or keeps its selection; nothing opens.
     pub(super) fn thing_at(&mut self, os: u64, at: (Lp, Lp)) -> Option<Found> {
-        // the card and the list of projects have no menu
-        if self.covered(os) {
+        // the card and the list of projects have no menu, and the question over the agents is answered first
+        if self.covered(os) || self.agents_ask_at(os, at) {
             return None;
         }
         let docs = self.docs.docs();
@@ -64,11 +64,13 @@ impl App {
         }
         let mut found = found?;
         match &found.on {
-            // the question over the panel is answered first
-            Target::Agent(_) if self.agents_ask_over(os) => return None,
             Target::Agent(agent) => {
                 let agent = agent.clone();
                 self.choose_agent(os, &agent);
+            }
+            Target::Kept(session) => {
+                let session = session.clone();
+                self.choose_kept(os, &session);
             }
             Target::Piece(tab, piece) => self.choose_piece(*tab, *piece),
             Target::Step(tab, step) => {
@@ -109,6 +111,18 @@ impl App {
             let at = caret.or(row).unwrap_or(own);
             return Some((Target::Text(view, n), At::Thing(at)));
         }
+        if let Some((session, row)) = self.kept_with_keys(os) {
+            let docs = self.docs.docs();
+            let row = row.and_then(|b| docs.placed(b)).map(|p| p.rect);
+            return Some((Target::Kept(session), At::Row(row.unwrap_or(own))));
+        }
+        if let Some((on, button)) = self.talk_with_keys(os) {
+            let docs = self.docs.docs();
+            let button = button.and_then(|b| docs.placed(b)).map(|p| p.rect);
+            return Some((on, At::Thing(button.unwrap_or(own))));
+        }
+        let docs = self.docs.docs();
+        let rect = |b: Option<BlockId>| b.and_then(|b| docs.placed(b)).map(|p| p.rect);
         if let Some((tab, piece, row)) = self.piece_with_keys(os) {
             let at = At::Row(rect(row).unwrap_or(own));
             return Some((Target::Piece(tab, piece), at));
@@ -162,6 +176,9 @@ impl App {
                 }
                 _ => {}
             }
+            if let Some(on) = self.agents_tagged(os, &tag) {
+                return Some(on);
+            }
             if let Some((tab, file)) = self.history_of_head(&tag) {
                 return Some(Target::Past(tab, file));
             }
@@ -185,6 +202,9 @@ impl App {
         }
         if let Some(agent) = self.agent_at(os, object) {
             return Some(Target::Agent(agent));
+        }
+        if let Some(session) = self.kept_at(os, object) {
+            return Some(Target::Kept(session));
         }
         if let Some((tab, piece)) = self.piece_at(os, object) {
             return Some(Target::Piece(tab, piece));

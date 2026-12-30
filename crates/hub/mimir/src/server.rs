@@ -113,6 +113,17 @@ pub trait Provider<Ctx>: Send + Sync + 'static {
         None
     }
 
+    /// Before the tool of a call runs: its arguments and the request's `params._meta`, which the client sets (the
+    /// call's number, say). The default does nothing.
+    fn before<'a>(
+        &'a self,
+        _name: &'a str,
+        _args: &'a Value,
+        _meta: Option<&'a Value>,
+    ) -> crate::BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+
     /// Resolves when the state the tools come from changed (`true`), or when it never will again (`false`: its owner is
     /// gone). Cancel-safe: the server drops it when a line comes.
     fn changed(&self) -> crate::BoxFuture<'_, bool>;
@@ -567,7 +578,12 @@ impl<Ctx: Send + Sync + 'static> Conn<Ctx> {
         }
         let structured_allowed = tool.output_schema().is_some();
         let (ctx, tools) = (self.ctx.clone(), self.tools.clone());
+        let (provider, meta) = (self.provider.clone(), p.get("_meta").cloned());
+        let called = name.to_owned();
         let run = saman::spawn("mimir-tool-call", async move {
+            if let Some(provider) = &provider {
+                provider.before(&called, &args, meta.as_ref()).await;
+            }
             tools[i].call(&*ctx, args).await
         });
         match run.await {

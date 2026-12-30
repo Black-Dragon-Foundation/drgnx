@@ -1,6 +1,8 @@
 //! The kit: the parts a view is made of, and the one table of their sizes. A view puts parts together; it sets no row
 //! height, padding or indent of its own.
 
+mod talk;
+
 use kvardi::Lp;
 use mot::Token;
 use tafl::Rd;
@@ -116,6 +118,12 @@ pub mod size {
     /// A line of what a thing said last, and one at the foot of a pane.
     pub const STEP: f32 = 24.0;
     pub const FOOT: f32 = 34.0;
+    /// The lines of what an agent said, and of what the user said.
+    pub const READ_LINE: f32 = 20.0;
+    pub const SAID_LINE: f32 = 19.0;
+    /// The most width of what the user said, and the most rows of the field of a talk: it scrolls then.
+    pub const SAID: f32 = 300.0;
+    pub const COMPOSER_ROWS: usize = 8;
 }
 
 /// The text of a button and its room at each side: less for the small one of a notice or a strip, and for a flat one
@@ -159,6 +167,8 @@ pub struct MenuRow {
     pub danger: bool,
     /// It is a switch that is on.
     pub on: bool,
+    /// The letters of an agent and its colour, before the words of a row that is about one.
+    pub sign: Option<(String, Token)>,
 }
 
 impl MenuRow {
@@ -185,7 +195,12 @@ impl MenuRow {
         } else {
             size::S6 + key
         };
-        (words + key + check).max(why) + 2.0 * (size::S1 + size::S2)
+        let sign = match &self.sign {
+            None => 0.0,
+            Some((sign, _)) if sign.chars().count() > 1 => size::S2 + size::DISC_WIDE,
+            Some(_) => size::S2 + size::DISC,
+        };
+        (sign + words + key + check).max(why) + 2.0 * (size::S1 + size::S2)
     }
 }
 
@@ -233,10 +248,24 @@ fn menu_row_of(
     }
     ui.row(|ui| {
         let mut b = ui.row(|ui| {
-            let mut words = ui.label(&row.words);
-            words.width(Size::Fill(1.0)).cut();
-            if row.danger {
-                words.colour(Token::Error);
+            let words = |ui: &mut Ui| {
+                let mut words = ui.label(&row.words);
+                words.width(Size::Fill(1.0)).cut();
+                if row.danger {
+                    words.colour(Token::Error);
+                }
+            };
+            match &row.sign {
+                None => words(ui),
+                Some((sign, colour)) => {
+                    ui.row(|ui| {
+                        ui.disc(sign, *colour);
+                        words(ui);
+                    })
+                    .gap(Lp(size::S2))
+                    .width(Size::Fill(1.0))
+                    .centre();
+                }
             }
             if row.on {
                 ui.icon(|_| Icon("check")).width(Lp(size::CHEVRON));
@@ -519,6 +548,26 @@ impl Ui<'_> {
             })
             .width(Size::Fill(1.0))
             .gap(Lp(size::S1));
+        })
+    }
+
+    /// A notice of one sentence, TEXT, that goes on in LINK: on its line, or under it when there is no room.
+    pub fn notice_link(
+        &mut self,
+        icon: &'static str,
+        tone: Tone,
+        text: &str,
+        link: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let text = text.to_owned();
+        self.notice_box(icon, tone, move |ui| {
+            ui.row(move |ui| {
+                ui.label(&text).style(Style::Label).wrap();
+                link(ui);
+            })
+            .gap(Lp(size::S1))
+            .width(Size::Fill(1.0))
+            .flow();
         })
     }
 

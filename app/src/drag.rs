@@ -45,6 +45,8 @@ pub(crate) enum Held {
         grip: Grip,
         at: WindowPos,
     },
+    /// The words of the list of this group (a conversation), with the pointer last seen at `at` (window px).
+    Words { group: String, at: WindowPos },
     /// The title row, pressed at `from` where it is free, on the project's name or on the search field: a move takes the
     /// window along ([`crate::window_frame`]), and a release without one is a click.
     Title { from: WindowPos },
@@ -227,7 +229,7 @@ impl App {
                 .divider()
                 .map_or(NHSHELL_CURSOR_DEFAULT, crate::pointer::resize_shape),
             Held::Thumb { .. } | Held::Title { .. } => NHSHELL_CURSOR_DEFAULT,
-            Held::Select { .. } => NHSHELL_CURSOR_TEXT,
+            Held::Select { .. } | Held::Words { .. } => NHSHELL_CURSOR_TEXT,
             // the window's edge under the pointer says it
             Held::Given => return None,
         })
@@ -260,9 +262,18 @@ impl App {
             }
             None => {
                 let count = self.press_count(os, at, time_ns);
-                let press = (count, press_of(self.mods));
+                let how = press_of(self.mods);
                 let docs = self.docs.documents();
-                let (view, held) = docs.press_text(&mut self.engine, os, lp, press)?;
+                let text = docs.press_text(&mut self.engine, os, lp, (count, how));
+                let Some((view, held)) = text else {
+                    let extend = how == mynd::Press::Extend;
+                    let group = self.words_press(os, lp, count, extend)?;
+                    let held = Held::Words { group, at };
+                    self.active_drag = Some(Active { os, held });
+                    self.sync_chrome();
+                    return Some(self.dirty(os));
+                };
+                let docs = self.docs.documents();
                 let n = docs.view_number(view);
                 match held {
                     Ok(grip) => Held::Select { view, n, grip, at },
@@ -272,7 +283,9 @@ impl App {
         };
         let view = match held {
             Held::Thumb { view, .. } | Held::Select { view, .. } => view,
-            Held::Workbench(_) | Held::Title { .. } | Held::Given => return None,
+            Held::Workbench(_) | Held::Words { .. } | Held::Title { .. } | Held::Given => {
+                return None;
+            }
         };
         self.active_drag = Some(Active { os, held });
         self.work_in(os, view);
@@ -393,6 +406,22 @@ impl App {
                 }
                 hovered
             }
+            Held::Words { group, at: last } => {
+                *last = at;
+                let docs = self.docs.documents();
+                let changed = docs.drag_words(os, group, (x, y));
+                self.active_drag = Some(a);
+                if changed {
+                    return self.dirty(os);
+                }
+                if self.idle(os) {
+                    let stepped = self.drag_tick(os);
+                    if stepped != Changed::Nothing {
+                        return stepped;
+                    }
+                }
+                hovered
+            }
             &mut Held::Title { from } => {
                 self.active_drag = Some(a);
                 self.title_dragged(os, from, at).unwrap_or(hovered)
@@ -407,6 +436,19 @@ impl App {
     /// A drag of a selection whose pointer is beyond its view goes one step: once for each frame callback of window
     /// OS, so it needs no timer. At an end of the text nothing moves, and no further frame is asked for.
     pub(crate) fn drag_tick(&mut self, os: u64) -> Changed {
+        if let Some(Active {
+            os: of,
+            held: Held::Words { group, at },
+        }) = &self.active_drag
+            && *of == os
+        {
+            let (group, at) = (group.clone(), self.lp_at(os, *at));
+            let docs = self.docs.documents();
+            if docs.scroll_words(&mut self.engine, os, &group, at) {
+                return self.dirty(os);
+            }
+            return Changed::Nothing;
+        }
         let Some(&Held::Select { view, n, grip, at }) = self
             .active_drag
             .as_ref()
@@ -438,7 +480,9 @@ impl App {
         }
         let drag = match a.held {
             Held::Workbench(drag) => drag,
-            Held::Thumb { .. } | Held::Select { .. } => return Some(Changed::Nothing),
+            Held::Thumb { .. } | Held::Select { .. } | Held::Words { .. } => {
+                return Some(Changed::Nothing);
+            }
             Held::Title { .. } => return None,
             Held::Given => {
                 self.frame_released(os);

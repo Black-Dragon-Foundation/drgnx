@@ -7,13 +7,14 @@ pub use fylgja::past::*;
 use crate::dispatch::Caller;
 use crate::host::Host;
 use eitri::watch::{Kinds, Spec, Watch as OsWatch, watch_with};
+use runstav::methods::agents::Entry;
 use runstav::methods::past::{
-    PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned, PastSearch,
-    PastSession, PastStatus,
+    PastHit, PastHits, PastOpened, PastProvider, PastRef, PastResume, PastResumed, PastScanned,
+    PastSearch, PastSession, PastStatus,
 };
 use runstav::registry::Class;
 use runstav::wire::Error;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -295,6 +296,15 @@ pub async fn search(f: &dyn Host, c: &Caller, p: PastSearch) -> Result<PastHits,
         .await
         .map_err(|e| internal(format!("the search: {e}")))?
         .map_err(internal)?;
+    // a program that drgnx ran wrote its own file too: that conversation is in drgnx's list
+    let ours = match f.agent_hub().db() {
+        Some(db) => crate::session::store::own_ids(db).await.map_err(internal)?,
+        None => Default::default(),
+    };
+    let hits: Vec<PastHit> = hits
+        .into_iter()
+        .filter(|h| h.session.live.is_some() || !ours.contains(&h.session.id))
+        .collect();
     // best first; a hit is named by its place in that order
     let (hits, info) = runstav::page::page_offset(hits, &page, &scope)?;
     Ok(PastHits {
@@ -382,22 +392,168 @@ pub async fn status(
     })
 }
 
-pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResumed, Error> {
+/// The session PROVIDER:ID, its CLI's root and its file, checked to be under that root.
+async fn file_of(
+    f: &dyn Host,
+    p: PastProvider,
+    id: String,
+) -> Result<(PastSession, PathBuf, PathBuf), Error> {
     if !ready(f).await? {
         return Err(off());
     }
-    let (session, path) = found(f, p.provider, p.id.0).await?;
-    let provider = provider_of(p.provider);
+    let (session, path) = found(f, p, id).await?;
     let roots = f.past().roots().unwrap_or_default();
     let root = roots
-        .root(provider)
+        .root(provider_of(p))
         .ok_or_else(|| err("that CLI's folder is not known"))?
         .to_path_buf();
-    let (checked_root, checked_path) = (root.clone(), path.clone());
-    let file = crate::clock::blocking(move |b| checked_file(b, &checked_root, &checked_path))
+    let checked_root = root.clone();
+    let file = crate::clock::blocking(move |b| checked_file(b, &checked_root, &path))
         .await
         .map_err(|e| internal(format!("the session's file: {e}")))?
         .map_err(err)?;
+    Ok((session, root, file))
+}
+
+/// The past session that the conversation TALK names, `claude:ID` or `codex:ID`; none for a session of drgnx, whose id has
+/// no colon.
+pub(crate) fn named(talk: &str) -> Option<(PastProvider, String)> {
+    let (provider, id) = talk.split_once(':')?;
+    let provider = match provider {
+        "claude" => PastProvider::Claude,
+        "codex" => PastProvider::Codex,
+        _ => return None,
+    };
+    Some((provider, id.to_owned()))
+}
+
+/// C may read the conversation TALK: a past session is for the user only.
+pub(crate) fn may_read(c: &Caller, talk: &str) -> Result<(), Error> {
+    match named(talk) {
+        Some(_) => users_only(c),
+        None => Ok(()),
+    }
+}
+
+/// The file of the past session PROVIDER:ID and the folder that it worked in, for its conversation.
+pub(crate) async fn talk_file(
+    f: &dyn Host,
+    p: PastProvider,
+    id: String,
+) -> Result<(PathBuf, Option<PathBuf>), Error> {
+    let (session, _, file) = file_of(f, p, id).await?;
+    Ok((file, session.cwd.map(PathBuf::from)))
+}
+
+/// The entries of the past session in FILE of the CLI P, that worked in CWD, as a conversation of drgnx has them: a step
+/// on a private file without its text, and no secret.
+pub(crate) async fn talk_entries(
+    f: &dyn Host,
+    p: PastProvider,
+    file: PathBuf,
+    cwd: Option<PathBuf>,
+) -> Result<Vec<Entry>, Error> {
+    let read = crate::clock::blocking(move |b| {
+        let all = entries_at(b, provider_of(p), &file)?;
+        let entries = all.into_iter().map(step_of);
+        let entries = entries.filter_map(|v| serde_json::from_value::<Entry>(v).ok());
+        Ok::<Vec<(u64, Entry)>, std::io::Error>((0..).zip(entries).collect())
+    });
+    let entries = read
+        .await
+        .map_err(internal)?
+        .map_err(|e| internal(format!("the session's file: {e}")))?;
+    let judged = crate::private_entry::judged(Some(f), cwd, entries).await;
+    let shown = crate::clock::blocking(move |_| {
+        let shown = judged.into_iter().map(|(_, mut e)| {
+            // its output cannot be asked for: `agents/tool-output` reads the sessions of drgnx
+            e.rest.remove("id");
+            e.rest
+                .values_mut()
+                .for_each(crate::transcript::redact_value);
+            e
+        });
+        shown.collect()
+    });
+    shown.await.map_err(internal)
+}
+
+/// V, an entry of a CLI's session file. A step there has the name of its tool as the title: it gets the kind of its work,
+/// a title that says what it did, the file it names, and an edit its comparison.
+fn step_of(mut v: Value) -> Value {
+    if v["type"] != "tool" {
+        return v;
+    }
+    let tool = v["title"].as_str().unwrap_or("").to_owned();
+    // Codex gives the input as the text of an object
+    let input = match &v["rawInput"] {
+        Value::String(s) => serde_json::from_str(s).unwrap_or(Value::Null),
+        other => other.clone(),
+    };
+    let text = |keys: &[&str]| {
+        let mut found = keys.iter().filter_map(|k| input[*k].as_str());
+        found.find(|s| !s.is_empty()).map(str::to_owned)
+    };
+    // a patch of Codex is a text: the first file it names, and the lines it takes and puts
+    let patch = v["rawInput"].as_str().filter(|_| tool == "apply_patch");
+    let patch = patch.map(str::to_owned).or_else(|| text(&["input"]));
+    let patched = patch.as_deref().and_then(|p| {
+        p.lines().find_map(|l| {
+            let (verb, path) = l.strip_prefix("*** ")?.split_once(" File: ")?;
+            matches!(verb, "Add" | "Update" | "Delete").then(|| path.to_owned())
+        })
+    });
+    let lines = |sign: char| {
+        let lines = patch.iter().flat_map(|p| p.lines());
+        lines
+            .filter_map(|l| l.strip_prefix(sign))
+            .map(|l| format!("{l}\n"))
+            .collect::<String>()
+    };
+    let path = text(&["file_path", "notebook_path", "path"]).or(patched);
+    let kind = match tool.as_str() {
+        // an edit that names no file is a step with its name only
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" if path.is_none() => {
+            "other"
+        }
+        "Read" | "NotebookRead" => "read",
+        "Grep" | "Glob" | "LS" | "WebSearch" => "search",
+        "Edit" | "Write" | "MultiEdit" | "NotebookEdit" | "apply_patch" => "edit",
+        "Bash" | "shell" | "shell_command" | "exec_command" => "execute",
+        _ => "other",
+    };
+    let of = match kind {
+        "execute" => text(&["command", "cmd"]),
+        "search" => text(&["pattern", "query"]).or_else(|| path.clone()),
+        _ => path.clone(),
+    };
+    if let Some(of) = of {
+        let line = of.lines().next().unwrap_or("");
+        v["title"] = if kind == "execute" {
+            json!(line)
+        } else {
+            json!(format!("{tool} {line}"))
+        };
+    }
+    v["kind"] = json!(kind);
+    if let Some(path) = path {
+        if kind == "edit" {
+            let old = text(&["old_string"]).unwrap_or_else(|| lines('-'));
+            let new = text(&["new_string", "content"]).unwrap_or_else(|| lines('+'));
+            v["content"] = json!([{"type": "diff", "path": path, "oldText": old, "newText": new}]);
+        }
+        v["locations"] = json!([{ "path": path }]);
+    }
+    // as an object, so that the look at private files finds the names in it
+    if !input.is_null() {
+        v["rawInput"] = input;
+    }
+    v
+}
+
+pub async fn resume(f: &dyn Host, c: &Caller, p: PastResume) -> Result<PastResumed, Error> {
+    let (session, root, file) = file_of(f, p.provider, p.id.0).await?;
+    let provider = provider_of(p.provider);
     let cwd = session
         .cwd
         .clone()

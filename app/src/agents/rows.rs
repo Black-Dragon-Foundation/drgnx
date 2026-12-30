@@ -263,6 +263,25 @@ pub(crate) enum Group {
 }
 
 impl Group {
+    /// The place of a group here is its number in what is kept of the panel: a new one comes last.
+    pub(crate) const ALL: [Group; 7] = [
+        Group::NeedYou,
+        Group::Running,
+        Group::Waiting,
+        Group::Done,
+        Group::Stopped,
+        Group::Failed,
+        Group::Ended,
+    ];
+
+    pub(crate) fn number(self) -> u8 {
+        self as u8
+    }
+
+    pub(crate) fn of(number: u8) -> Option<Group> {
+        Group::ALL.get(usize::from(number)).copied()
+    }
+
     /// The words of its heading over N rows.
     pub(crate) fn heading(self, n: usize) -> String {
         let name = match self {
@@ -421,6 +440,7 @@ pub(crate) fn next_words(since: f64, now: f64) -> Option<f64> {
 /// What the user can do with an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Act {
+    Read,
     Stop,
     TakeOver,
     GiveBack,
@@ -433,6 +453,7 @@ impl Act {
     /// Its command, and its words in the menu.
     pub(crate) fn command(self) -> (&'static str, &'static str) {
         match self {
+            Act::Read => ("agent.open", "Read the conversation"),
             Act::Stop => ("agent.stop", "Stop"),
             Act::TakeOver => ("agent.take-over", "Take over"),
             Act::GiveBack => ("agent.give-back", "Give it back"),
@@ -469,9 +490,19 @@ pub(crate) fn acts(row: &AgentRow, state: &RowState) -> Vec<Act> {
         RowState::ProgramEnded | RowState::DidNotStart { .. } | RowState::Closed(_) => {
             vec![Act::StartAgain, Act::End]
         }
-        // an ended session takes nothing more
-        RowState::Ended(_) => vec![Act::Remove],
+        // the hub starts an ended session again with its conversation
+        RowState::Ended(_) => vec![Act::StartAgain, Act::Remove],
     }
+}
+
+/// [`acts`] as the menu has them. An agent that ended has no field that leads to its conversation: the menu does, when the
+/// conversation is not open there already (READS).
+pub(crate) fn menu(row: &AgentRow, state: &RowState, reads: bool) -> Vec<Act> {
+    let mut acts = acts(row, state);
+    if matches!(state, RowState::Ended(_)) && !reads {
+        acts.insert(0, Act::Read);
+    }
+    acts
 }
 
 /// A line below the list for a hold: its icon, whether something is wrong, its words, and its button.

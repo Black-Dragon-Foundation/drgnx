@@ -72,7 +72,8 @@ fn a_temp_layout_is_never_saved_or_in_undo() {
     let d = wb.undo_depth(w);
     ediff(&mut wb, g1);
     assert_eq!(wb.undo_depth(w), d, "beginning pushes nothing");
-    assert!(!wb.save(None).contains("Ediff"));
+    let kept = wb.keep_layout(w).expect("the layout");
+    assert!(!format!("{kept:?}").contains("Ediff"), "{kept:?}");
     open_in(&mut wb, w, file("c"), How::Pin, g2);
     wb.split(g2, Side::Down, U).unwrap();
     wb.restore_previous_layout(w, U).unwrap_err();

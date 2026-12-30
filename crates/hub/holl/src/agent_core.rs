@@ -126,8 +126,8 @@ pub async fn serve(
     Ok(match p {
         Params::AgentsList(p) => arm!(answer(agents::session::list(f, c, p).await)),
         Params::AgentsRows(p) => arm!(answer(agents::agents_list::rows(f, p).await)),
-        Params::AgentsProfiles(_) => {
-            arm!(answer(Ok(agents::agents_list::profiles(f).await)))
+        Params::AgentsProfiles(p) => {
+            arm!(answer(agents::agents_list::profiles(f, p).await))
         }
         Params::AgentsForget(p) => arm!(answer(
             agents::agents_list::forget(f, p.session.as_str()).await
@@ -159,6 +159,10 @@ pub async fn serve(
         Params::AgentsHookSession(p) => {
             arm!(answer(crate::workbench::hook_session(f, c, p).await))
         }
+        Params::AgentsHookCall(p) => {
+            arm!(answer(crate::workbench::hook_call(f, c, p).await))
+        }
+        Params::AgentsIdCheck(_) => arm!(answer(crate::workbench::id_check(f).await)),
         Params::MessagesRetract(p) => arm!(answer(agents::deliver::retract(f, c, p).await)),
         Params::AgentsRole(p) => arm!(answer(manager::role(f, c, p).await)),
         Params::AgentsSlice(p) => arm!(answer(manager::slice(f, c, p).await)),

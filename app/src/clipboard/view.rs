@@ -16,6 +16,7 @@ use saman::Cancel;
 use skjal::{Document, LanguageId};
 use skra::DocId;
 use skra::pieces::{NoDisk, Origin};
+use skra::places::{self, Kept};
 use smidja::TabId;
 use tafl::{AnyObj, Engine, SlabId, Splice};
 use vefr::Bias;
@@ -202,6 +203,9 @@ pub(super) struct View {
     pub indent: bool,
     /// The search came here with the row that was selected in another view: that row stays selected.
     pub brings: bool,
+    /// The row that was selected when the view was left. It is selected again when it comes into the list, unless the user
+    /// selects one before.
+    back: Option<RowId>,
     /// What the user is asked about before it goes.
     pub asks: Option<Asks>,
     /// The user pressed Enter while a search ran; true when the keys stay.
@@ -331,6 +335,7 @@ impl View {
             small: None,
             indent: false,
             brings: false,
+            back: None,
             asks: None,
             enter: None,
             line: String::new(),
@@ -358,6 +363,75 @@ impl View {
             spoke: false,
             drawn: blank_page(),
         }
+    }
+
+    /// What it keeps. The row at the top is not kept while the user did nothing: the next start has the newest one there.
+    pub(crate) fn kept(&self) -> Kept {
+        let View {
+            filter,
+            here,
+            opened,
+            picked,
+            back,
+            // each is of one moment, or what the user types
+            front: _,
+            filters_open: _,
+            text_open: _,
+            more_open: _,
+            small: _,
+            indent: _,
+            brings: _,
+            asks: _,
+            enter: _,
+            line: _,
+            naming: _,
+            edit: _,
+            // made from the pieces
+            os: _,
+            core: _,
+            at: _,
+            select: _,
+            all: _,
+            listed: _,
+            seen: _,
+            asked: _,
+            waits: _,
+            stale: _,
+            own: _,
+            shown: _,
+            doc: _,
+            text_no: _,
+            text_waits: _,
+            marked: _,
+            marks: _,
+            marks_seen: _,
+            preview: _,
+            said: _,
+            spoke: _,
+            drawn: _,
+        } = self;
+        let chosen = back.or(picked.filter(|_| !opened));
+        Kept::Clipboard(places::Clipboard {
+            chosen: chosen.and_then(|id| match id {
+                RowId::Piece(id) => Some(places::Piece::Kept(id)),
+                RowId::Deletion(doc, event) => Some(places::Piece::Deleted(doc, event)),
+                RowId::NotKept => None,
+            }),
+            filter: Filter::ALL.iter().position(|f| f == filter).unwrap_or(0) as u8,
+            here: *here,
+        })
+    }
+
+    /// It had KEPT when it was left.
+    fn come_back(&mut self, kept: &places::Clipboard) {
+        let filter = Filter::ALL.get(usize::from(kept.filter));
+        self.filter = filter.copied().unwrap_or(Filter::All);
+        self.here = kept.here;
+        self.back = kept.chosen.map(|p| match p {
+            places::Piece::Kept(id) => RowId::Piece(id),
+            places::Piece::Deleted(doc, event) => RowId::Deletion(doc, event),
+        });
+        self.opened = self.back.is_none();
     }
 
     /// The selected row.
@@ -416,6 +490,12 @@ impl View {
     fn list(&mut self, rows: Vec<Row>, first: Option<usize>) {
         self.listed = rows;
         self.stale = true;
+        let back = self.back;
+        if let Some(at) = self.listed.iter().position(|r| Some(r.id) == back) {
+            (self.at, self.back, self.select) = (at, None, true);
+            self.pick(self.row().map(|r| r.id));
+            return;
+        }
         let picked = self.picked.filter(|_| first.is_none());
         let at = picked.and_then(|id| self.listed.iter().position(|r| r.id == id));
         if let Some(at) = at {
@@ -431,7 +511,7 @@ impl View {
     /// The row ID is the selected one, when it is in the list or comes there.
     pub fn choose(&mut self, id: RowId) {
         self.pick(Some(id));
-        self.opened = false;
+        (self.opened, self.back) = (false, None);
         self.select = true;
         if let Some(at) = self.listed.iter().position(|r| r.id == id) {
             self.at = at;
@@ -594,7 +674,16 @@ impl App {
         }
         let core = self.clip.core(&mut self.engine);
         page::install(self.docs.documents(), name, tab, &core);
-        self.clip.open.insert(tab, View::new(os, core));
+        let mut v = View::new(os, core);
+        if let Some(Kept::Clipboard(kept)) = self.page_comes(tab) {
+            v.come_back(&kept);
+        }
+        self.clip.open.insert(tab, v);
+    }
+
+    /// What the Clipboard view of tab TAB keeps.
+    pub(crate) fn clipboard_kept(&self, tab: u64) -> Option<Kept> {
+        self.clip.open.get(&tab).map(View::kept)
     }
 
     /// The small list SMALL of window OS is there, in the document NAME, which draws it with INSTALL.
@@ -894,7 +983,11 @@ impl App {
             let on = docs.selected_item(&mut self.engine, v.os, &group);
             if let Some(at) = on.and_then(|o| v.place_of(o)) {
                 v.at = at;
-                v.pick(v.row().map(|r| r.id));
+                let on = v.row().map(|r| r.id);
+                if v.picked != on {
+                    v.back = None;
+                }
+                v.pick(on);
             }
         }
         let here = self.clip_here();
@@ -984,6 +1077,7 @@ impl App {
         // the small list starts at the row after the one that a paste takes
         let start = usize::from(v.small.is_some());
         let first = if new && v.asked.is_some() {
+            v.back = None;
             (!std::mem::take(&mut v.brings)).then_some(0)
         } else if new || v.opened {
             Some(start)

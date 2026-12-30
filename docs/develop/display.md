@@ -55,6 +55,8 @@ hidden ranges (`Model::set_hidden`), so the minimap and the scroll bar count vis
   emoji) is two. All counts are by grapheme cluster, so a family emoji is one cluster.
 - With soft wrap, a row holds `width / cell` cells and breaks between clusters (never inside one). A row holds at least
   one cluster. A tab is measured from the start of its row.
+- With `words` (the field of a talk), a row holds letters by their width in the interface's font, and breaks after a
+  blank. A word that has no room in a row breaks inside.
 - `to_display` and `to_buffer` map a char to a row and a column, and back. A char inside a fold is shown at the end of
   the fold's head; a cluster of more than one char is mapped by its start.
 - `set_inlay(at, text)` shows TEXT before the char AT, in its line (the preedit of an input method). It maps no buffer

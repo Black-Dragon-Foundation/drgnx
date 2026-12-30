@@ -7,11 +7,12 @@
 use kvardi::Lp;
 use mot::Token as T;
 use mynd::kit::{Tone, size};
-use mynd::{Dot, Obj, Pad, Role, Size, Style, Ui};
+use mynd::{Dot, Icon, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{List, State};
 
-use super::ask;
 use super::rows::Note;
+use super::view::Side;
+use super::{ask, earlier, start, talk};
 use crate::models::Keep;
 
 /// From here on the head has all its counts, and the rows have their times.
@@ -63,6 +64,7 @@ tafl::model! {
 tafl::model! {
     /// What the panel of a window shows beside the lines.
     pub struct Page {
+        pub side: Keep<Side>,
         pub counts: String,
         pub counts_narrow: String,
         /// The rows were read, and there is none.
@@ -135,6 +137,11 @@ pub(crate) fn panel(os: u64) -> String {
     format!("agents:{os}")
 }
 
+/// The tag of the button in the head that opens the menu of the panel.
+pub(super) fn more(os: u64) -> String {
+    format!("agents-more:{os}")
+}
+
 /// The document of the folded dock.
 pub(crate) fn strip(os: u64) -> String {
     format!("agents-strip:{os}")
@@ -160,10 +167,21 @@ pub(super) fn dialog(os: u64) -> String {
     format!("agents-dialog:{os}")
 }
 
-/// The documents of window OS over CORE.
-pub(super) fn install(docs: &mut mynd::Documents, os: u64, core: Core) {
+/// The models of all that the panel of a window can show.
+#[derive(Clone)]
+pub(super) struct Parts {
+    pub panel: Core,
+    pub talk: talk::Core,
+    pub start: start::Core,
+    pub shelf: earlier::Core,
+}
+
+/// The documents of window OS over PARTS.
+pub(super) fn install(docs: &mut mynd::Documents, os: u64, parts: &Parts) {
+    let (parts, core) = (parts.clone(), parts.panel);
     docs.register(&panel(os), move |ui, _| {
-        ui.room(&[WIDE], &[], move |ui, now| over(ui, core, os, now))
+        let parts = parts.clone();
+        ui.room(&[WIDE], &[], move |ui, now| over(ui, &parts, os, now))
             .width(Size::Fill(1.0))
             .height(Size::Fill(1.0))
             .user_only();
@@ -213,17 +231,24 @@ fn narrow_strip(ui: &mut Ui, p: Obj<Page>) {
 }
 
 /// The panel, with what stands over it.
-fn over(ui: &mut Ui, core: Core, os: u64, now: State<(usize, usize)>) {
+fn over(ui: &mut Ui, all: &Parts, os: u64, now: State<(usize, usize)>) {
+    let (core, all) = (all.panel, all.clone());
     let p = core.page;
     ui.stack(move |ui| {
+        let t = all.talk.page;
         ui.switch(
-            move |r| now.get(r).0 > 0,
-            move |ui, wide| {
-                let wide = *wide;
-                ui.column(move |ui| parts(ui, core, os, wide))
-                    .width(Size::Fill(1.0))
-                    .height(Size::Fill(1.0))
-                    .tag(&whole(os));
+            move |r| (now.get(r).0 > 0, t.open(r), p.side(r).0),
+            move |ui, (wide, open, side)| {
+                let (wide, open, side, all) = (*wide, *open, *side, all.clone());
+                ui.column(move |ui| match side {
+                    _ if open => conversation(ui, core, &all.talk, os, wide),
+                    Side::List => parts(ui, core, &all.talk, os, wide),
+                    Side::New => start::form(ui, &all.start, p, os),
+                    Side::Earlier => earlier::page(ui, &all.shelf, p, os),
+                })
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0))
+                .tag(&whole(os));
             },
         );
         ui.switch(
@@ -239,8 +264,21 @@ fn over(ui: &mut Ui, core: Core, os: u64, now: State<(usize, usize)>) {
     .height(Size::Fill(1.0));
 }
 
+/// The name of the panel of window OS as a place of a conversation.
+pub(super) fn place(os: u64) -> String {
+    format!("dock-{os}")
+}
+
+/// The conversation of the selected agent in place of the list, with what the agent waits for over the field.
+fn conversation(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
+    talk::head(ui, talk, &place(os), true);
+    talk::read(ui, talk, &place(os));
+    waits(ui, core, os);
+    talk::foot(ui, talk, &place(os), wide);
+}
+
 /// The parts of the panel from its head to its foot.
-fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
+fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
     let p = core.page;
     ui.pane_head(move |ui| {
         ui.label("Agents").style(Style::Strong);
@@ -263,8 +301,24 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
                 }
             },
         );
+        ui.spacer();
+        ui.switch(
+            move |r| p.away(r).is_empty(),
+            move |ui, here| {
+                if !*here {
+                    return;
+                }
+                ui.row(move |ui| {
+                    ui.icon_button(Icon("plus"), "New agent", "agent.new");
+                    ui.icon_button(Icon("ellipsis"), "What you can do here", "menu.open")
+                        .tag(&more(os));
+                })
+                .gap(Lp(size::S2));
+            },
+        );
     })
-    .gap(Lp(size::S3));
+    .gap(Lp(size::S3))
+    .width(Size::Fill(1.0));
     ui.when(
         move |r| !p.away(r).is_empty(),
         move |ui| {
@@ -303,6 +357,7 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             .label("Agents")
             .group(&panel(os))
             .tag(&panel(os))
+            .thumb()
             .gap(Lp(size::CHOICE_GAP))
             .width(Size::Fill(1.0))
             .shrink();
@@ -324,7 +379,43 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             }
         },
     );
+    talk::section(ui, talk);
     ui.spacer();
+    waits(ui, core, os);
+    ui.when(
+        move |r| p.again(r),
+        |ui| {
+            ui.foot_buttons(|ui| {
+                ui.command_button("agent.resume")
+                    .words("Start again")
+                    .lead(mynd::Icon("play"))
+                    .primary();
+                ui.command_button("agent.end").words("End");
+            });
+        },
+    );
+    ui.when(
+        move |r| !p.others(r).is_empty(),
+        move |ui| {
+            ui.foot_line(move |ui| {
+                ui.dot(|_| Dot::NeedsYou);
+                ui.text(move |r| p.others(r))
+                    .style(Style::Label)
+                    .colour(T::Muted)
+                    .width(Size::Fill(1.0))
+                    .cut();
+                ui.command_button("agent.show-project")
+                    .words("Show")
+                    .small();
+            });
+        },
+    );
+    talk::foot(ui, talk, &place(os), wide);
+}
+
+/// What the selected agent waits for: its holds, its question, and how the last one went.
+fn waits(ui: &mut Ui, core: Core, os: u64) {
+    let p = core.page;
     ui.switch(
         move |r| p.notes(r).0,
         |ui, notes| {
@@ -355,34 +446,6 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             .height(Lp(size::STEP))
             .centre()
             .width(Size::Fill(1.0));
-        },
-    );
-    ui.when(
-        move |r| p.again(r),
-        |ui| {
-            ui.foot_buttons(|ui| {
-                ui.command_button("agent.resume")
-                    .words("Start again")
-                    .lead(mynd::Icon("play"))
-                    .primary();
-                ui.command_button("agent.end").words("End");
-            });
-        },
-    );
-    ui.when(
-        move |r| !p.others(r).is_empty(),
-        move |ui| {
-            ui.foot_line(move |ui| {
-                ui.dot(|_| Dot::NeedsYou);
-                ui.text(move |r| p.others(r))
-                    .style(Style::Label)
-                    .colour(T::Muted)
-                    .width(Size::Fill(1.0))
-                    .cut();
-                ui.command_button("agent.show-project")
-                    .words("Show")
-                    .small();
-            });
         },
     );
 }
@@ -432,7 +495,7 @@ fn agent_line(ui: &mut Ui, it: Obj<AgentLine>, wide: bool, (need, faded): (bool,
             ui.switch(
                 move |r| (it.sign(r), it.number(r)),
                 |ui, (sign, number)| {
-                    ui.disc(sign, super::identity(*number));
+                    ui.disc(sign, super::identity(sign, *number));
                 },
             );
             ui.text(move |r| it.name(r))

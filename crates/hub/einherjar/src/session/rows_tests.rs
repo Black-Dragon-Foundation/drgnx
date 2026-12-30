@@ -489,7 +489,7 @@ mod block_rows {
         let b = [Block::Explored {
             reads: 3,
             searches: 2,
-            secs: 12,
+            secs: 12.0,
             steps: vec![],
         }];
         let closed = block_list_rows(&b, &BTreeSet::new(), &kit(), false);
@@ -714,7 +714,7 @@ mod panel_blocks {
         let b = B::Explored {
             reads: 2,
             searches: 1,
-            secs: 4,
+            secs: 4.0,
             steps: Vec::new(),
         };
         for open in [false, true] {

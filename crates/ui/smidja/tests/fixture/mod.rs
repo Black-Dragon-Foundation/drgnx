@@ -31,6 +31,7 @@ pub fn decls() -> Vec<Decl> {
             sections: Vec::new(),
             home: home.map(s),
             foot,
+            keeps: Keeps::Nothing("a test"),
         });
     }
     for (kind, title, place) in [
@@ -51,6 +52,7 @@ pub fn decls() -> Vec<Decl> {
             place: place.map(s),
             selects: None,
             view: None,
+            keeps: Keeps::Nothing("a test"),
         });
     }
     for k in ["file", "task", "extension"] {
@@ -77,6 +79,7 @@ pub fn decls() -> Vec<Decl> {
             icon: s(icon),
             inspector,
             urgent,
+            keeps: Keeps::Nothing("a test"),
         }));
     }
     v.extend(preset_decls());

@@ -24,7 +24,7 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 33, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}], "isError": true}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4,"method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:3-3@f69369121844", "new": "THREE\n"}]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check"}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check", "args": {"paths": ["src/a.rs"]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["token: 8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7"]}}]}}, "within_ms": 20000}
 {"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/p/src/a.rs"}]}, "mode": "0600"}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "commit", "args": {"token": "8b307aa67182fe81c9850433057fc9e5c8ad6fce799a04560b8b137f881aedc7"}}}}}

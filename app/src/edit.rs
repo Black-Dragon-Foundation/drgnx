@@ -210,7 +210,7 @@ impl App {
         // over the text of a file its History shows: the text under it is saved
         let under = self.tab_of_past(view).and_then(|t| self.view_of_tab(t));
         let view = under.unwrap_or(view);
-        if self.is_piece(view) {
+        if self.is_piece(view) || self.is_field(view) {
             return Ok(Changed::Nothing);
         }
         match self.hold_command(os, view, "file.save")? {
@@ -282,8 +282,10 @@ impl App {
 
     /// A text that the user typed in the file PATH did not go in, because of WHY: it is never lost without a word.
     pub(crate) fn say_not_typed(&mut self, path: &Path, why: &villa::Error) {
-        let name = path.file_name().unwrap_or(path.as_os_str());
-        let name = name.to_string_lossy();
+        // the field of a message is no file
+        let name = path
+            .file_name()
+            .map_or("the field".into(), |n| n.to_string_lossy());
         self.notices.post(Notice {
             source: "editor".into(),
             level: Level::Error,

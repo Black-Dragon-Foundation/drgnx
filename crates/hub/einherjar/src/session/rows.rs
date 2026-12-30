@@ -476,7 +476,7 @@ fn conv_rows(
                     title: format!(
                         "Explored · {} files · {}",
                         reads + searches,
-                        duration(f64::from(*secs))
+                        duration(secs.round())
                     ),
                     collapsible: true,
                     collapsed: !open,

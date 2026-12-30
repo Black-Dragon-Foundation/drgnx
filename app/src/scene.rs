@@ -7,6 +7,8 @@
 //! statement about the live window. [`SCENES`] names them.
 
 mod agents;
+mod agents_new;
+mod agents_talk;
 mod clipboard;
 mod disk;
 mod forget;
@@ -15,6 +17,7 @@ mod kit;
 mod made;
 mod many;
 mod menus;
+mod restore;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -62,8 +65,8 @@ use std::sync::{Arc, mpsc};
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
-/// states).
-pub const SCENES: [(&str, &str); 400] = [
+/// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
+pub const SCENES: [(&str, &str); 456] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -425,6 +428,38 @@ pub const SCENES: [(&str, &str); 400] = [
     ("agents-name-dark", "dark"),
     ("agents-command-dark", "dark"),
     ("agents-thin-dark", "dark"),
+    ("agents-commandhint-dark", "dark"),
+    ("agents-commandkeys-dark", "dark"),
+    ("agents-endone-dark", "dark"),
+    ("agents-talk-dark", "dark"),
+    ("agents-newer-dark", "dark"),
+    ("agents-talkask-dark", "dark"),
+    ("agents-talktwo-dark", "dark"),
+    ("agents-failed-dark", "dark"),
+    ("agents-talkaway-dark", "dark"),
+    ("agents-past-dark", "dark"),
+    ("agents-early-dark", "dark"),
+    ("agents-back-dark", "dark"),
+    ("agents-inside-dark", "dark"),
+    ("agents-unread-dark", "dark"),
+    ("agents-talkmenu-dark", "dark"),
+    ("agents-talkthin-dark", "dark"),
+    ("agents-tab-dark", "dark"),
+    ("agents-tabask-dark", "dark"),
+    ("agents-marked-dark", "dark"),
+    ("agents-new-dark", "dark"),
+    ("agents-newmissing-dark", "dark"),
+    ("agents-newfailed-dark", "dark"),
+    ("agents-newpick-dark", "dark"),
+    ("agents-earlier-dark", "dark"),
+    ("agents-earliermenu-dark", "dark"),
+    ("agents-earlierone-dark", "dark"),
+    ("agents-earlierall-dark", "dark"),
+    ("agents-earlierfound-dark", "dark"),
+    ("agents-earliernone-dark", "dark"),
+    ("agents-earliermany-dark", "dark"),
+    ("agents-earlierread-dark", "dark"),
+    ("agents-panelmenu-dark", "dark"),
     ("agents-strip-narrow-dark", "dark"),
     ("agents-drawer-narrow-dark", "dark"),
     ("title-400-dark", "dark"),
@@ -461,6 +496,30 @@ pub const SCENES: [(&str, &str); 400] = [
     ("card-typedfile-dark", "dark"),
     ("card-tiles-dark", "dark"),
     ("card-low-dark", "dark"),
+    ("restore-held-dark", "dark"),
+    ("restore-gone-dark", "dark"),
+    ("restore-gone-thin-dark", "dark"),
+    ("restore-right-dark", "dark"),
+    ("restore-damaged-dark", "dark"),
+    ("restore-full-dark", "dark"),
+    ("restore-forget-dark", "dark"),
+    ("restore-folder-dark", "dark"),
+    ("restore-held-light", "light"),
+    ("restore-gone-light", "light"),
+    ("restore-gone-thin-light", "light"),
+    ("restore-right-light", "light"),
+    ("restore-damaged-light", "light"),
+    ("restore-full-light", "light"),
+    ("restore-forget-light", "light"),
+    ("restore-folder-light", "light"),
+    ("restore-held-hc", "high-contrast"),
+    ("restore-gone-hc", "high-contrast"),
+    ("restore-gone-thin-hc", "high-contrast"),
+    ("restore-right-hc", "high-contrast"),
+    ("restore-damaged-hc", "high-contrast"),
+    ("restore-full-hc", "high-contrast"),
+    ("restore-forget-hc", "high-contrast"),
+    ("restore-folder-hc", "high-contrast"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -493,6 +552,12 @@ pub const SIZE: (i32, i32) = (1440, 900);
 fn size_of(name: &str) -> (i32, i32) {
     if let Some(size) = menus::size(name) {
         return size;
+    }
+    if name.starts_with("restore-folder") {
+        return restore::WIDE;
+    }
+    if name.starts_with("restore") {
+        return restore::SIZE;
     }
     let low = match name.split('-').next() {
         Some("title") => Some(480),
@@ -698,6 +763,7 @@ pub fn render(
         "projects",
         "menu",
         "card",
+        "restore",
         "kit",
     ]
     .iter()
@@ -754,6 +820,9 @@ pub fn render(
     }
     if menus::size(name).is_some() {
         menus::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("restore") {
+        restore::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

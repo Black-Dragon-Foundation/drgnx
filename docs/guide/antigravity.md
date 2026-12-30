@@ -38,6 +38,12 @@ drgnx opens the network for `generativelanguage.googleapis.com:443`, `oauth2.goo
 (`aicode.googleapis.com`, `www.googleapis.com`, `play.googleapis.com` and `lh3.googleusercontent.com`). drgnx refuses
 them, and a prompt works without them. Each refusal shows as a `proxy-denied` event.
 
+## Install
+
+drgnx does not install `agy`. Install it as Google says. The hub looks for the program of the profile (`agy`) in the
+folders of its `PATH`; a profile can also give its full path. When it is not there, "New agent" says that the agent is not
+installed.
+
 ## Modes
 
 `agy` has the modes `default`, `accept-edits`, `plan` and `auto`. drgnx switches only `default`.

@@ -30,6 +30,34 @@ another heading, or press `Enter` on it, to open or close the group.
 When an agent of another project needs you, a line at the foot names the project, and says how many more projects have
 such an agent. "Show" opens the one that it names. When no window shows the panel, a notice says that an agent needs you.
 
+## Start an agent
+
+Click the plus at the top of the list, or press `Ctrl Shift A` (command `agent.new`). The panel shows "New agent":
+
+1. Choose the agent. The line under it says when a program is not installed; "How to install it" opens the guide's page
+   about it.
+2. Choose the folder. A project with linked worktrees has one line for each of them.
+3. Write what the agent must do first, and press `Ctrl Enter` or "Start". `Enter` makes a new line.
+
+drgnx keeps the agent and the folder that you used last in the project, and the text that you did not send. While the agent
+starts, a second press starts no second agent. When it is ready, its conversation opens, unless you went on to something
+else.
+
+When the start fails, your message stays in the field, and the panel shows the last words of the agent. If they are about a
+sign-in, "How to sign in" opens the guide's page about it. When the connection ends during the start, drgnx asks the hub
+again when it is back, and one agent starts, not two.
+
+`Esc` goes back to the list.
+
+## When an agent cannot start
+
+drgnx installs no agent and signs in to none. When "New agent" says that an agent is not installed, install its program as
+its maker says, in a folder of the hub's `PATH`, or give its profile the full path of the program. When the agent says that
+you are not signed in, start the program of the agent in a terminal, sign in there, and start the agent here again.
+
+These pages say more: [Claude Code](claude-code.md), [Codex](codex.md), [Kimi Code](kimi.md) and
+[Antigravity](antigravity.md). A page that you open from the panel is in a tab of its own, which you can read but not change.
+
 ## A question of an agent
 
 Select the agent, or run "Go to the next agent that needs you" (`agent.next-needs-you`). The card under the list shows
@@ -49,6 +77,41 @@ answer the next question does not get the keys by itself.
 
 When a question goes, a line says how: you allowed or denied it, the rules denied it, or it ended.
 
+## The conversation
+
+Under the list are the last steps of the selected agent. Click "Conversation", or press `Enter` on the row (command
+`agent.open`), to read all of it. The arrow at the top, or `Esc`, goes back to the list.
+
+"Open the conversation in a tab" (`agent.open-tab`) puts it beside your files. You can have more than one side by side, and the
+same conversation in the panel and in a tab. A question of the agent is a line in the tab; "Show" goes to its card in the
+panel.
+
+- Click a step to see what is inside it: the changed lines, or the output. A long output has "Show more".
+- New text does not move what you read. A button says how much is newer, and goes to the end.
+- Earlier text comes when you scroll up.
+- A step that used a private file says so. Its text is not kept.
+- When the agent says that you are not signed in, "How to sign in" opens the guide's page about it.
+- When the conversation ended, "Go on" under it starts its agent again, with all that was said.
+
+### Copy from a conversation
+
+Drag over the text to select it, also over several messages. A double click selects a word. `Ctrl C` copies the selection,
+and `Ctrl A` selects all lines that the panel holds. `Shift` with a click makes the selection longer. The text of a private
+file is not in the conversation, so it is not in the copy.
+
+## Write to an agent
+
+The field at the foot writes to the selected agent. `Enter` sends, and `Shift Enter` makes a new line.
+
+- While the agent works, your message waits in the line "Next". The pencil takes it back into the field, and the cross
+  takes it away.
+- `@file` puts the path of a file into the message. A file on your list of private files is refused.
+- What you wrote and did not send stays: when you select another agent, in the other windows, and after a restart. Each agent
+  has its own text.
+- With the hub away you can write, but not send. When the connection ends while a message is on its way, drgnx sends it
+  again when the hub is back, and the agent gets it one time.
+- When a conversation is deleted while the field has text, a notice lets you copy the text.
+
 ## What you can do with an agent
 
 Click a row with the secondary button, or press `Shift F10` or the Menu key, for [the menu](menus.md). It has only what is
@@ -56,14 +119,30 @@ possible now.
 
 | Command | What it does |
 |---|---|
+| Read the conversation (`Enter`) | Opens the conversation in the panel |
 | Stop (`Ctrl Shift Backspace`) | Stops what the agent does now. The chat stays |
 | Take over | The agent stops after its step, and you work in its folder |
 | Give it back | The agent goes on, and gets your changes first |
-| Start again | Starts the program of the agent again, with the same chat |
+| Start again | Starts the program of the agent again, with the same chat, also after its end |
 | End | Ends the chat. When something still runs in it, you are asked first |
 | Remove from the list | Takes an ended agent out of the list. Its conversation stays |
 
 When the program of an agent ends by itself, the panel shows the last lines that it wrote.
+
+## Earlier conversations
+
+The menu with the three dots at the top of the list has "Earlier conversations" (command `agent.earlier`). It shows the
+conversations that ended: those of drgnx, also when their agent is not in the list any more, and those of Claude Code and
+Codex. The newest is first. Write in the field to search their text.
+
+- Click one, or press `Enter` on it, to read it. "Go on" starts its agent again with all that was said. A conversation of
+  another project goes on in its own folder, and a notice names the folder.
+- "Delete…" in its menu (`Shift F10`, or the secondary button) deletes one. drgnx asks first. A conversation
+  of Claude Code or Codex is theirs: drgnx can read it, and does not delete it.
+- "Delete all…" in the menu at the top asks first too, and says the number: of all projects, and of this one.
+  When the number changed in the meantime, nothing is deleted and you are asked again.
+
+drgnx deletes no conversation by itself. An agent cannot open or delete an earlier conversation.
 
 ## When a budget is used up
 

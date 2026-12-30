@@ -238,6 +238,18 @@ fn a_tool_call_update_changes_its_entry() {
     assert_eq!(st.entries[0].rest["id"], "t1");
 }
 
+/// The conversation says how long a step took, also when it is read from its file.
+#[test]
+fn an_entry_says_how_long_its_step_took() {
+    let mut st = State::new();
+    st.apply(&upd(
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1",
+            "title": "Run x", "kind": "execute"}),
+    ));
+    let start = st.cur.as_ref().unwrap().start;
+    st.step_close(start + 2.04, None);
+    assert_eq!(st.entries[0].rest["secs"], json!(2.0));
+}
 /// ACP leaves out a new call's `pending` status (its default): the entry says it all the same.
 #[test]
 fn a_tool_call_sent_without_a_status_is_pending() {

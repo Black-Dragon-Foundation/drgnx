@@ -95,7 +95,16 @@ impl Documents {
             .collect();
         for pass in 0..MAX_PASSES {
             self.sync(e);
-            let mut p = Pass::new(&self.tree, &mut self.lay, e, fonts, cache, &scale);
+            self.place_built_lists(window);
+            self.start_lists(e, window);
+            let mut p = Pass::new(
+                &self.tree,
+                &mut self.lay,
+                e,
+                (fonts, cache),
+                &scale,
+                &mut self.text,
+            );
             p.run(b2, &mine);
             let windows = std::mem::take(&mut p.windows);
             let rooms = std::mem::take(&mut p.rooms);
@@ -213,6 +222,7 @@ impl Documents {
                 }
             }
         }
+        let words = self.words_to_draw(e, window);
         let mut views: HashMap<BlockId, ViewIn> = HashMap::new();
         for r in &mine {
             for b in self.tree.subtree(r.block) {
@@ -274,6 +284,7 @@ impl Documents {
             focus,
             caret: None,
             selected: &selected,
+            words: &words,
             hover: self.inp.hover.get(&window).copied(),
             menu_on: self.inp.menu_on.get(&window).copied(),
             dim: false,
@@ -316,6 +327,10 @@ impl Documents {
         self.lay.runs.retain(|b, _| live(b));
         self.lay.heights.retain(|b, _| live(b));
         self.lay.anchors.retain(|b, _| live(b));
+        self.lay.tops.retain(|b, _| live(b));
+        self.lay.bars.retain(|b, _| live(b));
+        self.lay.words.retain(|b, _| live(b));
+        self.lay.loose.retain(live);
         self.lay.shows.retain(|b, _| live(b));
         self.lay.placed.retain(|b, _| live(b));
         self.lay.splits.retain(|b, _| live(b));
@@ -410,6 +425,9 @@ impl Documents {
     /// Scroll list block B so that A holds (the next frame places its rows from it).
     pub fn scroll_to(&mut self, b: BlockId, a: Anchor) {
         self.lay.shows.remove(&b);
+        if self.tree.get(b).is_some_and(|n| n.mods.follow) {
+            self.lay.loose.insert(b);
+        }
         self.lay.anchors.insert(b, a);
     }
 

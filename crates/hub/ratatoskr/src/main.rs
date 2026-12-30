@@ -68,11 +68,12 @@ fn main() -> ExitCode {
 }
 
 /// The editor, the `drgnx-editor` beside this program. A scene and a self-check take this process over; a window runs as
-/// a process of its own, and `drgnx` returns when it is open (`--wait`: when the editor ends).
+/// a process of its own, and `drgnx` returns when it is open (`--wait`: when that process ends). When an editor runs
+/// already, the process gives it the path and ends (`--wait`: when the tab of the file closes).
 fn editor() -> ExitCode {
     let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     let before = args.len();
-    args.retain(|a| a != "--wait");
+    args.retain(|a| a != runstav::editor::WAIT_FLAG);
     let wait = args.len() != before;
     let foreground =
         args.first().is_some_and(|a| a == "scene") || args.iter().any(|a| a == "--self-check");
@@ -80,9 +81,12 @@ fn editor() -> ExitCode {
         let editor = exe.with_file_name(holl::update::editor::BIN);
         if !foreground {
             args.push(runstav::editor::ANNOUNCE_FLAG.into());
-            if !wait {
-                args.push(runstav::editor::DETACH_FLAG.into());
-            }
+            // an editor that runs already takes the file: this one then waits for its tab
+            args.push(if wait {
+                runstav::editor::WAIT_FLAG.into()
+            } else {
+                runstav::editor::DETACH_FLAG.into()
+            });
         }
         let spec = draugr::Spec {
             program: editor.clone(),

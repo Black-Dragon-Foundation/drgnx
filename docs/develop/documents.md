@@ -97,11 +97,8 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   the segment a crash left open.
 - **Scratch documents** (`Document::scratch(user)`) are untitled, with a new id each, and belong to the per-user stream
   named by `scratch_stream(user)` (`scratch:<user>`), so they survive and sync like any other document.
-- **Views** are saved per window preset by the editor, as one file `<state>/views/<preset>.toml` (`restore::write`, an
-  atomic write; `restore::read` gives no views for a preset never saved). Per view: the document (its file's path, or
-  its id when it has no file), each writer's selections in chars, the scroll, the folds in chars, the wrap and the
-  followed writer. `restore::save` and `restore::load` are the text of the file; `load` needs the documents open first,
-  and anchors the cursors and folds in them.
+- **Views** come back too: the editor keeps the place of each view, its scroll, selections, folds and wrap, but never its
+  text ([what drgnx keeps of its windows](restore.md)).
 
 ## Where typed text lands
 

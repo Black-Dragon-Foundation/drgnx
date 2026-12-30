@@ -98,6 +98,8 @@ pub enum ReadOnlyWhy {
     NotText,
     /// Another run of the editor has unsaved text of it.
     Elsewhere,
+    /// It is a page of the guide that the editor has in it.
+    Guide,
 }
 
 impl ReadOnlyWhy {
@@ -114,6 +116,7 @@ impl ReadOnlyWhy {
             ReadOnlyWhy::Elsewhere => {
                 "Another drgnx has text of this file that is not saved.".into()
             }
+            ReadOnlyWhy::Guide => "It is a page of drgnx's guide.".into(),
         }
     }
 }

@@ -420,9 +420,9 @@ impl App {
         let (key, parts) = (rows[over].key.clone(), rows[over].parts);
         if !close {
             if parts {
-                v.parts.insert(key.word());
+                v.parts.insert(key);
             }
-        } else if v.parts.remove(&key.word()) && over != at {
+        } else if v.parts.remove(&key) && over != at {
             v.pick(Some(key));
         }
     }

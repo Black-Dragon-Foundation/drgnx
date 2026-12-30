@@ -14,14 +14,22 @@ use kvardi::{Lp, Px, Scale};
 use mot::{Theme, Token};
 use stafr::{Fonts, LineCache, Role as TextRole};
 
-use crate::block::{BlockId, Cut, Kind, Size, Tree};
+use crate::block::{BlockId, Cut, Ink, Kind, Size, Tree};
 use crate::form::Level;
-use crate::layout::pass::{ICON, PAD, text_style};
-use crate::layout::text::{ellipsize, ellipsize_folder, ellipsize_middle};
+use crate::layout::pass::{CODE_PAD, ICON, PAD, ink_style, text_style};
+use crate::layout::text::{Piece, ellipsize, ellipsize_folder, ellipsize_middle};
 use crate::layout::{Layout, LpRect, Placed as LayoutPlaced};
+use crate::picked::{Letters, Marked, Words, bytes_of, end_of};
 use crate::spatial::Geom;
 
 mod control;
+
+/// The thumb of a list ([`crate::BlockRef::thumb`]): the room between it and the list's end edge, how wide it is, its
+/// corners and its least height (logical px), and how strong it is, as an alpha of the text's colour.
+const THUMB: (f32, f32, f32, f32) = (3.0, 4.0, 2.0, 24.0);
+const THUMB_ALPHA: u8 = 51;
+/// 45 % of the text's colour is 3:1 or more against the background.
+const THUMB_ALPHA_HC: u8 = 115;
 
 /// One placing walk: it fills the layout's places and gives the items.
 pub(crate) struct Emit<'a> {
@@ -57,6 +65,8 @@ pub(crate) struct Emit<'a> {
     /// The caret this walk drew for the focused field.
     pub caret: Option<(BlockId, Rect)>,
     pub selected: &'a std::collections::HashMap<BlockId, bool>,
+    /// What is selected in each text that has some of the selection of its list's words.
+    pub words: &'a std::collections::HashMap<BlockId, Marked>,
     /// The block under the pointer that a click runs something on.
     pub hover: Option<BlockId>,
     /// The block whose menu is open.
@@ -104,7 +114,7 @@ impl Emit<'_> {
             return Ok(());
         };
         let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
-        let (content, lines) = (en.content.clone(), en.lines.clone());
+        let (content, lines, pieces) = (en.content.clone(), en.lines.clone(), en.pieces.clone());
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -131,7 +141,11 @@ impl Emit<'_> {
             _ => {}
         }
         if !px.intersect(&clip).is_empty() {
-            let shown = (content.as_deref().unwrap_or(""), lines.as_slice());
+            let shown = (
+                content.as_deref().unwrap_or(""),
+                lines.as_slice(),
+                pieces.as_slice(),
+            );
             self.items(b2, b, px, clip, shown)?;
         }
         let inner = match kind {
@@ -163,8 +177,39 @@ impl Emit<'_> {
             }
             self.cover(b, k);
         }
+        if tree.get(b).is_some_and(|n| n.mods.thumb) {
+            self.thumb(b, rect, clip);
+        }
         self.into = outer;
         Ok(())
+    }
+
+    /// The thumb of list B at RECT, over its rows; none while all of them are in view.
+    fn thumb(&mut self, b: BlockId, rect: LpRect, clip: Rect) {
+        let (Some(n), Some((over, all))) = (self.tree.get(b), self.lay.bars.get(&b).copied())
+        else {
+            return;
+        };
+        let room = rect.h.0;
+        if all <= room + 0.5 || room <= 0.0 {
+            return;
+        }
+        let (side, wide, round, least) = THUMB;
+        let high = (room * room / all).max(least).min(room);
+        let y = rect.y.0 + (room - high) * (over / (all - room)).clamp(0.0, 1.0);
+        let at = LpRect::new(Lp(rect.right().0 - side - wide), Lp(y), Lp(wide), Lp(high));
+        let mut ink = self.theme.colour(Token::Fg);
+        ink.a = if self.theme.current_rings() {
+            THUMB_ALPHA_HC
+        } else {
+            THUMB_ALPHA
+        };
+        self.push(Prim::Quad {
+            id: n.key.item(230),
+            rect: at.to_px(self.scale).intersect(&clip),
+            radius: Lp(round).to_px_f32(self.scale),
+            fill: ink.to_argb(),
+        });
     }
 
     /// The holders between K and B (a `when`, an `each`, an item whose blocks B laid out as its own) cover K's place:
@@ -228,14 +273,14 @@ impl Emit<'_> {
     }
 
     /// Block B's items at R (device px), inside CLIP; TEXT is what it shows, and LINES that text as the layout broke it,
-    /// when it wraps.
+    /// when it wraps; PIECES is the same for a text of several looks.
     fn items(
         &mut self,
         b2: &saman::Blocking,
         b: BlockId,
         r: Rect,
         clip: Rect,
-        (text, lines): (&str, &[String]),
+        (text, lines, pieces): (&str, &[String], &[Vec<Piece>]),
     ) -> villa::Result<()> {
         let tree = self.tree;
         let Some(n) = tree.get(b) else {
@@ -578,6 +623,21 @@ impl Emit<'_> {
                         argb: t.colour(own_ring).to_argb(),
                     });
                 }
+            }
+            Kind::Text { .. } if n.mods.rich.is_some() => {
+                let looks = |look| {
+                    let (role, colour) = ink_style(n.mods.style, look);
+                    let own = n.mods.colour.filter(|_| look == Ink::Plain);
+                    (role, ink(own.unwrap_or(colour)))
+                };
+                let line = n.mods.line_high.map(|l| l.to_px(s).0);
+                let words = n.mods.part.map(|_| {
+                    let runs = n.mods.rich.as_deref().unwrap_or_default().iter();
+                    let words: String = runs.map(|(_, words)| words.as_str()).collect();
+                    (b, words)
+                });
+                let lines = (pieces, line);
+                self.rich(b2, name, Placed { r, clip }, lines, looks, words)?;
             }
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
@@ -980,9 +1040,139 @@ impl Emit<'_> {
         }))
     }
 
+    /// The LINES of a text of several looks as the items of block NAME, each piece in what LOOKS gives for its look. Code
+    /// has a surface of its own under it. HIGH: how high a line is, when its letters do not say it. WORDS: the block and its
+    /// whole text, when it can be selected: where its letters are is noted, and what is selected has the selection's surface.
+    fn rich(
+        &mut self,
+        b: &saman::Blocking,
+        name: crate::block::BlockName,
+        Placed { r, clip }: Placed,
+        (lines, high): (&[Vec<Piece>], Option<i32>),
+        looks: impl Fn(Ink) -> (TextRole, Token),
+        words: Option<(BlockId, String)>,
+    ) -> villa::Result<()> {
+        let (t, s) = (self.theme, self.scale);
+        let own = self.fonts.metrics(b, looks(Ink::Plain).0, s).line_height.0;
+        let line = high.unwrap_or(own);
+        let pad = Lp(CODE_PAD).to_px(s).0;
+        let marked = words.as_ref().and_then(|w| self.words.get(&w.0)).copied();
+        let mut letters: Vec<Letters> = Vec::new();
+        for (row, pieces) in (0u64..).zip(lines) {
+            let y = r.y + i32::try_from(row).unwrap_or(i32::MAX / line.max(1)) * line;
+            let mut mark = None;
+            if let Some((_, words)) = &words {
+                // (a line of no letters starts after the one before it)
+                let end = letters.last().map_or(0, |(first, edges)| {
+                    edges.last().map_or(*first, |e| e.1).max(*first) + 1
+                });
+                let first = pieces.first().map_or(end, |p| p.at);
+                let near = y + 2 * line > clip.y && y < clip.y + clip.h + line;
+                let edges = if near {
+                    self.letters(b, pieces, words, &looks)
+                } else {
+                    // out of view only its end is known
+                    let end = pieces.last().map(|p| (p.x + p.w, end_of(p, words)));
+                    end.into_iter().collect()
+                };
+                mark = marked.and_then(|m| marked_in((first, &edges), m));
+                let eff = s.effective();
+                let edges = edges.into_iter().map(|(x, at)| (x / eff, at)).collect();
+                letters.push((first, edges));
+            }
+            if y + line <= clip.y || y >= clip.y + clip.h {
+                continue;
+            }
+            for (i, piece) in (0u64..).zip(pieces) {
+                if piece.ink == Ink::Code {
+                    let x = r.x + piece.x.round() as i32;
+                    let wide = piece.w.ceil() as i32;
+                    let m = self.fonts.metrics(b, TextRole::SmallCode, s);
+                    let high = m.ascent.0 + m.descent.0 + Lp(2.0).to_px(s).0;
+                    self.push(Prim::Quad {
+                        id: crate::view::piece_id(name, row, i, 1),
+                        rect: Rect::new(Px(x), Px(y + (line - high) / 2), Px(wide), Px(high)),
+                        radius: t.metric(Token::RChip).to_px_f32(s),
+                        fill: t.colour(Token::Control).to_argb(),
+                    });
+                }
+            }
+            if let (Some((from, to, on)), Some((_, _, has))) = (mark, marked) {
+                let (from, to) = (from.floor() as i32, to.ceil() as i32);
+                // it goes on in the next line: a part of a blank after the letters says so
+                let more = if on { Lp(4.0).to_px(s).0 } else { 0 };
+                let colour = if has { Token::Sel } else { Token::SelQuiet };
+                self.push(Prim::Quad {
+                    id: crate::view::piece_id(name, row, 0xff, 2),
+                    rect: Rect::new(Px(r.x + from), Px(y), Px(to - from + more), Px(line)),
+                    radius: Lp(2.0).to_px_f32(s),
+                    fill: t.colour(colour).to_argb(),
+                });
+            }
+            for (i, piece) in (0u64..).zip(pieces) {
+                let x = r.x + piece.x.round() as i32;
+                let wide = piece.w.ceil() as i32;
+                let at = Rect::new(Px(x), Px(y), Px(wide), Px(line));
+                let inset = if piece.ink == Ink::Code { pad } else { 0 };
+                // the edge of the last letter is not cut where its width was rounded
+                let r = Rect {
+                    w: at.w + hairline(s) as i32,
+                    ..at
+                };
+                self.text(
+                    b,
+                    crate::view::piece_id(name, row, i, 0),
+                    looks(piece.ink),
+                    &piece.text,
+                    Placed { r, clip },
+                    inset,
+                )?;
+            }
+        }
+        if let Some((block, _)) = words {
+            let line = line as f32 / s.effective();
+            let lines = letters;
+            self.lay.words.insert(block, Words { line, lines });
+        }
+        Ok(())
+    }
+
+    /// Where the letters of the line PIECES of the text WORDS start (device px), each with its byte, and the end of the last
+    /// one.
+    fn letters(
+        &mut self,
+        b: &saman::Blocking,
+        pieces: &[Piece],
+        words: &str,
+        looks: &impl Fn(Ink) -> (TextRole, Token),
+    ) -> Vec<(f32, usize)> {
+        let s = self.scale;
+        let pad = Lp(CODE_PAD).to_px(s).0;
+        let mut out: Vec<(f32, usize)> = Vec::new();
+        let mut end = None;
+        for piece in pieces {
+            let inset = if piece.ink == Ink::Code { pad } else { 0 };
+            let left = piece.x.round() + inset as f32;
+            let (role, _) = looks(piece.ink);
+            let run = self.cache.get(b, self.fonts, role, &piece.text, None, s);
+            let bytes = bytes_of(piece, words);
+            for g in &run.glyphs {
+                let at = bytes.binary_search_by_key(&(g.cluster as usize), |x| x.0);
+                if let Ok(at) = at
+                    && out.last().is_none_or(|e| e.1 < bytes[at].1)
+                {
+                    out.push((left + g.x as f32, bytes[at].1));
+                }
+            }
+            end = Some((left + run.width() as f32, end_of(piece, words)));
+        }
+        out.extend(end);
+        out
+    }
+
     /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent
     /// and descent, clipped to R inside CLIP. Its glyphs go into the atlases.
-    fn text(
+    pub(crate) fn text(
         &mut self,
         b: &saman::Blocking,
         id: u64,
@@ -1162,6 +1352,25 @@ impl Emit<'_> {
         let part = self.theme.colour(Token::Stale).to_argb() >> 24;
         weaker(ink, part)
     }
+}
+
+/// The part of a line of letters that is selected from byte FROM to byte TO: from where to where, and whether the selection
+/// goes on after the line. FIRST is the byte that the line starts with, EDGES where its letters are.
+fn marked_in(
+    (first, edges): (usize, &[(f32, usize)]),
+    (from, to, _): Marked,
+) -> Option<(f32, f32, bool)> {
+    let last = edges.last().map_or(first, |e| e.1);
+    if from > last || to <= first {
+        return None;
+    }
+    let on = to > last;
+    let x = |at: usize| {
+        let edge = edges.iter().find(|e| e.1 >= at).or(edges.last());
+        edge.map_or(0.0, |e| e.0)
+    };
+    let (a, z) = (x(from), x(to));
+    (on || a < z).then_some((a, z, on))
 }
 
 /// The part PART of 255 of the premultiplied colour ARGB: each channel takes it, the alpha too.

@@ -149,7 +149,10 @@ the open. The parts below the hub read the list through the port `stjorn::host::
     (its file and its birth time) with the one of that time, so another repository in the folder is identified again.
     Identify runs five git processes, one of them a walk of the history. An answer that git had no part in (`git_error`)
     is not kept.
-  - `agents/hook-session` has the search open the project of the session's folder, as an unanswered
+  - `agents/hook-call` is the hook's mark of which agent makes a drgnx call, kept in memory until the call takes it
+  ([agent-tools.md](agent-tools.md), "Which agent makes a call").
+- `agents/id-check` is a read: the faults of the records of outside agents, for `drgnx agents hook stats`.
+- `agents/hook-session` has the search open the project of the session's folder, as an unanswered
     `Index::can_answer` does.
   A ratatoskr test counts the git processes of a whole `pre-edit` call: none.
 - **A hold of a project whose opening never began** (the user's deny file is broken when the hub starts, and the sessions
@@ -2859,7 +2862,7 @@ size, mtime and the offset read to) and an FTS5 table `turn` of each entry's tex
   `agents/history/status` answers `{on, sessions, drift}`: `drift` lists, per CLI, the files whose share of lines of a type
   minni has never heard of (`Reader::unknown`; the types skipped on purpose are `minni::known_skipped`) is 20% or more over at
   least 10 lines (the `session` table's `lines` and `unknown` columns); the doctor's `past-sessions` check shows it. An
-  index made before those columns is dropped and read again (it is a cache). `agents/history/search` answers the hits (title matches first, then FTS, 50 at most); `rescan` scans now.
+  index made before those columns is dropped and read again (it is a cache). `agents/history/search` answers the hits (title matches first, then FTS, 50 at most; with an empty query every session, the newest first; not one that a session of drgnx has as its own conversation and that does not run now, as that one is in `agents/conversation/list`); `rescan` scans now. `agents/talk/open` with the session `claude:ID` or `codex:ID` reads one as a conversation ([agents-panel.md](agents-panel.md)).
 - **Resume**: `agents/history/resume {provider, id, route}` checks the file (`checked_file`: a regular file, its true
   name under the root), records a `Grant` for the new session id and starts the session on the provider's profile with
   `Attach::Resume(ID)`. The sandbox (`resume_grant`) then puts the file where the CLI looks under the jail's empty
@@ -4481,9 +4484,10 @@ steps draw as their own groups only while the run is open: `look.rows` for its f
   `b:I:N` rows), `Explored {reads, searches, secs, steps}`, `Finding {conclusion, text, sources}`, `Edit {path, plus,
   minus, hunks}`, `Step` (any other tool call: a shell command, a fetch), `Subagent {call_id, title, blocks}`, `Notice`
   (a notice, an error or a compaction), and, after them, `Ask`, `Live` and `Queued`.
-- **Explored.** Consecutive `read` and `search` tool calls fold into one block. Any other block, or a turn's end,
-  breaks the run; thoughts, usage and plan entries break nothing. `secs` is the run's steps' seconds (from their
-  timeline steps), summed, then rounded.
+- **Explored.** Consecutive `read` and `search` tool calls fold into one block. Any other block, a turn's end, or a
+  step on a private file breaks the run; thoughts, usage and plan entries break nothing. `secs` is the run's steps'
+  seconds, summed: from their timeline steps, else from the entry's own `secs`, which the session writes when the step
+  closes (it is in the saved conversation too).
 - **Findings.** A `work op=decide` or `work op=note` call of the drgnx MCP server (any provider's spelling,
   `work::conclusions::mcp_tool_of`) is a `Finding`: `decision` with "subject: reason", or `finding` with its text, and
   the sources its call named.
@@ -7135,7 +7139,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, committing, diverged, ended),
   changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is in
   `laekr::overlay`; `laekr::overlay::serve` answers the tools `change` and `tx` (through `verk::Hub::workbench`) and the
-  user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
+  user's methods alike, but for one rule that holds for an agent only (`serve::without_paths`): its `tx check` and
+  `tx discard` with no `paths` are refused while the overlay holds a file, since the hub cannot know which agent of the
+  session made a change. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
   reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
   are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
   such an overlay `open` again. No timer ends an overlay. A change with `commit: true` (`serve`, `write_made`) is the

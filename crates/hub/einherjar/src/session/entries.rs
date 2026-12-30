@@ -181,6 +181,19 @@ impl State {
     /// Close the step running (if any) at END, carrying USE.
     pub(super) fn step_close(&mut self, end: f64, turn_use: Option<TurnUse>) {
         if let Some(open) = self.cur.take() {
+            // the entry says how long its step took, also in the saved conversation
+            if let Some(i) = open
+                .tool_id
+                .as_deref()
+                .and_then(|id| self.tools.get(id).copied())
+                && let Some(e) = self.entries.get_mut(i)
+            {
+                let before = e.rest.get("secs").and_then(Value::as_f64).unwrap_or(0.0);
+                let secs = before + (end - open.start).max(0.0);
+                e.rest
+                    .insert("secs".into(), json!((secs * 10.0).round() / 10.0));
+                self.touch(i);
+            }
             let context = (turn_use.is_some() || open.class == StepClass::JobWait)
                 .then(|| self.usage.as_ref().and_then(|u| u.used))
                 .flatten()

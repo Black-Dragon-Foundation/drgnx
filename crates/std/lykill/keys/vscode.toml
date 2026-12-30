@@ -547,6 +547,10 @@ command = "agent.focus"
 keys = "ctrl+l"
 
 [[bind]]
+command = "agent.new"
+keys = "ctrl+shift+a"
+
+[[bind]]
 command = "agent.stop"
 keys = "ctrl+shift+backspace"
 when = "agents"

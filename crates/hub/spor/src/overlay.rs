@@ -138,7 +138,7 @@ impl fmt::Display for Refused {
             }
             ("empty" | "ended", _) => "the overlay holds no change: make it with `change`",
             ("diverged", "checked" | "commit-started") => {
-                "the disk changed under a file of the overlay: `tx check` names it and the next step"
+                "the disk changed under a file of the overlay: `tx check` with `paths` of your own files names it and the next step"
             }
             _ => "the overlay changed while this call ran: call it again",
         })

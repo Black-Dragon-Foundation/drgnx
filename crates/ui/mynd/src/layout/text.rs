@@ -1,8 +1,11 @@
-//! Text cut to a width: whole grapheme clusters, then the ellipsis. The widths are `stafr`'s fractional advances.
+//! Text cut to a width: whole grapheme clusters, then the ellipsis. The widths are `stafr`'s fractional advances. And text
+//! in lines: of one look ([`wrap_lines`]) or of several ([`wrap_runs`]).
 
 use kvardi::Scale;
 use stafr::{Fonts, Role};
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::block::Ink;
 
 /// The ellipsis a cut text ends with.
 pub const ELLIPSIS: &str = "\u{2026}";
@@ -153,6 +156,149 @@ pub fn wrap_lines(
         lines.push(rest.to_owned());
     }
     lines
+}
+
+/// Words of one look in a line of a text of several: where they start and how wide they are, device px. Code has its room
+/// at each side in its width.
+#[derive(Clone, Debug)]
+pub(crate) struct Piece {
+    pub x: f32,
+    pub w: f32,
+    pub ink: Ink,
+    pub text: String,
+    /// The byte of the whole text at which it starts.
+    pub at: usize,
+}
+
+/// How wide words of a look are.
+type Wide<'a> = &'a dyn Fn(Ink, &str) -> f32;
+
+/// LINE with TEXT, which starts at byte AT of the whole, after it.
+fn with(line: &[Piece], ink: Ink, (text, at): (&str, usize), wide: Wide) -> Vec<Piece> {
+    let mut out = line.to_vec();
+    match out.last_mut() {
+        Some(p) if p.ink == ink => {
+            p.text.push_str(text);
+            p.w = wide(ink, &p.text);
+        }
+        _ => out.push(Piece {
+            x: width(line),
+            w: wide(ink, text),
+            ink,
+            text: text.to_owned(),
+            at,
+        }),
+    }
+    out
+}
+
+fn width(line: &[Piece]) -> f32 {
+    line.last().map_or(0.0, |p| p.x + p.w)
+}
+
+/// What is between two blanks in a text of several looks: its parts, and the look of each blank before it, each with the
+/// byte of the whole text at which it starts.
+#[derive(Default)]
+struct Word<'a> {
+    parts: Vec<(Ink, &'a str, usize)>,
+    blanks: Vec<(Ink, usize)>,
+}
+
+/// The words of RUNS in their lines: a newline ends one.
+fn words_of(runs: &[(Ink, String)]) -> Vec<Vec<Word<'_>>> {
+    let mut lines = Vec::new();
+    let mut line = Vec::new();
+    let mut word = Word::default();
+    let mut before = 0;
+    for (ink, text) in runs {
+        let mut from = 0;
+        for (i, c) in text.char_indices().filter(|(_, c)| c.is_whitespace()) {
+            if from < i {
+                word.parts.push((*ink, &text[from..i], before + from));
+            }
+            from = i + c.len_utf8();
+            if !word.parts.is_empty() {
+                line.push(std::mem::take(&mut word));
+            }
+            if c == '\n' {
+                word.blanks.clear();
+                lines.push(std::mem::take(&mut line));
+            } else {
+                word.blanks.push((*ink, before + i));
+            }
+        }
+        if from < text.len() {
+            word.parts.push((*ink, &text[from..], before + from));
+        }
+        before += text.len();
+    }
+    if !word.parts.is_empty() {
+        line.push(word);
+    }
+    lines.push(line);
+    lines
+}
+
+/// RUNS in lines no wider than ROOM device px, broken at blanks, each look in its ROLE; PAD is the room at each side of
+/// code. A word wider than ROOM goes on in the next line, as in [`wrap_lines`]. The blanks at the start of a line of RUNS
+/// stay (code has its indent), and those where it is broken go.
+pub(crate) fn wrap_runs(
+    b: &saman::Blocking,
+    (fonts, scale): (&Fonts, &Scale),
+    role: impl Fn(Ink) -> Role,
+    runs: &[(Ink, String)],
+    (room, pad): (f32, f32),
+) -> Vec<Vec<Piece>> {
+    let wide = |ink: Ink, text: &str| {
+        let sides = if ink == Ink::Code { 2.0 * pad } else { 0.0 };
+        stafr::advance(b, fonts, role(ink), text, None, scale) + sides
+    };
+    let mut out = Vec::new();
+    for words in words_of(runs) {
+        let mut line: Vec<Piece> = Vec::new();
+        for word in words {
+            let mut next = line.clone();
+            for (ink, at) in &word.blanks {
+                next = with(&next, *ink, (" ", *at), &wide);
+            }
+            for (ink, text, at) in &word.parts {
+                next = with(&next, *ink, (text, *at), &wide);
+            }
+            if width(&next) <= room {
+                line = next;
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            for (ink, text, from) in &word.parts {
+                let mut rest = *text;
+                loop {
+                    let from = from + text.len() - rest.len();
+                    let fits = |t: &str| width(&with(&line, *ink, (t, from), &wide)) <= room;
+                    let at = if fits(rest) {
+                        rest.len()
+                    } else {
+                        match part(rest, &fits) {
+                            // not one letter has room, also in a line of its own
+                            0 if line.is_empty() => rest.len(),
+                            at => at,
+                        }
+                    };
+                    if at > 0 {
+                        line = with(&line, *ink, (&rest[..at], from), &wide);
+                    }
+                    rest = &rest[at..];
+                    if rest.is_empty() {
+                        break;
+                    }
+                    out.push(std::mem::take(&mut line));
+                }
+            }
+        }
+        out.push(line);
+    }
+    out
 }
 
 /// Where WORD, which does not fit, is broken; 0 when not one cluster of it FITS.

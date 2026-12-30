@@ -383,7 +383,7 @@ impl App {
         let ids: Vec<&str> = of.iter().map(|r| r.id).collect();
         let mut rows: Vec<(Row, Does)> = Vec::new();
         for r in of {
-            let key = r.key.map_or_else(|| self.chord_of(r.id), str::to_owned);
+            let key = r.key.unwrap_or_else(|| self.chord_of(r.id));
             let row = Row {
                 over: if rows.is_empty() {
                     Over::Title(name.clone(), tile.clone())

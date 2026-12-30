@@ -688,6 +688,7 @@ pub fn display(sizes: &Sizes) -> villa::Result<Vec<Line>> {
         width: Lp(640.0),
         cell: Lp(8.0),
         last_empty: false,
+        words: None,
     };
     let before = heap()?;
     let mut map = DisplayMap::new(&buf, &view, cfg)?;

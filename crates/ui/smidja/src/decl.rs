@@ -2,7 +2,19 @@
 //!
 //! Kinds, places and their homes are data the hub and Lisp declare; the crate names none of them.
 
-use crate::model::{Draft, Ref, Version};
+use crate::model::{Draft, Version};
+
+/// What a view keeps for the next start, or why it keeps nothing. Each declaration of a view has one, with no default.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Keeps {
+    State(KeptKind),
+    /// Why the user loses nothing.
+    Nothing(&'static str),
+}
+
+/// The name of a kind of place in a view. The app has the names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeptKind(pub &'static str);
 
 /// One declaration. Declaring the same thing again changes nothing; a changed one replaces the old in its place.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -17,6 +29,7 @@ pub enum Decl {
         place: Option<String>,
         selects: Option<String>,
         view: Option<String>,
+        keeps: Keeps,
     },
     /// A left place; `foot` places sit at the rail's foot, after the others.
     Place {
@@ -26,6 +39,7 @@ pub enum Decl {
         sections: Vec<String>,
         home: Option<String>,
         foot: bool,
+        keeps: Keeps,
     },
     SelectionKind {
         kind: String,
@@ -48,6 +62,7 @@ pub struct PanelDecl {
     pub icon: String,
     pub inspector: bool,
     pub urgent: bool,
+    pub keeps: Keeps,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +73,7 @@ pub struct PageKind {
     pub place: Option<String>,
     pub selects: Option<String>,
     pub view: Option<String>,
+    pub keeps: Keeps,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -68,6 +84,7 @@ pub struct Place {
     pub sections: Vec<String>,
     pub home: Option<String>,
     pub foot: bool,
+    pub keeps: Keeps,
 }
 
 /// The declared kinds, in declaration order.
@@ -241,26 +258,18 @@ impl Draft {
                 place,
                 selects,
                 view,
+                keeps,
             } => {
                 let p = PageKind {
-                    kind: kind.clone(),
+                    kind,
                     title,
                     icon,
                     place,
                     selects,
                     view,
+                    keeps,
                 };
-                let changed = upsert(&mut self.kinds.pages, p, |a, b| a.kind == b.kind);
-                // a restored tab of this kind fills now (§4.9, cold hub)
-                for t in self.tabs.values_mut() {
-                    if matches!(&t.r, Ref::Page { page_kind, .. } if *page_kind == kind)
-                        && (t.placeholder || t.unavailable)
-                    {
-                        t.placeholder = false;
-                        t.unavailable = false;
-                    }
-                }
-                changed
+                upsert(&mut self.kinds.pages, p, |a, b| a.kind == b.kind)
             }
             Decl::Place {
                 place,
@@ -269,6 +278,7 @@ impl Draft {
                 sections,
                 home,
                 foot,
+                keeps,
             } => {
                 let p = Place {
                     place,
@@ -277,6 +287,7 @@ impl Draft {
                     sections,
                     home,
                     foot,
+                    keeps,
                 };
                 upsert(&mut self.kinds.places, p, |a, b| a.place == b.place)
             }

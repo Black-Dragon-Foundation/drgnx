@@ -136,9 +136,9 @@ pub struct Models {
     made: Option<Vec<(String, String)>>,
     /// What the user chose since the last [`App::run_palette`].
     chosen: Vec<Does>,
-    /// The commands that ran from the card since the editor started, the newest first.
+    /// The commands that ran from the card, the newest first: the last ones of the run before too ([`Models::set_ran`]).
     ran: Vec<String>,
-    /// The files that a window showed since then, the newest first, and the one that each window shows.
+    /// The files that a window showed since the editor started, the newest first, and the one that each window shows.
     recent: Vec<PathBuf>,
     shows: BTreeMap<u64, PathBuf>,
     /// The rows looked at to fill the card (a test counts the work, not the time).
@@ -326,6 +326,16 @@ impl Models {
         self.ran.insert(0, command.to_owned());
     }
 
+    /// The last N commands that ran, the newest first.
+    pub(crate) fn last_ran(&self, n: usize) -> Vec<String> {
+        self.ran.iter().take(n).cloned().collect()
+    }
+
+    /// COMMANDS ran before, the newest first, and none else.
+    pub(crate) fn set_ran(&mut self, commands: Vec<String>) {
+        self.ran = commands;
+    }
+
     /// Window OS shows FILE now.
     pub(crate) fn window_shows(&mut self, os: u64, file: Option<PathBuf>) {
         let Some(file) = file else {
@@ -389,6 +399,7 @@ impl App {
         if let Some(was) = self.palette.at.filter(|was| *was != os) {
             self.palette_close(was);
         }
+        self.end_mention();
         let open = self.palette.at == Some(os);
         // another list in an open card is about the same thing
         if !open {
@@ -448,6 +459,7 @@ impl App {
         self.docs.close_palette(&mut self.engine, os);
         self.docs.documents().forget_selection(NAME);
         self.palette.at = None;
+        self.end_mention();
         self.quick.new_card();
         self.sync_chrome();
         self.all_dirty()
@@ -799,23 +811,29 @@ impl App {
             let Some(os) = self.palette.at else {
                 continue;
             };
+            let mention = self.end_mention();
             let closed = self.palette_close(os);
             let ran = match does {
                 Does::Command(id) => {
                     self.palette.ran(&id);
+                    self.mark_places(false);
                     self.palette_run(b, os, &id)
                 }
                 Does::On(id) => {
                     self.palette.ran(id);
+                    self.mark_places(false);
                     match self.palette.here.clone() {
                         Some(on) => self.run_here(b, os, id, &on),
                         None => Changed::Nothing,
                     }
                 }
-                Does::File(path) => {
-                    let path = path_text::encode(&path);
-                    self.run_id(b, os, "file.open", json!({ "path": path }))
-                }
+                Does::File(path) => match mention {
+                    Some(mention) => self.mention_file(mention, &path),
+                    None => {
+                        let path = path_text::encode(&path);
+                        self.run_id(b, os, "file.open", json!({ "path": path }))
+                    }
+                },
                 Does::Line(line) => self.run_id(b, os, "view.goto-line", json!({ "line": line })),
                 Does::Kept(id) => self.compare_kept(os, &id),
                 Does::Page(_) | Does::Nothing => Changed::Nothing,

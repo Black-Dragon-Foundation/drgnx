@@ -8,7 +8,7 @@
 use runstav::methods::agents::{Entry, EntryType};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+use std::io::{BufRead as _, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -36,6 +36,30 @@ pub struct Store {
     dir: PathBuf,
     /// One write of a file at a time: the hub's own, shared by every [`Store`] of it.
     writes: Arc<saman::Serial>,
+}
+
+/// Which file a conversation was read from, and how it was then: another one says that there is more to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    inode: u64,
+    len: u64,
+    written: (i64, i64),
+}
+
+impl Stamp {
+    /// What the file at PATH is now; none when there is no file.
+    pub fn of(b: &saman::Blocking, path: &std::path::Path) -> std::io::Result<Option<Stamp>> {
+        use std::os::unix::fs::MetadataExt as _;
+        match eitri::fs::metadata(b, path) {
+            Ok(m) => Ok(Some(Stamp {
+                inode: m.ino(),
+                len: m.len(),
+                written: (m.mtime(), m.mtime_nsec()),
+            })),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
 }
 
 impl Store {
@@ -211,11 +235,30 @@ impl Store {
 
     /// [`Store::try_load`] that says a session with no file (none) apart from one whose file holds no entry.
     pub fn try_read(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<Vec<Entry>>> {
-        let Some(text) = self.text(b, sid)? else {
-            return Ok(None);
+        self.try_read_as(b, sid, |e| e)
+    }
+
+    /// [`Store::try_read`] of each entry as KEEP makes it. The file is read line by line, so what KEEP leaves out is
+    /// never held together.
+    pub fn try_read_as(
+        &self,
+        b: &saman::Blocking,
+        sid: &str,
+        keep: impl Fn(Entry) -> Entry,
+    ) -> std::io::Result<Option<Vec<Entry>>> {
+        let file = match eitri::fs::open(b, self.file(sid, "jsonl")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e),
         };
+        let mut by: BTreeMap<u64, Entry> = BTreeMap::new();
+        for line in std::io::BufReader::new(file).lines() {
+            if let Some((n, e)) = read_line(&line?) {
+                by.insert(n, keep(e));
+            }
+        }
         let mut out: Vec<Entry> = Vec::new();
-        for (n, e) in newest(&text) {
+        for (n, e) in by {
             // a number far past the end is no torn line: the file says something else than was written
             let gap = usize::try_from(n).unwrap_or(usize::MAX);
             while out.len() < gap && gap - out.len() <= LOST_MOST {
@@ -227,6 +270,11 @@ impl Store {
             out.push(e);
         }
         Ok(Some(out))
+    }
+
+    /// What SID's file is now; none for a session with no file.
+    pub fn stamp(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<Stamp>> {
+        Stamp::of(b, &self.file(sid, "jsonl"))
     }
 
     fn text(&self, b: &saman::Blocking, sid: &str) -> std::io::Result<Option<String>> {

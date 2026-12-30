@@ -19,6 +19,17 @@ const SCHEMA: i64 = 1;
 /// The most roots the list keeps.
 pub const MAX_RECENT: usize = 50;
 
+/// PATH in full, with no link in it.
+pub(crate) fn canonical(b: &saman::Blocking, path: &Path) -> villa::Result<PathBuf> {
+    eitri::fs::canonicalize(b, path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            villa::Error::not_found(format!("There is no file or folder {}.", path.display()))
+        } else {
+            villa::Error::from(e)
+        }
+    })
+}
+
 /// A project: a folder, and the file the user asked for, when it was a file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Project {
@@ -30,13 +41,7 @@ impl Project {
     /// The project of PATH: a folder is its own root; a file's root is the nearest folder above it with a `.git`, else the
     /// file's folder. Both are canonical (no link in them).
     pub fn open(b: &saman::Blocking, path: &Path) -> villa::Result<Project> {
-        let canon = eitri::fs::canonicalize(b, path).map_err(|e| {
-            if e.kind() == std::io::ErrorKind::NotFound {
-                villa::Error::not_found(format!("There is no file or folder {}.", path.display()))
-            } else {
-                villa::Error::from(e)
-            }
-        })?;
+        let canon = canonical(b, path)?;
         if eitri::fs::is_dir(b, &canon) {
             return Ok(Project {
                 root: canon,

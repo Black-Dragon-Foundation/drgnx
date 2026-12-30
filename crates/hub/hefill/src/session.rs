@@ -10,6 +10,7 @@
 //! (a `pidfd`) and sends [`SessionEvent::ProcessEnded`]; at the hub's start, [`restore`] reads the rows and asks the
 //! process table once.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -75,9 +76,38 @@ pub enum SessionState {
         bridge: bool,
         hooks: Vec<String>,
         worktree: Option<PathBuf>,
+        /// The id of the main agent's record in work.db (a pointer: the record is the truth).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
+        /// The helpers that a mark named, by the agent CLI's `agent_id`.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        agents: BTreeMap<String, SubAgent>,
+        /// The `agent_type` of the session's own `SessionStart`, when it said one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        main_type: Option<String>,
+        /// A mark of a call of this session came.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        marked: bool,
     },
     /// The agent process is gone. A late event changes nothing.
     Gone { why: GoneWhy },
+}
+
+/// A helper of the session's agent.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SubAgent {
+    /// The id of its record in work.db, once the hub made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub state: AgentState,
+}
+
+/// Whether a helper works.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    #[default]
+    Working,
 }
 
 impl SessionState {
@@ -115,6 +145,15 @@ pub enum SessionEvent {
     HookEnd { id: String },
     /// The agent works in this worktree.
     Worktree(PathBuf),
+    /// The `agent_type` of the main agent's `SessionStart`.
+    MainType(String),
+    /// A mark of a call came; `agent` is the helper it names, none for the main agent. A mark sets it working.
+    Marked { agent: Option<String> },
+    /// The records of the main agent, and of the helper `agent_id` when given.
+    Ids {
+        main: String,
+        agent: Option<(String, String)>,
+    },
     /// The hub saw the process end.
     ProcessEnded,
     /// The hub started and found no process for the session.
@@ -124,15 +163,28 @@ pub enum SessionEvent {
 /// The state after EV: the pure table. STATE is none for a key with no row. A `Gone` session takes no event, so every
 /// event is idempotent after the end, and a process end or a restart ends a session from every state.
 pub fn step(state: Option<&SessionState>, ev: &SessionEvent) -> SessionState {
-    let (mut bridge, mut hooks, mut worktree) = match state {
-        Some(gone @ SessionState::Gone { .. }) => return gone.clone(),
-        Some(SessionState::Live {
-            bridge,
-            hooks,
-            worktree,
-        }) => (*bridge, hooks.clone(), worktree.clone()),
-        None => (false, Vec::new(), None),
-    };
+    let (mut bridge, mut hooks, mut worktree, mut id, mut agents, mut main_type, mut marked) =
+        match state {
+            Some(gone @ SessionState::Gone { .. }) => return gone.clone(),
+            Some(SessionState::Live {
+                bridge,
+                hooks,
+                worktree,
+                id,
+                agents,
+                main_type,
+                marked,
+            }) => (
+                *bridge,
+                hooks.clone(),
+                worktree.clone(),
+                id.clone(),
+                agents.clone(),
+                main_type.clone(),
+                *marked,
+            ),
+            None => (false, Vec::new(), None, None, BTreeMap::new(), None, false),
+        };
     match ev {
         SessionEvent::Bridge => bridge = true,
         SessionEvent::BridgeLost => bridge = false,
@@ -149,6 +201,19 @@ pub fn step(state: Option<&SessionState>, ev: &SessionEvent) -> SessionState {
         }
         SessionEvent::HookEnd { id } => hooks.retain(|h| h != id),
         SessionEvent::Worktree(path) => worktree = Some(path.clone()),
+        SessionEvent::MainType(t) => main_type = Some(t.clone()),
+        SessionEvent::Marked { agent } => {
+            marked = true;
+            if let Some(a) = agent {
+                agents.entry(a.clone()).or_default().state = AgentState::Working;
+            }
+        }
+        SessionEvent::Ids { main, agent } => {
+            id = Some(main.clone());
+            if let Some((a, of)) = agent {
+                agents.entry(a.clone()).or_default().id = Some(of.clone());
+            }
+        }
         SessionEvent::ProcessEnded => {
             return SessionState::Gone {
                 why: GoneWhy::ProcessEnded,
@@ -164,6 +229,10 @@ pub fn step(state: Option<&SessionState>, ev: &SessionEvent) -> SessionState {
         bridge,
         hooks,
         worktree,
+        id,
+        agents,
+        main_type,
+        marked,
     }
 }
 

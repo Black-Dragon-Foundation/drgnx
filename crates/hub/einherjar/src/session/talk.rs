@@ -1,7 +1,7 @@
 //! A session's conversation as the Agents panel reads it (docs/develop/agents-panel.md): its entries folded into blocks
 //! ([`Folder`]), a page at a time, from the running process or from the saved file. While a view holds a running
-//! session, its process keeps the fold and tells each change in the event `agent-talk`; nothing is kept for a session
-//! that no view holds, nor for a saved one.
+//! session, its process keeps the fold and tells each change in the event `agent-talk`; while a view holds a saved one,
+//! the hub keeps the fold of the file ([`SavedTalks`]). Nothing is kept for a session that no view holds.
 //!
 //! test-pattern: table (entries, and the blocks, pages and limits of their fold)
 
@@ -10,14 +10,18 @@ use super::blocks::{Block, Folder, Meta, StepRef};
 use crate::agents_list::{redact, row_option, transcripts};
 use crate::dispatch::Caller;
 use crate::host::Host;
+use crate::transcript::{Stamp, Store};
 use runstav::methods::agent_rows::{RowQueued, RowRequest};
 use runstav::methods::agent_talk::{
     AgentTalk, BlockBody, BlockParams, HolderParams, Inside, InsideDiff, InsideStep, OpenParams,
     PageParams, Talk, TalkBlock, TalkSource, TalkTail,
 };
-use runstav::methods::agents::Entry;
+use runstav::methods::agents::{Entry, EntryType};
+use runstav::methods::past::PastProvider;
 use runstav::wire::Error;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use stofn::errors::{internal, invalid_at as invalid};
 
 /// The blocks of an `open` that names no number, and of a view whose epoch is old.
@@ -32,6 +36,9 @@ const TEXT_MOST: usize = 64 * 1024;
 const DIFF_MOST: usize = 256 * 1024;
 /// The most steps and comparisons of one block's inside.
 const INSIDE_MOST: usize = 1000;
+/// The most file names of a run of reads, and the most bytes of one.
+const NAMES_MOST: usize = 3;
+const NAME_MOST: usize = 256;
 
 /// The fold of a running session that a view holds.
 pub(super) struct Live {
@@ -79,6 +86,36 @@ fn is_private(e: Option<&Entry>) -> bool {
         .unwrap_or(false)
 }
 
+/// How long the step of E took.
+fn secs_of(e: Option<&Entry>) -> u32 {
+    e.and_then(|e| e.rest.get("secs"))
+        .and_then(Value::as_f64)
+        .map_or(0, |s| s.round() as u32)
+}
+
+/// The names of the last files that STEPS read, the newest last.
+fn names_of(steps: &[StepRef], entries: &[Entry]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for e in steps.iter().rev().filter_map(|s| entries.get(s.entry)) {
+        if names.len() == NAMES_MOST {
+            break;
+        }
+        if word(Some(e), "kind") != "read" {
+            continue;
+        }
+        let path = e.rest.get("locations").and_then(|l| l.pointer("/0/path"));
+        let name = path
+            .and_then(Value::as_str)
+            .and_then(|p| p.rsplit('/').find(|n| !n.is_empty()))
+            .map(|n| cut_text(n, NAME_MOST).0);
+        if let Some(name) = name.filter(|n| !names.contains(n)) {
+            names.push(name);
+        }
+    }
+    names.reverse();
+    names
+}
+
 /// Block K of FOLDER as the wire says it.
 fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
     let body = match &folder.blocks[k] {
@@ -90,11 +127,13 @@ fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
             reads,
             searches,
             secs,
-            ..
+            steps,
         } => BlockBody::Explored {
             reads: *reads,
             searches: *searches,
-            secs: *secs,
+            secs: secs.round() as u32,
+            names: names_of(steps, entries),
+            status: word(steps.last().and_then(|s| entries.get(s.entry)), "status").to_owned(),
         },
         Block::Markdown { entry } => {
             let (text, more) = cut_text(word(entries.get(*entry), "text"), TEXT_MOST);
@@ -108,11 +147,16 @@ fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
         },
         Block::Edit {
             path, plus, minus, ..
-        } => BlockBody::Edit {
-            path: path.clone(),
-            plus: *plus,
-            minus: *minus,
-        },
+        } => {
+            let e = folder.starts().get(k).and_then(|&i| entries.get(i));
+            BlockBody::Edit {
+                path: path.clone(),
+                plus: *plus,
+                minus: *minus,
+                secs: secs_of(e),
+                status: word(e, "status").to_owned(),
+            }
+        }
         Block::Step { step, kind, title } => {
             let e = entries.get(step.entry);
             BlockBody::Step {
@@ -120,6 +164,7 @@ fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
                 tool: kind.clone(),
                 status: word(e, "status").to_owned(),
                 private: is_private(e),
+                secs: secs_of(e),
             }
         }
         Block::Answered { title, answer, by } => BlockBody::Answered {
@@ -350,6 +395,7 @@ impl Session {
             Talk {
                 source: TalkSource::Live,
                 epoch: live.epoch,
+                seq: live.seq,
                 blocks: page.blocks,
                 earlier: page.earlier,
                 later: page.later,
@@ -431,23 +477,155 @@ pub(super) fn ended(editors: &kall::editors::Editors, sid: &str) {
     }
 }
 
-/// The saved conversation of a session with no process, folded.
+/// A saved conversation, folded, with the file that it was read from. Its entries have only what a block or its inside
+/// still reads of them.
+pub(crate) struct Saved {
+    stamp: Stamp,
+    folder: Folder,
+    entries: Vec<Entry>,
+}
+
+impl Saved {
+    /// ENTRIES of a file that was STAMP when the read began, each as [`read_of`] leaves it.
+    fn of(stamp: Stamp, mut entries: Vec<Entry>) -> Saved {
+        let folder = Folder::of(&entries, &Meta::default());
+        for e in &mut entries {
+            // the fold has them
+            if e.kind == EntryType::User {
+                e.rest.remove("text");
+            }
+            e.rest.remove("rawInput");
+        }
+        entries.shrink_to_fit();
+        Saved {
+            stamp,
+            folder,
+            entries,
+        }
+    }
+}
+
+/// E without what no block shows: the output of a step (`agents/tool-output` reads that) and the text of a thought.
+fn read_of(mut e: Entry) -> Entry {
+    match e.kind {
+        EntryType::Tool => {
+            for key in ["rawOutput", "meta", "_meta"] {
+                e.rest.remove(key);
+            }
+            match e.rest.get_mut("content") {
+                Some(Value::Array(items)) => items.retain(|i| i["type"] == "diff"),
+                _ => {
+                    e.rest.remove("content");
+                }
+            }
+        }
+        EntryType::Thought => {
+            e.rest.remove("text");
+        }
+        _ => {}
+    }
+    e
+}
+
+/// The saved conversations that a view holds: a page, a block and a second view read the fold, not the whole file
+/// again. Each use looks whether the file is still the one that was read.
+#[derive(Default)]
+pub(crate) struct SavedTalks(Mutex<BTreeMap<String, Arc<Saved>>>);
+
+impl SavedTalks {
+    fn get(&self, sid: &str) -> Option<Arc<Saved>> {
+        saman::lock(&self.0).get(sid).cloned()
+    }
+
+    fn drop_one(&self, sid: &str) {
+        saman::lock(&self.0).remove(sid);
+    }
+
+    /// What no view of EDITORS holds goes.
+    pub(crate) fn keep_held(&self, editors: &kall::editors::Editors) {
+        saman::lock(&self.0).retain(|sid, _| !editors.holding(sid).is_empty());
+    }
+}
+
+/// The saved conversation of a session with no process.
 enum Stored {
     Gone,
     Unreadable(String),
-    Read(Folder, Vec<Entry>),
+    Read(Arc<Saved>),
+}
+
+/// SID's conversation in STORE: KEPT while it is what the file holds, else read now.
+fn read_saved(
+    b: &saman::Blocking,
+    store: &Store,
+    sid: &str,
+    kept: Option<Arc<Saved>>,
+) -> std::io::Result<Stored> {
+    // before the text: what is written while it is read makes the next look read it again
+    let Some(stamp) = store.stamp(b, sid)? else {
+        return Ok(Stored::Gone);
+    };
+    if let Some(kept) = kept.filter(|k| k.stamp == stamp) {
+        return Ok(Stored::Read(kept));
+    }
+    Ok(match store.try_read_as(b, sid, read_of)? {
+        None => Stored::Gone,
+        Some(entries) => Stored::Read(Arc::new(Saved::of(stamp, entries))),
+    })
+}
+
+/// The past session ID of the CLI P: KEPT while it is what the file holds, else read now.
+async fn read_past(
+    f: &dyn Host,
+    (p, id): (PastProvider, String),
+    kept: Option<Arc<Saved>>,
+) -> Result<Stored, Error> {
+    let (file, cwd) = crate::past::talk_file(f, p, id).await?;
+    let at = file.clone();
+    let stamp = crate::clock::blocking(move |b| Stamp::of(b, &at))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    let Some(stamp) = stamp else {
+        return Ok(Stored::Gone);
+    };
+    if let Some(kept) = kept.filter(|k| k.stamp == stamp) {
+        return Ok(Stored::Read(kept));
+    }
+    let entries = crate::past::talk_entries(f, p, file, cwd).await?;
+    let made = crate::clock::blocking(move |_| {
+        let entries = entries.into_iter().map(read_of).collect();
+        Saved::of(stamp, entries)
+    });
+    Ok(Stored::Read(Arc::new(made.await.map_err(internal)?)))
 }
 
 async fn stored(f: &dyn Host, sid: &str) -> Result<Stored, Error> {
-    let store = transcripts(f)?;
-    let sid = sid.to_owned();
-    crate::clock::blocking(move |b| match store.try_read(b, &sid) {
-        Ok(None) => Stored::Gone,
-        Ok(Some(entries)) => Stored::Read(Folder::of(&entries, &Meta::default()), entries),
-        Err(e) => Stored::Unreadable(e.to_string()),
-    })
-    .await
-    .map_err(internal)
+    let saved = &f.agent_hub().list.saved;
+    let kept = saved.get(sid);
+    let read = match crate::past::named(sid) {
+        Some(past) => read_past(f, past, kept)
+            .await
+            .unwrap_or_else(|e| Stored::Unreadable(e.message)),
+        None => {
+            let (store, id) = (transcripts(f)?, sid.to_owned());
+            crate::clock::blocking(move |b| {
+                read_saved(b, &store, &id, kept)
+                    .unwrap_or_else(|e| Stored::Unreadable(e.to_string()))
+            })
+            .await
+            .map_err(internal)?
+        }
+    };
+    match &read {
+        Stored::Read(s) => {
+            saman::lock(&saved.0).insert(sid.to_owned(), s.clone());
+        }
+        _ => saved.drop_one(sid),
+    }
+    // also for a view that closed while the file was read
+    saved.keep_held(f.editors());
+    Ok(read)
 }
 
 /// The queue that a session with no process keeps.
@@ -480,6 +658,7 @@ fn process(f: &dyn Host, sid: &str) -> Option<std::sync::Arc<Session>> {
 
 async fn talk(f: &dyn Host, sid: &str, epoch: Option<u64>, want: Want) -> Result<Talk, Error> {
     if let Some(s) = process(f, sid) {
+        f.agent_hub().list.saved.drop_one(sid);
         return Ok(s.talk_page(epoch, want));
     }
     let want = if epoch.is_some_and(|e| e != 0) {
@@ -488,9 +667,10 @@ async fn talk(f: &dyn Host, sid: &str, epoch: Option<u64>, want: Want) -> Result
         want
     };
     let (source, page) = match stored(f, sid).await? {
-        Stored::Read(folder, entries) => {
-            (TalkSource::Stored, Some(page_of(&folder, &entries, want)))
-        }
+        Stored::Read(s) => (
+            TalkSource::Stored,
+            Some(page_of(&s.folder, &s.entries, want)),
+        ),
         Stored::Gone => (TalkSource::Gone, None),
         Stored::Unreadable(why) => (TalkSource::Unreadable { why }, None),
     };
@@ -502,6 +682,7 @@ async fn talk(f: &dyn Host, sid: &str, epoch: Option<u64>, want: Want) -> Result
     Ok(Talk {
         source,
         epoch: 0,
+        seq: 0,
         blocks: page.blocks,
         earlier: page.earlier,
         later: page.later,
@@ -512,6 +693,7 @@ async fn talk(f: &dyn Host, sid: &str, epoch: Option<u64>, want: Want) -> Result
 /// `agents/talk/open`.
 pub async fn talk_open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Talk, Error> {
     let sid = p.session.as_str();
+    crate::past::may_read(c, sid)?;
     // held before it is read: what changes while it is read comes as an event
     f.editors().hold(c.conn_id, p.holder.as_str(), sid);
     let last = p.last.map_or(OPEN_BLOCKS, |n| n as usize);
@@ -519,7 +701,8 @@ pub async fn talk_open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Talk, 
 }
 
 /// `agents/talk/page`.
-pub async fn talk_page(f: &dyn Host, _: &Caller, p: PageParams) -> Result<Talk, Error> {
+pub async fn talk_page(f: &dyn Host, c: &Caller, p: PageParams) -> Result<Talk, Error> {
+    crate::past::may_read(c, p.session.as_str())?;
     let limit = p.limit.map_or(PAGE_BLOCKS, |n| n as usize);
     let want = match (p.before, p.after) {
         (Some(id), None) => Want::Before(id, limit),
@@ -530,8 +713,9 @@ pub async fn talk_page(f: &dyn Host, _: &Caller, p: PageParams) -> Result<Talk, 
 }
 
 /// `agents/talk/block`.
-pub async fn talk_block(f: &dyn Host, _: &Caller, p: BlockParams) -> Result<Inside, Error> {
+pub async fn talk_block(f: &dyn Host, c: &Caller, p: BlockParams) -> Result<Inside, Error> {
     let sid = p.session.as_str();
+    crate::past::may_read(c, sid)?;
     let gone = || invalid("block", "a block of this conversation, in its epoch");
     if let Some(s) = process(f, sid) {
         return s
@@ -543,16 +727,16 @@ pub async fn talk_block(f: &dyn Host, _: &Caller, p: BlockParams) -> Result<Insi
             .ok_or_else(gone);
     }
     match stored(f, sid).await? {
-        Stored::Read(folder, entries) if p.epoch == 0 => {
-            inside(&folder, &entries, p.block).ok_or_else(gone)
-        }
+        Stored::Read(s) if p.epoch == 0 => inside(&s.folder, &s.entries, p.block).ok_or_else(gone),
         _ => Err(gone()),
     }
 }
 
 /// `agents/talk/close`.
 pub fn talk_close(f: &dyn Host, c: &Caller, p: HolderParams) -> Result<bool, Error> {
-    Ok(f.editors().close_view(c.conn_id, p.holder.as_str()))
+    let held = f.editors().close_view(c.conn_id, p.holder.as_str());
+    f.agent_hub().list.views_ended(f.editors());
+    Ok(held)
 }
 
 /// `agents/talk/focus`.

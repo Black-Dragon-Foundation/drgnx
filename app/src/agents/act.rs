@@ -14,10 +14,13 @@ use tafl::AnyObj;
 use tidindi::{Action, DedupTag, Level, Notice};
 
 use super::ask::Item;
+use super::chat::Place;
+use super::earlier::Delete;
 use super::list;
 use super::rows::{self, Group, RowState};
-use super::view::{Open, Pick, limit_of};
-use super::{AskKey, Got, Told, Undo};
+use super::start::Chooses;
+use super::view::{Open, Pick, Side, limit_of};
+use super::{AskKey, Got, Told, Undo, drafts};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::Msg;
@@ -53,8 +56,58 @@ impl App {
     ) -> villa::Result<Changed> {
         // an act is about what is selected and asked now
         self.sync_agents();
+        // the user does something else: a conversation that was to open does not come in between
+        self.team.expect.remove(&os);
         match id {
             "agent.focus" => self.show_agents(os)?,
+            "agent.new" => self.open_start(os)?,
+            "agent.start" => self.start_agent(os)?,
+            "agent.pick-agent" => self.pick_start(os, Chooses::Agent)?,
+            "agent.pick-folder" => self.pick_start(os, Chooses::Folder)?,
+            "agent.read-agents" => self.read_profiles_again(),
+            "agent.earlier" => self.open_shelf(os)?,
+            "agent.read-earlier" => self.read_shelf_again(os),
+            "agent.more-earlier" => self.more_of_shelf(os),
+            "agent.open-earlier" => self.open_kept(os, arg)?,
+            "agent.go-on" => self.go_on(os, arg)?,
+            "agent.how-to-sign-in" | "agent.how-to-install" => {
+                let help = if id == "agent.how-to-install" {
+                    crate::guide::Help::Install
+                } else {
+                    crate::guide::Help::SignIn
+                };
+                let sign = self.sign_of(os, arg.as_ref());
+                self.open_guide(os, crate::guide::page_of(&sign), help)?;
+            }
+            "agent.delete-conversation" => self.ask_delete(os, arg)?,
+            "agent.delete-all-conversations" => {
+                let side = self.team.views.get(&os).map(|v| v.side);
+                if side != Some(Side::Earlier) || !self.agents_shown(os) {
+                    self.open_shelf(os)?;
+                }
+                self.ask_before_all(os);
+            }
+            "agent.delete-yes" | "agent.delete-here" | "agent.delete-all" => {
+                let what = match (self.close_question(os), id) {
+                    (Some(Open::Forget { session, .. }), "agent.delete-yes") => {
+                        Delete::One(session)
+                    }
+                    (Some(Open::ForgetAll { here, .. }), "agent.delete-here") => Delete::Here(here),
+                    (Some(Open::ForgetAll { all, .. }), "agent.delete-all") => Delete::All(all),
+                    _ => return Ok(self.all_dirty()),
+                };
+                self.delete(os, what)?;
+            }
+            // back from the form, or from the earlier conversations
+            "agent.back"
+                if !self.team.chats.reads(os)
+                    && self.chat_at(os, arg.as_ref()) == Place::Dock(os) =>
+            {
+                if let Some(v) = self.team.views.get_mut(&os) {
+                    v.turn_to(Side::List);
+                }
+                self.agents_home(os);
+            }
             "agent.next-needs-you" => return self.next_needs(os),
             "agent.show-project" => return self.show_other(os),
             "agent.connect" => self.say_connect(),
@@ -72,7 +125,26 @@ impl App {
                     v.toggle(group);
                 }
             }
+            "agent.open"
+            | "agent.back"
+            | "agent.open-tab"
+            | "agent.send"
+            | "agent.queue-edit"
+            | "agent.queue-drop"
+            | "agent.mention"
+            | "agent.show-question"
+            | "agent.to-end"
+            | "agent.read-again"
+            | "agent.step"
+            | "agent.step-more"
+            | "agent.open-file" => {
+                self.chat_act(os, id, arg.as_ref())?;
+            }
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
+            "agent.copy-draft" => {
+                let words = self.team.drafts.lost.clone();
+                return Ok(self.copied_words(os, &words));
+            }
             "agent.show-more" => {
                 let docs = self.docs.documents();
                 // the keys go on with what the button began
@@ -83,7 +155,17 @@ impl App {
             "agent.dialog-no" => {
                 self.close_question(os);
             }
-            _ => self.agent_act(os, id, arg)?,
+            _ => {
+                // the panel asks the user before it does these: it has to show the agent
+                let asks = matches!(id, "agent.end" | "agent.raise-budget");
+                if asks
+                    && let tab @ Place::Tab(_) = self.chat_at(os, arg.as_ref())
+                    && let Some(session) = self.session_at(tab)
+                {
+                    self.show_agent(os, &session)?;
+                }
+                self.agent_act(os, id, arg)?;
+            }
         }
         self.sync_agents();
         Ok(self.all_dirty())
@@ -91,7 +173,7 @@ impl App {
 
     /// The commands on the selected agent.
     fn agent_act(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> villa::Result<()> {
-        let row = self.agent_of(os)?;
+        let row = self.agent_of(os, arg.as_ref())?;
         let by_id = json!({ "id": row.id });
         match id {
             "agent.stop" => {
@@ -138,15 +220,32 @@ impl App {
         }
     }
 
+    /// The agent that a command in window OS with the object ARG is about: the one of the conversation in a tab, or the
+    /// one that is selected in the panel.
+    fn agent_of(&self, os: u64, arg: Option<&AnyObj>) -> villa::Result<AgentRow> {
+        let place = self.chat_at(os, arg);
+        if place == Place::Dock(os) {
+            return self.picked_agent(os);
+        }
+        if self.agents_away() {
+            return Err(villa::Error::unavailable("The hub is not connected."));
+        }
+        let session = self.session_at(place);
+        let row = session.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        row.cloned()
+            .ok_or_else(|| invalid("This conversation has ended."))
+    }
+
     /// The agent that is selected in window OS, while its panel shows.
-    fn agent_of(&self, os: u64) -> villa::Result<AgentRow> {
+    fn picked_agent(&self, os: u64) -> villa::Result<AgentRow> {
         if !self.agents_shown(os) {
             return Err(invalid("Show the agents first and select one."));
         }
         if self.agents_away() {
             return Err(villa::Error::unavailable("The hub is not connected."));
         }
-        let pick = self.team.views.get(&os).and_then(|v| v.pick());
+        let v = self.team.views.get(&os);
+        let pick = v.filter(|v| v.side == Side::List).and_then(|v| v.pick());
         let row = match (pick, &self.team.feed) {
             (Some(Pick::Agent(id)), Some(feed)) => feed.row(id),
             _ => None,
@@ -221,7 +320,7 @@ impl App {
     }
 
     /// The panel of window OS shows, and its list has the keys. In a narrow window it is the drawer.
-    fn show_agents(&mut self, os: u64) -> villa::Result<()> {
+    pub(super) fn show_agents(&mut self, os: u64) -> villa::Result<()> {
         if self.project.is_none() {
             return Err(invalid("No project is open: there are no agents."));
         }
@@ -231,7 +330,63 @@ impl App {
             d.focus(w, right, Origin::User).map(|_| ())
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.team.chats.drop_past(os);
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.turn_to(Side::List);
+        }
         self.docs.documents().want_list(os, &list::panel(os));
+        Ok(())
+    }
+
+    /// The agents that a window started or went on with, and that take a message now, are read there: while the keys of the
+    /// window are still in the panel, or nowhere.
+    pub(super) fn agents_expected(&mut self) {
+        let feed = self.team.feed.as_ref();
+        let here = |s: &str| {
+            let row = feed.and_then(|f| f.row(s));
+            row.is_some_and(drafts::takes_text)
+        };
+        let all = self.team.expect.iter();
+        let here: Vec<(u64, String)> = all
+            .filter(|(_, s)| here(s))
+            .map(|(os, s)| (*os, s.clone()))
+            .collect();
+        for (os, session) in here {
+            self.team.expect.remove(&os);
+            let stays = self.agents_have_keys(os) || self.docs.docs().focused(os).is_none();
+            if !stays || !self.agents_shown(os) {
+                continue;
+            }
+            match self.show_agent(os, &session) {
+                Ok(()) => self.open_talk(os, &session),
+                Err(e) => tracing::debug!("the conversation did not open: {e}"),
+            }
+        }
+    }
+
+    /// The letters of the agent that a link in window OS on the object ARG is about.
+    fn sign_of(&self, os: u64, arg: Option<&AnyObj>) -> String {
+        let place = self.chat_at(os, arg);
+        let past = self.team.chats.past_in(os);
+        if let Some(p) = past.filter(|_| place == Place::Dock(os)) {
+            return p.kept.sign.clone();
+        }
+        let side = self.team.views.get(&os).map(|v| v.side);
+        if place == Place::Dock(os) && side == Some(Side::New) {
+            return self.start_sign(os).unwrap_or_default();
+        }
+        let row = self.session_at(place);
+        let row = row.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        row.map(|r| r.sign.clone()).unwrap_or_default()
+    }
+
+    /// The panel of window OS shows with the agent SESSION selected.
+    pub(super) fn show_agent(&mut self, os: u64, session: &str) -> villa::Result<()> {
+        self.show_agents(os)?;
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.choose(Pick::Agent(session.to_owned()));
+        }
+        self.sync_agents();
         Ok(())
     }
 
@@ -259,17 +414,13 @@ impl App {
         let Some(next) = next.map(|id| (*id).to_owned()) else {
             return self.show_other(os);
         };
-        self.show_agents(os)?;
-        if let Some(v) = self.team.views.get_mut(&os) {
-            v.choose(Pick::Agent(next));
-        }
-        self.sync_agents();
+        self.show_agent(os, &next)?;
         self.keys_to_question(os);
         Ok(self.all_dirty())
     }
 
     /// The keys of window OS go to the question of its panel, when it shows one.
-    fn keys_to_question(&mut self, os: u64) {
+    pub(super) fn keys_to_question(&mut self, os: u64) {
         let asks = self.team.views.get(&os);
         if asks.is_some_and(|v| v.drawn.ask.0.is_some()) {
             self.docs.documents().want_list(os, &list::card(os));
@@ -315,66 +466,12 @@ impl App {
         });
     }
 
-    /// The command ID on the agent AGENT, which window OS shows, whatever is selected there. It is selected then.
-    pub(crate) fn act_on_agent(
-        &mut self,
-        os: u64,
-        id: &str,
-        agent: &str,
-    ) -> villa::Result<Changed> {
-        let feed = self.team.feed.as_ref();
-        if feed.and_then(|f| f.row(agent)).is_none() {
-            return Err(villa::Error::not_found(
-                "This agent is not in the list any more.",
-            ));
-        }
-        self.choose_agent(os, agent);
-        self.agents_command(os, id, None)
-    }
-
-    /// The agent AGENT is selected in window OS.
-    pub(crate) fn choose_agent(&mut self, os: u64, agent: &str) {
-        if let Some(v) = self.team.views.get_mut(&os) {
-            v.choose(Pick::Agent(agent.to_owned()));
-        }
-    }
-
-    /// What the user can do with the agent AGENT now, as commands with their words; none while the hub is away.
-    pub(crate) fn agent_acts(&self, agent: &str) -> Vec<(&'static str, &'static str)> {
-        let row = self.team.feed.as_ref().and_then(|f| f.row(agent));
-        let row = row.filter(|_| !self.agents_away());
-        let acts = row.map(|row| rows::acts(row, &rows::row_state(row)));
-        acts.into_iter().flatten().map(rows::Act::command).collect()
-    }
-
-    /// The agent that the object IT of the panel of window OS is.
-    pub(crate) fn agent_at(&self, os: u64, it: AnyObj) -> Option<String> {
-        match self.team.views.get(&os)?.item_of(it)? {
-            Pick::Agent(id) => Some(id),
-            Pick::Heading(_) => None,
-        }
-    }
-
-    /// The agent that is selected in the list of window OS, which has its keys, and the block of its row.
-    pub(crate) fn agent_with_keys(&self, os: u64) -> Option<(String, Option<mynd::BlockId>)> {
-        let docs = self.docs.docs();
-        let list = docs
-            .focused(os)
-            .filter(|b| docs.tag(*b) == Some(&list::panel(os)))?;
-        let v = self.team.views.get(&os)?;
-        let row = v.picked().and_then(|o| docs.item_block(list, o.key()));
-        match v.pick()? {
-            Pick::Agent(id) => Some((id.clone(), row)),
-            Pick::Heading(_) => None,
-        }
-    }
-
-    /// The question over the panel of window OS closes, and the list has the keys.
+    /// The question over the panel of window OS closes, and the panel has the keys.
     fn close_question(&mut self, os: u64) -> Option<Open> {
         let v = self.team.views.get_mut(&os)?;
         let open = v.dialog.take()?;
         v.dirty = true;
-        self.docs.documents().want_list(os, &list::panel(os));
+        self.agents_home(os);
         Some(open)
     }
 
@@ -564,13 +661,17 @@ impl App {
             .insert(row.id.clone(), (row.turn, words.to_owned()));
         self.team.revision += 1;
         // the next question gets no key by itself
-        self.docs.documents().want_list(os, &list::panel(os));
+        self.agents_home(os);
         Ok(())
     }
 
     /// Whether the keys of window OS are in its panel.
     pub fn agents_have_keys(&self, os: u64) -> bool {
         if self.palette.at.is_some() || !self.agents_shown(os) {
+            return false;
+        }
+        // a conversation in a tab is no part of the panel
+        if matches!(self.chat_with_keys(os), Some(Place::Tab(_))) {
             return false;
         }
         let docs = self.docs.docs();
@@ -589,7 +690,8 @@ impl App {
     /// The boxes of the panel over window OS, and of its question; none while it does not show (a test reads them).
     pub fn agents_boxes(&self, os: u64) -> Vec<mynd::BoxFact> {
         let docs = self.docs.docs();
-        let tags = [list::whole(os), list::dialog(os)];
+        let mut tags = self.talk_tags(os);
+        tags.extend([list::whole(os), list::dialog(os)]);
         let roots = tags
             .iter()
             .filter_map(|tag| docs.tagged(os, tag).into_iter().next());
@@ -608,6 +710,12 @@ impl App {
         os: u64,
         ev: KeyEvent,
     ) -> Option<Changed> {
+        if let Some(did) = self.early_key(b, os, ev) {
+            return Some(did);
+        }
+        if let Some(tab @ Place::Tab(_)) = self.chat_with_keys(os) {
+            return self.chat_key(b, os, tab, ev);
+        }
         if !self.agents_have_keys(os) {
             return None;
         }
@@ -619,12 +727,23 @@ impl App {
             KeyCode::Named(n) if plain && !ev.shift => Some(n),
             _ => None,
         };
+        let v = self.team.views.get(&os)?;
+        let (dialog, side) = (v.dialog.is_some(), v.side);
+        if !dialog && let Some(did) = self.chat_key(b, os, Place::Dock(os), ev) {
+            return Some(did);
+        }
+        if !dialog && !self.team.chats.reads(os) {
+            match side {
+                Side::List => {}
+                Side::New => return self.start_key(b, os, ev),
+                Side::Earlier => return self.shelf_key(b, os, ev),
+            }
+        }
         let answers = matches!(ev.key, KeyCode::Named(Named::Enter | Named::Escape));
         if held && answers {
             return Some(Changed::Nothing);
         }
-        let v = self.team.views.get(&os)?;
-        if v.dialog.is_some() {
+        if dialog {
             return self.dialog_key(os, ev);
         }
         let docs = self.docs.docs();
@@ -640,7 +759,7 @@ impl App {
                     self.sync_agents();
                     return Some(self.all_dirty());
                 }
-                return Some(Changed::Nothing);
+                return Some(self.agents_do(os, "agent.open"));
             }
             // the lines of the question are only read
             Some(Named::Enter) if tag.is_some_and(|t| *t == list::card(os)) => {
@@ -649,6 +768,9 @@ impl App {
             // from a button of the card too
             Some(Named::PageDown) if in_card => {
                 return Some(self.agents_do(os, "agent.show-more"));
+            }
+            Some(Named::Escape) if !in_card && self.team.chats.reads(os) => {
+                return Some(self.agents_do(os, "agent.back"));
             }
             Some(Named::Escape) if !in_card && self.docs.drawer_root(os).is_some() => {
                 return Some(self.close_agents_drawer(os));
@@ -659,7 +781,7 @@ impl App {
                     .and_then(|v| v.drawn.ask.0.as_ref()?.no.as_ref())
                     .is_some();
                 if !denies {
-                    self.docs.documents().want_list(os, &list::panel(os));
+                    self.agents_home(os);
                     return Some(self.all_dirty());
                 }
             }
@@ -733,10 +855,7 @@ impl App {
             return None;
         }
         // the question stays until it is answered, and what is under it in the panel gets no click
-        let whole = docs.tagged(os, &list::whole(os)).into_iter().next();
-        let rect = whole.and_then(|b| docs.placed(b)).map(|p| p.rect);
-        rect.is_some_and(|r| r.contains(at))
-            .then_some(Changed::Nothing)
+        self.agents_ask_at(os, at).then_some(Changed::Nothing)
     }
 
     /// A question stands over the panel of window OS: nothing under it takes a click.
@@ -768,18 +887,212 @@ agent_command!(
     bod::Group::at(bod::Menu::Agents, 1, 1)
 );
 agent_command!(
+    "agent.new",
+    "New agent",
+    "Start an agent in this project: choose the agent and its folder, and write what it must do first.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 1, 2).short("New agent\u{2026}")
+);
+agent_command!(
+    "agent.earlier",
+    "Earlier conversations",
+    "Show the conversations that ended, of drgnx, Claude Code and Codex: read one, go on with it, or delete it.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 3, 1)
+);
+agent_command!(
+    "agent.delete-conversation",
+    "Delete the conversation",
+    "Delete the selected earlier conversation that drgnx saved. You are asked first.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 3, 2).short("Delete the conversation\u{2026}")
+);
+agent_command!(
+    "agent.delete-all-conversations",
+    "Delete all conversations",
+    "Delete all earlier conversations that drgnx saved, or those of this project. You are asked first, with their number.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 3, 3).short("Delete all conversations\u{2026}")
+);
+agent_command!(
+    "agent.start",
+    "Start the agent",
+    "Start the agent that the form says. While it starts, another press does nothing.",
+    KeyOnly
+);
+agent_command!(
+    "agent.pick-agent",
+    "Choose the agent",
+    "Show the agents that can start.",
+    KeyOnly
+);
+agent_command!(
+    "agent.pick-folder",
+    "Choose the folder",
+    "Show the folders of the project that a new agent can work in.",
+    KeyOnly
+);
+agent_command!(
+    "agent.read-agents",
+    "Read the agents that can start again",
+    "Ask the hub again which agents can start here.",
+    KeyOnly
+);
+agent_command!(
+    "agent.open-earlier",
+    "Read the earlier conversation",
+    "Read the earlier conversation that was clicked, or the selected one.",
+    KeyOnly
+);
+agent_command!(
+    "agent.more-earlier",
+    "Show more conversations",
+    "Read more of the conversations of Claude Code and Codex.",
+    KeyOnly
+);
+agent_command!(
+    "agent.read-earlier",
+    "Read the conversations again",
+    "Ask the hub again for the earlier conversations.",
+    KeyOnly
+);
+agent_command!(
+    "agent.go-on",
+    "Go on with the conversation",
+    "Start the agent of an ended conversation again, with all that was said in it.",
+    KeyOnly
+);
+agent_command!(
+    "agent.how-to-sign-in",
+    "How to sign in",
+    "Open the page of the guide that says how you sign in to the agent.",
+    KeyOnly
+);
+agent_command!(
+    "agent.how-to-install",
+    "How to install it",
+    "Open the page of the guide that says how the agent comes to this machine.",
+    KeyOnly
+);
+agent_command!(
+    "agent.delete-yes",
+    "Delete it",
+    "Say yes to the question before a conversation is deleted.",
+    KeyOnly
+);
+agent_command!(
+    "agent.delete-here",
+    "Delete those of this project",
+    "Say yes to the question before all conversations are deleted, for this project only.",
+    KeyOnly
+);
+agent_command!(
+    "agent.delete-all",
+    "Delete all of them",
+    "Say yes to the question before all conversations are deleted, for all projects.",
+    KeyOnly
+);
+agent_command!(
     "agent.next-needs-you",
     "Go to the next agent that needs you",
     "Select the next agent that needs you and give its question the keys. When none in this project does, the project of one that does opens.",
     Palette,
-    bod::Group::at(bod::Menu::Agents, 1, 2)
+    bod::Group::at(bod::Menu::Agents, 1, 3)
+);
+agent_command!(
+    "agent.open",
+    "Read the conversation of the agent",
+    "Open the conversation of the selected agent in the panel, with the keys in its field.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 2, 1).short("Read the conversation")
+);
+agent_command!(
+    "agent.back",
+    "Go back to the agents",
+    "Close the conversation in the panel and show the list of agents. What you wrote in the field stays.",
+    KeyOnly
+);
+agent_command!(
+    "agent.open-tab",
+    "Open the conversation in a tab",
+    "Open the conversation of the selected agent in a tab beside your files.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 2, 2)
+);
+agent_command!(
+    "agent.send",
+    "Send the message",
+    "Send what is in the field to the agent. While the agent works, the message waits for its turn.",
+    KeyOnly
+);
+agent_command!(
+    "agent.mention",
+    "Name a file in the message",
+    "Choose a file of the project and write its path in the message to the agent. A private file is refused.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 2, 3).short("Name a file in the message\u{2026}")
+);
+agent_command!(
+    "agent.queue-edit",
+    "Take the waiting message back",
+    "Take the first message that waits for its turn back into the field.",
+    KeyOnly
+);
+agent_command!(
+    "agent.queue-drop",
+    "Do not send the waiting message",
+    "Take the first message that waits for its turn away.",
+    KeyOnly
+);
+agent_command!(
+    "agent.to-end",
+    "Go to the end of the conversation",
+    "Go to the newest text of the conversation, and follow it from there.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 2, 4)
+);
+agent_command!(
+    "agent.step",
+    "Show what the agent did in the step",
+    "Show or hide what is inside the step that was clicked: its files, its output or its changes.",
+    KeyOnly
+);
+agent_command!(
+    "agent.step-more",
+    "Show more of the step",
+    "Read the next part of what is inside the step.",
+    KeyOnly
+);
+agent_command!(
+    "agent.open-file",
+    "Open the file of the step",
+    "Open the file that the agent changed in the step that was clicked.",
+    KeyOnly
+);
+agent_command!(
+    "agent.read-again",
+    "Read the conversation again",
+    "Ask the hub again for the part of the conversation that was not read.",
+    KeyOnly
+);
+agent_command!(
+    "agent.show-question",
+    "Show the question of the agent",
+    "Show the panel with the question of the agent whose conversation is in the tab.",
+    KeyOnly
+);
+agent_command!(
+    "agent.copy-draft",
+    "Copy the message that was not sent",
+    "Put the text of a message on the clipboard whose conversation is gone.",
+    KeyOnly
 );
 agent_command!(
     "agent.stop",
     "Stop the agent",
     "Stop what the selected agent does now. The chat stays, and the next message goes on with it.",
     Palette,
-    bod::Group::at(bod::Menu::Agents, 1, 3)
+    bod::Group::at(bod::Menu::Agents, 1, 4)
 );
 agent_command!(
     "agent.resume",
@@ -894,7 +1207,7 @@ agent_command!(
     "Connect an agent that you use",
     "Say how an agent that runs in its own program comes into the list.",
     KeyOnly,
-    bod::Group::at(bod::Menu::Agents, 2, 1).short("Connect an agent\u{2026}")
+    bod::Group::at(bod::Menu::Agents, 4, 1).short("Connect an agent\u{2026}")
 );
 agent_command!(
     "agent.copy-setup",

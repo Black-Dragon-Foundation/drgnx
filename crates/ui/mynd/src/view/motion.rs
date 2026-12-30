@@ -150,6 +150,8 @@ pub(super) struct Text<'a> {
     pub sels: Vec<Sel>,
     pub seen: Seen,
     pub top: usize,
+    /// The row at the top of a view of words, which has its rows there and not its lines.
+    pub down: Option<u64>,
     pub left: usize,
     /// Where the columns of the rows of the last frame are.
     pub rows: &'a columns::Rows,
@@ -338,7 +340,7 @@ impl<'a> Body<'a> {
 impl Text<'_> {
     /// The row of the display at the top of the view.
     pub(super) fn top_row(&self) -> u64 {
-        self.map.row_of_line(self.top)
+        self.down.unwrap_or_else(|| self.map.row_of_line(self.top))
     }
 
     /// The main selection: the newest one.
@@ -460,6 +462,7 @@ impl Documents {
             sels,
             seen: p.seen?,
             top: view.scroll.top_line,
+            down: p.words_top(),
             left: view.scroll.left_col,
             rows: &p.rows,
         }))
@@ -574,6 +577,10 @@ impl Documents {
         let Some(p) = self.text.panes.get_mut(&v.key()) else {
             return false;
         };
+        if p.words_top().is_some() {
+            // its rows are never wider than it is
+            return to != top && self.scroll_to_row(v, i64::try_from(to).unwrap_or(i64::MAX));
+        }
         let was = *p.reveal.get_or_insert(left);
         let side = p.rows.row(at.row).side(
             at.col,

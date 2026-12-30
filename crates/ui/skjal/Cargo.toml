@@ -15,7 +15,6 @@ saman.workspace = true
 skipan = { path = "../../std/skipan", version = "0.1.0" }
 serde_json.workspace = true
 serde.workspace = true
-toml.workspace = true
 eitri.workspace = true
 lykill = { path = "../../std/lykill", version = "0.1.0" }
 hlidskjalf = { path = "../../core/hlidskjalf", version = "0.1.0" }

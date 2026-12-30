@@ -1,0 +1,40 @@
+{"scenario": "agents/earlier-conversations-are-the-users", "requires": ["v1", "test-hooks"], "doc": "New agent and Earlier conversations (docs/develop/agents-panel.md): agents/profiles with a project answers its folder, its worktrees and the choice of its last start; an ended session that was removed from the list goes on with agents/resume, under its own id; agents/history/search with no words lists the sessions of Codex, and agents/talk/open reads one; an agent can list, open and delete none of them."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "set -e; mkdir -p $ROOT/work $HOME/.codex/sessions/2026/11/03 && cd $ROOT/work && git init -q -b main && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init && git worktree add -q -b fix/retry $ROOT/work-retry"], "expect_code": 0}
+{"do": "write_file", "path": "$HOME/.codex/sessions/2026/11/03/rollout-2026-11-03T07-00-00-0199-c0de.jsonl", "text": "{\"timestamp\":\"2026-11-03T07:00:00Z\",\"type\":\"session_meta\",\"payload\":{\"id\":\"0199-c0de\",\"timestamp\":\"2026-11-03T07:00:00Z\",\"cwd\":\"$ROOT/work\"}}\n{\"timestamp\":\"2026-11-03T07:00:02Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"user\",\"content\":[{\"type\":\"input_text\",\"text\":\"sort the plums\"}]}}\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.history-days = 0\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] } }\n"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/profiles", "params": {"project": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"profiles": {"$contains": [{"name": "mock-claude", "word": "$string", "sign": "$string", "default": false}]}, "folders": [{"path": "$ROOT/work", "branch": "main", "last": true}, {"path": "$ROOT/work-retry", "branch": "fix/retry", "last": false}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "request": "r-1", "message": "hello"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "agents/get", "params": {"id": "$sid"}}, "expect": {"id": 901, "result": {"session": {"status": "idle"}, "entries": [{"type": "user", "text": "hello"}, {"type": "agent"}, {"type": "stop", "stop": "EndTurn"}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/profiles", "params": {"project": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"profiles": {"$contains": [{"name": "mock-claude", "default": true}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/kill", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$sid", "life": {"state": "ended"}}]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/forget", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "agents/conversation/list", "params": {}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 2, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v"}}}
+{"do": "expect", "conn": "a", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 3, "method": "agents/conversation/delete", "params": {"all": true, "count": 1}}}
+{"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 4, "method": "agents/history/search", "params": {"query": ""}}}
+{"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/conversation/list", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"count": 1, "conversations": [{"session": "$sid", "title": "hello", "lives": false, "number": 1, "sign": "$string"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/resume", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "agents/rows", "params": {}}, "expect": {"id": 903, "result": {"rows": [{"id": "$sid", "number": 1, "life": {"state": "live"}}]}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/history/rescan", "params": {}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"sessions": "$number"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/history/search", "params": {"query": ""}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"hits": {"$contains": [{"session": {"provider": "codex", "id": "0199-c0de"}}]}}}}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "agents/talk/open", "params": {"session": "codex:0199-c0de", "holder": "v"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": {"source": {"from": "stored"}, "blocks": [{"kind": "you", "text": "sort the plums"}]}}}

@@ -59,7 +59,7 @@
 {"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["gitfile does not point to a valid repository"]}}], "isError": true}}, "within_ms": 20000}
 {"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "rebase", "args": {}}}}}
 {"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 8, "result": {"content": [{"type": "text", "text": {"$text": ["gitfile does not point to a valid repository"]}}], "isError": true}}, "within_ms": 20000}
-{"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {}}}}}
-{"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["overlay discarded", "src/a.rs"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"paths": ["src/a.rs"]}}}}}
+{"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["discarded from the overlay", "src/a.rs"]}}], "isError": "$absent"}}, "within_ms": 20000}
 {"do": "send", "conn": "r", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status", "args": {}}}}}
 {"do": "expect", "conn": "r", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["overlay: empty"]}}], "isError": "$absent"}}, "within_ms": 20000}

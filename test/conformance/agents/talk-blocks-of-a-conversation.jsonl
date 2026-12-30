@@ -12,7 +12,7 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:permission edit"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "poll", "conn": "t", "json": {"id": 901, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v", "last": 50}}, "expect": {"id": 901, "result": {"source": {"from": "live"}, "epoch": "$capture:ep", "blocks": {"$contains": [{"id": 0, "kind": "you", "text": "ask:permission edit"}]}, "tail": {"requests": [{"id": "$capture:req", "title": "edit request"}]}}}, "within_ms": 15000}
+{"do": "poll", "conn": "t", "json": {"id": 901, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v", "last": 50}}, "expect": {"id": 901, "result": {"source": {"from": "live"}, "epoch": "$capture:ep", "seq": "$capture:seq", "blocks": {"$contains": [{"id": 0, "kind": "you", "text": "ask:permission edit"}]}, "tail": {"requests": [{"id": "$capture:req", "title": "edit request"}]}}}, "within_ms": 15000}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "reject_once"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "expect", "conn": "t", "json": {"event": "agent-talk", "data": {"session": "$sid", "epoch": "$ep", "blocks": {"$contains": [{"kind": "answered", "title": "edit request", "answer": "denied", "by": "you"}]}}}, "within_ms": 10000}
@@ -25,7 +25,7 @@
 {"do": "expect", "conn": "t", "json": {"id": 6, "result": true}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/kill", "params": {"id": "$sid"}}}
 {"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
-{"do": "poll", "conn": "t", "json": {"id": 903, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v"}}, "expect": {"id": 903, "result": {"source": {"from": "stored"}, "epoch": 0, "blocks": {"$contains": [{"id": 0, "kind": "you"}]}}}, "within_ms": 15000}
+{"do": "poll", "conn": "t", "json": {"id": 903, "method": "agents/talk/open", "params": {"session": "$sid", "holder": "v"}}, "expect": {"id": 903, "result": {"source": {"from": "stored"}, "epoch": 0, "seq": 0, "blocks": {"$contains": [{"id": 0, "kind": "you"}]}}}, "within_ms": 15000}
 {"do": "send", "conn": "t", "json": {"id": 7, "method": "agents/talk/open", "params": {"session": "no-such-session", "holder": "w"}}}
 {"do": "expect", "conn": "t", "json": {"id": 7, "result": {"source": {"from": "gone"}, "epoch": 0, "blocks": []}}, "within_ms": 10000}
 {"do": "send", "conn": "t", "json": {"id": 8, "method": "agents/talk/close", "params": {"holder": "v"}}}

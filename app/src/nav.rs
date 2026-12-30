@@ -187,11 +187,16 @@ impl App {
         if self.is_piece(view) {
             return Some(Changed::Nothing);
         }
-        let tab = self.tab_of_view(view).map_or(0, |t| t.0);
+        let tab = self.tab_of_view(view);
+        let title = match tab.and_then(|t| self.guide_of_tab(t)) {
+            Some(_) => "This page is read only",
+            None => "This file is read only",
+        };
+        let tab = tab.map_or(0, |t| t.0);
         self.notices.post(Notice {
             source: "view".into(),
             level: Level::Info,
-            title: "This file is read only".to_owned(),
+            title: title.to_owned(),
             text: why.to_string(),
             key: Some(DedupTag(format!("read-only:{tab}"))),
             ..Notice::default()

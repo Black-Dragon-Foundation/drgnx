@@ -11,6 +11,7 @@ mod kept;
 mod log;
 mod open;
 mod pieces;
+mod places;
 mod private;
 mod restart_model;
 mod step;

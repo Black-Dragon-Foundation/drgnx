@@ -14,7 +14,8 @@ the editor is one such app.
   window's first tab. The `inspector` panel shows the window's selection or its pin. A `Target` names a panel and what it
   shows (`key`).
 - **Focus, selection, overlays.** One focus and one selection per window, and overlays that return the focus.
-- **Presets and layouts.** `Decl::Preset` arranges the regions. `save` and `load` write and read a layout as text.
+- **Presets and layouts.** `Decl::Preset` arranges the regions. `keep_layout` gives the layout of a window as data, and
+  `put_layout` makes a window so. A tab that comes back has its id again.
 - **Origin rule.** Every intent says who asked (`Origin::User` or `Origin::Program`); a program may only mark.
 
 ## How an app uses it
@@ -35,11 +36,17 @@ The crate names no feature of an editor. The app declares what it has:
 ```rust
 let mut d = Draft::new();
 d.declare(Decl::Place { place: "alpha".into(), icon: "alpha".into(), view: None,
-                        sections: vec![], home: None, foot: false });
+                        sections: vec![], home: None, foot: false,
+                        keeps: Keeps::State(KeptKind("alpha")) });
 d.declare(Decl::Panel(PanelDecl { name: "props".into(), icon: "props".into(),
-                                  inspector: true, urgent: false }));
+                                  inspector: true, urgent: false,
+                                  keeps: Keeps::Nothing("It shows the selection.") }));
 let w = d.window_new("m0", WinSize::Px { w: 1600, h: 900 }, 1.0, false);
 ```
+
+A declaration of a view says what the view keeps for the next start (`keeps`), or why it keeps nothing. There is no default:
+a view that does not say it does not compile. `smidja` only carries the word; the editor's rule is in
+[restore.md](../develop/restore.md).
 
 The test `a_plain_app_docks_two_panels_with_no_editor_names` is this example. The test `smidja_has_no_editor_names`
 scans the crate's code for the editor's words. `smidja_has_no_editor_dependency` scans its manifest.

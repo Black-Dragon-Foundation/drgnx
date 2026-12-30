@@ -62,6 +62,7 @@ fn a_plain_app_docks_two_panels_with_no_editor_names() {
             sections: Vec::new(),
             home: home.map(s),
             foot: false,
+            keeps: Keeps::Nothing("a test"),
         });
     }
     d.declare(Decl::PageKind {
@@ -71,6 +72,7 @@ fn a_plain_app_docks_two_panels_with_no_editor_names() {
         place: Some(s("beta")),
         selects: None,
         view: None,
+        keeps: Keeps::Nothing("a test"),
     });
     for (name, inspector) in [("props", true), ("notes", false)] {
         d.declare(Decl::Panel(PanelDecl {
@@ -78,6 +80,7 @@ fn a_plain_app_docks_two_panels_with_no_editor_names() {
             icon: s(name),
             inspector,
             urgent: false,
+            keeps: Keeps::Nothing("a test"),
         }));
     }
     let w = d.window_new("m0", WinSize::Px { w: 1600, h: 900 }, 1.0, false);

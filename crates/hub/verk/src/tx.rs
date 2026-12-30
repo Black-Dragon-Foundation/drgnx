@@ -19,7 +19,7 @@ impl Tool<Ctx> for Tx {
     }
 
     fn description(&self) -> &str {
-        "Your overlay (one for all agents of a session: name your files in paths); commit writes what check saw. op: check, commit, discard, rebase, status."
+        "Your overlay (shared in a session: check and discard need your paths); commit writes what check saw. op: check, commit, discard, rebase, status."
     }
 
     fn input_schema(&self) -> Value {

@@ -20,6 +20,7 @@ mod allows;
 mod data;
 mod deps;
 mod feature_off;
+mod kept_fields;
 mod locks;
 mod loops;
 mod one_caller;
@@ -63,7 +64,12 @@ const STATE_ID: &str = "state";
 const STORE_ID: &str = "store";
 
 /// The scan rules enforced in every crate, whatever its marks: no crate has a finding of them left.
-const EVERY_CRATE: &[&str] = &["reopen-without-end", one_caller::RULE, project_writes::RULE];
+const EVERY_CRATE: &[&str] = &[
+    "reopen-without-end",
+    one_caller::RULE,
+    project_writes::RULE,
+    kept_fields::RULE,
+];
 
 /// The id of the standard whose scan rule is `no-system-place`: enforced on a crate marked `places`.
 const PLACES_ID: &str = "places";
@@ -772,6 +778,7 @@ fn scan_file(
     hits.extend(platform_boundary::check(&parsed, table, krate, &relative));
     // a test file's calls are tests' calls (its module is under `#[cfg(test)]` in its parent)
     if !is_test_path(&relative) {
+        hits.extend(kept_fields::check(&parsed));
         hits.extend(one_caller::check(
             &table.one_caller,
             &relative,

@@ -3,18 +3,20 @@
 //! hub's rows ([`super::feed`]), so two windows never say different things of one agent.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use mynd::{Dot, Obj};
 use runstav::methods::agent_rows::{AgentRow, RowHold, RowLife, RowLimit, RowRequest};
+use skra::DocId;
+use skra::places::{self, Kept};
 use tafl::{AnyObj, Engine, List, Model};
 
 use super::list::{self, AgentLine, Choice, CodeLine, Core, Page};
 use super::rows::{self, Group, Line, RowState};
-use super::{AskKey, Team, ask};
+use super::{AskKey, Team, ask, earlier};
 use crate::frame::{App, Changed};
 use crate::models::Keep;
 
@@ -33,8 +35,17 @@ pub(super) enum Pick {
     Heading(Group),
 }
 
-/// A question over the panel, and what it is about: it goes when that is not so any more.
-#[derive(Clone, Debug, PartialEq)]
+/// What the panel of a window shows while it shows no conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub(super) enum Side {
+    #[default]
+    List,
+    /// The form that starts an agent.
+    New,
+    /// The conversations that ended.
+    Earlier,
+}
+
 pub(super) enum Open {
     End {
         session: String,
@@ -44,14 +55,16 @@ pub(super) enum Open {
         session: String,
         limit: RowLimit,
     },
-}
-
-impl Open {
-    pub(super) fn session(&self) -> &str {
-        match self {
-            Open::End { session, .. } | Open::Raise { session, .. } => session,
-        }
-    }
+    /// A saved conversation is deleted, and what the question says of it.
+    Forget {
+        session: String,
+        says: String,
+    },
+    /// All saved conversations are, or those of the open project: how many each is.
+    ForgetAll {
+        all: u32,
+        here: u32,
+    },
 }
 
 /// What a panel was made from, beside what the user did in it.
@@ -66,6 +79,14 @@ struct Stamp {
     ask_keys: bool,
 }
 
+/// What the conversations of a project keep, as the store has it: the line at the top of each one, and the document of each
+/// message that is not sent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Left {
+    pub tops: Vec<(String, String)>,
+    pub drafts: Vec<(String, DocId)>,
+}
+
 /// The panel of one window.
 pub(super) struct View {
     pub core: Core,
@@ -76,10 +97,20 @@ pub(super) struct View {
     open: BTreeMap<PathBuf, BTreeSet<Group>>,
     /// The place of the selected line: when it goes, the line that comes to its place is selected.
     at: usize,
+    /// Per project: what was selected when the panel was left. It waits until the agents are read.
+    back: BTreeMap<PathBuf, Pick>,
+    /// Per project: what its conversations had when the panel was left. It waits until the project is followed.
+    left: BTreeMap<PathBuf, Left>,
+    /// The agent that was selected is gone since then: no line is selected before the user selects one.
+    lost: bool,
     /// The list has to show the selection of `picks`.
     select: bool,
+    /// The selected line comes into view: the user chose it, or the panel is new. When agents come, go or change their
+    /// order, what the user looks at does not move.
+    reveal: bool,
     /// The user did something in it.
     pub dirty: bool,
+    pub side: Side,
     pub dialog: Option<Open>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
@@ -100,8 +131,13 @@ impl View {
             picks: BTreeMap::new(),
             open: BTreeMap::new(),
             at: 0,
+            back: BTreeMap::new(),
+            left: BTreeMap::new(),
+            lost: false,
             select: true,
+            reveal: true,
             dirty: true,
+            side: Side::List,
             dialog: None,
             items: Vec::new(),
             own: Vec::new(),
@@ -120,8 +156,104 @@ impl View {
 
     /// PICK is selected from now on, and the list shows it.
     pub(super) fn choose(&mut self, pick: Pick) {
+        self.took(pick);
+        (self.select, self.reveal, self.dirty) = (true, true, true);
+    }
+
+    /// The panel shows SIDE from now on, with nothing over it.
+    pub(super) fn turn_to(&mut self, side: Side) {
+        if self.side != side {
+            self.dialog = None;
+            (self.side, self.select, self.reveal) = (side, true, true);
+        }
+        self.dirty = true;
+    }
+
+    /// PICK is what the user selected.
+    fn took(&mut self, pick: Pick) {
         self.picks.insert(self.root.clone(), pick);
-        (self.select, self.dirty) = (true, true);
+        self.back.remove(&self.root);
+        self.lost = false;
+    }
+
+    /// What it keeps for the project ROOT. DRAWER: the panel lies open over the centre. NOW: what its conversations have,
+    /// when ROOT is the project that they are of.
+    fn kept(&self, root: &Path, drawer: bool, now: Option<Left>) -> Kept {
+        let View {
+            picks,
+            open,
+            back,
+            left,
+            // the rows and the questions are the hub's
+            core: _,
+            root: _,
+            at: _,
+            lost: _,
+            select: _,
+            reveal: _,
+            dirty: _,
+            items: _,
+            own: _,
+            code: _,
+            choices: _,
+            sinces: _,
+            drawn: _,
+            stamp: _,
+            // they are of one moment. The panel starts with its list: "New agent" has its text in its own draft, and "Earlier
+            // conversations" only a search. An open menu (`crate::menus`) is not kept either
+            side: _,
+            dialog: _,
+        } = self;
+        let left = left.get(root).cloned().or(now).unwrap_or_default();
+        let of = |pick: &Pick| match pick {
+            Pick::Agent(id) => places::Agent::Session(id.clone()),
+            Pick::Heading(group) => places::Agent::Group(group.number()),
+        };
+        let open = open.get(root).into_iter().flatten();
+        Kept::Agents(places::Agents {
+            chosen: back.get(root).or(picks.get(root)).map(of),
+            open: open.map(|g| g.number()).collect(),
+            drawer,
+            tops: left.tops,
+            drafts: left.drafts,
+        })
+    }
+
+    /// It had KEPT for the project ROOT when it was left.
+    fn come_back(&mut self, root: &Path, kept: &places::Agents) {
+        let pick = kept.chosen.as_ref().and_then(|c| match c {
+            places::Agent::Session(id) => Some(Pick::Agent(id.clone())),
+            places::Agent::Group(n) => Group::of(*n).map(Pick::Heading),
+        });
+        let root = root.to_path_buf();
+        let open = kept.open.iter().filter_map(|n| Group::of(*n));
+        self.open.insert(root.clone(), open.collect());
+        self.picks.remove(&root);
+        let left = Left {
+            tops: kept.tops.clone(),
+            drafts: kept.drafts.clone(),
+        };
+        self.left.insert(root.clone(), left);
+        if let Some(pick) = pick {
+            self.back.insert(root, pick);
+        }
+        (self.select, self.reveal, self.dirty) = (true, true, true);
+    }
+
+    /// The agents LINES are read: what was selected when the panel was left is selected again.
+    fn take_back(&mut self, lines: &[Line]) {
+        let Some(pick) = self.back.remove(&self.root) else {
+            return;
+        };
+        let there = match &pick {
+            Pick::Agent(id) => lines.iter().any(|l| l.row.id == *id),
+            Pick::Heading(_) => true,
+        };
+        self.lost = !there && !lines.is_empty();
+        if there {
+            self.picks.insert(self.root.clone(), pick);
+        }
+        (self.select, self.reveal) = (true, true);
     }
 
     /// What the line of the object IT is.
@@ -177,14 +309,20 @@ impl View {
         out
     }
 
-    /// The selection is on one of ITEMS: where it is now, or, when it is gone, the agent at its place.
-    fn settle(&mut self, items: &[(Pick, Option<usize>)]) {
+    /// The selection is on one of ITEMS: where it is now, or, when it is gone, the agent at its place. READ: the agents
+    /// are read; before that, the selection waits for them.
+    fn settle(&mut self, items: &[(Pick, Option<usize>)], read: bool) {
         let at = self
             .pick()
             .and_then(|p| items.iter().position(|(i, _)| i == p));
         if let Some(at) = at {
             self.select |= at != self.at;
             self.at = at;
+            return;
+        }
+        if self.lost {
+            self.at = usize::MAX;
+            self.picks.remove(&self.root);
             return;
         }
         let from = self.at.min(items.len().saturating_sub(1));
@@ -199,9 +337,10 @@ impl View {
                 self.select = true;
             }
             // the project has no agent now: the next one that comes is selected
-            None => {
+            None if read => {
                 self.picks.remove(&self.root);
             }
+            None => {}
         }
     }
 }
@@ -263,6 +402,7 @@ fn blank_choice() -> Choice {
 
 fn blank_page() -> Page {
     Page {
+        side: Keep(Side::List),
         counts: String::new(),
         counts_narrow: String::new(),
         empty: false,
@@ -283,7 +423,7 @@ fn blank_page() -> Page {
 
 /// LIST has the models WANT, each under its number; OWN is what it has now. An object that goes says nothing any more, and
 /// waits in SPARE for the next one.
-fn write_list<T: Model>(
+pub(super) fn write_list<T: Model>(
     e: &mut Engine,
     list: List<T>,
     own: &mut Vec<(u64, Obj<T>)>,
@@ -305,8 +445,9 @@ fn write_list<T: Model>(
             new.push((n, o));
         }
         crate::models::order(w, list, own, &new);
+        let stays: HashSet<u64> = new.iter().map(|(n, _)| *n).collect();
         for (n, o) in own.iter() {
-            if !new.iter().any(|(m, _)| m == n) {
+            if !stays.contains(n) {
                 o.update(w, |m| *m = blank());
                 spare.push(*o);
             }
@@ -316,14 +457,14 @@ fn write_list<T: Model>(
     *own = new;
 }
 
-fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
+pub(super) fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
     (0..).zip(models).collect()
 }
 
-/// A stable number for a line: it keeps its object while it is in the list.
-fn number(pick: &Pick) -> u64 {
+/// A stable number for the line OF: it keeps its object while it is in the list.
+pub(super) fn number(of: &impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
-    pick.hash(&mut h);
+    of.hash(&mut h);
     h.finish()
 }
 
@@ -358,14 +499,19 @@ impl Team {
 
     /// Whether the question OPEN is still one.
     fn still(&self, open: &Open) -> bool {
-        let row = self.feed.as_ref().and_then(|f| f.row(open.session()));
-        row.is_some_and(|row| match open {
-            Open::End { .. } => !matches!(row.life, RowLife::Ended { .. }),
-            Open::Raise { limit, .. } => {
-                let now = limit_of(row).filter(|l| !self.is_raised(l));
+        let row = |session: &str| self.feed.as_ref().and_then(|f| f.row(session));
+        match open {
+            Open::End { session, .. } => {
+                row(session).is_some_and(|r| !matches!(r.life, RowLife::Ended { .. }))
+            }
+            Open::Raise { session, limit } => {
+                let now = row(session).and_then(limit_of);
+                let now = now.filter(|l| !self.is_raised(l));
                 now.is_some_and(|l| l.card == limit.card && l.limit == limit.limit)
             }
-        })
+            // the hub looks at the number again
+            Open::Forget { .. } | Open::ForgetAll { .. } => true,
+        }
     }
 }
 
@@ -380,15 +526,42 @@ impl App {
                 core
             }
         };
-        list::install(self.docs.documents(), os, core);
+        let parts = list::Parts {
+            panel: core,
+            talk: self.bind_dock(os),
+            start: self.bind_start(os),
+            shelf: self.bind_shelf(os),
+        };
+        list::install(self.docs.documents(), os, &parts);
+    }
+
+    /// What the panel of window OS keeps for the project ROOT.
+    pub(crate) fn agents_kept(&self, os: u64, root: &Path, drawer: bool) -> Kept {
+        let v = self.team.views.get(&os);
+        let mine = self.team.feed.as_ref().is_some_and(|f| f.root() == root);
+        let now = mine.then(|| Left {
+            tops: self.tops_kept(os),
+            drafts: self.drafts_kept(),
+        });
+        v.map_or(Kept::Nothing, |v| v.kept(root, drawer, now))
+    }
+
+    /// The panel of window OS had KEPT for the project ROOT when it was left.
+    pub(crate) fn agents_back(&mut self, os: u64, root: &Path, kept: &places::Agents) {
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.come_back(root, kept);
+        }
     }
 
     /// Window OS is gone: its models say nothing any more.
     pub(crate) fn unbind_agents(&mut self, os: u64) {
+        self.close_talks(os);
+        self.unbind_start(os);
+        self.unbind_shelf(os);
         let Some(mut v) = self.team.views.remove(&os) else {
             return;
         };
-        self.write_agent_lists(&mut v, Vec::new(), None);
+        self.write_agent_lists(os, &mut v, Vec::new(), None);
         let core = v.core;
         self.engine.write(tafl::Origin::Model, |w| {
             core.page.update(w, |m| *m = blank_page());
@@ -398,10 +571,13 @@ impl App {
 
     /// The documents were made again: each panel is installed in the new ones.
     pub(crate) fn agents_again(&mut self) {
-        for (os, v) in &mut self.team.views {
-            v.select = true;
-            v.dirty = true;
-            list::install(self.docs.documents(), *os, v.core);
+        self.starts_again();
+        let windows: Vec<u64> = self.team.views.keys().copied().collect();
+        for os in windows {
+            if let Some(v) = self.team.views.get_mut(&os) {
+                (v.select, v.reveal, v.dirty) = (true, true, true);
+            }
+            self.bind_agents(os);
         }
     }
 
@@ -452,13 +628,22 @@ impl App {
         for os in windows {
             if let Some(mut v) = self.team.views.remove(&os) {
                 let other = self.sync_agents_of(os, &mut v, after, &mut lines);
+                let side = v.drawn.shown.then_some(v.side);
                 self.team.views.insert(os, v);
-                if other {
+                let start = self.sync_start(os, side == Some(Side::New));
+                let shelf = self.sync_shelf(os, side == Some(Side::Earlier));
+                if other || start || shelf {
                     let drawn = self.dirty(os);
                     if drawn.redraws() {
                         changed = drawn;
                     }
                 }
+            }
+        }
+        for os in self.sync_chats() {
+            let drawn = self.dirty(os);
+            if drawn.redraws() {
+                changed = drawn;
             }
         }
         if self.agents_need() {
@@ -480,8 +665,12 @@ impl App {
         let root = root.unwrap_or_default();
         if v.root != root {
             v.root = root;
-            (v.at, v.select, v.dirty) = (0, true, true);
-            v.dialog = None;
+            (v.at, v.select, v.reveal, v.dirty, v.lost) = (0, true, true, true, false);
+            (v.dialog, v.side) = (None, Side::List);
+        }
+        if let Some(left) = v.left.remove(&v.root) {
+            self.tops_back(os, &left.tops);
+            self.drafts_back(&left.drafts);
         }
         if !v.select {
             let docs = self.docs.docs();
@@ -489,7 +678,7 @@ impl App {
             if let Some(pick) = on.and_then(|o| v.item_of(o))
                 && v.pick() != Some(&pick)
             {
-                v.picks.insert(v.root.clone(), pick);
+                v.took(pick);
                 v.dirty = true;
             }
         }
@@ -511,20 +700,24 @@ impl App {
             Rc::new(rows::in_order(feed.into_iter().flat_map(|f| f.rows())))
         });
         let lines = Rc::clone(lines);
+        let read = self.team.feed.as_ref().is_some_and(|f| f.read());
+        if read {
+            v.take_back(&lines);
+        }
         if away || v.dialog.as_ref().is_some_and(|d| !self.team.still(d)) {
             let had = v.dialog.take().is_some();
             if had {
-                self.docs.documents().want_list(os, &group);
+                self.agents_home_of(os, v.side);
             }
         }
         let items = v.items_of(&lines, lines.len() > after);
-        v.settle(&items);
+        v.settle(&items, read);
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
         let mut page = self.agents_page(v, &lines, line, &stamp);
-        // the card that had the keys is another one now, or none: the keys go to the list, so no key answers the next one
+        // the card that had the keys is another one now, or none: the keys leave it, so no key answers the next one
         let key = |p: &Page| p.ask.0.as_ref().map(|c| c.key.clone());
         if stamp.ask_keys && key(&page) != key(&v.drawn) {
-            self.docs.documents().want_list(os, &group);
+            self.agents_home_of(os, v.side);
             (stamp.ask_keys, page.ask_keys) = (false, false);
         }
         let now = self.agents_now();
@@ -548,12 +741,16 @@ impl App {
         }
         v.items = items.into_iter().map(|(p, _)| p).collect();
         self.write_agent_lists(v, models, line.filter(|_| !away));
-        if std::mem::take(&mut v.select)
-            && let Some(o) = v.picked()
-        {
+        if std::mem::take(&mut v.select) {
             let docs = self.docs.documents();
-            docs.select_in_group(os, &group, o.key());
-            docs.reveal_selection(&mut self.engine, os, &group);
+            if let Some(o) = v.picked() {
+                docs.select_in_group(os, &group, o.key());
+                if std::mem::take(&mut v.reveal) {
+                    docs.reveal_selection(&mut self.engine, os, &group);
+                }
+            } else if v.lost {
+                docs.clear_group(os, &group);
+            }
         }
         v.dirty = false;
         v.stamp = Some(stamp);
@@ -640,6 +837,7 @@ impl App {
         let team = &self.team;
         let needs = lines.iter().filter(|l| l.group == Group::NeedYou).count();
         let mut page = Page {
+            side: Keep(v.side),
             shown: now.shown,
             badge: if needs == 0 || now.away {
                 String::new()
@@ -649,7 +847,8 @@ impl App {
             ..blank_page()
         };
         if now.away {
-            page.away = match team.lost.filter(|_| !lines.is_empty()) {
+            let lists = v.side == Side::List && !lines.is_empty();
+            page.away = match team.lost.filter(|_| lists) {
                 Some(at) => format!(
                     "Hub not connected. Agents keep running in the hub's jobs; this list is from {}.",
                     rows::clock(at)
@@ -672,7 +871,26 @@ impl App {
             };
             page.others = format!("{name}: {}{more}", need(u64::from(o.needs_you)));
         }
-        let Some(line) = line else {
+        page.low = v.side == Side::List && v.items_of(lines, now.after < lines.len()).len() > 1;
+        page.dialog = Keep(v.dialog.as_ref().and_then(|open| {
+            Some(match open {
+                Open::End { items, .. } => ask::Dialog::End {
+                    name: line?.row.name.clone(),
+                    items: items.clone(),
+                },
+                Open::Raise { limit, .. } => {
+                    let (says, yes) = rows::raise_words(limit);
+                    ask::Dialog::Raise { says, yes }
+                }
+                Open::Forget { says, .. } => ask::Dialog::Forget { says: says.clone() },
+                Open::ForgetAll { all, here } => {
+                    let (says, here, all) = earlier::all_words(*all, *here);
+                    ask::Dialog::ForgetAll { says, here, all }
+                }
+            })
+        }));
+        // the rest is about the selected agent, which no other side has
+        let Some(line) = line.filter(|_| v.side == Side::List) else {
             return page;
         };
         let (row, state) = (&line.row, &line.state);
@@ -693,16 +911,9 @@ impl App {
         if let Some((_, words)) = team.gone.get(&row.id) {
             page.gone.clone_from(words);
         }
-        page.again = !matches!(state, RowState::Closed(_))
+        // an ended one starts again from its menu, or from its conversation
+        page.again = !matches!(state, RowState::Closed(_) | RowState::Ended(_))
             && rows::acts(row, state).contains(&rows::Act::StartAgain);
-        page.dialog = Keep(v.dialog.as_ref().map(|open| match open {
-            Open::End { items, .. } => ask::Dialog::End(items.clone()),
-            Open::Raise { limit, .. } => {
-                let (says, yes) = rows::raise_words(limit);
-                ask::Dialog::Raise { says, yes }
-            }
-        }));
-        page.low = v.items_of(lines, now.after < lines.len()).len() > 1;
         page
     }
 

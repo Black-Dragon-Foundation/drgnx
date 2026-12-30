@@ -203,7 +203,7 @@ fn the_shipped_profiles_read_clean() {
         // cursors among them), the keys that change text and lines, undo and save, those of the Clipboard, of the page
         // that deletes a text and of the History, those that move the focus, those of the Agents panel, and the vscode
         // profile's folder
-        let want = if name == "emacs" { 135 } else { 114 };
+        let want = if name == "emacs" { 135 } else { 115 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

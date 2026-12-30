@@ -74,9 +74,9 @@ fn reads_and_searches_fold_into_one_explored_block() {
             unreachable!()
         };
         assert_eq!(
-            (*reads, *searches, *secs),
-            (2, 1, 4),
-            "1.2 + 0.4 + 2.1 s, rounded once"
+            (*reads, *searches, secs.round()),
+            (2, 1, 4.0),
+            "1.2 + 0.4 + 2.1 s"
         );
         assert_eq!(
             steps.iter().map(|s| (s.entry, s.step)).collect::<Vec<_>>(),

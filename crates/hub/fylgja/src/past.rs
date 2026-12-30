@@ -872,8 +872,18 @@ impl History {
             .map_err(|e| villa::Error::invalid(e.to_string()))
     }
 
-    /// The sessions whose title or transcript hold every word of QUERY, best first.
+    /// The sessions whose title or transcript hold every word of QUERY, best first; with no word, every session of the
+    /// list, the newest first.
     pub fn search(&self, b: &saman::Blocking, query: &str) -> villa::Result<Vec<PastHit>> {
+        if query.trim().is_empty() {
+            let all = self.sessions().into_iter();
+            return Ok(all
+                .map(|session| PastHit {
+                    session,
+                    snippet: String::new(),
+                })
+                .collect());
+        }
         let Some(db) = self.reader(b)? else {
             return Ok(Vec::new());
         };
@@ -943,6 +953,17 @@ fn read_into(b: &saman::Blocking, rd: &mut Reader, f: &Found) -> std::io::Result
     file.take(MAX_FILE).read_to_end(&mut tail)?;
     rd.feed(&tail);
     Ok(())
+}
+
+/// The entries of PROVIDER's whole session file at PATH, a finished one: as its reader makes them.
+pub fn entries_at(
+    b: &saman::Blocking,
+    provider: Provider,
+    path: &Path,
+) -> std::io::Result<Vec<Value>> {
+    let mut bytes = Vec::new();
+    open_ro(b, path)?.take(MAX_FILE).read_to_end(&mut bytes)?;
+    Ok(minni::parse_whole(provider, &bytes).into_entries())
 }
 
 /// F's session (read into RD) put in the index: its row, and its turns' text from OLD_ENTRIES on (all of them again

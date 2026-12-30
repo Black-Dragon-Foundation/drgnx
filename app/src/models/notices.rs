@@ -40,29 +40,35 @@ tafl::model! {
 
 /// The commands that a notice's button runs in the window that shows it. A notice of the hub can name others: those have
 /// no button here.
-const BUTTONS: [&str; 7] = [
+const BUTTONS: [&str; 9] = [
     "agent.next-needs-you",
+    "agent.copy-draft",
     "agent.copy-setup",
     "file.open-unsaved",
     "file.open-changed",
     "file.show-kept",
+    "places.forget-now",
     "window.close",
     COPY_PATH,
 ];
 /// The command that copies the path of a notice. The path is the last line of the text of a notice that has it.
 pub(crate) const COPY_PATH: &str = "notices.copy-path";
+/// The start of the command that opens the project whose folder comes after it, as path text.
+pub(crate) const OPEN_PROJECT: &str = "project.open:";
 /// The command of the second button.
 const LATER: [&str; 1] = ["notices.dismiss"];
 
 fn row_of(e: &Entry) -> NoticeRow {
-    let of = |ids: &[&str], f: fn(&tidindi::Action) -> &String| {
+    let button = |id: &str| BUTTONS.contains(&id) || id.starts_with(OPEN_PROJECT);
+    let later = |id: &str| LATER.contains(&id);
+    let of = |has: &dyn Fn(&str) -> bool, f: fn(&tidindi::Action) -> &String| {
         let mut all = e.notice.actions.iter();
-        all.find(|a| ids.contains(&a.id.as_str()) && !a.label.is_empty())
+        all.find(|a| has(&a.id) && !a.label.is_empty())
             .map(f)
             .cloned()
             .unwrap_or_default()
     };
-    let action = of(&BUTTONS, |a| &a.id);
+    let action = of(&button, |a| &a.id);
     let whole = e.notice.text.as_str();
     let (text, path) = match whole.rsplit_once('\n') {
         Some(parts) if action == COPY_PATH => parts,
@@ -78,9 +84,9 @@ fn row_of(e: &Entry) -> NoticeRow {
         count: e.count,
         line: e.line(),
         command: e.notice.command.clone(),
-        action_label: of(&BUTTONS, |a| &a.label),
+        action_label: of(&button, |a| &a.label),
         action,
-        later: of(&LATER, |a| &a.label),
+        later: of(&later, |a| &a.label),
     }
 }
 

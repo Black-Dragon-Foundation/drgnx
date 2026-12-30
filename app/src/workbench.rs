@@ -9,8 +9,8 @@
 use runstav::path_text;
 use serde_json::{Value, json};
 use smidja::{
-    Decl, Draft, FocusTarget, GroupId, How, OpenOpts, Origin, PanelDecl, Parts, Ref, Refusal,
-    Region, TabFields, TabId, WinId, WinSize, WorkbenchRead,
+    Decl, Draft, FocusTarget, GroupId, How, Keeps, OpenOpts, Origin, PanelDecl, Parts, Ref,
+    Refusal, Region, TabFields, TabId, WinId, WinSize, WorkbenchRead,
 };
 use std::path::{Path, PathBuf};
 
@@ -19,11 +19,12 @@ use crate::chrome::Mode;
 use crate::explorer::Intent;
 use crate::frame::{App, Changed, Win, WindowAct};
 use crate::models::chrome::{Crumbs, DockHeader, Parts as ChromeParts, StatusBar, TitleRow};
-use crate::models::notices::NoticeRow;
+use crate::models::notices::{NoticeRow, OPEN_PROJECT};
 use crate::models::view::{ChromeObjs, spec_of};
 use crate::models::workbench::Tab;
 use crate::nav::FileStatus;
 use crate::project::Wanted;
+use crate::restore::kept;
 
 /// What a file command says that the editor cannot do yet.
 fn not_yet() -> villa::Error {
@@ -49,12 +50,14 @@ pub fn declarations() -> Vec<Decl> {
             sections: Vec::new(),
             home: None,
             foot: false,
+            keeps: Keeps::State(kept::EXPLORER),
         },
         Decl::Panel(PanelDecl {
             name: "agent".into(),
             icon: "bot".into(),
             inspector: false,
             urgent: true,
+            keeps: Keeps::State(kept::AGENTS),
         }),
         // each window has its own, in a tab ([`crate::clipboard`])
         Decl::PageKind {
@@ -64,6 +67,7 @@ pub fn declarations() -> Vec<Decl> {
             place: None,
             selects: None,
             view: None,
+            keeps: Keeps::State(kept::CLIPBOARD),
         },
         Decl::PageKind {
             kind: crate::forget::PAGE.into(),
@@ -72,6 +76,7 @@ pub fn declarations() -> Vec<Decl> {
             place: None,
             selects: None,
             view: None,
+            keeps: Keeps::Nothing("It has the words of a text that the user wants to be gone."),
         },
         Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
@@ -80,6 +85,7 @@ pub fn declarations() -> Vec<Decl> {
             place: None,
             selects: None,
             view: None,
+            keeps: Keeps::State(kept::HISTORY),
         },
     ]
 }
@@ -236,6 +242,9 @@ impl App {
 
     /// OS window ID has its workbench window and its documents.
     pub(crate) fn open_window_docs(&mut self, id: u64, size: (i32, i32)) -> villa::Result<()> {
+        // what waits for the window's tabs is known before a tab is there
+        let again = self.take_next_window(id);
+        let last = self.last_id_kept();
         self.bind_agents(id);
         let scale = self.displays.scale(id).unwrap_or_default();
         let snap = self.workbench.snapshot(&mut self.engine);
@@ -245,21 +254,29 @@ impl App {
                     d.declare(decl);
                 }
             }
-            let w = d.window_new(
-                "main",
-                WinSize::Px {
-                    w: size.0.max(1) as u32,
-                    h: size.1.max(1) as u32,
-                },
-                scale.output,
-                false,
-            );
-            d.resize(w, Region::Left, LEFT_WIDTH, Origin::User)?;
+            d.ids_after(last);
+            let size = WinSize::Px {
+                w: size.0.max(1) as u32,
+                h: size.1.max(1) as u32,
+            };
+            let w = match &again {
+                Some(again) => d.window_again(WinId(again.no.0), "main", size, scale.output, false),
+                None => d.window_new("main", size, scale.output, false),
+            };
+            let kept = again
+                .as_ref()
+                .and_then(|a| crate::restore::layout::layout_of(&a.inside));
+            if kept.is_some() {
+                d.put_layout(w, kept.as_ref())?;
+            } else {
+                d.resize(w, Region::Left, LEFT_WIDTH, Origin::User)?;
+            }
             Ok(w)
         })
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.mark_places(true);
         self.sync_chrome();
         self.open_docs(id, size)
     }
@@ -301,14 +318,15 @@ impl App {
         }
     }
 
-    /// Whether window OS shows the start page: no project is open and the window has no document of its own.
+    /// Whether window OS shows the start page: it has no project, also none whose folder is looked for, and no document of
+    /// its own.
     pub(crate) fn shows_start(&mut self, os: u64) -> bool {
         let Some(&w) = self.wins.get(&os) else {
             return false;
         };
         let snap = self.workbench.snapshot(&mut self.engine);
         let draft = snap.read();
-        self.project.is_none()
+        self.root_at(os).is_none()
             && !draft
                 .groups(w)
                 .iter()
@@ -336,6 +354,7 @@ impl App {
         let (r, changes) = smidja::transact(&snap, |d| f(d, w))?;
         if !changes.is_empty() {
             self.workbench.write(&mut self.engine, &snap, &changes);
+            self.mark_places(false);
             self.sync_chrome();
             self.all_dirty();
         }
@@ -365,6 +384,9 @@ impl App {
             return Some((TabId(tab), true));
         }
         if let Some(tab) = self.past_at(os) {
+            return Some((TabId(tab), true));
+        }
+        if let Some(tab) = self.talk_at(os) {
             return Some((TabId(tab), true));
         }
         let (_, arg) = self.docs.docs().focus_press(os)?;
@@ -397,6 +419,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
+        }
+        if let Some(tab) = tab.filter(|t| self.talk_tabs().contains(&t.0)) {
+            return self.keys_to_talk(tab.0);
         }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
@@ -473,7 +498,9 @@ impl App {
         self.sync_panes();
         self.mark_file_tabs();
         let (unsaved, gone) = (self.unsaved_paths(), self.gone_paths());
+        let no_folder = self.folder_gone();
         if let Some(x) = self.explorer.as_mut() {
+            x.set_folder_gone(&mut self.engine, no_folder);
             x.set_marks(&mut self.engine, &unsaved, &gone);
         }
         // `history.pause` stops the history of files with the Clipboard
@@ -488,7 +515,7 @@ impl App {
         let draft = snap.read();
         // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
         // never covers a document
-        let nothing_open = self.project.is_none();
+        let nothing_open = self.root_here().is_none();
         let empty = |w: WinId| {
             !draft
                 .groups(w)
@@ -618,10 +645,7 @@ impl App {
     /// What window OS's chrome holds: the project, the hub link, the index, the attention count, and what that window (WIN
     /// in the workbench) shows.
     fn chrome_parts(&mut self, os: u64, win: WinId, parts: &Parts, draft: &Draft) -> ChromeParts {
-        let project = self
-            .project
-            .as_ref()
-            .map_or_else(String::new, crate::project::Project::name);
+        let project = self.root_name(os);
         let attention = draft.attention().count;
         let words = self.hub_state.words(&self.engine);
         let (hub, tone) = (words.segment, words.tone);
@@ -658,11 +682,11 @@ impl App {
                     String::new()
                 },
                 needs_you: attention,
+                agents: self.agents_running(),
                 listing: self.projects.at == Some(os),
                 searching: self.palette.at == Some(os),
                 maximised: self.windows.get(&os).is_some_and(Win::maximised),
                 quick_open_key: self.chord_of("palette.quick-open"),
-                ..TitleRow::default()
             },
             status: StatusBar {
                 branch: on.branch.unwrap_or_default(),
@@ -738,7 +762,7 @@ impl App {
 
     /// The folders of the file PATH under the project, and its name, as a breadcrumb has them.
     pub(crate) fn crumbs_of(&self, path: &Path) -> (String, String) {
-        let root = self.project.as_ref().map(|p| p.root());
+        let root = self.root_here();
         let rel = root.and_then(|root| path.strip_prefix(root).ok());
         let rel = rel.unwrap_or(path).to_string_lossy();
         let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();
@@ -847,7 +871,7 @@ impl App {
                     let done = self.copy_notice_path(os, Some(notice));
                     return done.unwrap_or_else(|e| self.command_failed(&action, &e));
                 }
-                if action == "agent.copy-setup" {
+                if matches!(action.as_str(), "agent.copy-setup" | "agent.copy-draft") {
                     return self.agents_press(os, &action, None);
                 }
                 if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {
@@ -858,9 +882,16 @@ impl App {
                     "file.open-unsaved" => self.open_unsaved(os),
                     "file.open-changed" => self.open_changed(os),
                     "file.show-kept" => self.show_kept(os),
+                    "places.forget-now" => Ok(self.forget_places(&action)),
                     "agent.next-needs-you" => self.agents_command(os, &action, None),
                     "window.close" => Ok(self.shell_act(os, WindowAct::Close)),
-                    _ => Ok(self.all_dirty()),
+                    a => match a.strip_prefix(OPEN_PROJECT) {
+                        Some(root) => {
+                            let root = PathBuf::from(path_text::decode(root));
+                            Ok(self.ask_open(os, "project.open", Wanted::Path(root)))
+                        }
+                        None => Ok(self.all_dirty()),
+                    },
                 };
                 done.unwrap_or_else(|e| self.command_failed(&action, &e))
             }
@@ -901,6 +932,7 @@ impl App {
                 }
             }
             "open.cancel" => self.cancel_open(os),
+            "tab.open-held" | "places.open-all" | "file.find-moved" => self.page_press(os, id, arg),
             // the two words of a file that is still read
             "file.read-again" | "file.stop-wait" => {
                 let Some(tab) = arg.and_then(|a| self.tab_of_place(a)) else {

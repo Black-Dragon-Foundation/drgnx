@@ -29,6 +29,7 @@ fn cfg() -> DisplayCfg {
         width: Lp(640.0),
         cell: Lp(8.0),
         last_empty: false,
+        words: None,
     }
 }
 
@@ -205,6 +206,38 @@ proptest! {
             prop_assert_eq!(m.to_buffer(&b, p), c, "char {} at {:?}", c, p);
         }
     }
+
+    #[test]
+    fn a_text_of_words_round_trips_char_and_display_points(t in sample()) {
+        let b = Buffer::from_bytes(t.as_bytes());
+        let mut v = view();
+        v.wrap = Wrap::Soft;
+        let cfg = DisplayCfg { width: Lp(40.0), words: Some(letters()), ..cfg() };
+        let m = DisplayMap::new(&b, &v, cfg).expect("map");
+        for c in 0..=b.len_chars() {
+            let p = m.to_display(&b, c);
+            prop_assert!(p.row < m.display_lines().max(1), "row {} of {}", p.row, m.display_lines());
+            prop_assert_eq!(m.to_buffer(&b, p), c, "char {} at {:?}", c, p);
+        }
+    }
+}
+
+/// Letters of many widths: an `i` is 3 wide, any other 6.
+fn letters() -> wrap::Words {
+    let mut ascii = [6.0; 95];
+    ascii[usize::from(b'i' - b' ')] = 3.0;
+    wrap::Words { ascii, other: 12.0 }
+}
+
+/// A text of words breaks after a blank, by how wide its letters are; a word with no room in a row breaks inside.
+#[test]
+fn a_text_of_words_breaks_between_two_words() {
+    let at = |text: &str, width: f32| letters().breaks(text, width);
+    assert_eq!(at("go on now", 36.0), [6]);
+    assert_eq!(at("iiii iiii", 36.0), Vec::<usize>::new(), "thin letters");
+    assert_eq!(at("go abcdefghij", 36.0), [3, 9]);
+    // the blank after a word goes past the edge, and starts no row
+    assert_eq!(at("abcdef ghi", 36.0), [7]);
 }
 
 #[test]

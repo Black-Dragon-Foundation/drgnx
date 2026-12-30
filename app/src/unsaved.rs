@@ -50,6 +50,8 @@ pub(crate) struct Unsaved {
     made: Option<Trouble>,
     /// The last window, which closes when the saves have ended.
     closing: Option<u64>,
+    /// The project that is read now is the first one of this run: its text is of the last time.
+    starts: bool,
 }
 
 impl Unsaved {
@@ -143,6 +145,7 @@ impl App {
     pub(crate) fn scan_unsaved(&mut self) {
         self.unsaved.kept.clear();
         self.unsaved.waiting.clear();
+        self.unsaved.starts = self.first_project();
         let (Some(journals), Some(project)) = (self.unsaved.journals.clone(), &self.project) else {
             return;
         };
@@ -187,7 +190,9 @@ impl App {
             .filter(|p| self.text_came_back(p).is_none())
             .cloned()
             .collect();
-        self.say_text_is_back(back.len());
+        if self.unsaved.starts {
+            self.say_text_is_back(back.len());
+        }
         self.unsaved.waiting = back;
         self.show_unsaved();
         true

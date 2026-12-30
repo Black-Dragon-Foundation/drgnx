@@ -68,6 +68,8 @@ pub const SCAN_RULES: &[&str] = &[
     "no-blocking-on-plane",
     // the one-caller rule (`one_caller.rs`): the `[[one_caller]]` rows, enforced in every crate
     "one-caller",
+    // the rule of what a view keeps (`kept_fields.rs`), enforced in every crate
+    "kept-names-each-field",
     // the safe write's rule (`project_writes.rs`): the `[project_writes]` modules, enforced in every crate
     "project-write-past-safe-write",
 ];

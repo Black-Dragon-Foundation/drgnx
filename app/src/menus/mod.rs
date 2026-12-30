@@ -190,12 +190,16 @@ fn drawn(rows: &[Row], key: impl Fn(&str) -> String) -> Vec<MenuRow> {
     };
     let rows = rows.iter().enumerate().map(|(i, r)| MenuRow {
         words: r.words.clone(),
-        key: r.key.map_or_else(|| key(r.id), str::to_owned),
+        key: r.key.clone().unwrap_or_else(|| key(r.id)),
         part: r.part && i > 0,
         off: r.off.is_some(),
         why: r.off.filter(|why| last(i, why)).unwrap_or_default().into(),
         danger: r.danger,
         on: r.on,
+        sign: r.sign.as_ref().map(|(sign, number)| {
+            let colour = crate::agents::identity(sign, *number);
+            (sign.clone(), colour)
+        }),
     });
     rows.collect()
 }
@@ -292,7 +296,11 @@ impl App {
         let spans = spans(&drawn);
         let reds = rows.iter().zip(&spans).filter(|(r, _)| r.danger);
         let reds: Vec<(f32, f32)> = reds.map(|(_, s)| *s).collect();
-        let size = self.menu_size(b, os, &drawn);
+        let mut size = self.menu_size(b, os, &drawn);
+        // the choices under a field are as wide as it
+        if let (Target::Start(_), At::Thing(field)) = (&found.on, at) {
+            size.0 = size.0.max(field.w.0);
+        }
         let rect = place::place(at, size, self.palette_area(os), &reds);
         let press = match at {
             At::Pointer(at) => Some(at),
@@ -380,6 +388,7 @@ impl App {
         let Some((on, row)) = row.filter(|(_, r)| r.off.is_none()) else {
             return Changed::Nothing;
         };
+        let on = row.to.unwrap_or(on);
         let closed = self.close_menu(Why::Ran);
         match self.run_on(b, os, row.id, &on) {
             Changed::Nothing => closed,
@@ -560,6 +569,8 @@ mod tests {
             danger: false,
             on: false,
             key: None,
+            to: None,
+            sign: None,
         }
     }
 
