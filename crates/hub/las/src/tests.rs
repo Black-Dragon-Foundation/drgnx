@@ -238,7 +238,7 @@ fn the_deny_and_ask_rules_of_a_project_stay() {
             &plan.session_meta.unwrap()["claudeCode"]["options"]["managedSettings"]["permissions"];
         assert_eq!(
             (&perms["deny"], &perms["ask"]),
-            (&json!(["B"]), &json!(["C"]))
+            (&json!(["B"]), &json!(always_ask_and(&["C"])))
         );
     })
     .unwrap();
@@ -276,8 +276,52 @@ fn claude_options_equal_the_lisp_oracle() {
     let perms =
         &with.session_meta.unwrap()["claudeCode"]["options"]["managedSettings"]["permissions"];
     assert_eq!(perms["deny"], json!(["Bash(rm:*)"]));
-    assert_eq!(perms["ask"], json!(["Edit"]));
+    assert_eq!(perms["ask"], json!(CLAUDE_ALWAYS_ASK));
     assert!(perms.get("allow").is_none());
+}
+
+/// The rules of every Claude session, then MORE.
+fn always_ask_and<'a>(more: &[&'a str]) -> Vec<&'a str> {
+    let mut all = CLAUDE_ALWAYS_ASK.to_vec();
+    all.extend(more);
+    all
+}
+
+// [D] pure: a project's subagent may set `permissionMode: acceptEdits`, so what that mode lets through is a managed
+// ask rule of every Claude session, and the user's and the hooks' rules join it.
+#[test]
+fn a_subagents_own_mode_does_not_skip_the_hub() {
+    let p = profile(&["claude-agent-acp"], None, &[], None);
+    let ask = |plan: &LaunchPlan| {
+        plan.session_meta.as_ref().unwrap()["claudeCode"]["options"]["managedSettings"]
+            ["permissions"]["ask"]
+            .clone()
+    };
+    for role in [Role::Chat, Role::Worker, Role::Manager] {
+        let plain = plan(&p, role, &Effective::default());
+        for rule in [
+            "Edit",
+            "Write",
+            "MultiEdit",
+            "NotebookEdit",
+            "Bash(mkdir *)",
+            "Bash(touch *)",
+            "Bash(rm *)",
+            "Bash(rmdir *)",
+            "Bash(mv *)",
+            "Bash(cp *)",
+            "Bash(sed *)",
+        ] {
+            assert!(
+                ask(&plain).as_array().unwrap().contains(&json!(rule)),
+                "{rule}"
+            );
+        }
+        // not every command: those that only read would each come to the hub
+        assert!(!ask(&plain).as_array().unwrap().contains(&json!("Bash")));
+        let more = plain.with_claude_rules(Vec::new(), vec!["WebFetch".into(), "Edit".into()]);
+        assert_eq!(ask(&more), json!(always_ask_and(&["WebFetch"])));
+    }
 }
 
 #[test]
@@ -1103,20 +1147,16 @@ fn subscribed_kinds_become_asks() {
             ["permissions"];
         assert_eq!(
             perms["ask"],
-            json!([
-                "Edit",
+            json!(always_ask_and(&[
                 "Bash",
                 "BashOutput",
                 "KillShell",
-                "Write",
-                "MultiEdit",
-                "NotebookEdit",
                 "Grep",
                 "Glob",
                 "LS",
                 "Task",
                 "TodoWrite"
-            ])
+            ]))
         );
         assert!(perms.get("allow").is_none() && perms.get("deny").is_none());
         assert_eq!(claude_ask_tools("read"), ["Read", "NotebookRead"]);

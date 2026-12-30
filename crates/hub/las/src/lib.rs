@@ -370,7 +370,11 @@ fn claude_options() -> Value {
         "managedSettings": {
             "allowManagedPermissionRulesOnly": true,
             "allowManagedHooksOnly": true,
-            "permissions": {"disableBypassPermissionsMode": "disable", "disableAutoMode": "disable"},
+            "permissions": {
+                "disableBypassPermissionsMode": "disable",
+                "disableAutoMode": "disable",
+                "ask": CLAUDE_ALWAYS_ASK,
+            },
         },
         "strictMcpConfig": true,
         "settings": {"sandbox": {"enabled": false}},
@@ -399,6 +403,24 @@ fn env_object(env: &[String]) -> Value {
     }
     Value::Object(object)
 }
+
+/// What Claude Code's `acceptEdits` mode lets through with no question: its edit tools and its file commands
+/// (code.claude.com/docs/en/permission-modes). A project's subagent can set that mode for itself, so each is a managed
+/// ask rule of every Claude session and the hub decides it in every mode. A redirect (`> file`) is no command of a
+/// rule.
+pub const CLAUDE_ALWAYS_ASK: [&str; 11] = [
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Bash(mkdir *)",
+    "Bash(touch *)",
+    "Bash(rm *)",
+    "Bash(rmdir *)",
+    "Bash(mv *)",
+    "Bash(cp *)",
+    "Bash(sed *)",
+];
 
 /// The prompt cache time to live a Claude session is asked for, and its length in seconds.
 pub const LONG_CACHE_TTL: &str = "1h";
@@ -1249,8 +1271,17 @@ impl LaunchPlan {
             if !deny.is_empty() {
                 perms.insert("deny".into(), json!(deny));
             }
-            if !ask.is_empty() {
-                perms.insert("ask".into(), json!(ask));
+            if let Some(all) = perms
+                .entry("ask")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+            {
+                for rule in ask {
+                    let rule = json!(rule);
+                    if !all.contains(&rule) {
+                        all.push(rule);
+                    }
+                }
             }
         }
         self

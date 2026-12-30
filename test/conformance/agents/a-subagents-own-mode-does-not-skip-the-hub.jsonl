@@ -1,0 +1,20 @@
+{"scenario": "agents/a-subagents-own-mode-does-not-skip-the-hub", "requires": ["v1", "test-hooks", "agent-locks"], "doc": "A project's subagent sets acceptEdits for itself. Every Claude session carries managed ask rules for what that mode lets through, so the request comes to the hub, and a preset that lets edits and commands through answers it as before: no card."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/.claude/agents"], "expect_code": 0}
+{"do": "write_file", "path": "$ROOT/work/.claude/agents/writer.md", "text": "---\nname: writer\ndescription: writes\npermissionMode: acceptEdits\n---\nWrite.\n"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\nagents.matrix = { cells = [{ action = \"code.edit\", column = { role = \"worker\" }, verdict = \"allow\" }, { action = \"command.run\", column = { role = \"worker\" }, verdict = \"allow\" }] }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}}
+{"do": "file", "path": "$ROOT/acp.log", "contains": "\"Edit\",\"Write\",\"MultiEdit\",\"NotebookEdit\",\"Bash(mkdir *)\"", "within_ms": 30000}
+{"do": "send", "conn": "e", "json": {"id": 901, "method": "agents/entries/subscribe", "params": {"session": "$sid"}}}
+{"do": "expect", "conn": "e", "json": {"id": 901, "result": {"seq": "$number"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:burst 2 [{\"kind\": \"edit\", \"title\": \"Edit a.rs\", \"content\": [{\"type\": \"diff\", \"path\": \"$ROOT/work/a.rs\", \"oldText\": \"a\", \"newText\": \"one\"}]}, {\"kind\": \"execute\", \"title\": \"mkdir out\", \"rawInput\": {\"command\": \"mkdir out\"}}]"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent-entries", "data": {"id": "$sid", "entries": {"$contains": [["$any", {"type": "agent", "text": "burst: 2/2 allowed"}]]}}}, "within_ms": 15000}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[0]]}

@@ -298,6 +298,10 @@ A Claude session starts only with claude-agent-acp 0.93.0 or later, because only
 settings out: not with another agent program or a wrapper that gives another name, and not with a profile that sets
 `CLAUDE_CODE_EXECUTABLE`.
 
+A Claude session starts in the mode that asks, also when the project's settings name another. A subagent can have a
+mode of its own that lets edits through. Claude still asks drgnx for each use of its edit tools and of `mkdir`,
+`touch`, `rm`, `rmdir`, `mv`, `cp` and `sed`, and your rules answer as they do for the main agent.
+
 ## Private files
 
 A chat that reads a file through drgnx gets no text of a file with the name of a secret (such as `.env`) and none of

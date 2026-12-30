@@ -2016,7 +2016,9 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
 
 - **A resumed session is launched exactly as a new one**: `session/resume` and `session/load` carry the same
   `_meta` options (`hermod::Conn::resume_session`/`load_session` take `meta`), so a resumed Claude session has its lock
-  (`managedSettings`) as before. `restart/resumed-session-gets-the-options`.
+  (`managedSettings`) as before. `restart/resumed-session-gets-the-options`. Its `permissions.ask` always holds
+  what `acceptEdits` lets through (`las::CLAUDE_ALWAYS_ASK`), because a subagent sets its own mode. A redirect
+  (`> file`) is no command of such a rule. `agents/a-subagents-own-mode-does-not-skip-the-hub`.
 - **A session that waited on a job still waits** (status `waiting`, the `job-wait` step, idle close as before) when
   its job is still running.
 - **If the agent can neither resume nor load**: a fresh session on the same transcript, told so by a hub prompt (`RESTART_NOTICE`, followed by the
