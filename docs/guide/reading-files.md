@@ -33,7 +33,10 @@ These are the keys of the VS Code profile. The Emacs profile has its own keys ([
 
 A file has syntax colours when the pack of its language is installed. `drgnx packs install` installs the usual ones: the
 languages that the code search knows, and TOML, YAML, JSON, Markdown and Dockerfile. The colours come at once, with no
-restart. In Markdown, a paragraph longer than 2 KiB shows no bold, links or code marks; all its text is there.
+restart. In Markdown, a paragraph longer than 2 KiB shows no bold, links or code marks; all its text is there. Rows of a
+text that is badly broken, such as thousands of open brackets, or too large to colour at once show without colours.
+A YAML file with more than about 250 levels of blocks can have wrong colours below that depth.
+After an update of drgnx that brings a newer grammar, the strip asks to install that language again.
 When you open a file whose pack is not installed, a strip over the text asks "Install Markdown support?" (or the name of
 another language). Nothing is downloaded before you answer.
 

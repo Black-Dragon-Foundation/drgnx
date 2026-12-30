@@ -71,6 +71,14 @@ The second grammar also reads no paragraph above 2 KiB (`INLINE_MOST` in `skuggs
 numbers): marks that stay open cost it more than linear time and deeper recursion with each byte. A parse that nobody
 waits for (a newer version, a text read again, a closed document) is cancelled through the parser's progress callback.
 
+The query of the colours runs on the UI thread, so it is bounded for every language, by work and not by a clock. A step
+of the runtime's query cursor looks at the siblings after a child up to one with a name; a broken text gives a node with
+a very long run of children with no name, and the query then takes the square of that run. The parse job notes such
+parts (`heavy`, a run above `RUN_MOST`), and no query is asked about them. A query past `QUERY_WORK_MOST` callbacks of
+the cursor is stopped, and its rows stay without colours until the text changes.
+
+A pack's installed library counts only at the pin this binary ships (`skald::state` says `Absent` for an older one, and
+the registry does not open it), so a new pin is offered again in the editor.
 ## Checking a pack
 
 ```

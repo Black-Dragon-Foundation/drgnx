@@ -11,7 +11,8 @@ use skald::registry::Grammars;
 use skjal::{Scroll, View};
 use skra::DocId;
 use skuggsja::highlight::{
-    HighlightOff, Highlighter, Told, builtin_queries, grammar_of, inline_of, token_for,
+    HighlightOff, Highlighter, QUERY_WORK_MOST, Told, builtin_queries, grammar_of, inline_of,
+    token_for,
 };
 use skuggsja::{DisplayCfg, DisplayMap, Highlights, Window, layout_visible};
 use stafr::{FontSettings, Fonts, LineCache, Role, RoleFont};
@@ -347,16 +348,69 @@ async fn many_open_marks_just_under_the_bound(tok) {
     }
 }
 
-// Not here: `[` under json and yaml, and `{` under yaml. Their colours take more than linear time with the depth of the
-// tree (minutes at this size).
-async fn many_open_brackets_in_the_config_files(tok) {
+async fn hostile_text_in_markdown_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "markdown").await;
+}
+
+async fn hostile_text_in_a_dockerfile_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "dockerfile").await;
+}
+
+// The grammar of JSON Lines too.
+async fn hostile_text_in_json_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "json").await;
+}
+
+async fn hostile_text_in_toml_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "toml").await;
+}
+
+async fn hostile_text_in_yaml_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "yaml").await;
+}
+
+// The scanner keeps one entry for each open block; more than 253 of them do not fit the runtime's buffer.
+async fn deeply_nested_yaml_does_not_stop_the_parser(tok) {
     let g = grammars(tok);
-    for pack in ["toml", "dockerfile"] {
-        for unit in ["[", "{"] {
-            survives(&g, pack, &long(unit)).await;
+    let indented: String = (0..1000).map(|i| format!("{}- a\n", " ".repeat(i))).collect();
+    let mut cases = vec![indented];
+    for unit in ["- ", "? ", "- ? "] {
+        for n in [254, 1000, 100_000] {
+            cases.push(unit.repeat(n));
         }
     }
-    survives(&g, "json", &long("{")).await;
+    cases.push("- - a: - ? b\n".repeat(1000));
+    for text in &cases {
+        bounded(&g, "yaml", text).await;
+    }
+}
+
+async fn a_long_run_of_open_brackets_shows_no_colour_and_asks_no_query(tok) {
+    let b = Buffer::from_bytes("[".repeat(20_000).as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the brackets").await;
+    assert!(h.spans(0..4096).is_empty());
+    assert_eq!(h.query_work(), 0);
+}
+
+async fn a_mistake_in_a_long_json_file_keeps_its_colours(tok) {
+    let text = format!("{{\"a\": [{}1, }}]}}\n", "1,".repeat(100_000));
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the list").await;
+    assert!(!h.spans(0..4096).is_empty());
+    assert!(h.query_work() < QUERY_WORK_MOST);
+}
+
+async fn a_query_that_is_stopped_shows_no_colour_and_is_not_asked_again(tok) {
+    let text = format!("[{}1]\n", "1,".repeat(1_000_000));
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the long list").await;
+    assert!(h.spans(0..b.len_chars()).is_empty(), "all the rows at once");
+    assert_eq!(h.query_work(), QUERY_WORK_MOST);
+    assert!(h.spans(0..4096).is_empty(), "a part of the rows that were stopped");
+    assert_eq!(h.query_work(), QUERY_WORK_MOST);
 }
 
 async fn a_very_long_table_row(tok) {
@@ -379,6 +433,37 @@ async fn survives(g: &Grammars, pack: &str, text: &str) {
     let mut h = Highlighter::start(&b, pack, g, &pool(), LIMIT);
     settle(&mut h, &b, &format!("{pack}: {} bytes", text.len())).await;
     h.spans(0..b.len_chars().min(4096));
+}
+
+/// TEXT parsed with the grammar of PACK, then its first and its last rows coloured, two times. The work of the queries
+/// stays under the bound of one query for each of the two places and each of the two layers, and the second time does
+/// not do more than the first.
+async fn bounded(g: &Grammars, pack: &str, text: &str) {
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, pack, g, &pool(), LIMIT);
+    let what = format!(
+        "{pack}: {:?}... of {} bytes",
+        &text[..text.len().min(12)],
+        text.len()
+    );
+    settle(&mut h, &b, &what).await;
+    let len = b.len_chars();
+    let ask = |h: &Highlighter| {
+        h.spans(0..len.min(4096));
+        h.spans(len.saturating_sub(4096)..len);
+        h.query_work()
+    };
+    let first = ask(&h);
+    assert!(first <= 4 * QUERY_WORK_MOST, "{what}: {first}");
+    assert!(ask(&h) - first <= first, "{what}");
+}
+
+/// Open marks of each kind, 200,000 bytes of them on one line, and 100,000 of each on lines of their own.
+async fn hostile(g: &Grammars, pack: &str) {
+    for unit in ["[", "{", "- ", "\"", "*a "] {
+        bounded(g, pack, &long(unit)).await;
+        bounded(g, pack, &format!("{}\n", unit.trim_end()).repeat(100_000)).await;
+    }
 }
 
 /// A Markdown file of a title and then the one long paragraph TEXT: the title has its colour, and the paragraph, above

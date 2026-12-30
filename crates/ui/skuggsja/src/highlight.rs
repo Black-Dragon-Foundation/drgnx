@@ -20,13 +20,15 @@
 use crate::layout::Highlights;
 use mot::Token;
 use skald::registry::{Grammars, Loaded};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 use tokio::sync::oneshot;
 use tree_sitter::{
-    InputEdit, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, StreamingIterator, Tree,
+    InputEdit, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, QueryCursorOptions,
+    QueryCursorState, StreamingIterator, Tree,
 };
 use vefr::{Buffer, Moved, Rope};
 
@@ -124,6 +126,10 @@ struct Live {
     /// Whether that text was parsed: not for a tree that was moved onto a text read again, whose colours show until the
     /// parse of that text ends.
     parsed: bool,
+    /// The parts of the tree that the query is not asked about ([`heavy`]), in bytes.
+    heavy: Vec<Range<usize>>,
+    /// The parts where a query went past [`QUERY_WORK_MOST`]: not asked again for this tree.
+    stopped: RefCell<Vec<Range<usize>>>,
 }
 
 /// A text of at most this many bytes keeps its colours while it is parsed again (moving the tree reads both texts), and
@@ -137,10 +143,20 @@ const CARRIED: usize = 4 << 20;
 /// 2 KiB, 120 ms for 4 KiB and 196 ms for 8 KiB; plain marked prose takes 33 ms for 8 KiB. 8 KiB of each kind of mark,
 /// and 16 KiB of stars, parse on a stack of 512 KiB, a quarter of that thread's. The hub does not run this grammar.
 const INLINE_MOST: usize = 2 << 10;
+
+/// The work one query may do before it is stopped, in the runtime's own count: one unit is 1000 steps of the query over
+/// the tree. It bounds the colours of any tree, in any language, by work and not by a clock.
+pub const QUERY_WORK_MOST: u64 = 1000;
+
+/// A node with a longer run of children that have no name is in a [`heavy`] part: each step of the query over such a
+/// child looks at all the siblings after it up to one with a name, so the cost grows with the square of the run.
+const RUN_MOST: usize = 1000;
+
 /// What a parse on the pool hands back.
 struct Done {
     tree: Tree,
     inline: Vec<Tree>,
+    heavy: Vec<Range<usize>>,
     rope: Rope,
     version: u64,
     incremental: bool,
@@ -203,6 +219,8 @@ pub struct Highlighter {
     /// The query did not compile or the parser failed: nothing more is started.
     broken: bool,
     stats: HlStats,
+    /// The work of all the queries so far, in the units of [`QUERY_WORK_MOST`].
+    work: Cell<u64>,
     off: Option<HighlightOff>,
     wake: Option<Wake>,
 }
@@ -243,6 +261,7 @@ impl Highlighter {
             since: None,
             broken: false,
             stats: HlStats::default(),
+            work: Cell::new(0),
             off: None,
             wake,
         };
@@ -351,6 +370,8 @@ impl Highlighter {
         self.live = Some(Live {
             tree: done.tree,
             inline: done.inline,
+            heavy: done.heavy,
+            stopped: RefCell::default(),
             rope: done.rope,
             version: done.version,
             parsed: true,
@@ -364,9 +385,11 @@ impl Highlighter {
         self.pending = None;
         self.broken = false;
         self.live = self.live.take().and_then(|mut live| {
-            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED {
+            // the heavy parts stand on the text before: such a tree is not moved
+            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED || !live.heavy.is_empty() {
                 return None;
             }
+            live.stopped.get_mut().clear();
             // a mapped text that was written in place cannot be read: its tree goes
             let before = live.rope.to_vec().ok()?;
             let after = buf.rope().to_vec().ok()?;
@@ -433,6 +456,11 @@ impl Highlighter {
     pub fn stats(&self) -> HlStats {
         self.stats
     }
+
+    /// The work that the queries of the colours have done, in the units of [`QUERY_WORK_MOST`].
+    pub fn query_work(&self) -> u64 {
+        self.work.get()
+    }
 }
 
 /// The parse of ROPE (the text of VERSION): the query compiled first where it is not yet, the old tree reused when there
@@ -476,6 +504,7 @@ fn parse_job(
         }),
     };
     Ok(Done {
+        heavy: heavy(&tree),
         tree,
         inline,
         rope,
@@ -494,21 +523,39 @@ impl Layer {
     }
 
     /// Adds the spans of NODE within BYTES of ROPE to OUT, as chars of the text now (BEFORE maps them), clipped to CHARS.
+    /// Adds the work of the query to WORK; false when the query was stopped at [`QUERY_WORK_MOST`], and then OUT has a
+    /// part of the spans only.
+    #[must_use]
     fn paint(
         &self,
         node: tree_sitter::Node<'_>,
         rope: &Rope,
-        bytes: &Range<usize>,
-        chars: &Range<usize>,
+        (bytes, chars): (&Range<usize>, &Range<usize>),
         before: &Before,
+        work: &Cell<u64>,
         out: &mut Vec<(Range<usize>, Token)>,
-    ) {
+    ) -> bool {
         let mut cursor = QueryCursor::new();
         cursor.set_byte_range(bytes.clone());
         let text = |node: tree_sitter::Node<'_>| {
             std::iter::once(rope.bytes_in(node.byte_range()).unwrap_or_default())
         };
-        let mut caps = cursor.captures(&self.query, node, text);
+        let mut done = 0;
+        let mut ask = |_: &QueryCursorState| {
+            done += 1;
+            work.set(work.get() + 1);
+            if done < QUERY_WORK_MOST {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        };
+        let mut caps = cursor.captures_with_options(
+            &self.query,
+            node,
+            text,
+            QueryCursorOptions::new().progress_callback(&mut ask),
+        );
         while let Some((m, i)) = caps.next() {
             let c = m.captures()[*i];
             let Some(Some(tok)) = self.tokens.get(c.index as usize) else {
@@ -524,7 +571,34 @@ impl Layer {
                 }
             }
         }
+        drop(caps);
+        done < QUERY_WORK_MOST
     }
+}
+
+/// The byte ranges of the parts of TREE where a node has a run of more than [`RUN_MOST`] children with no name. Only an
+/// error has such a run: a list of a grammar is a balanced tree, and its items have names. So the walk enters only what
+/// has an error, and it calls itself nowhere.
+fn heavy(tree: &Tree) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut left = vec![tree.root_node()];
+    let mut cursor = tree.walk();
+    while let Some(node) = left.pop() {
+        if !node.has_error() {
+            continue;
+        }
+        let (mut run, mut most, kept) = (0, 0, left.len());
+        for child in node.children(&mut cursor) {
+            run = if child.is_named() { 0 } else { run + 1 };
+            most = run.max(most);
+            left.push(child);
+        }
+        if most > RUN_MOST {
+            left.truncate(kept);
+            out.push(node.byte_range());
+        }
+    }
+    out
 }
 
 /// The ranges of NODE that the second grammar reads: the node less its named children (the marks that continue a block
@@ -722,14 +796,14 @@ impl Highlights for Highlighter {
         let rope = &live.rope;
         let bytes = rope.offset_of_char(before.chars.start)..rope.offset_of_char(before.chars.end);
         let mut out = Vec::new();
-        compiled.block.paint(
-            live.tree.root_node(),
-            rope,
-            &bytes,
-            &chars,
-            &before,
-            &mut out,
-        );
+        let meets = |part: &Range<usize>| part.start < bytes.end && bytes.start < part.end;
+        if live.heavy.iter().any(meets) || live.stopped.borrow().iter().any(meets) {
+            return out;
+        }
+        let at = (&bytes, &chars);
+        let block = &compiled.block;
+        let root = live.tree.root_node();
+        let mut whole = block.paint(root, rope, at, &before, &self.work, &mut out);
         if let Some(inline) = &compiled.inline {
             let first = live
                 .inline
@@ -738,8 +812,13 @@ impl Highlights for Highlighter {
                 .iter()
                 .take_while(|t| t.root_node().start_byte() < bytes.end)
             {
-                inline.paint(tree.root_node(), rope, &bytes, &chars, &before, &mut out);
+                let root = tree.root_node();
+                whole &= inline.paint(root, rope, at, &before, &self.work, &mut out);
             }
+        }
+        if !whole {
+            live.stopped.borrow_mut().push(bytes);
+            out.clear();
         }
         out
     }

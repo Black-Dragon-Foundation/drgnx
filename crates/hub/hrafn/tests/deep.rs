@@ -185,3 +185,22 @@ fn a_plain_pattern_searches_a_deep_file() {
 fn inline_values_are_found_in_a_deep_function() {
     assert!(inline_names(DEEP) > 0);
 }
+
+/// The hub runs no grammar of these files, but the Markdown outline and the TOML tables read them.
+#[test]
+fn hostile_document_and_config_files_are_chunked() {
+    let files = [
+        ("a.md", Lang::Markdown),
+        ("Dockerfile", Lang::Text),
+        ("a.json", Lang::Text),
+        ("a.jsonl", Lang::Text),
+        ("a.toml", Lang::Text),
+        ("a.yaml", Lang::Text),
+    ];
+    for (path, lang) in files {
+        for unit in ["[", "{", "- ", "? ", "\"", "*a "] {
+            chunks(path, lang, unit.repeat(200_000 / unit.len()));
+            chunks(path, lang, format!("{}\n", unit.trim_end()).repeat(100_000));
+        }
+    }
+}
