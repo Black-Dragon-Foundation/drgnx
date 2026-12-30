@@ -78,12 +78,17 @@ impl App {
             if let Some(ask) = pasted {
                 did.push(self.paste_newest(b, ask, desk));
             }
+            let into = self.field_paste.take();
+            if let Some(ask) = into {
+                did.push(self.paste_into_field(b, ask, desk));
+            }
             for more in did {
                 if more != Changed::Nothing && out != Changed::Quit {
                     out = more;
                 }
             }
-            if (pasted.is_none() && !self.held_can_run()) || out == Changed::Quit {
+            if (pasted.is_none() && into.is_none() && !self.held_can_run()) || out == Changed::Quit
+            {
                 break;
             }
         }

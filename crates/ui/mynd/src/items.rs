@@ -56,6 +56,8 @@ pub(crate) struct Emit<'a> {
     pub text: &'a mut crate::view::Texts,
     /// What the input method still composes, by field: shown, never in the field's value.
     pub preedit: &'a std::collections::HashMap<BlockId, (String, Option<usize>)>,
+    /// What is selected in a field.
+    pub edits: &'a std::collections::HashMap<BlockId, crate::field::FieldEdits>,
     /// What the frame read for each view block: its focus, its blink, its decorations.
     pub views: &'a std::collections::HashMap<BlockId, crate::view::ViewIn>,
     /// The canvas shape being dragged, drawn again on a layer of its own.
@@ -941,6 +943,25 @@ impl Emit<'_> {
                     r: Rect::new(Px(r.x - moved), Px(r.y), Px(r.w + moved), Px(r.h)),
                     clip: clip.intersect(&r),
                 };
+                // the selected value has the quiet surface behind it, as a selection of a text has
+                if focused
+                    && preedit.is_none()
+                    && self.edits.get(&b).is_some_and(|x| x.selects(text))
+                {
+                    let h = tall.max(thin);
+                    let under = Rect::new(
+                        Px(r.x + pad),
+                        Px(r.y + (r.h - h) / 2),
+                        Px(end.min(r.w - pad)),
+                        Px(h),
+                    );
+                    self.push(Prim::Quad {
+                        id: name.item(3),
+                        rect: under.intersect(&r.intersect(&clip)),
+                        radius: 0.0,
+                        fill: t.colour(Token::SelQuiet).to_argb(),
+                    });
+                }
                 match n.mods.hint.as_deref() {
                     Some(hint) if shown.is_empty() => {
                         let (role, from) = if n.mods.hint_end {

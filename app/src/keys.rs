@@ -322,7 +322,7 @@ impl App {
     pub fn run_keys(&mut self, b: &saman::Blocking) -> villa::Result<Changed> {
         let mut out = Changed::Nothing;
         // a paste that a held key asked for comes first
-        if self.paste.is_some() {
+        if self.paste.is_some() || self.field_paste.is_some() {
             return Ok(out);
         }
         self.run_early(b);
@@ -365,7 +365,7 @@ impl App {
                     out = did;
                 }
             }
-            if self.paste.is_some() {
+            if self.paste.is_some() || self.field_paste.is_some() {
                 let mut rest: Vec<_> = waiting.collect();
                 rest.append(&mut self.keys_in);
                 self.keys_in = rest;
@@ -381,7 +381,7 @@ impl App {
     /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
     /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel; `review`, the
     /// review of an agent's changes has them, `reviewChange`, its text does, and `undoCard`, the card of an undo has them.
-    fn key_context(&self, os: u64) -> KeyContext {
+    pub(crate) fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none() && !self.covered(os);
         let view = docs.keys_view(os);
@@ -423,6 +423,12 @@ impl App {
         ev: KeyEvent,
     ) -> Option<Changed> {
         let cx = self.key_context(os);
+        // the second key of a chord in a field names a command that a file has too (`C-x h`)
+        let cx = if !self.chord.1.pending().is_empty() && self.keys_field(os).is_some() {
+            crate::field_edit::field_keys_context(cx)
+        } else {
+            cx
+        };
         match self.chord.1.feed(&self.keymap, ev, &cx) {
             Resolution::Command(id) => Some(self.run_id(b, os, &id, Value::Null)),
             Resolution::Prefix => {
@@ -490,6 +496,10 @@ impl App {
             if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
+        }
+        // the edit keys in a one-line field
+        if let Some(did) = self.field_edit_key(b, os, ev) {
+            return did;
         }
         // the list of kept texts: the key of a copy takes the selected one
         if self.palette_mode(os) == Some(Mode::Kept) && self.copies(ev) {
@@ -647,6 +657,11 @@ impl App {
     /// that fails is one notice for the user and never an error of the run loop. It ends the run of typing ([`ends_step`])
     /// and a composition.
     pub fn run_id(&mut self, b: &saman::Blocking, os: u64, id: &str, args: Value) -> Changed {
+        // a field takes the edit commands of its own text: they end no list and no pick
+        if let Some(field) = self.field_for(os, id) {
+            self.hush(os);
+            return self.field_command(os, field, id);
+        }
         // a new command ends the pick that waited for a file
         self.end_pick();
         self.small_for(os, id);

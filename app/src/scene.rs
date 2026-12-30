@@ -34,7 +34,8 @@ use std::process::ExitCode;
 use std::sync::{Arc, mpsc};
 
 /// The scenes, each with the theme it shows. A `window` scene is the editor with no project and a hub that is not there; a
-/// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed. A `start` scene is the
+/// `palette` scene is the same window with the palette open over it and [`PALETTE_QUERY`] typed; in `palette-selected` the
+/// whole field is selected. A `start` scene is the
 /// start page of a hub that answers, with recent projects and what indexing runs on. An `explorer` scene is a project
 /// with its Explorer (folders, a long name, change marks, an empty folder) and the index in the state of the name. A
 /// `file` scene is the project with a source file open in a tab; its text has colours when the grammars are there, and
@@ -67,13 +68,16 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 538] = [
+pub static SCENES: [(&str, &str); 541] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
     ("palette-dark", "dark"),
     ("palette-light", "light"),
     ("palette-hc", "high-contrast"),
+    ("palette-selected-dark", "dark"),
+    ("palette-selected-light", "light"),
+    ("palette-selected-hc", "high-contrast"),
     ("palette-composing-dark", "dark"),
     ("palette-composing-light", "light"),
     ("palette-composing-hc", "high-contrast"),
@@ -974,6 +978,9 @@ pub fn render(
         app.scene_frame(b, WINDOW, &theme)?;
         for c in PALETTE_QUERY.chars() {
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
+        }
+        if name.starts_with("palette-selected") {
+            app.run_id(b, WINDOW, "select.all", Value::Null);
         }
     }
     if name.starts_with("title-hover") {

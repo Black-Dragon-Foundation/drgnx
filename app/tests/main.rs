@@ -17,6 +17,7 @@ mod clipboard;
 mod displays;
 mod embedder;
 mod explorer;
+mod fields;
 mod first_frame;
 mod folds;
 mod fonts;

@@ -128,6 +128,20 @@ token is `NotKept::Secret`, whatever its file.
 
 **A deleted piece** also leaves the clipboard, when this editor put its text there, and it is not the next kill any more.
 
+## A one-line field
+
+`app/src/field_edit.rs` is the one place that takes the edit commands for every field (the palette, the filters of the
+views, the names): the keys come through `App::field_edit_key`, a chord or a menu row through `App::run_id`. A field's
+value, selection (all of it or nothing) and undo steps are `mynd`'s (`field.rs`), keyed by the value, so a value that the
+program wrote since has neither.
+
+- **Paste** takes what a paste into a file takes (the chosen piece, a newer kill, else the clipboard) as one line
+  (`one_line`, `FIELD_MAX` characters). Another program's text is read on a thread, and goes in only while the same field
+  has the keys. It is a piece as any pasted text of another program.
+- **Copy and cut** go by `App::copied_field`, with the origin "a field": the piece is in memory only, because nothing says
+  that the disk may have the text. The field of the page that deletes a text is private: what it copies has the mark of a
+  secret and is no piece, and what is pasted into it is no piece.
+
 ## The view (`app/src/clipboard/`)
 
 The Clipboard is a page of the workbench (`Ref::Page`, kind `clipboard`). A window has at most one; another window has its

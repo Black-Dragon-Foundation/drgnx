@@ -27,7 +27,7 @@ All commands, in groups such as File, Edit and View, are in the card of the sear
 | the head of the list of agents, and of the earlier conversations | the earlier conversations; delete all of them |
 | the agent and the folder in "New agent" | the agents and the folders that you can choose |
 | a message to an agent | cut, copy, paste, paste an older piece, select all matches |
-| another text field | paste an older piece |
+| the filter of a view and the other one-line fields | cut, copy, paste, paste an older piece, select all. The fields of the palette and of the small list of older pieces have no menu |
 | a notice | its button, copy its path, close it |
 
 The last row, "All commands…", opens the card of the search field with the commands of the same thing. The choices of "New

@@ -82,6 +82,10 @@ and `Enter` goes there. A number past the end goes to the last line.
 
 ## The other lists
 
+The field of the card has the keys of [a field](typing.md#in-a-field): paste, copy, cut, select all, delete a word and
+undo.
+
+
 The same card shows two more lists: the files that changed on disk while they have text that is not saved
 (`file.open-changed`), and the kept texts (`file.show-kept`). See [type in a file](typing.md).
 

@@ -282,6 +282,7 @@ impl Documents {
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),
             linked: &self.inp.linked,
             preedit: &self.inp.preedit,
+            edits: &self.inp.edits,
             focus,
             caret: None,
             selected: &selected,

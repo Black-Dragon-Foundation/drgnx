@@ -20,7 +20,7 @@ const EMACS: &str = "emacs";
 const VSCODE: &str = "vscode";
 
 /// The setting says NAME, and the app takes it, as after a change of the file.
-fn choose(app: &mut App, b: &saman::Blocking, name: &str) {
+pub(crate) fn choose(app: &mut App, b: &saman::Blocking, name: &str) {
     app.settings()
         .set_override(b, "keys.profile", json!(name), None, "test")
         .unwrap();

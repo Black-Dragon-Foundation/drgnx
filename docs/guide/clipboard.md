@@ -45,7 +45,11 @@ now, and the second one is selected. Its text shows at the cursors, and is not i
 Type a letter to search. A paste from the list does not change the clipboard of your desktop. When another program copied
 last, drgnx asks it for its text first; an `Enter` before the text is there waits for it.
 
-The list opens in a field too. A piece of several lines goes in as one line there.
+The list opens in a field too. A piece of several lines goes in as one line there. `Ctrl+V` (`C-y`) pastes in a field as
+well, and `Ctrl+C` and `Ctrl+X` (`M-w`, `C-w`) copy and cut what is selected there ([in a field](typing.md#in-a-field)).
+What you copy or cut in a field is a piece with "a text field" as its place. It stays in memory only, because nothing says
+that the disk may have it. The field of the page that deletes a text is different: its copy gets the mark of a secret, and
+it is no piece.
 
 `Ctrl+K Ctrl+V` (`C-c y`) pastes with the indent of the place, without the list.
 
