@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 /// The size of these scenes, that of the approved pictures.
 pub(super) const SIZE: (i32, i32) = (960, 480);
 
+/// The size of the scene of a folder that is gone: the Explorer, which says it, has room.
+pub(super) const WIDE: (i32, i32) = (1280, 480);
+
 /// The line that the user was at, from 0.
 const LINE: u32 = 213;
 
@@ -131,6 +134,8 @@ pub(super) fn draw(
                 docs.goto_line(&mut app.engine, view, LINE as usize, 0);
             }
         }
+        // the status bar says the line
+        app.sync_chrome();
     }
     app.keys_to(WINDOW, Some(front));
     Ok(())

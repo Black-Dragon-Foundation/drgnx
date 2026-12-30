@@ -62,7 +62,7 @@ use std::sync::{Arc, mpsc};
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub const SCENES: [(&str, &str); 388] = [
+pub const SCENES: [(&str, &str); 404] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -448,6 +448,22 @@ pub const SCENES: [(&str, &str); 388] = [
     ("restore-full-dark", "dark"),
     ("restore-forget-dark", "dark"),
     ("restore-folder-dark", "dark"),
+    ("restore-held-light", "light"),
+    ("restore-gone-light", "light"),
+    ("restore-gone-thin-light", "light"),
+    ("restore-right-light", "light"),
+    ("restore-damaged-light", "light"),
+    ("restore-full-light", "light"),
+    ("restore-forget-light", "light"),
+    ("restore-folder-light", "light"),
+    ("restore-held-hc", "high-contrast"),
+    ("restore-gone-hc", "high-contrast"),
+    ("restore-gone-thin-hc", "high-contrast"),
+    ("restore-right-hc", "high-contrast"),
+    ("restore-damaged-hc", "high-contrast"),
+    ("restore-full-hc", "high-contrast"),
+    ("restore-forget-hc", "high-contrast"),
+    ("restore-folder-hc", "high-contrast"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -478,6 +494,9 @@ pub const SIZE: (i32, i32) = (1440, 900);
 /// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, the page
 /// that deletes a text is drawn in a small window, and a `title` or a `projects` one is low, and as wide as its name says.
 fn size_of(name: &str) -> (i32, i32) {
+    if name.starts_with("restore-folder") {
+        return restore::WIDE;
+    }
     if name.starts_with("restore") {
         return restore::SIZE;
     }

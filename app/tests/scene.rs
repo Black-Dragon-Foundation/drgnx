@@ -101,7 +101,13 @@ fn renders_at_s1_and_s2(n: usize) {
                     } else {
                         480
                     };
-                    (says.unwrap_or(960), high)
+                    // the Explorer says that the folder is gone, and has room
+                    let wide = if name.starts_with("restore-folder") {
+                        1280
+                    } else {
+                        960
+                    };
+                    (says.unwrap_or(wide), high)
                 } else {
                     (wide, high)
                 };
