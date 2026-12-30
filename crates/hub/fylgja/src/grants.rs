@@ -42,6 +42,19 @@ pub struct Step {
     pub paths: Vec<PathBuf>,
 }
 
+impl Step {
+    /// Whether this is a command that always asks: one of the list ([`crate::command`]), or one whose text the request
+    /// does not give.
+    pub fn always_asks(&self) -> bool {
+        self.kind == "execute"
+            && self
+                .input
+                .get("command")
+                .and_then(Value::as_str)
+                .is_none_or(crate::command::always_asks)
+    }
+}
+
 /// The kinds of the tools that change a file.
 const FILE_CHANGES: [&str; 3] = ["edit", "delete", "move"];
 
@@ -62,8 +75,13 @@ pub fn key_of(step: &Step) -> String {
 
 /// Whether GRANT is for STEP of a chat whose project folder is FOLDER: the one place that says what "Allow in this
 /// chat" covers. The same request again; and, for a grant given on a change of a file, each change of files inside
-/// FOLDER by the agent's edit tools.
+/// FOLDER by the agent's edit tools. Never a command that always asks.
 pub fn covers(grant: &Grant, step: &Step, folder: &Path) -> bool {
+    !step.always_asks() && matches(grant, step, folder)
+}
+
+/// Whether STEP is of the kind that GRANT was given on: what a revoke asks about again.
+fn matches(grant: &Grant, step: &Step, folder: &Path) -> bool {
     let change = |kind: &str| FILE_CHANGES.contains(&kind);
     // a path with `..` in it can leave the folder that it starts with
     let inside =
@@ -225,6 +243,31 @@ mod tests {
         );
         l.record("s1", &tool("edit", "Edit b.rs"), None, 12.0);
         assert_eq!(l.list().len(), 2);
+    }
+
+    #[test]
+    fn no_grant_covers_a_command_that_always_asks() {
+        let run = |input: Value| Step {
+            kind: "execute".into(),
+            input,
+            ..Step::default()
+        };
+        for input in [
+            serde_json::json!({"command": "git reset --hard"}),
+            serde_json::json!({"command": "ls && sudo x"}),
+            serde_json::json!({"command": ["ls"]}),
+            Value::Null,
+        ] {
+            let step = run(input);
+            let ledger = Ledger::default();
+            let grant = ledger.record("a1", &step, None, 1.0);
+            assert!(step.always_asks(), "{step:?}");
+            assert!(!covers(&grant, &step, Path::new("/p")), "{step:?}");
+            // an old grant that is revoked still makes the hub ask
+            assert!(ledger.revoke(&grant.id).is_ok());
+            assert!(ledger.asks_again(&step, Path::new("/p")), "{step:?}");
+        }
+        assert!(!run(serde_json::json!({"command": "cargo test"})).always_asks());
     }
 
     #[test]

@@ -80,6 +80,24 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
   step that was allowed this way. It ends when the chat ends.
 - **Deny** does not allow it. `Esc` does the same.
 
+A chat asks before it runs a command that is not a plain read. In the permission rules this is the row "run a command"
+(`command.run`), which you can set to never.
+
+Some commands always ask. Their card has **Allow once** and **Deny** only, also when you allowed the same text
+before:
+
+- it sends or publishes something (`git push`, `cargo publish`), or goes to another computer (`ssh`, `curl`, `git
+  fetch`);
+- it needs administrator rights (`sudo`);
+- it installs something (`npm install`, `cargo add`, `npx`);
+- it can throw work away (`git reset --hard`, `git checkout`, `rm`, `mv`);
+- it runs a text that drgnx does not read (`bash -c`, `python -c`, a pipe into `sh`);
+- drgnx cannot read it fully: it has a variable, `$( )`, a redirect to a file or another such form, or the agent does
+  not give its text.
+
+Each part of a list of commands counts. A word such as `install` or `push` in any place is enough, so a harmless
+command can be on this list too.
+
 A question never takes the keys while you type. The two keys answer only while the card has the keys: after a click in it,
 after `F6`, or after "Go to the next agent that needs you". A key that you hold down gives one answer at most, and after an
 answer the next question does not get the keys by itself.

@@ -1110,7 +1110,13 @@ ask: a `never` wins, a row that must always ask still asks, and so does a reques
 agent wants it asked each time). Then the step takes its tree as each allowed step does, so it has its record, and the
 conversation says "Allowed in this chat".
 
-What a grant covers is one function, `fylgja::grants::covers`:
+What a grant covers is one function, `fylgja::grants::covers`. It covers no command that always asks
+(`Step::always_asks`): one on the list of `fylgja::command` (pushes and publishes, other computers, administrator
+rights, installs, commands that throw work away, commands that run a text), one that its strict reader cannot read
+fully, or one whose request gives no command text. Such a request offers `allow_once` and one reject only, and an
+answer records no grant. The reader takes each word of each part as a possible program, so it can only err to "ask".
+It decides what a card offers and what a grant covers, not what the matrix allows: where the matrix says `allow`
+(a manager, a worker, or a cell that the user set), there is no card.
 
 - a grant given on a change of a file (`edit`, `delete`, `move`) covers each later change of files inside the
   session's folder by the agent's edit tools (every path of the call is inside it, with no `..`);
@@ -1174,7 +1180,7 @@ delivery (`agents::wheel::tests`); the rows are `test/conformance/wheel/*` and t
 ## The permissions matrix
 
 `norn::matrix` (`crates/hub/norn/src/matrix/`) is the policy on the wire's vocabulary
-(`runstav::methods::matrix`). Rows are the 41 `Action`s (ids such as `agents.start`, `push.main`); columns are
+(`runstav::methods::matrix`). Rows are the 45 `Action`s (ids such as `agents.start`, `push.main`); columns are
 roles (manager, worker, chat), named agents and providers; a cell is `Allow`, `Ask` or `Never` with an optional
 limit (`amount` in a `Unit`).
 
@@ -1194,6 +1200,10 @@ limit (`amount` in a `Unit`).
   as the fixed "user only" checks were. The user changes any of them with the `agents.matrix` setting (a role's cell allows or
   blocks one; a named agent's or a provider's cell only tightens, as for every row). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
   did it: `user`, or `agent NAME (session SID)`.
+- **Commands:** `command.run` is a command that is not a plain read (`classify`, `einherjar/src/session/permission.rs`;
+  pushes and `git commit` keep their rows). Every preset says Ask for a chat. For a manager and a worker the cell is
+  never wider than `code.edit`: `effective` takes the tighter of the two, and a delegation that names `code.edit` only
+  gives the same commands (`commands_with_edits`). A session's `exec/start` is still checked as `code.edit`.
 - **Combination:** `effective(layers, who)` applies the layers in order (preset, user overrides, project, plan; a
   later layer replaces a cell), then takes the most restrictive of the columns that match the session: `Never >
   Ask > Allow`. A provider or agent column can tighten a role, never widen it. At the same verdict a limit beats

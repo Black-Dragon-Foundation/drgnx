@@ -756,12 +756,12 @@ fn cells_from(text: &str) -> Option<Delegation> {
             })
         }
     };
-    Some(Delegation {
-        cells: Effective {
-            cells: rows.into_iter().collect(),
-        },
-        manager,
-    })
+    let mut cells = Effective {
+        cells: rows.into_iter().collect(),
+    };
+    // one kept by a hub with no `command.run` row
+    norn::matrix::commands_with_edits(&mut cells, None);
+    Some(Delegation { cells, manager })
 }
 
 /// Keep what a manager delegated to worker SID (runtime.db `delegation`).

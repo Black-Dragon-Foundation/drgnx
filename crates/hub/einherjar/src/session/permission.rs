@@ -357,7 +357,7 @@ impl Session {
                     }
                 }),
             tool,
-            options: shown_options(req, pair),
+            options: shown_options(req, pair, asked.always_asks()),
         };
         let pending = Pending {
             request,
@@ -429,6 +429,7 @@ impl Session {
             let always = option
                 .filter(|o| {
                     !p.pair
+                        && !p.asked.always_asks()
                         && p.options
                             .iter()
                             .any(|(id, k)| id == o && k == "allow_always")
@@ -618,8 +619,28 @@ const NO_ALLOW_ONCE: &str =
 
 /// REQ's options as the user sees them. The one lasting yes is the hub's "Allow in this chat", whatever the agent
 /// calls it (a command prefix, "for this session"); its other lasting ones promise more than the hub does and are left
-/// out, and a pairing card has none.
-fn shown_options(req: &Value, pair: bool) -> Vec<Value> {
+/// out, and a pairing card has none. ONCE, a command that always asks: "allow once" and one "deny", nothing else.
+fn shown_options(req: &Value, pair: bool, once: bool) -> Vec<Value> {
+    if once {
+        let all: Vec<&Value> = req
+            .get("options")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .collect();
+        let kind = |o: &&Value, k: &str| o.get("kind").and_then(Value::as_str) == Some(k);
+        let deny = all
+            .iter()
+            .find(|o| kind(o, "reject_once"))
+            .or_else(|| all.iter().find(|o| kind(o, "reject_always")));
+        return all
+            .iter()
+            .find(|o| kind(o, "allow_once"))
+            .into_iter()
+            .chain(deny)
+            .map(|o| (*o).clone())
+            .collect();
+    }
     let mut lasting = pair;
     let mut out = Vec::new();
     for option in req
@@ -728,7 +749,7 @@ pub(super) fn classify(
             } else if is_plain_read(c, git_ok) {
                 Action::CodeRead
             } else {
-                Action::CodeEdit
+                Action::CommandRun
             }
         }
         _ => Action::CodeEdit,
