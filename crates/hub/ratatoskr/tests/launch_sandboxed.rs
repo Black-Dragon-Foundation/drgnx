@@ -542,6 +542,7 @@ fn a_session_reaches_its_provider_through_the_proxy() {
 /// agent program runs is in the program's own sandbox, so it reads the program's login file and sends what it holds to
 /// the provider through the session's proxy.  The repair turns this row round.
 #[test]
+#[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_command_of_an_agent_reads_the_login_and_reaches_the_provider() {
     saman::entry(|b| {
         use holl::agents::net::SessionNet;
