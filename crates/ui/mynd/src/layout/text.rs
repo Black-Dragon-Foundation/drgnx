@@ -158,6 +158,22 @@ pub fn wrap_lines(
     lines
 }
 
+/// The code TEXT in lines no wider than ROOM device px, as [`wrap_lines`], but every blank stays: the indent of code and
+/// the blanks in a command are a part of what it does. Only the blanks at which a line is broken go.
+pub(crate) fn wrap_code(
+    b: &saman::Blocking,
+    fonts: &Fonts,
+    role: Role,
+    text: &str,
+    room: i32,
+    scale: &Scale,
+) -> Vec<String> {
+    let runs = [(Ink::Plain, text.to_owned())];
+    let lines = wrap_runs(b, (fonts, scale), |_| role, &runs, (room as f32, 0.0));
+    let text = |line: Vec<Piece>| line.into_iter().map(|p| p.text).collect();
+    lines.into_iter().map(text).collect()
+}
+
 /// Words of one look in a line of a text of several: where they start and how wide they are, device px. Code has its room
 /// at each side in its width.
 #[derive(Clone, Debug)]

@@ -1,0 +1,34 @@
+{"scenario": "agents/a-chat-grant-covers-drgnx-edits-not-listed-files", "requires": ["v1", "test-hooks"], "doc": "The default preset, a Claude chat in a project. 'Allow in this chat' on an edit_file question: the next edit asks nothing and is made. A change of a file that a grant never covers (a CI file) still asks, with 'Allow once' only, and the card says that drgnx does not write it; after a yes the file is unchanged. The op `change` is the server's to refuse to a chat, and it names edit_file."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project/.github/workflows && cd $ROOT/project && git init -q -b main && echo one > a.txt && echo 'on: push' > .github/workflows/ci.yml && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/mock.log\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hub:read_file {\"path\": \"$ROOT/project/a.txt\"}\nhub:edit_file {\"path\": \"$ROOT/project/a.txt\", \"old\": \"one\", \"new\": \"two\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"permissions": {"$contains": [{"id": "$capture:req", "title": "Edit a.txt"}]}}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_always"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "file", "path": "$ROOT/project/a.txt", "contains": "two", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$sid", "text": "hub:edit_file {\"path\": \"$ROOT/project/a.txt\", \"old\": \"two\", \"new\": \"three\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "file", "path": "$ROOT/project/a.txt", "contains": "three", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/send", "params": {"id": "$sid", "text": "hub:read_file {\"path\": \"$ROOT/project/.github/workflows/ci.yml\"}\nhub:edit_file {\"path\": \"$ROOT/project/.github/workflows/ci.yml\", \"old\": \"push\", \"new\": \"pull_request\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"permissions": {"$contains": [{"id": "$capture:listed", "title": "Edit .github/workflows/ci.yml"}]}}}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 6, "method": "agents/rows", "params": {"project": "$ROOT/project"}}, "expect": {"id": 6, "result": {"rows": {"$contains": [{"id": "$sid", "requests": {"$contains": [{"title": "Edit .github/workflows/ci.yml", "note": "drgnx does not write this file for a chat, also after a yes.", "options": [{"kind": "allow_once"}, {"kind": "reject_once"}]}]}}]}}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "agents/permission", "params": {"id": "$sid", "request": "$listed", "option": "allow_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": true}}
+{"do": "file", "path": "$ROOT/mock.log", "contains": "a CI or build file", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/send", "params": {"id": "$sid", "text": "hub:change {\"op\": \"edit\", \"args\": {}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
+{"do": "file", "path": "$ROOT/mock.log", "contains": "use edit_file", "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'on: push' $ROOT/project/.github/workflows/ci.yml"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "agents/stop", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": "$any"}, "within_ms": 10000}

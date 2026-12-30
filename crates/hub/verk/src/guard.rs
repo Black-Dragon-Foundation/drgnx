@@ -263,6 +263,13 @@ pub(crate) async fn role_with(
         (Writes::Bound | Writes::BoundNotChat | Writes::Manager, None) if outside => Err(
             Fail::needs_user(super::identity::outside_refusal(tool, &who)),
         ),
+        // the tools that change files: a chat has its own two for that, and is told their names
+        (Writes::BoundNotChat, Some(Role::Chat)) if matches!(tool, "change" | "tx") => {
+            Err(Fail::refused(format!(
+                "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD} with {tool}; to change a file use \
+                 edit_file {{path, old, new}} or write_file {{path, content}}"
+            )))
+        }
         (Writes::BoundNotChat, Some(Role::Chat)) => Err(Fail::refused(format!(
             "{tool}: you act as chat here, and {CHAT_CHANGES_NO_RECORD}; read it, or tell the user (work op=note, \
              work op=ask, work op=send)"

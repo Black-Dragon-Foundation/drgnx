@@ -145,8 +145,8 @@ fn main() {
         let r = std::panic::catch_unwind(AssertUnwindSafe(|| {
             run(start(&d), seed, 400, |b, a, s| {
                 if let Err(e) = smidja::check_step(b, a, s) {
-                    // the layouts around the broken step, as their persistence text, for the log
-                    *texts.borrow_mut() = Some((b.save(None), a.save(None)));
+                    // the workbench before and after the broken step, for the log
+                    *texts.borrow_mut() = Some((format!("{b:#?}\n"), format!("{a:#?}\n")));
                     return Err(e);
                 }
                 last.set(Some(*s));

@@ -242,6 +242,28 @@ run!(
     }
 );
 
+// Proves: the page "Here" does not say "No difference" of a text that is not saved.
+run!(
+    here_says_why_there_is_nothing_to_compare,
+    TWO,
+    |b, rt, app, file| {
+        let why = |app: &mut App| {
+            keys(app, b, &["ctrl+shift+p"]);
+            assert_eq!(group(app), "Here");
+            common::draw(app, b, 1);
+            let text = app.palette_text(1);
+            keys(app, b, &["escape"]);
+            (
+                text.contains("No difference"),
+                text.contains("The file did not change"),
+            )
+        };
+        assert_eq!(why(&mut app), (true, false), "a saved text");
+        common::type_keys(&mut app, b, 1, "x");
+        assert_eq!(why(&mut app), (false, true), "a text that is not saved");
+    }
+);
+
 // Proves: three letters of "Save" and Enter save, also with a file whose name starts so, and with no answer of the hub.
 run!(
     sav_and_enter_saves_with_a_file_save_rs,

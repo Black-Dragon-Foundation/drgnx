@@ -243,6 +243,12 @@ pub struct RowRequest {
     pub detail: Option<String>,
     /// The answers the agent offers.
     pub options: Vec<RowOption>,
+    /// The change that it asks for: what goes starts with `−`, what comes with `+`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub change: Vec<String>,
+    /// What the user should know before the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]

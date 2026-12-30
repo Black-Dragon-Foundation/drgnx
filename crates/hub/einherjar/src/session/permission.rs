@@ -1,6 +1,7 @@
 //! A session's permission requests: held until the user (or the matrix) answers, the Always grants, the read
 //! and wait classification of a command.
 
+use super::hub_call::HubCall;
 use super::*;
 
 impl Session {
@@ -38,10 +39,11 @@ impl Session {
         }
         // the tree is taken when the user has answered, not when the card was shown: the user can work meanwhile
         if allowed {
-            let (s, tool, resp) = (self.clone(), p.public.tool.clone(), p.resp);
+            let (s, tool, resp, pass) = (self.clone(), p.public.tool.clone(), p.resp, p.pass);
             let turn = lock(&self.state).core().turn();
             crate::clock::spawn("session:start-tree", async move {
-                s.allow_after_tree(turn, tool.as_ref(), resp, answer).await;
+                s.allow_after_tree(turn, tool.as_ref(), resp, answer, pass)
+                    .await;
             });
         } else {
             reply(p.resp, answer);
@@ -85,16 +87,21 @@ impl Session {
     }
 
     /// The tree before the call, then the allow ANSWER of a request of TURN. A Stop while the tree was taken wins: the
-    /// request is answered as cancelled, never left without an answer.
+    /// request is answered as cancelled, never left without an answer.  PASS, the write of the hub's own tool that was
+    /// allowed, is let through the pair door once.
     async fn allow_after_tree(
         &self,
         turn: u64,
         tool: Option<&Value>,
         resp: hermod::Responder<RequestPermissionResponse>,
         answer: Option<String>,
+        pass: Option<verk::pair::PairWrite>,
     ) {
         self.note_start(tool).await;
         let runs = lock(&self.state).core().asks_in(turn);
+        if let Some(write) = pass.filter(|_| runs && answer.is_some()) {
+            self.pair.allow_once(&self.id, write);
+        }
         reply(resp, answer.filter(|_| runs));
     }
 
@@ -121,6 +128,9 @@ impl Session {
                     .collect()
             })
             .unwrap_or_default();
+        // the hub's own tools, in the standard form, before anything reads the request
+        let mut req = req;
+        let hub_call = req.get_mut("toolCall").and_then(|t| self.read_hub_call(t));
         // The matrix decides, after the before-tool hooks where any subscribe: allowed answers at once, never refuses
         // at once, an ask waits for the user.
         let s = self.clone();
@@ -141,6 +151,7 @@ impl Session {
                     let mut st = lock(&s.state);
                     let mut rest = Map::new();
                     rest.insert("text".into(), json!(WAIT_REFUSED));
+                    rest.insert("by".into(), json!(BY_HUB));
                     st.push(EntryType::Error, rest);
                 }
                 s.changed();
@@ -162,13 +173,45 @@ impl Session {
                     let mut st = lock(&s.state);
                     let mut rest = Map::new();
                     rest.insert("text".into(), json!(plock::PAIR_NATIVE_EDIT_HINT));
+                    rest.insert("by".into(), json!(BY_HUB));
                     st.push(EntryType::Error, rest);
                 }
                 s.changed();
                 s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
                 return;
             }
-            let (action, facts) = classify(req.get("toolCall"), s.cwd_trusted().await);
+            let project = s.project_chat();
+            let (mut action, facts) = classify(req.get("toolCall"), s.cwd_trusted().await);
+            // a chat's edit of the hub's own tools goes through the pair door: `chat.project-edit` decides, not
+            // `code.edit`
+            let pass = match &hub_call {
+                Some(HubCall::Write(write)) if project => {
+                    action = Action::ChatProjectEdit;
+                    Some(write.clone())
+                }
+                _ => None,
+            };
+            // an op that the server itself refuses to a chat goes on to it: its words tell the agent what to use
+            if hub_call == Some(HubCall::Server)
+                && s.role() == norn::matrix::Role::Chat
+                && pick_allow(&options).is_some()
+            {
+                s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), None)
+                    .await;
+                return;
+            }
+            // a project chat's reads by the hub's tools are served by its own gates, with no card
+            let serves = project && hub_call == Some(HubCall::Read);
+            if serves {
+                for row in [Action::CodeRead, Action::ChatProjectRead] {
+                    if s.dry_verdict(row, &facts).await == runstav::methods::matrix::Verdict::Never
+                    {
+                        s.refused(req.get("toolCall"), plain_why(row));
+                        s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
+                        return;
+                    }
+                }
+            }
             // in a chat the list of commands and files that always ask comes before a hook's yes and before the
             // matrix, whatever its row (a push has its own); a manager and a worker run with nobody there, so the
             // matrix decides for them
@@ -203,7 +246,7 @@ impl Session {
             {
                 SeamHooks::Answer(option) if option.is_some() && option == pick_allow(&options) => {
                     if !listed {
-                        s.allow_after_tree(turn, req.get("toolCall"), resp, option)
+                        s.allow_after_tree(turn, req.get("toolCall"), resp, option, pass)
                             .await;
                         return;
                     }
@@ -215,6 +258,11 @@ impl Session {
                 }
                 SeamHooks::Today | SeamHooks::Decide => {}
             }
+            if serves && pick_allow(&options).is_some() {
+                s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), None)
+                    .await;
+                return;
+            }
             // a grant of this chat answers what the matrix would ask; a request that offers no lasting yes is one that
             // the agent wants asked each time
             if options.iter().any(|(_, k)| k == "allow_always")
@@ -223,7 +271,7 @@ impl Session {
             {
                 lock(&s.state).note_granted(req.get("toolCall"));
                 s.changed();
-                s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
+                s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), pass)
                     .await;
                 return;
             }
@@ -243,7 +291,8 @@ impl Session {
                     s.hold_permission(&req, options, resp, None, turn, Held::Pairing)
                 }
                 Gate::Never(why) => {
-                    s.refused(req.get("toolCall"), &why);
+                    tracing::info!(session = s.id, %why, "a request refused");
+                    s.refused(req.get("toolCall"), plain_why(action));
                     s.refuse_call(resp, pick_reject(&options), req.get("toolCall"))
                 }
                 // a revoked Always makes the hub ask again, whatever the matrix says
@@ -252,7 +301,7 @@ impl Session {
                         && pick_allow(&options).is_some()
                         && !s.grants.asks_again(&step, &s.cwd) =>
                 {
-                    s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options))
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), pass)
                         .await
                 }
                 gate => {
@@ -262,7 +311,8 @@ impl Session {
                         Gate::Ask(card) if card > 0 => Some(card),
                         _ => None,
                     };
-                    s.hold_permission(&req, options, resp, card, turn, Held::Step { listed_file })
+                    let held = Held::Step { listed_file, pass };
+                    s.hold_permission(&req, options, resp, card, turn, held)
                 }
             }
         });
@@ -353,7 +403,10 @@ impl Session {
         turn: u64,
         held: Held,
     ) {
-        let pair = matches!(held, Held::Pairing);
+        let (pair, listed_file, pass) = match held {
+            Held::Pairing => (true, false, None),
+            Held::Step { listed_file, pass } => (false, listed_file, pass),
+        };
         // an editor never gets a tool call's raw input (a Write carries the file)
         let asked = self.grant_step(req.get("toolCall"));
         let tool = req.get("toolCall").cloned().map(|mut t| {
@@ -362,7 +415,14 @@ impl Session {
             }
             t
         });
-        let once = asked.always_asks() || matches!(held, Held::Step { listed_file: true });
+        let once = asked.always_asks() || listed_file;
+        let note = if listed_file && pass.is_some() {
+            Some(LISTED_NOTE)
+        } else if asked.kind == "execute" && self.project_chat() {
+            Some(READ_ONLY_NOTE)
+        } else {
+            None
+        };
         let request = self.next_request.fetch_add(1, Ordering::Relaxed);
         let public = Permission {
             id: Some(match card {
@@ -392,6 +452,8 @@ impl Session {
             resp,
             pair,
             once,
+            pass,
+            note,
         };
         // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
         // snapshot under the same lock as the core's step
@@ -642,8 +704,39 @@ pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
 pub(super) enum Held {
     /// A card that pairs the chat.
     Pairing,
-    /// The step itself; LISTED_FILE, it changes a file that a grant never covers.
-    Step { listed_file: bool },
+    /// The step itself; LISTED_FILE, it changes a file that a grant never covers; PASS, the write of the hub's own
+    /// tool that it asks for.
+    Step {
+        listed_file: bool,
+        pass: Option<verk::pair::PairWrite>,
+    },
+}
+
+/// What the card of a change of a listed file says.
+const LISTED_NOTE: &str = "drgnx does not write this file for a chat, also after a yes.";
+
+/// What the card of a command of a chat in a project says.
+const READ_ONLY_NOTE: &str =
+    "This chat can read your project but not change it: a command that writes a file there fails.";
+
+/// The `by` of an entry that the hub wrote about its own act: no words of the agent.
+pub(super) const BY_HUB: &str = "hub";
+
+/// Why a step that the matrix never allows as ACTION is refused, as the user reads it.
+fn plain_why(action: Action) -> &'static str {
+    match action {
+        Action::CodeEdit | Action::ChatProjectEdit => {
+            "Your rules do not let this agent change files here"
+        }
+        Action::CodeRead | Action::ChatProjectRead => {
+            "Your rules do not let this agent read files here"
+        }
+        Action::Network => "Your rules do not let this agent use the network",
+        Action::CommandRun => "Your rules do not let this agent run commands",
+        Action::Commit => "Your rules do not let this agent commit",
+        Action::PushCi | Action::PushMain => "Your rules do not let this agent push",
+        _ => "Your rules do not allow this step",
+    }
 }
 
 /// Why a request with a lasting yes and no "allow once" is refused, as the chat says it.

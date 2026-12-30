@@ -63,6 +63,20 @@ you are not signed in, start the program of the agent in a terminal, sign in the
 These pages say more: [Claude Code](claude-code.md), [Codex](codex.md), [Kimi Code](kimi.md) and
 [Antigravity](antigravity.md). A page that you open from the panel is in a tab of its own, which you can read but not change.
 
+## A chat changes your project
+
+A chat of Claude in your project reads and changes files through drgnx. Its own tools and commands cannot write there.
+
+- It reads a file of the project without a question.
+- Before it changes a file, the card names the file and shows the change: a line that goes starts with `−`, a line
+  that comes with `+`. **Allow once** makes exactly this change. **Allow in this chat** also allows its later changes of
+  files in the project.
+- A change of a file that a grant never covers (see below) has the line "drgnx does not write this file for a chat, also
+  after a yes." Change such a file yourself, or with an agent in a worktree of its own.
+- **Review** and **Undo** show these changes as the work of the chat.
+
+A step that your rules forbid stands in the conversation as "Not allowed: ...", with the rule in words.
+
 ## A question of an agent
 
 Select the agent, or run "Go to the next agent that needs you" (`agent.next-needs-you`). The card under the list shows

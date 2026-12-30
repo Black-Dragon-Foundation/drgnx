@@ -756,6 +756,8 @@ impl Session {
                     _ => {}
                 }
             }
+            // a write that was allowed in this turn and not made is not allowed in the next
+            self.pair.forget_once(&self.id);
             let ev = match &out {
                 Sent::Late(_) | Sent::NotKept(_) | Sent::Refused(_) => {
                     tracing::warn!(sid = %self.id, turn, why = not_sent, "turn: not sent");

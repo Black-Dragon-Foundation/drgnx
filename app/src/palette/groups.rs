@@ -12,7 +12,7 @@ use super::find::{Fit, fit, has_letters};
 use super::page::{Over, Row, caps};
 use super::{Entry, Mode, entry_of};
 use crate::frame::App;
-use crate::menus::{NOTHING_SELECTED, READ_ONLY, Target};
+use crate::menus::{NOTHING_SELECTED, READ_ONLY, Target, nothing_to_compare};
 use crate::strip::Ask;
 
 /// The fewest letters that find a command before the files ([`bod::Group::typed_first`]).
@@ -128,12 +128,7 @@ impl Now {
             "edit.redo" if !self.steps.1 => Some("Nothing to redo"),
             "file.compare" | "file.look-again" => {
                 let asks = self.ask.is_some_and(|ask| ask.answers().contains(&id));
-                let why = if self.unsaved {
-                    "The file did not change"
-                } else {
-                    "No difference"
-                };
-                (!asks).then_some(why)
+                (!asks).then(|| nothing_to_compare(self.unsaved))
             }
             _ => None,
         };

@@ -1,0 +1,35 @@
+{"scenario": "agents/a-chat-changes-a-file-with-drgnx-tools", "requires": ["v1", "test-hooks"], "doc": "The default preset, a Claude chat in a project, the calls of the hub's own tools as Claude's adapter sends them (the name as the title, the input, no kind, no file). read_file asks nothing. edit_file asks one question that names the file and has the change; 'Allow once' lets exactly that write through the pair door. The history is certain that the agent made it, the undo takes it back, and only the next message tells the agent."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project/src $ROOT/state && cd $ROOT/project && git init -q -b main && printf 'fn first() {}\\nfn second() {}\\n' > src/lib.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\", \"--log\", \"$ROOT/mock.log\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "hub:read_file {\"path\": \"$ROOT/project/src/lib.rs\"}\nhub:edit_file {\"path\": \"$ROOT/project/src/lib.rs\", \"old\": \"fn second\", \"new\": \"fn third\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "agent", "data": {"id": "$sid", "session": {"permissions": {"$contains": [{"id": "$capture:req", "title": "Edit src/lib.rs"}]}}}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "agents/rows", "params": {"project": "$ROOT/project"}}, "expect": {"id": 3, "result": {"rows": {"$contains": [{"id": "$sid", "requests": {"$contains": [{"title": "Edit src/lib.rs", "kind": "edit", "change": ["\u2212 fn second", "+ fn third"]}]}}]}}}, "within_ms": 15000}
+{"do": "file", "path": "$ROOT/project/src/lib.rs", "contains": "fn second", "within_ms": 1000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/permission", "params": {"id": "$sid", "request": "$req", "option": "allow_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "file", "path": "$ROOT/project/src/lib.rs", "contains": "fn third", "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "review/file", "params": {"session": "$sid", "path": "src/lib.rs"}}, "expect": {"id": 5, "result": {"path": "src/lib.rs", "hash": "$capture:hash", "parts": [{"now": "$capture:now", "text": ["fn third() {}\n"], "old": ["fn second() {}\n"], "proof": "reported"}]}}, "within_ms": 30000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "undo/start", "params": {"session": "$sid", "choice": {"kind": "session"}, "files": [{"path": "src/lib.rs", "hash": "$hash", "parts": ["$now"]}], "also": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"operation": "$capture:op", "refused": [], "ask": []}}, "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 7, "method": "undo/state", "params": {"operation": "$op"}}, "expect": {"id": 7, "result": {"operation": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}
+{"do": "file", "path": "$ROOT/project/src/lib.rs", "contains": "fn second", "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "agents/send", "params": {"id": "$sid", "text": "go on"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": true}}
+{"do": "file", "path": "$ROOT/mock.log", "contains": "The user undid your changes to these files: src/lib.rs", "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 9, "method": "undo/told", "params": {"session": "$sid"}}, "expect": {"id": 9, "result": {"entries": [], "names": []}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "agents/send", "params": {"id": "$sid", "text": "and on"}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "result": true}}
+{"do": "file", "path": "$ROOT/mock.log", "contains": "and on", "within_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(grep -c 'The user undid your changes' $ROOT/mock.log)\" = 1"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "agents/stop", "params": {"id": "$sid"}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "result": "$any"}, "within_ms": 10000}

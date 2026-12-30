@@ -152,6 +152,8 @@ struct SessionPair {
     on: Option<bool>,
     /// The user holds its wheel.
     held: bool,
+    /// The writes that the user (or the matrix) allowed one time each and the agent has not made yet.
+    once: Vec<(String, WriteKind)>,
 }
 
 impl SessionPair {
@@ -161,6 +163,19 @@ impl SessionPair {
             Some(c) => self.on.unwrap_or(c == Verdict::Allow),
         }
     }
+}
+
+/// Why the door is shut to a write of the session S now.  ONCE: this write was allowed one time, so it needs no pair
+/// mode.
+fn shut(s: Option<&SessionPair>, once: bool) -> Result<(), Refusal> {
+    let why = match s {
+        Some(s) if s.held => HELD,
+        Some(s) if once && s.cell == Some(Verdict::Never) => NEVER_NOW,
+        Some(s) if !once && s.on == Some(false) => OFF_BY_USER,
+        Some(s) if !once && !s.paired() => PAIR_OFF,
+        _ => return Ok(()),
+    };
+    Err(Refusal(why.into()))
 }
 
 /// When a file's last refusal of a session's write was: a second one within [`REFUSAL_WINDOW`] makes the agent wait.
@@ -261,6 +276,39 @@ impl Door {
             .map(SessionPair::paired)
     }
 
+    /// WRITE of SESSION was allowed: it passes one time though the chat is not paired.  It passes nothing else: a never
+    /// cell, the user's wheel and the gate's list stay.
+    pub fn allow_once(&self, session: &str, write: verk::pair::PairWrite) {
+        use verk::pair::PairWrite;
+        let write = match write {
+            PairWrite::Edit { path, old, new } => (path, WriteKind::Edit { old, new }),
+            PairWrite::Whole { path, content } => (path, WriteKind::Whole { content }),
+        };
+        lock(&self.st)
+            .sessions
+            .entry(session.to_string())
+            .or_default()
+            .once
+            .push(write);
+    }
+
+    /// SESSION's turn ended: a write that was allowed in it and not made is not allowed any more.
+    pub fn forget_once(&self, session: &str) {
+        if let Some(s) = lock(&self.st).sessions.get_mut(session) {
+            s.once.clear();
+        }
+    }
+
+    /// Whether SESSION's write KIND of PATH was allowed one time; it is used up.
+    fn take_once(&self, session: &str, path: &str, kind: &WriteKind) -> bool {
+        let mut st = lock(&self.st);
+        let Some(s) = st.sessions.get_mut(session) else {
+            return false;
+        };
+        let at = s.once.iter().position(|(p, k)| p == path && k == kind);
+        at.map(|at| s.once.remove(at)).is_some()
+    }
+
     /// SESSION's `waiting {file, lines}`: two refusals of one file, until a write of it applies.
     pub fn waiting(&self, session: &str) -> Option<Waiting> {
         lock(&self.st).waiting.get(session).cloned()
@@ -289,6 +337,9 @@ impl Door {
             let s = st.sessions.entry(session.to_string()).or_default();
             s.cell = Some(cell);
             s.on = Some(on);
+            if !on {
+                s.once.clear();
+            }
         }
         if !on {
             self.close(session, OFF_BY_USER, "pair-off");
@@ -508,7 +559,10 @@ impl Door {
         if lock(&self.st).sessions.get(session).is_some_and(|s| s.held) {
             return Err(Refusal(HELD.into()));
         }
-        if !self.paired(session, eff) {
+        // the chat's cell is seen first: a never cell refuses also a write that was allowed one time
+        let paired = self.paired(session, eff);
+        let once = self.take_once(session, path, &kind);
+        if !paired && !once {
             // the gate's own refusal (a never cell, a protected path) says more than "off"
             gate_async(eff, root, Path::new(path)).await?;
             return Err(Refusal(PAIR_OFF.into()));
@@ -518,7 +572,7 @@ impl Door {
             Route::Editor(conn) => conn,
             Route::Refused(why) => return Err(Refusal(why.into())),
             // open nowhere: the disk, atomically, over the session's read
-            Route::Disk => return self.disk(session, root, real, kind, record).await,
+            Route::Disk => return self.disk(session, root, real, kind, record, once).await,
         };
         // the file's text on disk, for a session with no served read of it: read before the lock, never under it
         let served = lock(&self.st)
@@ -531,12 +585,7 @@ impl Door {
         let (rx, id, range) = {
             let mut st = lock(&self.st);
             // the door may have closed since the checks above: decided again under the lock the close takes
-            match st.sessions.get(session) {
-                Some(s) if s.held => return Err(Refusal(HELD.into())),
-                Some(s) if s.on == Some(false) => return Err(Refusal(OFF_BY_USER.into())),
-                Some(s) if !s.paired() => return Err(Refusal(PAIR_OFF.into())),
-                _ => {}
-            }
+            shut(st.sessions.get(session), once)?;
             let range = lines_of(
                 st.served.get(&(session.to_string(), real.clone())),
                 on_disk.as_deref(),
@@ -626,15 +675,11 @@ impl Door {
         real: PathBuf,
         kind: WriteKind,
         record: Option<super::disk::Record>,
+        once: bool,
     ) -> Result<String, Refusal> {
         let served = {
             let st = lock(&self.st);
-            match st.sessions.get(session) {
-                Some(s) if s.held => return Err(Refusal(HELD.into())),
-                Some(s) if s.on == Some(false) => return Err(Refusal(OFF_BY_USER.into())),
-                Some(s) if !s.paired() => return Err(Refusal(PAIR_OFF.into())),
-                _ => {}
-            }
+            shut(st.sessions.get(session), once)?;
             st.served.get(&(session.to_string(), real.clone())).cloned()
         };
         let (root, file) = (root.to_path_buf(), real.clone());
