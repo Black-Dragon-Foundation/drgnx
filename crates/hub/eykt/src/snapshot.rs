@@ -1580,7 +1580,11 @@ fn drop_indexes(b: &saman::Blocking, repo: &Path) {
 /// another prune of the folder runs, and while a repository stays busy, nothing is decided ([`Pruned::Fits`]): the next
 /// edit asks again.
 pub fn prune(b: &saman::Blocking, repos: &[PathBuf], cap: u64, finished: &[String]) -> Pruned {
-    prune_in(b, repos, (cap, finished), COLLECT_WITHIN, &mut |_| ())
+    prune_in(b, repos, (cap, finished), COLLECT_WITHIN, &mut |at| {
+        if let PruneAt::Collecting(repo) = at {
+            tracing::debug!("collecting checkpoints {}", repo.display());
+        }
+    })
 }
 
 /// Where a prune is, for a test that forces an order.
@@ -1600,7 +1604,7 @@ fn collect(
 ) -> bool {
     let mut all = true;
     // a repository that is not there has no index and no objects
-    for repo in repos.iter().filter(|r| r.is_dir()) {
+    for repo in repos.iter().filter(|r| eitri::fs::present(b, r)) {
         match eitri::claim::hold_within(b, &repo.join(INDEXES), within) {
             Ok(_alone) => {
                 at(PruneAt::Collecting(repo));
