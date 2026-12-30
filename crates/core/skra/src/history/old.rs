@@ -196,6 +196,8 @@ mod tests {
             let masked: Vec<Vec<Entry>> = (0..old.len())
                 .map(|n| pack_entries(b, &pack_path(&done, n)).expect("a pack"))
                 .collect();
+            // one sandbox at a time: a second one waits for the first
+            drop(done);
             // the pass writes the older packs first: it stops after the first `written`
             for written in 1..=old.len() {
                 let sb = raun::Sandbox::new();
@@ -217,15 +219,16 @@ mod tests {
         saman::entry(|b| {
             let sb = raun::Sandbox::new();
             put(b, &sb, &old_packs());
-            eitri::fs::write(b, &pack_path(&sb, 0), "not a pack").expect("damaged");
+            eitri::fs::write(b, pack_path(&sb, 0), "not a pack").expect("damaged");
             assert_eq!(start(b, &sb), vec![pack_path(&sb, 0)]);
             let first = eitri::fs::read(b, pack_path(&sb, 0)).expect("there");
             assert_eq!(first, b"not a pack");
             // the start of the key is in the damaged pack: a key of its own in the others is masked
             let key = format!("AKIA{}", "Q".repeat(16));
+            drop(sb);
             let sb = raun::Sandbox::new();
             put(b, &sb, &[old_packs()[0].clone(), vec![step(200, 0, &key)]]);
-            eitri::fs::write(b, &pack_path(&sb, 0), "not a pack").expect("damaged");
+            eitri::fs::write(b, pack_path(&sb, 0), "not a pack").expect("damaged");
             start(b, &sb);
             let second = pack_entries(b, &pack_path(&sb, 1)).expect("a pack");
             let Some(Entry::Step(s)) = second.first() else {

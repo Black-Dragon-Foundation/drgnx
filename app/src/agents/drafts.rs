@@ -358,6 +358,8 @@ impl App {
             .map(|(session, d)| {
                 // a read on its way answers with the text of before: the field reads again
                 d.reads = None;
+                // the places keep it: a message that was not sent
+                d.kept |= d.early.iter().any(|e| matches!(e, Early::Text(_)));
                 (session.clone(), std::mem::take(&mut d.early))
             })
             .collect();
@@ -626,7 +628,7 @@ impl App {
     fn add_early(&mut self, b: &saman::Blocking, session: &str, early: Early) {
         let draft = self.team.drafts.all.entry(session.to_owned()).or_default();
         // it has a text from now on: a restart reads it
-        draft.kept |= matches!(early, Early::Text(_));
+
         draft.early.push(early);
         self.run_early(b);
     }
