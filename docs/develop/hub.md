@@ -2608,7 +2608,9 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
   peer's or manager's message is approval. The matrix (Task 12) is asked first; a `Never` rejects at once. A request
   the matrix asks about carries its `matrix` card's id: the answer settles the card, settling the card
   (`cards/settle`) answers the request, and the matrix is checked again before the agent goes on. A request without a
-  card (the store made none) has the id `r<n>`.
+  card (the store made none) has the id `r<n>`. Requests of one session share a card only when they show the same
+  call: the card's facts hold the SHA-256 of the whole tool call but its id and state (`diff_hash`), and facts that
+  cannot be made (a command over 65,536 bytes) are equal to no other facts.
 - **Files.** `fs/read_text_file` and `fs/write_text_file` are served inside the session's directory only (symlinks
   resolved first). A brainstorm session may read the project and write only its design document. A write goes through
   `pair::disk::replace` (written and synced beside the file, then renamed; attributes kept).

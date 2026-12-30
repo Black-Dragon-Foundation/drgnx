@@ -1,6 +1,8 @@
 //! A session's permission requests: held until the user (or the matrix) answers, the Always grants, the read
 //! and wait classification of a command.
 
+use sha2::Digest as _;
+
 use super::hub_call::HubCall;
 use super::*;
 
@@ -881,9 +883,36 @@ pub(super) fn classify(
         }
         _ => Action::CodeEdit,
     };
-    let facts =
-        serde_json::from_value(json!({"command": command, "paths": paths})).unwrap_or_default();
+    // equal facts are one card and one yes: they hold what the user is asked about, the whole change and not only its
+    // title and paths.  Facts that cannot be made are equal to no others.
+    let facts = serde_json::from_value(
+        json!({"command": command, "paths": paths, "diff_hash": question_hash(tool, None)}),
+    )
+    .or_else(|_| {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let once = format!(
+            "{} {:?}",
+            ASKED.fetch_add(1, Ordering::Relaxed),
+            stund::wall()
+        );
+        serde_json::from_value(json!({"diff_hash": question_hash(tool, Some(&once))}))
+    })
+    .unwrap_or_default();
     (action, facts)
+}
+
+/// The SHA-256 of TOOL as the request shows it, without what is new at each try of the same call (its id and its
+/// state), and of ONCE for a question that no later one may match.
+fn question_hash(tool: Option<&Value>, once: Option<&str>) -> String {
+    let mut shown = tool.cloned().unwrap_or(Value::Null);
+    if let Some(o) = shown.as_object_mut() {
+        o.remove("toolCallId");
+        o.remove("status");
+    }
+    sha2::Sha256::digest(format!("{shown}{}", once.unwrap_or_default()).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 pub(super) fn reply(resp: hermod::Responder<RequestPermissionResponse>, option: Option<String>) {
