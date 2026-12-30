@@ -47,6 +47,7 @@
 - [The editor's hub client](develop/hub-client.md)
 - [The change bus](develop/bus.md)
 - [The Agents panel and its list of agents](develop/agents-panel.md)
+- [The review of an agent's changes, and undo](develop/review.md)
 - [The store (Urdr): work.db](develop/store.md)
 - [The store map](develop/store-map.md)
 - [Records (saga)](develop/records.md)

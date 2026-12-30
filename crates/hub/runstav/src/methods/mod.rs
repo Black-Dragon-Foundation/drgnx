@@ -46,6 +46,7 @@ pub mod plans;
 pub mod plugins;
 pub mod queue;
 pub mod records;
+pub mod review;
 pub mod runners;
 pub mod say;
 pub mod scm;
@@ -236,6 +237,25 @@ params! {
     AgentsRows(agent_rows::RowsParams),
     AgentsProfiles(Empty),
     AgentsForget(agent_rows::ForgetParams),
+    // the review of an agent's changes and the undo of them
+    ReviewFilesOf(review::ReviewFilesParams),
+    ReviewFile(review::ReviewFileParams),
+    ReviewKeep(review::KeepParams),
+    ReviewUnkeep(review::UnkeepParams),
+    ReviewUndo(review::ReviewUndoParams),
+    ReviewTakeBack(review::TakeBackParams),
+    ReviewKeptTexts(review::KeptTextsParams),
+    ReviewKeptText(review::KeptTextParams),
+    UndoCard(review::CardParams),
+    UndoStart(review::StartParams),
+    UndoStop(review::OperationParams),
+    UndoContinue(review::OperationParams),
+    UndoState(review::OperationParams),
+    UndoRunsOf(Empty),
+    UndoSeen(review::OperationParams),
+    UndoTurns(review::SessionParams),
+    UndoTold(review::SessionParams),
+    UndoUntell(review::UntellParams),
     AgentsConversationList(agent_rows::ConversationsParams),
     AgentsConversationDelete(agent_rows::DeleteParams),
     AgentsConversationClean(agent_rows::CleanParams),
@@ -680,6 +700,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(lsp::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
+    v.extend(review::methods());
     v.extend(pair::methods());
     v.extend(debug::methods());
     v.extend(debug_fork::methods());
