@@ -20,10 +20,11 @@ use super::record::{RunHit, RunInfo, RunProbe, Runs, config_hash};
 use super::session::{Request, Start};
 use super::{BoxFut, Launcher, Sink};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use tokio::sync::Notify;
 
 /// Where forks' trees come from.
 pub trait Trees: Send + Sync {
@@ -151,6 +152,8 @@ struct Inner {
     sealed: bool,
     forks: Mutex<BTreeMap<String, Entry>>,
     next: Mutex<u64>,
+    /// For each project folder that a run was of: what tells its runs to end.
+    stops: Mutex<BTreeMap<String, Arc<Notify>>>,
 }
 
 /// The hub's forks.
@@ -182,7 +185,42 @@ impl Forks {
                 sealed,
                 forks: Mutex::new(BTreeMap::new()),
                 next: Mutex::new(0),
+                stops: Mutex::new(BTreeMap::new()),
             }),
+        }
+    }
+
+    /// What tells the runs of the folder ROOT to end.
+    fn stop_of(&self, root: &str) -> Arc<Notify> {
+        lock(&self.inner.stops)
+            .entry(root.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    /// The project folders of the forks, and of each run without a fork since the hub started.
+    pub fn roots(&self) -> BTreeSet<String> {
+        let mut roots: BTreeSet<String> = lock(&self.inner.stops).keys().cloned().collect();
+        roots.extend(lock(&self.inner.forks).values().map(|e| e.run.root.clone()));
+        roots
+    }
+
+    /// The project folder of fork ID's run.
+    pub fn root_of(&self, id: &str) -> Option<String> {
+        lock(&self.inner.forks).get(id).map(|e| e.run.root.clone())
+    }
+
+    /// The folder ROOT is no longer trusted: its running sessions end, and its forks go, with their trees.
+    pub async fn stop_root(&self, root: &str) {
+        self.stop_of(root).notify_waiters();
+        let ids: Vec<String> = lock(&self.inner.forks)
+            .iter()
+            .filter(|(_, e)| e.run.root == root)
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            // one that went meanwhile is what was wanted
+            annall::done(self.drop_fork(&id).await, "fork_hub");
         }
     }
 
@@ -407,6 +445,7 @@ impl Forks {
                     adapter: adapter.to_owned(),
                     watch: watch_t,
                     limit,
+                    stop: me.stop_of(&run.root),
                 })
                 .await
             }
@@ -588,9 +627,14 @@ impl Forks {
         };
         let code = {
             let mut forks = lock(&self.inner.forks);
-            let Some(e) = forks.get_mut(id) else { return };
-            e.tree = Some(tree.clone());
-            e.ask.change == Change::Code
+            forks.get_mut(id).map(|e| {
+                e.tree = Some(tree.clone());
+                e.ask.change == Change::Code
+            })
+        };
+        // dropped while its tree was made
+        let Some(code) = code else {
+            return self.inner.trees.remove(&tree).await;
         };
         if code {
             self.publish(
@@ -715,6 +759,7 @@ impl Forks {
             change: ask.change.clone(),
             until: ask.until.clone(),
             later,
+            stop: self.stop_of(&run.root),
         })
         .await?;
         Ok((self.render(run, &target, &out, root, tree), out.before))

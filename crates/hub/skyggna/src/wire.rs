@@ -851,8 +851,21 @@ async fn select(front: &dyn Host, p: DebugSelect) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// The user took trust back (`agents/trust-folder`): every session of a folder that is trusted no longer stops.
+/// The user took trust back (`agents/trust-folder`): every session, what-if fork, replayed run and bisect of a folder
+/// that is no longer trusted stops.
 pub async fn stop_untrusted(front: &dyn Host) {
+    if let Some(forks) = front.debug().forks.get() {
+        for root in forks.roots() {
+            if !front.trusted(Path::new(&root)).await {
+                forks.stop_root(&root).await;
+            }
+        }
+    }
+    for root in front.debug().bisects.roots() {
+        if !front.trusted(Path::new(&root)).await {
+            front.debug().bisects.cancel_root(&root);
+        }
+    }
     let Ok(d) = front.debug().debug() else {
         return;
     };

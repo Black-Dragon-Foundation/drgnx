@@ -23,7 +23,10 @@ use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
+
+/// What a run that was stopped says.
+const STOPPED: &str = "the folder is no longer trusted: the run stopped";
 
 /// The most hits of the fork line the hub counts through.
 pub const HIT_CAP: u32 = 10_000;
@@ -397,6 +400,8 @@ pub struct Drive {
     pub until: Until,
     /// The run's breakpoint lines after the point, for [`Until::NextStop`].
     pub later: Vec<(String, u32)>,
+    /// Told when the run has to end at once, its program with it.
+    pub stop: Arc<Notify>,
 }
 
 /// One session of the fork (the root and js-debug's children): its handle and whether it is configured.
@@ -880,13 +885,20 @@ pub async fn drive(d: Drive) -> villa::Result<Outcome> {
         }
     }
     t.bps = start.breakpoints.clone();
+    // told from here on, also while the adapter starts
+    let stopped = d.stop.notified();
+    tokio::pin!(stopped);
+    stopped.as_mut().enable();
     let c = d
         .launcher
         .connect()
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     t.add(start, c);
-    let r = reach_and_run(&d, &mut t).await;
+    let r = tokio::select! {
+        r = reach_and_run(&d, &mut t) => r,
+        () = stopped => Err(villa::Error::refused(STOPPED)),
+    };
     Drive::finish(&mut t).await;
     r
 }
@@ -1131,6 +1143,8 @@ pub struct Watched {
     pub adapter: String,
     pub watch: Watch,
     pub limit: Duration,
+    /// As [`Drive::stop`].
+    pub stop: Arc<Notify>,
 }
 
 /// The exception filter that stops at every raised exception, in ADAPTER's names.
@@ -1168,14 +1182,23 @@ pub async fn watch(w: Watched) -> villa::Result<RunEnd> {
         start.exception_filters = Some(vec![raised_filter(&w.adapter).to_owned()]);
     }
     t.bps = start.breakpoints.clone();
+    let stopped = w.stop.notified();
+    tokio::pin!(stopped);
+    stopped.as_mut().enable();
     let c = w
         .launcher
         .connect()
         .await
         .map_err(|e| villa::Error::invalid(e.to_string()))?;
     t.add(start.clone(), c);
-    let r = crate::clock::timeout(w.limit, watch_run(&w, &start, &mut t)).await;
+    let r = tokio::select! {
+        r = crate::clock::timeout(w.limit, watch_run(&w, &start, &mut t)) => Some(r),
+        () = stopped => None,
+    };
     Drive::finish(&mut t).await;
+    let Some(r) = r else {
+        return Err(villa::Error::refused(STOPPED));
+    };
     let values = |t: &Tree| t.hits.iter().map(|h| h.value.clone()).collect::<Vec<_>>();
     match r {
         Ok(Ok(mut end)) => {
