@@ -641,6 +641,12 @@ impl Session {
             Ok(None) => {}
             Err(e) => tracing::info!(sid = self.id, "the mirror check failed: {e}"),
         }
+        let actors = [self.id.clone()];
+        match stjorn::records::only::refusal(front, real, &actors).await {
+            Ok(Some(why)) => return Some(("records", why)),
+            Ok(None) => {}
+            Err(e) => tracing::info!(sid = self.id, "the records-folder check failed: {e}"),
+        }
         let key = format!("session:{}", self.id);
         front.overlay_holds(&key, real).await.then(|| {
             (

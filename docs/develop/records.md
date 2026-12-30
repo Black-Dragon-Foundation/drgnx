@@ -3,6 +3,21 @@
 `crates/hub/saga` reads the record formats of a project's planning folder and writes them back unchanged. It is
 pure: strings in, models out, no files and no store.
 
+## Folders that hold only records
+
+`agents.record-folders` (a setting of a project) names folders where no agent writes an md file. The rule has one
+owner, `stjorn::records::only::refusal`: it takes the file's real path (links followed), the git top of its folder,
+that project's setting, and the `edit-records` grants of the agent's ids (`norn::grants::may_edit_records`). Who asks
+it:
+
+- the agent hook, with the wire method `records/write-refusal` (`pre-edit`, and the files that a `pre-bash` command
+  writes by a redirect, `tee` or `sed -i`);
+- `change` (`edit`, `patch`, `replace`) and `tx commit` of an agent (`laekr::overlay::door::records`);
+- a hub-run agent's own edit tool (`einherjar`).
+
+The user's editor, the user's `change/*` methods and the hub's writes of mirrors never ask. A hub that cannot answer
+refuses nothing.
+
 ## The project of a record
 
 An agent reads the records of its own project and of the projects a grant names (`norn::scope`), so a record without a

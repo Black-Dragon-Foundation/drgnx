@@ -1,0 +1,10 @@
+{"scenario": "records/an-agent-write-into-a-folder-of-records-is-refused", "requires": ["v1"], "doc": "agents.record-folders names the folders that hold only records: records/write-refusal answers why an agent may not write a new md file there, naming the call to make; the user's grant of access edit-records is made with graph/grants."}
+{"do": "root"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.record-folders = [\"docs/plans\"]\n"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "records/write-refusal", "params": {"path": "$ROOT/work/docs/plans/a.md", "actors": ["ext:claude:1"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"why": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "graph/grants", "params": {"grant": {"who": "any-outside", "what": "*", "access": "edit-records"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"grant": {"access": "edit-records", "active": true}}}}

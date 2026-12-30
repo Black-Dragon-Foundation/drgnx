@@ -687,6 +687,44 @@ fn record_kind(c: &mut dyn Calls, path: &str) -> Option<String> {
         .and_then(|v| v["kind"].as_str().map(str::to_owned))
 }
 
+/// The refusal of a write of one of FILES that is in a folder that holds only records, as the hub says
+/// (`records/write-refusal`, the one owner of the rule). No answer of the hub is no refusal.
+fn records_refusal(
+    c: &mut dyn Calls,
+    kind: &str,
+    session: &str,
+    files: impl IntoIterator<Item = String>,
+) -> Option<Done> {
+    let mut actors: Vec<String> = events::agent_pids()
+        .iter()
+        .map(|pid| format!("ext:{kind}:{pid}"))
+        .collect();
+    if !session.is_empty() {
+        actors.push(session.to_owned());
+    }
+    for file in files {
+        if !Path::new(&file)
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("md"))
+        {
+            continue;
+        }
+        let asked = json!({"path": file, "actors": actors});
+        let why = c
+            .guard("records/write-refusal", asked)
+            .ok()
+            .and_then(|v| v["why"].as_str().map(hook::deny_output));
+        if why.is_some() {
+            return Some(Done {
+                rule: "deny-records".into(),
+                fired: vec!["deny-records".into()],
+                out: why,
+            });
+        }
+    }
+    None
+}
+
 /// `pre-edit` of a file that is no record's mirror: refused when Hrafn holds it and `change` answers for it. CX then has
 /// the names that `change` takes. The last value says why the hub did not answer: the edit is then allowed.
 fn index_edit(
@@ -956,6 +994,14 @@ fn handle_with(
         HookEvent::PreBash => {
             let mut cx = context(b, c, env, kind, project)?;
             let (mut v, mut out) = hook::decide(input, &cx);
+            // a write into a folder that holds only records outranks every other verdict on the command
+            let mut written = hook::written_files(cmd, cwd, &cx);
+            if v.rule == "deny-edit" {
+                written.extend(v.paths.iter().map(|p| p.to_string_lossy().into_owned()));
+            }
+            if let Some(done) = records_refusal(c, kind, session, written) {
+                return Ok(done);
+            }
             // a refusal stands only for files Hrafn holds: ask about the files the command searches
             if out.is_some() {
                 let files = hook::command_files(cmd, cwd, &cx);
@@ -1100,6 +1146,10 @@ fn handle_with(
             let (v, out) = events::guard(input, &cx, &mirrors);
             if out.is_some() {
                 return Ok(Done::of(v, out));
+            }
+            let file = events::edited_path(input).map(|f| cx.norm(cwd, &f));
+            if let Some(done) = records_refusal(c, kind, session, file) {
+                return Ok(done);
             }
             // a file that the index holds is changed with `change`
             let mut full = context(b, c, env, kind, project)?;

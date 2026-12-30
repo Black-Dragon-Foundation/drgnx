@@ -552,6 +552,8 @@ pub enum GrantAccess {
     Options,
     /// Write tasks under a project, a plan or a task: `ops` names the operations.
     TaskWrite,
+    /// Write md files in the folders that hold only records (the setting `agents.record-folders`).
+    EditRecords,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]

@@ -1276,6 +1276,9 @@ async fn grants_of(w: &Writer, caller: &Caller, p: api::GrantsParams) -> Result<
                     api::GrantAccess::EditUserTasks => {
                         Ok(grants::create(tx, w, x, Access::EditUserTasks, expires)?)
                     }
+                    api::GrantAccess::EditRecords => {
+                        Ok(grants::create(tx, w, x, Access::EditRecords, expires)?)
+                    }
                 }
             })
             .await

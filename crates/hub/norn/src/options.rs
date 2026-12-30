@@ -530,7 +530,10 @@ pub fn may_read(
                     What::Project(p) => want == What::OptionsProject && caller.project == Some(p),
                     _ => false,
                 },
-                Access::EditUserTasks | Access::Matrix | Access::TaskWrite => false,
+                Access::EditUserTasks
+                | Access::Matrix
+                | Access::TaskWrite
+                | Access::EditRecords => false,
             }
     });
     Ok(if covered { Ok(()) } else { Err(NO_READ_GRANT) })

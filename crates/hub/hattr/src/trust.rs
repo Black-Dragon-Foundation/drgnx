@@ -185,6 +185,11 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         "a project's own logs and scratch files",
     ),
     (
+        "agents.record-folders",
+        A,
+        "only narrows what an agent writes in the project",
+    ),
+    (
         "agents.hook-search",
         D,
         "switches the shell hook's search rules off",

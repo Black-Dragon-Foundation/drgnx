@@ -79,6 +79,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.hook-rules` | no | what an agent runs: hook rules |
 | `agents.hook-rules-off` | no | switches off your hook rules |
 | `agents.hook-exempt` | yes | a project's own logs and scratch files |
+| `agents.record-folders` | yes | only narrows what an agent writes in the project |
 | `agents.hook-search` | no | switches the shell hook's search rules off |
 | `agents.local-builds` | no | decides whether an agent may build on this machine |
 | `agents.check-command` | no | a command the hook's refusals tell an agent to run |

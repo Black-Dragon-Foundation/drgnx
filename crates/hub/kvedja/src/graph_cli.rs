@@ -43,7 +43,7 @@ pub const USAGE: &str = "usage: drgnx graph export [--project P --out DIR] [--si
 \x20      drgnx graph excise ID|TX [--field F]... --reason R [--rotate-backups] [--delete-copies] [--transcripts]\n\
 \x20            [--yes] [--json]\n\
     \x20      drgnx graph scrub [--json]\n\
-    \x20      drgnx graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks] [--expires T] | revoke ID] [--json]\n\
+    \x20      drgnx graph grants [list [--who W] | grant WHO WHAT [--access read|edit-user-tasks|edit-records] [--expires T] | revoke ID] [--json]\n\
     \x20      drgnx graph grants grant --who WHO --where PROJECT|plan:ID|task:ID --what OP... [--until T] [--json]\n\
     \x20      drgnx graph grants edit ID [--what OP...] [--until T|none] [--json]   show WHO [--json]\n\
     \x20      drgnx graph settings [only-user-closes on|off [--project DIR]] [--json]\n\

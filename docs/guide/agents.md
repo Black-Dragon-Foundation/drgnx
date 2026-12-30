@@ -216,7 +216,17 @@ with the highest-ranked refusal. The log names every rule that fired, not only t
 - **Worktrees.** A refusal about a file in a git worktree, or in a repository nested in the project's folder, adds
   `worktree="…"` to the call, so the answer is that worktree's, its uncommitted changes included. The hook refuses only
   what `code` can answer: the same repositories and worktrees.
-- **Exempt paths.** `agents.hook-exempt` lists globs the hook never refuses. A glob with no `/` matches a file or
+- **Folders of records.** A project can say which of its folders hold only records of the hub:
+  `agents.record-folders = ["docs/plans"]` (folders below the project's git top; empty by default, then this rule
+  does nothing). No agent writes an md file there, new or existing: not with its own Edit or Write, not with a shell
+  redirect or `tee` (or `sed -i` on a file that Hrafn holds), not with `change` or `tx commit`. The refusal names the call to make instead: `work
+  op=plan_write` for a plan, `op=records_write` for a design, `op=note` for progress. Your editor is never refused,
+  the hub still writes its mirrors, and files outside these folders are as before. To let an agent write there, give
+  it a grant: `drgnx graph grants grant WHO WHAT --access edit-records`, with WHO `agent:ID`, `kind:claude`,
+  `any-outside`, `session:SID` or `project:ID`, and WHAT a project or `*`. With no hub, or a hub that does not
+  answer, the hook allows.
+- **Exempt paths.** `agents.hook-exempt` lists globs the search and edit rules never refuse (the folders of records
+  are not exempted by it). A glob with no `/` matches a file or
   folder name at any depth (`*.log`, `logs`), one starting with `/` an absolute path, and any other a path's tail
   (`.claude/tmp`). `*` is any run within a name and `**` any run of folders. A folder that matches covers everything in
   it. The default is `.claude/tmp`, `.git`, `*.log`, `logs`, `log` and `*.output`, and a project may add its own.

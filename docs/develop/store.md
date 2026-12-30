@@ -648,6 +648,8 @@ arguments.
     and `status.done` is inert while `setting:only-user-closes` is on. With no grant everything is as before.
   - `may_edit_user_task(conn, &caller, task, now)`: an active `edit-user-tasks` grant for the task, its project or
     `*`, and the task in the caller's own project (a grant never opens writes across projects); the user always.
+  - `may_edit_records(conn, actors, project, now)`: an active `edit-records` grant (a project or `*`) for one of the
+    agent's ids, so that it may write md files in the folders of `agents.record-folders`.
 - **The class check is in the write path.** `grants::register(&mut Guard)` puts norn's two rules into urdr's guard:
   kind `grant` needs class `user` ("grants are the user's"), and `meta` keys `setting:*` need class `user` ("settings
   are the user's"). `entity::{create, update, retire}` check it on every path, so a proposed tx, an import (class
@@ -1072,9 +1074,10 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   are listed, not made again and not deleted.
 - **`graph/grants {list: {who?, active?, effective_for?}} | {grant: {who, what, access, expires?, names?, ops?}} |
   {edit: {id, ops?, expires?, clear_expires?}} | {revoke: id}`**: `who` is
-  `project:ID` (or a slug), `profile:NAME`, `session:SID`, or for `task-write` `agent:ID`, `kind:KIND`, `any-outside`;
-  `what` is `project:ID`, `*`, `task:ID` or `plan:ID`; access `read`, `edit-user-tasks`, `options` or `task-write`
-  (with `ops`). `effective_for` an actor id lists the active grants that apply to it. Only the user's connection makes or revokes one (an agent's or the backend's is
+  `project:ID` (or a slug), `profile:NAME`, `session:SID`, or for `task-write` and `edit-records` `agent:ID`,
+  `kind:KIND`, `any-outside`;
+  `what` is `project:ID`, `*`, `task:ID` or `plan:ID`; access `read`, `edit-user-tasks`, `options`, `edit-records` or
+  `task-write` (with `ops`). `effective_for` an actor id lists the active grants that apply to it. Only the user's connection makes or revokes one (an agent's or the backend's is
   `not-allowed`, the registry's class check aside); the store's grant guard refuses any other tx too.
 - **`graph/settings {get} | {set: {only_user_closes, project?}}`** → `{only_user_closes}`: the hub setting
   `work.only-user-closes` (no `meta` row any more): set at the `user` level, or with `project` (a folder) in that

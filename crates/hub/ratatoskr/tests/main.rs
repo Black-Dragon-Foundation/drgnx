@@ -37,6 +37,7 @@ mod no_old_history;
 mod pair_timing;
 mod proc_record;
 mod question_time;
+mod record_folders;
 mod runners_orders;
 mod sandbox_check;
 mod sandbox_inner;

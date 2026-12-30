@@ -566,6 +566,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "The paths the search-and-edit hook never refuses, as globs.",
     ),
     setting(
+        "agents.record-folders",
+        S,
+        "The project's folders that hold only records of the hub: an agent writes no md file there.",
+    ),
+    setting(
         "agents.hook-search",
         S,
         "Whether the shell hook refuses searches a drgnx tool answers better: enforce or relaxed.",
@@ -909,6 +914,9 @@ pub struct RuntimeValues {
     /// The paths `ratatoskr agents hook pre-bash` allows whatever a command does with them (`agents.hook-exempt`):
     /// globs over absolute paths (docs/guide/agents.md, "The hook").
     pub agents_hook_exempt: Vec<String>,
+    /// `agents.record-folders`: folders below the project that hold only records of the hub (empty: the rule is off). An
+    /// agent writes no md file there (docs/guide/agents.md, "Folders of records").
+    pub agents_record_folders: Vec<String>,
     /// `agents.hook-search`: `enforce` (the search verdicts refuse) or `relaxed` (they allow and are logged; the edit
     /// verdicts still refuse).
     pub agents_hook_search: String,

@@ -290,6 +290,7 @@ pub async fn serve(
         Params::RecordsAdopt(p) => arm!(answer(records::adopt_files(f, c, p).await)),
         Params::RecordsMirrors(p) => arm!(answer(records::mirrors(f, c, p).await)),
         Params::RecordsSaved(p) => arm!(answer(records::saved(f, c, p).await)),
+        Params::RecordsWriteRefusal(p) => arm!(answer(records::only::write_refusal(f, c, p).await)),
         Params::RecordsClaim(p) => arm!(answer(records::claim(f, c, p).await)),
         Params::RecordsRelease(p) => arm!(answer(records::release(f, c, p).await)),
         Params::RecordsEdited(p) => arm!(answer(records::edited(f, c, p).await)),

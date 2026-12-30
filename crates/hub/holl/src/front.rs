@@ -1582,6 +1582,7 @@ impl Front {
             | Params::RecordsAdopt(_)
             | Params::RecordsMirrors(_)
             | Params::RecordsSaved(_)
+            | Params::RecordsWriteRefusal(_)
             | Params::RecordsClaim(_)
             | Params::RecordsRelease(_)
             | Params::RecordsEdited(_)

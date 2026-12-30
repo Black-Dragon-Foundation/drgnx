@@ -13,6 +13,7 @@ mod ignore;
 pub mod memories;
 pub mod mirror;
 pub mod moves;
+pub mod only;
 mod paths;
 pub mod process_gates;
 pub mod read;
