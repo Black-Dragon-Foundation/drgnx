@@ -1126,9 +1126,9 @@ agent wants it asked each time). Then the step takes its tree as each allowed st
 conversation says "Allowed in this chat".
 
 What a grant covers is one function, `fylgja::grants::covers`. It covers no command that always asks
-(`Step::always_asks`): one on the list of `fylgja::command` (pushes and publishes, other computers, administrator
-rights, installs, commands that throw work away, commands that run a text), one that its strict reader cannot read
-fully, or one whose request gives no command text. Such a request offers `allow_once` and one reject only, and an
+(`Step::always_asks`): one on the list of `fylgja::rules` (pushes and publishes, other computers, administrator
+rights, installs, commands that throw work away, commands that run a text), one that the strict reader ("How a
+command is read") cannot read fully, or one whose request gives no command text. Such a request offers `allow_once` and one reject only, and an
 answer records no grant. The reader takes each word of each part as a possible program, so it can only err to "ask".
 In a chat (a session with no role is one) the list also comes before a hook's yes and before the matrix: a listed
 command gets a card even where the chat's `command.run` cell is `allow`. A manager and a worker run with nobody there:
@@ -1151,6 +1151,82 @@ too. `agents/grants/revoke {id, grant}` marks one revoked, at once, and answers 
 restart: false}`: the agent has no rule of its own. From then on a step that it covered is held for the user even
 where the matrix allows, until a grant is given again. Revoking a grant twice, or one the session never had, is
 `invalid-params`. Rows: `always/*`.
+
+## How a command is read (`fylgja::rules`)
+
+There is one strict reader (`rules/read.rs`). It gives the parts of a command and the `cd` in front. The list that
+always asks, the rows of the matrix and the rules of a project all use it. It accepts only: plain words of printable
+ASCII; words in quotes with nothing special inside (in quotes, a character that does not show is not readable);
+`&&`, `||`, `;`, `|` and a new line; `2>&1`, `>/dev/null` and `2>/dev/null`; `cd FOLDER &&` as the first part;
+`timeout N`, `time` and `nice` with no option in front of a part; and `RUST_LOG`, `RUST_BACKTRACE`, `CI` and
+`NO_COLOR` in front. All other text is not readable. A `*` is read only in a word for a file, with a name or a folder
+in front, of a program whose words are files.
+
+## Rules of a project
+
+**At a request** (`einherjar/src/session/ruled.rs`). A rule answers only when the matrix would ask. In front of it
+stay: a Never, the hooks and the push gate, the list that always asks, a row that must always ask, a request with no
+lasting yes, and a session with no sandbox. The hub checks the rules again just before the answer goes to the agent. A
+card that waits goes through the same order when the user adds a rule; a card that another request waits on stays.
+
+- A command is read from the raw input of the call. An unknown key, a key that asks for more rights, and a command
+  that is not a text ask.
+- The folder is the one that the agent reports. Else it is the folder of the session; after a command that entered a
+  folder or that drgnx could not read, only a command that begins with `cd` to a full path gets a rule.
+- A rule keeps its reach (a chat reads the project; a worker writes its own copy) and answers a session with the same
+  reach or less.
+- A rule keeps the hash of the file behind the command (the make files; the npm entries and `.npmrc`; a script or a
+  program of the project). A changed file asks. A make file with an `include` gets no rule.
+- A rule for files covers the changes of a file, a folder or the project, with both paths of a move. It never covers
+  a file that starts programs, a private file, `.git` or the folders of an agent.
+- A yes of a rule is an entry `answered` by `rule` with the ids of the rules and their words (`named`). The hub puts
+  the words on the entry of the call too (`ruled`), found by the id of the call, and the answer then has no block of
+  its own: the conversation says "your rule" on the step's line. A read, a search and a subagent's step have no line
+  of their own, so their answer keeps its block. (`fylgja::rules`)
+
+**The card** (`einherjar/src/rules/card.rs`, `agents/rules/card`). The hub derives what the card says from the question
+that waits, with the reader and the check that answer later: each rule with its words and what can change in plain
+words ("any package"), or the places of a change; for a command, what the sandbox of the session holds and whether it
+runs code of the project (the table says so of its program, or a file of the project says what it does); why no rule
+is possible; and an earlier yes that does not answer
+this time (another copy, or a file behind the rule that changed). Only the user reads it. The yes is `agents/rules/add`
+with `writes`, as the card says that an agent with its own copy is in the rule. Each offer also has a command that it
+runs too and one that still asks: the hub makes candidates and keeps only those that the same reader confirms
+(`einherjar/src/rules/list.rs`).
+
+**The list** (`app/src/rules/`, the page `Allowed without a question`). `agents/rules/list` gives each rule in words
+with the same examples, the files behind it that changed, what it can do and what it can be changed to.
+`agents/rules/add` with `replace` puts a new rule in the place of another in one transaction (the hub derives it from
+the old one, so the files behind it must be as at that yes). `agents/rules/restore` gives a removed rule again, only
+unchanged and only while its checkout and the files behind it stand. A program with no subcommand (`git`, `cargo`,
+`go`, `npm`) gets no rule; the answer of `try` then names the kinds that can.
+
+A rule allows a kind of step that the user can read in one line. It is not a text pattern: it has fixed words and
+holes with a type, and there is no `*`.
+
+- **The table** (`rules/table.rs`) names the programs that drgnx knows, their subcommands and their plain flags. A
+  flag is plain only in the spelling that stands there. A program that is not in the table gets a rule for only the
+  exact same words; a flag of a known program that is not plain gets no rule (`npm test -- WORDS` gets one for the
+  same words). The git rows answer only in a folder that the user trusted.
+- **A path** (`rules/path.rs`) is each word that can name a file, also the part after `=` and after the first `:`.
+  Its true name is inside the checkout, no link leads out, and it is not private (`norn::deny::why_private`). `git
+  add` of a folder that holds a private file asks.
+- **A rule** (`rules/rule.rs`) is the exact words, the words with any file of the project in one place, or forms of
+  the table. It stores the flags and the kinds of holes as they were at the user's yes, so a longer table does not
+  make it wider. A proposal has a file hole only after three commands that differ in one word, never for the program
+  and never for a program that runs files. A command that the user denied is never inside a proposal.
+- **The store** is a grant of the project in `work.db` (`norn/src/grants/rules.rs`): access `rule`, its data the
+  rule, the checkout and the time. Only the user writes one. The hub moves its status and nothing else, and no
+  settled card makes one. A form that this version does not know is no rule. While the store cannot be read there is
+  no rule. Only the user reads them: `graph/grants` leaves rules out for an agent.
+- **The checkout** (`rules/stored.rs`, `einherjar/src/rules.rs`): a rule is bound to the true path of the checkout
+  where the user said yes and to the device and inode of its `.git`, and its project is the grant's. A linked
+  worktree counts as the main checkout only when the main checkout's record names it back. A tree that the hub made
+  counts by the hub's record of its source (`worktree_base`). A clone, a copy, a moved folder, a nested repository
+  and a submodule ask.
+- **The methods** (user only): `agents/rules/propose` and `agents/rules/try` say what a command is to the rules
+  (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
+  that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`.
 
 ## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
 
@@ -1248,7 +1324,10 @@ limit (`amount` in a `Unit`).
   blocks one; a named agent's or a provider's cell only tightens, as for every row). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
   did it: `user`, or `agent NAME (session SID)`.
 - **Commands:** `command.run` is a command that is not a plain read (`classify`, `einherjar/src/session/permission.rs`;
-  pushes and `git commit` keep their rows). Every preset says Ask for a chat. For a manager and a worker the cell is
+  pushes and commits keep their rows). The row comes from the strict reader (`fylgja::rules::row`), so each spelling
+  of a commit (`git -C . commit`) and of a push is one, also in a text that is not read. A plain read
+  (`fylgja::rules::is_plain_read`) is a command of the table of the plain flags that runs no code of the project; git
+  only in a folder that the user trusted. Every preset says Ask for a chat. For a manager and a worker the cell is
   never wider than `code.edit`: `effective` takes the tighter of the two, and a delegation that names `code.edit` only
   gives the same commands (`commands_with_edits`). A session's `exec/start` is still checked as `code.edit`.
 - **Combination:** `effective(layers, who)` applies the layers in order (preset, user overrides, project, plan; a

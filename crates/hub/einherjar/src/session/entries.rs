@@ -555,6 +555,9 @@ impl State {
         );
         rest.insert("answer".into(), json!(answer));
         rest.insert("by".into(), json!(by));
+        if !p.rules.is_empty() {
+            rest.insert("rules".into(), json!(p.rules));
+        }
         // the places that the question is about: what keeps a private title out of the file
         if let Some(places) = p.public.tool.as_ref().and_then(|t| t.get("locations")) {
             rest.insert("locations".into(), places.clone());
@@ -564,11 +567,47 @@ impl State {
 
     /// A grant of this chat allowed the request for TOOL: the line under its step says so.
     pub(super) fn note_granted(&mut self, tool: Option<&Value>) {
+        self.note_allowed(tool, "chat", &[], &[]);
+    }
+
+    /// The rules RULES of the project allowed the request for TOOL: the line under its step names them.
+    pub(super) fn note_ruled(&mut self, tool: Option<&Value>, rules: &[String], named: &[String]) {
+        // "rule": a rule of the project; "rules" is the hub's own answer of its permission rows
+        self.note_allowed(tool, "rule", rules, named);
+    }
+
+    /// The entry of the call CALL, when the conversation draws it as a line of its own: reads and searches are one line
+    /// together, and a subagent's steps are inside its own.
+    fn step_line(&self, call: &str) -> Option<usize> {
+        let i = *self.tools.get(call)?;
+        let own = self.tool_meta.get(call).is_none_or(|m| m.parent.is_none());
+        let kind = self.entries[i].rest.get("kind").and_then(Value::as_str);
+        (own && !matches!(kind, Some("read" | "search"))).then_some(i)
+    }
+
+    fn note_allowed(&mut self, tool: Option<&Value>, by: &str, rules: &[String], named: &[String]) {
         let mut rest = Map::new();
+        // the rules go on the step's own entry: its line says so, and the answer has no line of its own
+        let call = tool
+            .and_then(|t| t.get("toolCallId"))
+            .and_then(Value::as_str);
+        if !named.is_empty()
+            && let Some(i) = call.and_then(|c| self.step_line(c))
+        {
+            self.entries[i].rest.insert("ruled".into(), json!(named));
+            self.touch(i);
+            rest.insert("on_step".into(), json!(true));
+        }
         let title = tool.and_then(|t| t.get("title")).and_then(Value::as_str);
         rest.insert("title".into(), json!(title.unwrap_or_default()));
         rest.insert("answer".into(), json!("allowed once"));
-        rest.insert("by".into(), json!("chat"));
+        rest.insert("by".into(), json!(by));
+        if !rules.is_empty() {
+            rest.insert("rules".into(), json!(rules));
+        }
+        if !named.is_empty() {
+            rest.insert("named".into(), json!(named));
+        }
         if let Some(places) = tool.and_then(|t| t.get("locations")) {
             rest.insert("locations".into(), places.clone());
         }

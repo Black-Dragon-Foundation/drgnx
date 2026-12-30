@@ -199,6 +199,13 @@ pub struct SessionNet {
     ended: bool,
 }
 
+impl SessionNet {
+    /// Whether the session has the browser's web proxy: then it can use the internet.
+    pub fn has_web(&self) -> bool {
+        self.web.is_some()
+    }
+}
+
 /// What a session with the browser brings from its launch to [`start_browser`]: the hub's end of the browser host's
 /// socketpair, the session's CDP secret, and its scope's unit (with a user systemd).
 pub struct BrowserHub {

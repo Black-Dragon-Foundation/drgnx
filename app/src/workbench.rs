@@ -81,6 +81,16 @@ pub fn declarations() -> Vec<Decl> {
             keeps: Keeps::Nothing("It has the words of a text that the user wants to be gone."),
         },
         Decl::PageKind {
+            kind: crate::rules::PAGE.into(),
+            keyed: false,
+            title: "Allowed without a question".into(),
+            icon: "shield".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows what the hub holds, and reads it again."),
+        },
+        Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
             keyed: false,
             title: "History".into(),
@@ -410,6 +420,9 @@ impl App {
         if let Some(tab) = self.forget_at(os) {
             return Some((TabId(tab), true));
         }
+        if let Some(tab) = self.rules_at(os) {
+            return Some((TabId(tab), true));
+        }
         if let Some(tab) = self.past_at(os) {
             return Some((TabId(tab), true));
         }
@@ -453,6 +466,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.forget_tabs().contains(&t.0)) {
             return self.keys_to_forget(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.rules_tabs().contains(&t.0)) {
+            return self.keys_to_rules(os, tab);
         }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
@@ -938,6 +954,7 @@ impl App {
                     "places.forget-now" => Ok(self.forget_places(&action)),
                     "agent.next-needs-you" => self.agents_command(os, &action, None),
                     a if a.starts_with(crate::review::SHOW) => Ok(self.show_undo(os, a)),
+                    a if a.starts_with("rules.") => Ok(self.rules_notice(os, a)),
                     a if a.starts_with(crate::agents::SHOW_AGENT) => {
                         let session = &a[crate::agents::SHOW_AGENT.len()..];
                         self.show_agent(os, session).map(|()| self.all_dirty())
@@ -1041,6 +1058,7 @@ impl App {
             "file.new" if self.project.is_none() => self.choose(os, Purpose::NewFile, None),
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
+            i if i.starts_with("rules.") => self.rules_press(os, i, arg),
             i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             i if crate::review::is_act(i) => self.review_press(os, i, arg),

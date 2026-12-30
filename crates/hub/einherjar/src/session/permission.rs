@@ -2,6 +2,7 @@
 //! and wait classification of a command.
 
 use super::hub_call::HubCall;
+use super::ruled::Question;
 use super::*;
 
 impl Session {
@@ -275,6 +276,33 @@ impl Session {
                     .await;
                 return;
             }
+            // the rules of the project answer what the matrix would ask
+            let question = Question {
+                call_id: req
+                    .pointer("/toolCall/toolCallId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                step: step.clone(),
+                action,
+                facts: facts.clone(),
+                listed_file,
+                lasting_yes: options.iter().any(|(_, k)| k == "allow_always")
+                    && pick_allow(&options).is_some(),
+                pass: pass.clone(),
+            };
+            if s.ruled(&question).await.is_some() {
+                s.note_start(req.get("toolCall")).await;
+                // again when the answer goes: a rule taken back meanwhile asks
+                if let Some(rules) = s.ruled(&question).await {
+                    let named = s.rule_names(&rules).await;
+                    lock(&s.state).note_ruled(req.get("toolCall"), &rules, &named);
+                    s.changed();
+                    s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), pass)
+                        .await;
+                    return;
+                }
+            }
             let ctx = ActionCtx {
                 facts,
                 ..ActionCtx::of_session(&s.scopes, &s.id)
@@ -311,7 +339,7 @@ impl Session {
                         Gate::Ask(card) if card > 0 => Some(card),
                         _ => None,
                     };
-                    let held = Held::Step { listed_file, pass };
+                    let held = Held::Step(Box::new(question));
                     s.hold_permission(&req, options, resp, card, turn, held)
                 }
             }
@@ -403,9 +431,9 @@ impl Session {
         turn: u64,
         held: Held,
     ) {
-        let (pair, listed_file, pass) = match held {
-            Held::Pairing => (true, false, None),
-            Held::Step { listed_file, pass } => (false, listed_file, pass),
+        let (pair, listed_file, pass, question) = match held {
+            Held::Pairing => (true, false, None, None),
+            Held::Step(q) => (false, q.listed_file, q.pass.clone(), Some(q)),
         };
         // an editor never gets a tool call's raw input (a Write carries the file)
         let asked = self.grant_step(req.get("toolCall"));
@@ -454,6 +482,8 @@ impl Session {
             once,
             pass,
             note,
+            question,
+            rules: Vec::new(),
         };
         // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
         // snapshot under the same lock as the core's step
@@ -492,6 +522,16 @@ impl Session {
         request: &RequestId,
         option: Option<&str>,
     ) -> Result<bool, Error> {
+        self.answer_as(request, option, false).await
+    }
+
+    /// [`Self::answer_permission`], with BY_RULE for the answer that a rule of the project gives to a held request.
+    pub(super) async fn answer_as(
+        self: &Arc<Self>,
+        request: &RequestId,
+        option: Option<&str>,
+        by_rule: bool,
+    ) -> Result<bool, Error> {
         // the request is taken first: whoever answers second learns it, and leaves no rule behind
         let (mut stepped, turn, card, allow, always) = {
             let mut st = self.locked();
@@ -527,7 +567,12 @@ impl Session {
             let stepped = st.turn_step(TurnEvent::PermissionAnswered { request: taken });
             for p in &stepped.answered {
                 let what = p.what(p.option(allow, option).as_deref());
-                st.note_answered(p, AnsweredBy::You, what);
+                let by = if by_rule {
+                    AnsweredBy::Rules
+                } else {
+                    AnsweredBy::You
+                };
+                st.note_answered(p, by, what);
             }
             (stepped, turn, card, allow, always)
         };
@@ -704,12 +749,8 @@ pub(super) fn pick_allow(options: &[(String, String)]) -> Option<String> {
 pub(super) enum Held {
     /// A card that pairs the chat.
     Pairing,
-    /// The step itself; LISTED_FILE, it changes a file that a grant never covers; PASS, the write of the hub's own
-    /// tool that it asks for.
-    Step {
-        listed_file: bool,
-        pass: Option<verk::pair::PairWrite>,
-    },
+    /// The step itself, with what the rules of the project are asked again.
+    Step(Box<Question>),
 }
 
 /// What the card of a change of a listed file says.
@@ -790,52 +831,6 @@ fn shown_options(req: &Value, pair: bool, once: bool) -> Vec<Value> {
     out
 }
 
-/// Whether COMMAND is one plain read: a single command from a short list (`ls`, `cat`, `head`, `tail`, `wc`, `rg`,
-/// `grep`), with no shell syntax that could chain, redirect or substitute (`; | & ` $ ( ) < >`, a backslash or a line
-/// break) and no option that runs something (`--exec…`; rg's `--pre…`, `--search-zip` and `-z`).  Anything else is an
-/// edit.  Git too, unless GIT_OK (the session's folder is one the user trusted, [`fylgja::trust`]) and it is one of
-/// `status`, `log`, `diff`, `show` or `blame` straight after `git` (no global option such as `-c` or `--exec-path`) and
-/// with no option that writes or runs something (`-c`, `--output…`, `--ext-diff`, `--textconv`): git runs what the
-/// repository's own config names (`core.fsmonitor` on `git status`, `diff.external`, textconv drivers, the pager).
-pub(super) fn is_plain_read(command: &str, git_ok: bool) -> bool {
-    const SHELL: &[char] = &[
-        ';', '|', '&', '`', '$', '(', ')', '<', '>', '\\', '\n', '\r',
-    ];
-    if command.contains(SHELL) {
-        return false;
-    }
-    let mut words = command.split_whitespace();
-    let Some(program) = words.next() else {
-        return false;
-    };
-    let args: Vec<&str> = words.collect();
-    // a cluster of short options (`-iz`) that holds C
-    let short = |a: &str, c: char| a.starts_with('-') && !a.starts_with("--") && a.contains(c);
-    if args.iter().any(|a| a.starts_with("--exec")) {
-        return false;
-    }
-    match program {
-        "ls" | "cat" | "head" | "tail" | "wc" | "grep" => true,
-        "rg" => !args
-            .iter()
-            .any(|a| a.starts_with("--pre") || a.starts_with("--search-zip") || short(a, 'z')),
-        "git" => {
-            git_ok
-                && args
-                    .first()
-                    .is_some_and(|s| matches!(*s, "status" | "log" | "diff" | "show" | "blame"))
-                && !args.iter().any(|a| {
-                    short(a, 'c')
-                        || a.starts_with("--output")
-                        || a.starts_with("--ext-diff")
-                        || a.starts_with("--textconv")
-                        || a.starts_with("--open-files-in-pager")
-                })
-        }
-        _ => false,
-    }
-}
-
 /// What a tool call is in the matrix's words, and the facts a card shows (the hub's own reading of it).
 pub(super) fn classify(
     tool: Option<&Value>,
@@ -864,19 +859,13 @@ pub(super) fn classify(
         "fetch" => Action::Network,
         "execute" => {
             let c = command.as_deref().unwrap_or("");
-            // every spelling of a push (`git -C . push`, a list of commands, one the gate can't read)
-            if crate::orch::push::parse(c) != crate::orch::push::Parsed::NotPush {
-                if c.contains("main") || c.contains("master") {
-                    Action::PushMain
-                } else {
-                    Action::PushCi
-                }
-            } else if c.contains("git commit") {
-                Action::Commit
-            } else if is_plain_read(c, git_ok) {
-                Action::CodeRead
-            } else {
-                Action::CommandRun
+            // each spelling of a push and of a commit, also in a text that is not read
+            match fylgja::rules::row(c, git_ok) {
+                fylgja::rules::Row::Push { main: true } => Action::PushMain,
+                fylgja::rules::Row::Push { main: false } => Action::PushCi,
+                fylgja::rules::Row::Commit => Action::Commit,
+                fylgja::rules::Row::Read => Action::CodeRead,
+                fylgja::rules::Row::Run => Action::CommandRun,
             }
         }
         _ => Action::CodeEdit,
@@ -936,7 +925,7 @@ mod wait_tests {
             "tail -n 5 build.log",
             "wc -l a.rs",
             "rg -n foo src",
-            "grep -rn foo src",
+            "grep -n foo src",
         ] {
             assert_eq!(classify(Some(&exec(c)), false).0, Action::CodeRead, "{c}");
         }
@@ -971,6 +960,8 @@ mod wait_tests {
             "rg -z foo",
             "rg -iz foo",
             "rg --search-zip foo",
+            "rg --hostname-bin=x foo",
+            "grep -rn foo src",
             "find . -exec rm {} +",
             "ls --exec x",
             "rm x",
@@ -990,7 +981,7 @@ mod wait_tests {
         for c in [
             "git status",
             "git log --oneline -5",
-            "git diff HEAD~1",
+            "git diff HEAD^",
             "git show abc123",
             "git blame a.rs",
         ] {

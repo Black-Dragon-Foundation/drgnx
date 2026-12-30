@@ -226,6 +226,7 @@ fn titled(title: &str, tool: &str, status: &str, works: bool) -> Step {
         time: String::new(),
         opens: false,
         file: false,
+        ruled: false,
     }
 }
 
@@ -274,7 +275,9 @@ fn step_of(body: &BlockBody, works: bool) -> Option<Step> {
             minus,
             secs,
             status,
+            ruled,
         } => Step {
+            ruled: !ruled.is_empty(),
             name: path.rsplit('/').next().unwrap_or(path).to_owned(),
             plus: *plus,
             minus: *minus,
@@ -288,9 +291,11 @@ fn step_of(body: &BlockBody, works: bool) -> Option<Step> {
             status,
             private: kept_out,
             secs,
+            ruled,
         } => {
             let mut step = titled(title, tool, status, works);
             step.time = took(*secs);
+            step.ruled = !ruled.is_empty();
             if *kept_out {
                 private(&mut step);
                 return Some(step);
@@ -352,7 +357,15 @@ pub(super) fn lines(
 /// The looks of the block HELD, each with the room below it in the block.
 fn looks(held: &Held, within: Option<&Within>, name: &str, works: bool) -> Vec<(Look, u32)> {
     if let Some(step) = step_of(&held.body, works) {
-        return vec![(Look::Step(step), BLOCK)];
+        let mut out = vec![(Look::Step(step), BLOCK)];
+        // the rule's own words, only under a step that the user opened
+        if let BlockBody::Edit { ruled, .. } | BlockBody::Step { ruled, .. } = held.body.as_ref()
+            && within.is_some()
+            && !ruled.is_empty()
+        {
+            out.push((Look::Ruled(ruled_words(ruled)), BLOCK));
+        }
+        return out;
     }
     let look = match held.body.as_ref() {
         BlockBody::You { more, .. } | BlockBody::Text { more, .. } => {
@@ -368,7 +381,11 @@ fn looks(held: &Held, within: Option<&Within>, name: &str, works: bool) -> Vec<(
             return out;
         }
         BlockBody::Finding { .. } => return parted(&held.parts, false),
-        BlockBody::Answered { title, answer, by } => {
+        // a yes of a rule that has no step line of its own
+        BlockBody::Answered { by, named, .. } if by == "rule" => Look::Ruled(ruled_words(named)),
+        BlockBody::Answered {
+            title, answer, by, ..
+        } => {
             let denied = answer == "denied";
             let who = if by == "rules" { "The rules" } else { "You" };
             let did = if denied { "denied" } else { "allowed" };
@@ -407,6 +424,13 @@ fn looks(held: &Held, within: Option<&Within>, name: &str, works: bool) -> Vec<(
         | BlockBody::Subagent { .. } => return Vec::new(),
     };
     vec![(look, BLOCK)]
+}
+
+fn ruled_words(names: &[String]) -> String {
+    match names {
+        [] => "Allowed by your rule.".to_owned(),
+        names => format!("Allowed by your rule {}.", names.join(" and ")),
+    }
 }
 
 fn said(words: String) -> Look {
@@ -549,6 +573,7 @@ mod tests {
             status: status.to_owned(),
             private: false,
             secs: 69,
+            ruled: Vec::new(),
         }
     }
 
@@ -609,6 +634,7 @@ mod tests {
             status: "completed".to_owned(),
             private: true,
             secs: 1,
+            ruled: Vec::new(),
         };
         let s = step_of(&body, true).expect("a step");
         assert_eq!((s.mark, s.opens), (Mark::Private, false));

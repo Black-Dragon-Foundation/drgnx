@@ -25,6 +25,8 @@ pub(crate) enum Control {
     Mark(bool),
     /// The box of a row that is chosen or not, and whether it is.
     Check(bool),
+    /// The ring of a row of which one is chosen, and whether it is this one.
+    Radio(bool),
     /// The dot of a state.
     Dot(Dot),
     /// A disc in this colour under a letter or two.
@@ -236,6 +238,45 @@ impl Ui<'_> {
             .label(name)
             .press(cmd, arg)
             .control(Control::Check(on));
+        b
+    }
+
+    /// A row of a few of which one is on: a ring, filled when ON, TITLE beside it, and what F draws under the title. A
+    /// click on it runs CMD. OFF: it cannot be chosen.
+    pub fn radio_row(
+        &mut self,
+        on: bool,
+        off: bool,
+        title: &str,
+        cmd: &str,
+        f: impl FnOnce(&mut Ui),
+    ) -> BlockRef<'_> {
+        let ink = if off { Token::Muted } else { Token::Fg };
+        let mut b = self.row(|ui| {
+            ui.row(|_| {})
+                .width(Lp(size::MARK))
+                .height(Lp(size::MARK))
+                .label(title)
+                .control(Control::Radio(on));
+            ui.column(|ui| {
+                ui.label(title).style(Style::Label).colour(ink).wrap();
+                f(ui);
+            })
+            .gap(Lp(size::S1))
+            .width(Size::Fill(1.0));
+        });
+        b.gap(Lp(size::S2))
+            .pad(Pad::all(size::S2))
+            .width(Size::Fill(1.0))
+            .round(Token::RBtn)
+            .label(title);
+        // the chosen row has the calm ground of the panel, also on a tinted card
+        if on {
+            b.fill(Token::Panel).ring(Token::Accent);
+        }
+        if !off {
+            b.press(cmd, None);
+        }
         b
     }
 

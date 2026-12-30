@@ -98,7 +98,12 @@ impl App {
         self.read_offers(desk);
         // the Clipboard and the History show what all of this left, and where a paste goes in
         self.note_targets();
-        if self.sync_clipboard(b) | self.sync_forgets() | self.sync_pasts(b) | self.sync_reviews() {
+        if self.sync_clipboard(b)
+            | self.sync_forgets()
+            | self.sync_rules()
+            | self.sync_pasts(b)
+            | self.sync_reviews()
+        {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {
                 out = drawn;

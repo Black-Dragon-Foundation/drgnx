@@ -86,6 +86,18 @@ fn is_private(e: Option<&Entry>) -> bool {
         .unwrap_or(false)
 }
 
+/// The rules of the project that allowed the step of E, in words.
+fn ruled_of(e: Option<&Entry>) -> Vec<String> {
+    e.and_then(|e| e.rest.get("ruled"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(16)
+        .map(|name| cut_text(name, TEXT_MOST).0)
+        .collect()
+}
+
 /// How long the step of E took.
 fn secs_of(e: Option<&Entry>) -> u32 {
     e.and_then(|e| e.rest.get("secs"))
@@ -155,6 +167,7 @@ fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
                 minus: *minus,
                 secs: secs_of(e),
                 status: word(e, "status").to_owned(),
+                ruled: ruled_of(e),
             }
         }
         Block::Step { step, kind, title } => {
@@ -165,12 +178,23 @@ fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
                 status: word(e, "status").to_owned(),
                 private: is_private(e),
                 secs: secs_of(e),
+                ruled: ruled_of(e),
             }
         }
-        Block::Answered { title, answer, by } => BlockBody::Answered {
+        Block::Answered {
+            title,
+            answer,
+            by,
+            named,
+        } => BlockBody::Answered {
             title: cut_text(title, TEXT_MOST).0,
             answer: answer.clone(),
             by: by.clone(),
+            named: named
+                .iter()
+                .take(16)
+                .map(|name| cut_text(name, TEXT_MOST).0)
+                .collect(),
         },
         Block::Subagent { title, blocks, .. } => BlockBody::Subagent {
             title: cut_text(title, TEXT_MOST).0,

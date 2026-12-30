@@ -1784,6 +1784,11 @@ fn a_key_on_a_tint_can_be_read() {
         let least = if theme == "high-contrast" { 7.0 } else { 4.5 };
         let panel = over(Token::AttentionTint, Token::Panel);
         assert!(contrast(muted, panel) >= least, "{theme}");
+        // the chosen row of a choice on such a card has the panel's own ground
+        for ink in [muted, t.colour(Token::Fg).to_argb()] {
+            let chosen = t.colour(Token::Panel).to_argb();
+            assert!(contrast(ink, chosen) >= least, "{theme}: the chosen row");
+        }
         // the two chips of the title row
         for (words, tint) in [
             (Token::AttentionFg, Token::AttentionTint),

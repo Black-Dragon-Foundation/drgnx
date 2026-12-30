@@ -14,6 +14,7 @@
 //! ([`earlier`]).
 
 mod act;
+mod again;
 mod ask;
 mod chat;
 mod drafts;
@@ -140,6 +141,12 @@ enum Got {
         place: Place,
         holder: String,
         info: chat::Info,
+    },
+    /// What the card of the question KEY in window OS can give for more than once.
+    Card {
+        os: u64,
+        key: AskKey,
+        result: Arc<villa::Result<runstav::methods::agents::RuleCard>>,
     },
     /// What became of the message REQUEST.
     Sent {
@@ -318,6 +325,12 @@ impl App {
         self.ask_agents();
     }
 
+    /// The folder of the project whose agents the panel shows.
+    pub(crate) fn agents_folder(&self) -> Option<String> {
+        let feed = self.team.feed.as_ref()?;
+        Some(feed.root().display().to_string())
+    }
+
     /// ROWS are the agents of the project at ROOT at the time NOW, and the hub is AWAY or not: a picture's own
     /// (`drgnx scene`), with no hub.
     pub(crate) fn hold_made_agents(&mut self, root: PathBuf, rows: Rows, now: f64, away: bool) {
@@ -431,8 +444,17 @@ impl App {
                 undo,
                 result,
             } => {
-                if let Err(e) = result.as_ref() {
-                    self.agents_refused(*os, id, undo, e);
+                match result.as_ref() {
+                    Err(e) => self.agents_refused(*os, id, undo, e),
+                    // a new rule of the project is named, with a button that takes it back
+                    Ok(value) if *id == "agent.again-yes" => {
+                        if let Ok(list) = serde_json::from_value::<runstav::methods::agents::RuleList>(
+                            value.clone(),
+                        ) {
+                            self.rules_added(&list);
+                        }
+                    }
+                    Ok(_) => {}
                 }
                 self.sync_agents().redraws()
             }
@@ -447,6 +469,10 @@ impl App {
                         self.command_failed_in(*os, "agent.end", e);
                     }
                 }
+                self.sync_agents().redraws()
+            }
+            Got::Card { os, key, result } => {
+                self.card_told(*os, key, result);
                 self.sync_agents().redraws()
             }
             Got::Minute(number) => {
@@ -534,6 +560,7 @@ impl App {
             | Got::Rows { .. }
             | Got::Did { .. }
             | Got::Runs { .. }
+            | Got::Card { .. }
             | Got::Minute(_) => {}
         }
     }

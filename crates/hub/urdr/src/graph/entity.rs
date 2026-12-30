@@ -323,6 +323,7 @@ fn target(e: &Ent) -> Target<'_> {
         id: &e.id,
         project: e.project,
         origin: None,
+        content: false,
     }
 }
 
@@ -366,6 +367,7 @@ pub fn create(tx: &mut Tx<'_>, new: EntityNew) -> Result<Ent, WriteError> {
             id: &new.id,
             project: new.home.project_n(),
             origin: Some(new.origin),
+            content: true,
         },
     )?;
     if !new.data.is_object() {
@@ -511,6 +513,10 @@ pub fn update(
             id: &cur.id,
             project: changes.project.unwrap_or(cur.project),
             origin: None,
+            content: changes.project.is_some()
+                || changes.title.is_some()
+                || changes.body.is_some()
+                || changes.data_patch.is_some(),
         },
     )?;
     if let Some(v) = expect_ver
@@ -690,6 +696,7 @@ pub(crate) fn set_version(
             id: &cur.id,
             project: snap.project,
             origin: None,
+            content: true,
         },
     )?;
     let old = Snap::of(cur);

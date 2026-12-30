@@ -59,7 +59,13 @@ pub(crate) const OPEN_PROJECT: &str = "project.open:";
 const LATER: [&str; 1] = ["notices.dismiss"];
 
 fn row_of(e: &Entry) -> NoticeRow {
-    let starts = [OPEN_PROJECT, crate::review::SHOW, crate::agents::SHOW_AGENT];
+    let starts = [
+        OPEN_PROJECT,
+        crate::review::SHOW,
+        crate::agents::SHOW_AGENT,
+        crate::rules::REMOVE,
+        crate::rules::RESTORE,
+    ];
     let button = |id: &str| BUTTONS.contains(&id) || starts.iter().any(|s| id.starts_with(s));
     let later = |id: &str| LATER.contains(&id);
     let of = |has: &dyn Fn(&str) -> bool, f: fn(&tidindi::Action) -> &String| {

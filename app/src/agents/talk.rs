@@ -59,14 +59,23 @@ pub(super) struct Step {
     pub opens: bool,
     /// The name is a file's: a click on it opens the file.
     pub file: bool,
+    /// A rule of the project allowed it.
+    pub ruled: bool,
 }
+
+/// What the line of a step says when a rule of the project allowed it.
+const RULED: &str = "\u{b7} your rule";
 
 impl Step {
     /// All that its line says, to copy it.
     pub fn words(&self) -> String {
+        let ruled = if self.ruled { RULED } else { "" };
         let words = [&self.verb, &self.name, &self.after];
-        let words = words.into_iter().filter(|w| !w.is_empty());
-        words.map(String::as_str).collect::<Vec<_>>().join(" ")
+        let words = words.into_iter().map(String::as_str).chain([ruled]);
+        words
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 }
 
@@ -120,6 +129,8 @@ pub(super) enum Look {
         /// The agent says that nobody is signed in: a link shows how.
         sign_in: bool,
     },
+    /// A rule of the project allowed the step above; a link shows the list.
+    Ruled(String),
     /// Lines of code, each in its runs: a comparison, or what a program said.
     Code(Arc<Vec<Runs>>),
     /// There is more of the block; a click reads it.
@@ -838,6 +849,22 @@ fn draw(ui: &mut Ui, look: &Look, it: AnyObj) {
                 .wrap()
                 .selectable(0);
         }
+        Look::Ruled(words) => {
+            let words = words.clone();
+            ui.column(move |ui| {
+                ui.label(&words)
+                    .style(Style::Small)
+                    .width(Size::Fill(1.0))
+                    .wrap();
+                ui.label("Show the rule")
+                    .style(Style::LinkSmall)
+                    .press("agent.rules", Some(it));
+            })
+            .pad(Pad::all(size::S2))
+            .width(Size::Fill(1.0))
+            .fill(T::Control)
+            .round(T::RBtn);
+        }
         Look::Code(lines) => code(ui, lines),
         Look::More(words) => {
             ui.row(move |ui| {
@@ -941,7 +968,7 @@ pub(super) fn texts(look: &Look) -> Vec<String> {
             Part::Code(lines) => lines.clone(),
             Part::Rule => Vec::new(),
         },
-        Look::Notice { words, .. } => vec![words.clone()],
+        Look::Notice { words, .. } | Look::Ruled(words) => vec![words.clone()],
         Look::Code(lines) => lines.iter().map(whole).collect(),
         Look::Blank
         | Look::Step(_)
@@ -1048,6 +1075,9 @@ fn did(ui: &mut Ui, s: &Step, it: AnyObj) {
                 (Ink::Gone, format!("\u{2212}{}", s.minus)),
             ])
             .style(Style::Label);
+        }
+        if s.ruled {
+            ui.label(RULED).style(Style::Label).colour(T::Muted).cut();
         }
     })
     .gap(Lp(size::S1))

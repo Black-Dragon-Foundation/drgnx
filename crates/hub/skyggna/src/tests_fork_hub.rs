@@ -458,6 +458,42 @@ fn a_code_what_if_waits_for_its_edit_then_runs() {
     })
 }
 
+// Proves: when the folder of a fork loses its trust, a fork that waits for its edit goes and cannot run, and a fork
+// that runs ends with its program.
+#[test]
+fn an_untrusted_folder_takes_its_forks_along() {
+    saman::block_on_paused(async move {
+        let (f, ev, trees, sealer) = setup(vec![script()]);
+        let Made::Fork(id) = fork(&f, ask(Change::Code)).await.unwrap() else {
+            panic!("asked");
+        };
+        until(|| ev.states().last().map(String::as_str) == Some("editing")).await;
+        assert!(f.roots().contains("/p"));
+        f.stop_root("/p").await;
+        assert!(f.resume(&id).is_err(), "a stopped fork ran");
+        assert!(f.list().is_empty());
+        assert_eq!(*saman::lock(&trees.removed), [PathBuf::from("/forks/f1/w")]);
+        assert!(saman::lock(&sealer.configs).is_empty(), "it ran");
+
+        // a running one: the adapter never stops at the line, and is told to end
+        let mut stalls: Vec<Value> = script().into_iter().take(5).collect();
+        stalls.push(json!({"expect": "disconnect", "ok": {}}));
+        stalls.push(json!({"die": true}));
+        let (f, ev, _, sealer) = setup(vec![stalls]);
+        let Made::Fork(_) = fork(&f, ask(Change::Nothing)).await.unwrap() else {
+            panic!("asked");
+        };
+        until(|| !saman::lock(&sealer.running).is_empty()).await;
+        crate::clock::sleep(Duration::from_millis(50)).await;
+        f.stop_root("/p").await;
+        let mocks: Vec<Mock> = std::mem::take(&mut *saman::lock(&sealer.running));
+        for m in mocks {
+            m.finish().await.unwrap();
+        }
+        assert_eq!(ev.states().last().map(String::as_str), Some("dropped"));
+    })
+}
+
 fn setup_in(
     scripts: Vec<Vec<Value>>,
     base: &Path,

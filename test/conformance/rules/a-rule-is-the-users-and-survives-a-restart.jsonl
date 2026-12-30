@@ -1,0 +1,31 @@
+{"scenario": "rules/a-rule-is-the-users-and-survives-a-restart", "requires": ["v1", "test-hooks"], "doc": "The user's yes to a command makes a rule of the project; the hub derives it. It is listed after a restart of the hub, an agent can neither read nor add it, and the user takes it back."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/rules/propose", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"readable": true, "parts": [{"words": ["cargo", "test"], "free": false, "covered_by": null, "proposal": "cargo test", "exact": false, "why": null}]}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"rules": [{"id": "$capture:rule", "title": "cargo test", "exact": false, "path": "$string", "at": "$number"}]}}}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a", "json": {"id": 3, "method": "agents/rules/list", "params": {"folder": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "a", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "a", "json": {"id": 4, "method": "agents/rules/add", "params": {"folder": "$ROOT/work/alpha", "command": "cargo run"}}}
+{"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 5, "method": "agents/rules/try", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 5, "result": {"readable": true, "parts": [{"words": ["cargo", "test"], "free": false, "covered_by": "$rule", "proposal": null, "exact": false, "why": null}]}}}
+{"do": "send", "conn": "c2", "json": {"id": 6, "method": "agents/rules/remove", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 6, "result": true}}
+{"do": "send", "conn": "c2", "json": {"id": 7, "method": "agents/rules/list", "params": {"folder": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 7, "result": {"rules": []}}}
+{"do": "connect", "conn": "a2", "hub": "h2", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a2", "json": {"id": 8, "method": "agents/rules/restore", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "a2", "json": {"id": 8, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c2", "json": {"id": 9, "method": "agents/rules/restore", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 9, "result": true}}
+{"do": "send", "conn": "c2", "json": {"id": 10, "method": "agents/rules/try", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 10, "result": {"readable": true, "parts": [{"words": ["cargo", "test"], "free": false, "covered_by": "$string", "proposal": null, "exact": false, "why": null}]}}}

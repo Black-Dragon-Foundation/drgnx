@@ -63,6 +63,7 @@ pub mod port;
 mod private_entry;
 pub mod probe;
 pub mod rewind;
+pub mod rules;
 pub mod session;
 pub mod transcript_clean;
 pub mod wake;
@@ -483,6 +484,19 @@ impl Hub {
         self.find_process(id)?
             .answer_permission(request, option)
             .await
+    }
+
+    /// What the card of the question REQUEST of session ID can give for more than once (`agents/rules/card`).
+    pub async fn rule_card(
+        &self,
+        caller: &Caller,
+        id: &str,
+        request: &runstav::types::RequestId,
+    ) -> Result<runstav::methods::agents::RuleCard, Error> {
+        if caller.class != Class::User {
+            return Err(session::refuse("only the user reads this"));
+        }
+        self.find_process(id)?.rule_card(request).await
     }
 
     /// The Always grants of session ID (`agents/grants`).

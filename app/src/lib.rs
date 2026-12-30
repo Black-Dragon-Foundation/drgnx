@@ -50,6 +50,7 @@ pub mod raster;
 pub mod render;
 pub mod restore;
 pub mod review;
+pub mod rules;
 pub mod run;
 pub mod scene;
 pub mod self_check;

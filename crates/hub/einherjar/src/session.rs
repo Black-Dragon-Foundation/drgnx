@@ -39,6 +39,7 @@ mod files;
 mod hub_call;
 mod permission;
 mod resume;
+mod ruled;
 mod spawn;
 mod steps;
 pub(crate) mod talk;
@@ -147,6 +148,10 @@ struct Pending {
     pass: Option<verk::pair::PairWrite>,
     /// What the card says besides the request.
     note: Option<&'static str>,
+    /// What the rules of the project are asked again when the user adds one; none for a card that pairs the chat.
+    question: Option<Box<ruled::Question>>,
+    /// The rules that answered it.
+    rules: Vec<String>,
 }
 
 impl Pending {

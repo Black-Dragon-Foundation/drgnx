@@ -13,13 +13,15 @@ use super::entity::Origin;
 use super::tx::{Class, Tx, TxMeta};
 use super::writer::WriteError;
 
-/// The entity a write is about: its id, its project after the write, and the origin a create gives it (`None` for a
-/// write to a stored entity, which keeps its origin).
+/// The entity a write is about: its id, its project after the write, the origin a create gives it (`None` for a
+/// write to a stored entity, which keeps its origin), and whether it writes more than the entity's status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Target<'a> {
     pub id: &'a str,
     pub project: Option<i64>,
     pub origin: Option<Origin>,
+    /// False for a move of its lifecycle only (its status, its retirement).
+    pub content: bool,
 }
 
 /// A kind's rule: given the tx's connection, its metadata, its time and the entity written, `Ok` or a refusal.

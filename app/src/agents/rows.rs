@@ -715,23 +715,13 @@ pub(crate) fn answers(ask: &RowRequest) -> Vec<Answer> {
     out
 }
 
-/// Why the user is asked, and what the second button does when ASK has it. Empty for a question that asks for no
-/// permission: it has nothing to do with a grant.
-pub(crate) fn ask_reason(name: &str, ask: &RowRequest) -> String {
-    let always = ask.options.iter().any(|o| o.kind == "allow_always");
-    if always {
-        format!(
-            "Outside its grant. \u{201c}In this chat\u{201d} means that {name} does not ask again for {}.",
-            match ask.kind.as_deref() {
-                Some("execute") => "the same command",
-                Some("edit" | "delete" | "move") => "file changes in the project folder",
-                _ => "the same step",
-            }
-        )
-    } else if ask.options.iter().any(|o| o.kind == "allow_once") {
-        "Outside its grant.".to_owned()
-    } else {
-        String::new()
+/// Why the user is asked, as far as the question itself says. Empty for a question that asks for no permission: it has
+/// nothing to do with a grant.
+pub(crate) fn ask_reason(ask: &RowRequest) -> String {
+    let permission = |o: &str| o == "allow_once" || o == "allow_always";
+    match ask.options.iter().any(|o| permission(&o.kind)) {
+        true => "Outside its grant.".to_owned(),
+        false => String::new(),
     }
 }
 

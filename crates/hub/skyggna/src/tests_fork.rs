@@ -375,6 +375,7 @@ fn hit_three_is_counted_by_the_hub_and_the_value_set_before_it_runs_on() {
             },
             until: Until::Exit,
             later: vec![],
+            stop: Default::default(),
         })
         .await
         .unwrap();
@@ -427,6 +428,7 @@ fn counted_drive(m: Arc<Mocks>, before: usize) -> Drive {
         change: Change::Nothing,
         until: Until::Exit,
         later: vec![],
+        stop: Default::default(),
     }
 }
 
@@ -680,6 +682,7 @@ fn set_expression_is_preferred() {
             },
             until: Until::NextStop,
             later: vec![],
+            stop: Default::default(),
         })
         .await
         .unwrap();
@@ -721,6 +724,7 @@ fn a_step_stop_is_reached_by_repeating_the_recorded_steps() {
             change: Change::Nothing,
             until: Until::Exit,
             later: vec![],
+            stop: Default::default(),
         })
         .await
         .unwrap();
@@ -753,6 +757,7 @@ fn ending_before_hit_n_says_how_far_it_got() {
             change: Change::Nothing,
             until: Until::Exit,
             later: vec![],
+            stop: Default::default(),
         })
         .await
         .unwrap_err();
@@ -814,6 +819,7 @@ fn a_probe_on_the_fork_line_is_read_at_its_stops() {
             change: Change::Nothing,
             until: Until::Probe("total".into()),
             later: vec![],
+            stop: Default::default(),
         })
         .await
         .unwrap();
@@ -888,6 +894,7 @@ fn js_debugs_child_session_is_where_it_stops() {
             change: Change::Nothing,
             until: Until::NextStop,
             later: vec![(js.into(), 9)],
+            stop: Default::default(),
         })
         .await
         .unwrap();

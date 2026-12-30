@@ -50,6 +50,7 @@ mod index_host_tests;
 #[cfg(test)]
 pub(crate) mod open_projects_tests;
 mod opens;
+mod rules;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -819,43 +820,6 @@ impl Front {
 
     /// `config/style`: the writing style in effect for the project: the setting `ai.writing-style`, resolved to its name
     /// and text (none when it is empty).
-    /// `agents/trust-folder`: the user's change to `<state>/trusted-folders.toml` through its one writer
-    /// (`fylgja::trust::Trust::set`, the hub's one `Trust`), or with no path the file's names.
-    pub(crate) async fn trust_folder(
-        &self,
-        p: runstav::methods::agents::TrustFolder,
-    ) -> Result<runstav::methods::agents::TrustedFolders, Error> {
-        let env = runstav::paths::Env::process();
-        let Some(home) = env.vars.get(stig::HOME_VAR).cloned() else {
-            return Err(internal(format!("the hub has no {}", stig::HOME_VAR)));
-        };
-        let file = runstav::paths::state_dir(&env).join("trusted-folders.toml");
-        let cell = self.tool_hub.cell.clone();
-        let shown = file.clone();
-        let listed = crate::clock::blocking(move |b| match p.path {
-            Some(dir) => cell.trust.set(
-                b,
-                &file,
-                std::path::Path::new(&home),
-                std::path::Path::new(dir.as_str()),
-                p.trusted,
-            ),
-            None => cell.trust.list(b, &file),
-        })
-        .await
-        .map_err(settings_internal)?
-        .map_err(|e| match e.kind() {
-            villa::Kind::Invalid => settings_refused(e),
-            _ => internal(e.message().to_owned()),
-        })?;
-        skyggna::wire::stop_untrusted(self).await;
-        Ok(runstav::methods::agents::TrustedFolders {
-            file: shown.display().to_string(),
-            folders: listed.folders,
-            untrusted: listed.untrusted,
-        })
-    }
-
     pub(crate) async fn config_style(
         &self,
         p: runstav::methods::config::StyleParams,
@@ -1185,6 +1149,18 @@ impl Front {
             }
             Params::ConfigStyle(p) => arm!(self.config_style(p).await.map(|r| json!(r))),
             Params::AgentsTrustFolder(p) => arm!(self.trust_folder(p).await.map(|r| json!(r))),
+            Params::AgentsRulesPropose(p) | Params::AgentsRulesTry(p) => {
+                arm!(self.rules_read(p).await.map(|r| json!(r)))
+            }
+            Params::AgentsRulesCard(p) => arm!(self.rules_card(&caller, p).await.map(|r| json!(r))),
+            Params::AgentsRulesAdd(p) => arm!(self.rules_add(&caller, p).await.map(|r| json!(r))),
+            Params::AgentsRulesList(p) => arm!(self.rules_list(p).await.map(|r| json!(r))),
+            Params::AgentsRulesRemove(p) => {
+                arm!(self.rules_remove(&caller, p).await.map(|r| json!(r)))
+            }
+            Params::AgentsRulesRestore(p) => {
+                arm!(self.rules_restore(&caller, p).await.map(|r| json!(r)))
+            }
             Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
             Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({

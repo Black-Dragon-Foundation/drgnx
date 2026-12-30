@@ -93,6 +93,10 @@ pub enum BlockBody {
         secs: u32,
         #[serde(default, skip_serializing_if = "String::is_empty")]
         status: String,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        ruled: Vec<String>,
     },
     Step {
         title: String,
@@ -103,11 +107,19 @@ pub enum BlockBody {
         private: bool,
         #[serde(default)]
         secs: u32,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        ruled: Vec<String>,
     },
     Answered {
         title: String,
         answer: String,
         by: String,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        named: Vec<String>,
     },
     Subagent {
         title: String,

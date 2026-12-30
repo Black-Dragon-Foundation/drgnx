@@ -1,0 +1,21 @@
+{"scenario": "rules/the-card-of-a-question-is-the-users", "requires": ["v1", "test-hooks"], "doc": "What the card of a waiting question can give for more than once: only the user reads it, a question that is not there is refused, and a session with no sandbox gets no rule of the project and the reason why."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "ask:tool {\"kind\": \"execute\", \"title\": \"cargo test\", \"rawInput\": {\"command\": \"cargo test\"}}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "label": "the command waits for the user", "json": {"id": 901, "method": "agents/rows", "params": {"ids": ["$sid"]}}, "expect": {"id": 901, "result": {"rows": [{"id": "$sid", "requests": [{"id": "$capture:asked", "title": "cargo test"}]}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/rules/card", "params": {"id": "$sid", "request": "$asked"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"rules": [], "places": [], "off": "This agent runs with no sandbox, so no rule answers it.", "sandbox": "This agent runs with no sandbox."}}}
+{"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a", "json": {"id": 4, "method": "agents/rules/card", "params": {"id": "$sid", "request": "$asked"}}}
+{"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "agents/permission", "params": {"id": "$sid", "request": "$asked", "option": "reject_once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/rules/card", "params": {"id": "$sid", "request": "$asked"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "error": {"code": "$string"}}}
