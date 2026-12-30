@@ -84,7 +84,7 @@ and `ui.keycap`.
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
 | `notice_link` | as high as its text | A `notice` of one sentence that goes on in a link: on its line, or under it when there is no room |
-| `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
+| `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge. `empty_state_rich` takes a sentence of several looks (a path in the code font) |
 | `note` | as high as its text | What is so with the thing that the pane shows, and buttons under the words. With no tone nothing is wrong: the box has no tint |
 | `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys (high contrast: 2 px wide then) |
 | `key_words` | the cap 18 | A key and what it does, on a tint: both are muted, as the subtle colour is too weak there |
@@ -93,7 +93,7 @@ and `ui.keycap`.
 | `dialog` | 400 wide, 96 under the top (108 over a list of two rows or more) | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
 | `menu`, `menu_item` | 220 to 320 wide; 26 | The one form of a menu, and its rows (`MenuRow`: the words, the key, a line over it, why it is off, a check, red) |
 | `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
-| `talk_list` | | A list that is only read and stands on its end while more comes, until the user scrolls it. It says how many rows are below its view. `newer_pill` over its foot goes back to the end |
+| `talk_list` | | A list that is only read and stands on its end while more comes, until the user scrolls it. It says how many rows are below its view. `newer_pill` over its foot goes back to the end; `pill_room` under the list, in one column with it, keeps the pill off the lines |
 | `rich` | the line of its style | Static words of several looks (`Ink`: strong, italic, code, link, added, gone) as one text, with its lines broken at its width |
 | `said_by_user` | at most 300 wide | What the user said, on a surface at the end edge |
 | `step_line`, `parting_line` | 24 | A line of what was done; words between two hairlines |
@@ -101,14 +101,15 @@ and `ui.keycap`.
 | `composer` | 1 to 8 rows of 20 | The field of a talk: a view of words (`Documents::open_words`) with a hint, over a row of buttons. `queue_line` is what waits for its turn, over it |
 | `foot_buttons`, `foot_line` | the line 34 | Buttons at the foot of a pane, and a line there about another place |
 | `dot` | 8 | The state of a thing: `Runs` (with a halo), `Done`, `NeedsYou`, `Waits`, `Failed`, `Off` (a ring). The words beside it say the same |
-| `disc` | 16; 22 wide with two letters | One or two letters on a colour |
+| `disc` | 16; 22 wide with two letters, and 6 more for each other one | The sign of an agent on a colour: a letter, and its number when it is not the first one |
 | `.badge(words)` on an icon button | 14 | A small number on its upper corner; none for an empty one |
 | `.danger()` on a button | | It ends or deletes something for good |
 | `.lead(icon)` on a button | 14 | A picture before its words |
 | `.gap(lp)` on a list | | The room after each row, the last one too |
 | `.flow()`, `.flow_end()` on a row | | Blocks that do not fit go on in the next line, at the start or at the end edge |
 | `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
-| `.thumb()` on a list | 4 wide | Where the part in view is, at the end edge; none while all rows are in view. It takes no click |
+| `.thumb()` on a list | 4 wide | Where the part in view is, 2 px from the end edge, in the padding beside the list when there is one, so that it lies on no row; none while all rows are in view. It takes no click |
+| `.large()` on a field | the text 15 px, the caret 2 by 18 | The field of the card. `.head()` alone keeps the size of the other fields |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
@@ -116,12 +117,12 @@ and `ui.keycap`.
 | `mark_box` | 14; a marked one 16 in the same place | The box of a row that can be marked: an empty ring, or the number of the mark on the accent. A click on it runs a command on the row |
 | `check_box` | 14 | The box of a row that is chosen or not: an empty ring, or a check on the accent |
 | `initial` | 16 | The sign of one of several writers: the first letter of its name in a round spot of its colour |
-| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface, and the cap of a key in a button leaves the focus ring free |
+| `strip` | 34, and a second row for its buttons | A line over a text: an icon, a sentence, one more, and buttons. In too little room the buttons go to a second row, then the second sentence goes, then the names are `cut` (`.share` says how much of the row a name may take). A sentence that must be read is a `wrap` text of its own between the words and the buttons: it stays after the words while both fit on one row, else it goes to a row under them, and never away. A button is never cut. A button with `.quiet()` has no surface (high contrast: a line round it), and the cap of a key in a button leaves the focus ring free |
 
 Text roles (`stafr::settings::Role`, keys `font.<role>.*`): `label` (12.5 px), `label-strong` (12.5 px 600), `button`
 (12.5 px 500), `button-small` (12 px 500), `small` (12 px), `section` (11.5 px 600), `group` (12 px 600: the heading of a
 group of rows), `tag` (10.5 px 600: the word on a tag in a text), `state` (14 px 600: the title of a page that has nothing
-to show), `ui-medium` (13 px 500: the words of a setting in a page), `mark` (the code font, 11 px 600) and `list-code`
+to show), `ui-medium` (13 px 500: the words of a setting in a page), `field` (15 px: the field of the card), `mark` (the code font, 11 px 600) and `list-code`
 (the code font, 12.5 px: code in the row of a list, and the text of a view with `line_numbers_from`, on the lines of a
 file). `small-code` is the code font at 12 px, and `compare` the code font at 12.5 px on 21 px lines, for a compare view.
 `digits` is `small` with digits of one width, for the times of a column (`Style::Digits`); like the italics of the
@@ -691,13 +692,16 @@ A window has one menu at most, over its layer; the layer stays. `app/src/menus` 
   release runs a row only 26 px or more from there, on a row that did not lie under the pointer, and never a red one.
 
 The keys and the presses of one window reach its own menu only. What the pointer asks waits with the keys (`Input::Menu`),
-because a menu needs the width of its texts. The kit's `Documents::mark_menu` draws the ring of the thing that was clicked.
+because a menu needs the width of its texts. The kit's `Documents::mark_menu` draws the thing that
+the menu is about: a row of any list, or a tab, has the quiet tint and a line, selected or not, from the pointer and from the keys.
+A text, a part of the title row and a part of the status bar have no such mark.
 The page "Here" of the card has the rows of the same table (`App::here_rows`).
 
 The scenes `menu-<state>-<theme>` show a menu over a text (`text`; `off` in a file that is read only, `offkey` with the mark
 on a row that is off), a file, a folder, a tab, at the lower edge (`edge`), from the keys (`keyboard`), over a piece and over
-an agent in the drawer. The scenes `card-<state>-<theme>` show the card in windows of `400` to `1920` px, on the groups
-`file` and `edit`, with a text (`typed`, `typedfile`), with two tiles (`tiles`) and in a low window (`low`).
+an agent in the drawer, over the numbers of the lines (`lines`), the path, the project's name, the status bar, a notice and a
+text field; `history-menu-<theme>` shows the one of a step. The scenes `card-<state>-<theme>` show the card in windows of
+`400` to `1920` px, on each group (`file` to `help`, and `all`), with a text (`typed`, `typedfile`), with two tiles (`tiles`) and in a low window (`low`).
 
 ## The window bench
 

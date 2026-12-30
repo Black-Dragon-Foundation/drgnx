@@ -753,10 +753,14 @@ impl App {
             return Crumbs::default();
         };
         let (path, name) = self.crumbs_of(Path::new(&path_text::decode(path)));
+        // a file that is not open yet shows no text
+        let read = tab.filter(|t| !self.restore.is_held(t.0));
+        let view = read.and_then(|t| self.view_of_tab(t));
         Crumbs {
             path,
             name,
             symbol: String::new(),
+            fixed: view.is_some_and(|v| self.docs.docs().editable(v).is_err()),
         }
     }
 

@@ -6,11 +6,12 @@ use super::made::{self, ROOT};
 use crate::frame::App;
 use crate::restore::{acts, writer};
 use mot::Theme;
-use smidja::{How, TabId};
+use smidja::{How, Origin, Region, Side, TabId, Vis};
 use std::path::{Path, PathBuf};
 
-/// The size of these scenes, that of the approved pictures.
-pub(super) const SIZE: (i32, i32) = (960, 480);
+/// The size of these scenes. The approved pictures are 960 wide with an Explorer; a real window folds it there, as its
+/// centre would be narrower than 800 px (`smidja::fold`).
+pub(super) const SIZE: (i32, i32) = (1100, 480);
 
 /// The size of the scene of a folder that is gone: the Explorer, which says it, has room.
 pub(super) const WIDE: (i32, i32) = (1280, 480);
@@ -89,6 +90,11 @@ pub(super) fn draw(
     }
     made::explorer(app, name);
     made::no_agents(app, name, false);
+    app.intent(WINDOW, |d, w| {
+        d.side(w, Region::Right, Vis::Hide, Origin::User)?;
+        d.side(w, Region::Left, Vis::Show, Origin::User)
+    })
+    .map_err(|r| villa::Error::refused(r.to_string()))?;
     let main = text(app, "src/main.rs")?;
     let gateway = text(app, "src/gateway.rs")?;
     let mut front = gateway;
@@ -108,6 +114,19 @@ pub(super) fn draw(
             app.restore
                 .hold_made_place(queue.0, at("src/queue.rs"), LINE);
             app.show_tab(queue.0);
+        }
+        // a large file in the second tile is not read yet: `first` is the first picture, which says nothing of it
+        "first" | "waiting" => {
+            let group = app.group_ids(WINDOW).first().copied();
+            let group = group.ok_or_else(|| villa::Error::internal("The scene has no group."))?;
+            app.intent(WINDOW, |d, _| d.split(group, Side::Right, Origin::User))
+                .map_err(|r| villa::Error::refused(r.to_string()))?;
+            app.hold_made_loading(at("dump.json"));
+            let dump = tab(app, "dump.json")?;
+            if state == "first" {
+                app.hold_made_quiet(WINDOW, dump);
+            }
+            made::to_first_group(app)?;
         }
         "gone" => front = unread(app, "src/queue.rs", villa::Kind::NotFound, LINE)?,
         "right" => front = unread(app, "keys.toml", villa::Kind::Refused, 39)?,

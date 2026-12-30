@@ -356,6 +356,10 @@ impl BlockRef<'_> {
     pub fn head(&mut self) -> &mut Self {
         self.mods(|m| m.head = true)
     }
+    /// The field has larger letters and a stronger caret: it is what its card is for.
+    pub fn large(&mut self) -> &mut Self {
+        self.mods(|m| m.large = true)
+    }
     /// The block keeps its room and shows nothing.
     pub fn unseen(&mut self) -> &mut Self {
         self.mods(|m| m.unseen = true)
@@ -579,7 +583,10 @@ impl<'a> Ui<'a> {
         f: impl Fn(&Rd) -> String + 'static,
     ) -> BlockRef<'_> {
         let mut b = self.row(move |ui| {
-            ui.text(f).style(Style::Subtle).colour(colour);
+            ui.text(f)
+                .style(Style::Subtle)
+                .colour(colour)
+                .strong_selected();
         });
         b.pad(crate::block::Pad::xy(crate::kit::size::KEY_PAD, 0.0))
             .height(Lp(crate::kit::size::KEY))

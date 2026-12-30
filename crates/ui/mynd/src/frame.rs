@@ -276,6 +276,7 @@ impl Documents {
             floats: Vec::new(),
             stands: Vec::new(),
             into: None,
+            card: None,
             text: &mut self.text,
             views: &views,
             drag: self.inp.drag.as_ref().and_then(|d| d.shape),

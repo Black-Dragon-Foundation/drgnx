@@ -125,6 +125,8 @@ fn renders_at_s1_and_s2(n: usize) {
                     // the Explorer says that the folder is gone, and has room
                     let wide = if name.starts_with("restore-folder") {
                         1280
+                    } else if name.starts_with("restore") {
+                        1100
                     } else {
                         960
                     };
@@ -1240,6 +1242,20 @@ fn the_start_page_column_has_the_mockups_sizes() {
             all[commands].y - all[open].y,
             m("row", 1, "y") - m("row", 0, "y"),
         );
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_title_row_says_who_needs_the_user_and_how_many_agents_there_are() {
+    saman::entry(|b| {
+        let all = boxes(b, "title-both-dark");
+        text(&all, "● 1 needs you");
+        text(&all, "4 agents");
+        // a page that stands for the text of a file says nothing of its edits
+        let says = |name: &str| boxes(b, name).iter().any(|x| x.text == "Read only");
+        assert!(says("title-both-dark"));
+        assert!(!says("restore-held-dark"));
     })
     .unwrap();
 }

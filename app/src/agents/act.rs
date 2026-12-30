@@ -60,6 +60,7 @@ impl App {
         self.team.expect.remove(&os);
         match id {
             "agent.focus" => self.show_agents(os)?,
+            "agent.close-drawer" => return Ok(self.close_agents_drawer(os)),
             "agent.new" => self.open_start(os)?,
             "agent.start" => self.start_agent(os)?,
             "agent.pick-agent" => self.pick_start(os, Chooses::Agent)?,
@@ -885,6 +886,12 @@ agent_command!(
     "Show the agents of this project and give their list the keys. In a narrow window they come in a drawer over the file.",
     Palette,
     bod::Group::at(bod::Menu::Agents, 1, 1)
+);
+agent_command!(
+    "agent.close-drawer",
+    "Close the agents",
+    "Close the drawer that shows the agents over the file in a narrow window. The keys go back to where they were.",
+    KeyOnly
 );
 agent_command!(
     "agent.new",

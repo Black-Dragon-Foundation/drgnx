@@ -68,6 +68,7 @@ large for colours, or while the hub is not running.
 | an empty row with the number 1 | the file is empty |
 | "Waiting for PATH", with "Try again" and "Cancel" | the editor still reads the file. "Try again" starts a new read; "Cancel" closes the tab |
 | a line that stops a little before the right edge | the line is longer than the pane is wide |
+| "Read only" after the path over the text | the file takes no change |
 | "This file is read only" | you pressed a key that changes text, and the file takes none ([why](typing.md)) |
 
 A very large file shows its first lines before the editor has read all of it ([large files](large-files.md)).

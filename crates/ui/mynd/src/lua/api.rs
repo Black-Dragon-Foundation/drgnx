@@ -437,6 +437,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "attention-tint" => T::AttentionTint,
         "attention-fg" => T::AttentionFg,
         "accent-tint" => T::AccentTint,
+        "accent-fg" => T::AccentFg,
         "a1" => T::A1,
         "a2" => T::A2,
         "a3" => T::A3,

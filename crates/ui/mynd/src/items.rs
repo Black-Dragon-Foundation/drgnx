@@ -24,9 +24,10 @@ use crate::spatial::Geom;
 
 mod control;
 
-/// The thumb of a list ([`crate::BlockRef::thumb`]): the room between it and the list's end edge, how wide it is, its
-/// corners and its least height (logical px), and how strong it is, as an alpha of the text's colour.
-const THUMB: (f32, f32, f32, f32) = (3.0, 4.0, 2.0, 24.0);
+/// The thumb of a list ([`crate::BlockRef::thumb`]): the room between it and the end edge, how wide it is, its corners and
+/// its least height (logical px), and how strong it is, as an alpha of the text's colour. With its room it is as wide as
+/// the inset of a row ([`crate::kit::size::TREE_PAD`]), so it never lies on one.
+const THUMB: (f32, f32, f32, f32) = (2.0, 4.0, 2.0, 24.0);
 const THUMB_ALPHA: u8 = 51;
 /// 45 % of the text's colour is 3:1 or more against the background.
 const THUMB_ALPHA_HC: u8 = 115;
@@ -49,6 +50,8 @@ pub(crate) struct Emit<'a> {
     pub stands: Vec<crate::layers::Stand>,
     /// The float the walk is inside, else `None` (the content layer).
     pub into: Option<usize>,
+    /// The innermost card that the walk is inside (device px), and the radius of its corners.
+    pub card: Option<(Rect, f32)>,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
     /// What the input method still composes, by field: shown, never in the field's value.
@@ -79,6 +82,15 @@ pub(crate) struct Emit<'a> {
 
 /// A floating layer's block, its items and its origin in the window (device px).
 pub(crate) type Float = (BlockId, Vec<Prim>, (i32, i32));
+
+/// The radius of the corners of a card at LEVEL.
+fn corner(level: Level) -> Token {
+    match level {
+        Level::Modal => Token::RModal,
+        Level::Overlay => Token::RPop,
+        _ => Token::RCard,
+    }
+}
 
 /// A rectangle R (device px) and the CLIP it is drawn inside.
 #[derive(Clone, Copy)]
@@ -163,6 +175,12 @@ impl Emit<'_> {
             ),
             _ => None,
         };
+        let around = self.card;
+        if let Some(Kind::Card(level)) = kind {
+            let round = tree.get(b).and_then(|n| n.mods.round);
+            let round = self.theme.metric(round.unwrap_or(corner(*level)));
+            self.card = Some((px, round.to_px_f32(self.scale)));
+        }
         for (i, (k, off)) in kids.into_iter().enumerate() {
             let Some((dx, dy)) = off else { continue };
             match scroll {
@@ -177,6 +195,7 @@ impl Emit<'_> {
             }
             self.cover(b, k);
         }
+        self.card = around;
         if tree.get(b).is_some_and(|n| n.mods.thumb) {
             self.thumb(b, rect, clip);
         }
@@ -184,7 +203,44 @@ impl Emit<'_> {
         Ok(())
     }
 
-    /// The thumb of list B at RECT, over its rows; none while all of them are in view.
+    /// The room (logical px) between the end edge of B at RECT and the one of the block that B fills: a thumb stands there.
+    fn room_after(&self, b: BlockId, rect: LpRect) -> f32 {
+        let up = |b: &BlockId| self.tree.get(*b).and_then(|n| n.parent);
+        let mut above = std::iter::successors(up(&b), up);
+        let padded = above.find_map(|x| {
+            let pad = self.tree.get(x)?.mods.pad?;
+            Some((self.lay.placed.get(&x)?.rect.right().0, pad.right))
+        });
+        let room = padded.filter(|(end, pad)| (end - pad - rect.right().0).abs() < 0.5);
+        room.map_or(0.0, |(_, pad)| pad)
+    }
+
+    /// The surface SHAPE (a rectangle and its radius) of a block with square corners that reaches a corner of its card: with
+    /// the card's radius there, and so much larger at the other sides that the clip at the block's edge leaves them square.
+    /// None: it reaches no corner.
+    fn in_corner(&self, (r, radius): (Rect, f32)) -> Option<(Rect, f32)> {
+        let (card, round) = self.card.filter(|(_, round)| *round > 0.0)?;
+        let r = r.intersect(&card);
+        if radius > 0.0 || r.is_empty() {
+            return None;
+        }
+        let out = round.ceil() as i32 + 1;
+        let more = |touches: bool| if touches { 0 } else { out };
+        let left = more(r.x == card.x);
+        let right = more(r.x + r.w == card.x + card.w);
+        let top = more(r.y == card.y);
+        let bottom = more(r.y + r.h == card.y + card.h);
+        let meets = (left == 0 || right == 0) && (top == 0 || bottom == 0);
+        let rect = Rect::new(
+            Px(r.x - left),
+            Px(r.y - top),
+            Px(r.w + left + right),
+            Px(r.h + top + bottom),
+        );
+        meets.then_some((rect, round))
+    }
+
+    /// The thumb of list B at RECT, beside its rows; none while all of them are in view.
     fn thumb(&mut self, b: BlockId, rect: LpRect, clip: Rect) {
         let (Some(n), Some((over, all))) = (self.tree.get(b), self.lay.bars.get(&b).copied())
         else {
@@ -197,7 +253,8 @@ impl Emit<'_> {
         let (side, wide, round, least) = THUMB;
         let high = (room * room / all).max(least).min(room);
         let y = rect.y.0 + (room - high) * (over / (all - room)).clamp(0.0, 1.0);
-        let at = LpRect::new(Lp(rect.right().0 - side - wide), Lp(y), Lp(wide), Lp(high));
+        let end = rect.right().0 + self.room_after(b, rect);
+        let at = LpRect::new(Lp(end - side - wide), Lp(y), Lp(wide), Lp(high));
         let mut ink = self.theme.colour(Token::Fg);
         ink.a = if self.theme.current_rings() {
             THUMB_ALPHA_HC
@@ -301,14 +358,18 @@ impl Emit<'_> {
             let below = round.ceil() as i32 + hairline(s) as i32;
             (Rect::new(Px(r.x), Px(r.y), Px(r.w), Px(r.h + below)), round)
         });
-        if top.is_some() {
+        let strong = n.mods.fill_current.filter(|_| t.current_rings());
+        let filled = strong.or(n.mods.fill).filter(|_| own);
+        // a surface at the corner of its card is round there, as the card is: it would lie over the card's own corner
+        let cornered = filled.and_then(|_| self.in_corner(shape));
+        let shape = cornered.unwrap_or(shape);
+        if top.is_some() || cornered.is_some() {
             self.push(Prim::Clip {
                 id: name.item(13),
                 rect: r.intersect(&clip),
             });
         }
-        let strong = n.mods.fill_current.filter(|_| t.current_rings());
-        if let Some(fill) = strong.or(n.mods.fill).filter(|_| own) {
+        if let Some(fill) = filled {
             let (rect, radius) = shape;
             let fill = t.colour(fill).to_argb();
             self.push(match n.mods.gradient {
@@ -327,17 +388,19 @@ impl Emit<'_> {
                 },
             });
         }
-        if top.is_some() {
-            if let Some(ring) = n.mods.ring.filter(|_| own) {
-                let (rect, radius) = shape;
-                self.push(Prim::Ring {
-                    id: name.item(4),
-                    rect,
-                    radius,
-                    width: hairline(s),
-                    argb: t.colour(ring).to_argb(),
-                });
-            }
+        if top.is_some()
+            && let Some(ring) = n.mods.ring.filter(|_| own)
+        {
+            let (rect, radius) = shape;
+            self.push(Prim::Ring {
+                id: name.item(4),
+                rect,
+                radius,
+                width: hairline(s),
+                argb: t.colour(ring).to_argb(),
+            });
+        }
+        if top.is_some() || cornered.is_some() {
             self.push(Prim::Unclip { id: name.item(14) });
         }
         if let Some(mark) = n.mods.mark_top {
@@ -387,6 +450,8 @@ impl Emit<'_> {
         // a button draws its own states (its surface would cover these)
         let button = matches!(n.kind, Kind::Button { .. });
         let (surface, ring) = shown.unwrap_or_else(|| match self.selected.get(&b) {
+            // the thing whose menu is open looks the same, whether it is selected, has the keys, or none of the two
+            _ if self.menu_on == Some(b) => (Some(Token::SelQuiet), false),
             Some(true) => (Some(Token::Sel), true),
             Some(false) => (Some(Token::SelQuiet), false),
             None if self.focus == Some(b)
@@ -397,7 +462,6 @@ impl Emit<'_> {
             {
                 (n.mods.press.is_some().then_some(Token::Sel), true)
             }
-            None if self.menu_on == Some(b) => (Some(Token::SelQuiet), false),
             // a selection's surface is stronger than hover, so a selected block has no hover surface
             None => ((self.hover == Some(b)).then_some(Token::Hover), false),
         });
@@ -547,30 +611,28 @@ impl Emit<'_> {
         }
         match &n.kind {
             Kind::Card(level) => {
-                let (radius, shadow, blur, fall, ring) = match level {
+                let (shadow, blur, fall, ring) = match level {
                     Level::Modal => (
-                        Token::RModal,
                         Token::ShModal,
                         Token::ShModalBlur,
                         Token::ShModalY,
                         Token::ShModalRing,
                     ),
                     Level::Overlay => (
-                        Token::RPop,
                         Token::ShPop,
                         Token::ShPopBlur,
                         Token::ShPopY,
                         Token::ShPopRing,
                     ),
                     _ => (
-                        Token::RCard,
                         Token::ShCard,
                         Token::ShCardBlur,
                         Token::ShCardY,
                         Token::ShCardRing,
                     ),
                 };
-                let radius = t.metric(n.mods.round.unwrap_or(radius)).to_px_f32(s);
+                let radius = t.metric(n.mods.round.unwrap_or(corner(*level)));
+                let radius = radius.to_px_f32(s);
                 // a card's hairline lies outside it (the look's `box-shadow: 0 0 0 1px`): what it holds goes to its edge.
                 // A modal's ring is as wide as the theme says (two in high contrast)
                 let wide = if *level == Level::Modal {
@@ -703,7 +765,10 @@ impl Emit<'_> {
                 // the main button that is off has no surface: a quiet ring and words that can still be read
                 let main_off = n.mods.primary && off;
                 let quiet = n.mods.quiet;
-                let bare = icon.is_some() || n.mods.flat || quiet;
+                let plain = icon.is_some() || n.mods.flat;
+                let bare = plain || quiet;
+                // high contrast has no tint: there a line says that the quiet button is a button
+                let lined = !quiet || (hc && !plain);
                 let (surface, fg) = if primary {
                     (Some(Token::AccentFill), Token::OnAccent)
                 } else if n.mods.danger && !off {
@@ -740,7 +805,7 @@ impl Emit<'_> {
                     });
                 }
                 // the hover's surface is near the button's own in a dark theme: a strong ring says where the pointer is
-                if (hovered && !quiet) || (!primary && !bare && !n.mods.danger) {
+                if lined && (hovered || !(primary || plain || n.mods.danger)) {
                     let ring = if hovered {
                         Token::BorderStrong
                     } else if main_off && hc {
@@ -824,6 +889,14 @@ impl Emit<'_> {
                     PAD / 2.0
                 };
                 let pad = Lp(pad).to_px(s).0;
+                // the letters, and the caret: how wide and how high it is
+                let (role, thin, tall) = if n.mods.large {
+                    let (wide, high) = crate::kit::size::LARGE_CARET;
+                    (TextRole::Field, Lp(wide).to_px(s).0, Lp(high).to_px(s).0)
+                } else {
+                    let line = self.fonts.metrics(b2, TextRole::Ui, s).line_height;
+                    (TextRole::Ui, hairline(s) as i32, line.0)
+                };
                 // the value, and after it the text that the input method still composes
                 let composed = self.preedit;
                 let preedit = composed.get(&b).map(|(text, _)| text);
@@ -838,7 +911,7 @@ impl Emit<'_> {
                         return 0;
                     }
                     me.cache
-                        .get(b2, me.fonts, TextRole::Ui, words, None, me.scale)
+                        .get(b2, me.fonts, role, words, None, me.scale)
                         .width()
                 };
                 let end = wide(self, &shown);
@@ -849,7 +922,7 @@ impl Emit<'_> {
                 // a composed text longer than the field moves to the left, so that the caret shows (its end, when the
                 // caret is there or hidden)
                 let moved = if preedit.is_some() {
-                    (pad + caret_at.unwrap_or(end) + hairline(s) as i32 - r.w).max(0)
+                    (pad + caret_at.unwrap_or(end) + thin - r.w).max(0)
                 } else {
                     0
                 };
@@ -864,27 +937,23 @@ impl Emit<'_> {
                             let words = self.cache.get(b2, self.fonts, role, hint, None, s);
                             (role, (r.w - pad - words.width()).max(pad))
                         } else {
-                            // the caret stands at the start of the field: in the head of a card the hint keeps its room
-                            let room = if focused && n.mods.head {
-                                crate::kit::size::S2
-                            } else {
-                                0.0
+                            // the caret stands at the start of the field, and the hint after it: with more room in the
+                            // head of a card
+                            let room = match (focused, n.mods.head) {
+                                (true, true) => crate::kit::size::S2,
+                                (true, false) => crate::kit::size::S1,
+                                (false, _) => 0.0,
                             };
-                            (TextRole::Ui, pad + Lp(room).to_px(s).0)
+                            (role, pad + Lp(room).to_px(s).0)
                         };
                         let at = Placed { r, clip };
                         self.text(b2, name.item(1), (role, Token::Subtle), hint, at, from)?;
                     }
-                    _ => self.text(b2, name.item(1), (TextRole::Ui, Token::Fg), &shown, at, pad)?,
+                    _ => self.text(b2, name.item(1), (role, Token::Fg), &shown, at, pad)?,
                 }
-                let line = self
-                    .fonts
-                    .metrics(b2, TextRole::Ui, self.scale)
-                    .line_height
-                    .0;
                 // the look's `.pre`: a thin underline in the text's colour, 3 px under the baseline
                 if preedit.is_some() {
-                    let m = self.fonts.metrics(b2, TextRole::Ui, self.scale);
+                    let m = self.fonts.metrics(b2, role, self.scale);
                     let baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
                     let from = wide(self, text);
                     self.push(Prim::Quad {
@@ -902,14 +971,9 @@ impl Emit<'_> {
                 }
                 // the caret, after the text: a field's cursor is at its end
                 if focused {
-                    let x = (r.x + pad + caret_at.unwrap_or(end) - moved)
-                        .min(r.x + r.w - hairline(s) as i32);
-                    let caret = Rect::new(
-                        Px(x),
-                        Px(r.y + (r.h - line) / 2),
-                        Px(hairline(s) as i32),
-                        Px(line),
-                    );
+                    let x = (r.x + pad + caret_at.unwrap_or(end) - moved).min(r.x + r.w - thin);
+                    let y = r.y + (r.h - tall) / 2;
+                    let caret = Rect::new(Px(x), Px(y), Px(thin), Px(tall));
                     // the input method's window stands at it, also when it hides the caret
                     self.caret = Some((b, caret));
                     if caret_at.is_some() {

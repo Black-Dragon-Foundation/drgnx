@@ -119,8 +119,9 @@ keep nothing: the panel opens with its list. A page of the guide is `Page` of th
 
 ## The scenes
 
-`restore-held`, `-gone`, `-gone-thin` (a narrow tile), `-right` (no right to read), `-damaged`, `-full` (a full disk), `-forget` and `-folder` (the
-project's folder is gone), each in the three themes.
+`restore-held`, `-gone`, `-gone-thin` (a narrow tile), `-right` (no right to read), `-damaged`, `-full` (a full disk), `-forget`, `-folder` (the
+project's folder is gone), `-first` (the first picture, before the file of the second tile is read) and `-waiting` (it is still
+read), each in the three themes. They are 1100 px wide: at 960 a window folds its Explorer, as the text would be narrower than 800 px.
 
 ## The numbers
 

@@ -89,6 +89,8 @@ tafl::model! {
         /// How many agents need the user, for the strip; and whether the panel shows.
         pub badge: String,
         pub shown: bool,
+        /// It shows in the drawer of a narrow window, which its head can close.
+        pub drawer: bool,
     }
 }
 
@@ -303,15 +305,21 @@ fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
         );
         ui.spacer();
         ui.switch(
-            move |r| p.away(r).is_empty(),
-            move |ui, here| {
-                if !*here {
+            move |r| (p.away(r).is_empty(), p.drawer(r)),
+            move |ui, (here, drawer)| {
+                let (here, drawer) = (*here, *drawer);
+                if !here && !drawer {
                     return;
                 }
                 ui.row(move |ui| {
-                    ui.icon_button(Icon("plus"), "New agent", "agent.new");
-                    ui.icon_button(Icon("ellipsis"), "What you can do here", "menu.open")
-                        .tag(&more(os));
+                    if here {
+                        ui.icon_button(Icon("plus"), "New agent", "agent.new");
+                        ui.icon_button(Icon("ellipsis"), "What you can do here", "menu.open")
+                            .tag(&more(os));
+                    }
+                    if drawer {
+                        ui.icon_button(Icon("x"), "Close the agents", "agent.close-drawer");
+                    }
                 })
                 .gap(Lp(size::S2));
             },
@@ -319,25 +327,7 @@ fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
     })
     .gap(Lp(size::S3))
     .width(Size::Fill(1.0));
-    ui.when(
-        move |r| !p.away(r).is_empty(),
-        move |ui| {
-            ui.row(move |ui| {
-                ui.notice_with(
-                    "unplug",
-                    Tone::Warn,
-                    move |r| p.away(r),
-                    |ui| {
-                        ui.label("Start the hub")
-                            .style(Style::Link)
-                            .press("agent.start-hub", None);
-                    },
-                )
-                .width(Size::Fill(1.0));
-            })
-            .pad(Pad::all(size::S2));
-        },
-    );
+    talk::away(ui, move |r| p.away(r));
     ui.when(
         move |r| p.empty(r) && p.away(r).is_empty(),
         |ui| {
@@ -495,7 +485,8 @@ fn agent_line(ui: &mut Ui, it: Obj<AgentLine>, wide: bool, (need, faded): (bool,
             ui.switch(
                 move |r| (it.sign(r), it.number(r)),
                 |ui, (sign, number)| {
-                    ui.disc(sign, super::identity(sign, *number));
+                    let mark = super::mark(sign, *number);
+                    ui.disc(&mark, super::identity(sign, *number));
                 },
             );
             ui.text(move |r| it.name(r))

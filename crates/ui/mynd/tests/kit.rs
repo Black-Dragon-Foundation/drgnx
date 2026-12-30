@@ -368,6 +368,21 @@ fn a_quiet_button_has_no_surface_and_a_cap_makes_its_button_wider() {
     });
     let (fills, rings) = surfaces(&prims);
     assert!(fills.is_empty() && rings.is_empty(), "{fills:?} {rings:?}");
+    // high contrast draws its edge, a stronger one under the pointer
+    for (state, ring) in [
+        (None, Token::Border),
+        (Some(State::Hover), Token::BorderStrong),
+    ] {
+        let (prims, _, t) = drawn_in("high-contrast", move |ui| {
+            let mut b = ui.command_button("a.run");
+            b.small().quiet();
+            if let Some(s) = state {
+                b.shows(s);
+            }
+        });
+        let (_, rings) = surfaces(&prims);
+        assert_eq!(rings, [(t.colour(ring).to_argb(), 1)], "{state:?}");
+    }
     let (prims, _, t) = drawn(|ui| {
         ui.command_button("a.run")
             .small()
@@ -457,6 +472,7 @@ fn a_strong_text_has_the_ink_of_the_text_on_a_selection_only() {
             let mut row = ui.list_row(|ui| {
                 ui.label("strong").colour(Token::Muted).strong_selected();
                 ui.label("link").colour(Token::Accent);
+                ui.keycap("P");
             });
             if selected {
                 row.shows(State::Selected);
@@ -466,8 +482,10 @@ fn a_strong_text_has_the_ink_of_the_text_on_a_selection_only() {
     };
     let (rest, t) = inks(false);
     let c = |x: Token| t.colour(x).to_argb();
-    assert_eq!(rest, [c(Token::Muted), c(Token::Accent)]);
-    assert_eq!(inks(true).0, [c(Token::Fg), c(Token::Accent)]);
+    assert_eq!(rest[..2], [c(Token::Muted), c(Token::Accent)]);
+    assert_ne!(rest[2], c(Token::Fg), "the cap of a key is quiet at rest");
+    let selected = [c(Token::Fg), c(Token::Accent), c(Token::Fg)];
+    assert_eq!(inks(true).0, selected);
 }
 
 #[test]
@@ -595,24 +613,151 @@ fn a_modal_card_has_the_modal_ring_and_its_head_field_none() {
     }
 }
 
-// Proves: the caret of an empty field in the head of a card does not touch the first letter of its hint.
+// Proves: the caret of an empty field does not touch the first letter of its hint; the field of a card's head has more room
+// there, and a large one has larger letters and a caret of 2 by 18.
 #[test]
-fn the_hint_of_a_head_field_has_room_for_the_caret() {
-    let (prims, _, t) = drawn(|ui| {
-        let q = ui.state("q", String::new());
-        ui.input(q).head().hint("Filter").autofocus();
-    });
-    let ink = t.colour(Token::Fg).to_argb();
-    let caret = prims.iter().find_map(|p| match p {
-        Prim::Quad { rect, fill, .. } if rect.w == 1 && *fill == ink => Some(rect.x),
-        _ => None,
-    });
-    let hint = prims.iter().find_map(|p| match p {
-        Prim::Text { run, .. } => Some(run.x),
-        _ => None,
-    });
-    let room = hint.expect("the hint") - caret.expect("the caret");
+fn the_hint_of_a_field_has_room_for_the_caret() {
+    // the room, the size of the letters, and the size of the caret
+    let of = |head: bool, large: bool| {
+        let (prims, _, t) = drawn(move |ui| {
+            let q = ui.state("q", String::new());
+            let mut field = ui.input(q);
+            field.hint("Filter").autofocus();
+            if head {
+                field.head();
+            }
+            if large {
+                field.large();
+            }
+        });
+        let ink = t.colour(Token::Fg).to_argb();
+        let caret = prims.iter().find_map(|p| match p {
+            Prim::Quad { rect, fill, .. } if rect.w <= 2 && *fill == ink => Some(*rect),
+            _ => None,
+        });
+        let caret = caret.expect("the caret");
+        let hint = prims.iter().find_map(|p| match p {
+            Prim::Text { run, .. } => Some(run.x),
+            _ => None,
+        });
+        let room = hint.expect("the hint") - (caret.x + caret.w);
+        // the size of a letter is in 64ths of a px
+        (room, runs(&prims)[0].1 / 64, (caret.w, caret.h))
+    };
+    let (room, letters, caret) = of(false, false);
+    assert!((2..=5).contains(&room), "{room}");
+    assert_eq!((letters, caret.0), (13, 1));
+    let (room, letters, caret) = of(true, false);
     assert!((6..=10).contains(&room), "{room}");
+    assert_eq!((letters, caret.0), (13, 1));
+    let (room, letters, caret) = of(true, true);
+    assert!((6..=10).contains(&room), "{room}");
+    assert_eq!((letters, caret), (15, (2, 18)));
+}
+
+// Proves: what fills the corner of a card is as round as the card there, so nothing stands over its edge.
+#[test]
+fn a_fill_at_the_corner_of_a_card_is_round() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.card(mynd::Level::Modal, |ui| {
+            ui.row(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Lp(30.0))
+                .fill(Token::AccentFill);
+        })
+        .pad(mynd::Pad::default());
+    });
+    let fill = t.colour(Token::AccentFill).to_argb();
+    let fills = surfaces(&prims).0;
+    let mine: Vec<f32> = fills.iter().filter(|f| f.0 == fill).map(|f| f.1).collect();
+    assert!(
+        !mine.is_empty() && mine.iter().all(|r| *r >= 8.0),
+        "{mine:?}"
+    );
+    // away from the corners it is square
+    let (prims, _, t) = drawn(|ui| {
+        ui.card(mynd::Level::Modal, |ui| {
+            ui.row(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Lp(30.0))
+                .fill(Token::AccentFill);
+        })
+        .pad(mynd::Pad::all(size::S4));
+    });
+    let fill = t.colour(Token::AccentFill).to_argb();
+    let fills = surfaces(&prims).0;
+    assert!(fills.contains(&(fill, 0.0)), "{fills:?}");
+}
+
+// Proves: the row whose menu is open looks the same whether it is the selected one or not: the quiet tint and a line.
+#[test]
+fn the_row_of_an_open_menu_looks_the_same_selected_or_not() {
+    for theme in ["dark", "light", "high-contrast"] {
+        saman::entry(|b| {
+            let (_sb, mut e) = engine();
+            let mut w = win(theme);
+            let (l, files) = files(&mut e, 3);
+            let mut docs = Documents::new();
+            docs.register("one", move |ui, a| {
+                let l = a.list::<File>(0)?;
+                ui.list(l, |ui, f| {
+                    ui.item_row(
+                        move |r| f.name(r).to_string(),
+                        move |ui| {
+                            ui.text(move |r| f.name(r).to_string());
+                        },
+                    );
+                })
+                .group("rows")
+                .height(Size::Fill(1.0));
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "one", Args::new().with_list(l), at(400.0, 600.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            docs.focus_list(1, "rows");
+            let c = |x: Token| w.theme.colour(x).to_argb();
+            let (tint, line) = (c(Token::SelQuiet), c(Token::BorderStrong));
+            let list = docs.boxes(docs.root(i).expect("a root"));
+            let list = list.iter().find(|x| x.kind == "list").expect("a list").id;
+            for file in [files[0], files[2]] {
+                let item = docs.item_block(list, file.key()).expect("a row");
+                docs.mark_menu(1, Some(item));
+                docs.repaint(1);
+                let prims = content_prims(&frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]));
+                let (fills, rings) = surfaces(&prims);
+                assert!(fills.iter().any(|f| f.0 == tint), "{theme}: {fills:?}");
+                assert_eq!(
+                    rings.iter().filter(|r| r.0 == line).count(),
+                    1,
+                    "{theme}: {rings:?}"
+                );
+                docs.mark_menu(1, None);
+            }
+        })
+        .unwrap();
+    }
+}
+
+// Proves: a page that has nothing to show can have code in its sentence, and the sentence stays one text.
+#[test]
+fn an_empty_state_can_have_code_in_its_sentence() {
+    let words = [
+        (mynd::Ink::Plain, "You were in ".to_owned()),
+        (mynd::Ink::Code, "src/a.rs".to_owned()),
+        (mynd::Ink::Plain, ".".to_owned()),
+    ];
+    let (prims, all, t) = drawn(move |ui| {
+        ui.empty_state_rich("x", "title", &words, |_| {});
+    });
+    assert_eq!(
+        text(&all, "You were in src/a.rs.").rect.x.0,
+        size::EMPTY_SIDE
+    );
+    let code = t.colour(Token::Control).to_argb();
+    let fills = surfaces(&prims).0;
+    assert_eq!(fills.iter().filter(|f| f.0 == code).count(), 1, "{fills:?}");
 }
 
 // Proves: the mark at the left of a block is 2 px wide and as high as the block, in its own colour.
@@ -1049,7 +1194,7 @@ fn a_main_button_that_is_off_has_a_ring_and_words_that_can_be_read() {
 }
 
 // Proves: the box of a field with the keys has a soft line of 2 px outside its ring, except in high contrast; its hint is
-// subtle, and it starts where the field does: the box has the room.
+// subtle, and it starts where the field does, as the box has the room; with the keys it leaves 4 px to the caret.
 #[test]
 fn a_field_box_with_the_keys_has_a_soft_line_outside() {
     for theme in ["dark", "light", "high-contrast"] {
@@ -1094,7 +1239,8 @@ fn a_field_box_with_the_keys_has_a_soft_line_outside() {
                 _ => None,
             });
             let field = all.iter().find(|x| x.kind == "input").expect("a field");
-            let at = field.rect.x.0 as i32;
+            let caret = if keys { size::S1 } else { 0.0 };
+            let at = (field.rect.x.0 + caret) as i32;
             assert_eq!(hint, Some((at, c(Token::Subtle))), "{theme}");
         }
     }
@@ -1254,10 +1400,12 @@ fn a_disc_fits_its_sign_and_a_badge_stands_on_its_button() {
     let all = boxes(|ui| {
         ui.disc("C", Token::A1);
         ui.disc("C2", Token::A1);
+        ui.disc("X12", Token::A1);
     });
     let discs = all.iter().filter(|x| x.kind == "row");
     let wide: Vec<f32> = discs.map(|x| x.rect.w.0).collect();
-    assert_eq!(wide, [size::DISC, size::DISC_WIDE]);
+    let three = size::DISC_WIDE + size::DISC_MORE;
+    assert_eq!(wide, [size::DISC, size::DISC_WIDE, three]);
     let badge = |words: &'static str| {
         let (prims, _, t) = drawn(move |ui| {
             ui.icon_button(mynd::Icon("bot"), "Agents", "a.run")
@@ -1538,11 +1686,8 @@ fn a_key_on_a_tint_can_be_read() {
         let muted = t.colour(Token::Muted).to_argb();
         assert!(runs(&prims).iter().all(|r| r.2 == muted), "{theme}");
         // the tint lies over the panel; the title row's pill has the same tint over the window's ground
-        let over = |ground: Token| {
-            let (top, under) = (
-                t.colour(Token::AttentionTint).to_argb(),
-                t.colour(ground).to_argb(),
-            );
+        let over = |tint: Token, ground: Token| {
+            let (top, under) = (t.colour(tint).to_argb(), t.colour(ground).to_argb());
             // the theme's colours have their alpha in them already
             let a = f64::from(top >> 24) / 255.0;
             let part = |shift: u32| {
@@ -1552,9 +1697,16 @@ fn a_key_on_a_tint_can_be_read() {
             0xff00_0000 | part(16) | part(8) | part(0)
         };
         let least = if theme == "high-contrast" { 7.0 } else { 4.5 };
-        assert!(contrast(muted, over(Token::Panel)) >= least, "{theme}");
-        let words = t.colour(Token::AttentionFg).to_argb();
-        assert!(contrast(words, over(Token::Gap)) >= least, "{theme}");
+        let panel = over(Token::AttentionTint, Token::Panel);
+        assert!(contrast(muted, panel) >= least, "{theme}");
+        // the two chips of the title row
+        for (words, tint) in [
+            (Token::AttentionFg, Token::AttentionTint),
+            (Token::AccentFg, Token::AccentTint),
+        ] {
+            let got = contrast(t.colour(words).to_argb(), over(tint, Token::Gap));
+            assert!(got >= least, "{theme}: {got} on {tint:?}");
+        }
     }
 }
 

@@ -10,7 +10,8 @@ where they were.
 
 ## The list
 
-Each row has a dot, the sign and the name of the agent, what it does now, and how long it has been so.
+Each row has a dot, the sign and the name of the agent, what it does now, and how long it has been so. The sign of the second
+Claude is `C2`, that of the third one `C3`. In a narrow window the cross at the top of the panel closes it too.
 
 | Dot | Meaning |
 |---|---|

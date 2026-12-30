@@ -15,6 +15,11 @@ fn the_first_agents_of_the_known_programs_have_five_colours() {
     }
     let second = crate::agents::identity("C", 2);
     assert_ne!(second, colours[0]);
+    // the colours come again after six, and then the number tells the two apart
+    let (seventh, first) = (("C", 7), ("C", 1));
+    let look = |(s, n)| (crate::agents::identity(s, n), crate::agents::mark(s, n));
+    assert_eq!(look(seventh).0, look(first).0);
+    assert_eq!((look(seventh).1, look(first).1), ("C7".into(), "C".into()));
 }
 
 fn made(id: &str, more: Value) -> AgentRow {

@@ -706,7 +706,7 @@ fn the_notice_stands_at_the_lower_right_of_the_editor_and_its_button_dismisses_i
     assert!((right - (editor.x.0 + editor.w.0 - 16.0)).abs() <= 1.0, "right edge {right}, editor {editor:?}");
     // above the status bar (24 px)
     assert!((bottom - (900.0 - 24.0 - 16.0)).abs() <= 1.0, "lower edge {bottom}");
-    assert!((card.w.0 - 340.0).abs() <= 1.0, "width {}", card.w.0);
+    assert!((card.w.0 - 380.0).abs() <= 1.0, "width {}", card.w.0);
     // an icon button's box says its label; the icon is its mark
     let close = boxes
         .iter()

@@ -172,7 +172,7 @@ fn rule(ui: &mut Ui, colour: T) {
 fn field(ui: &mut Ui, query: State<String>, only: bool, hint: &str) {
     let hint = hint.to_owned();
     ui.row(move |ui| {
-        ui.icon(|_| Icon("search")).colour(T::Subtle);
+        ui.icon(|_| Icon("search")).colour(T::Fg);
         if only {
             ui.label(">");
         }
@@ -183,6 +183,7 @@ fn field(ui: &mut Ui, query: State<String>, only: bool, hint: &str) {
             .autofocus()
             .plain()
             .head()
+            .large()
             .width(Size::Fill(1.0));
     })
     .pad(Pad::xy(size::CHEVRON, 0.0))
@@ -223,6 +224,7 @@ fn list<'a>(ui: &'a mut Ui, rows: List<Line>) -> mynd::ListBlock<'a> {
         .role(Role::Menu)
         .group(NAME)
         .reader()
+        .thumb()
         .shrink()
         .width(Size::Fill(1.0));
     list
@@ -352,7 +354,11 @@ fn words_line(ui: &mut Ui, row: &Row, lit: bool, it: Obj<Line>) {
         ui.label(&row.words).marks(&row.marks).marks_ink().cut();
         if !row.detail.is_empty() {
             let mut detail = ui.label(&row.detail);
-            detail.style(Style::Small).colour(T::Subtle).cut();
+            detail
+                .style(Style::Small)
+                .colour(T::Subtle)
+                .strong_selected()
+                .cut();
             if row.off {
                 detail.why();
             }

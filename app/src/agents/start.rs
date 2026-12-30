@@ -59,6 +59,9 @@ impl Chooses {
     }
 }
 
+/// The most of a field that what is said after the name has, when not all has room.
+const MORE: f32 = 0.6;
+
 /// What a field of the form says: the agent or the folder that is chosen.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Chosen {
@@ -214,23 +217,30 @@ impl Starts {
             .or_else(|| all.first())
     }
 
-    /// The name of the agent P: two that start the same program have their own names too.
-    fn name(&self, p: &ProfileRow) -> String {
+    /// The own name of the agent P, when another one starts the same program and the name says more than the program's.
+    fn own_name<'a>(&self, p: &'a ProfileRow) -> Option<&'a str> {
         let same = self.profiles().iter().filter(|o| o.word == p.word).count();
-        if same > 1 && p.name != p.word {
-            format!("{} ({})", p.word, p.name)
-        } else {
-            p.word.clone()
+        let more = same > 1 && !p.name.eq_ignore_ascii_case(&p.word);
+        more.then_some(p.name.as_str())
+    }
+
+    /// What a sentence calls the agent P.
+    fn name(&self, p: &ProfileRow) -> String {
+        match self.own_name(p) {
+            Some(own) => format!("{} ({own})", p.word),
+            None => p.word.clone(),
         }
     }
 
     fn agent_words(&self, p: &ProfileRow) -> Chosen {
+        let own = self.own_name(p).map(str::to_owned);
         let default = p.default.then(|| "default".to_owned());
-        let more: Vec<String> = p.model.iter().cloned().chain(default).collect();
+        let more = own.into_iter().chain(p.model.clone()).chain(default);
+        let more: Vec<String> = more.collect();
         Chosen {
             sign: p.sign.clone(),
             number: 1,
-            words: self.name(p),
+            words: p.word.clone(),
             more: more.join(" \u{b7} "),
         }
     }
@@ -410,14 +420,18 @@ fn chooser(
                     c.words.as_str()
                 }
                 Some(c) => {
-                    ui.disc(&c.sign, super::identity(&c.sign, c.number));
+                    let mark = super::mark(&c.sign, c.number);
+                    ui.disc(&mark, super::identity(&c.sign, c.number));
                     c.words.as_str()
                 }
                 None => "",
             };
             ui.label(words).width(Size::Fill(1.0)).cut();
             if let Some(c) = chosen.as_ref().filter(|c| !c.more.is_empty()) {
-                ui.label(&c.more).style(Style::Label).colour(T::Muted).cut();
+                ui.label(&c.more)
+                    .style(Style::Label)
+                    .colour(T::Muted)
+                    .share(MORE);
             }
             ui.icon(|_| Icon("chevron-down"))
                 .width(Lp(size::CHEVRON))

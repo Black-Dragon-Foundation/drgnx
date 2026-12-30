@@ -387,13 +387,13 @@ edit_command!(
     "edit.indent",
     "Indent the line",
     "Move the lines of the cursors one level to the right.",
-    bod::Group::at(bod::Menu::Edit, 3, 1)
+    bod::Group::at(bod::Menu::Edit, 3, 1).short("Indent")
 );
 edit_command!(
     "edit.outdent",
     "Outdent the line",
     "Move the lines of the cursors one level to the left.",
-    bod::Group::at(bod::Menu::Edit, 3, 2)
+    bod::Group::at(bod::Menu::Edit, 3, 2).short("Outdent")
 );
 edit_command!(
     "edit.delete-line",

@@ -229,7 +229,8 @@ pub(super) fn head(ui: &mut Ui, core: &Core, name: &str, dock: bool) {
                     ui.icon_button(Icon("arrow-left"), "Back to the agents", "agent.back");
                 }
                 if !who.sign.is_empty() {
-                    ui.disc(&who.sign, super::identity(&who.sign, who.number));
+                    let mark = super::mark(&who.sign, who.number);
+                    ui.disc(&mark, super::identity(&who.sign, who.number));
                 }
                 ui.label(&who.name).style(Style::Strong).share(0.45);
                 let beside = if dock { &who.task } else { &who.state };
@@ -290,24 +291,23 @@ pub(super) fn head(ui: &mut Ui, core: &Core, name: &str, dock: bool) {
 }
 
 /// The hub is away: WORDS say what that means here.
-pub(super) fn away(ui: &mut Ui, words: impl Fn(&tafl::Rd) -> String + Clone + 'static) {
-    let said = words.clone();
-    ui.when(
-        move |r| !words(r).is_empty(),
-        move |ui| {
-            let said = said.clone();
-            ui.row(move |ui| {
-                ui.notice_with("unplug", Tone::Warn, said, |ui| {
-                    ui.label("Start the hub")
-                        .style(Style::Link)
-                        .press("agent.start-hub", None);
-                })
-                .width(Size::Fill(1.0));
+pub(super) fn away(ui: &mut Ui, words: impl Fn(&tafl::Rd) -> String + 'static) {
+    ui.switch(words, |ui, words| {
+        if words.is_empty() {
+            return;
+        }
+        let words = words.clone();
+        ui.row(move |ui| {
+            ui.notice_link("unplug", Tone::Warn, &words, |ui| {
+                ui.label("Start the hub")
+                    .style(Style::Link)
+                    .press("agent.start-hub", None);
             })
-            .pad(Pad::all(size::S2))
             .width(Size::Fill(1.0));
-        },
-    );
+        })
+        .pad(Pad::all(size::S2))
+        .width(Size::Fill(1.0));
+    });
 }
 
 /// The lines of the conversation of the place NAME, with the pill over their foot, or what there is in place of them.
@@ -327,6 +327,8 @@ pub(super) fn read(ui: &mut Ui, core: &Core, name: &str) {
                 .thumb()
                 .width(Size::Fill(1.0))
                 .height(Size::Fill(1.0));
+            // no line stands under the pill
+            ui.pill_room(move |r| now.get(r).1);
             below = Some(now);
         })
         // each line has its room above it, and the last one has this

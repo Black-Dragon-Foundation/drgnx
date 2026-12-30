@@ -408,6 +408,8 @@ pub(crate) struct Mods {
     /// A field that is the head of its card: the caret and the line under it say where the keys are, so it has a ring
     /// only where the theme's sign of the keys must be a ring (high contrast).
     pub head: bool,
+    /// A field with larger letters and a stronger caret ([`crate::BlockRef::large`]).
+    pub large: bool,
     /// The block keeps its room and is not drawn and not read out: words that will be there again.
     pub unseen: bool,
     /// The block's ring takes the focus colour while the focus is in the block.

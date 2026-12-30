@@ -30,8 +30,8 @@ All commands, in groups such as File, Edit and View, are in the card of the sear
 The last row, "All commands…", opens the card of the search field with the commands of the same thing. The choices of "New
 agent" and a text field do not have it.
 
-A click in the selected text keeps the selection. A click beside it puts the cursor there first. A row of the Explorer and a
-tab have a ring while their menu is open; nothing opens and nothing is selected by the click.
+A click in the selected text keeps the selection. A click beside it puts the cursor there first. A row of a list and a
+tab have a line round them while their menu is open. A click on a row of the Explorer or on a tab opens and selects nothing.
 
 A row that cannot run now is grey, and the menu says why: "Nothing is selected", "This file is read only."
 

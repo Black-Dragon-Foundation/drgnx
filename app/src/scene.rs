@@ -59,14 +59,14 @@ use std::sync::{Arc, mpsc};
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
 /// states). A `title` scene is a low window for its title row and its status bar: `title-400` to `title-1920` are that
-/// wide, `title-long` has a project with a long name, `title-two` is one of two windows, `title-none` has no project, and
+/// wide, `title-long` has a project with a long name, `title-both` has agents that run, `title-two` is one of two windows, `title-none` has no project, and
 /// in `title-hover` the pointer is on the project's name. A `projects` scene is the list of projects: `projects-many` has
 /// more than fit, `projects-none` only the open one. A `kit` scene is every part of the kit in every state, with its name.
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub const SCENES: [(&str, &str); 456] = [
+pub const SCENES: [(&str, &str); 478] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -408,6 +408,7 @@ pub const SCENES: [(&str, &str); 456] = [
     ("history-again-dark", "dark"),
     ("history-secret-dark", "dark"),
     ("history-undone-dark", "dark"),
+    ("history-menu-dark", "dark"),
     ("agents-need-dark", "dark"),
     ("agents-quiet-dark", "dark"),
     ("agents-states-dark", "dark"),
@@ -446,6 +447,7 @@ pub const SCENES: [(&str, &str); 456] = [
     ("agents-talkthin-dark", "dark"),
     ("agents-tab-dark", "dark"),
     ("agents-tabask-dark", "dark"),
+    ("agents-tabpast-dark", "dark"),
     ("agents-marked-dark", "dark"),
     ("agents-new-dark", "dark"),
     ("agents-newmissing-dark", "dark"),
@@ -470,6 +472,7 @@ pub const SCENES: [(&str, &str); 456] = [
     ("title-long-480-dark", "dark"),
     ("title-long-960-dark", "dark"),
     ("title-two-dark", "dark"),
+    ("title-both-dark", "dark"),
     ("title-none-dark", "dark"),
     ("title-hover-dark", "dark"),
     ("projects-400-dark", "dark"),
@@ -486,12 +489,25 @@ pub const SCENES: [(&str, &str); 456] = [
     ("menu-keyboard-dark", "dark"),
     ("menu-clipboard-dark", "dark"),
     ("menu-agent-dark", "dark"),
+    ("menu-lines-dark", "dark"),
+    ("menu-path-dark", "dark"),
+    ("menu-project-dark", "dark"),
+    ("menu-status-dark", "dark"),
+    ("menu-notice-dark", "dark"),
+    ("menu-field-dark", "dark"),
     ("card-400-dark", "dark"),
     ("card-480-dark", "dark"),
     ("card-960-dark", "dark"),
     ("card-1920-dark", "dark"),
     ("card-file-dark", "dark"),
     ("card-edit-dark", "dark"),
+    ("card-selection-dark", "dark"),
+    ("card-view-dark", "dark"),
+    ("card-go-dark", "dark"),
+    ("card-agents-dark", "dark"),
+    ("card-window-dark", "dark"),
+    ("card-help-dark", "dark"),
+    ("card-all-dark", "dark"),
     ("card-typed-dark", "dark"),
     ("card-typedfile-dark", "dark"),
     ("card-tiles-dark", "dark"),
@@ -504,6 +520,8 @@ pub const SCENES: [(&str, &str); 456] = [
     ("restore-full-dark", "dark"),
     ("restore-forget-dark", "dark"),
     ("restore-folder-dark", "dark"),
+    ("restore-first-dark", "dark"),
+    ("restore-waiting-dark", "dark"),
     ("restore-held-light", "light"),
     ("restore-gone-light", "light"),
     ("restore-gone-thin-light", "light"),
@@ -512,6 +530,8 @@ pub const SCENES: [(&str, &str); 456] = [
     ("restore-full-light", "light"),
     ("restore-forget-light", "light"),
     ("restore-folder-light", "light"),
+    ("restore-first-light", "light"),
+    ("restore-waiting-light", "light"),
     ("restore-held-hc", "high-contrast"),
     ("restore-gone-hc", "high-contrast"),
     ("restore-gone-thin-hc", "high-contrast"),
@@ -520,6 +540,8 @@ pub const SCENES: [(&str, &str); 456] = [
     ("restore-full-hc", "high-contrast"),
     ("restore-forget-hc", "high-contrast"),
     ("restore-folder-hc", "high-contrast"),
+    ("restore-first-hc", "high-contrast"),
+    ("restore-waiting-hc", "high-contrast"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),

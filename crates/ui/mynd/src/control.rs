@@ -63,13 +63,9 @@ impl Ui<'_> {
         });
     }
 
-    /// A disc in COLOUR with a SIGN of one letter; two letters make it wider.
+    /// A disc in COLOUR with a SIGN of one letter; more letters make it wider.
     pub fn disc(&mut self, sign: &str, colour: Token) -> BlockRef<'_> {
-        let wide = if sign.chars().count() > 1 {
-            size::DISC_WIDE
-        } else {
-            size::DISC
-        };
+        let wide = size::disc(sign);
         let sign = sign.to_owned();
         let mut b = self.row(move |ui| {
             ui.spacer();

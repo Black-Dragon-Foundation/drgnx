@@ -191,6 +191,11 @@ kind = "colour"
 doc = "accent chip background"
 
 [[token]]
+name = "accent-fg"
+kind = "colour"
+doc = "the words on the accent tint: at least 4.5:1 there, also over the window's ground"
+
+[[token]]
 name = "add-bg"
 kind = "colour"
 doc = "an added line's background"

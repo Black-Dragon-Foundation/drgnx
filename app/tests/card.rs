@@ -272,6 +272,36 @@ run!(
     }
 );
 
+// Proves: a command that a text finds has the name of the menus, also when only its longer title has the text, and says its
+// group, also when no group page has it.
+run!(
+    a_found_command_has_its_one_name_and_its_group,
+    TWO,
+    |b, rt, app, file| {
+        for (typed, name, group) in [
+            ("open history", "Show history", "Edit"),
+            ("files that are not saved", "Show unsaved files", "File"),
+            ("indent the line", "Indent", "Edit"),
+            (
+                "go back to the last save",
+                "Go back to the last save",
+                "File",
+            ),
+        ] {
+            keys(&mut app, b, &["ctrl+shift+p"]);
+            common::type_keys(&mut app, b, 1, typed);
+            assert_eq!(words(&app)[0], name, "{typed}: {:?}", words(&app));
+            common::draw(&mut app, b, 1);
+            let boxes = app.palette_boxes(1);
+            let row = boxes.iter().find(|x| x.kind == "text" && x.text == name);
+            let row = row.expect("the row").rect;
+            let beside = |x: &mynd::BoxFact| x.text == group && (x.rect.y.0 - row.y.0).abs() < 6.0;
+            assert!(boxes.iter().any(beside), "{typed} has no {group}");
+            keys(&mut app, b, &["escape"]);
+        }
+    }
+);
+
 // Proves: a command that ran from the card is under "Used last", and the file that a window showed before is recent.
 run!(what_was_used_last_is_near, TWO, |b, rt, app, file| {
     let other = file.with_file_name("other.txt");

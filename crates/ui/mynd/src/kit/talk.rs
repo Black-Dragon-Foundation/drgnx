@@ -22,6 +22,7 @@ impl Ui<'_> {
             .pad(Pad::xy(size::CHOICE_PAD, size::TREE_PAD))
             .at_most(Lp(size::SAID))
             .fill(Token::Control)
+            .colour(Token::Border)
             .ring_current()
             .round(Token::RPop);
         });
@@ -29,26 +30,24 @@ impl Ui<'_> {
         b
     }
 
-    /// A notice in a talk: its words can be selected, as what each side said ([`crate::BlockRef::selectable`]). ACTIONS stand
-    /// under them.
+    /// A notice in a talk: its words can be selected, as what each side said ([`crate::BlockRef::selectable`]). LINK follows
+    /// them, on their line or under it when there is no room.
     pub fn said_notice(
         &mut self,
         icon: &'static str,
         tone: super::Tone,
         words: &str,
-        actions: impl FnOnce(&mut Ui),
+        link: impl FnOnce(&mut Ui),
     ) -> BlockRef<'_> {
         let runs = [(Ink::Plain, words.to_owned())];
         self.notice_box(icon, tone, move |ui| {
-            ui.column(move |ui| {
-                ui.rich(&runs)
-                    .style(Style::Label)
-                    .width(Size::Fill(1.0))
-                    .selectable(0);
-                ui.row(actions);
+            ui.row(move |ui| {
+                ui.rich(&runs).style(Style::Label).selectable(0);
+                link(ui);
             })
+            .gap(Lp(size::S1))
             .width(Size::Fill(1.0))
-            .gap(Lp(size::S1));
+            .flow();
         })
     }
 
@@ -82,6 +81,16 @@ impl Ui<'_> {
             .width(Size::Fill(1.0))
             .centre();
         b
+    }
+
+    /// The room of a [`Ui::newer_pill`] under the lines of a talk, while SHOWS computes that the pill is there: it stands
+    /// under the list, in one column with it.
+    pub fn pill_room(&mut self, shows: impl Fn(&Rd) -> bool + 'static) {
+        self.when(shows, |ui| {
+            ui.row(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Lp(size::BUTTON + size::S2));
+        });
     }
 
     /// The pill over the foot of a talk that the user scrolled away from its end: what WORDS computes (nothing: it is not
@@ -160,6 +169,7 @@ impl Ui<'_> {
         .width(Size::Fill(1.0))
         .centre()
         .fill(Token::Control)
+        .colour(Token::Border)
         .ring_current()
         .round(Token::RBtn);
         b

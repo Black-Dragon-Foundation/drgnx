@@ -552,7 +552,8 @@ fn conversation(ui: &mut Ui, it: Obj<KeptLine>) {
                         return;
                     }
                     ui.row(move |ui| {
-                        ui.disc(&sign, super::identity(&sign, number));
+                        let mark = super::mark(&sign, number);
+                        ui.disc(&mark, super::identity(&sign, number));
                         ui.label(&name).style(Style::LabelStrong);
                     })
                     .gap(Lp(size::S2))

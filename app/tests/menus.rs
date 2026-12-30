@@ -185,6 +185,8 @@ fn a_file_that_is_read_only_says_so_in_its_menu() {
         let dir = tempfile::tempdir().unwrap();
         let (stub, mut app, file) = started(b, &rt, dir.path(), ("a.txt", b"one\n\xe9\n", false));
         read_done(b, &rt, &mut app, &file);
+        // the path over the text says it before the first key
+        assert!(app.window_text(1).contains("Read only"));
         let view = views(&mut app)[0];
         right_click(&mut app, b, 1, end_of(view, 0));
         for words in ["Cut", "Paste", "Paste an older piece\u{2026}"] {
@@ -497,6 +499,7 @@ run!(
     the_small_parts_of_the_window_have_their_menus,
     TWO,
     |b, rt, app, file| {
+        assert!(!app.window_text(1).contains("Read only"));
         let place = mid(app.place_of(1, "position").expect("the cursor's words"));
         right_click(&mut app, b, 1, place);
         assert_eq!(words(&app), ["Go to line\u{2026}", "All commands\u{2026}"]);
