@@ -1,9 +1,9 @@
 //! The hub's own process gives its free pages back.
 //! test-pattern: one call before the memory grows, one after it, and one more; the trims are counted.
 
+use crate::conn::Outbox;
 use crate::front::tests::front_on;
 use crate::hello::{Session, Socket};
-use crate::outbox::Outbox;
 use runstav::registry::Class;
 use std::sync::Arc;
 

@@ -223,8 +223,10 @@ fn a_deleted_conversation_does_not_leave_a_draft_without_an_owner(b) {
         notices(app).iter().any(|n| n == "Your message to the agent was not sent")
     });
     assert_eq!(t.app.agents_draft("a"), None);
-    let at = common::middle(&mut t.app, 1, "Copy the text");
-    common::click(&mut t.app, b, 1, at);
+    t.turn();
+    let boxes = t.app.notice_boxes(1);
+    let r = boxes.iter().find(|x| x.text == "Copy the text").expect("the button").rect;
+    common::click(&mut t.app, b, 1, (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0));
     let clip = common::clipboard().map(|(text, _)| text);
     assert_eq!(clip.as_deref(), Some("do not lose this"));
     t

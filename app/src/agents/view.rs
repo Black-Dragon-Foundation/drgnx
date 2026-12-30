@@ -78,6 +78,9 @@ pub(super) struct View {
     at: usize,
     /// The list has to show the selection of `picks`.
     select: bool,
+    /// The selected line comes into view: the user chose it, or the panel is new. When agents come, go or change their
+    /// order, what the user looks at does not move.
+    reveal: bool,
     /// The user did something in it.
     pub dirty: bool,
     pub dialog: Option<Open>,
@@ -103,6 +106,7 @@ impl View {
             open: BTreeMap::new(),
             at: 0,
             select: true,
+            reveal: true,
             dirty: true,
             dialog: None,
             menu: None,
@@ -125,7 +129,7 @@ impl View {
     /// PICK is selected from now on, and the list shows it.
     pub(super) fn choose(&mut self, pick: Pick) {
         self.picks.insert(self.root.clone(), pick);
-        (self.select, self.dirty) = (true, true);
+        (self.select, self.reveal, self.dirty) = (true, true, true);
     }
 
     /// What the line of the object IT is.
@@ -424,7 +428,7 @@ impl App {
         let windows: Vec<u64> = self.team.views.keys().copied().collect();
         for os in windows {
             if let Some(v) = self.team.views.get_mut(&os) {
-                (v.select, v.dirty) = (true, true);
+                (v.select, v.reveal, v.dirty) = (true, true, true);
             }
             self.bind_agents(os);
         }
@@ -511,7 +515,7 @@ impl App {
         let root = root.unwrap_or_default();
         if v.root != root {
             v.root = root;
-            (v.at, v.select, v.dirty) = (0, true, true);
+            (v.at, v.select, v.reveal, v.dirty) = (0, true, true, true);
             (v.dialog, v.menu) = (None, None);
         }
         if !v.select {
@@ -585,7 +589,9 @@ impl App {
         {
             let docs = self.docs.documents();
             docs.select_in_group(os, &group, o.key());
-            docs.reveal_selection(&mut self.engine, os, &group);
+            if std::mem::take(&mut v.reveal) {
+                docs.reveal_selection(&mut self.engine, os, &group);
+            }
         }
         v.dirty = false;
         v.stamp = Some(stamp);
