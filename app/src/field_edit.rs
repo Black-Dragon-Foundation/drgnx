@@ -101,8 +101,8 @@ impl App {
         takes.then_some(field)
     }
 
-    /// The key EV of window OS in a field, when it is one of a file's edit keys that the field takes. A view that binds
-    /// the key to a command of its own keeps it for an undo (the History's `ctrl+z` goes to an older change).
+    /// The key EV of window OS in a field, when it is one of a file's edit keys that the field takes. A field that has the
+    /// keys and a step to take back takes the undo also from a view that binds the key (the History's `ctrl+z`).
     pub(crate) fn field_edit_key(
         &mut self,
         b: &saman::Blocking,
@@ -116,13 +116,6 @@ impl App {
             return None;
         };
         self.field_for(os, &id)?;
-        if does(&id) == Some(Does::Undo) {
-            let views = self.key_context(os);
-            let at = Session::new(crate::keys::CHORD_WAIT).feed(&self.keymap, ev, &views);
-            if matches!(at, Resolution::Command(own) if does(&own).is_none()) {
-                return None;
-            }
-        }
         Some(self.run_id(b, os, &id, Value::Null))
     }
 

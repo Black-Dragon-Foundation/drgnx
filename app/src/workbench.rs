@@ -121,7 +121,7 @@ bod::command! {
     doc: "Close this window. The last window closed ends the editor.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
-    group: bod::Group::at(bod::Menu::Window, 2, 1).short("Close"),
+    group: bod::Group::at(bod::Menu::Window, 2, 1).short("Close the window"),
     handler: |_cx, _args| Ok(json!({ "window": "close" })),
 }
 

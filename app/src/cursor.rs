@@ -245,7 +245,7 @@ cursor_command!(
     "cursor.single",
     "Back to one cursor",
     "Keep only the newest cursor; with one cursor, let its selection go.",
-    bod::Group::at(bod::Menu::Selection, 3, 1).short("One cursor")
+    bod::Group::at(bod::Menu::Selection, 3, 1).short("Keep one cursor")
 );
 cursor_command!("select.up", "Select up", "Select up to the line above.");
 cursor_command!("select.down", "Select down", "Select up to the line below.");

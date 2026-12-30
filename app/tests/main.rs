@@ -29,6 +29,7 @@ mod kept;
 mod key_profile;
 mod keys;
 mod kwin;
+mod late;
 mod many;
 mod many_lines;
 mod marks;

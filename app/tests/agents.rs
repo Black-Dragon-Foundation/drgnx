@@ -43,7 +43,7 @@ pub(crate) fn asks(id: &str, name: &str, questions: &[u64]) -> Value {
     agent(id, name, &json!({"needs_you": true, "requests": questions}))
 }
 
-fn out_of_budget(id: &str, name: &str) -> Value {
+pub(crate) fn out_of_budget(id: &str, name: &str) -> Value {
     let limit = json!({
         "card": 7, "scope": {"task": "bl-1"}, "unit": "usd", "limit": 5.0, "spent": 5.02,
     });
@@ -131,7 +131,7 @@ impl<'b> Bench<'b> {
     }
 
     /// The bus says that the agents IDS changed.
-    fn event(&self, ids: &[&str]) {
+    pub fn event(&self, ids: &[&str]) {
         self.stub.push(&json!({"event": "bus/change", "data": {
             "store": "agents", "instance_id": "i1", "version": self.version,
             "delta": {"kind": "agents", "ids": ids}}}));

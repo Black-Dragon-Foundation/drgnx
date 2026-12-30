@@ -24,7 +24,7 @@ struct Flight {
 
 bod::command! {
     id: "open.cancel",
-    title: "Cancel the open",
+    title: "Stop opening the project",
     doc: "Stop the wait for the project or file that this window opens. An answer that comes later changes nothing.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,

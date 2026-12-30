@@ -154,7 +154,8 @@ The field of the palette, the filter of a view and the other one-line fields hav
   gives a field 4,096 characters at most, and a notice says when the rest was left out.
 - When another program gives its text late, the text goes in only if the same field still has the keys.
 - With nothing selected, `ctrl+c` does what else it does there: in the Clipboard it copies the piece.
-- There is no redo in a field. In the History, `ctrl+z` goes to an older change, as it does elsewhere in that view.
+- There is no redo in a field. In the filter of the History, `ctrl+z` takes back what you typed while there is something
+  to take back. Then it goes to an older change, as it does elsewhere in that view.
 - The right button on the filter of a view opens a menu with the same rows. The fields of the palette and of the small
   list of older pieces have no menu.
 

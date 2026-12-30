@@ -181,6 +181,18 @@ impl App {
 
     /// The commands on the selected agent.
     fn agent_act(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> villa::Result<()> {
+        // a yes is for the agent of its question, whatever is selected now
+        match id {
+            "agent.end-yes" => {
+                let Some(Open::End { session, .. }) = self.close_question(os) else {
+                    return Ok(());
+                };
+                let by_id = json!({ "id": session });
+                return self.ask_hub(os, "agent.end", "agents/kill", by_id, Undo::Nothing);
+            }
+            "agent.raise-yes" => return self.raise(os),
+            _ => {}
+        }
         let row = self.agent_of(os, arg.as_ref())?;
         let by_id = json!({ "id": row.id });
         match id {
@@ -211,16 +223,7 @@ impl App {
                 self.ask_hub(os, "agent.forget", "agents/forget", session, Undo::Nothing)
             }
             "agent.end" => self.end_agent(os, &row),
-            "agent.end-yes" => {
-                let open = self.close_question(os);
-                let Some(Open::End { session, .. }) = open else {
-                    return Ok(());
-                };
-                let by_id = json!({ "id": session });
-                self.ask_hub(os, "agent.end", "agents/kill", by_id, Undo::Nothing)
-            }
             "agent.raise-budget" => self.ask_raise(os, &row),
-            "agent.raise-yes" => self.raise(os),
             "agent.allow-once" | "agent.allow-chat" | "agent.deny" | "agent.answer" => {
                 self.answer(os, id, arg, &row)
             }

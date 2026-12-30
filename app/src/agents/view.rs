@@ -886,22 +886,20 @@ impl App {
             page.others = format!("{name}: {}{more}", need(u64::from(o.needs_you)));
         }
         page.low = v.side == Side::List && v.items_of(lines, now.after < lines.len()).len() > 1;
-        page.dialog = Keep(v.dialog.as_ref().and_then(|open| {
-            Some(match open {
-                Open::End { name, items, .. } => ask::Dialog::End {
-                    name: name.clone(),
-                    items: items.clone(),
-                },
-                Open::Raise { limit, .. } => {
-                    let (says, yes) = rows::raise_words(limit);
-                    ask::Dialog::Raise { says, yes }
-                }
-                Open::Forget { says, .. } => ask::Dialog::Forget { says: says.clone() },
-                Open::ForgetAll { all, here } => {
-                    let (says, here, all) = earlier::all_words(*all, *here);
-                    ask::Dialog::ForgetAll { says, here, all }
-                }
-            })
+        page.dialog = Keep(v.dialog.as_ref().map(|open| match open {
+            Open::End { name, items, .. } => ask::Dialog::End {
+                name: name.clone(),
+                items: items.clone(),
+            },
+            Open::Raise { limit, .. } => {
+                let (says, yes) = rows::raise_words(limit);
+                ask::Dialog::Raise { says, yes }
+            }
+            Open::Forget { says, .. } => ask::Dialog::Forget { says: says.clone() },
+            Open::ForgetAll { all, here } => {
+                let (says, here, all) = earlier::all_words(*all, *here);
+                ask::Dialog::ForgetAll { says, here, all }
+            }
         }));
         // the rest is about the selected agent, which no other side has
         let Some(line) = line.filter(|_| v.side == Side::List) else {

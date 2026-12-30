@@ -633,10 +633,10 @@ pub(super) fn not_certain(
     if let Some(part) = of {
         let rest = match other(part, session) {
             Some(ReviewWriter::Agent { name: who, .. }) => {
-                format!("{who} worked at the same time. This can be the work of {who}.")
+                format!("{who} worked at the same time. This may be the work of {who}.")
             }
             Some(ReviewWriter::You) => {
-                "You changed this file at the same time. This can be your work.".to_owned()
+                "You changed this file at the same time. This may be your work.".to_owned()
             }
             Some(ReviewWriter::Outside) => {
                 "Another program changed this file at the same time.".to_owned()
@@ -755,7 +755,7 @@ mod tests {
         };
         assert_eq!(
             says(vec![ReviewWriter::You]),
-            "You changed this file at the same time. This can be your work."
+            "You changed this file at the same time. This may be your work."
         );
         assert_eq!(
             says(vec![ReviewWriter::Outside]),
@@ -767,7 +767,7 @@ mod tests {
         };
         assert_eq!(
             says(vec![ReviewWriter::You, codex]),
-            "Codex worked at the same time. This can be the work of Codex."
+            "Codex worked at the same time. This may be the work of Codex."
         );
     }
 
