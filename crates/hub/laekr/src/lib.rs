@@ -17,6 +17,7 @@ use stofn::proc;
 
 pub mod git_actions;
 pub mod host;
+pub mod ops;
 pub mod overlay;
 pub mod project;
 pub mod ranges;

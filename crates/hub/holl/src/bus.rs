@@ -22,6 +22,8 @@ pub struct Hub {
     bus: Bus,
     /// The runners' registry on the bus: its truth is the hub's memory, so it is a `Volatile` made for this run.
     pub runners: straumr::Volatile,
+    /// What the operation list changed.
+    pub edits: std::sync::Arc<straumr::Volatile>,
     /// Each subscribed connection's pump; dropping a task ends it.
     pumps: Mutex<HashMap<u64, saman::Task<()>>>,
 }
@@ -38,6 +40,7 @@ impl Hub {
     pub fn over(bus: Bus) -> Hub {
         Hub {
             runners: straumr::Volatile::new(&bus, "runners", urdr::new_instance()),
+            edits: std::sync::Arc::new(straumr::Volatile::new(&bus, "edits", urdr::new_instance())),
             bus,
             pumps: Mutex::new(HashMap::new()),
         }

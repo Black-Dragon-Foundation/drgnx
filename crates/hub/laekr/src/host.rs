@@ -9,8 +9,18 @@ use std::sync::Arc;
 /// Why the user keeps a path out, for each path that was asked ([`Host::refusals`]).
 pub type Refusals = Vec<Option<String>>;
 
+/// Whether a path may be shown or told now: `files/private`.
+pub trait Shown: Send + Sync {
+    fn privacy<'a>(
+        &'a self,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>>;
+}
+
 /// What the edit history asks of the hub.
-pub trait Host: einherjar::host::Host {
+pub trait Host: einherjar::host::Host + Shown {
+    /// The operation list, opened at its first use.
+    fn operations<'a>(&'a self) -> Boxed<'a, villa::Result<Arc<crate::ops::Ops>>>;
     /// The streams service's one holder.
     fn streams(&self) -> &crate::streams::Hub;
     /// The worktrees a revert holds.
@@ -41,7 +51,19 @@ pub trait Host: einherjar::host::Host {
     ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>>;
 }
 
+impl<H: Shown + ?Sized> Shown for Arc<H> {
+    fn privacy<'a>(
+        &'a self,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        (**self).privacy(paths)
+    }
+}
+
 impl<H: Host + ?Sized> Host for Arc<H> {
+    fn operations<'a>(&'a self) -> Boxed<'a, villa::Result<Arc<crate::ops::Ops>>> {
+        (**self).operations()
+    }
     fn streams(&self) -> &crate::streams::Hub {
         (**self).streams()
     }
