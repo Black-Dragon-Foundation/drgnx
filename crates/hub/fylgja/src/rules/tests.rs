@@ -508,6 +508,28 @@ fn a_history_hole_is_only_a_file() {
 }
 
 #[test]
+fn a_longer_table_does_not_widen_a_rule() {
+    saman::entry(|b| {
+        let c = checkout(b);
+        let Some(Rule::Plain { mut forms }) = c.proposal(b, "cargo test", &[]) else {
+            panic!("a plain rule");
+        };
+        let rule = Rule::Plain {
+            forms: forms.clone(),
+        };
+        assert!(c.answers(b, &rule, "cargo test --release"));
+        // as stored by a version whose table had fewer flags
+        forms
+            .iter_mut()
+            .for_each(|f| f.flags.retain(|flag| flag != "--release"));
+        let older = Rule::Plain { forms };
+        assert!(c.answers(b, &older, "cargo test"));
+        assert!(!c.answers(b, &older, "cargo test --release"));
+    })
+    .unwrap();
+}
+
+#[test]
 fn git_in_an_untrusted_folder_gets_no_rule() {
     saman::entry(|b| {
         let c = checkout(b);

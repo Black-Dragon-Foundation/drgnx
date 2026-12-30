@@ -1163,6 +1163,18 @@ holes with a type, and there is no `*`.
   the table. It stores the flags and the kinds of holes as they were at the user's yes, so a longer table does not
   make it wider. A proposal has a file hole only after three commands that differ in one word, never for the program
   and never for a program that runs files. A command that the user denied is never inside a proposal.
+- **The store** is a grant of the project in `work.db` (`norn/src/grants/rules.rs`): access `rule`, its data the
+  rule, the checkout and the time. Only the user writes one. The hub moves its status and nothing else, and no
+  settled card makes one. A form that this version does not know is no rule. While the store cannot be read there is
+  no rule. Only the user reads them: `graph/grants` leaves rules out for an agent.
+- **The checkout** (`rules/stored.rs`, `einherjar/src/rules.rs`): a rule is bound to the true path of the checkout
+  where the user said yes and to the device and inode of its `.git`, and its project is the grant's. A linked
+  worktree counts as the main checkout only when the main checkout's record names it back. A tree that the hub made
+  counts by the hub's record of its source (`worktree_base`). A clone, a copy, a moved folder, a nested repository
+  and a submodule ask.
+- **The methods** (user only): `agents/rules/propose` and `agents/rules/try` say what a command is to the rules
+  (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
+  that a caller sends; `agents/rules/list` and `agents/rules/remove`.
 
 ## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
 

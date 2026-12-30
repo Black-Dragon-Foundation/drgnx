@@ -399,6 +399,7 @@ async fn settings_change(coord: &Coord, who: &Identity, a: ChangeArgs) -> Result
                 id: &id,
                 project,
                 origin: Some(Origin::Recorded),
+                content: true,
             };
             Ok(options::may_write(conn, &c, target, now))
         })

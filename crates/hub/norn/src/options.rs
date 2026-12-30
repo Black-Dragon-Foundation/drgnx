@@ -533,7 +533,8 @@ pub fn may_read(
                 Access::EditUserTasks
                 | Access::Matrix
                 | Access::TaskWrite
-                | Access::EditRecords => false,
+                | Access::EditRecords
+                | Access::Rule => false,
             }
     });
     Ok(if covered { Ok(()) } else { Err(NO_READ_GRANT) })

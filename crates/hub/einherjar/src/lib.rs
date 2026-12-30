@@ -63,6 +63,7 @@ pub mod port;
 mod private_entry;
 pub mod probe;
 pub mod rewind;
+pub mod rules;
 pub mod session;
 pub mod transcript_clean;
 pub mod wake;

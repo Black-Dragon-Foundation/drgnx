@@ -512,6 +512,82 @@ pub struct GrantRevoke {
     pub grant: String,
 }
 
+/// `agents/rules/propose` and `agents/rules/try`: a command as an agent would ask it, run in FOLDER.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleCommand {
+    pub folder: AbsPath,
+    pub command: Bounded<String, 32768>,
+}
+
+/// `agents/rules/add`: the user's yes to a command. The hub derives the rules itself; ONLY_THIS keeps the exact words.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleAdd {
+    pub folder: AbsPath,
+    pub command: Bounded<String, 32768>,
+    #[serde(default)]
+    pub only_this: bool,
+}
+
+/// `agents/rules/list`: the rules of the checkout that FOLDER is in.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleFolder {
+    pub folder: AbsPath,
+}
+
+/// One part of a command, as the rules see it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RulePart {
+    pub words: Vec<String>,
+    /// It reads only the text of the part before it: it needs no rule.
+    pub free: bool,
+    /// The id of the rule that covers it.
+    pub covered_by: Option<String>,
+    /// The rule that the user can give for it, in one line.
+    pub proposal: Option<String>,
+    /// The proposal is these words only.
+    pub exact: bool,
+    /// Why it can have no rule.
+    pub why: Option<String>,
+}
+
+/// The answer of `agents/rules/propose` and `agents/rules/try`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RuleReading {
+    /// Whether drgnx reads the text; false: it always asks.
+    pub readable: bool,
+    pub parts: Vec<RulePart>,
+}
+
+/// A rule of a project.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRule {
+    pub id: String,
+    /// The rule in one line.
+    pub title: String,
+    /// It covers these words only.
+    pub exact: bool,
+    /// The checkout where the user said yes.
+    pub path: String,
+    /// Seconds since the epoch.
+    pub at: f64,
+}
+
+/// The answer of `agents/rules/list` and `agents/rules/add`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct RuleList {
+    pub rules: Vec<ProjectRule>,
+}
+
 /// Whether the agent has a rule of its own left after a revoke. `cleared`: none, which is so of each grant now, as the
 /// agent only ever gets "allow once". `kept` (an agent that goes on without asking until it starts again) is not sent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -1329,6 +1405,36 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: true,
             doc: "the user takes back an Always: the ledger marks it revoked, so the hub asks again for a matching request; the agent has no rule of its own (it only ever got allow once), so the answer says cleared and no restart",
+        ),
+        method!(
+            "agents/rules/propose", AgentsRulesPropose(RuleCommand) -> RuleReading,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "what a command is to the rules of the project, and the rules that a yes would give; nothing is stored",
+        ),
+        method!(
+            "agents/rules/add", AgentsRulesAdd(RuleAdd) -> RuleList,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "the user's yes to a command: the hub derives the rules of its parts that ask and keeps them for this checkout; only the user writes a rule",
+        ),
+        method!(
+            "agents/rules/list", AgentsRulesList(RuleFolder) -> RuleList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the rules that the user gave in this checkout; only the user reads them",
+        ),
+        method!(
+            "agents/rules/remove", AgentsRulesRemove(ById) -> bool,
+            size: Small,
+            classes: [User], writes: true,
+            doc: "the user takes a rule back; false when it was no active rule",
+        ),
+        method!(
+            "agents/rules/try", AgentsRulesTry(RuleCommand) -> RuleReading,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "whether a command would run without a question by the rules of the project; nothing runs",
         ),
         method!(
             "agents/huddle/get", AgentsHuddleGet(ById) -> Huddle,
