@@ -103,9 +103,20 @@ are from outside.
 
 ## A write with no record
 
-The hub records a call when the agent asks for permission first, or when its adapter runs `_drgnx/before_tool`. A
-write with neither has no record: an agent in a mode that does not ask (accept edits, bypass, full access), and Codex
-for a call that needs no approval, as its managed hook runs the hooks and records nothing.
+The hub records a call when the agent asks for permission first, or when its adapter runs `_drgnx/before_tool`. The
+lock of a session that drgnx starts keeps the agent in a mode that asks: a switch to accept edits, bypass or full
+access is refused, and one that the agent reports ends the session. A write still has no record in these cases:
+
+- A command that runs on after its call ended (a background command, or a server that a command started).
+- Claude Code, after the user answered "always" for an edit: the adapter gives Claude Code its `acceptEdits` mode for
+  the session and does not report it (`claude-agent-acp` 0.93.0), so later edits do not ask. The matrix does not see
+  them either.
+- Codex and Kimi Code, after the user approved a call "for the session": the agent does not ask again. Kimi Code puts
+  that approval above the hub's ask rules. Codex's managed hook runs the `before-tool` hooks and records nothing.
+- Antigravity CLI and DeepSeek Harness: their locks are not proven, so nothing shows that each write asks.
+- An agent in a terminal that drgnx did not start, and any other program.
+
+Kimi Code approves `Write` and `Edit` in a git work tree by itself, so its config always has an ask rule for both.
 
 The hub still sees that such a file changed: the next state of the folder differs from the last one, and it writes an
 `outside` operation. `ReviewFiles.unnamed` counts these files for a session: those between its first and its last
