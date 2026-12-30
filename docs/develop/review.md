@@ -14,7 +14,9 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
   be made, nothing is written. "Kept texts" lists each undo, and each take-back that wrote over lines changed since.
 - A text with a password or a key is not kept. A write that would take text that is not surely the chosen agent's
   (a mixed or `during` part, or lines changed since the undo) is then refused with `secret-text`. An undo of the
-  agent's own lines is done, with no kept text; its take-back works.
+  agent's own lines is done, but the lines that it replaces are not stored in `operations.db`, so it cannot be taken
+  back: `ReviewPart.no_take_back` says so before the click, and the take-back is refused with `not-kept`. The stored
+  states still hold the files as they were at each step.
 - An undo closes a part only when it takes all of its lines. Else the part stays open; in another agent's review it
   is mixed.
 - A take-back writes every place of the undo again, also after lines were added elsewhere in the file. If a later
@@ -67,16 +69,24 @@ A rename is a path that went and a path that came in one operation, with the sam
 
 ## What a step did not do
 
-The editor's journals say what was saved (`Saving` records), and the hub notes each commit of an overlay. A change in a
-step that one of these, or an undo, can have made:
+The editor's journals say what was saved (`Saving` records), and the hub notes each commit of an overlay and each
+`git/discard`. A change in a step that one of these, or an undo, can have made:
 
 - the file has exactly the bytes that the other wrote, and the call did not name the file: it is the other's operation
   (`save`), and no part of the agent's review;
 - else it is `during`: the part is mixed and names the other.
 
 The report of an edit tool that gives the whole change wins: that change is the agent's. A change between two calls
-with the bytes of a save is the save's; any other one is from outside. Deletes and renames that the user makes in the
-editor's file tree during a step are not told apart yet.
+with the bytes of a save is the save's; any other one is from outside.
+
+So a file that the call did not name, and that has exactly the bytes that the user saved, leaves the agent's review:
+it is not undone with the agent's work, also when the agent changed it earlier in that step.
+
+Some writes do not say which bytes they wrote: `git/checkout`, `git/stash`, `git/remote`, a replace in files, what a
+runner wrote back, and a record mirror. A file that one of them reached during a step, and that the call did not name,
+is `during`. A new door that writes into a checkout must do one of the two (`Ops::hub_wrote`, `Slot::writing`). The
+editor has no operation on the file tree yet. A step that was open when the hub ended is not recorded: its changes
+are from outside.
 
 ## Permissions and links
 

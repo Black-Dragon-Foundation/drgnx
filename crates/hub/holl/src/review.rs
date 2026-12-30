@@ -69,6 +69,35 @@ impl laekr::review::Shown for Asked<'_> {
     }
 }
 
+impl Front {
+    /// A command of the user writes below ROOT while the answer lives ([`Slot::writing`]).
+    pub(crate) fn writing(&self, root: &str) -> laekr::ops::Writing {
+        self.core.operations.writing(Path::new(root))
+    }
+}
+
+/// `git/discard`, noted as the user's write: what it puts back is not the change of an agent that is at work.
+pub(crate) async fn discard(
+    f: &Front,
+    p: runstav::methods::scm::Paths,
+) -> Result<bool, runstav::wire::Error> {
+    let root = std::path::PathBuf::from(p.root.as_str());
+    let paths = p.paths.clone();
+    let _writing: Vec<_> = paths
+        .iter()
+        .map(|path| f.core.operations.writing(&root.join(path)))
+        .collect();
+    let done = laekr::git_actions::discard(&f.shell_env, p).await;
+    let noted = match operations(f).await {
+        Ok(ops) => ops.hub_wrote(&root, paths, "editor").await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = noted {
+        tracing::warn!("a discard is not noted: {}", e.message());
+    }
+    done
+}
+
 /// The hub's operation list.
 pub(crate) async fn operations(f: &Front) -> villa::Result<Arc<Ops>> {
     Open::of(f)

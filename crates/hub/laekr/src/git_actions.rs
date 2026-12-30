@@ -240,7 +240,12 @@ fn publish_remote(b: &saman::Blocking, root: &Path) -> String {
 }
 
 /// `git/remote`: answers its id at once; a thread runs OP and sends `scm-remote` when it starts and ends.
-pub async fn remote(f: &dyn Host, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
+pub async fn remote(
+    f: &dyn Host,
+    c: &Caller,
+    p: Remote,
+    writing: Option<crate::ops::Writing>,
+) -> Result<RemoteId, Error> {
     let root = repo_root(p.root.as_str()).await?;
     let remotes = f.remotes();
     let id = remotes.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -263,6 +268,8 @@ pub async fn remote(f: &dyn Host, c: &Caller, p: Remote) -> Result<RemoteId, Err
         f.send_to(conn, "scm-remote", json!(e));
     };
     saman::spawn_thread("scm-remote", move |b| {
+        // held to the end of the command
+        let _writing = writing;
         if let Some(f) = front.upgrade() {
             event(&f, "running", None);
         }

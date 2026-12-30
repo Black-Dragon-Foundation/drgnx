@@ -452,12 +452,23 @@ pub(super) async fn undo_one(ops: &Ops, checkout: &Path, want: &Want<'_>) -> Out
     if sessions.is_empty() {
         sessions.push(want.sid.to_owned());
     }
+    // a secret is never copied into the list
+    let not_kept = match whole {
+        true => bytes.as_deref().is_some_and(stig::secret::content),
+        false => replaced
+            .iter()
+            .any(|lines| stig::secret::content(lines.concat().as_bytes())),
+    };
     let data = Data {
         edits: edits
             .iter()
             .map(|(a, b)| (a.start, a.end, b.start, b.end))
             .collect(),
-        replaced,
+        replaced: match not_kept {
+            true => Vec::new(),
+            false => replaced,
+        },
+        not_kept,
         of_agent,
         run: i64::try_from(want.run).unwrap_or(0),
         sessions: sessions.clone(),
@@ -682,7 +693,15 @@ async fn back_of(ops: &Ops, checkout: &Path, undo: &Undone) -> villa::Result<Opt
 }
 
 /// Takes one undone file back.  ALSO: the changes since the undo that the answer to the question names.
-async fn back_one(ops: &Ops, checkout: &Path, undo: &Undone, also: &[u64]) -> Outcome<()> {
+pub(super) async fn back_one(
+    ops: &Ops,
+    checkout: &Path,
+    undo: &Undone,
+    also: &[u64],
+) -> Outcome<()> {
+    if undo.data.not_kept {
+        return Ok(Err(NoUndo::NotKept));
+    }
     let sid = undo.session.as_str();
     let Some(back) = back_of(ops, checkout, undo).await? else {
         return Ok(Err(NoUndo::Changed));
@@ -861,7 +880,10 @@ async fn take_back_held(ops: &Ops, operation: u64, also: &[u64]) -> villa::Resul
     // ask about every file before one is written
     for undo in &undos {
         let checkout = PathBuf::from(&undo.checkout);
-        if let Some(back) = back_of(ops, &checkout, undo).await? {
+        // a take-back that will be refused asks nothing
+        if !undo.data.not_kept
+            && let Some(back) = back_of(ops, &checkout, undo).await?
+        {
             answer
                 .ask
                 .extend(back.changed.iter().copied().filter(|a| !also.contains(a)));

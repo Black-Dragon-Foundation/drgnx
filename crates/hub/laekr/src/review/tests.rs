@@ -58,7 +58,10 @@ async fn open(tree: &saman::tree::Tree, dir: &Path) -> Arc<Ops> {
         &urdr::disk::Disks::default(),
         eykt::snapshot::Checkpoints::unguarded(dir.join("states")),
         Arc::new(|_| {}),
-        saman::ordered::Ordered::in_tree(tree, "operations-turns"),
+        (
+            saman::ordered::Ordered::in_tree(tree, "operations-turns"),
+            Arc::default(),
+        ),
     )
     .await
     .unwrap()
@@ -87,6 +90,16 @@ impl World {
 
     fn root(&self) -> PathBuf {
         self.dir.path().join("project")
+    }
+
+    /// The hub ends and starts again.
+    async fn reopen(&mut self) {
+        let old = std::mem::replace(
+            &mut self.ops,
+            open(&self.tree, &self.dir.path().join("spare")).await,
+        );
+        old.close().await;
+        self.ops = open(&self.tree, self.dir.path()).await;
     }
 
     async fn put(&self, path: &str, text: &str) {
@@ -427,11 +440,20 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
         assert_eq!((op, refused), (None, Some(NoUndo::SecretText)));
         assert_eq!(w.get("a.txt").await.unwrap(), mine);
 
-        // the agent's own lines: undone, with no kept text, and taken back
+        // the agent's own lines: undone, with no kept text, not in the list, and not to take back
         w.put("s.txt", "s\n").await;
         w.call("s1", 2, "s.txt", Some(&mine)).await;
+        let card = w.card(UndoChoice::Session).await;
+        let s = card
+            .iter()
+            .find(|f| f.path == "s.txt")
+            .expect("on the card");
+        assert!(s.parts[0].no_take_back, "{s:?}");
         let (op, refused) = w.undo("s.txt", false).await;
         assert_eq!(refused, None);
+        for undo in w.ops.undos().await.unwrap() {
+            assert!(undo.data.replaced.is_empty() && undo.data.not_kept);
+        }
         assert!(
             show::kept_texts(&w.ops, Some("s.txt".into()))
                 .await
@@ -439,8 +461,60 @@ fn an_undo_that_needs_a_copy_of_a_secret_is_refused_and_says_why() {
                 .texts
                 .is_empty()
         );
-        act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
-        assert_eq!(w.get("s.txt").await.unwrap(), mine);
+        let back = act::take_back(&w.ops, op.unwrap(), &[]).await.unwrap();
+        assert_eq!(back.refused[0].refused, NoUndo::NotKept, "{back:?}");
+        assert!(back.ask.is_empty() && back.operation.is_none(), "{back:?}");
+        assert_eq!(w.get("s.txt").await.unwrap(), "s\n");
+    });
+}
+
+#[test]
+fn a_take_back_refuses_a_change_that_its_question_did_not_name() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "a\n").await;
+        w.call("s1", 1, "a.txt", Some("b\n")).await;
+        let (op, _) = w.undo("a.txt", false).await;
+        // a change of the line, after a question that named none
+        w.put("a.txt", "mine\n").await;
+        let undo = w.ops.undos().await.unwrap().remove(0);
+        assert_eq!(undo.id, op.unwrap());
+        let refused = act::back_one(&w.ops, &w.root(), &undo, &[]).await.unwrap();
+        assert_eq!(refused, Err(NoUndo::Changed));
+        assert_eq!(w.get("a.txt").await.unwrap(), "mine\n");
+    });
+}
+
+#[test]
+fn a_step_that_was_open_when_the_hub_ended_is_never_the_agents() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "a\n").await;
+        w.call("s1", 1, "a.txt", Some("agent\n")).await;
+        w.put("mine.txt", "m\n").await;
+        let call = w.begin("s1", 2).await;
+        w.put("mine.txt", "mine\n").await;
+        w.reopen().await;
+        w.end("s1", &call, Vec::new()).await;
+        assert_eq!(w.paths().await, ["a.txt"]);
+    });
+}
+
+#[test]
+fn what_the_hub_wrote_without_saying_which_bytes_is_unsure() {
+    run_on(async {
+        let mut w = World::new().await;
+        w.put("a.txt", "a\n").await;
+        w.put("b.txt", "b\n").await;
+        let call = w.begin("s1", 1).await;
+        w.put("a.txt", "agent\n").await;
+        let writing = w.ops.writing(&w.root().join("b.txt"));
+        w.put("b.txt", "other\n").await;
+        drop(writing);
+        w.end("s1", &call, Vec::new()).await;
+        let card = w.card(UndoChoice::Session).await;
+        let chosen: Vec<_> = card.iter().map(|f| (&*f.path, f.selected)).collect();
+        assert_eq!(chosen, [("a.txt", true), ("b.txt", false)], "{card:?}");
     });
 }
 

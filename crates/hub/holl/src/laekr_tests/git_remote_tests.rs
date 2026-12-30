@@ -36,7 +36,7 @@ fn a_remote_command_tells_its_editor_how_it_ended() {
         caller.conn_id = 7;
         // a fetch of a repository with no remote succeeds, so the command ends `done`
         let p = serde_json::from_value(json!({"root": repo, "op": "fetch"})).unwrap();
-        remote(&*f, &caller, p).await.unwrap();
+        remote(&*f, &caller, p, None).await.unwrap();
         let mut states: Vec<String> = Vec::new();
         skuld::wait_until_async("the remote command's end reaches the editor", 30, || {
             states.extend(out.take_lines().iter().filter_map(|l| {
