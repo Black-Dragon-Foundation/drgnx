@@ -602,7 +602,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
         "feature" => {
             want(
                 3,
-                "feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P",
+                "feature NAME sandbox|udmabuf|render|build-net|kvm|fuse|ptrace|nested-containers on|off --project P",
             )?;
             let feature = one_of(
                 "feature",
@@ -613,6 +613,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<RunnerCo
                     "render",
                     "build-net",
                     "kvm",
+                    "fuse",
                     "ptrace",
                     "fs-matrix",
                     "nested-containers",

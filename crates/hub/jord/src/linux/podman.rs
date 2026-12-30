@@ -783,6 +783,10 @@ pub enum Feature {
     /// `--userns=keep-id`), [`nested::NESTED_ARGS`] and [`SANDBOX_ARGS`]. Only on a `mine` runner that offers it
     /// ([`nested::FACT`]) and where the user enabled it for the project.
     NestedContainers,
+    /// `--device=/dev/fuse` and nothing else: a test mounts a file system of its own inside a namespace that the
+    /// `sandbox` feature lets it make. Only on a `mine` runner that has the device and where the user enabled it for the
+    /// project.
+    Fuse,
 }
 
 /// Where the file-system matrix is inside a job that asked for it.
@@ -803,6 +807,7 @@ impl Feature {
             "fs-matrix" => Feature::FsMatrix,
             "installed-bundle" => Feature::InstalledBundle,
             "nested-containers" => Feature::NestedContainers,
+            "fuse" => Feature::Fuse,
             _ => return None,
         })
     }
@@ -818,6 +823,7 @@ impl Feature {
             Feature::FsMatrix => "fs-matrix",
             Feature::InstalledBundle => "installed-bundle",
             Feature::NestedContainers => "nested-containers",
+            Feature::Fuse => "fuse",
         }
     }
 }
@@ -840,8 +846,14 @@ fn feature_args(
         let own = (*f == Feature::FsMatrix && ra.fs_matrix.is_some())
             || (*f == Feature::InstalledBundle && ra.installed_bundle.is_some());
         if !own && !ra.allowed.contains(f) {
+            let turn_on = match f {
+                Feature::Fuse => {
+                    " (turn it on: `drgnx runner feature RUNNER fuse on --project PROJECT`)"
+                }
+                _ => "",
+            };
             return Err(refuse_job(format!(
-                "this job needs {:?}, which this runner does not allow for its project",
+                "this job needs {:?}, which this runner does not allow for its project{turn_on}",
                 f.name()
             )));
         }
@@ -858,6 +870,7 @@ fn feature_args(
             }
             Feature::Udmabuf => "--device=/dev/udmabuf".into(),
             Feature::Kvm => "--device=/dev/kvm".into(),
+            Feature::Fuse => "--device=/dev/fuse".into(),
             Feature::Ptrace => "--cap-add=SYS_PTRACE".into(),
             Feature::FsMatrix => {
                 let dir = ra
