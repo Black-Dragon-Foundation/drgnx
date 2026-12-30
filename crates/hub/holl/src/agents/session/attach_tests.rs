@@ -182,6 +182,9 @@ fn settings(b: &saman::Blocking, dir: &Path, without: Option<&str>) -> (PathBuf,
                         ", env = [\"CLAUDE_CONFIG_DIR={}\"]",
                         p("home/.claude").display()
                     )
+                } else if *provider == "agy" {
+                    // Antigravity CLI starts only with a key in its profile
+                    ", env = [\"GEMINI_API_KEY=mock\"]".to_owned()
                 } else {
                     String::new()
                 };

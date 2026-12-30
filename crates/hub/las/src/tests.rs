@@ -29,6 +29,31 @@ fn args(p: &LaunchPlan) -> Vec<String> {
         .collect()
 }
 
+// [D] pure: an Antigravity profile can sign in only with a key in its own `env`: not with no variable, an empty one or a
+// bare name.  No other CLI is asked.
+#[test]
+fn antigravity_needs_a_key_in_its_profile() {
+    let of = |command: &[&str], env: &[&str]| no_sign_in(&profile(command, None, env, None));
+    for env in [
+        &[][..],
+        &["GEMINI_API_KEY="],
+        &["GEMINI_API_KEY", "GEMINI_API_KEY=k"],
+        &["OTHER=k"],
+    ] {
+        assert!(of(&["agy", "acp"], env), "{env:?}");
+    }
+    for env in [
+        "GEMINI_API_KEY=k",
+        "GOOGLE_API_KEY=k",
+        "GOOGLE_APPLICATION_CREDENTIALS=/k.json",
+    ] {
+        assert!(!of(&["agy", "acp"], &[env]), "{env}");
+    }
+    for c in [&["claude"][..], &["codex-acp"], &["kimi", "acp"]] {
+        assert!(!of(c, &[]), "{c:?}");
+    }
+}
+
 #[test]
 fn claude_options_equal_the_lisp_oracle() {
     // The fixture is `drgnx-agents-job-claude-options` plus `:env` as `drgnx-agents--session-meta` adds it, with the
@@ -621,8 +646,7 @@ fn kind_guess_finds_kimi_and_dsh() {
 
 // [D] pure: Antigravity CLI (`agy acp`) is found by its program's name, never keeps its skip-permissions flag, and has
 // no proven lock yet: it may be switched to `default` only, shows its log folder (written) and its installation id
-// (read) of its login dir, gets the keychain bus (its login is in the Secret Service), and a hook that subscribes to a
-// tool kind refuses its session as unhooked.  No other CLI gets the bus.
+// (read) of its login dir, and a hook that subscribes to a tool kind refuses its session as unhooked.
 #[test]
 fn agy_is_found_by_name_loses_skip_permissions_and_is_not_enforced() {
     let guess = |c: &[&str]| profile(c, None, &[], None).provider();
@@ -665,15 +689,6 @@ fn agy_is_found_by_name_loses_skip_permissions_and_is_not_enforced() {
         login_entries(Path::new("/h/.gemini/antigravity-cli")),
         [("log", LoginUse::Dir), ("installation_id", LoginUse::Read)]
     );
-    assert!(plan.secrets_bus, "agy's login is in the keychain");
-    for c in [&["claude"][..], &["codex-acp"], &["kimi", "acp"]] {
-        let other = crate::plan(
-            &profile(c, None, &[], None),
-            Role::Chat,
-            &Effective::default(),
-        );
-        assert!(!other.secrets_bus, "{c:?} gets no bus");
-    }
     let kinds = vec!["execute".to_string()];
     let h = hooked(&p, &kinds, &plan).unwrap();
     assert_eq!(h.unhooked, ["execute"], "{h:?}");
