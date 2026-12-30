@@ -523,6 +523,12 @@ impl View {
         &self.listed
     }
 
+    /// The object of the row at AT of the list, once it is drawn.
+    pub fn object_at(&self, at: usize) -> Option<Obj<PieceRow>> {
+        let n = number(self.listed.get(at)?.id);
+        self.own.iter().find(|(m, _)| *m == n).map(|(_, o)| *o)
+    }
+
     /// What the user has to know of ROW, a deleted piece or a deletion: that a file has its text in its history.
     pub fn still_in(&self, row: &Row) -> Option<String> {
         let file = match row.kind {

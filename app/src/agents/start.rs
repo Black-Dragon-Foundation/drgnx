@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use skra::DocId;
 use tafl::Engine;
 
-use super::list::{self, MenuLine};
-use super::view::{MenuOf, Pick, Side};
+use super::list;
+use super::view::{Pick, Side};
 use super::{Got, Told, steps, talk};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
@@ -42,9 +42,26 @@ const TASK_ROWS: usize = 3;
 /// The drafts of the forms have this before the folder of their project.
 pub(super) const NEW: &str = "new/";
 
+/// A field of the form that has a menu of choices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Chooses {
+    Agent,
+    Folder,
+}
+
+impl Chooses {
+    /// The command of a click on it.
+    pub(crate) const fn command(self) -> &'static str {
+        match self {
+            Chooses::Agent => "agent.pick-agent",
+            Chooses::Folder => "agent.pick-folder",
+        }
+    }
+}
+
 /// What a field of the form says: the agent or the folder that is chosen.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Chosen {
+pub(crate) struct Chosen {
     /// The letters and the colour of an agent; no letters: it is a folder.
     pub sign: String,
     pub number: u32,
@@ -228,25 +245,18 @@ impl Starts {
         }
     }
 
-    /// The rows of the menu OF under a field of the form.
-    pub(super) fn options(&self, of: MenuOf) -> Vec<MenuLine> {
-        let line = |c: Chosen| MenuLine {
-            words: c.words,
-            command: "agent.choose".to_owned(),
-            sign: c.sign,
-            number: c.number,
-            more: c.more,
-        };
+    /// What the field OF can be, by its name in the hub.
+    fn options(&self, of: Chooses) -> Vec<(String, Chosen)> {
         match of {
-            MenuOf::Profiles => {
+            Chooses::Agent => {
                 let all = self.profiles().iter();
-                all.map(|p| line(self.agent_words(p))).collect()
+                all.map(|p| (p.name.clone(), self.agent_words(p))).collect()
             }
-            MenuOf::Folders => {
+            Chooses::Folder => {
                 let all = self.folders().iter();
-                all.map(|f| line(self.folder_words(f))).collect()
+                all.map(|f| (f.path.clone(), self.folder_words(f)))
+                    .collect()
             }
-            _ => Vec::new(),
         }
     }
 }
@@ -270,11 +280,11 @@ fn tag(os: u64) -> String {
     format!("agents-new:{os}")
 }
 
-/// The tag of the field that the menu OF stands under.
-pub(super) fn field_tag(os: u64, of: MenuOf) -> String {
+/// The tag of the field OF in window OS: its menu stands under it.
+pub(super) fn field_tag(os: u64, of: Chooses) -> String {
     match of {
-        MenuOf::Folders => format!("agents-new-folder:{os}"),
-        _ => format!("agents-new-agent:{os}"),
+        Chooses::Agent => format!("agents-new-agent:{os}"),
+        Chooses::Folder => format!("agents-new-folder:{os}"),
     }
 }
 
@@ -292,14 +302,7 @@ pub(super) fn form(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
     ui.column(move |ui| {
         let s = core.page;
         title(ui, "Agent", 0.0);
-        let agent = field_tag(os, MenuOf::Profiles);
-        chooser(
-            ui,
-            move |r| s.agent(r).0,
-            "Agent",
-            "agent.pick-agent",
-            &agent,
-        );
+        chooser(ui, move |r| s.agent(r).0, "Agent", os, Chooses::Agent);
         ui.switch(
             move |r| s.problem(r).0,
             |ui, problem| {
@@ -309,14 +312,7 @@ pub(super) fn form(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
             },
         );
         title(ui, "Folder", size::S2);
-        let folder = field_tag(os, MenuOf::Folders);
-        chooser(
-            ui,
-            move |r| s.folder(r).0,
-            "Folder",
-            "agent.pick-folder",
-            &folder,
-        );
+        chooser(ui, move |r| s.folder(r).0, "Folder", os, Chooses::Folder);
         ui.when(
             move |r| !s.hint(r).is_empty(),
             move |ui| {
@@ -394,15 +390,15 @@ fn title(ui: &mut Ui, words: &'static str, above: f32) {
     });
 }
 
-/// A field that shows what is chosen; a click opens the menu of COMMAND under it.
+/// The field WHICH of window OS, which shows what is chosen; a click opens its menu under it.
 fn chooser(
     ui: &mut Ui,
     of: impl Fn(&tafl::Rd) -> Option<Chosen> + 'static,
     name: &'static str,
-    command: &'static str,
-    tag: &str,
+    os: u64,
+    which: Chooses,
 ) {
-    let tag = tag.to_owned();
+    let tag = field_tag(os, which);
     ui.switch(of, move |ui, chosen| {
         let chosen = chosen.clone();
         let says = chosen.as_ref().map_or("", |c| c.words.as_str());
@@ -428,7 +424,7 @@ fn chooser(
                 .colour(T::Muted);
         })
         .width(Size::Fill(1.0))
-        .press(command, None)
+        .press(which.command(), None)
         .role(Role::Button)
         .label(&says)
         .tag(&tag);
@@ -758,18 +754,42 @@ impl App {
         self.team.starts.again = true;
     }
 
-    /// The row AT of the menu OF in window OS is the choice of its form from now on.
-    pub(super) fn pick_option(&mut self, os: u64, of: MenuOf, at: usize) {
-        let starts = &self.team.starts;
-        let agent = starts.profiles().get(at).map(|p| p.name.clone());
-        let folder = starts.folders().get(at).map(|f| f.path.clone());
+    /// What the field OF of the form of window OS can be; nothing while the form does not show.
+    pub(crate) fn start_options(&self, os: u64, of: Chooses) -> Vec<(String, Chosen)> {
+        if self.agents_side(os) == Some(Side::New) {
+            self.team.starts.options(of)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The menu of the field OF of window OS is to open under it.
+    pub(super) fn pick_start(&mut self, os: u64, of: Chooses) -> villa::Result<()> {
+        let docs = self.docs.docs();
+        let field = docs.tagged(os, &field_tag(os, of)).first().copied();
+        let some = !self.start_options(os, of).is_empty();
+        let Some(field) = field.filter(|_| some) else {
+            return Err(villa::Error::invalid(
+                "There is nothing to choose from yet.",
+            ));
+        };
+        self.docs.documents().set_focus(os, field);
+        self.queue_menu(os, crate::menus::Ask::Keys);
+        Ok(())
+    }
+
+    /// The field OF of window OS is the choice NAME from now on, and the message has the keys.
+    pub(crate) fn choose_start(&mut self, os: u64, of: Chooses, name: &str) -> Changed {
         if let Some(f) = self.team.starts.forms.get_mut(&os) {
-            match of {
-                MenuOf::Profiles => f.agent = agent.or(f.agent.take()),
-                _ => f.folder = folder.or(f.folder.take()),
-            }
+            let field = match of {
+                Chooses::Agent => &mut f.agent,
+                Chooses::Folder => &mut f.folder,
+            };
+            *field = Some(name.to_owned());
         }
         self.keys_to_start(os);
+        self.sync_agents();
+        self.all_dirty()
     }
 
     /// The letters of the agent that the form of window OS has.

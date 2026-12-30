@@ -50,6 +50,7 @@ bod::command! {
         ],
     },
     exposure: bod::Exposure::KeyOnly,
+    group: bod::Group::at(bod::Menu::Help, 1, 1).short("Why does this look so"),
     handler: |_cx, args| {
         match (args["x"].as_f64(), args["y"].as_f64()) {
             (Some(x), Some(y)) => Ok(json!({ "ui": "why", "x": x, "y": y })),

@@ -152,6 +152,7 @@ bod::command! {
     doc: "Fold every block of the document. It works on a read-only document.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::KeyOnly,
+    group: bod::Group::at(bod::Menu::View, 3, 1).short("Fold all"),
     handler: |_cx, _args| action(FoldAction::All),
 }
 
@@ -161,5 +162,6 @@ bod::command! {
     doc: "Unfold every block of the document. It works on a read-only document.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::KeyOnly,
+    group: bod::Group::at(bod::Menu::View, 3, 2).short("Unfold all"),
     handler: |_cx, _args| action(FoldAction::None),
 }

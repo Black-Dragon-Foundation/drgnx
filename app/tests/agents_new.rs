@@ -93,6 +93,9 @@ fn shelf(t: &mut Bench, ours: &[Value], theirs: &[Value]) {
     t.says(&first);
 }
 
+/// The last row of a menu.
+const ALL: &str = "All commands\u{2026}";
+
 /// Whether window 1 says WANT, or the text of its tab does.
 fn window_says(app: &mut App, want: &str) -> bool {
     app.window_text(1).contains(want) || format!("{:?}", app.window_rows(1)).contains(want)
@@ -356,6 +359,93 @@ fn delete_asks_and_says_the_number(b) {
     t
 }
 
+// Proves: the menu of an earlier conversation is about the one that was clicked, and not the selected one; only what drgnx
+// saved can be deleted; the release of the button never runs the red row, and under a question there is no menu.
+fn the_menu_of_an_earlier_conversation_is_about_the_clicked_one(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    t.says("No agent is running");
+    let all = [saved("s1", "the lease page", 2), saved("s2", "the store", 3)];
+    shelf(&mut t, &all, &[cli("c9", "which port")]);
+    t.says("which port");
+    t.turn();
+    t.secondary("which port");
+    assert_eq!(t.menu(), ["Open", "Go on", ALL]);
+    t.key(named(Named::Escape));
+    t.drag_to_row("the lease page", "Delete\u{2026}");
+    assert_eq!(t.menu(), ["Open", "Go on", "Delete\u{2026}", ALL]);
+    assert!(!says(&t.app, 1, "Delete this conversation?"), "the release ran the red row");
+    t.key(named(Named::Escape));
+    // the first one is selected again, and the menu is of the second one
+    t.secondary("the store");
+    t.choose("Delete\u{2026}");
+    t.turn();
+    assert!(says(&t.app, 1, "Delete this conversation?"));
+    t.secondary("the lease page");
+    assert_eq!(t.menu(), Vec::<String>::new());
+    t.stub.hold("agents/conversation/delete");
+    t.click(1, "Delete");
+    let sent = t.asked("agents/conversation/delete");
+    assert_eq!(sent["params"], json!({"sessions": ["s2"], "count": 1}));
+    t
+}
+
+// Proves: the keys open the menu of the selected earlier conversation and of the one that is read, and the button at the
+// top opens the menu of all of them.
+fn the_keys_open_the_menu_of_an_earlier_conversation(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    t.says("No agent is running");
+    shelf(&mut t, &[saved("s1", "the lease page", 2)], &[]);
+    t.turn();
+    // the search has the keys, and the arrows and the menu are for the list
+    for key in [named(Named::Menu), KeyEvent { shift: true, ..named(Named::F(10)) }] {
+        t.key(key);
+        t.turn();
+        assert_eq!(t.menu(), ["Open", "Go on", "Delete\u{2026}", ALL]);
+        t.key(named(Named::Escape));
+        t.turn();
+    }
+    t.more("agents-earlier-more:1");
+    assert_eq!(t.menu(), ["Delete all\u{2026}", ALL]);
+    t.key(named(Named::Escape));
+    t.click(1, "the lease page");
+    t.says("This conversation has ended.");
+    t.turn();
+    t.key(named(Named::Menu));
+    t.turn();
+    assert_eq!(t.menu(), ["Go on", "Delete\u{2026}", ALL]);
+    t.stub.answer("agents/resume", json!(true));
+    t.choose("Go on");
+    assert_eq!(t.asked("agents/resume")["params"], json!({"id": "s1"}));
+    t
+}
+
+// Proves: the choices of a field of the form are a menu under it, as wide as the field; the one that is clicked is in the
+// field then, and the message has the keys.
+fn the_choices_of_new_agent_are_a_menu_under_the_field(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    t.stub.answer("agents/profiles", profiles(&here, true));
+    t.says("No agent is running");
+    form(&mut t, 1);
+    t.click(1, "Claude");
+    t.turn();
+    assert_eq!(t.menu(), ["Claude", "Codex"]);
+    let under = t.app.menu_place(1).expect("the menu");
+    let field = place(&t.app, 1, "Claude");
+    assert!(under.y.0 > field.1 && under.w.0 > 300.0, "{under:?} under {field:?}");
+    t.choose("Codex");
+    t.turn();
+    assert!(says(&t.app, 1, "Codex") && !says(&t.app, 1, "Claude"));
+    t.press(1, "agent.pick-folder");
+    t.turn();
+    t.choose("trees/retry");
+    t.turn();
+    assert!(says(&t.app, 1, "trees/retry"));
+    typed(&mut t, 1, "go");
+    assert_eq!(first(&t), "go");
+    t
+}
+
 // Proves: an agent that may do all in the window reads nothing of the earlier conversations, and cannot run what opens or
 // deletes one.
 fn an_agent_cannot_open_or_delete_an_earlier_conversation(b) {
@@ -396,8 +486,8 @@ fn the_head_of_the_list_leads_to_both_and_esc_goes_back(b) {
     t.turn();
     t.key(named(Named::Escape));
     t.says("1 running");
-    t.press(1, "agent.panel-menu");
-    t.turn();
+    t.more("agents-more:1");
+    assert_eq!(t.menu(), ["Earlier conversations", ALL]);
     t.key(named(Named::Enter));
     t.says("No earlier conversation");
     typed(&mut t, 1, "port");

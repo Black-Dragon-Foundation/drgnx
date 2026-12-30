@@ -13,6 +13,7 @@ bod::command! {
     doc: "Forget the tabs and places of the projects that are not open, the closed tabs, and the last commands of the palette. What is open now stays, and no file changes. It asks first.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 5, 1),
     handler: |_cx, _args| Ok(json!({ "places": "forget" })),
 }
 
@@ -31,6 +32,7 @@ bod::command! {
     doc: "Open the tab of this window that was closed last, at the place where you were in it. Each use opens the one before. The last 20 are remembered, also after a restart.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 4, 2),
     handler: |_cx, _args| Ok(json!({ "tab": "open-closed" })),
 }
 

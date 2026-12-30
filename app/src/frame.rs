@@ -11,6 +11,7 @@ use crate::inbox::{self, Inbox, Post};
 use crate::index::{self, Index, Missing};
 use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
+use crate::menus::{Ask, Why};
 use crate::models;
 use crate::project::{Open, Project, Recent, Wanted};
 use crate::restore::Comes;
@@ -171,9 +172,9 @@ pub struct App {
     pub(crate) active_drag: Option<crate::drag::Active>,
     /// The last press on a file's text or on the title row in each window ([`crate::drag`]).
     pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
-    /// The branch that the status bar shows, and how many commits it is ahead and behind. Nothing tells the editor of it
-    /// yet (the hub reads it for no view); a made state does ([`App::made_branch`]).
-    pub(crate) branch: (String, u64, u64),
+    /// The branch that the status bar shows, or the commit with no branch, and how many commits it is ahead and behind. The
+    /// hub's answer for the project's own folder says it ([`App::explorer_told`]), again after each change of it.
+    pub(crate) branch: runstav::methods::explorer::Head,
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
@@ -296,6 +297,8 @@ pub struct App {
     pub(crate) past: crate::history::view::Pasts,
     /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
     pub(crate) team: crate::agents::Team,
+    /// The menu that is open: [`crate::menus`] writes it.
+    pub(crate) menus: crate::menus::Menus,
     /// The pages of the guide that tabs show (`app::guide`).
     pub(crate) guides: crate::guide::Guides,
     /// What other starts of the editor asked of this one (`app::single`).
@@ -493,7 +496,14 @@ impl App {
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
         let projects = crate::projects::Models::new(&mut engine);
-        crate::workbench::install_documents(docs.documents(), &welcome, &palette, &projects);
+        let menus = crate::menus::Menus::new(&mut engine);
+        crate::workbench::install_documents(
+            docs.documents(),
+            &welcome,
+            &palette,
+            &projects,
+            &menus,
+        );
         #[cfg(test)]
         crate::order::reached(crate::order::Point::LinkRead, b);
         let _hub_watch = link.as_ref().zip(states).map(|(l, mut rx)| {
@@ -597,6 +607,7 @@ impl App {
             forgets: Default::default(),
             past: Default::default(),
             team: Default::default(),
+            menus,
             guides: Default::default(),
             calls: Default::default(),
             restore: Default::default(),
@@ -870,6 +881,12 @@ impl App {
     /// How many saves are on the pool, their receipts not landed.
     pub fn saves_pending(&mut self) -> usize {
         self.docs.documents().saves_pending()
+    }
+
+    /// Wait for the saves on the pool. The messages that say so are not taken: for a test.
+    #[doc(hidden)]
+    pub fn settle_saves(&mut self) {
+        self.docs.documents().settle_saves(&self.notices);
     }
 
     /// The state of the text DOC, for a test.
@@ -1214,6 +1231,7 @@ impl App {
     /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one. Nothing asks the user: text
     /// that is not saved is kept, and another window says so.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        self.close_menu_of(id, Why::Window);
         // before its tabs go
         self.place_closes(id);
         let unsaved = self.unsaved_only_in(id);
@@ -1230,9 +1248,7 @@ impl App {
         self.end_view_drag(id);
         self.presses.remove(&id);
         self.pointer = self.pointer.filter(|(os, _)| *os != id);
-        if self.palette.at == Some(id) {
-            self.palette.at = None;
-        }
+        self.palette.window_gone(id);
         if self.projects.at == Some(id) {
             self.projects.at = None;
         }
@@ -1333,6 +1349,15 @@ impl App {
             ShellEvent::Button(p) => {
                 let at = self.window_pos(ev.window, p.at());
                 self.pointer = Some((ev.window, at));
+                // a menu lies over all of the window
+                let menu = match (p.button, p.state) {
+                    (BTN_LEFT, NHSHELL_BUTTON_PRESSED) => self.menu_pressed(ev.window, at),
+                    (BTN_LEFT, NHSHELL_BUTTON_RELEASED) => self.menu_released(ev.window, at),
+                    _ => None,
+                };
+                if let Some(got) = menu {
+                    return Ok(if got == Changed::Nothing { scaled } else { got });
+                }
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
                     // a press ends what the status bar said of the last key
                     let scaled = if self.hush(ev.window) {
@@ -1376,10 +1401,19 @@ impl App {
                 }
                 if p.button == BTN_RIGHT && p.state == NHSHELL_BUTTON_PRESSED {
                     if let Some(got) = self.frame_menu(ev.window, at) {
+                        self.close_menu(Why::Replaced);
                         return Ok(got);
                     }
+                    // while a command waits for a file, a click only answers it
+                    if self.docs.docs().picking().is_none() {
+                        self.menu_wanted(ev.window, at);
+                    }
+                    return Ok(scaled);
+                }
+                if p.button == BTN_RIGHT && p.state == NHSHELL_BUTTON_RELEASED {
                     let at = self.lp_at(ev.window, at);
-                    return Ok(self.agents_secondary(ev.window, at).unwrap_or(scaled));
+                    self.queue_menu(ev.window, Ask::Up(at));
+                    return Ok(scaled);
                 }
                 false
             }
@@ -1398,6 +1432,10 @@ impl App {
                     self.queue_key_of(ev.window, key, k.repeat != 0);
                 }
                 return Ok(scaled);
+            }
+            // another window, or another program, has the keys
+            ShellEvent::Focus(f) if f.r#in == 0 => {
+                self.close_menu_of(ev.window, Why::Window).redraws()
             }
             // an input method's text waits for the turn as a key does: the turn reads it from the shell
             ShellEvent::Preedit(t) => {
@@ -1484,6 +1522,7 @@ impl App {
         if let Some(size) = resized {
             // the workbench's window is the size of the OS window: its docks fold and unfold by the one rule
             self.resize_workbench(ev.window, size);
+            self.close_menu_of(ev.window, Why::Window);
         }
         Ok(if redraw || scaled.redraws() {
             Changed::Redraw(Marked(()))

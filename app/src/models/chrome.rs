@@ -37,6 +37,8 @@ tafl::model! {
         /// The branch that the project is on (empty: none is known), and how many commits it is ahead of and behind the
         /// one it follows.
         pub branch: String,
+        /// The start of the commit that is checked out with no branch (else empty).
+        pub commit: String,
         pub ahead: u64,
         pub behind: u64,
         pub errors: u64,
@@ -309,6 +311,12 @@ impl Chrome {
     pub fn group_of(&self, strip: Obj<Strip>) -> Option<u64> {
         let mut all = self.strips.held.iter();
         all.find(|(_, c)| c.obj() == strip).map(|(g, _)| *g)
+    }
+
+    /// The group that the breadcrumb CRUMBS stands in.
+    pub fn group_of_crumbs(&self, crumbs: Obj<Crumbs>) -> Option<u64> {
+        let mut all = self.crumbs.held.iter();
+        all.find(|(_, c)| c.obj() == crumbs).map(|(g, _)| *g)
     }
 
     /// The one writer: window OS's parts hold WHAT. True when any of them changed.

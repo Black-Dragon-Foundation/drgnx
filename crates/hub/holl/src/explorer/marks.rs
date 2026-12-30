@@ -1,6 +1,7 @@
-//! Git marks of a listing: a repository's status as a mark per changed path, and each entry's mark from it.
+//! Git marks of a listing: a repository's status as its branch and a mark per changed path, and each entry's mark from
+//! it.
 
-use runstav::methods::explorer::{ListEntry, Mark};
+use runstav::methods::explorer::{Head, ListEntry, Mark};
 use runstav::path_text;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
@@ -11,8 +12,15 @@ use std::time::Duration;
 /// More ignored paths than this are all left out (a `node_modules` tree is not a mark each).
 const IGNORED_LIMIT: usize = 20_000;
 
-/// A repository's status: each changed path (relative to the repository, no trailing slash) with its mark.
-pub(crate) type Status = BTreeMap<String, Mark>;
+/// A repository's status.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Status {
+    /// The branch it is on, and how far that is from the one it follows. The commit only with no branch: on a branch, a
+    /// commit that changes no mark and no count changes nothing that an editor shows.
+    pub head: Head,
+    /// Each changed path (relative to the repository, no trailing slash) with its mark.
+    pub marks: BTreeMap<String, Mark>,
+}
 
 fn xy(xy: &str) -> Mark {
     let (x, y) = (
@@ -39,10 +47,30 @@ fn after_fields(entry: &str, n: usize) -> Option<&str> {
     Some(rest)
 }
 
-/// Read `git status --porcelain=v2 -z --ignored=matching` OUTPUT. A path keeps its bytes, as the listing's names do
+/// How much of a commit's name is shown.
+const SHA: usize = 7;
+
+/// HEAD has what the RECORD `# branch.…` says; git says the commit before the branch. A checkout of a commit has no branch,
+/// and a branch that follows none has no record of the counts.
+fn branch(head: &mut Head, record: &str) {
+    if let Some(commit) = record.strip_prefix("# branch.oid ") {
+        head.commit = commit.get(..SHA).map(str::to_owned);
+    } else if let Some(name) = record.strip_prefix("# branch.head ") {
+        if name != "(detached)" {
+            (head.branch, head.commit) = (Some(name.to_owned()), None);
+        }
+    } else if let Some(counts) = record.strip_prefix("# branch.ab +") {
+        let counts = counts.split_once(" -");
+        let read = |n: &str| n.parse().unwrap_or(0);
+        (head.ahead, head.behind) = counts.map_or((0, 0), |(a, b)| (read(a), read(b)));
+    }
+}
+
+/// Read `git status --porcelain=v2 --branch -z --ignored=matching` OUTPUT. A path keeps its bytes, as the listing's names do
 /// ([`path_text`]).
 pub(crate) fn parse(output: &[u8]) -> Status {
-    let mut st = Status::new();
+    let mut st = BTreeMap::new();
+    let mut head = Head::default();
     let mut ignored: Vec<String> = Vec::new();
     let mut skip = false;
     for record in output.split(|b| *b == 0).filter(|e| !e.is_empty()) {
@@ -74,6 +102,7 @@ pub(crate) fn parse(output: &[u8]) -> Status {
             Some(b'?') => {
                 st.insert(e[2..].trim_end_matches('/').to_owned(), Mark::Untracked);
             }
+            Some(b'#') => branch(&mut head, &String::from_utf8_lossy(record)),
             Some(b'!') => ignored.push(e[2..].trim_end_matches('/').to_owned()),
             _ => {}
         }
@@ -81,7 +110,7 @@ pub(crate) fn parse(output: &[u8]) -> Status {
     if ignored.len() <= IGNORED_LIMIT {
         st.extend(ignored.into_iter().map(|p| (p, Mark::Ignored)));
     }
-    st
+    Status { head, marks: st }
 }
 
 /// ROOT's git status, read now on the caller's thread with the trusted, read-only git (it writes no index, runs no
@@ -94,6 +123,7 @@ pub(crate) fn read(b: &saman::Blocking, root: &Path) -> villa::Result<Status> {
         &[
             "status",
             "--porcelain=v2",
+            "--branch",
             "-z",
             "--ignored=matching",
             "--untracked-files=normal",
@@ -108,7 +138,7 @@ pub(crate) fn read(b: &saman::Blocking, root: &Path) -> villa::Result<Status> {
 /// Each folder of SHOWN → the strongest mark inside it that is not ignored, `Added` for one holding untracked files.
 fn rollup(status: &Status, shown: &BTreeSet<String>) -> BTreeMap<String, Mark> {
     let mut out: BTreeMap<String, Mark> = BTreeMap::new();
-    for (path, mark) in status {
+    for (path, mark) in &status.marks {
         let mark = match mark {
             Mark::Ignored => continue,
             Mark::Untracked => Mark::Added,
@@ -163,7 +193,7 @@ pub(crate) fn mark(
         .match_indices('/')
         .map(|(i, _)| &rel[..i])
         .chain((!rel.is_empty()).then_some(rel.as_str()))
-        .find_map(|p| match status.get(p) {
+        .find_map(|p| match status.marks.get(p) {
             Some(m @ (Mark::Ignored | Mark::Untracked)) => Some(*m),
             _ => None,
         });
@@ -174,11 +204,12 @@ pub(crate) fn mark(
         }
         let own = if e.folder {
             status
+                .marks
                 .get(&path)
                 .filter(|m| matches!(m, Mark::Ignored | Mark::Untracked))
                 .or_else(|| folders.get(&path))
         } else {
-            status.get(&path)
+            status.marks.get(&path)
         };
         e.git = inherited.or(own.copied());
     }

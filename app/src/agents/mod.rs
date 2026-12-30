@@ -20,6 +20,7 @@ mod drafts;
 mod earlier;
 mod feed;
 pub(crate) mod list;
+mod pointed;
 mod rows;
 mod select;
 mod start;
@@ -51,6 +52,7 @@ use feed::{Ask, Feed, Taken};
 pub(crate) use act::Press;
 pub(crate) use chat::{Made, MadeInside, follow as follow_talks};
 pub(crate) use rows::made;
+pub(crate) use start::Chooses;
 
 /// A question of an agent: its session, and the id of the request as the hub wrote it (JSON).
 pub(crate) type AskKey = (String, String);

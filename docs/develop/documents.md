@@ -87,7 +87,9 @@ call `View::rebase` after each batch of edits so no anchor gets older than the w
   deny list or git keeps out, or whose name is one of a secret. Only the hub knows that, so the editor asks it
   (`files/private`, `app/src/private.rs`) at each save, at each new connection, when a text is the file's again with no
   save, when a file closes, and for the journals that a start finds. The word is used once and never kept, because the lists
-  change. With no hub or no answer nothing is removed, and the file is asked for again at the next of these. Neither the
+  change. The word that a file is a normal one counts only for the text that it was asked for: a later save can be on the disk
+  before the editor's thread hears of it, and then the file is asked for again. The word that it is private counts at once, also
+  for a journal that has kept its text as the one of a normal file. With no hub or no answer nothing is removed, and the file is asked for again at the next of these. Neither the
   save nor a key waits for the answer. For a normal file the editor also asks how far the hub has read the journals
   (`streams/journal`), and drops what the hub has.
 - **The hub's reader moves past a segment only at its `End`.** At a rotation the writer queues `End` and then makes the next

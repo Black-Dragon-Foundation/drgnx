@@ -11,6 +11,7 @@ use super::WINDOW;
 use super::agents::{NOW, show, works};
 use super::made::ROOT;
 use crate::frame::App;
+use crate::menus::Ask;
 
 fn wrong(e: serde_json::Error) -> villa::Error {
     villa::Error::internal("The scene's answer is not one.").with_source(e)
@@ -162,7 +163,7 @@ pub(super) fn draw(
     if scene == "panelmenu" {
         app.agents_command(WINDOW, "agent.focus", None)?;
         show(b, app, theme)?;
-        app.agents_command(WINDOW, "agent.panel-menu", None)?;
+        app.agents_more(b, WINDOW);
     } else if scene.starts_with("new") {
         app.agents_command(WINDOW, "agent.new", None)?;
         app.hold_made_profiles(profiles(scene)?);
@@ -175,6 +176,7 @@ pub(super) fn draw(
         show(b, app, theme)?;
         if scene == "newpick" {
             app.agents_command(WINDOW, "agent.pick-agent", None)?;
+            app.run_menu(b, WINDOW, Ask::Keys);
         }
     } else {
         app.agents_command(WINDOW, "agent.earlier", None)?;
@@ -189,7 +191,11 @@ pub(super) fn draw(
         show(b, app, theme)?;
         match scene {
             "earliermenu" => {
-                app.agents_command(WINDOW, "agent.menu", None)?;
+                app.docs
+                    .documents()
+                    .want_list(WINDOW, &format!("agents-earlier:{WINDOW}"));
+                show(b, app, theme)?;
+                app.run_menu(b, WINDOW, Ask::Keys);
             }
             "earlierone" => {
                 app.agents_command(WINDOW, "agent.delete-conversation", None)?;

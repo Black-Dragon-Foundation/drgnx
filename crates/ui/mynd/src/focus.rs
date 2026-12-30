@@ -52,10 +52,7 @@ impl Documents {
     }
 
     /// The command of the innermost button or `press` among BLOCKS (innermost first), with its object.
-    pub(crate) fn press_of(
-        &self,
-        blocks: &[BlockId],
-    ) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
+    pub fn press_of(&self, blocks: &[BlockId]) -> Option<(bod::CommandId, Option<tafl::AnyObj>)> {
         blocks.iter().find_map(|x| {
             let n = self.tree.get(*x)?;
             match &n.kind {
@@ -169,12 +166,20 @@ impl Documents {
         }
     }
 
-    /// [`Documents::refocus`] for the focus that the overlay over window WINDOW holds back: it comes back to what the
-    /// new arm has for it when the overlay closes.
-    pub(crate) fn refocus_back(&mut self, window: u64, b: BlockId, same: &Same, given: bool) {
+    /// [`Documents::refocus`] for the focus that the overlay DEPTH over window WINDOW holds back: it comes back to what
+    /// the new arm has for it when the overlay closes.
+    pub(crate) fn refocus_back(
+        &mut self,
+        window: u64,
+        depth: usize,
+        b: BlockId,
+        same: &Same,
+        given: bool,
+    ) {
         let next = self.again(b, same, given);
         let tree = &self.tree;
-        if let Some(o) = self.inp.overlay.get_mut(&window)
+        let over = self.inp.overlay.get_mut(&window);
+        if let Some(o) = over.and_then(|all| all.get_mut(depth))
             && o.back.is_some_and(|f| tree.get(f.block).is_none())
             && next.is_some()
         {
@@ -296,28 +301,43 @@ impl Documents {
         self.inp.wanted.remove(&window);
     }
 
-    /// Instance I is the overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes comes
-    /// back when it closes ([`Documents::close`]).
+    /// Instance I is the topmost overlay over window WINDOW: the pointer and Tab stay inside it, and the focus it takes
+    /// comes back when it closes ([`Documents::close`]). One that is open already stays open under it.
     pub fn open_overlay(&mut self, window: u64, i: InstanceId) {
         // a focus that is nowhere comes back as that too: no `autofocus` takes it after the overlay
         let back = self.inp.focus.remove(&window);
         self.inp.hover.remove(&window);
-        self.inp
-            .overlay
-            .insert(window, Overlay { instance: i, back });
+        let over = self.inp.overlay.entry(window).or_default();
+        over.push(Overlay { instance: i, back });
     }
 
-    /// Instance I closes: when it was an overlay, the focus it took comes back.
+    /// The topmost overlay over window WINDOW.
+    pub(crate) fn top_overlay(&self, window: u64) -> Option<InstanceId> {
+        Some(self.inp.overlay.get(&window)?.last()?.instance)
+    }
+
+    /// Whether an overlay is open over window WINDOW.
+    pub(crate) fn has_overlay(&self, window: u64) -> bool {
+        self.top_overlay(window).is_some()
+    }
+
+    /// Instance I closes: when it was an overlay, the focus it took comes back. The one over it, when there is one, keeps
+    /// the keys and gives that focus back at its own end.
     pub(crate) fn end_overlay(&mut self, i: InstanceId) {
-        let Some(window) = self
-            .inp
-            .overlay
-            .iter()
-            .find_map(|(w, o)| (o.instance == i).then_some(*w))
-        else {
-            return;
-        };
-        let Some(o) = self.inp.overlay.remove(&window) else {
+        let mut all = self.inp.overlay.iter_mut();
+        let found = all.find_map(|(w, over)| {
+            let at = over.iter().position(|o| o.instance == i)?;
+            let o = over.remove(at);
+            match over.get_mut(at) {
+                Some(above) => {
+                    above.back = o.back;
+                    None
+                }
+                None => Some((*w, o)),
+            }
+        });
+        self.inp.overlay.retain(|_, over| !over.is_empty());
+        let Some((window, o)) = found else {
             return;
         };
         match o
@@ -329,12 +349,10 @@ impl Documents {
         };
     }
 
-    /// Whether instance I is one the window WINDOW's pointer and Tab reach: any, or the overlay only.
+    /// Whether instance I is one the window WINDOW's pointer and Tab reach: any, or the topmost overlay only.
     pub(crate) fn reaches(&self, window: u64, i: usize) -> bool {
-        self.inp
-            .overlay
-            .get(&window)
-            .is_none_or(|o| o.instance.0 as usize == i)
+        self.top_overlay(window)
+            .is_none_or(|top| top.0 as usize == i)
     }
 
     /// Whether the keys of window WINDOW can go to block B ([`Documents::reaches`]).

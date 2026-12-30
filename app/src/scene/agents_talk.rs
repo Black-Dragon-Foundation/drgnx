@@ -334,7 +334,7 @@ pub(super) fn draw(
             app.open_made_step(WINDOW, 11)?;
         }
         "talkmenu" => {
-            app.agents_command(WINDOW, "agent.menu", None)?;
+            app.agents_more(b, WINDOW);
         }
         _ => {}
     }

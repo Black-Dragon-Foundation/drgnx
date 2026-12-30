@@ -246,6 +246,7 @@ bod::command! {
     doc: "Stop filling the open project's index with vectors until it is resumed. The text search stays current.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Help, 2, 1),
     handler: |_cx, _args| action("pause"),
 }
 
@@ -255,6 +256,7 @@ bod::command! {
     doc: "Let the open project's index fill with vectors again.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Help, 2, 2),
     handler: |_cx, _args| action("resume"),
 }
 

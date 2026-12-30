@@ -1,7 +1,7 @@
 //! The palette and quick open (`drgnx::palette`): one overlay document, in the commands' mode (`ctrl+shift+p`, `f1`) and in
-//! the files' mode (`ctrl+p`). With nothing typed the commands are the recent ones first (what ran since the editor
-//! started), then by name; a query filters natively (`ui.match`); Enter runs the selected row; a command that asks for a
-//! file lights the files; Esc closes.
+//! the files' mode (`ctrl+p`). With nothing typed the commands are in their groups, and the ones that ran last are on the
+//! page "Here"; a query filters them; Enter runs the marked row; a command that asks for a file lights the files; Esc
+//! closes. The groups and the order of what is typed are in `card.rs`.
 //! test-pattern: the `App` is made on a hub that is not there (as in `start.rs`); a frame is `App::scene_frame`, and a
 //! key is `App::key`, the step's own function. Files come from `App::palette_set_files` (the Explorer's listing needs the
 //! hub), the commands from the registry or `App::palette_set_commands`.
@@ -71,7 +71,7 @@ fn a_new_palette_and_a_new_query_start_at_the_first_row(b) {
     let rows = |app: &mut App| {
         app.palette_set_commands(
             [("window.maximise", "Row aa"), ("window.minimise", "Row ab"), ("window.close", "Row ac")]
-                .map(|(id, title)| (id.to_owned(), title.to_owned(), String::new()))
+                .map(|(id, title)| (id.to_owned(), title.to_owned()))
                 .to_vec(),
         );
         crate::common::draw(app, b, W);
@@ -97,7 +97,7 @@ fn a_new_palette_and_a_new_query_start_at_the_first_row(b) {
     (app, rt)
 }
 
-fn typing_in_the_palette_looks_at_each_row_once_and_copies_none(b) {
+fn typing_in_the_palette_looks_at_each_row_once(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
@@ -106,11 +106,13 @@ fn typing_in_the_palette_looks_at_each_row_once_and_copies_none(b) {
     app.palette_set_files(files.clone());
     let at = app.palette_work();
     app.palette_set_files(files);
-    assert!(app.palette_work() - at <= 500, "each row is looked up once: {}", app.palette_work() - at);
+    assert!(app.palette_work() - at <= 1_000, "each row is made and written once: {}", app.palette_work() - at);
     crate::common::draw(&mut app, b, W);
     let at = app.palette_work();
     type_keys(&mut app, b, W, "f00");
-    assert_eq!(app.palette_work() - at, 0, "a key copies no rows");
+    // for each of the three keys: the files, the commands, and the rows that show (fewer than there are to look at)
+    let once = 2 * (500 + app.palette_rows().len() as u64);
+    assert!(app.palette_work() - at <= 3 * once, "{} for {once} a key", app.palette_work() - at);
     (app, rt)
 }
 
@@ -147,7 +149,7 @@ fn the_wheel_scrolls_the_palettes_list_with_pixels_and_with_steps(b) {
         key(&mut app, b, W, named(Named::F(1)));
         app.palette_set_commands(
             (0..60)
-                .map(|i| (format!("x.{i}"), format!("Row {i:02}"), String::new()))
+                .map(|i| (format!("x.{i}"), format!("Row {i:02}")))
                 .collect(),
         );
         crate::common::draw(&mut app, b, W);
@@ -167,7 +169,7 @@ fn the_wheel_scrolls_the_palettes_list_with_pixels_and_with_steps(b) {
     (app, rt)
 }
 
-fn with_nothing_typed_recent_first_then_by_name(b) {
+fn the_commands_are_by_name_and_the_last_ones_that_ran_are_on_the_page_here(b) {
     let rt = saman::Executor::new(1).unwrap();
     let dir = tempfile::tempdir().unwrap();
     let mut app = app_in(b, &rt, dir.path());
@@ -190,15 +192,14 @@ fn with_nothing_typed_recent_first_then_by_name(b) {
     type_keys(&mut app, b, W, &title.to_lowercase());
     key(&mut app, b, W, named(Named::Enter));
     assert_eq!(app.palette_mode(W), None, "the palette stays open after a command ran");
-    // the next time it is the first row, and the rest keep their order by name
+    // the next time it is the first row of the page that shows; the list of all keeps its order
     key(&mut app, b, W, ctrl_shift('p'));
     crate::common::draw(&mut app, b, W);
-    let rows = app.palette_rows();
-    assert_eq!(rows[0].0, id);
-    let rest: Vec<String> = rows[1..].iter().map(|r| r.1.clone()).collect();
-    let mut sorted = rest.clone();
-    sorted.sort_by_key(|t| t.to_lowercase());
-    assert_eq!(rest, sorted);
+    assert_eq!(app.palette_heads(), [("Used last".to_owned(), String::new())]);
+    let registry = bod::Registry::linked().unwrap();
+    let short = registry.get(&id).unwrap().short_title();
+    assert_eq!(app.palette_lines()[0].0, short);
+    assert_eq!(titles(&mut app), sorted);
     (app, rt)
 }
 
@@ -264,7 +265,7 @@ fn the_palette_filters_10k_commands_natively(b) {
     key(&mut app, b, W, ctrl_shift('p'));
     app.palette_set_commands(
         (0..10_000)
-            .map(|i| (format!("test.cmd-{i}"), format!("Command {i:05}"), String::new()))
+            .map(|i| (format!("test.cmd-{i}"), format!("Command {i:05}")))
             .collect(),
     );
     crate::common::draw(&mut app, b, W);
@@ -307,8 +308,8 @@ fn an_input_methods_text_comes_into_the_palettes_field(b) {
     let mut app = app_in(b, &rt, dir.path());
     key(&mut app, b, W, ctrl_shift('p'));
     app.palette_set_commands(vec![
-        ("test.alpha".into(), "Alpha".into(), String::new()),
-        ("test.beta".into(), "Beta".into(), String::new()),
+        ("test.alpha".into(), "Alpha".into()),
+        ("test.beta".into(), "Beta".into()),
     ]);
     crate::common::draw(&mut app, b, W);
     crate::common::turn(&mut app, b, W);
@@ -474,7 +475,9 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
             app.project().map(|p| p.root().to_path_buf()),
         )
     };
+    let registry = bod::Registry::linked().unwrap();
     let mut nothing = Vec::new();
+    let mut grey = 0;
     for (id, title) in rows {
         // closing the only window ends the editor: it has a test of its own
         // a window on no display has no zoom (`tests/displays.rs` proves the zoom)
@@ -484,6 +487,14 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
         }
         key(&mut app, b, W, named(Named::F(1)));
         type_keys(&mut app, b, W, &title.to_lowercase());
+        // a grey row says why it cannot run, and does nothing (with no project, all of a file's)
+        let short = registry.get(&id).unwrap().short_title();
+        let mut lines = app.palette_lines().into_iter();
+        if lines.any(|(words, runs, _)| !runs && (words == title || words == short)) {
+            grey += 1;
+            key(&mut app, b, W, named(Named::Escape));
+            continue;
+        }
         crate::common::acts();
         while crate::common::chooser().is_some() {}
         app.palette_close(W);
@@ -525,14 +536,15 @@ fn every_command_of_the_palette_is_one_the_editor_runs(b) {
         seen(&mut app) == before
     });
     assert!(nothing.is_empty(), "these commands did nothing: {nothing:?}");
+    assert!(grey > 10, "the commands of a file are grey with none: {grey}");
     (app, rt)
 }
 
 // Proves: each command that the editor registers for a user is one that the app's one door of commands runs. The
-// list names those that only a click on their object runs and the folds that no view has; a command that is neither
+// list names those that only a click on their object runs; a command that is neither
 // handled nor listed fails here, and so does a listed one that is handled now.
 fn every_registered_command_is_one_the_app_handles(b) {
-    const NOT_BY_NAME: [&str; 18] = [
+    const NOT_BY_NAME: [&str; 16] = [
         "file.copy-path",
         "file.find-moved",
         "file.move",
@@ -542,9 +554,7 @@ fn every_registered_command_is_one_the_app_handles(b) {
         "file.reveal",
         "file.show-all",
         "file.stop-wait",
-        "fold.all",
-        "fold.none",
-        "fold.toggle",
+        "menu.choose",
         "notices.act",
         "notices.dismiss",
         "places.open-all",
@@ -661,7 +671,7 @@ fn a_title_that_starts_with_what_is_typed_ranks_first(b) {
     app.palette_set_commands(
         [("t.a", "Close the dock"), ("t.b", "Dock to the left")]
             .into_iter()
-            .map(|(id, t)| (id.to_owned(), t.to_owned(), String::new()))
+            .map(|(id, t)| (id.to_owned(), t.to_owned()))
             .collect(),
     );
     type_keys(&mut app, b, W, "dock");

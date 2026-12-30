@@ -81,8 +81,8 @@ impl App {
         count: u32,
         extend: bool,
     ) -> Option<String> {
-        // a menu or a question lies over the panel: the click is about that
-        if self.agents_covered(os) {
+        // a question lies over the panel: the click is about that
+        if self.agents_ask_over(os) {
             return None;
         }
         let docs = self.docs.documents();

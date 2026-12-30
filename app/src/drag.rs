@@ -131,6 +131,17 @@ impl App {
         Over { group, tab, zone }
     }
 
+    /// Where the tiles of window OS are.
+    pub(crate) fn tile_rects(&mut self, os: u64) -> Vec<(GroupId, smidja::Rect)> {
+        let mut tiles = Vec::new();
+        for card in &self.card_rects(os).cards {
+            if let CardId::Group(g) = card.key {
+                tiles.push((g, card.rect));
+            }
+        }
+        tiles
+    }
+
     /// Where the cards of window OS are, in device px, as they are painted: a dock's card says which region it is (its
     /// tag).
     fn card_rects(&mut self, os: u64) -> Cards {
@@ -324,6 +335,10 @@ impl App {
         self.hover = self.hover_site(os, at);
         // the row or button under the pointer gets the hover surface
         let (x, y) = self.lp_at(os, at);
+        // a menu lies over all of the window
+        if let Some(got) = self.menu_moved(os, (x, y)) {
+            return got;
+        }
         let hovered = if self.docs.documents().hover(os, Some((x, y))) {
             self.dirty(os)
         } else {

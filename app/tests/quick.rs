@@ -200,7 +200,10 @@ fn a_full_answer_says_that_there_are_more_files(b) {
     let first = asked(&rt, &mut stub);
     let many: Vec<String> = (0..200).map(|i| format!("f{i:03}.rs")).collect();
     answer(b, &rt, &stub, &mut app, &first, &many);
-    assert!(app.palette_text(1).contains("first 200"), "{}", app.palette_text(1));
+    // it is the last row, below what the card has room for
+    let lines = app.palette_lines();
+    let said = &lines.last().expect("a row").0;
+    assert!(said.contains("first 200"), "{said}");
     (stub, app, rt)
 }
 
@@ -283,6 +286,59 @@ fn an_error_is_not_kept_over_a_lost_link(b) {
     lose_the_link(b, &rt, &stub, &mut app);
     let again = asked(&rt, &mut stub);
     assert_eq!(again["params"]["query"], json!(""));
+    (stub, app, rt)
+}
+
+// Proves: when Save cannot run, Enter on its letters waits for the files and opens the first one, never one of an older
+// text.
+fn with_nothing_to_save_its_letters_wait_for_the_files(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, _root) = open(b, &rt, dir.path());
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["held.rs"]));
+    type_keys(&mut app, b, 1, "sav");
+    let second = asked(&rt, &mut stub);
+    key(&mut app, b, 1, named(Named::Enter));
+    assert!(!opened(&mut app, "held.rs"), "{}", app.window_text(1));
+    answer(b, &rt, &stub, &mut app, &second, &names(&["s.rs"]));
+    let third = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &third, &names(&["save.rs"]));
+    assert!(opened(&mut app, "save.rs"), "{}", app.window_text(1));
+    (stub, app, rt)
+}
+
+// Proves: the row that the user marked keeps its mark when the files of the typed text come, wherever it stands then.
+fn a_late_answer_does_not_change_the_marked_row(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut stub, mut app, root) = open(b, &rt, dir.path());
+    // a file shows, so there is something to save
+    let shown = root.join("shown.rs");
+    eitri::fs::write(b, &shown, "one\n").unwrap();
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&["shown.rs"]));
+    key(&mut app, b, 1, named(Named::Enter));
+    crate::pane::read_done(b, &rt, &mut app, &shown);
+    common::press(&mut app, b, 1, "palette.quick-open", None);
+    // no file of the empty text: such a row goes with the answer, and a mark on it cannot stay
+    let first = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &first, &names(&[]));
+    type_keys(&mut app, b, 1, "sav");
+    let second = asked(&rt, &mut stub);
+    answer(b, &rt, &stub, &mut app, &second, &names(&[]));
+    let third = asked(&rt, &mut stub);
+    let marked = |app: &App| {
+        let rows = app.palette_lines().into_iter();
+        rows.filter(|r| r.2).map(|r| r.0).next()
+    };
+    assert_eq!(marked(&app).as_deref(), Some("Save"));
+    key(&mut app, b, 1, named(Named::Down));
+    let before = marked(&app).expect("a row has the mark");
+    assert_ne!(before, "Save");
+    answer(b, &rt, &stub, &mut app, &third, &names(&["save.rs", "saved.rs"]));
+    assert!(app.palette_text(1).contains("saved.rs"), "{}", app.palette_text(1));
+    assert_eq!(marked(&app), Some(before));
     (stub, app, rt)
 }
 
@@ -382,7 +438,7 @@ fn quick_open_over_the_command_palette_starts_with_an_empty_field(b) {
     type_keys(&mut app, b, 1, "h");
     let third = asked(&rt, &mut stub);
     assert_eq!(third["params"]["query"], json!("h"), "{}", app.palette_text(1));
-    assert!(!app.palette_text(1).contains("open"), "{}", app.palette_text(1));
+    assert!(!app.palette_text(1).contains("openh"), "{}", app.palette_text(1));
     (stub, app, rt)
 }
 
@@ -408,6 +464,8 @@ fn a_waiting_enter_opens_the_row_the_user_moved_to(b) {
     answer(b, &rt, &stub, &mut app, &first, &names(&["a.rs", "b.rs"]));
     type_keys(&mut app, b, 1, "x");
     let second = asked(&rt, &mut stub);
+    // no row has the mark while the files are on their way: the first Down marks the first one
+    key(&mut app, b, 1, named(Named::Down));
     key(&mut app, b, 1, named(Named::Down));
     key(&mut app, b, 1, named(Named::Enter));
     answer(b, &rt, &stub, &mut app, &second, &names(&["c.rs", "b.rs"]));

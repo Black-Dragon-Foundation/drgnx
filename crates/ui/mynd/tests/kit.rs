@@ -595,6 +595,48 @@ fn a_modal_card_has_the_modal_ring_and_its_head_field_none() {
     }
 }
 
+// Proves: the caret of an empty field in the head of a card does not touch the first letter of its hint.
+#[test]
+fn the_hint_of_a_head_field_has_room_for_the_caret() {
+    let (prims, _, t) = drawn(|ui| {
+        let q = ui.state("q", String::new());
+        ui.input(q).head().hint("Filter").autofocus();
+    });
+    let ink = t.colour(Token::Fg).to_argb();
+    let caret = prims.iter().find_map(|p| match p {
+        Prim::Quad { rect, fill, .. } if rect.w == 1 && *fill == ink => Some(rect.x),
+        _ => None,
+    });
+    let hint = prims.iter().find_map(|p| match p {
+        Prim::Text { run, .. } => Some(run.x),
+        _ => None,
+    });
+    let room = hint.expect("the hint") - caret.expect("the caret");
+    assert!((6..=10).contains(&room), "{room}");
+}
+
+// Proves: the mark at the left of a block is 2 px wide and as high as the block, in its own colour.
+#[test]
+fn a_mark_at_the_left_is_two_px_wide() {
+    let (prims, _, t) = drawn(|ui| {
+        ui.row(|ui| {
+            ui.label("File");
+        })
+        .width(Lp(100.0))
+        .height(Lp(26.0))
+        .mark_left(Token::Accent);
+    });
+    let accent = t.colour(Token::Accent).to_argb();
+    let at = prims
+        .iter()
+        .position(|p| matches!(p, Prim::Ring { argb, width: 2, .. } if *argb == accent));
+    let at = at.expect("the mark");
+    let Prim::Clip { rect, .. } = &prims[at - 1] else {
+        panic!("the mark is a whole ring: {prims:?}");
+    };
+    assert_eq!((rect.w, rect.h), (2, 26));
+}
+
 // Proves: a text that is cut in the middle keeps its first and its last letters, and is whole where it fits.
 #[test]
 fn a_text_cut_in_the_middle_keeps_its_end() {
@@ -1332,6 +1374,61 @@ fn the_rows_of_a_list_stand_its_gap_apart() {
         let all = docs.boxes(docs.root(i).expect("a root"));
         let tops = all.iter().filter(|x| x.kind == "row").map(|x| x.rect.y.0);
         assert_eq!(tops.collect::<Vec<_>>(), [0.0, 32.0, 64.0, 96.0]);
+    })
+    .unwrap();
+}
+
+// Proves: a menu's row is as high as it says: the line stands over it, the reason under it, and both are as wide as it is.
+#[test]
+fn a_row_of_a_menu_has_its_line_above_and_its_reason_below() {
+    use mynd::kit::{MENU_ROW, MenuRow};
+    let row = MenuRow {
+        words: "Cut".into(),
+        key: "Ctrl X".into(),
+        part: true,
+        off: true,
+        why: "Nothing is selected".into(),
+        ..MenuRow::default()
+    };
+    let high = row.height();
+    assert_eq!(high, size::MENU_RULE + size::TREE_ROW + size::MENU_WHY);
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, _) = files(&mut e, 2);
+        let mut docs = Documents::new();
+        docs.register("one", move |ui, a| {
+            let l = a.list::<File>(0)?;
+            let row = row.clone();
+            ui.menu(l, ("Menu", "menu"), move |ui, f| {
+                let row = row.clone();
+                ui.menu_item(move |_| row.clone(), |_| None, ("menu.choose", f.erase()));
+            });
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "one", Args::new().with_list(l), at(240.0, 600.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let of = |t: &str| -> Vec<mynd::LpRect> {
+            all.iter()
+                .filter(|x| x.kind == "text" && x.text == t)
+                .map(|x| x.rect)
+                .collect()
+        };
+        let (cut, why) = (of("Cut"), of("Nothing is selected"));
+        assert_eq!((cut.len(), why.len()), (2, 2));
+        assert_eq!(
+            cut[1].y.0 - cut[0].y.0,
+            high,
+            "the second row stands under the first"
+        );
+        assert!(why[0].y.0 >= cut[0].y.0 + cut[0].h.0, "{why:?} {cut:?}");
+        assert_eq!(why[0].x.0, cut[0].x.0, "the reason stands under the words");
+        let presses = all.iter().filter(|x| docs.tag(x.id) == Some(MENU_ROW));
+        let wide: Vec<f32> = presses.map(|x| x.rect.w.0).collect();
+        assert_eq!(wide, [240.0 - 2.0 * size::S1; 2]);
     })
     .unwrap();
 }

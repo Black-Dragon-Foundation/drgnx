@@ -14,7 +14,7 @@ use skra::DocId;
 use skra::places::{self, Kept};
 use tafl::{AnyObj, Engine, List, Model};
 
-use super::list::{self, AgentLine, Choice, CodeLine, Core, MenuLine, Page};
+use super::list::{self, AgentLine, Choice, CodeLine, Core, Page};
 use super::rows::{self, Group, Line, RowState};
 use super::{AskKey, Team, ask, earlier};
 use crate::frame::{App, Changed};
@@ -46,49 +46,6 @@ pub(super) enum Side {
     Earlier,
 }
 
-/// What the open menu is for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum MenuOf {
-    /// The selected agent.
-    Agent,
-    Panel,
-    /// The two fields of the form: it stands under its field, as wide as it.
-    Profiles,
-    Folders,
-    /// The selected earlier conversation, all of them, and the one that is read.
-    Kept,
-    Shelf,
-    Past,
-}
-
-impl MenuOf {
-    pub(super) fn of_field(self) -> bool {
-        matches!(self, MenuOf::Profiles | MenuOf::Folders)
-    }
-
-    /// What a screen reader says for it.
-    pub(super) fn label(self) -> &'static str {
-        match self {
-            MenuOf::Agent => "What you can do with the agent",
-            MenuOf::Panel => "What you can do here",
-            MenuOf::Profiles => "The agents that can start",
-            MenuOf::Folders => "The folders to work in",
-            MenuOf::Kept | MenuOf::Past => "What you can do with the conversation",
-            MenuOf::Shelf => "What you can do with all of them",
-        }
-    }
-}
-
-/// The open menu, and its place in the panel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Menu {
-    pub x: u32,
-    pub y: u32,
-    pub of: MenuOf,
-}
-
-/// A question over the panel, and what it is about: it goes when that is not so any more.
-#[derive(Clone, Debug, PartialEq)]
 pub(super) enum Open {
     End {
         session: String,
@@ -155,13 +112,11 @@ pub(super) struct View {
     pub dirty: bool,
     pub side: Side,
     pub dialog: Option<Open>,
-    pub menu: Option<Menu>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
     own: Vec<(u64, Obj<AgentLine>)>,
     code: Vec<(u64, Obj<CodeLine>)>,
     choices: Vec<(u64, Obj<Choice>)>,
-    acts: Vec<(u64, Obj<MenuLine>)>,
     /// Since when the agents that are drawn are in their state.
     sinces: Vec<f64>,
     pub drawn: Page,
@@ -184,12 +139,10 @@ impl View {
             dirty: true,
             side: Side::List,
             dialog: None,
-            menu: None,
             items: Vec::new(),
             own: Vec::new(),
             code: Vec::new(),
             choices: Vec::new(),
-            acts: Vec::new(),
             sinces: Vec::new(),
             drawn: blank_page(),
             stamp: None,
@@ -210,7 +163,7 @@ impl View {
     /// The panel shows SIDE from now on, with nothing over it.
     pub(super) fn turn_to(&mut self, side: Side) {
         if self.side != side {
-            (self.dialog, self.menu) = (None, None);
+            self.dialog = None;
             (self.side, self.select, self.reveal) = (side, true, true);
         }
         self.dirty = true;
@@ -243,15 +196,13 @@ impl View {
             own: _,
             code: _,
             choices: _,
-            acts: _,
             sinces: _,
             drawn: _,
             stamp: _,
             // they are of one moment. The panel starts with its list: "New agent" has its text in its own draft, and "Earlier
-            // conversations" only a search
+            // conversations" only a search. An open menu (`crate::menus`) is not kept either
             side: _,
             dialog: _,
-            menu: _,
         } = self;
         let left = left.get(root).cloned().or(now).unwrap_or_default();
         let of = |pick: &Pick| match pick {
@@ -321,12 +272,6 @@ impl View {
     pub(super) fn option_of(&self, it: AnyObj) -> Option<usize> {
         let it = it.downcast::<Choice>()?;
         self.choices.iter().position(|(_, o)| *o == it)
-    }
-
-    /// The place in the menu of the row that the object IT stands for.
-    pub(super) fn act_at(&self, it: AnyObj) -> Option<usize> {
-        let it = it.downcast::<MenuLine>()?;
-        self.acts.iter().position(|(_, o)| *o == it)
     }
 
     /// Group GROUP opens, or closes; its heading is selected.
@@ -407,7 +352,6 @@ pub(super) struct Spare {
     lines: Vec<Obj<AgentLine>>,
     code: Vec<Obj<CodeLine>>,
     choices: Vec<Obj<Choice>>,
-    acts: Vec<Obj<MenuLine>>,
 }
 
 impl Spare {
@@ -419,7 +363,6 @@ impl Spare {
             lines: e.list::<AgentLine>(),
             code: e.list::<CodeLine>(),
             choices: e.list::<Choice>(),
-            menu: e.list::<MenuLine>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
         }
     }
@@ -457,25 +400,6 @@ fn blank_choice() -> Choice {
     }
 }
 
-pub(super) fn blank_act() -> MenuLine {
-    MenuLine {
-        words: String::new(),
-        command: String::new(),
-        sign: String::new(),
-        number: 0,
-        more: String::new(),
-    }
-}
-
-/// A row of a menu: its command, and its words.
-pub(super) fn act_line((command, words): (&str, &str)) -> MenuLine {
-    MenuLine {
-        words: words.to_owned(),
-        command: command.to_owned(),
-        ..blank_act()
-    }
-}
-
 fn blank_page() -> Page {
     Page {
         side: Keep(Side::List),
@@ -492,7 +416,6 @@ fn blank_page() -> Page {
         others: String::new(),
         dialog: Keep(None),
         low: false,
-        menu: Keep(None),
         badge: String::new(),
         shown: false,
     }
@@ -638,7 +561,7 @@ impl App {
         let Some(mut v) = self.team.views.remove(&os) else {
             return;
         };
-        self.write_agent_lists(os, &mut v, Vec::new(), None);
+        self.write_agent_lists(&mut v, Vec::new(), None);
         let core = v.core;
         self.engine.write(tafl::Origin::Model, |w| {
             core.page.update(w, |m| *m = blank_page());
@@ -743,7 +666,7 @@ impl App {
         if v.root != root {
             v.root = root;
             (v.at, v.select, v.reveal, v.dirty, v.lost) = (0, true, true, true, false);
-            (v.dialog, v.menu, v.side) = (None, None, Side::List);
+            (v.dialog, v.side) = (None, Side::List);
         }
         if let Some(left) = v.left.remove(&v.root) {
             self.tops_back(os, &left.tops);
@@ -756,7 +679,7 @@ impl App {
                 && v.pick() != Some(&pick)
             {
                 v.took(pick);
-                (v.dirty, v.menu) = (true, None);
+                v.dirty = true;
             }
         }
         let away = self.agents_away();
@@ -783,7 +706,6 @@ impl App {
         }
         if away || v.dialog.as_ref().is_some_and(|d| !self.team.still(d)) {
             let had = v.dialog.take().is_some();
-            v.menu = v.menu.filter(|_| !away);
             if had {
                 self.agents_home_of(os, v.side);
             }
@@ -818,7 +740,7 @@ impl App {
             models.push((number(pick), model));
         }
         v.items = items.into_iter().map(|(p, _)| p).collect();
-        self.write_agent_lists(os, v, models, line.filter(|_| !away));
+        self.write_agent_lists(v, models, line.filter(|_| !away));
         if std::mem::take(&mut v.select) {
             let docs = self.docs.documents();
             if let Some(o) = v.picked() {
@@ -841,30 +763,9 @@ impl App {
         true
     }
 
-    /// The rows of the menu OF in window OS (none: it is closed). LINE is the selected agent.
-    pub(super) fn menu_lines(
-        &mut self,
-        os: u64,
-        of: Option<MenuOf>,
-        line: Option<&Line>,
-    ) -> Vec<MenuLine> {
-        match of {
-            None | Some(MenuOf::Agent) => {
-                let reads = line.is_some_and(|l| self.talk_is_open(&l.row.id));
-                let acts = line.map(|l| rows::menu(&l.row, &l.state, reads));
-                let acts = acts.unwrap_or_default().into_iter();
-                acts.map(|a| act_line(a.command())).collect()
-            }
-            Some(MenuOf::Panel) => vec![act_line(("agent.earlier", "Earlier conversations"))],
-            Some(of) if of.of_field() => self.team.starts.options(of),
-            Some(of) => self.shelf_menu(os, of),
-        }
-    }
-
-    /// The lists of V in window OS: MODELS are the lines, and LINE is the selected agent.
+    /// The lists of V: MODELS are the lines, and LINE is the selected agent.
     fn write_agent_lists(
         &mut self,
-        os: u64,
         v: &mut View,
         models: Vec<(u64, AgentLine)>,
         line: Option<&Line>,
@@ -880,10 +781,7 @@ impl App {
             words: a.words,
             command: a.command.to_owned(),
         });
-        let code: Vec<CodeLine> = code.collect();
-        let choices: Vec<Choice> = choices.collect();
-        let acts = self.menu_lines(os, v.menu.map(|m| m.of), line);
-        let (code, choices, acts) = (numbered(code), numbered(choices), numbered(acts));
+        let (code, choices) = (numbered(code), numbered(choices));
         let (e, spare, core) = (&mut self.engine, &mut self.team.spare, v.core);
         write_list(
             e,
@@ -902,7 +800,6 @@ impl App {
             choices,
             blank_choice,
         );
-        write_list(e, core.menu, &mut v.acts, &mut spare.acts, acts, blank_act);
     }
 
     /// The name of the agent that manages ROW, when it is in the list.
@@ -974,7 +871,6 @@ impl App {
             };
             page.others = format!("{name}: {}{more}", need(u64::from(o.needs_you)));
         }
-        page.menu = Keep(v.menu);
         page.low = v.side == Side::List && v.items_of(lines, now.after < lines.len()).len() > 1;
         page.dialog = Keep(v.dialog.as_ref().and_then(|open| {
             Some(match open {

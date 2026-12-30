@@ -1,5 +1,5 @@
 //! Input (`mynd`'s pointer, keys, focus, fields and drag): a click runs the object's default command, a secondary
-//! click opens its menu, Tab walks document order, a binding's `when` sees the focus's type, a drag lights only the
+//! click offers its menu, Tab walks document order, a binding's `when` sees the focus's type, a drag lights only the
 //! targets with a command for the pair, fields keep the preedit out of their state, and lists select by key.
 //! test-pattern: open a document, run a frame so the blocks have places, then feed events and read what ran.
 
@@ -13,7 +13,8 @@ use common::{File, Folder, at, content_prims, engine, file, files, folder, frame
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Keymap, Named};
 use mynd::{
-    Args, BlockId, Button, Commands, Documents, Handled, Icon, Obj, PointerEv, Present, TextEv, Ui,
+    Args, BlockId, Button, Commands, Documents, Handled, Icon, Obj, Offer, PointerEv, Present,
+    TextEv, Ui,
 };
 use tafl::{AnyObj, Engine, InstanceKey, Origin, Splice};
 
@@ -81,7 +82,7 @@ fn centre(docs: &Documents, b: BlockId) -> (Lp, Lp) {
     (Lp(r.x.0 + r.w.0 / 2.0), Lp(r.y.0 + r.h.0 / 2.0))
 }
 
-fn click(docs: &mut Documents, e: &mut Engine, at: (Lp, Lp), button: Button) {
+fn click(docs: &mut Documents, e: &mut Engine, at: (Lp, Lp), button: Button) -> Handled {
     docs.pointer(
         e,
         PointerEv::Down {
@@ -97,7 +98,7 @@ fn click(docs: &mut Documents, e: &mut Engine, at: (Lp, Lp), button: Button) {
             at,
             button,
         },
-    );
+    )
 }
 
 fn key(named: Named) -> KeyEvent {
@@ -170,15 +171,12 @@ fn secondary_click_lists_the_types_commands_default_first() {
         let (i, shows) = shelf(&mut docs, &mut e, objs);
         frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let p = centre(&docs, shows[0]);
-        click(&mut docs, &mut e, p, Button::Secondary);
-        let m = docs.menu_open().cloned();
-        assert_eq!(
-            m.map(|m| (m.commands, m.args)),
-            Some((
-                vec![CommandId::from("file.open"), CommandId::from("file.rename")],
-                vec![objs.0.erase()]
-            ))
-        );
+        let got = click(&mut docs, &mut e, p, Button::Secondary);
+        let offer = Offer {
+            commands: vec![CommandId::from("file.open"), CommandId::from("file.rename")],
+            args: vec![objs.0.erase()],
+        };
+        assert_eq!(got, Handled::Offers(offer));
         assert!(calls.borrow().is_empty(), "a secondary click ran a command");
     })
     .unwrap();
@@ -274,6 +272,60 @@ fn an_overlay_keeps_tab_and_pointer_and_gives_the_focus_back() {
     })
     .unwrap();
 }
+
+/// Proves: a second overlay stands on the first one: it has the pointer and the keys, its end gives them back to the first
+/// one, and the end of the first one under it leaves it the keys, which go back to the window at its own end.
+#[test]
+fn an_overlay_over_an_overlay_leaves_it_open() {
+    saman::entry(|b2| {
+        for lower_first in [false, true] {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            for name in ["under", "layer", "menu"] {
+                docs.register(name, move |ui, _| {
+                    let a = ui.state("a", String::new());
+                    ui.column(|ui| {
+                        ui.input(a).label(name).autofocus();
+                    });
+                    Ok(())
+                });
+            }
+            let mut open = |docs: &mut Documents, name: &str, size: f32| {
+                docs.open(&mut e, name, Args::new(), at(size, size))
+                    .expect("open")
+            };
+            let under = open(&mut docs, "under", 400.0);
+            let layer = open(&mut docs, "layer", 200.0);
+            let menu = open(&mut docs, "menu", 50.0);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under]);
+            let first = docs.focused(1);
+            docs.open_overlay(1, layer);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under, layer]);
+            let second = docs.focused(1);
+            assert_ne!(first, second);
+            docs.open_overlay(1, menu);
+            frame(b2, &mut docs, &mut e, &mut w, 1.0, &[under, layer, menu]);
+            let third = docs.focused(1);
+            assert_ne!(second, third);
+            let beside = (Lp(100.0), Lp(100.0));
+            assert!(docs.hit(1, beside).is_none());
+            if lower_first {
+                docs.close(&mut e, layer);
+                assert_eq!(docs.focused(1), third);
+                docs.close(&mut e, menu);
+            } else {
+                docs.close(&mut e, menu);
+                assert_eq!(docs.focused(1), second);
+                docs.close(&mut e, layer);
+            }
+            assert_eq!(docs.focused(1), first);
+            assert!(docs.hit(1, beside).is_some());
+        }
+    })
+    .unwrap();
+}
+
 /// A list that a command sent the keys to gets them when it is in the overlay; one under the overlay waits for its end.
 #[test]
 fn a_list_in_an_overlay_gets_the_keys_that_a_command_sent_it() {
@@ -421,7 +473,7 @@ fn a_drag_lights_only_targets_with_a_command() {
 }
 
 #[test]
-fn a_drop_with_two_commands_opens_a_menu() {
+fn a_drop_with_two_commands_offers_both() {
     saman::entry(|b| {
         let (_sb, mut e) = engine();
         let mut w = win("dark");
@@ -436,7 +488,7 @@ fn a_drop_with_two_commands_opens_a_menu() {
         frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
         let (from, to) = (centre(&docs, shows[1]), centre(&docs, shows[3]));
         drag_onto(&mut docs, &mut e, from, to);
-        docs.pointer(
+        let got = docs.pointer(
             &mut e,
             PointerEv::Up {
                 window: 1,
@@ -448,14 +500,11 @@ fn a_drop_with_two_commands_opens_a_menu() {
             calls.borrow().is_empty(),
             "a drop with two commands ran one"
         );
-        let m = docs.menu_open().cloned();
-        assert_eq!(
-            m.map(|m| (m.commands, m.args)),
-            Some((
-                vec![CommandId::from("file.copy"), CommandId::from("file.move")],
-                vec![objs.1.erase(), objs.3.erase()]
-            ))
-        );
+        let offer = Offer {
+            commands: vec![CommandId::from("file.copy"), CommandId::from("file.move")],
+            args: vec![objs.1.erase(), objs.3.erase()],
+        };
+        assert_eq!(got, Handled::Offers(offer));
     })
     .unwrap();
 }

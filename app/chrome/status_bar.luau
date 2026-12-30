@@ -15,9 +15,9 @@ end
 
 -- the file's own words: the order in which they go, and the room of the two that are read as one
 local words = {
-  { name = "cursors", drop = 11, pad = { left = 7 } },
-  { name = "outside", drop = 9, pad = { x = 0 } },
-  { name = "cursor", drop = 12, after = { left = 14, right = 7 } },
+  { name = "cursors", drop = 11, pad = { left = 7 }, tag = "position" },
+  { name = "outside", drop = 9, pad = { x = 0 }, tag = "position" },
+  { name = "cursor", drop = 12, after = { left = 14, right = 7 }, tag = "position" },
   { name = "indent", drop = 3 },
   { name = "encoding", drop = 4 },
   { name = "eol", drop = 5 },
@@ -33,11 +33,13 @@ end
 
 ui.present("StatusBar", function(ui, s)
   ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
-    -- the branch: only a long name is cut, and it goes after the file's words
-    ui.when(function() return s.branch ~= "" end, function(ui)
-      ui.switch(function() return s.branch .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
+    -- the branch, or the commit that is checked out with none: only a long name is cut, and it goes after the file's words
+    ui.when(function() return s.branch ~= "" or s.commit ~= "" end, function(ui)
+      ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
         local ahead, behind = ui.field(s, "ahead"), ui.field(s, "behind")
-        local label, moved = "Branch " .. ui.field(s, "branch"), {}
+        local name, commit = ui.field(s, "branch"), ui.field(s, "commit")
+        local label, moved = "Branch " .. name, {}
+        if commit ~= "" then name, label = commit, "No branch, commit " .. commit end
         for _, way in ipairs({ { ahead, "↑", " ahead" }, { behind, "↓", " behind" } }) do
           if way[1] > 0 then
             moved[#moved + 1] = way[2] .. way[1]
@@ -46,7 +48,7 @@ ui.present("StatusBar", function(ui, s)
         end
         seg(ui, { drop = 13, role = "group", label = label, tag = "branch" }, function(ui)
           ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })
-          ui.text(ui.field(s, "branch"), { style = "small", cut = true, most = 200 })
+          ui.text(name, { style = "small", cut = true, most = 200 })
           if #moved > 0 then ui.text(table.concat(moved, " "), { style = "small", colour = "subtle" }) end
         end)
       end)
@@ -144,7 +146,7 @@ ui.present("StatusBar", function(ui, s)
       end)
     end)
     ui.when(function() return s.index ~= "" end, function(ui)
-      seg(ui, { drop = 2 }, function(ui)
+      seg(ui, { drop = 2, tag = "index" }, function(ui)
         ui.icon("clock", { width = 14, height = 14, colour = "muted" })
         ui.text(function() return s.index end, { style = "small" })
       end)
@@ -159,7 +161,7 @@ ui.present("StatusBar", function(ui, s)
           return word.after and s.cursors ~= "" and "after" or "shown"
         end, function(ui, key)
           local pad = key == "after" and word.after or word.pad
-          seg(ui, { drop = word.drop, pad = pad, unseen = key == "hold" }, function(ui)
+          seg(ui, { drop = word.drop, pad = pad, unseen = key == "hold", tag = word.tag }, function(ui)
             ui.text(function() return s[word.name] end, { style = "small" })
           end)
         end)

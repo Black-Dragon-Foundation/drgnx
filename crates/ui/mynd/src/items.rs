@@ -69,6 +69,8 @@ pub(crate) struct Emit<'a> {
     pub words: &'a std::collections::HashMap<BlockId, Marked>,
     /// The block under the pointer that a click runs something on.
     pub hover: Option<BlockId>,
+    /// The block whose menu is open.
+    pub menu_on: Option<BlockId>,
     /// Whether the block being emitted is dimmed.
     pub dim: bool,
     /// Whether what the block being emitted shows may be out of date.
@@ -256,7 +258,10 @@ impl Emit<'_> {
         use crate::kit::State;
         self.above(b, |n, id| {
             self.selected.contains_key(&id)
-                || matches!(n.mods.shows, Some(State::Selected | State::SelectedQuiet))
+                || matches!(
+                    n.mods.shows,
+                    Some(State::Selected | State::SelectedQuiet | State::MenuHover | State::MenuOn)
+                )
                 || (self.focus == Some(id) && n.mods.press.is_some())
         })
     }
@@ -368,7 +373,17 @@ impl Emit<'_> {
             crate::kit::State::Selected => (Some(Token::Sel), true),
             crate::kit::State::SelectedQuiet => (Some(Token::SelQuiet), false),
             crate::kit::State::Focus => (None, true),
+            crate::kit::State::MenuHover => (Some(Token::Sel), false),
+            crate::kit::State::MenuOn => (Some(Token::Sel), true),
         });
+        let menu_hover = n.mods.shows == Some(crate::kit::State::MenuHover);
+        // a row of a menu stands inside the menu's round corner: its own is smaller
+        let state_radius = if menu_hover || n.mods.shows == Some(crate::kit::State::MenuOn) {
+            Token::RChip
+        } else {
+            Token::RBtn
+        };
+        let state_radius = t.metric(state_radius).to_px_f32(s);
         // a button draws its own states (its surface would cover these)
         let button = matches!(n.kind, Kind::Button { .. });
         let (surface, ring) = shown.unwrap_or_else(|| match self.selected.get(&b) {
@@ -382,6 +397,7 @@ impl Emit<'_> {
             {
                 (n.mods.press.is_some().then_some(Token::Sel), true)
             }
+            None if self.menu_on == Some(b) => (Some(Token::SelQuiet), false),
             // a selection's surface is stronger than hover, so a selected block has no hover surface
             None => ((self.hover == Some(b)).then_some(Token::Hover), false),
         });
@@ -402,7 +418,7 @@ impl Emit<'_> {
         self.stale = self.staled(b);
         // a key hint on a selection is muted, not subtle
         let ink = |colour: Token| match colour {
-            _ if off => Token::Disabled,
+            _ if off && !n.mods.why => Token::Disabled,
             // it stands on a surface of its own, also in a row that is selected: a key, or the sign of a writer
             Token::OnAccent | Token::Editor => colour,
             c if n.mods.own_ink => c,
@@ -414,13 +430,41 @@ impl Emit<'_> {
             self.push(Prim::Quad {
                 id: name.item(7),
                 rect: r,
-                radius: t.metric(Token::RBtn).to_px_f32(s),
+                radius: state_radius,
                 fill: t.colour(fill).to_argb(),
+            });
+        }
+        if let Some(mark) = n.mods.mark_left {
+            let wide = Lp(2.0).to_px(s).0.max(1);
+            // the left piece of a ring, so that the line is round where the row is
+            self.push(Prim::Clip {
+                id: name.item(221),
+                rect: Rect::new(Px(r.x), Px(r.y), Px(wide), Px(r.h)).intersect(&clip),
+            });
+            self.push(Prim::Ring {
+                id: name.item(222),
+                rect: r,
+                radius: state_radius,
+                width: u32::try_from(wide).unwrap_or(1),
+                argb: t.colour(mark).to_argb(),
+            });
+            self.push(Prim::Unclip { id: name.item(223) });
+        }
+        // the pointer's row and the keys' row have one surface: in high contrast the pointer's has a ring of its own; and
+        // the thing whose menu is open has it in each theme
+        let menu_on = self.menu_on == Some(b) && surface == Some(Token::SelQuiet);
+        if menu_on || (menu_hover && hc) {
+            self.push(Prim::Ring {
+                id: name.item(12),
+                rect: r,
+                radius: state_radius,
+                width: hairline(s),
+                argb: t.colour(Token::BorderStrong).to_argb(),
             });
         }
         // a quiet selection has the theme's ring too, where the theme's is not clear (high contrast)
         let edge = t.colour(Token::SelQuietRing).to_argb();
-        if surface == Some(Token::SelQuiet) && edge >> 24 != 0 {
+        if surface == Some(Token::SelQuiet) && edge >> 24 != 0 && !menu_on {
             self.push(Prim::Ring {
                 id: name.item(12),
                 rect: r,
@@ -486,7 +530,7 @@ impl Emit<'_> {
             self.push(Prim::Ring {
                 id: name.item(8),
                 rect: r,
-                radius: t.metric(Token::RBtn).to_px_f32(s),
+                radius: state_radius,
                 width: hairline(s),
                 argb: t.colour(Token::Focus).to_argb(),
             });
@@ -620,11 +664,9 @@ impl Emit<'_> {
                         Cut::Folder => ellipsize_folder,
                     };
                     let words = cut(b2, self.fonts, role, text, r.w, s);
-                    self.marks(b2, b, role, &words, r);
-                    self.text(b2, name.item(0), style, &words, Placed { r, clip }, 0)?;
+                    self.found_text(b2, b, style, &words, Placed { r, clip })?;
                 } else {
-                    self.marks(b2, b, role, text, r);
-                    self.text(b2, name.item(0), style, text, Placed { r, clip }, 0)?;
+                    self.found_text(b2, b, style, text, Placed { r, clip })?;
                 }
                 if n.mods.struck {
                     let wide = self
@@ -822,7 +864,13 @@ impl Emit<'_> {
                             let words = self.cache.get(b2, self.fonts, role, hint, None, s);
                             (role, (r.w - pad - words.width()).max(pad))
                         } else {
-                            (TextRole::Ui, pad)
+                            // the caret stands at the start of the field: in the head of a card the hint keeps its room
+                            let room = if focused && n.mods.head {
+                                crate::kit::size::S2
+                            } else {
+                                0.0
+                            };
+                            (TextRole::Ui, pad + Lp(room).to_px(s).0)
                         };
                         let at = Placed { r, clip };
                         self.text(b2, name.item(1), (role, Token::Subtle), hint, at, from)?;
@@ -1139,6 +1187,44 @@ impl Emit<'_> {
         Ok(())
     }
 
+    /// WORDS, what is drawn of B's text, with its found parts: a box under them, or their letters in the accent's colour.
+    fn found_text(
+        &mut self,
+        b2: &saman::Blocking,
+        b: BlockId,
+        (role, colour): (TextRole, Token),
+        words: &str,
+        at: Placed,
+    ) -> villa::Result<()> {
+        let tree = self.tree;
+        let Some(n) = tree.get(b) else {
+            return Ok(());
+        };
+        let marks = &n.mods.marks;
+        if marks.is_empty() || !n.mods.marks_ink || self.theme.current_rings() {
+            self.marks(b2, b, role, words, at.r);
+            return self.text(b2, n.key.item(0), (role, colour), words, at, 0);
+        }
+        let run = self
+            .cache
+            .get(b2, self.fonts, role, words, None, self.scale);
+        let (found, rest): (Vec<_>, Vec<_>) = run.glyphs.iter().copied().partition(|g| {
+            let at = g.cluster as usize;
+            marks.iter().any(|(from, to)| (*from..*to).contains(&at))
+        });
+        // the sub ids 16.. are the marks', and these are in place of their boxes
+        for (id, glyphs, colour) in [(0, rest, colour), (16, found, Token::Accent)] {
+            if glyphs.is_empty() {
+                continue;
+            }
+            let mut part = (*run).clone();
+            part.glyphs = glyphs;
+            let part = self.placed_run(b2, n.key.item(id), (role, colour), part, at, 0)?;
+            self.push(part);
+        }
+        Ok(())
+    }
+
     /// The marked parts of B's text ([`crate::BlockRef::marks`]) under it, where WORDS, what is drawn of the text, has
     /// them. High contrast has no tint: there a mark is a line under the letters.
     fn marks(&mut self, b2: &saman::Blocking, b: BlockId, role: TextRole, words: &str, r: Rect) {
@@ -1200,23 +1286,38 @@ impl Emit<'_> {
         &mut self,
         b: &saman::Blocking,
         id: u64,
-        (role, colour): (TextRole, Token),
+        style: (TextRole, Token),
         text: &str,
-        Placed { r, clip }: Placed,
+        at: Placed,
         inset: i32,
     ) -> villa::Result<Option<Prim>> {
         if text.is_empty() {
             return Ok(None);
         }
-        let run = self.cache.get(b, self.fonts, role, text, None, self.scale);
+        let run = self
+            .cache
+            .get(b, self.fonts, style.0, text, None, self.scale);
+        let run = (*run).clone();
+        self.placed_run(b, id, style, run, at, inset).map(Some)
+    }
+
+    /// The item ID of the shaped RUN, placed as [`Emit::text`] says.
+    fn placed_run(
+        &mut self,
+        b: &saman::Blocking,
+        id: u64,
+        (role, colour): (TextRole, Token),
+        mut run: glitnir::text::TextRun,
+        Placed { r, clip }: Placed,
+        inset: i32,
+    ) -> villa::Result<Prim> {
         let m = self.fonts.metrics(b, role, self.scale);
-        let mut run = (*run).clone();
         stafr::place_masks(self.fonts, &mut run, self.atlases)?;
         run.x = r.x + inset;
         run.baseline = r.y + (r.h + m.ascent.0 - m.descent.0) / 2;
         run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
-        Ok(Some(Prim::Text { id, run }))
+        Ok(Prim::Text { id, run })
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.

@@ -125,8 +125,12 @@ impl Documents {
             Kind::Button { .. } => AkRole::Button,
             Kind::Input { .. } => AkRole::TextInput,
             Kind::Canvas { .. } => AkRole::Canvas,
+            Kind::Each { .. } if n.mods.role == Some(Role::Menu) => AkRole::Menu,
             Kind::Each { windowed: true, .. } => AkRole::ListBox,
             Kind::Each { .. } => AkRole::List,
+            Kind::Item { .. } if parent.is_some_and(|p| p.mods.role == Some(Role::Menu)) => {
+                AkRole::MenuItem
+            }
             Kind::Item { .. } => match parent.map(|p| &p.kind) {
                 Some(Kind::Each { windowed: true, .. }) => AkRole::ListBoxOption,
                 _ => AkRole::ListItem,
@@ -151,6 +155,7 @@ impl Documents {
                 (None, Some(Role::Group)) => AkRole::Group,
                 (None, Some(Role::Alert)) => AkRole::Alert,
                 (None, Some(Role::Button)) => AkRole::Button,
+                (None, Some(Role::Menu)) => AkRole::Menu,
                 (None, None) => AkRole::GenericContainer,
             },
         };
@@ -163,6 +168,18 @@ impl Documents {
             Some(Role::Status) => node.set_live(Live::Polite),
             Some(Role::Alert) => node.set_live(Live::Assertive),
             _ => {}
+        }
+        let off = match &n.kind {
+            // the row of a menu's item is off, and the reason under it is not
+            Kind::Item { .. } if role == AkRole::MenuItem => {
+                let under = self.tree.subtree(b).into_iter();
+                let mut under = under.filter_map(|x| self.tree.get(x));
+                under.any(|x| x.mods.disabled)
+            }
+            _ => n.mods.disabled,
+        };
+        if off {
+            node.set_disabled();
         }
         if let Some(
             Control::Part(on) | Control::Switch(on) | Control::Mark(on) | Control::Check(on),

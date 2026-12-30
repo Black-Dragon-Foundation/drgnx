@@ -11,7 +11,7 @@ use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Named};
 use mot::Token as T;
 use mynd::kit::{Tone, size};
-use mynd::{Dot, Icon, Obj, Pad, Role, Size, Style, Ui};
+use mynd::{BlockId, Dot, Icon, Obj, Pad, Role, Size, Style, Ui};
 use runstav::methods::agent_rows::{Conversation, Conversations, Deleted, RefusalData};
 use runstav::methods::past::{PastHit, PastHits, PastProvider};
 use runstav::types::Cursor;
@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use tafl::{AnyObj, Engine, List, State};
 
 use super::chat::Place;
-use super::list::{self, MenuLine};
-use super::view::{MenuOf, Open, Pick, Side, act_line, write_list};
+use super::list;
+use super::view::{Open, Pick, Side, write_list};
 use super::{Got, Told, rows, talk};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
@@ -379,6 +379,11 @@ pub(super) fn group(os: u64) -> String {
     format!("agents-earlier:{os}")
 }
 
+/// The tag of the button that opens the menu of all of them in window OS.
+pub(super) fn more(os: u64) -> String {
+    format!("agents-earlier-more:{os}")
+}
+
 /// The page of window OS over CORE, with the panel's page P.
 pub(super) fn page(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
     let (s, words, lines) = (core.page, core.words, core.lines);
@@ -391,12 +396,10 @@ pub(super) fn page(ui: &mut Ui, core: &Core, p: Obj<list::Page>, os: u64) {
             .cut();
         ui.when(
             move |r| s.all(r),
-            |ui| {
-                ui.icon_button(
-                    Icon("ellipsis"),
-                    "What you can do with all of them",
-                    "agent.panel-menu",
-                );
+            move |ui| {
+                let what = "What you can do with all of them";
+                ui.icon_button(Icon("ellipsis"), what, "menu.open")
+                    .tag(&more(os));
             },
         );
     })
@@ -865,13 +868,6 @@ impl App {
         // the same one stays selected; another search selects its first one
         let at = picked.filter(|_| of_query);
         let at = at.and_then(|p| s.kept.iter().position(|k| k.saved == p));
-        if at.is_none()
-            && let Some(v) = self.team.views.get_mut(&os)
-            && v.menu.is_some_and(|m| m.of == MenuOf::Kept)
-        {
-            // the menu was about the one that went
-            (v.menu, v.dirty) = (None, true);
-        }
         let docs = self.docs.documents();
         match s.own.get(at.unwrap_or(0)) {
             Some((_, o)) => docs.select_in_group(os, &group(os), o.key()),
@@ -935,45 +931,87 @@ impl App {
         kept
     }
 
-    /// The place of the line of the object IT in the page of window OS is the selected one from now on.
-    pub(super) fn pick_kept(&mut self, os: u64, it: AnyObj) {
-        if let Some(it) = it.downcast::<KeptLine>() {
+    /// The line of the conversation SESSION in the page of window OS, while that shows.
+    fn kept_line(&self, os: u64, session: &str) -> Option<(&Kept, Obj<KeptLine>)> {
+        let shows = self.agents_side(os) == Some(Side::Earlier);
+        let s = self.team.shelves.all.get(&os).filter(|_| shows)?;
+        let mut lines = s.kept.iter().zip(&s.own);
+        let (kept, (_, line)) = lines.find(|(k, _)| k.saved.session() == session)?;
+        Some((kept, *line))
+    }
+
+    /// The conversation that the object IT of the page of window OS is.
+    pub(crate) fn kept_at(&self, os: u64, it: AnyObj) -> Option<String> {
+        let it = it.downcast::<KeptLine>()?;
+        let s = self.team.shelves.all.get(&os)?;
+        let at = s.own.iter().position(|(_, o)| *o == it)?;
+        Some(s.kept.get(at)?.saved.session())
+    }
+
+    /// The conversation SESSION is the selected one of the page of window OS.
+    pub(crate) fn choose_kept(&mut self, os: u64, session: &str) {
+        if let Some(key) = self.kept_line(os, session).map(|(_, line)| line.key()) {
             let docs = self.docs.documents();
-            docs.select_in_group(os, &group(os), it.key());
+            docs.select_in_group(os, &group(os), key);
         }
     }
 
-    /// The object of the selected line of the page of window OS.
-    pub(super) fn picked_kept(&mut self, os: u64) -> Option<AnyObj> {
+    /// The conversation that is selected in the page of window OS, whose list or search has the keys, and the block of its
+    /// row: the arrows move the selection from both.
+    pub(crate) fn kept_with_keys(&mut self, os: u64) -> Option<(String, Option<BlockId>)> {
         let docs = self.docs.docs();
-        docs.selected_item(&mut self.engine, os, &group(os))
+        let tag = group(os);
+        docs.focused(os).filter(|b| docs.tag(*b) == Some(&tag))?;
+        let it = docs.selected_item(&mut self.engine, os, &tag)?;
+        let mut lists = docs.tagged(os, &tag).into_iter();
+        let row = lists.find_map(|list| docs.item_block(list, it.key()));
+        Some((self.kept_at(os, it)?, row))
     }
 
-    /// The rows of the menu OF in window OS.
-    pub(super) fn shelf_menu(&mut self, os: u64, of: MenuOf) -> Vec<MenuLine> {
-        let line = |command: &str, words: &str| act_line((command, words));
-        let mut out = Vec::new();
-        match of {
-            MenuOf::Shelf => {
-                out.push(line("agent.delete-all-conversations", "Delete all\u{2026}"));
-            }
-            MenuOf::Kept | MenuOf::Past => {
-                let read = self.team.chats.past_in(os).map(|p| p.kept.clone());
-                let Some(kept) = read.or_else(|| self.kept_on_page(os, None)) else {
-                    return out;
-                };
-                if of == MenuOf::Kept {
-                    out.push(line("agent.open-earlier", "Open"));
-                }
-                out.push(line("agent.go-on", "Go on"));
-                // drgnx deletes only what drgnx saved
-                if matches!(kept.saved, Saved::Own(_)) {
-                    out.push(line("agent.delete-conversation", "Delete\u{2026}"));
-                }
-            }
-            _ => {}
+    /// What the user can do with the earlier conversation SESSION of window OS: the one that the panel reads, or one of its
+    /// page. Nothing when it is not there.
+    pub(crate) fn kept_acts(&self, os: u64, session: &str) -> Vec<(&'static str, &'static str)> {
+        let read = self.team.chats.past_in(os).map(|p| &p.kept);
+        let read = read.filter(|k| self.agents_shown(os) && k.saved.session() == session);
+        let open = read.is_none().then_some(("agent.open-earlier", "Open"));
+        let mut out = Vec::from_iter(open);
+        let Some(kept) = read.or_else(|| self.kept_line(os, session).map(|(kept, _)| kept)) else {
+            return Vec::new();
+        };
+        out.push(("agent.go-on", "Go on"));
+        // drgnx deletes only what drgnx saved
+        if matches!(kept.saved, Saved::Own(_)) {
+            out.push(("agent.delete-conversation", "Delete\u{2026}"));
         }
         out
+    }
+
+    /// The command ID on the earlier conversation SESSION of window OS, whatever is selected there. In the page it is
+    /// selected then.
+    pub(crate) fn act_on_kept(
+        &mut self,
+        os: u64,
+        id: &str,
+        session: &str,
+    ) -> villa::Result<Changed> {
+        let read = self.team.chats.past_in(os);
+        let on = if read.is_some_and(|p| p.kept.saved.session() == session) {
+            let chat = self.team.chats.get(Place::Dock(os));
+            chat.map(|c| c.core.page.erase())
+        } else {
+            self.choose_kept(os, session);
+            let line = self.kept_line(os, session);
+            line.map(|(_, line)| line.erase())
+        };
+        let gone = || villa::Error::not_found("This conversation is not in the list any more.");
+        let on = on.ok_or_else(gone)?;
+        self.agents_command(os, id, Some(on))
+    }
+
+    /// Whether the page of window OS shows, and has a conversation that can be deleted.
+    pub(crate) fn shelf_has_some(&self, os: u64) -> bool {
+        let s = self.team.shelves.all.get(&os);
+        self.agents_side(os) == Some(Side::Earlier) && s.is_some_and(|s| s.drawn.all)
     }
 
     /// The conversation of the line ARG, or the selected one, is read in the panel of window OS. One of an agent that is in

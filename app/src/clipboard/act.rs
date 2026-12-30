@@ -31,7 +31,7 @@ const AGAIN: &str = "The text changed here. Look again.";
 /// What follows a paste of a piece: the keys go to the text, or stay in the view; or the piece takes the place of the last
 /// paste.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Go {
+pub(super) enum Go {
     ToText,
     Stay,
     Replace,
@@ -273,7 +273,7 @@ impl App {
 
     /// The selected piece goes in at the cursors of the target, and the keys GO; or the marked ones, or the text that is
     /// edited. One that is deleted comes back, and with no target it is copied. The small list closes.
-    fn paste_piece(
+    pub(super) fn paste_piece(
         &mut self,
         b: &saman::Blocking,
         os: u64,
@@ -509,7 +509,7 @@ impl App {
     }
 
     /// The selected piece goes. A pinned one goes only when the user said YES to the question.
-    fn delete_piece(&mut self, os: u64, tab: u64, yes: bool) {
+    pub(super) fn delete_piece(&mut self, os: u64, tab: u64, yes: bool) {
         let Some(v) = self.clip.open.get_mut(&tab) else {
             return;
         };
@@ -579,7 +579,7 @@ impl App {
     }
 
     /// The page that deletes the text of the selected row everywhere.
-    fn delete_everywhere(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
+    pub(super) fn delete_everywhere(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
         let row = self.clip.open.get(&tab).and_then(View::row);
         let Some(row) = row.filter(|r| r.has_text()) else {
             return Ok(Changed::Nothing);
@@ -592,7 +592,7 @@ impl App {
     }
 
     /// The deleted piece of the row ARG, or the selected one, is in the list again.
-    fn bring_back(&mut self, tab: u64, arg: Option<AnyObj>) {
+    pub(super) fn bring_back(&mut self, tab: u64, arg: Option<AnyObj>) {
         let Some(v) = self.clip.open.get_mut(&tab) else {
             return;
         };
@@ -608,7 +608,7 @@ impl App {
     }
 
     /// The file that the selected piece is from opens at its line.
-    fn go_to_place(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
+    pub(super) fn go_to_place(&mut self, os: u64, tab: u64) -> villa::Result<Changed> {
         let row = self.clip.open.get(&tab).and_then(View::row);
         let Some(row) = row.filter(|r| r.has_text()) else {
             return Ok(Changed::Nothing);
@@ -846,13 +846,14 @@ impl App {
 }
 
 macro_rules! clip_command {
-    ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
+    ($id:literal, $title:literal, $doc:literal, $exposure:ident $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::$exposure,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "clipboard": $id })),
         }
     };
@@ -862,7 +863,8 @@ clip_command!(
     "clipboard.open",
     "Open the Clipboard",
     "Show what you copied, cut and deleted, in a tab of this window. The keys go to its list.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::View, 1, 2)
 );
 clip_command!(
     "history.pause",

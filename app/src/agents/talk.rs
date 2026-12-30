@@ -16,7 +16,6 @@ use mynd::view::ViewModel;
 use mynd::{Icon, Ink, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{AnyObj, List};
 
-use super::list::{self, MenuLine};
 use super::words::{Part, Runs};
 use crate::models::Keep;
 
@@ -154,8 +153,6 @@ tafl::model! {
         pub go_on: bool,
         /// The agent of a tab asks the user something: the panel has the question.
         pub asks: String,
-        /// Where the menu of a tab stands, while it is open.
-        pub menu: bool,
     }
 }
 
@@ -175,7 +172,6 @@ impl mynd::Present for TalkLine {
 pub(super) struct Core {
     pub page: Obj<TalkPage>,
     pub lines: List<TalkLine>,
-    pub menu: List<MenuLine>,
     /// The view of the text in the field.
     pub field: Rc<Cell<Option<Obj<ViewModel>>>>,
 }
@@ -190,72 +186,44 @@ pub(super) fn field(name: &str) -> String {
     format!("agents-field:{name}")
 }
 
-/// The tag of the whole of a tab, and of its menu.
+/// The tag of the whole of a tab.
 pub(super) fn whole(name: &str) -> String {
     format!("agents-tab:{name}")
 }
 
-pub(super) fn menu(name: &str) -> String {
-    format!("agents-menu:{name}")
+/// The tag of the button that opens the menu of the place NAME.
+pub(super) fn more(name: &str) -> String {
+    format!("agents-talk-more:{name}")
 }
 
 /// The document NAME of a tab: the conversation of CORE in the place PLACE.
 pub(super) fn install(docs: &mut mynd::Documents, name: &str, place: &str, core: &Core) {
     let (core, place) = (core.clone(), place.to_owned());
     docs.register(name, move |ui, _| {
-        let (core, place) = (core.clone(), place.clone());
-        ui.stack(move |ui| {
-            let (c, name) = (core.clone(), place.clone());
-            ui.column(move |ui| {
-                head(ui, &c, false);
-                read(ui, &c, &name);
-                asks(ui, &c);
-                foot(ui, &c, &name, true);
-            })
-            .width(Size::Fill(1.0))
-            .height(Size::Fill(1.0))
-            .tag(&whole(&place));
-            let (p, acts) = (core.page, core.menu);
-            ui.when(
-                move |r| p.menu(r),
-                move |ui| {
-                    let tag = menu(&place);
-                    ui.row(move |ui| {
-                        ui.spacer();
-                        ui.pop_menu(&tag, |ui| {
-                            ui.list(acts, list::menu_line)
-                                .label("What you can do with the agent")
-                                .group(&tag)
-                                .tag(&tag)
-                                .width(Size::Fill(1.0))
-                                .max_height(size::CODE_MOST);
-                        });
-                    })
-                    .pad(Pad {
-                        left: 0.0,
-                        top: size::HEAD,
-                        right: size::S2,
-                        bottom: 0.0,
-                    })
-                    .width(Size::Fill(1.0));
-                },
-            );
+        let (c, name) = (core.clone(), place.clone());
+        ui.column(move |ui| {
+            head(ui, &c, &name, false);
+            read(ui, &c, &name);
+            asks(ui, &c);
+            foot(ui, &c, &name, true);
         })
         .width(Size::Fill(1.0))
         .height(Size::Fill(1.0))
+        .tag(&whole(&place))
         .fill(T::Editor)
         .user_only();
         Ok(())
     });
 }
 
-/// The head of a conversation, and what is so with its agent. DOCK: it is in the panel, and can go back to the list.
-pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
-    let p = core.page;
+/// The head of the conversation of the place NAME, and what is so with its agent. DOCK: it is in the panel, and can go
+/// back to the list.
+pub(super) fn head(ui: &mut Ui, core: &Core, name: &str, dock: bool) {
+    let (p, tag) = (core.page, more(name));
     ui.switch(
         move |r| (p.who(r).0, p.away(r).is_empty()),
         move |ui, (who, here)| {
-            let (who, here) = (who.clone(), *here);
+            let (who, here, tag) = (who.clone(), *here, tag.clone());
             ui.pane_head(move |ui| {
                 if dock {
                     ui.icon_button(Icon("arrow-left"), "Back to the agents", "agent.back");
@@ -287,9 +255,10 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
                     } else {
                         "What you can do with the agent"
                     },
-                    "agent.menu",
+                    "menu.open",
                 )
-                .press("agent.menu", Some(p.erase()));
+                .press("menu.open", Some(p.erase()))
+                .tag(&tag);
             })
             .width(Size::Fill(1.0));
         },

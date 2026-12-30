@@ -27,7 +27,6 @@ mod link;
 pub mod lua;
 mod markup;
 mod meaning;
-mod menu;
 mod pick;
 mod picked;
 mod present;
@@ -48,12 +47,11 @@ pub use drag::{Drag, ShapeDrag};
 pub use form::{Form, Level};
 pub use frame::{BoxFact, Counters, WindowFrame};
 pub use host::{Args, Documents, Placement};
-pub use input::{Button, Handled, KeysMark, PointerEv, TextEv};
+pub use input::{Button, Handled, KeysMark, Offer, PointerEv, TextEv};
 pub use keys::context_terms;
 pub use layout::{Anchor, Heights, Hit, LpRect, Placed};
 pub use link::{LinkLine, Site};
 pub use markup::{Markup, Subject, override_file};
-pub use menu::Menu;
 pub use picked::{Spot, step_in};
 pub use present::{Commands, Present};
 pub use scroll::Wheel;
@@ -65,6 +63,7 @@ pub use under::Under;
 pub use value::Icon;
 pub use view::{
     Erase, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked, Motion, PASTE_MAX,
-    PastePlace, Press, Scan, Scanned, ScrollBy, Taken, TooMany, cursors_word, indent_of, thousands,
+    PastePlace, Pointed, Press, Scan, Scanned, ScrollBy, Taken, TooMany, cursors_word, indent_of,
+    thousands,
 };
 pub use why::{Why, WhyLine};

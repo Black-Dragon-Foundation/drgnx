@@ -458,7 +458,7 @@ impl Act {
             Act::TakeOver => ("agent.take-over", "Take over"),
             Act::GiveBack => ("agent.give-back", "Give it back"),
             Act::StartAgain => ("agent.resume", "Start again"),
-            Act::End => ("agent.end", "End"),
+            Act::End => ("agent.end", "End\u{2026}"),
             Act::Remove => ("agent.forget", "Remove from the list"),
         }
     }

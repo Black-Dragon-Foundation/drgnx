@@ -12,7 +12,7 @@ drgnx opens as you left it. After a quit, a restart of the computer, an update o
 
 Text that you did not save and messages that you did not send come back too; they are kept apart from the places ([Projects and files](projects.md)).
 
-A search, a filter, a question, a menu and the page "Delete a text" do not come back.
+A search, a filter, a question, a menu, the card of the search field and the page "Delete a text" do not come back.
 
 ## Each project has its own tabs
 

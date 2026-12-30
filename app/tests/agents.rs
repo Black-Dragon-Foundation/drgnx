@@ -230,6 +230,67 @@ impl<'b> Bench<'b> {
         self.turn();
     }
 
+    /// The secondary button goes down on what says WORDS in the panel of window 1, and up.
+    pub fn secondary(&mut self, words: &str) {
+        let at = place(&self.app, 1, words);
+        self.right(at, true);
+        self.right(at, false);
+    }
+
+    /// The pointer goes to AT in window 1, and the secondary button goes DOWN there or up.
+    fn right(&mut self, at: (f32, f32), down: bool) {
+        let ev = |state| PointerEv {
+            x: f64::from(at.0),
+            y: f64::from(at.1),
+            button: 0x111,
+            state,
+        };
+        let state = if down { NHSHELL_BUTTON_PRESSED } else { 0 };
+        for event in [
+            ShellEvent::PointerMotion(ev(0)),
+            ShellEvent::Button(ev(state)),
+        ] {
+            self.app.step(Record::new(event, 1, 0)).unwrap();
+            self.turn();
+        }
+    }
+
+    /// The secondary button goes down on what says WORDS, and up on the row ROW of the menu that opened.
+    pub fn drag_to_row(&mut self, words: &str, row: &str) {
+        self.right(place(&self.app, 1, words), true);
+        let at = self.row(row);
+        self.right(at, false);
+    }
+
+    /// A place on the row WORDS of the menu of window 1.
+    fn row(&self, words: &str) -> (f32, f32) {
+        let boxes = self.app.menu_boxes(1);
+        let row = boxes.iter().find(|x| x.text == words);
+        let r = row.unwrap_or_else(|| panic!("no row {words}")).rect;
+        (r.x.0 + 4.0, r.y.0 + r.h.0 / 2.0)
+    }
+
+    /// The words of the rows of the menu of window 1.
+    pub fn menu(&self) -> Vec<String> {
+        self.app.menu_rows(1).into_iter().map(|r| r.0).collect()
+    }
+
+    /// The user clicks the row WORDS of that menu.
+    pub fn choose(&mut self, words: &str) {
+        let at = self.row(words);
+        common::click(&mut self.app, self.b, 1, at);
+        assert_eq!(self.menu(), Vec::<String>::new());
+    }
+
+    /// The user clicks the button with three dots whose tag is TAG in window 1.
+    pub fn more(&mut self, tag: &str) {
+        let r = self.app.place_of(1, tag);
+        let r = r.unwrap_or_else(|| panic!("no button {tag}"));
+        let at = (r.x.0 + r.w.0 / 2.0, r.y.0 + r.h.0 / 2.0);
+        common::click(&mut self.app, self.b, 1, at);
+        self.turn();
+    }
+
     /// The user clicks what says WORDS in the panel of window OS.
     pub fn click(&mut self, os: u64, words: &str) {
         let at = place(&self.app, os, words);
@@ -656,33 +717,62 @@ fn the_end_of_a_chat_asks_what_it_stops(b) {
     t
 }
 
-// Proves: the secondary button opens the menu of the agent under it, and its first row has the keys.
+// Proves: the secondary button opens the menu of the agent under it, not of the selected one, and its rows act on that
+// agent.
 fn the_menu_is_about_the_agent_under_the_pointer(b) {
     let ended = json!({"working": false, "life": {"state": "ended", "reason": {"why": "user-stop"}}});
     let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &ended)];
     let mut t = Bench::start(b, WIDE, &rows);
     t.says("You ended it");
-    let at = place(&t.app, 1, "You ended it");
-    let ev = PointerEv {
-        x: f64::from(at.0),
-        y: f64::from(at.1),
-        button: 0x111,
-        state: NHSHELL_BUTTON_PRESSED,
-    };
-    for event in [ShellEvent::PointerMotion(ev), ShellEvent::Button(ev)] {
-        t.app.step(Record::new(event, 1, 0)).unwrap();
-    }
-    t.turn();
-    t.turn();
-    assert!(says(&t.app, 1, "Remove from the list"));
-    assert!(!says(&t.app, 1, "Take over"));
-    // the first row reads the conversation, and the second one starts the agent again
-    t.key(named(Named::Down));
-    t.key(named(Named::Down));
-    t.key(named(Named::Enter));
+    t.secondary("You ended it");
+    let rows = t.menu();
+    assert!(!rows.iter().any(|r| r == "Take over"), "{rows:?}");
+    assert!(rows.iter().any(|r| r == "Read the conversation"), "{rows:?}");
+    t.choose("Remove from the list");
     let sent = t.asked("agents/forget");
     assert_eq!(sent["params"], json!({"session": "c"}));
-    assert!(!says(&t.app, 1, "Remove from the list"));
+    t
+}
+
+// Proves: "End" of the menu ends the agent that was clicked, and not the selected one.
+fn end_from_the_menu_ends_the_clicked_agent(b) {
+    // nothing runs in it, so there is no question
+    let idle = json!({"working": false});
+    let rows = [agent("a", "Claude", &idle), agent("c", "Codex", &idle)];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.until("the agents", |app| says(app, 1, "Codex"));
+    t.stub.answer("agents/get", json!({"seq": 1, "session": {"id": "c"}}));
+    t.secondary("Codex");
+    t.choose("End\u{2026}");
+    assert_eq!(t.asked("agents/get")["params"]["id"], "c");
+    let bound = stund::Instant::now() + Duration::from_secs(10);
+    while t.stub.waiting("agents/kill") == 0 {
+        let left = bound.saturating_duration_since(stund::Instant::now());
+        let app = &t.app;
+        let woke = t.rt.block_on(async { stund::timeout(left, woken(app)).await });
+        assert!(woke.is_ok(), "the chat never ended");
+        t.app.poll_hub(b).unwrap();
+        t.turn();
+    }
+    assert_eq!(t.asked("agents/kill")["params"], json!({"id": "c"}));
+    t
+}
+
+// Proves: a menu over the drawer of a narrow window leaves the drawer open, and Esc ends the menu first.
+fn a_menu_over_the_drawer_leaves_it_open(b) {
+    let mut t = Bench::start(b, NARROW, &[agent("a", "Claude", &json!({}))]);
+    t.press(1, "agent.focus");
+    t.says("1 running");
+    t.secondary("Claude");
+    assert!(t.menu().iter().any(|r| r == "Take over"), "{:?}", t.menu());
+    assert!(says(&t.app, 1, "1 running"));
+    t.key(named(Named::Escape));
+    t.turn();
+    assert_eq!(t.menu(), Vec::<String>::new());
+    assert!(says(&t.app, 1, "1 running") && t.app.agents_have_keys(1));
+    t.key(named(Named::Escape));
+    t.turn();
+    assert_eq!(words(&t.app, 1), Vec::<String>::new());
     t
 }
 

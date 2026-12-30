@@ -27,13 +27,13 @@ use smidja::{How, OpenOpts, Origin, Ref, TabFields, TabId};
 use tafl::{AnyObj, Engine};
 
 use super::earlier::Past;
-use super::list::{self, MenuLine};
+use super::list;
 use super::rows::{self, RowState};
 use super::select::Said;
 use super::steps::{self, Content, Within};
 use super::talk::{self, Bare, Core, Look, Next, Send, TalkLine, TalkPage, Who};
 use super::talks::{Ask, Known, PAGE, Page, Talk, Want};
-use super::view::{Pick, Side, act_line, blank_act, numbered, write_list};
+use super::view::{Pick, Side, write_list};
 use super::{Got, Told, drafts};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
@@ -158,7 +158,6 @@ pub(super) struct Chat {
     own: Vec<(u64, Obj<TalkLine>)>,
     /// What each line of `own` shows.
     looks: Vec<Look>,
-    acts: Vec<(u64, Obj<MenuLine>)>,
     lines_of: Option<LinesOf>,
     opened: BTreeMap<u64, Within>,
     asks: BTreeMap<u64, Opened>,
@@ -173,8 +172,6 @@ pub(super) struct Chat {
     field_of: Option<(String, DocId)>,
     info: Info,
     info_of: Option<(String, u64, bool)>,
-    /// The menu of a tab is open.
-    pub menu: bool,
     pub drawn: TalkPage,
 }
 
@@ -184,7 +181,6 @@ pub(super) struct Chats {
     all: BTreeMap<Place, Chat>,
     cores: Vec<Core>,
     lines: Vec<Obj<TalkLine>>,
-    acts: Vec<Obj<MenuLine>>,
     /// The last number of a field: another view in it has another one.
     field: u64,
     /// Quick open asks for a file for the message in this place.
@@ -232,7 +228,6 @@ fn blank_page() -> TalkPage {
         foot: String::new(),
         go_on: false,
         asks: String::new(),
-        menu: false,
     }
 }
 
@@ -243,7 +238,6 @@ impl Chats {
         }
         Core {
             lines: e.list::<TalkLine>(),
-            menu: e.list::<MenuLine>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
             field: Rc::default(),
         }
@@ -292,10 +286,10 @@ impl Chats {
         self.get(Place::Dock(os)).is_some_and(|c| c.drawn.open)
     }
 
-    /// The tab of window OS whose menu is open.
-    pub(super) fn menu_in(&self, os: u64) -> Option<Place> {
-        let mut all = self.all.iter();
-        all.find(|(_, c)| c.os == os && c.menu).map(|(p, _)| *p)
+    /// The place whose menu the button with the tag TAG opens.
+    pub(super) fn place_of_more(&self, tag: &str) -> Option<Place> {
+        let mut all = self.all.keys();
+        all.find(|p| talk::more(&p.name()) == tag).copied()
     }
 }
 
@@ -312,7 +306,6 @@ impl Chat {
             asked_on: None,
             own: Vec::new(),
             looks: Vec::new(),
-            acts: Vec::new(),
             lines_of: None,
             opened: BTreeMap::new(),
             asks: BTreeMap::new(),
@@ -324,7 +317,6 @@ impl Chat {
             field_of: None,
             info: Info::default(),
             info_of: None,
-            menu: false,
             drawn: blank_page(),
         }
     }
@@ -547,7 +539,6 @@ impl App {
         self.leave(&mut c);
         self.set_field(&mut c, None);
         self.write_talk(&mut c, Vec::new());
-        self.write_acts(&mut c, Vec::new());
         let page = c.core.page;
         self.engine.write(tafl::Origin::Model, |w| {
             page.update(w, |m| *m = blank_page());
@@ -746,11 +737,6 @@ impl App {
         }
         let page = self.talk_page(place, c, open, row.as_ref());
         let page = self.sync_field(c, page, row.as_ref());
-        if c.menu {
-            let acts = row.as_ref();
-            let acts = acts.map(|r| rows::menu(r, &rows::row_state(r), true));
-            self.write_acts(c, acts.unwrap_or_default());
-        }
         if page != c.drawn {
             c.drawn = page.clone();
             let obj = c.core.page;
@@ -972,18 +958,6 @@ impl App {
         );
     }
 
-    fn write_acts(&mut self, c: &mut Chat, acts: Vec<rows::Act>) {
-        let acts = acts.into_iter().map(|a| act_line(a.command()));
-        write_list(
-            &mut self.engine,
-            c.core.menu,
-            &mut c.acts,
-            &mut self.team.chats.acts,
-            numbered(acts),
-            blank_act,
-        );
-    }
-
     /// The model and the context of the session of C are asked for when it shows, and when its turn began or ended.
     fn ask_info(&mut self, place: Place, c: &mut Chat, row: &AgentRow) {
         let of = (row.id.clone(), row.turn, row.working);
@@ -1100,11 +1074,11 @@ impl App {
                 (page.foot, page.go_on) = (ENDED.to_owned(), !away);
             }
         }
-        if matches!(place, Place::Tab(_)) {
-            page.menu = c.menu;
-            if !away && let Some(ask) = self.team.asked(row).next() {
-                page.asks = rows::ask_title(&row.name, ask);
-            }
+        if matches!(place, Place::Tab(_))
+            && !away
+            && let Some(ask) = self.team.asked(row).next()
+        {
+            page.asks = rows::ask_title(&row.name, ask);
         }
         if !away && let Some(first) = row.queue.first() {
             page.next = Keep(Some(Next {
@@ -1214,7 +1188,7 @@ impl App {
         let mut all = self.team.chats.all.iter();
         let has = |p: Place, c: &Chat| {
             let name = p.name();
-            let mine = [talk::talk(&name), talk::field(&name), talk::menu(&name)];
+            let mine = [talk::talk(&name), talk::field(&name)];
             tag.is_some_and(|t| mine.iter().any(|m| m == t))
                 || self.has_field_keys(c)
                 || press.as_ref().is_some_and(|a| c.has(a))
@@ -1703,9 +1677,7 @@ impl App {
         place: Place,
         ev: KeyEvent,
     ) -> Option<Changed> {
-        if !self.team.chats.get(place)?.menu
-            && let Some(did) = self.words_key(os, place, ev)
-        {
+        if let Some(did) = self.words_key(os, place, ev) {
             return Some(did);
         }
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
@@ -1714,19 +1686,6 @@ impl App {
         };
         let c = self.team.chats.get(place).filter(|_| plain)?;
         let held = self.team.press.as_ref().is_some_and(|p| p.held);
-        if c.menu {
-            return match key {
-                Named::Escape => {
-                    self.close_talk_menu(place);
-                    self.sync_agents();
-                    Some(self.all_dirty())
-                }
-                Named::Enter if held => Some(Changed::Nothing),
-                Named::Enter => Some(self.agents_do(os, "agent.choose")),
-                Named::Up | Named::Down | Named::Home | Named::End => None,
-                _ => Some(Changed::Nothing),
-            };
-        }
         if !self.has_field_keys(c) {
             return None;
         }
@@ -1754,45 +1713,11 @@ impl App {
         }
     }
 
-    /// The menu of the tab PLACE opens.
-    pub(super) fn open_talk_menu(&mut self, place: Place) {
-        let tag = talk::menu(&place.name());
-        if let Some(c) = self.team.chats.all.get_mut(&place) {
-            c.menu = true;
-            let docs = self.docs.documents();
-            docs.clear_group(c.os, &tag);
-            docs.want_list(c.os, &tag);
-        }
-    }
-
-    /// The menu of the tab PLACE closes, and its field has the keys.
-    pub(super) fn close_talk_menu(&mut self, place: Place) -> bool {
-        let c = self.team.chats.all.get_mut(&place).filter(|c| c.menu);
-        let Some(c) = c else {
-            return false;
-        };
-        c.menu = false;
-        self.keys_to_chat(place);
-        true
-    }
-
-    /// The place in the menu of PLACE of the row IT; with none, of the row that is selected.
-    pub(super) fn talk_act_at(&mut self, place: Place, it: Option<AnyObj>) -> Option<usize> {
-        let tag = talk::menu(&place.name());
-        let os = self.team.chats.get(place)?.os;
-        let docs = self.docs.docs();
-        let it = it.or_else(|| docs.chosen_item(&mut self.engine, os, &tag))?;
-        let it = it.downcast::<MenuLine>()?;
-        let c = self.team.chats.get(place)?;
-        c.acts.iter().position(|(_, o)| *o == it)
-    }
-
-    /// The tags of the conversations in the tabs of window OS, and of their menus.
+    /// The tags of the conversations in the tabs of window OS.
     pub(super) fn talk_tags(&self, os: u64) -> Vec<String> {
         let all = self.team.chats.all.iter();
         let tabs = all.filter(|(p, c)| c.os == os && matches!(p, Place::Tab(_)));
-        tabs.flat_map(|(p, _)| [talk::whole(&p.name()), talk::menu(&p.name())])
-            .collect()
+        tabs.map(|(p, _)| talk::whole(&p.name())).collect()
     }
 
     /// The conversation of SESSION is MADE: a picture's own.

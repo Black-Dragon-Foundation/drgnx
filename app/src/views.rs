@@ -154,11 +154,8 @@ impl mynd::Present for Head {
             ui.when(
                 move |r| h.get(r).gone.is_empty(),
                 move |ui| {
-                    ui.icon_button(
-                        mynd::Icon("ellipsis"),
-                        "Changed files only",
-                        "explorer.toggle-changed",
-                    );
+                    ui.icon_button(mynd::Icon("ellipsis"), "More", "menu.open")
+                        .tag("explorer-more");
                 },
             );
         });

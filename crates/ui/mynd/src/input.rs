@@ -1,4 +1,4 @@
-//! Input: pointer events (a primary click runs the object's default command, a secondary one opens its menu, a press
+//! Input: pointer events (a primary click runs the object's default command, a secondary one says its menu, a press
 //! moved past the threshold starts a drag), keys (lists and fields first, then the keymap in the focus's context) and
 //! text input for fields (the preedit is display-only until it is committed).
 
@@ -15,7 +15,6 @@ use tafl::{AnyObj, Engine, Key, Origin};
 use crate::block::{BlockId, Kind};
 use crate::drag::Drag;
 use crate::host::Documents;
-use crate::menu::Menu;
 
 /// A pointer button.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -55,18 +54,28 @@ pub enum TextEv {
     DeleteSurrounding { before: usize, after: usize },
 }
 
+/// The commands that an event offers and the objects they take (one, or the two of a drop), for the menu that the app
+/// opens: no menu is kept here.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Offer {
+    pub commands: Vec<bod::CommandId>,
+    pub args: Vec<AnyObj>,
+}
+
 /// Whether the documents used an event.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Handled {
     Yes,
     No,
+    /// A secondary click, or a drop that several commands take: the user has to choose one of them.
+    Offers(Offer),
 }
 
 /// How far a press moves before it is a drag (logical px).
 pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
 
-/// The input's store: the focus per window, the press and the drag in progress, the open menu, the fields'
-/// compositions and the lists' selections (one per list, or per group).
+/// The input's store: the focus per window, the press and the drag in progress, the fields' compositions and the lists'
+/// selections (one per list, or per group).
 #[derive(Default)]
 pub(crate) struct Input {
     /// Each window's focus. An entry whose block is gone is a focus that is nowhere.
@@ -86,7 +95,6 @@ pub(crate) struct Input {
     pub lit: Vec<BlockId>,
     /// The blocks of the hover link between a block and its source line (`Documents::link`).
     pub linked: Vec<BlockId>,
-    pub menu: Option<Menu>,
     /// Each field's composed text, with the byte offset of the input method's caret in it (none: it hides the caret).
     pub preedit: HashMap<BlockId, (String, Option<usize>)>,
     pub selection: HashMap<String, Key>,
@@ -98,8 +106,11 @@ pub(crate) struct Input {
     pub picked: Option<AnyObj>,
     /// The block under each window's pointer that a click runs something on.
     pub hover: HashMap<u64, BlockId>,
-    /// The overlay over each window: while it is open, the window's pointer and focus stay inside it.
-    pub overlay: HashMap<u64, Overlay>,
+    /// The block in each window whose menu is open: it has the quiet surface and a ring ([`Documents::mark_menu`]).
+    pub menu_on: HashMap<u64, BlockId>,
+    /// The overlays over each window, the topmost last: a layer, and a menu over it. The window's pointer and focus stay
+    /// inside the topmost one.
+    pub overlay: HashMap<u64, Vec<Overlay>>,
 }
 
 /// An open overlay: its instance, and the focus it took, which comes back when it closes.
@@ -154,14 +165,12 @@ pub(crate) struct Press {
 }
 
 impl Documents {
-    /// A pointer event. A press closes an open menu and notes what it hit; a move past the threshold with the primary
-    /// button starts a drag of the pressed object; a release drops the drag, or clicks: the primary button focuses
-    /// the block, gives a picked argument or runs the object's default command (a button's own), the secondary one
-    /// opens the object's menu.
+    /// A pointer event. A press notes what it hit; a move past the threshold with the primary button starts a drag of the
+    /// pressed object; a release drops the drag, or clicks: the primary button focuses the block, gives a picked argument
+    /// or runs the object's default command (a button's own), the secondary one answers with the object's menu.
     pub fn pointer(&mut self, e: &mut Engine, ev: PointerEv) -> Handled {
         match ev {
             PointerEv::Down { window, at, button } => {
-                self.inp.menu = None;
                 let block = self.hit(window, at).map(|h| h.blocks[0]);
                 self.inp.press = Some(Press {
                     window,
@@ -198,8 +207,7 @@ impl Documents {
             PointerEv::Up { window, at, button } => {
                 let press = self.inp.press.take();
                 if self.inp.drag.is_some() {
-                    self.drop_at(e, window, at);
-                    return Handled::Yes;
+                    return self.drop_at(e, window, at);
                 }
                 let Some(b) = press.filter(|p| p.button == button).and_then(|p| p.block) else {
                     return Handled::No;
@@ -207,10 +215,23 @@ impl Documents {
                 if self.acts_at(window, at) != self.acting(&self.hit_of(b).blocks) {
                     return Handled::No;
                 }
-                self.click(e, window, b, button, at);
-                Handled::Yes
+                self.click(e, window, b, button, at)
             }
         }
+    }
+
+    /// BLOCK of window WINDOW is drawn as the thing whose menu is open (none: the menu is closed); whether that changed.
+    pub fn mark_menu(&mut self, window: u64, block: Option<BlockId>) -> bool {
+        let old = match block {
+            Some(b) => self.inp.menu_on.insert(window, b),
+            None => self.inp.menu_on.remove(&window),
+        };
+        old != block
+    }
+
+    /// The block of window WINDOW that is drawn as the thing whose menu is open.
+    pub fn menu_mark(&self, window: u64) -> Option<BlockId> {
+        self.inp.menu_on.get(&window).copied()
     }
 
     /// The block a click at AT in window WINDOW acts on: the innermost button, block with a `press`, row or presented
@@ -237,7 +258,14 @@ impl Documents {
 
     /// A click of BUTTON on block B in window WINDOW, at AT. On a canvas, the shape under AT that presents an object
     /// is that object's; in a view, the presented decoration under AT.
-    fn click(&mut self, e: &mut Engine, window: u64, b: BlockId, button: Button, at: (Lp, Lp)) {
+    fn click(
+        &mut self,
+        e: &mut Engine,
+        window: u64,
+        b: BlockId,
+        button: Button,
+        at: (Lp, Lp),
+    ) -> Handled {
         let target = self.hit_of(b);
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
             self.choose_block(window, *f);
@@ -250,18 +278,18 @@ impl Documents {
             if button == Button::Primary {
                 self.press_button(e, &target.blocks);
             }
-            return;
+            return Handled::Yes;
         };
         match button {
             Button::Secondary => {
-                self.inp.menu = Some(Menu {
+                return Handled::Offers(Offer {
                     commands: self.menu_of(obj),
                     args: vec![obj],
                 });
             }
             Button::Primary => {
                 if self.take_picked(&target.blocks, obj) || self.press_button(e, &target.blocks) {
-                    return;
+                    return Handled::Yes;
                 }
                 if let Some(id) = self.default_of(obj)
                     && let Err(err) = self.run(e, &id, &[obj], Origin::User)
@@ -270,6 +298,7 @@ impl Documents {
                 }
             }
         }
+        Handled::Yes
     }
 
     /// The pointer is at AT in window WINDOW, or left it (`None`): the block it is over that a click runs something on

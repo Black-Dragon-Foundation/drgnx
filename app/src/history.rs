@@ -4,6 +4,7 @@
 pub(crate) mod act;
 mod job;
 pub(crate) mod page;
+pub(crate) mod pointed;
 pub(crate) mod source;
 pub(crate) mod view;
 mod words;
@@ -14,6 +15,8 @@ use skra::history::{History, Limits, Why};
 use tidindi::{DedupTag, Life, Notice, Notices};
 
 use crate::frame::App;
+
+pub(crate) use job::RowId as StepId;
 
 /// The limits that SETTINGS say.
 fn limits(settings: &skipan::Settings) -> villa::Result<Limits> {

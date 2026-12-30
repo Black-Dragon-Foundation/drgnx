@@ -31,7 +31,7 @@ use crate::models::view::{Slot, WindowView};
 use crate::models::workbench::{Group, Tab};
 
 /// The parts the app ships, by name: each is a file of `app/chrome/` and the name of an override's file.
-pub const PARTS: [(&str, &str); 11] = [
+pub const PARTS: [(&str, &str); 10] = [
     ("window", include_str!("../chrome/window.luau")),
     ("title_row", include_str!("../chrome/title_row.luau")),
     ("tabs", include_str!("../chrome/tabs.luau")),
@@ -42,7 +42,6 @@ pub const PARTS: [(&str, &str); 11] = [
     ("notices", include_str!("../chrome/notices.luau")),
     ("index", include_str!("../chrome/index.luau")),
     ("welcome", include_str!("../chrome/welcome.luau")),
-    ("palette", include_str!("../chrome/palette.luau")),
 ];
 
 /// The width of the notices' stack (logical px), the room each toast takes with two lines of words, what a button adds to
@@ -80,14 +79,31 @@ pub enum MarkupSource {
 struct Open {
     window: InstanceId,
     notices: InstanceId,
-    /// The palette, while it is open over the window (the top document).
-    palette: Option<InstanceId>,
-    /// The small list of the clipboard, while it is open, and where it was put.
-    small: Option<(InstanceId, LpRect)>,
-    /// The drawer of the folded right side, while it is open. The palette and it are never open together.
-    drawer: Option<InstanceId>,
-    /// The list of projects, while it is open. Nothing else is open over the window then.
-    projects: Option<InstanceId>,
+    /// What lies over the window: one layer at most.
+    layer: Option<Layer>,
+    /// The menu over the window and over its layer, and where it was put.
+    menu: Option<(InstanceId, LpRect)>,
+}
+
+/// What can lie over a window. A window has one of them at most ([`crate::frame::App::lay_over`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum LayerKind {
+    /// The card of the search field: files, the groups of commands, and what is typed.
+    Palette,
+    /// The small list of the clipboard.
+    Small,
+    /// The drawer of the folded right side.
+    Drawer,
+    /// The list of projects.
+    Projects,
+}
+
+/// The layer over a window: which one it is, its document, and where a small list was put.
+#[derive(Clone, Copy)]
+struct Layer {
+    kind: LayerKind,
+    root: InstanceId,
+    rect: LpRect,
 }
 
 /// The documents of every window, the two Luau states that define them, and the watch on the overrides.
@@ -142,9 +158,6 @@ fn expose_all(docs: &mut Documents) {
     docs.expose::<crate::index::Controls>();
     docs.expose::<crate::start::Start>();
     docs.expose::<crate::start::Recent>();
-    docs.expose::<crate::palette::Palette>();
-    docs.expose::<crate::palette::Command>();
-    docs.expose::<crate::palette::Entry>();
 }
 
 /// The first presentation of a T with no data, in a document of its own in DOCS: what it has no name for. A problem the
@@ -622,40 +635,95 @@ impl ChromeDocs {
             Open {
                 window,
                 notices,
-                palette: None,
-                small: None,
-                drawer: None,
-                projects: None,
+                layer: None,
+                menu: None,
             },
         );
         Ok(())
     }
 
-    /// The palette document opens over window W on PALETTE (size: the window's, logical px). A palette that is open stays.
-    pub fn open_palette(
+    /// Document DOC opens at RECT as the layer KIND over window W; KEYS: the pointer and the keys stay in it. The one that
+    /// lay there goes; one of the same kind stays, but a small list is made again.
+    fn open_layer(
         &mut self,
         e: &mut Engine,
         w: u64,
-        palette: Obj<crate::palette::Palette>,
-        size: (f32, f32),
+        (kind, doc): (LayerKind, &str),
+        rect: LpRect,
+        keys: bool,
     ) -> villa::Result<()> {
-        if self.open.get(&w).is_none_or(|o| o.palette.is_some()) {
+        let Some(o) = self.open.get_mut(&w) else {
+            return Ok(());
+        };
+        let there = o.layer.is_some_and(|l| l.kind == kind);
+        if there && kind != LayerKind::Small {
             return Ok(());
         }
-        let i = self.docs.open(
-            e,
-            "palette",
-            Args::new().with_obj(palette),
-            Placement {
-                window: w,
-                rect: palette_rect(size),
-            },
-        )?;
-        self.docs.open_overlay(w, i);
+        if let Some(old) = o.layer.take() {
+            self.docs.close(e, old.root);
+        }
+        let at = Placement { window: w, rect };
+        let root = self.docs.open(e, doc, Args::new(), at)?;
+        if keys {
+            self.docs.open_overlay(w, root);
+        }
         if let Some(o) = self.open.get_mut(&w) {
-            o.palette = Some(i);
+            o.layer = Some(Layer { kind, root, rect });
         }
         Ok(())
+    }
+
+    /// The layer KIND over window W closes, and the keys go back to where they were.
+    fn close_layer(&mut self, e: &mut Engine, w: u64, kind: LayerKind) {
+        let layer = self.open.get_mut(&w).map(|o| &mut o.layer);
+        if let Some(l) = layer.and_then(|l| l.take_if(|l| l.kind == kind)) {
+            self.docs.close(e, l.root);
+        }
+    }
+
+    /// The layer over window W: its kind and its document.
+    pub(crate) fn layer(&self, w: u64) -> Option<(LayerKind, InstanceId)> {
+        let layer = self.open.get(&w)?.layer?;
+        Some((layer.kind, layer.root))
+    }
+
+    fn layer_root(&self, w: u64, kind: LayerKind) -> Option<InstanceId> {
+        self.layer(w).filter(|(k, _)| *k == kind).map(|(_, i)| i)
+    }
+
+    /// The menu opens at RECT over window W and over its layer. The pointer and the keys stay in it.
+    pub(crate) fn open_menu(&mut self, e: &mut Engine, w: u64, rect: LpRect) -> villa::Result<()> {
+        self.close_menu(e, w);
+        let at = Placement { window: w, rect };
+        let i = self.docs.open(e, crate::menus::NAME, Args::new(), at)?;
+        self.docs.open_overlay(w, i);
+        if let Some(o) = self.open.get_mut(&w) {
+            o.menu = Some((i, rect));
+        }
+        Ok(())
+    }
+
+    /// The menu over window W closes, and the keys go back to where they were.
+    pub(crate) fn close_menu(&mut self, e: &mut Engine, w: u64) {
+        if let Some((i, _)) = self.open.get_mut(&w).and_then(|o| o.menu.take()) {
+            self.docs.close(e, i);
+        }
+    }
+
+    /// The menu over window W, and where it is.
+    pub(crate) fn menu(&self, w: u64) -> Option<(InstanceId, LpRect)> {
+        self.open.get(&w).and_then(|o| o.menu)
+    }
+
+    /// The card of the search field opens over window W (SIZE: the window's, logical px). A card that is open stays.
+    pub(crate) fn open_palette(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        let doc = (LayerKind::Palette, crate::palette::NAME);
+        self.open_layer(e, w, doc, palette_rect(size), true)
     }
 
     /// DOC opens over the whole of window W, on top of its chrome, in the palette's place: a scene's page.
@@ -685,14 +753,12 @@ impl ChromeDocs {
 
     /// The palette over window W closes.
     pub fn close_palette(&mut self, e: &mut Engine, w: u64) {
-        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.palette.take()) {
-            self.docs.close(e, i);
-        }
+        self.close_layer(e, w, LayerKind::Palette);
     }
 
     /// The palette document of window W, while it is open.
     pub fn palette_root(&self, w: u64) -> Option<InstanceId> {
-        self.open.get(&w).and_then(|o| o.palette)
+        self.layer_root(w, LayerKind::Palette)
     }
 
     /// The document DOC opens at RECT over window W, as its small list; KEYS: the pointer and the keys stay in it.
@@ -704,28 +770,18 @@ impl ChromeDocs {
         rect: LpRect,
         keys: bool,
     ) -> villa::Result<()> {
-        self.close_small(e, w);
-        let at = Placement { window: w, rect };
-        let i = self.docs.open(e, doc, Args::new(), at)?;
-        if keys {
-            self.docs.open_overlay(w, i);
-        }
-        if let Some(o) = self.open.get_mut(&w) {
-            o.small = Some((i, rect));
-        }
-        Ok(())
+        self.open_layer(e, w, (LayerKind::Small, doc), rect, keys)
     }
 
     /// The small list over window W closes.
     pub(crate) fn close_small(&mut self, e: &mut Engine, w: u64) {
-        if let Some((i, _)) = self.open.get_mut(&w).and_then(|o| o.small.take()) {
-            self.docs.close(e, i);
-        }
+        self.close_layer(e, w, LayerKind::Small);
     }
 
     /// The small list over window W, and where it is.
     pub(crate) fn small(&self, w: u64) -> Option<(InstanceId, LpRect)> {
-        self.open.get(&w).and_then(|o| o.small)
+        let layer = self.open.get(&w)?.layer?;
+        (layer.kind == LayerKind::Small).then_some((layer.root, layer.rect))
     }
 
     /// Document DOC opens in the drawer over window W (SIZE: the window's, logical px). A drawer that is open stays.
@@ -736,31 +792,17 @@ impl ChromeDocs {
         doc: &str,
         size: (f32, f32),
     ) -> villa::Result<()> {
-        if self.open.get(&w).is_none_or(|o| o.drawer.is_some()) {
-            return Ok(());
-        }
-        let at = Placement {
-            window: w,
-            rect: drawer_rect(size),
-        };
-        let i = self.docs.open(e, doc, Args::new(), at)?;
-        self.docs.open_overlay(w, i);
-        if let Some(o) = self.open.get_mut(&w) {
-            o.drawer = Some(i);
-        }
-        Ok(())
+        self.open_layer(e, w, (LayerKind::Drawer, doc), drawer_rect(size), true)
     }
 
     /// The drawer over window W closes, and the keys go back to where they were.
     pub(crate) fn close_drawer(&mut self, e: &mut Engine, w: u64) {
-        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.drawer.take()) {
-            self.docs.close(e, i);
-        }
+        self.close_layer(e, w, LayerKind::Drawer);
     }
 
     /// The drawer's document of window W, while it is open.
     pub fn drawer_root(&self, w: u64) -> Option<InstanceId> {
-        self.open.get(&w).and_then(|o| o.drawer)
+        self.layer_root(w, LayerKind::Drawer)
     }
 
     /// The list of projects opens over window W (SIZE: the window's, logical px). A list that is open stays.
@@ -770,31 +812,18 @@ impl ChromeDocs {
         w: u64,
         size: (f32, f32),
     ) -> villa::Result<()> {
-        if self.open.get(&w).is_none_or(|o| o.projects.is_some()) {
-            return Ok(());
-        }
-        let at = Placement {
-            window: w,
-            rect: projects_rect(size),
-        };
-        let i = self.docs.open(e, crate::projects::NAME, Args::new(), at)?;
-        self.docs.open_overlay(w, i);
-        if let Some(o) = self.open.get_mut(&w) {
-            o.projects = Some(i);
-        }
-        Ok(())
+        let doc = (LayerKind::Projects, crate::projects::NAME);
+        self.open_layer(e, w, doc, projects_rect(size), true)
     }
 
     /// The list of projects over window W closes, and the keys go back to where they were.
     pub(crate) fn close_projects(&mut self, e: &mut Engine, w: u64) {
-        if let Some(i) = self.open.get_mut(&w).and_then(|o| o.projects.take()) {
-            self.docs.close(e, i);
-        }
+        self.close_layer(e, w, LayerKind::Projects);
     }
 
     /// The document of the list of projects over window W, while it is open.
     pub(crate) fn projects_root(&self, w: u64) -> Option<InstanceId> {
-        self.open.get(&w).and_then(|o| o.projects)
+        self.layer_root(w, LayerKind::Projects)
     }
 
     /// The notices' document of window W.
@@ -806,20 +835,19 @@ impl ChromeDocs {
     /// its editor.
     pub fn place(&mut self, w: u64, size: (f32, f32), toasts: f32, right: f32) {
         let Some(o) = self.open.get(&w) else { return };
-        let (win, not, pal) = (o.window, o.notices, o.palette);
-        let (small, drawer) = (o.small, o.drawer);
+        let (win, not) = (o.window, o.notices);
         let mut places = vec![(win, whole(size)), (not, stack(size, toasts, right))];
-        if let Some(p) = pal {
-            places.push((p, palette_rect(size)));
+        if let Some(l) = o.layer {
+            let rect = match l.kind {
+                LayerKind::Palette => palette_rect(size),
+                LayerKind::Small => inside(l.rect, size),
+                LayerKind::Drawer => drawer_rect(size),
+                LayerKind::Projects => projects_rect(size),
+            };
+            places.push((l.root, rect));
         }
-        if let Some((s, rect)) = small {
-            places.push((s, inside(rect, size)));
-        }
-        if let Some(d) = drawer {
-            places.push((d, drawer_rect(size)));
-        }
-        if let Some(p) = o.projects {
-            places.push((p, projects_rect(size)));
+        if let Some((m, rect)) = o.menu {
+            places.push((m, inside(rect, size)));
         }
         for (i, rect) in places {
             if let Err(err) = self.docs.place(i, Placement { window: w, rect }) {
@@ -828,17 +856,14 @@ impl ChromeDocs {
         }
     }
 
-    /// The instances of window W, bottom first: its `window`, its notices, the drawer, the small list of the clipboard, the
-    /// list of projects and the palette (on top, while they are open).
+    /// The instances of window W, bottom first: its `window`, its notices, its layer and its menu.
     pub fn roots(&self, w: u64) -> Vec<InstanceId> {
         self.open
             .get(&w)
             .map(|o| {
                 let mut v = vec![o.window, o.notices];
-                v.extend(o.drawer);
-                v.extend(o.small.map(|s| s.0));
-                v.extend(o.projects);
-                v.extend(o.palette);
+                v.extend(o.layer.map(|l| l.root));
+                v.extend(o.menu.map(|m| m.0));
                 v
             })
             .unwrap_or_default()
@@ -854,9 +879,8 @@ impl ChromeDocs {
         if let Some(o) = self.open.remove(&w) {
             self.docs.close(e, o.window);
             self.docs.close(e, o.notices);
-            let small = o.small.map(|s| s.0);
-            let over = o.palette.into_iter().chain(small).chain(o.drawer);
-            for over in over.chain(o.projects) {
+            let menu = o.menu.map(|m| m.0);
+            for over in menu.into_iter().chain(o.layer.map(|l| l.root)) {
                 self.docs.close(e, over);
             }
         }
@@ -918,8 +942,8 @@ fn drawer_rect(size: (f32, f32)) -> LpRect {
     )
 }
 
-/// The area of the list of projects: under the project's name, 360 px wide, and to the window's end. The card in it is only
-/// as high as its rows.
+/// The area of the list of projects: under the project's name, 360 px wide, and down to a little above the status bar. The
+/// card in it is only as high as its rows.
 fn projects_rect(size: (f32, f32)) -> LpRect {
     const EDGE: f32 = 8.0;
     const WIDE: f32 = 360.0;
@@ -928,18 +952,27 @@ fn projects_rect(size: (f32, f32)) -> LpRect {
         Lp(EDGE),
         Lp(TOP),
         Lp(WIDE.min((size.0 - 2.0 * EDGE).max(0.0))),
-        Lp((size.1 - TOP - EDGE).max(0.0)),
+        Lp((size.1 - TOP - STATUS_H - EDGE).max(0.0)),
     )
 }
 
-/// The palette's area: 640 px wide (the look's palette), centred, under the title row, as tall as its field and nine rows.
+/// A window that is narrower than this has a card of its whole width, with one list in it.
+pub(crate) const CARD_ONE: f32 = 440.0;
+
+/// The area of the card of the search field: in the middle, 6 px below the title row, and down to a little above the
+/// status bar. The card in it is only as high as what it shows.
 fn palette_rect(size: (f32, f32)) -> LpRect {
-    let w = 640.0_f32.min(size.0);
+    const EDGE: f32 = 8.0;
+    const TOP: f32 = 44.0;
+    let w = match size.0 < CARD_ONE {
+        true => size.0,
+        false => 640.0_f32.min(size.0 - 2.0 * EDGE),
+    };
     LpRect::new(
         Lp(((size.0 - w) / 2.0).max(0.0)),
-        Lp(64.0),
+        Lp(TOP),
         Lp(w),
-        Lp(360.0_f32.min((size.1 - 64.0).max(0.0))),
+        Lp((size.1 - TOP - STATUS_H - EDGE).max(0.0)),
     )
 }
 

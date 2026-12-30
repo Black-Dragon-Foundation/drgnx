@@ -13,6 +13,7 @@ bod::command! {
     doc: "Write the buffer to its file.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,      // Palette | Agent | KeyOnly
+    group: bod::Group::at(bod::Menu::File, 2, 1).short("Save"),   // where the menus have it; leave it out for none
     handler: |cx, args| { /* … */ Ok(serde_json::Value::Null) },
 }
 let r = bod::Registry::linked()?;          // every `command!` of the program
@@ -25,6 +26,11 @@ r.find_source("buffer.save")?;             // file and line of the definition
   is the outermost.
 - An agent runs only a command exposed to agents (`Exposure::Agent`); those are `bod::tool_specs`, plain descriptions
   (name, text, JSON schema) that the agent runtime turns into its own tool type. `bod` depends on no hub crate.
+
+**The group.** `group:` says which menu has the command ([`bod::Menu`]), in which part of it and at which place, and what the
+menu calls it. The card of the search field is made from it, so no second list says it. A command that is only a move of the
+cursor or a click on a part of the window has none. `typed_first` puts it before the files that a typed text finds: a test
+holds that list at Save, Undo and Redo.
 
 **Owned ids.** A command's id is a `String`: an extension's commands are registered in the same registry as `ext/<extension>/<id>`,
 with their arguments and exposure, so they list, and run, like any other.

@@ -217,6 +217,7 @@ fn a_panic_in_the_thread_answers_the_call_and_ends_the_extension() {
                     },
                     exposure: bod::Exposure::Extension,
                     needs: Some(Vec::new()),
+                    group: None,
                 },
                 bod::handler(|_, _| panic!("a bug in a command")),
             )

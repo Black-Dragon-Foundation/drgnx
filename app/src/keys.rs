@@ -2,9 +2,11 @@
 //! then the keymap, then Enter.
 //!
 //! One key goes this way ([`App::key`]):
+//! 0. An open menu takes every key (`App::menu_key`).
 //! 1. A key after the first keys of a chord ends the chord, or goes on with it; a key that no chord has there, and Esc,
 //!    drop them.
-//! 2. Esc closes the palette when it is open.
+//! 2. Esc closes the card of the search field when it is open. The card's other keys move its mark, or run the marked row
+//!    (`App::card_key`); the rest is for its field.
 //! 3. A Clipboard view that has the keys takes its own ones (`App::clip_key`): Enter, the ways between its search, its
 //!    list and its buttons, and the commands of the keymap.
 //! 4. A file's view that has the focus takes every key: the keymap says a command, else a character is typed. Only in a file
@@ -60,6 +62,8 @@ pub(crate) enum Input {
     Text { text: TextEv, enable: u32 },
     /// An input method deletes BEFORE bytes of UTF-8 before the cursor (a field has nothing after it).
     Delete { before: u32, enable: u32 },
+    /// What the pointer asks of the menus.
+    Menu(crate::menus::Ask),
 }
 
 /// The field of a window that an input method composes in, and what the desktop was told about it.
@@ -277,6 +281,7 @@ impl App {
                 }
                 Input::Text { text, .. } => self.field_input(b, os, text),
                 Input::Delete { before, .. } => self.delete_around(b, os, before),
+                Input::Menu(ask) => self.run_menu(b, os, ask),
                 // the turn reads them before this ([`App::read_composed`])
                 Input::Composed { .. } => Changed::Nothing,
             };
@@ -377,6 +382,10 @@ impl App {
     }
 
     fn key_in(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
+        // an open menu takes every key
+        if let Some(did) = self.menu_key(b, os, ev) {
+            return did;
+        }
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         let escape = plain && ev.key == KeyCode::Named(Named::Escape);
         // 1. the key after the first keys of a chord; Esc drops them
@@ -405,6 +414,10 @@ impl App {
         // the list of kept texts: the key of a copy takes the selected one
         if self.palette_mode(os) == Some(Mode::Kept) && self.copies(ev) {
             return self.copy_kept(os);
+        }
+        // the card of the search field: its mark, its groups and Enter
+        if let Some(did) = self.card_key(b, os, ev) {
+            return did;
         }
         // while the list of projects is open, the keys are its
         let listed = self.projects.at == Some(os);
@@ -443,11 +456,8 @@ impl App {
         if plain && ev.key == KeyCode::Named(Named::Enter) && self.docs.docs().focus_unseen(os) {
             return Changed::Nothing;
         }
-        // quick open: Enter on a text with no answer yet waits for it, and any other key ends that wait
+        // Enter in the card waits for the files: any other key ends that wait
         self.quick.enter = false;
-        if plain && ev.key == KeyCode::Named(Named::Enter) && self.quick_waits(os) {
-            return Changed::Nothing;
-        }
         // Tab from a window whose focus is nowhere starts at the active group's text
         if ev.key == KeyCode::Named(Named::Tab)
             && plain
@@ -474,15 +484,11 @@ impl App {
         if handled == Handled::Yes {
             self.explorer_filtered(os, &typed_before);
             self.palette_typed(&palette_before);
-            // what a row's command wrote (the palette's choice, a file's intent) is done now, as the run loop does after
-            // a step
+            // what a row's command wrote (a file's intent) is done now, as the run loop does after a step
             let out = self.all_dirty();
             self.explorer_take_raised();
             self.do_intents(os);
-            return match self.run_palette(b) {
-                Changed::Nothing => out,
-                c => c,
-            };
+            return out;
         }
         // 7. the keymap
         if let Some(did) = self.run_chord(b, os, ev) {
@@ -522,6 +528,10 @@ impl App {
     /// in window OS, or for the field of the list that has it. A preedit shows nowhere in the field's value. What is typed while
     /// a strip has the keys goes to the text under it, and the keys with it: only Enter, Tab and Esc are the strip's.
     pub(crate) fn field_input(&mut self, b: &saman::Blocking, os: u64, text: TextEv) -> Changed {
+        // a menu has the keys: what an input method still sends is for no text
+        if self.menu_over(os) {
+            return Changed::Nothing;
+        }
         if matches!(text, TextEv::Commit(_)) && self.in_strip(os) {
             self.leave_strip(os);
         }
@@ -615,6 +625,8 @@ impl App {
         match id {
             "palette.open" => Ok(self.palette_open(os, Mode::Commands)),
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
+            "palette.file-menu" => Ok(self.palette_file_menu(os)),
+            "menu.open" => self.menu_by_keys(b, os),
             "project.list" => Ok(self.project_list(os)),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
@@ -633,6 +645,11 @@ impl App {
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
+            i if i.starts_with("fold.") => {
+                let shown = self.shown_view(os);
+                let (_, view) = shown.ok_or_else(|| villa::Error::invalid("No file is open."))?;
+                self.fold_at(b, i, view, None)
+            }
             i if i.starts_with("cursor.")
                 || i.starts_with("select.")
                 || crate::held::is_copy(i) =>
@@ -699,6 +716,7 @@ bod::command! {
     doc: "Move the keys to the next part of the window that takes them, also out of the text of a file, where Tab is an indent.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Go, 2, 1).short("Next part of the window"),
     handler: |_cx, _args| Ok(serde_json::json!({ "focus": "next" })),
 }
 
@@ -708,6 +726,7 @@ bod::command! {
     doc: "Move the keys to the part of the window before this one, also out of the text of a file.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Go, 2, 2).short("Previous part of the window"),
     handler: |_cx, _args| Ok(serde_json::json!({ "focus": "previous" })),
 }
 

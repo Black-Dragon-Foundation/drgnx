@@ -66,6 +66,10 @@ fn named_keys_carry_shift() {
         KeyEvent::from_skel(&press(0xffc9, 0)).map(|k| k.key),
         Some(KeyCode::Named(Named::F(12)))
     );
+    assert_eq!(
+        KeyEvent::from_skel(&press(0xff67, 0)).map(|k| k.key),
+        Some(KeyCode::Named(Named::Menu))
+    );
 }
 
 #[test]
@@ -195,11 +199,11 @@ fn the_shipped_profiles_read_clean() {
         };
         let (p, problems) = lykill::Profile::parse(name, text.as_bytes()).expect("parses");
         assert!(problems.is_empty(), "{name}: {problems:?}");
-        // the palette's and the zoom keys, the keys of a file's view (the cursor's, the selection's and those of several
+        // the search field's, the menus' and the zoom keys, the keys of a file's view (the cursor's, the selection's and those of several
         // cursors among them), the keys that change text and lines, undo and save, those of the Clipboard, of the page
         // that deletes a text and of the History, those that move the focus, those of the Agents panel, and the vscode
-        // profile's quick open and folder
-        let want = if name == "emacs" { 131 } else { 113 };
+        // profile's folder
+        let want = if name == "emacs" { 135 } else { 115 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

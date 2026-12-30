@@ -185,6 +185,11 @@ pub(super) fn group(tab: u64) -> String {
     format!("history:{tab}")
 }
 
+/// The tag of the row that names the file over its text, in tab TAB.
+pub(crate) fn head(tab: u64) -> String {
+    format!("history:{tab}:head")
+}
+
 /// The tag of the list.
 pub(super) fn list(tab: u64) -> String {
     format!("history:{tab}:list")
@@ -228,7 +233,7 @@ fn beside(ui: &mut Ui, core: &Core, tab: u64) {
     let (p, text, side_of) = (core.page, core.clone(), core.clone());
     ui.row(move |ui| {
         ui.column(move |ui| {
-            crumbs(ui, p, true);
+            crumbs(ui, p, true, tab);
             picture(ui, &text, tab);
         })
         .width(Size::Fill(1.0))
@@ -277,7 +282,7 @@ fn above(ui: &mut Ui, core: &Core, tab: u64) {
             .rule_below(T::BorderSubtle);
         },
     );
-    crumbs(ui, p, false);
+    crumbs(ui, p, false, tab);
     picture(ui, core, tab);
     let tag = button(tab);
     ui.when(
@@ -290,7 +295,7 @@ fn above(ui: &mut Ui, core: &Core, tab: u64) {
 }
 
 /// The path of the file, and with WAS what the text is.
-fn crumbs(ui: &mut Ui, p: Obj<Page>, was: bool) {
+fn crumbs(ui: &mut Ui, p: Obj<Page>, was: bool, tab: u64) {
     ui.switch(
         move |r| {
             (
@@ -325,6 +330,7 @@ fn crumbs(ui: &mut Ui, p: Obj<Page>, was: bool) {
             .height(Lp(CRUMBS))
             .centre()
             .width(Size::Fill(1.0))
+            .tag(&head(tab))
             .label("Breadcrumb");
         },
     );

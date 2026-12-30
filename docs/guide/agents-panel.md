@@ -114,7 +114,8 @@ The field at the foot writes to the selected agent. `Enter` sends, and `Shift En
 
 ## What you can do with an agent
 
-Click a row with the secondary button, or press `Shift F10`, for the menu. It has only what is possible now.
+Click a row with the secondary button, or press `Shift F10` or the Menu key, for [the menu](menus.md). It has only what is
+possible now.
 
 | Command | What it does |
 |---|---|

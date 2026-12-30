@@ -188,7 +188,7 @@ fn git_in_a_terminal_starts_a_read() {
         let next = |what: &str, found: Option<Mark>| loop {
             let status = saman::recv_timeout(b, &reads, Duration::from_secs(10));
             let status = status.unwrap_or_else(|e| panic!("no read after {what}: {e}"));
-            if status.expect("git status").get("b").copied() == found {
+            if status.expect("git status").marks.get("b").copied() == found {
                 break;
             }
         };
@@ -285,7 +285,7 @@ fn a_lost_watch_is_set_again() {
         owner.send(Heard::Asked).unwrap();
         next("the loss");
         git(b, &root, &["add", "a"]);
-        while next("git add in the new repository").get("a") != Some(&Mark::Added) {}
+        while next("git add in the new repository").marks.get("a") != Some(&Mark::Added) {}
         owner.send(Heard::Stop).unwrap();
         saman::join(b, thread).unwrap();
     })

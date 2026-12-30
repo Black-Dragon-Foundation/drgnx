@@ -11,7 +11,7 @@ use mynd::{Dot, Icon, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{List, State};
 
 use super::rows::Note;
-use super::view::{Menu, Side};
+use super::view::Side;
 use super::{ask, earlier, start, talk};
 use crate::models::Keep;
 
@@ -62,19 +62,6 @@ tafl::model! {
 }
 
 tafl::model! {
-    /// A row of a menu of the panel.
-    pub struct MenuLine {
-        pub words: String,
-        pub command: String,
-        /// The letters of an agent and its colour; empty: the row is about none.
-        pub sign: String,
-        pub number: u32,
-        /// What stands at the end of the row.
-        pub more: String,
-    }
-}
-
-tafl::model! {
     /// What the panel of a window shows beside the lines.
     pub struct Page {
         pub side: Keep<Side>,
@@ -99,8 +86,6 @@ tafl::model! {
         pub dialog: Keep<Option<ask::Dialog>>,
         /// The list has two rows or more: a dialog stands under the second one.
         pub low: bool,
-        /// The menu that is open.
-        pub menu: Keep<Option<Menu>>,
         /// How many agents need the user, for the strip; and whether the panel shows.
         pub badge: String,
         pub shown: bool,
@@ -138,16 +123,6 @@ impl mynd::Present for Choice {
     }
 }
 
-impl mynd::Present for MenuLine {
-    fn present(ui: &mut Ui, it: Obj<Self>) {
-        menu_line(ui, it);
-    }
-
-    fn commands(c: &mut mynd::Commands<Self>) {
-        c.user_only();
-    }
-}
-
 /// The models of the panel of one window. They stay when the window closes, for the next one.
 #[derive(Clone, Copy)]
 pub(crate) struct Core {
@@ -155,12 +130,16 @@ pub(crate) struct Core {
     pub lines: List<AgentLine>,
     pub code: List<CodeLine>,
     pub choices: List<Choice>,
-    pub menu: List<MenuLine>,
 }
 
 /// The document of the panel of window OS; its list has this name as its tag and its group too.
 pub(crate) fn panel(os: u64) -> String {
     format!("agents:{os}")
+}
+
+/// The tag of the button in the head that opens the menu of the panel.
+pub(super) fn more(os: u64) -> String {
+    format!("agents-more:{os}")
 }
 
 /// The document of the folded dock.
@@ -181,11 +160,6 @@ pub(super) fn whole(os: u64) -> String {
 /// The tag of the parts of the question's card that take the keys, and the group of its command.
 pub(super) fn card(os: u64) -> String {
     format!("agents-ask:{os}")
-}
-
-/// The tag and the group of the menu.
-pub(super) fn menu(os: u64) -> String {
-    format!("agents-menu:{os}")
 }
 
 /// The tag of a dialog and of its buttons.
@@ -278,37 +252,6 @@ fn over(ui: &mut Ui, all: &Parts, os: u64, now: State<(usize, usize)>) {
             },
         );
         ui.switch(
-            move |r| p.menu(r).0,
-            move |ui, at| {
-                let Some(Menu { x, y, of }) = *at else {
-                    return;
-                };
-                let field = of.of_field();
-                let mut place = ui.row(move |ui| {
-                    let mut card = ui.pop_menu(&menu(os), move |ui| {
-                        ui.list(core.menu, menu_line)
-                            .label(of.label())
-                            .group(&menu(os))
-                            .tag(&menu(os))
-                            .width(Size::Fill(1.0))
-                            .max_height(size::CODE_MOST);
-                    });
-                    if field {
-                        card.width(Size::Fill(1.0));
-                    }
-                });
-                place.pad(Pad {
-                    left: x as f32,
-                    top: y as f32,
-                    right: if field { x as f32 } else { 0.0 },
-                    bottom: 0.0,
-                });
-                if field {
-                    place.width(Size::Fill(1.0));
-                }
-            },
-        );
-        ui.switch(
             move |r| (p.dialog(r).0, p.low(r)),
             move |ui, (dialog, low)| {
                 if let Some(d) = dialog {
@@ -328,7 +271,7 @@ pub(super) fn place(os: u64) -> String {
 
 /// The conversation of the selected agent in place of the list, with what the agent waits for over the field.
 fn conversation(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
-    talk::head(ui, talk, true);
+    talk::head(ui, talk, &place(os), true);
     talk::read(ui, talk, &place(os));
     waits(ui, core, os);
     talk::foot(ui, talk, &place(os), wide);
@@ -361,13 +304,14 @@ fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
         ui.spacer();
         ui.switch(
             move |r| p.away(r).is_empty(),
-            |ui, here| {
+            move |ui, here| {
                 if !*here {
                     return;
                 }
-                ui.row(|ui| {
+                ui.row(move |ui| {
                     ui.icon_button(Icon("plus"), "New agent", "agent.new");
-                    ui.icon_button(Icon("ellipsis"), "What you can do here", "agent.panel-menu");
+                    ui.icon_button(Icon("ellipsis"), "What you can do here", "menu.open")
+                        .tag(&more(os));
                 })
                 .gap(Lp(size::S2));
             },
@@ -597,44 +541,6 @@ pub(super) fn code_line(ui: &mut Ui, it: Obj<CodeLine>) {
                 .wrap();
         },
     );
-}
-
-pub(super) fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
-    ui.item_row(
-        move |r| match it.more(r) {
-            more if more.is_empty() => it.words(r),
-            more => format!("{}, {more}", it.words(r)),
-        },
-        move |ui| {
-            ui.pop_row(move |ui| {
-                ui.switch(
-                    move |r| (it.sign(r), it.number(r)),
-                    |ui, (sign, number)| {
-                        if !sign.is_empty() {
-                            ui.disc(sign, super::identity(sign, *number));
-                        }
-                    },
-                );
-                ui.text(move |r| it.words(r))
-                    .style(Style::Normal)
-                    .width(Size::Fill(1.0))
-                    .cut();
-                ui.switch(
-                    move |r| it.more(r),
-                    |ui, more| {
-                        if !more.is_empty() {
-                            ui.label(more).style(Style::Label).colour(T::Muted);
-                        }
-                    },
-                );
-            })
-            .width(Size::Fill(1.0));
-        },
-    )
-    .pad(Pad::default())
-    .height(Lp(size::FIELD))
-    .width(Size::Fill(1.0))
-    .press("agent.choose", Some(it.erase()));
 }
 
 /// What the program of an agent said last.

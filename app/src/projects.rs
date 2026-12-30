@@ -13,6 +13,7 @@ use mynd::{Icon, Level, Pad, Role, Size, Style, Ui};
 use serde_json::json;
 use tafl::{Engine, Formula, InstanceKey, Obj, Origin, Stage, State};
 
+use crate::chrome::LayerKind;
 use crate::frame::{App, Changed};
 use crate::start::{Recent, Welcome};
 
@@ -42,6 +43,7 @@ bod::command! {
     doc: "Open the list of projects under the project's name: the recent projects and \"Open folder…\". Up and Down to choose, Enter to open, Esc to close.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 1, 3).short("Open recent project\u{2026}"),
     handler: |_cx, _args| Ok(json!({ "projects": "list" })),
 }
 
@@ -258,7 +260,8 @@ fn folder_row(ui: &mut Ui, p: Obj<Projects>) {
 
 /// Whether the list stays open when the command ID runs.
 fn stays(id: &str) -> bool {
-    id == "project.list" || id.starts_with("focus.") || id.starts_with("zoom.")
+    let own = ["focus.", "zoom.", "menu."];
+    id == "project.list" || own.iter().any(|of| id.starts_with(of))
 }
 
 impl App {
@@ -270,11 +273,7 @@ impl App {
                 return self.all_dirty();
             }
         }
-        self.palette_close(os);
-        self.close_small(os);
-        if self.docs.drawer_root(os).is_some() {
-            self.close_agents_drawer(os);
-        }
+        self.lay_over(os, LayerKind::Projects);
         self.check_recent();
         let size = self.palette_area(os);
         if let Err(e) = self.docs.open_projects(&mut self.engine, os, size) {

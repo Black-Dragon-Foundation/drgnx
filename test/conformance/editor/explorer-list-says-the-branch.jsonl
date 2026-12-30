@@ -1,0 +1,20 @@
+{"scenario": "editor/explorer-list-says-the-branch", "requires": ["v1"], "doc": "The answer of explorer/list says the branch of the repository that holds a watched folder, and a switch of the branch in a terminal, which changes nothing in the folder, makes the hub publish one change of the bus store explorer, after which the next listing has the new branch. A checkout of a commit has a head with the start of the commit and no branch, a linked worktree has its own, and a folder of no repository has no head."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "explorer", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"cursors": "$any"}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/resync", "data": {"store": "explorer", "head": {"store": "explorer", "instance_id": "$capture:instance", "version": "$number"}}}, "within_ms": 10000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/w $ROOT/plain && cd $ROOT/w && git init -q -b main && echo one > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -q -m init && git worktree add -q -b side ../linked"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w", "repo": "$ROOT/w", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"total": 1}}}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w"]}}}, "within_ms": 10000, "label": "the first read"}
+{"do": "poll", "conn": "e", "json": {"id": 2, "method": "explorer/list", "params": {"dir": "$ROOT/w", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 2, "result": {"total": 1, "head": {"branch": "main", "commit": "$absent", "ahead": 0, "behind": 0}}}, "within_ms": 10000, "label": "the branch"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/w && git switch -q -c next"], "expect_code": 0}
+{"do": "expect", "conn": "e", "json": {"event": "bus/change", "data": {"store": "explorer", "instance_id": "$instance", "version": "$number", "delta": {"kind": "folders", "dirs": ["$ROOT/w"]}}}, "within_ms": 10000, "label": "switched"}
+{"do": "poll", "conn": "e", "json": {"id": 3, "method": "explorer/list", "params": {"dir": "$ROOT/w", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 3, "result": {"head": {"branch": "next"}}}, "within_ms": 10000, "label": "the new branch"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "cd $ROOT/w && git checkout -q --detach"], "expect_code": 0}
+{"do": "poll", "conn": "e", "json": {"id": 4, "method": "explorer/list", "params": {"dir": "$ROOT/w", "repo": "$ROOT/w", "watch": true}}, "expect": {"id": 4, "result": {"head": {"branch": "$absent", "commit": "$any", "ahead": 0, "behind": 0}}}, "within_ms": 10000, "label": "no branch"}
+{"do": "poll", "conn": "e", "json": {"id": 5, "method": "explorer/list", "params": {"dir": "$ROOT/linked", "repo": "$ROOT/linked", "watch": true}}, "expect": {"id": 5, "result": {"head": {"branch": "side"}}}, "within_ms": 10000, "label": "a worktree"}
+{"do": "send", "conn": "e", "json": {"id": 6, "method": "explorer/list", "params": {"dir": "$ROOT/plain", "repo": "$ROOT/plain", "watch": true}}}
+{"do": "expect", "conn": "e", "json": {"id": 6, "result": {"total": 0, "head": "$absent"}}}
