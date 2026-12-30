@@ -384,7 +384,10 @@ run!(the_first_picture_of_a_text_is_at_its_place, |b, rt, at| {
     gate.release();
     until_app(b, &rt, &mut app, |app| {
         let now = app.window_rows(1);
-        assert!(now.is_empty() || now == rows, "at another place: {now:?}");
+        assert!(
+            now.is_empty() || now == rows,
+            "at another place: {now:?}, not {rows:?}"
+        );
         !now.is_empty()
     });
     let words = app.window_text(1);
