@@ -1094,6 +1094,46 @@ fn the_wheel_scrolls_the_explorer(b) {
     (stub, app, rt)
 }
 
+// Proves: the factor of a touchpad holds for a list, and many records between two frames move it as far as one of their
+// sum.
+fn the_touchpad_speed_and_all_records_move_a_list(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let files: Vec<String> = (0..100).map(|i| format!("f{i:02}.rs")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &files));
+    let y = |app: &mut App| common::middle(app, 1, "f20.rs").1;
+    let set = |app: &mut App, speed: f64| {
+        let value = serde_json::json!(speed);
+        let key = "ui.scroll.touchpad-speed";
+        app.settings().set_override(b, key, value, None, "test").unwrap();
+    };
+    let at = (100.0, y(&mut app));
+    set(&mut app, 1.0);
+    let first = y(&mut app);
+    common::wheel(&mut app, b, 1, at, 40.0, 0);
+    let one = first - y(&mut app);
+    assert!(one > 0.0, "it moved: {one}");
+    set(&mut app, 2.0);
+    let second = y(&mut app);
+    common::wheel(&mut app, b, 1, at, 40.0, 0);
+    let two = second - y(&mut app);
+    assert!((two - 2.0 * one).abs() < 1.5, "{one} then {two}");
+    // eight records with no frame between them
+    let third = y(&mut app);
+    for _ in 0..8 {
+        let ev = skel::event::ScrollEv {
+            dy: 5.0,
+            ..skel::event::ScrollEv::default()
+        };
+        app.step(Record::new(ShellEvent::Scroll(ev), 1, 0)).unwrap();
+    }
+    common::turn(&mut app, b, 1);
+    let many = third - y(&mut app);
+    assert!((many - two).abs() < 1.5, "{many} for the sum {two}");
+    (stub, app, rt)
+}
+
 fn a_click_on_a_folder_in_the_filter_closes_it_and_opens_it_again(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

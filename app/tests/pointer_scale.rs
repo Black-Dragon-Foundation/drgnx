@@ -117,9 +117,30 @@ fn notch(app: &mut App, b: &saman::Blocking, id: u64, p: (f32, f32)) {
 }
 
 fn scroll(app: &mut App, b: &saman::Blocking, id: u64, ev: ScrollEv) {
+    feed(app, id, ev);
+    common::draw(app, b, id);
+}
+
+/// The record EV comes to window ID; no frame.
+fn feed(app: &mut App, id: u64, ev: ScrollEv) {
     app.step(Record::new(ShellEvent::Scroll(ev), id, 0))
         .expect("the scroll");
-    common::draw(app, b, id);
+}
+
+/// The lines that one notch moves, by the setting.
+fn notch_lines(app: &App) -> usize {
+    app.settings().get("ui.scroll.wheel-lines").unwrap()
+}
+
+/// The factor of a touchpad's movement, by the setting.
+fn touchpad_speed(app: &App) -> f64 {
+    app.settings().get("ui.scroll.touchpad-speed").unwrap()
+}
+
+fn set(app: &App, b: &saman::Blocking, key: &str, value: serde_json::Value) {
+    app.settings()
+        .set_override(b, key, value, None, "test")
+        .unwrap();
 }
 
 /// The left button goes down or up at AT (device px) in window 1 at the time TIME_NS.
@@ -154,7 +175,7 @@ fn the_wheel_moves_the_pane_that_is_under_the_pointer() {
         assert_eq!(file[0], "line 0", "{case:?}");
         let p = corner(app, 1);
         notch(app, b, 1, p);
-        assert_eq!(top(app, 1), 3, "{case:?}");
+        assert_eq!(top(app, 1), notch_lines(app), "{case:?}");
     });
 }
 
@@ -172,7 +193,8 @@ fn the_wheel_moves_one_of_two_panes() {
             notch(&mut app, b, 1, p);
             let rows = app.window_rows(1);
             let still = rows.iter().filter(|r| *r == "line 0").count();
-            assert_eq!((top(&mut app, 1), still), (3, 1), "{case:?}: {rows:?}");
+            let lines = notch_lines(&app);
+            assert_eq!((top(&mut app, 1), still), (lines, 1), "{case:?}: {rows:?}");
             drop((stub, app, rt));
         }
     })
@@ -180,7 +202,7 @@ fn the_wheel_moves_one_of_two_panes() {
 }
 
 #[test]
-fn a_touchpad_scroll_moves_the_text_as_far_as_the_fingers_go() {
+fn a_touchpad_scroll_moves_the_text_by_the_way_of_the_fingers() {
     each_case(&numbered_lines(2000), |b, app, case| {
         let p = corner(app, 1);
         motion(app, 1, device(app, 1, p));
@@ -196,7 +218,89 @@ fn a_touchpad_scroll_moves_the_text_as_far_as_the_fingers_go() {
                 ..ScrollEv::default()
             },
         );
-        assert_eq!(top(app, 1), 5, "{case:?}");
+        let by = (5.5 * touchpad_speed(app)) as usize;
+        assert_eq!(top(app, 1), by, "{case:?}");
+    });
+}
+
+#[test]
+fn wheel_lines_sets_the_way_of_a_notch_in_each_window() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (stub, mut app, file) = file_of(b, &rt, dir.path(), &numbered_lines(2000));
+        app.add_window(2, (900, 600), 120);
+        common::configure(&mut app, 2, (900, 600));
+        app.pin_file_tab(2, &file).unwrap();
+        common::draw(&mut app, b, 2);
+        set(&app, b, "ui.scroll.wheel-lines", serde_json::json!(7));
+        for id in [1, 2] {
+            let p = corner(&mut app, id);
+            notch(&mut app, b, id, p);
+        }
+        assert_eq!((top(&mut app, 1), top(&mut app, 2)), (7, 7));
+        // with no restart and no new frame
+        set(&app, b, "ui.scroll.wheel-lines", serde_json::json!(2));
+        let p = corner(&mut app, 1);
+        notch(&mut app, b, 1, p);
+        assert_eq!(top(&mut app, 1), 9);
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_touchpad_speed_moves_a_file_by_the_factor() {
+    each_case(&numbered_lines(2000), |b, app, case| {
+        set(app, b, "ui.scroll.touchpad-speed", serde_json::json!(3.0));
+        let p = corner(app, 1);
+        motion(app, 1, device(app, 1, p));
+        let zoom = 1.0 + 0.1 * f64::from(case.1);
+        let ev = ScrollEv {
+            dy: 21.0 * 5.5 * zoom,
+            source: NHSHELL_SCROLL_FINGER,
+            ..ScrollEv::default()
+        };
+        scroll(app, b, 1, ev);
+        assert_eq!(top(app, 1), 16, "{case:?}");
+    });
+}
+
+// Proves: no record of the wheel or of a touchpad is lost or counted as one when many come between two frames.
+#[test]
+fn all_records_between_two_frames_move_the_text() {
+    each_case(&numbered_lines(2000), |b, app, case| {
+        let p = corner(app, 1);
+        motion(app, 1, device(app, 1, p));
+        let lines = notch_lines(app);
+        let notches = |v120y| ScrollEv {
+            v120y,
+            ..ScrollEv::default()
+        };
+        for _ in 0..10 {
+            feed(app, 1, notches(120));
+        }
+        common::draw(app, b, 1);
+        assert_eq!(top(app, 1), 10 * lines, "ten notches, {case:?}");
+        // a wheel with fine steps: sixteen of an eighth of a notch
+        for _ in 0..16 {
+            feed(app, 1, notches(15));
+        }
+        common::draw(app, b, 1);
+        assert_eq!(top(app, 1), 12 * lines, "fine steps, {case:?}");
+        // 31 records of a third of a line each, by the fingers
+        let zoom = 1.0 + 0.1 * f64::from(case.1);
+        let finger = ScrollEv {
+            dy: 7.0 * zoom,
+            source: NHSHELL_SCROLL_FINGER,
+            ..ScrollEv::default()
+        };
+        let way = 31.0 * 7.0 * touchpad_speed(app) / 21.0;
+        for _ in 0..31 {
+            feed(app, 1, finger);
+        }
+        common::draw(app, b, 1);
+        assert_eq!(top(app, 1), 12 * lines + way as usize, "fingers, {case:?}");
     });
 }
 
@@ -348,7 +452,8 @@ fn two_windows_of_two_scales_each_take_their_own_pointer() {
             let p = corner(&mut app, id);
             notch(&mut app, b, id, p);
         }
-        assert_eq!((top(&mut app, 1), top(&mut app, 2)), (3, 6));
+        let lines = notch_lines(&app);
+        assert_eq!((top(&mut app, 1), top(&mut app, 2)), (lines, 2 * lines));
         drop((stub, app, rt));
     })
     .unwrap();
@@ -362,7 +467,8 @@ fn a_window_that_changes_screen_keeps_the_pointers_place() {
         let (stub, mut app, _file) = file_of(b, &rt, dir.path(), &numbered_lines(2000));
         let p = corner(&mut app, 1);
         notch(&mut app, b, 1, p);
-        assert_eq!(top(&mut app, 1), 3, "the first screen");
+        let lines = notch_lines(&app);
+        assert_eq!(top(&mut app, 1), lines, "the first screen");
         scaled(&mut app, b, 1, (240, 0));
         // the wheel says no place of its own: the pointer did not move
         scroll(
@@ -374,12 +480,16 @@ fn a_window_that_changes_screen_keeps_the_pointers_place() {
                 ..ScrollEv::default()
             },
         );
-        assert_eq!(top(&mut app, 1), 6, "the second screen, with no motion");
+        assert_eq!(
+            top(&mut app, 1),
+            2 * lines,
+            "the second screen, with no motion"
+        );
         notch(&mut app, b, 1, p);
-        assert_eq!(top(&mut app, 1), 9, "the second screen");
+        assert_eq!(top(&mut app, 1), 3 * lines, "the second screen");
         scaled(&mut app, b, 1, (150, 0));
         notch(&mut app, b, 1, p);
-        assert_eq!(top(&mut app, 1), 12, "the third screen");
+        assert_eq!(top(&mut app, 1), 4 * lines, "the third screen");
         drop((stub, app, rt));
     })
     .unwrap();

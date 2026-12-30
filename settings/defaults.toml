@@ -436,6 +436,22 @@ max = 2.0
 doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
+name = "ui.scroll.wheel-lines"
+kind = "int"
+default = 5
+min = 1
+max = 30
+doc = "How many lines one notch of the mouse wheel moves a file, a list or another view. A change works at once."
+
+[[setting]]
+name = "ui.scroll.touchpad-speed"
+kind = "float"
+default = 1.5
+min = 0.1
+max = 10.0
+doc = "How far a file, a list or another view moves for the movement of your fingers on a touchpad: 1.0 is as far as the fingers go. A change works at once."
+
+[[setting]]
 name = "ui.theme"
 kind = "str"
 default = "dark"
