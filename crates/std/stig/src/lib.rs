@@ -174,6 +174,9 @@ pub const DIR_VARS: &[&str] = &[
 /// between them, the general one last (`ubuntu:GNOME`).
 pub const DESKTOP_VAR: &str = "XDG_CURRENT_DESKTOP";
 
+/// The desktop's word that this process may bring a window to the front.
+pub const ACTIVATION_VAR: &str = "XDG_ACTIVATION_TOKEN";
+
 /// The system's runtime directory (see [`SYSTEM_RUNTIME_VAR`]), when the environment gives an absolute one.
 pub fn system_runtime_dir() -> Option<PathBuf> {
     system_runtime_dir_from(|k| std::env::var_os(k))

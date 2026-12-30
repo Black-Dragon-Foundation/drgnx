@@ -51,6 +51,11 @@ impl Opens {
         self.flights.get(&window).map(|f| &f.wanted)
     }
 
+    /// Window WINDOW waits for an open.
+    pub(crate) fn has(&self, window: u64) -> bool {
+        self.flights.contains_key(&window)
+    }
+
     /// Window WINDOW asked after its frame COMMITS, and no frame since was given to the compositor.
     pub(crate) fn unsaid(&self, window: u64, commits: u64) -> bool {
         self.quiet.get(&window) == Some(&commits)

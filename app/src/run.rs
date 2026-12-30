@@ -49,6 +49,16 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let _log = annall::init(b, annall::LogConfig::default())?;
     // a detached editor has no terminal: a panic stays in the log
     annall::log_panics();
+    // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
+    let env = stig::Env::process().with_profile(stig::profile());
+    // one editor runs for each profile: a second start gives its path to it, and ends here
+    let mut first = match crate::single::start(b, &env, &args)? {
+        crate::single::Start::First(first) => first,
+        crate::single::Start::Second(second) => {
+            say_open(&mut { args.announce_window }, args.detach_output);
+            return second.finish();
+        }
+    };
     trace(Trace::ProcessStart);
     let fill = mot::Theme::builtin()
         .first()
@@ -61,8 +71,6 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let mut shell = Native::new(shell);
     // the hub link dials in the background: the first frame waits for nothing of it
     let pool = std::sync::Arc::new(saman::Executor::new(2)?);
-    // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
-    let env = stig::Env::process().with_profile(stig::profile());
     let hub = start_step("the hub link", || {
         let opts = hub_opts(b, args.no_ensure);
         Ok(erindi::Hub::open(b, &env, opts, &pool.handle()))
@@ -106,6 +114,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     let scale = shell.backend().window_scale(id).unwrap_or(120);
     app.add_window(id, DEFAULT_SIZE, scale);
     start_step("the named file", || app.open_named_file(id))?;
+    app.take_calls_of(&mut first)?;
     shell
         .window_mut(id)
         .ok_or_else(|| villa::Error::internal("The new window is gone."))?
@@ -228,6 +237,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     if let Err(e) = app.keep_unsaved(b) {
         annall::log_error(&e);
     }
+    app.end_calls();
     app.end_pieces(b);
     app.end_history(b);
     raster.end();
@@ -243,7 +253,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
 
 /// Say on stdout, once (ANNOUNCE), that the window is open: `drgnx` waits for this line to let the terminal go. With
 /// DETACH, leave its pipes then: what starts from here on must not inherit a pipe that it closed.
-fn say_open(announce: &mut bool, detach: bool) {
+pub(crate) fn say_open(announce: &mut bool, detach: bool) {
     if !std::mem::take(announce) {
         return;
     }
@@ -417,6 +427,7 @@ impl Desktop for ShellDesk<'_> {
             }
             WindowAct::Uncopy if ours => backend.selection_disown(clipboard),
             WindowAct::Uncopy => Ok(()),
+            WindowAct::Activate(token) => backend.window_activate(window, token.as_deref()),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
     }

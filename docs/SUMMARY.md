@@ -66,6 +66,7 @@
 - [The vector protocol, v1](develop/vector-protocol.md)
 - [The Work space](develop/work-space.md)
 - [The workbench store](develop/workbench.md)
+- [drgnx opens as it was left](develop/restore.md)
 - [The git bridge](develop/git-bridge.md)
 - [Language packs](develop/packs.md)
 - [Plugins: the plugin host](develop/plugins.md)

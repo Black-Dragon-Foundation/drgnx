@@ -9,7 +9,15 @@ only `drgnx`: the editor still opens. An error before the window is open goes to
 the editor's code. After that the editor's output goes to `/dev/null`, so it and the programs it starts write nothing
 to the terminal; a panic is written to its log (`log/drgnx.log` in its state folder).
 
-`drgnx PATH --wait` keeps the terminal until the editor ends, with the editor's errors in it, and ends with its code.
+**One drgnx runs.** When drgnx is open already, `drgnx PATH` opens the path there and its window comes to the front; a file is a
+tab, and a folder is the window's project. `drgnx` with no path only brings the window to the front. A path that is not
+there is an error in your terminal. If drgnx runs but does not take the path in 5 seconds, the command says "drgnx runs, but it
+does not answer." and ends with an error. Each profile (`--profile`) has an editor of its own.
+
+`drgnx PATH --wait` is for a program that waits for you, as `EDITOR="drgnx --wait"` for a commit message. When drgnx is open
+already, the command ends when the tab of the file closes, or when that drgnx ends.
+
+When no drgnx is open, `drgnx PATH --wait` keeps the terminal until the editor ends, with the editor's errors in it, and ends with its code.
 The editor then stays in the terminal's session and foreground group: Ctrl+C ends `drgnx` and the editor, and a closed
 terminal ends both. When a signal ends the editor, `drgnx` says so and ends with 128 plus the signal's number.
 `drgnx scene`, `drgnx --self-check` and `drgnx-editor` stay in the terminal.

@@ -50,6 +50,7 @@ mod raster;
 mod render;
 mod scene;
 mod settings;
+mod single;
 mod small;
 mod start;
 mod strip;

@@ -291,6 +291,8 @@ pub struct App {
     pub(crate) past: crate::history::view::Pasts,
     /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
     pub(crate) team: crate::agents::Team,
+    /// What other starts of the editor asked of this one (`app::single`).
+    pub(crate) calls: crate::single::Calls,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -319,6 +321,8 @@ pub enum WindowAct {
     },
     /// The clipboard has nothing, if it has what this editor put there.
     Uncopy,
+    /// The window comes to the front, with the token that the desktop gave another program for it.
+    Activate(Option<String>),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -582,6 +586,7 @@ impl App {
             forgets: Default::default(),
             past: Default::default(),
             team: Default::default(),
+            calls: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -884,7 +889,7 @@ impl App {
                 // the settings' own watch says what changed, and `App::due` looks at the notices; the setting of the
                 // packs is read from the hub, which reads the project's files too
                 Msg::Settings => self.read_packs(),
-                Msg::Notice => {}
+                Msg::Notice | Msg::Called => {}
                 Msg::Saved => {
                     self.save_ended();
                     shown = true;

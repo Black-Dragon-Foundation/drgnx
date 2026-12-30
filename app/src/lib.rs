@@ -49,6 +49,7 @@ pub mod run;
 pub mod scene;
 pub mod self_check;
 pub mod settings;
+pub mod single;
 pub mod start;
 pub(crate) mod strip;
 pub mod trace;
