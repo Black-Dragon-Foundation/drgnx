@@ -389,6 +389,86 @@ fn tabs_have_a_most_width_and_share_a_row_that_is_too_narrow() {
     .unwrap();
 }
 
+// Proves: the field of a row stands in its middle while there is room, and in a narrow row the parts at the end stay in it,
+// the one that may go is gone, the name is cut, and the field holds what its width has room for.
+#[test]
+fn a_field_in_the_middle_gives_way_to_the_parts_beside_it() {
+    saman::entry(|b| {
+        let at_width = |wide: f32| {
+            let (_sb, mut e) = engine();
+            let mut w = win("dark");
+            let mut docs = Documents::new();
+            docs.register("head", |ui, _| {
+                ui.row(|ui| {
+                    ui.row(|ui| {
+                        ui.label("a project with a name of many words")
+                            .cut()
+                            .at_most(Lp(160.0));
+                        ui.label("v").width(Lp(14.0));
+                    })
+                    .tag("name");
+                    ui.row(|ui| {
+                        ui.room(&[88.0], &[], |ui, room| {
+                            ui.when(
+                                move |r| room.get(r).0 > 0,
+                                |ui| {
+                                    ui.label("Search");
+                                },
+                            );
+                        })
+                        .width(Size::Fill(1.0));
+                    })
+                    .height(Lp(26.0))
+                    .tag("field");
+                    ui.label("2 agents").width(Lp(80.0)).drop_order(1);
+                    ui.when(
+                        |_| false,
+                        |ui| {
+                            ui.label("never");
+                        },
+                    );
+                    ui.label("end").width(Lp(80.0));
+                })
+                .gap(Lp(10.0))
+                .centre()
+                .middle();
+                Ok(())
+            });
+            let i = docs
+                .open(&mut e, "head", Args::new(), at(wide, 38.0))
+                .expect("open");
+            frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+            let root = docs.root(i).expect("a root");
+            let rect = |tag: &str| {
+                let block = docs.tagged(1, tag).first().copied().expect("the tag");
+                docs.placed(block).expect("placed").rect
+            };
+            let (name, field) = (rect("name"), rect("field"));
+            let boxes = docs.boxes(root);
+            let part = |t: &str| boxes.iter().find(|x| x.text == t).map(|x| x.rect);
+            let end = part("end").expect("the end");
+            assert_eq!(end.x.0 + end.w.0, wide, "the end stays at the end");
+            assert!(field.x.0 + field.w.0 <= end.x.0 - 10.0, "at {wide}");
+            assert!(name.x.0 + name.w.0 <= field.x.0 - 10.0, "at {wide}");
+            assert_eq!((field.y.0, field.h.0), (6.0, 26.0));
+            (name.w.0, field, part("2 agents"), part("Search"))
+        };
+        let (name, field, agents, word) = at_width(1440.0);
+        assert_eq!(name, 174.0, "the name has its most width");
+        assert_eq!((field.x.0, field.w.0), (500.0, 440.0));
+        assert_eq!(agents.map(|a| a.x.0), Some(1440.0 - 170.0));
+        assert!(word.is_some());
+        // both parts at the end and a field of 160 px need 584 px
+        let (name, field, agents, _) = at_width(560.0);
+        assert_eq!((name, agents), (174.0, None));
+        assert_eq!(field.w.0, 560.0 - 90.0 - 184.0 - 60.0);
+        let (name, field, _, word) = at_width(300.0);
+        assert_eq!((name, field.w.0), (300.0 - 90.0 - 10.0 - 60.0 - 26.0, 26.0));
+        assert!(word.is_none(), "only the icon has room");
+    })
+    .unwrap();
+}
+
 /// The strip of the pictures in a pane WIDE wide: where its icon, its words and its buttons are, and its height.
 fn strip_at(b: &saman::Blocking, wide: f32, name: &'static str) -> (Vec<(String, LpRect)>, f32) {
     strip_of(b, wide, move |ui| {

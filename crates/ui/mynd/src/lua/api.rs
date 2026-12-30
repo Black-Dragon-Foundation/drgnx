@@ -30,7 +30,7 @@ local t = {}
 for _, n in ipairs({ "text", "label", "heading", "input", "row", "column", "card", "spacer", "list", "each",
     "show", "state", "shared", "match", "filter", "canvas", "when", "button", "icon_button", "stack", "split", "view",
     "excerpts", "minimap", "icon", "switch", "field", "items", "embed", "keycap", "list_row", "section", "notice",
-    "pane_head", "strip" }) do
+    "pane_head", "strip", "room" }) do
   t[n] = function(...) return d(n, ...) end
 end
 return t
@@ -244,6 +244,7 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
                     "toolbar" => Role::Toolbar,
                     "group" => Role::Group,
                     "alert" => Role::Alert,
+                    "button" => Role::Button,
                     r => return Err(err(format!("there is no role `{r}`"))),
                 });
             }
@@ -272,6 +273,12 @@ fn apply(ctx: &Ctx, b: &mut BlockRef, o: Option<Table>) -> mlua::Result<()> {
             "center" => {
                 if truthy(&v) {
                     b.centre();
+                }
+            }
+            // a row with a name, a field in its middle and parts at its end
+            "middle" => {
+                if truthy(&v) {
+                    b.middle();
                 }
             }
             "wrap" => {
@@ -414,6 +421,7 @@ fn token(v: &Value) -> mlua::Result<mot::Token> {
         "border" => T::Border,
         "border-subtle" => T::BorderSubtle,
         "border-strong" => T::BorderStrong,
+        "focus" => T::Focus,
         "accent" => T::Accent,
         "accent-fill" => T::AccentFill,
         "on-accent" => T::OnAccent,
@@ -598,6 +606,28 @@ fn dispatch(ctx: &Rc<Ctx>, ui: &mut Ui, name: &str, args: Vec<Value>) -> mlua::R
             if let Some(id) = id {
                 apply(ctx, &mut ui.block(id), o)?;
             }
+            none()
+        }
+        // a column that can hold other blocks at other widths: `room.wide` is how many of the widths it has reached
+        "room" => {
+            let steps = match args.first() {
+                Some(Value::Table(t)) if t.metatable().is_none() => t
+                    .sequence_values::<f64>()
+                    .map(|n| n.map(|n| n as f32))
+                    .collect::<mlua::Result<Vec<f32>>>()?,
+                _ => return Err(err("`ui.room` needs a list of widths first")),
+            };
+            let f = func(&args, name)?;
+            let mut built = Ok(());
+            let id = ui
+                .room(&steps, &[], |ui, now| {
+                    built = ctx
+                        .state(&[("wide".to_owned(), StateH::Room(now))])
+                        .and_then(|room| build(ctx, ui, &f, vec![Value::Table(room)]));
+                })
+                .id();
+            built?;
+            apply(ctx, &mut ui.block(id), opts(&args, 1))?;
             none()
         }
         "section" => {

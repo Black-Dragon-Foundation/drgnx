@@ -5,6 +5,7 @@
 
 pub mod bar;
 mod heights;
+mod middle;
 pub(crate) mod pass;
 pub mod text;
 
