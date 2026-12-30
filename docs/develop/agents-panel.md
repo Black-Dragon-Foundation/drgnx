@@ -186,7 +186,9 @@ tab that is hidden has it too. The store never has it: after a restart the tab s
 **After a restart** a conversation is at the same line. The store has the number of the line at its top and the pixels over it
 (`Stand::kept`), never a text: for the panel one for each agent in the list, for a tab its own. The hub counts the blocks again
 when no view held the conversation, and the same conversation gives the same count, so the number holds without its epoch
-(`Talk::resume`). The panel opens with its list. The store also names the drafts that have a text; they are read at the start,
+(`Talk::resume`). The text of a tab can come before
+its project is open, and the project lets go of what each place holds. So the place is known from the moment at which the list is
+put there (`go_back_to_stand`), not from the next look at the list. The panel opens with its list. The store also names the drafts that have a text; they are read at the start,
 and the notice of a draft without an agent comes then.
 
 **The colour of an agent** comes from `agents::identity`: each known program starts at a colour of its own, and its number counts
