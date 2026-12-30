@@ -1,4 +1,5 @@
 {"scenario": "debug/trust-is-the-list-of-trusted-folders", "requires": ["v1", "test-hooks"], "doc": "The debugger starts a program only in a folder of `drgnx trust` (agents/trust-folder): before that debug/start asks for trust; the trust lasts over a restart of the hub; taking it back stops the folder's session."}
+{"do": "root"}
 {"do": "start", "hub": "h"}
 {"do": "write_file", "path": "$ROOT/proj/.vscode/launch.json", "json": {"version": "0.2.0", "configurations": [{"type": "mocka", "request": "launch", "name": "App", "program": "p"}]}}
 {"do": "write_file", "path": "$ROOT/a.json", "json": [{"expect": "initialize", "ok": {"supportsConfigurationDoneRequest": true}}, {"expect": "launch", "args": {"program": "p"}, "ok": {}}, {"event": "initialized"}, {"expect": "configurationDone"}, {"event": "stopped", "body": {"reason": "pause", "threadId": 1, "allThreadsStopped": true}}, {"expect": "threads", "ok": {"threads": [{"id": 1, "name": "main"}]}}, {"expect": "stackTrace", "ok": {"stackFrames": [], "totalFrames": 0}}, {"expect": "disconnect", "ok": {}}, {"die": true}]}
@@ -8,7 +9,8 @@
 {"do": "send", "conn": "e", "json": {"id": 2, "method": "agents/trust-folder", "params": {"path": "$ROOT/proj"}}}
 {"do": "expect", "conn": "e", "json": {"id": 2, "result": {"folders": ["$ROOT/proj/"]}}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
-{"do": "start", "hub": "h2"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
 {"do": "connect", "conn": "f", "hub": "h2"}
 {"do": "send", "conn": "f", "json": {"id": 3, "method": "subscribe"}}
 {"do": "expect", "conn": "f", "json": {"id": 3, "result": true}}

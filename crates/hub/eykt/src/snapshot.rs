@@ -584,8 +584,7 @@ fn write_tree_in(
         eitri::fs::remove_dir_all(b, &new),
         "std::fs::remove_dir_all",
     );
-    done?;
-    git(b, repo, Some(worktree), Some(&index), &["write-tree"])
+    done
 }
 
 /// A new folder of REPO for what one tree adds: its objects until they are judged, and its index. Those that a stopped
@@ -635,8 +634,9 @@ fn add_judged(
     key: &str,
     extra: &[String],
     (index, new): (&Path, &Path),
-) -> villa::Result<()> {
-    let copy = new.join("index");
+) -> villa::Result<String> {
+    // under the index's own name: a filter of the repository sees which index git reads
+    let copy = new.join(index.file_name().unwrap_or(std::ffi::OsStr::new("index")));
     // a second name, not a copy: git writes an index by a rename, and the old one keeps its time, which git reads
     if eitri::fs::present(b, index) {
         eitri::fs::hard_link(b, index, &copy)
@@ -647,7 +647,7 @@ fn add_judged(
     // a large file stays one object of its own, so it can be left out
     let mut add: Vec<String> = [
         "-c",
-        "core.bigFileThreshold=1t",
+        "core.bigFileThreshold=1024g",
         "add",
         "-A",
         "--ignore-errors",
@@ -694,11 +694,13 @@ fn add_judged(
     }
     mark_no_copy(b, repo, worktree, &copy, &kept)?;
     judge(b, repo, &root.judged, worktree, &copy, new)?;
+    // of the copy: git writes the index for it, so no lock beside the index itself can hold a tree up
+    let tree = git(b, repo, Some(worktree), Some(&copy), &["write-tree"])?;
     if eitri::fs::present(b, &copy) {
         eitri::fs::rename(b, &copy, index)
             .map_err(|e| villa::Error::io(format!("{}: {e}", index.display())))?;
     }
-    Ok(())
+    Ok(tree)
 }
 
 /// The entry of a tree for a file that it has no copy of: a commit entry that names no commit. It has no bytes, and a
