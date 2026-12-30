@@ -9,7 +9,179 @@
 
 /// Whether COMMAND is on the list, or cannot be read fully and so can be.
 pub fn always_asks(command: &str) -> bool {
-    parts(command).is_none_or(|parts| parts.iter().any(|p| part_asks(p)))
+    parts(command).is_none_or(|parts| {
+        parts
+            .iter()
+            .any(|p| glob_decides(p) || part_asks(&texts(p)))
+    })
+}
+
+/// A word of a command: its text without the quotes, and whether it holds a `*` outside quotes.
+#[derive(Default)]
+struct Word {
+    text: String,
+    glob: bool,
+}
+
+fn texts(part: &[Word]) -> Vec<String> {
+    part.iter().map(|w| w.text.clone()).collect()
+}
+
+/// Programs whose words are files, so that a `*` in one of them decides nothing.
+const FILE_PROGRAMS: [&str; 8] = ["ls", "cat", "head", "tail", "wc", "grep", "rg", "git"];
+
+/// Whether PART holds a `*` where the word decides what runs: the program, a subcommand, a flag, a word in front of
+/// the program, or any word of a program whose words are not files. A file with the right name turns `s*do` into
+/// `sudo`.
+fn glob_decides(part: &[Word]) -> bool {
+    let first = part
+        .iter()
+        .position(|w| !w.text.contains('='))
+        .unwrap_or(part.len());
+    let program = part.get(first).map(|w| w.text.as_str()).unwrap_or_default();
+    // git's subcommand stands behind it
+    let files_from = first + if program == "git" { 2 } else { 1 };
+    part.iter().enumerate().any(|(at, w)| {
+        w.glob && (at < files_from || w.text.starts_with('-') || !FILE_PROGRAMS.contains(&program))
+    })
+}
+
+/// The flags that a read may have, for one program. A flag that is not here, in this spelling, is not a read.
+struct Flags {
+    program: &'static str,
+    /// Flags that stand alone.
+    alone: &'static [&'static str],
+    /// Flags that the next word is the value of.
+    valued: &'static [&'static str],
+    /// Whether `-N` is a flag (a count of lines or commits).
+    count: bool,
+}
+
+const READ_FLAGS: [Flags; 12] = [
+    Flags {
+        program: "ls",
+        alone: &["-l", "-a", "-1", "-h", "-la", "-al", "-lh"],
+        valued: &[],
+        count: false,
+    },
+    Flags {
+        program: "cat",
+        alone: &[],
+        valued: &[],
+        count: false,
+    },
+    Flags {
+        program: "head",
+        alone: &[],
+        valued: &["-n"],
+        count: true,
+    },
+    Flags {
+        program: "tail",
+        alone: &[],
+        valued: &["-n"],
+        count: true,
+    },
+    Flags {
+        program: "wc",
+        alone: &["-l"],
+        valued: &[],
+        count: false,
+    },
+    Flags {
+        program: "rg",
+        alone: &["-n", "-i", "-w", "-l", "-c", "-F"],
+        valued: &["-t", "-A", "-B", "-C"],
+        count: false,
+    },
+    Flags {
+        program: "grep",
+        alone: &["-n", "-i", "-w", "-l", "-c", "-F", "-E"],
+        valued: &["-A", "-B", "-C"],
+        count: false,
+    },
+    Flags {
+        program: "git status",
+        alone: &["-s", "--short", "-b", "--branch", "--porcelain"],
+        valued: &[],
+        count: false,
+    },
+    Flags {
+        program: "git diff",
+        alone: &[
+            "--stat",
+            "--name-only",
+            "--name-status",
+            "--cached",
+            "--staged",
+        ],
+        valued: &[],
+        count: false,
+    },
+    Flags {
+        program: "git log",
+        alone: &[
+            "--oneline",
+            "--stat",
+            "--name-only",
+            "--name-status",
+            "--graph",
+        ],
+        valued: &["-n"],
+        count: true,
+    },
+    Flags {
+        program: "git show",
+        alone: &["--stat", "--name-only", "--name-status", "--oneline"],
+        valued: &[],
+        count: false,
+    },
+    Flags {
+        program: "git blame",
+        alone: &[],
+        valued: &["-L"],
+        count: false,
+    },
+];
+
+/// Whether COMMAND is one plain read: one command from a short list (`ls`, `cat`, `head`, `tail`, `wc`, `rg`, `grep`)
+/// whose flags are all in [`READ_FLAGS`]. All else is an edit. Git too, unless GIT_OK (the session's folder is one the
+/// user trusted, [`crate::trust`]) and it is one of `status`, `log`, `diff`, `show` or `blame` straight after `git`:
+/// git runs what the repository's own config names (`core.fsmonitor` on `git status`, `diff.external`, textconv
+/// drivers, the pager).
+pub fn is_plain_read(command: &str, git_ok: bool) -> bool {
+    let Some(parts) = parts(command) else {
+        return false;
+    };
+    let [part] = parts.as_slice() else {
+        return false;
+    };
+    if glob_decides(part) {
+        return false;
+    }
+    let words = texts(part);
+    let (name, args) = match words.as_slice() {
+        [git, sub, args @ ..] if git == "git" && git_ok => (format!("git {sub}"), args),
+        [program, args @ ..] => (program.clone(), args),
+        [] => return false,
+    };
+    let Some(flags) = READ_FLAGS.iter().find(|f| f.program == name) else {
+        return false;
+    };
+    let mut args = args.iter();
+    while let Some(a) = args.next() {
+        if !a.starts_with('-') || flags.alone.contains(&a.as_str()) {
+            continue;
+        }
+        if flags.valued.contains(&a.as_str()) {
+            if args.next().is_none_or(|v| v.starts_with('-')) {
+                return false;
+            }
+        } else if !(flags.count && a.len() > 1 && a[1..].bytes().all(|b| b.is_ascii_digit())) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Characters that a reader of this text cannot follow: a substitution, a subshell, a brace, an input redirect, a
@@ -23,10 +195,10 @@ fn hidden(c: char) -> bool {
 }
 
 /// COMMAND's parts, each its words; none when it cannot be read fully.
-fn parts(command: &str) -> Option<Vec<Vec<String>>> {
+fn parts(command: &str) -> Option<Vec<Vec<Word>>> {
     let mut parts = Vec::new();
-    let mut words: Vec<String> = Vec::new();
-    let mut word: Option<String> = None;
+    let mut words: Vec<Word> = Vec::new();
+    let mut word: Option<Word> = None;
     let mut chars = command.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
@@ -46,7 +218,7 @@ fn parts(command: &str) -> Option<Vec<Vec<String>>> {
                 parts.push(std::mem::take(&mut words));
             }
             '>' => {
-                let from = word.take().unwrap_or_default();
+                let from = word.take().unwrap_or_default().text;
                 if !matches!(from.as_str(), "" | "1" | "2") {
                     return None;
                 }
@@ -76,14 +248,18 @@ fn parts(command: &str) -> Option<Vec<Vec<String>>> {
                     if hidden(q) || (c == '"' && matches!(q, '$' | '`' | '\\' | '!')) {
                         return None;
                     }
-                    w.push(q);
+                    w.text.push(q);
                 }
             }
             // a file name can become a flag or the program itself
             '?' | '[' => return None,
             '*' if word.is_none() || words.is_empty() => return None,
             _ if OPAQUE.contains(&c) => return None,
-            _ => word.get_or_insert_default().push(c),
+            _ => {
+                let w = word.get_or_insert_default();
+                w.glob |= c == '*';
+                w.text.push(c);
+            }
         }
     }
     words.extend(word);
@@ -404,6 +580,11 @@ mod tests {
             "cargo test >/dev/nullx",
             "ls *",
             "s*do x",
+            "CI=1 s*do x",
+            "timeout 5 s*do x",
+            "cargo pub*sh",
+            "git pu*h",
+            "flock /tmp/l s*do x",
             "su?o x",
             "ls ~/x",
             "ls # x",
@@ -413,6 +594,37 @@ mod tests {
             "! ls",
         ] {
             assert!(always_asks(c), "{c:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_has_only_the_listed_flags() {
+        for c in [
+            "rg --hostname-bin=x --hyperlink-format=default word",
+            "rg --pre=sh foo",
+            "rg '--pre=sh' foo",
+            "rg -nz foo",
+            "rg -g .env x .",
+            "grep -r foo src",
+            "git log --output=x",
+            "git diff --no-index /dev/null /x",
+            "git log -n --output=x",
+            "wc --files0-from=x",
+            "ls -R",
+        ] {
+            assert!(!is_plain_read(c, true), "{c:?}");
+        }
+        for c in [
+            "rg -n -t rust -C 3 todo src",
+            "grep -n -E 'a|b' src/*.rs",
+            "head -n 20 a.rs",
+            "tail -40 build.log",
+            "ls -la",
+            "git log -n 5 --oneline",
+            "git blame -L 1,20 a.rs",
+            "git diff HEAD~1 --stat 2>/dev/null",
+        ] {
+            assert!(is_plain_read(c, true), "{c:?}");
         }
     }
 
@@ -438,6 +650,8 @@ mod tests {
             "rg -n \"fn main\" src",
             "find . -name \"*.rs\"",
             "ls src/*.rs",
+            "git add src/*.rs",
+            "CI=1 cat src/*.rs",
             "sed -n 1,20p src/a.rs",
             "cargo test 2>&1 | tail -20",
             "cargo test >/dev/null 2>/dev/null",

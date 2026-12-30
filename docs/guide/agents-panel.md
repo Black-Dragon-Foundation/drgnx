@@ -105,7 +105,9 @@ command: click "Show more", turn the wheel, or press `Page Down` while the card 
 - **Deny** does not allow it. `Esc` does the same.
 
 A chat asks before it runs a command that is not a plain read. In the permission rules this is the row "run a command"
-(`command.run`), which you can set to never or to allow.
+(`command.run`), which you can set to never or to allow. A plain read is one `ls`, `cat`, `head`, `tail`, `wc`, `rg`
+or `grep` (in a folder that you trusted also `git status`, `diff`, `log`, `show` or `blame`) with only its common
+flags. A flag that drgnx does not know makes the command ask.
 
 Some commands always ask in a chat. Their card has **Allow once** and **Deny** only, also when you allowed the same
 text before, and also when you set the chat's row for commands or for pushes to allow. A change of one of the files

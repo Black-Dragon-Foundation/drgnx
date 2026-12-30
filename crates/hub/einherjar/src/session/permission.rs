@@ -790,52 +790,6 @@ fn shown_options(req: &Value, pair: bool, once: bool) -> Vec<Value> {
     out
 }
 
-/// Whether COMMAND is one plain read: a single command from a short list (`ls`, `cat`, `head`, `tail`, `wc`, `rg`,
-/// `grep`), with no shell syntax that could chain, redirect or substitute (`; | & ` $ ( ) < >`, a backslash or a line
-/// break) and no option that runs something (`--exec…`; rg's `--pre…`, `--search-zip` and `-z`).  Anything else is an
-/// edit.  Git too, unless GIT_OK (the session's folder is one the user trusted, [`fylgja::trust`]) and it is one of
-/// `status`, `log`, `diff`, `show` or `blame` straight after `git` (no global option such as `-c` or `--exec-path`) and
-/// with no option that writes or runs something (`-c`, `--output…`, `--ext-diff`, `--textconv`): git runs what the
-/// repository's own config names (`core.fsmonitor` on `git status`, `diff.external`, textconv drivers, the pager).
-pub(super) fn is_plain_read(command: &str, git_ok: bool) -> bool {
-    const SHELL: &[char] = &[
-        ';', '|', '&', '`', '$', '(', ')', '<', '>', '\\', '\n', '\r',
-    ];
-    if command.contains(SHELL) {
-        return false;
-    }
-    let mut words = command.split_whitespace();
-    let Some(program) = words.next() else {
-        return false;
-    };
-    let args: Vec<&str> = words.collect();
-    // a cluster of short options (`-iz`) that holds C
-    let short = |a: &str, c: char| a.starts_with('-') && !a.starts_with("--") && a.contains(c);
-    if args.iter().any(|a| a.starts_with("--exec")) {
-        return false;
-    }
-    match program {
-        "ls" | "cat" | "head" | "tail" | "wc" | "grep" => true,
-        "rg" => !args
-            .iter()
-            .any(|a| a.starts_with("--pre") || a.starts_with("--search-zip") || short(a, 'z')),
-        "git" => {
-            git_ok
-                && args
-                    .first()
-                    .is_some_and(|s| matches!(*s, "status" | "log" | "diff" | "show" | "blame"))
-                && !args.iter().any(|a| {
-                    short(a, 'c')
-                        || a.starts_with("--output")
-                        || a.starts_with("--ext-diff")
-                        || a.starts_with("--textconv")
-                        || a.starts_with("--open-files-in-pager")
-                })
-        }
-        _ => false,
-    }
-}
-
 /// What a tool call is in the matrix's words, and the facts a card shows (the hub's own reading of it).
 pub(super) fn classify(
     tool: Option<&Value>,
@@ -873,7 +827,7 @@ pub(super) fn classify(
                 }
             } else if c.contains("git commit") {
                 Action::Commit
-            } else if is_plain_read(c, git_ok) {
+            } else if fylgja::command::is_plain_read(c, git_ok) {
                 Action::CodeRead
             } else {
                 Action::CommandRun
@@ -936,7 +890,7 @@ mod wait_tests {
             "tail -n 5 build.log",
             "wc -l a.rs",
             "rg -n foo src",
-            "grep -rn foo src",
+            "grep -n foo src",
         ] {
             assert_eq!(classify(Some(&exec(c)), false).0, Action::CodeRead, "{c}");
         }
@@ -971,6 +925,8 @@ mod wait_tests {
             "rg -z foo",
             "rg -iz foo",
             "rg --search-zip foo",
+            "rg --hostname-bin=x foo",
+            "grep -rn foo src",
             "find . -exec rm {} +",
             "ls --exec x",
             "rm x",

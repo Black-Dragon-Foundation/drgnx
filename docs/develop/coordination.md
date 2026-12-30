@@ -1233,7 +1233,9 @@ limit (`amount` in a `Unit`).
   blocks one; a named agent's or a provider's cell only tightens, as for every row). The job's record (`Placement::moved_by`, `forced_by`) and one WARN line of the hub name who
   did it: `user`, or `agent NAME (session SID)`.
 - **Commands:** `command.run` is a command that is not a plain read (`classify`, `einherjar/src/session/permission.rs`;
-  pushes and `git commit` keep their rows). Every preset says Ask for a chat. For a manager and a worker the cell is
+  pushes and `git commit` keep their rows). A plain read (`fylgja::command::is_plain_read`) lists the flags that each
+  program may have; a flag that is not listed is not a read, and a `*` is read only in the words of a program whose
+  words are files. Every preset says Ask for a chat. For a manager and a worker the cell is
   never wider than `code.edit`: `effective` takes the tighter of the two, and a delegation that names `code.edit` only
   gives the same commands (`commands_with_edits`). A session's `exec/start` is still checked as `code.edit`.
 - **Combination:** `effective(layers, who)` applies the layers in order (preset, user overrides, project, plan; a
