@@ -10,8 +10,8 @@ use mynd::kit::{Tone, size};
 use mynd::{Dot, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{List, State};
 
-use super::ask;
 use super::rows::Note;
+use super::{ask, talk};
 use crate::models::Keep;
 
 /// From here on the head has all its counts, and the rows have their times.
@@ -186,10 +186,12 @@ pub(super) fn dialog(os: u64) -> String {
     format!("agents-dialog:{os}")
 }
 
-/// The documents of window OS over CORE.
-pub(super) fn install(docs: &mut mynd::Documents, os: u64, core: Core) {
+/// The documents of window OS over CORE, with the conversation TALK.
+pub(super) fn install(docs: &mut mynd::Documents, os: u64, core: Core, talk: &talk::Core) {
+    let talk = talk.clone();
     docs.register(&panel(os), move |ui, _| {
-        ui.room(&[WIDE], &[], move |ui, now| over(ui, core, os, now))
+        let talk = talk.clone();
+        ui.room(&[WIDE], &[], move |ui, now| over(ui, core, &talk, os, now))
             .width(Size::Fill(1.0))
             .height(Size::Fill(1.0))
             .user_only();
@@ -239,17 +241,24 @@ fn narrow_strip(ui: &mut Ui, p: Obj<Page>) {
 }
 
 /// The panel, with what stands over it.
-fn over(ui: &mut Ui, core: Core, os: u64, now: State<(usize, usize)>) {
-    let p = core.page;
+fn over(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, now: State<(usize, usize)>) {
+    let (p, talk) = (core.page, talk.clone());
     ui.stack(move |ui| {
+        let t = talk.page;
         ui.switch(
-            move |r| now.get(r).0 > 0,
-            move |ui, wide| {
-                let wide = *wide;
-                ui.column(move |ui| parts(ui, core, os, wide))
-                    .width(Size::Fill(1.0))
-                    .height(Size::Fill(1.0))
-                    .tag(&whole(os));
+            move |r| (now.get(r).0 > 0, t.open(r)),
+            move |ui, (wide, open)| {
+                let (wide, open, talk) = (*wide, *open, talk.clone());
+                ui.column(move |ui| {
+                    if open {
+                        conversation(ui, core, &talk, os, wide);
+                    } else {
+                        parts(ui, core, &talk, os, wide);
+                    }
+                })
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0))
+                .tag(&whole(os));
             },
         );
         ui.switch(
@@ -289,8 +298,21 @@ fn over(ui: &mut Ui, core: Core, os: u64, now: State<(usize, usize)>) {
     .height(Size::Fill(1.0));
 }
 
+/// The name of the panel of window OS as a place of a conversation.
+pub(super) fn place(os: u64) -> String {
+    format!("dock-{os}")
+}
+
+/// The conversation of the selected agent in place of the list, with what the agent waits for over the field.
+fn conversation(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
+    talk::head(ui, talk, true);
+    talk::read(ui, talk, &place(os));
+    waits(ui, core, os);
+    talk::foot(ui, talk, &place(os), wide);
+}
+
 /// The parts of the panel from its head to its foot.
-fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
+fn parts(ui: &mut Ui, core: Core, talk: &talk::Core, os: u64, wide: bool) {
     let p = core.page;
     ui.pane_head(move |ui| {
         ui.label("Agents").style(Style::Strong);
@@ -374,7 +396,43 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             }
         },
     );
+    talk::section(ui, talk);
     ui.spacer();
+    waits(ui, core, os);
+    ui.when(
+        move |r| p.again(r),
+        |ui| {
+            ui.foot_buttons(|ui| {
+                ui.command_button("agent.resume")
+                    .words("Start again")
+                    .lead(mynd::Icon("play"))
+                    .primary();
+                ui.command_button("agent.end").words("End");
+            });
+        },
+    );
+    ui.when(
+        move |r| !p.others(r).is_empty(),
+        move |ui| {
+            ui.foot_line(move |ui| {
+                ui.dot(|_| Dot::NeedsYou);
+                ui.text(move |r| p.others(r))
+                    .style(Style::Label)
+                    .colour(T::Muted)
+                    .width(Size::Fill(1.0))
+                    .cut();
+                ui.command_button("agent.show-project")
+                    .words("Show")
+                    .small();
+            });
+        },
+    );
+    talk::foot(ui, talk, &place(os), wide);
+}
+
+/// What the selected agent waits for: its holds, its question, and how the last one went.
+fn waits(ui: &mut Ui, core: Core, os: u64) {
+    let p = core.page;
     ui.switch(
         move |r| p.notes(r).0,
         |ui, notes| {
@@ -405,34 +463,6 @@ fn parts(ui: &mut Ui, core: Core, os: u64, wide: bool) {
             .height(Lp(size::STEP))
             .centre()
             .width(Size::Fill(1.0));
-        },
-    );
-    ui.when(
-        move |r| p.again(r),
-        |ui| {
-            ui.foot_buttons(|ui| {
-                ui.command_button("agent.resume")
-                    .words("Start again")
-                    .lead(mynd::Icon("play"))
-                    .primary();
-                ui.command_button("agent.end").words("End");
-            });
-        },
-    );
-    ui.when(
-        move |r| !p.others(r).is_empty(),
-        move |ui| {
-            ui.foot_line(move |ui| {
-                ui.dot(|_| Dot::NeedsYou);
-                ui.text(move |r| p.others(r))
-                    .style(Style::Label)
-                    .colour(T::Muted)
-                    .width(Size::Fill(1.0))
-                    .cut();
-                ui.command_button("agent.show-project")
-                    .words("Show")
-                    .small();
-            });
         },
     );
 }
@@ -530,7 +560,7 @@ pub(super) fn code_line(ui: &mut Ui, it: Obj<CodeLine>) {
     );
 }
 
-fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
+pub(super) fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
     ui.item_row(
         move |r| it.words(r),
         move |ui| {

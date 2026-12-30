@@ -879,6 +879,7 @@ impl App {
             .map(|(id, _)| TabId(*id))
             .or_else(|| self.tab_of_piece(view))
             .or_else(|| self.tab_of_past(view))
+            .or_else(|| self.tab_of_field(view))
     }
 
     /// The file that view VIEW shows, now or as it was.
@@ -897,6 +898,7 @@ impl App {
             .iter()
             .find(|(_, t)| Rc::ptr_eq(&t.view, view))
             .map(|(id, _)| TabId(*id))
+            .or_else(|| self.tab_of_field_cell(view))
     }
 
     /// The file of tab TAB, while it is read for the first time.
@@ -1312,6 +1314,13 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.talk_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_talk(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        self.hide_talks();
         for (id, os, path) in shown {
             let page = parts.tabs.get(&TabId(id)).map(|t| &t.r);
             match page {
@@ -1327,6 +1336,12 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
+                }
+                Some(Ref::Session { .. }) if !self.windows.contains_key(&os) => {
+                    tracing::debug!("a conversation waits for its window");
+                }
+                Some(Ref::Session { id: session }) => {
+                    self.bind_talk(id, os, &source_name(id), session);
                 }
                 _ => self.bind_tab(id, os, path),
             }
@@ -1384,6 +1399,7 @@ impl App {
         self.clipboard_again(source_name);
         self.forget_again(source_name);
         self.pasts_again(source_name);
+        self.talks_again(source_name);
     }
 
     /// The files that no tab shows and that have nothing to keep are let go: a save ended, or the places were made again.

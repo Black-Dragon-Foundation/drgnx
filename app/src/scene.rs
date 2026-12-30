@@ -7,6 +7,7 @@
 //! statement about the live window. [`SCENES`] names them.
 
 mod agents;
+mod agents_talk;
 mod clipboard;
 mod disk;
 mod forget;
@@ -55,7 +56,7 @@ use std::sync::{Arc, mpsc};
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
 /// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 348] = [
+pub const SCENES: [(&str, &str); 365] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -399,6 +400,23 @@ pub const SCENES: [(&str, &str); 348] = [
     ("agents-name-dark", "dark"),
     ("agents-command-dark", "dark"),
     ("agents-thin-dark", "dark"),
+    ("agents-commandkeys-dark", "dark"),
+    ("agents-endone-dark", "dark"),
+    ("agents-talk-dark", "dark"),
+    ("agents-newer-dark", "dark"),
+    ("agents-talkask-dark", "dark"),
+    ("agents-talktwo-dark", "dark"),
+    ("agents-failed-dark", "dark"),
+    ("agents-talkaway-dark", "dark"),
+    ("agents-past-dark", "dark"),
+    ("agents-early-dark", "dark"),
+    ("agents-back-dark", "dark"),
+    ("agents-inside-dark", "dark"),
+    ("agents-unread-dark", "dark"),
+    ("agents-talkmenu-dark", "dark"),
+    ("agents-talkthin-dark", "dark"),
+    ("agents-tab-dark", "dark"),
+    ("agents-tabask-dark", "dark"),
     ("agents-strip-narrow-dark", "dark"),
     ("agents-drawer-narrow-dark", "dark"),
     ("kit-dark", "dark"),

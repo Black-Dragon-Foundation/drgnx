@@ -421,6 +421,7 @@ pub(crate) fn next_words(since: f64, now: f64) -> Option<f64> {
 /// What the user can do with an agent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Act {
+    Read,
     Stop,
     TakeOver,
     GiveBack,
@@ -433,6 +434,7 @@ impl Act {
     /// Its command, and its words in the menu.
     pub(crate) fn command(self) -> (&'static str, &'static str) {
         match self {
+            Act::Read => ("agent.open", "Read the conversation"),
             Act::Stop => ("agent.stop", "Stop"),
             Act::TakeOver => ("agent.take-over", "Take over"),
             Act::GiveBack => ("agent.give-back", "Give it back"),
@@ -472,6 +474,16 @@ pub(crate) fn acts(row: &AgentRow, state: &RowState) -> Vec<Act> {
         // an ended session takes nothing more
         RowState::Ended(_) => vec![Act::Remove],
     }
+}
+
+/// [`acts`] as the menu has them. An agent that ended has no field that leads to its conversation: the menu does, when the
+/// conversation is not open there already (READS).
+pub(crate) fn menu(row: &AgentRow, state: &RowState, reads: bool) -> Vec<Act> {
+    let mut acts = acts(row, state);
+    if matches!(state, RowState::Ended(_)) && !reads {
+        acts.insert(0, Act::Read);
+    }
+    acts
 }
 
 /// A line below the list for a hold: its icon, whether something is wrong, its words, and its button.

@@ -298,8 +298,8 @@ impl App {
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
     /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
     /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
-    /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel has them, and
-    /// `agentAsk`, the question in it.
+    /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
+    /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
         let free = self.palette.at.is_none();
@@ -311,12 +311,13 @@ impl App {
         let clipboard = !edit && self.clip_at(os).is_some();
         let forget = self.forget_at(os).is_some();
         let history = self.past_at(os).is_some();
-        let agents = self.agents_have_keys(os);
+        let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
+        let writes = view.is_some_and(|v| self.is_field(v));
         let page = clipboard || forget || history;
         KeyContext::new()
             .with_flag(
                 "fileView",
-                free && !docs.text_focused(os) && (text || !page) && !agents,
+                free && !docs.text_focused(os) && (text || !page) && (!agents || writes),
             )
             .with_flag("fileText", free && text)
             .with_flag("selection", free && selection)

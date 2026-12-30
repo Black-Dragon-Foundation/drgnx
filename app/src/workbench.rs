@@ -351,6 +351,9 @@ impl App {
         if let Some(tab) = self.past_at(os) {
             return Some((TabId(tab), true));
         }
+        if let Some(tab) = self.talk_at(os) {
+            return Some((TabId(tab), true));
+        }
         let (_, arg) = self.docs.docs().focus_press(os)?;
         let arg = arg?;
         let strip = arg
@@ -381,6 +384,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
+        }
+        if let Some(tab) = tab.filter(|t| self.talk_tabs().contains(&t.0)) {
+            return self.keys_to_talk(tab.0);
         }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
@@ -804,7 +810,7 @@ impl App {
                     let done = self.copy_notice_path(os, Some(notice));
                     return done.unwrap_or_else(|e| self.command_failed(&action, &e));
                 }
-                if action == "agent.copy-setup" {
+                if matches!(action.as_str(), "agent.copy-setup" | "agent.copy-draft") {
                     return self.agents_press(os, &action, None);
                 }
                 if let Err(e) = self.notices.dismiss(tidindi::NoticeId(notice)) {

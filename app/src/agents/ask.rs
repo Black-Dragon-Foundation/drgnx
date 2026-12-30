@@ -45,8 +45,8 @@ pub(crate) struct Item {
 /// A question over the panel. Its button that changes nothing has the keys.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Dialog {
-    /// The chat ends, and these things with it.
-    End(Vec<Item>),
+    /// The chat of the agent NAME ends, and these things with it. The question can lie over its row, so it names it.
+    End { name: String, items: Vec<Item> },
     /// The budget: what is so, and the words of the button that raises it.
     Raise { says: String, yes: String },
 }
@@ -175,8 +175,8 @@ fn choice(ui: &mut Ui, it: Obj<Choice>) {
 /// The question DIALOG over the panel; TAG is on it and on its buttons. LOW: the list has two rows or more.
 pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
     let (title, no, yes, command) = match dialog {
-        Dialog::End(items) => (
-            "End this chat?",
+        Dialog::End { name, items } => (
+            format!("End the chat of {name}?"),
             "Keep it running",
             match items.len() {
                 1 => "Stop it and end".to_owned(),
@@ -185,24 +185,24 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
             "agent.end-yes",
         ),
         Dialog::Raise { yes, .. } => (
-            "Raise the budget?",
+            "Raise the budget?".to_owned(),
             "Keep it",
             yes.clone(),
             "agent.raise-yes",
         ),
     };
     let (body, on) = (dialog.clone(), tag.to_owned());
-    let ends = matches!(dialog, Dialog::End(_));
+    let ends = matches!(dialog, Dialog::End { .. });
     ui.dialog(
         tag,
-        title,
+        &title,
         if low {
             size::DIALOG_LOW
         } else {
             size::DIALOG_TOP
         },
         move |ui| match &body {
-            Dialog::End(items) => {
+            Dialog::End { items, .. } => {
                 says(
                     ui,
                     match items.len() {

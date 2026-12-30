@@ -49,12 +49,40 @@ answer the next question does not get the keys by itself.
 
 When a question goes, a line says how: you allowed or denied it, the rules denied it, or it ended.
 
+## The conversation
+
+Under the list are the last steps of the selected agent. Click "Conversation", or press `Enter` on the row (command
+`agent.open`), to read all of it. The arrow at the top, or `Esc`, goes back to the list.
+
+"Open the conversation in a tab" (`agent.open-tab`) puts it beside your files. You can have more than one side by side, and the
+same conversation in the panel and in a tab. A question of the agent is a line in the tab; "Show" goes to its card in the
+panel.
+
+- Click a step to see what is inside it: the changed lines, or the output. A long output has "Show more".
+- New text does not move what you read. A button says how much is newer, and goes to the end.
+- Earlier text comes when you scroll up.
+- A step that used a private file says so. Its text is not kept.
+
+## Write to an agent
+
+The field at the foot writes to the selected agent. `Enter` sends, and `Shift Enter` makes a new line.
+
+- While the agent works, your message waits in the line "Next". The pencil takes it back into the field, and the cross
+  takes it away.
+- `@file` puts the path of a file into the message. A file on your list of private files is refused.
+- What you wrote and did not send stays: when you select another agent, in the other windows, and after a restart. Each agent
+  has its own text.
+- With the hub away you can write, but not send. When the connection ends while a message is on its way, drgnx sends it
+  again when the hub is back, and the agent gets it one time.
+- When a conversation is deleted while the field has text, a notice lets you copy the text.
+
 ## What you can do with an agent
 
 Click a row with the secondary button, or press `Shift F10`, for the menu. It has only what is possible now.
 
 | Command | What it does |
 |---|---|
+| Read the conversation (`Enter`) | Opens the conversation in the panel |
 | Stop (`Ctrl Shift Backspace`) | Stops what the agent does now. The chat stays |
 | Take over | The agent stops after its step, and you work in its folder |
 | Give it back | The agent goes on, and gets your changes first |

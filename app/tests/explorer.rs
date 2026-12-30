@@ -257,6 +257,12 @@ impl Wire {
         }
     }
 
+    /// The next request is here; [`Wire::waiting`] counts it.
+    pub(crate) async fn arrives(&mut self) {
+        let r = self.stub.next().await;
+        self.queue.push(r);
+    }
+
     /// How many requests of METHOD are here that no wait took.
     pub(crate) fn waiting(&mut self, method: &str) -> usize {
         while let Some(r) = self.stub.try_next() {

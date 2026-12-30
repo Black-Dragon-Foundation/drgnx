@@ -561,6 +561,7 @@ impl App {
             self.palette.at = None;
         }
         self.close_small(os);
+        self.end_mention();
         // one thing at a time lies over a window
         if self.docs.drawer_root(os).is_some() {
             self.close_agents_drawer(os);
@@ -617,6 +618,7 @@ impl App {
         self.docs.close_palette(&mut self.engine, os);
         self.docs.documents().forget_selection("palette");
         self.palette.at = None;
+        self.end_mention();
         self.quick.new_card();
         self.all_dirty()
     }
@@ -782,16 +784,20 @@ impl App {
             let Some(os) = self.palette.at else {
                 continue;
             };
+            let mention = self.end_mention();
             let closed = self.palette_close(os);
             let ran = match chosen {
                 Chosen::Command(id) => {
                     self.palette.ran(&id);
                     self.palette_run(b, os, &id)
                 }
-                Chosen::File(path) => {
-                    let path = path_text::encode(&path);
-                    self.run_id(b, os, "file.open", json!({ "path": path }))
-                }
+                Chosen::File(path) => match mention {
+                    Some(mention) => self.mention_file(mention, &path),
+                    None => {
+                        let path = path_text::encode(&path);
+                        self.run_id(b, os, "file.open", json!({ "path": path }))
+                    }
+                },
                 Chosen::Line(line) => self.run_id(b, os, "view.goto-line", json!({ "line": line })),
                 Chosen::Kept(id) => self.compare_kept(os, &id),
             };

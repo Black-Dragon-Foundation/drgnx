@@ -3,7 +3,7 @@
 //! hub's rows ([`super::feed`]), so two windows never say different things of one agent.
 
 use std::collections::hash_map::DefaultHasher;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -273,7 +273,7 @@ fn blank_choice() -> Choice {
     }
 }
 
-fn blank_act() -> MenuLine {
+pub(super) fn blank_act() -> MenuLine {
     MenuLine {
         words: String::new(),
         command: String::new(),
@@ -303,7 +303,7 @@ fn blank_page() -> Page {
 
 /// LIST has the models WANT, each under its number; OWN is what it has now. An object that goes says nothing any more, and
 /// waits in SPARE for the next one.
-fn write_list<T: Model>(
+pub(super) fn write_list<T: Model>(
     e: &mut Engine,
     list: List<T>,
     own: &mut Vec<(u64, Obj<T>)>,
@@ -325,8 +325,9 @@ fn write_list<T: Model>(
             new.push((n, o));
         }
         crate::models::order(w, list, own, &new);
+        let stays: HashSet<u64> = new.iter().map(|(n, _)| *n).collect();
         for (n, o) in own.iter() {
-            if !new.iter().any(|(m, _)| m == n) {
+            if !stays.contains(n) {
                 o.update(w, |m| *m = blank());
                 spare.push(*o);
             }
@@ -336,7 +337,7 @@ fn write_list<T: Model>(
     *own = new;
 }
 
-fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
+pub(super) fn numbered<T>(models: impl IntoIterator<Item = T>) -> Vec<(u64, T)> {
     (0..).zip(models).collect()
 }
 
@@ -400,11 +401,13 @@ impl App {
                 core
             }
         };
-        list::install(self.docs.documents(), os, core);
+        let talk = self.bind_dock(os);
+        list::install(self.docs.documents(), os, core, &talk);
     }
 
     /// Window OS is gone: its models say nothing any more.
     pub(crate) fn unbind_agents(&mut self, os: u64) {
+        self.close_talks(os);
         let Some(mut v) = self.team.views.remove(&os) else {
             return;
         };
@@ -418,10 +421,12 @@ impl App {
 
     /// The documents were made again: each panel is installed in the new ones.
     pub(crate) fn agents_again(&mut self) {
-        for (os, v) in &mut self.team.views {
-            v.select = true;
-            v.dirty = true;
-            list::install(self.docs.documents(), *os, v.core);
+        let windows: Vec<u64> = self.team.views.keys().copied().collect();
+        for os in windows {
+            if let Some(v) = self.team.views.get_mut(&os) {
+                (v.select, v.dirty) = (true, true);
+            }
+            self.bind_agents(os);
         }
     }
 
@@ -481,6 +486,12 @@ impl App {
                 }
             }
         }
+        for os in self.sync_chats() {
+            let drawn = self.dirty(os);
+            if drawn.redraws() {
+                changed = drawn;
+            }
+        }
         if self.agents_need() {
             changed = self.all_dirty();
         }
@@ -535,17 +546,17 @@ impl App {
             let had = v.dialog.take().is_some();
             v.menu = v.menu.filter(|_| !away);
             if had {
-                self.docs.documents().want_list(os, &group);
+                self.agents_home(os);
             }
         }
         let items = v.items_of(&lines, lines.len() > after);
         v.settle(&items);
         let line = items.get(v.at).and_then(|(_, i)| *i).map(|i| &lines[i]);
         let mut page = self.agents_page(v, &lines, line, &stamp);
-        // the card that had the keys is another one now, or none: the keys go to the list, so no key answers the next one
+        // the card that had the keys is another one now, or none: the keys leave it, so no key answers the next one
         let key = |p: &Page| p.ask.0.as_ref().map(|c| c.key.clone());
         if stamp.ask_keys && key(&page) != key(&v.drawn) {
-            self.docs.documents().want_list(os, &group);
+            self.agents_home(os);
             (stamp.ask_keys, page.ask_keys) = (false, false);
         }
         let now = self.agents_now();
@@ -605,7 +616,8 @@ impl App {
             words: a.words,
             command: a.command.to_owned(),
         });
-        let acts = line.map(|l| rows::acts(&l.row, &l.state));
+        let reads = line.is_some_and(|l| self.talk_is_open(&l.row.id));
+        let acts = line.map(|l| rows::menu(&l.row, &l.state, reads));
         let acts = acts.unwrap_or_default().into_iter().map(|a| {
             let (command, words) = a.command();
             MenuLine {
@@ -726,7 +738,10 @@ impl App {
         page.again = !matches!(state, RowState::Closed(_))
             && rows::acts(row, state).contains(&rows::Act::StartAgain);
         page.dialog = Keep(v.dialog.as_ref().map(|open| match open {
-            Open::End { items, .. } => ask::Dialog::End(items.clone()),
+            Open::End { items, .. } => ask::Dialog::End {
+                name: row.name.clone(),
+                items: items.clone(),
+            },
             Open::Raise { limit, .. } => {
                 let (says, yes) = rows::raise_words(limit);
                 ask::Dialog::Raise { says, yes }

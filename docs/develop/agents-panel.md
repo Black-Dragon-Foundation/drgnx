@@ -137,6 +137,11 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 | `view.rs` | `View`: what one window selected and opened, and the models that its documents draw |
 | `list.rs`, `ask.rs` | The layout: the list, the strip, the drawer; the card and the dialogs |
 | `act.rs` | The commands, the keys and the clicks |
+| `talks.rs` | Pure: the blocks of one conversation that a view holds, the pages it asks for, and the news of the hub |
+| `words.rs`, `steps.rs` | Pure: the Markdown of a text as words with styles; a block as the lines that are drawn |
+| `talk.rs` | The layout of a conversation: its head, its lines, the queue line and the message field |
+| `chat.rs` | `Chats`: the open conversations by place, their scroll, their fields and what is opened in them |
+| `drafts.rs` | `Drafts`: the text of the message fields and the message that is on its way |
 
 **The rows.** The UI thread is the one writer of `Feed`. The bus says which agents changed; one question at a time goes to
 `agents/rows`, and what changes meanwhile goes together in the next one. An answer of an older version, of a question that
@@ -157,6 +162,24 @@ does nothing. `budget/raise` sends the limit that the question named as `seen`.
 **A command is never cut without a sign.** The card draws it with the kit's `code_reader`: the layout counts the lines below
 the view, and the line under it says the number.
 
+**A conversation** has its place as its key: the panel of a window, or a tab. Two places with the same session have their own
+scroll and their own opened blocks, and the same draft. The holder that the hub sees is `dock-OS:N` or `tab-ID:N`. Only the
+blocks round the place where the user reads are held; a page is asked for when the view comes near an end of them, and
+blocks far from the view go. The view keeps the line at its top edge where it is when text comes, at any end. At the end of
+the conversation it follows the new text.
+
+**A draft** is a document, one for each session, with the id of `agents-draft/SESSION`. So it has the undo, the cursors and
+the journal of any other unsaved text, and two windows write in the same text. Its journal is in the folder `drafts` beside
+the journals of files, so no list of unsaved files names it. When the agent's row goes, the draft is closed, its journal
+ends and a notice offers its text.
+
+**A message is sent once.** Its request id is made from the session, the version of the draft and the text. When the
+connection ends before the answer, the message is `unsure`: it is sent again with the same id on the next connection, and
+the hub takes an id once. The text goes out of the field only at the hub's yes, and what was written after it stays.
+
+**Private files.** The hub takes the text out before it sends a block. The editor asks `files/private` before it puts the
+path of a file into a message.
+
 **Events only.** The one timer is a single wait for the next minute at which a time in a visible row changes. There is none
 when no panel shows.
 
@@ -167,8 +190,15 @@ it is `user_only`: no agent and no extension reads it.
 another project has one), `states`, `ask` and `askkeys` (a question, without and with the keys), `own` (answers of the
 agent's own), `gone` (after an answer), `budget`, `raise`, `took` (you took over), `broken` (a program ended), `many` and
 `menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock, 320), `strip` and
-`drawer` (a narrow window).
+`drawer` (a narrow window), `commandkeys` (a long command read to its end with the keys), `endone` (the end of a chat in
+which one thing runs).
+
+The scenes of a conversation are in `app/src/scene/agents_talk.rs`: `talk`, `newer` (an old part, with text that came),
+`talkask` and `talktwo` (one and two questions), `failed`, `talkaway` (the hub is away), `past` (ended), `early` (an earlier
+page is on its way), `back` (a private file and a step back), `inside` (opened steps), `unread` (it cannot be read),
+`talkmenu`, `talkthin` (the narrowest dock), `tab` and `tabask`.
 
 ### Not there yet
 
-The steps of an agent, its messages, a new agent, the saved conversations, and marks of agents in other views.
+A new agent, the list of saved conversations, files that wait for a review, and marks of agents in other views. The text of a
+conversation cannot be selected.

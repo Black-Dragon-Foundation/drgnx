@@ -49,6 +49,7 @@ glitnir = { path = "../crates/ui/glitnir", version = "0.1.0" }
 skel = { path = "../crates/ui/skel", version = "0.1.0" }
 stafr = { path = "../crates/ui/stafr", version = "0.1.0" }
 erindi = { path = "../crates/core/erindi", version = "0.1.0" }  # the hub link
+pulldown-cmark.workspace = true  # what an agent said as Markdown (`agents::words`)
 runstav = { path = "../crates/hub/runstav", version = "0.1.0" }  # the wire's types (`settings/set`'s answer)
 hlidskjalf = { path = "../crates/core/hlidskjalf", version = "0.1.0" }  # the fold finder and the hidden ranges
 vefr = { path = "../crates/core/vefr", version = "0.1.0" }  # the text

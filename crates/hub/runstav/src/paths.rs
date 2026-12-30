@@ -154,6 +154,12 @@ pub fn file_journals_in(streams: &Path) -> PathBuf {
     streams.join("journals").join("files")
 }
 
+/// The folder of the journals of the messages that the user writes to agents and did not send, beside FILES
+/// ([`file_journals_in`]). Only the editor reads them: they are of no file, so the hub's reader never sees them.
+pub fn draft_journals_by(files: &Path) -> PathBuf {
+    files.with_file_name("drafts")
+}
+
 /// The cache folder: a name ending in "/" (Hrafn's models are under its `models/`).
 pub fn cache_dir(env: &Env) -> PathBuf {
     PathBuf::from(directory(&dirs(env).cache))

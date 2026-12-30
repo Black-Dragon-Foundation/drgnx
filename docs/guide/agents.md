@@ -280,7 +280,7 @@ refused with the reason.
 ## The list of agents
 
 drgnx keeps a list of the agents of a project: those that run, those that ended and those of other programs that are
-connected. [The Agents panel](agents-panel.md) shows it.
+connected. [The Agents panel](agents-panel.md) shows it, with the conversation of each and a field to write to it.
 
 - Each agent has a name such as "Claude" or "Claude 2" and a sign of one or two letters.
 - An ended agent stays in the list for 7 days (`agents.ended-days`). You can take it away earlier.

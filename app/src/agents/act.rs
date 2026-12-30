@@ -15,6 +15,7 @@ use tafl::AnyObj;
 use tidindi::{Action, DedupTag, Level, Notice};
 
 use super::ask::Item;
+use super::chat::Place;
 use super::list;
 use super::rows::{self, Group, RowState};
 use super::view::{Open, Pick, limit_of};
@@ -73,9 +74,37 @@ impl App {
                     v.toggle(group);
                 }
             }
-            "agent.menu" => self.open_agent_menu(os)?,
+            "agent.open"
+            | "agent.back"
+            | "agent.open-tab"
+            | "agent.send"
+            | "agent.queue-edit"
+            | "agent.queue-drop"
+            | "agent.mention"
+            | "agent.show-question"
+            | "agent.to-end"
+            | "agent.read-again"
+            | "agent.step"
+            | "agent.step-more"
+            | "agent.open-file" => {
+                self.chat_act(os, id, arg.as_ref())?;
+            }
+            "agent.menu" => match self.chat_at(os, arg.as_ref()) {
+                Place::Dock(_) => self.open_agent_menu(os)?,
+                tab => {
+                    let row = self.agent_of(os, arg.as_ref())?;
+                    if rows::menu(&row, &rows::row_state(&row), true).is_empty() {
+                        return Err(invalid(NOTHING));
+                    }
+                    self.open_talk_menu(tab);
+                }
+            },
             "agent.choose" => return self.choose_agent_act(os, arg),
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
+            "agent.copy-draft" => {
+                let words = self.team.drafts.lost.clone();
+                return Ok(self.copied_words(os, &words));
+            }
             "agent.show-more" => {
                 let docs = self.docs.documents();
                 // the keys go on with what the button began
@@ -86,7 +115,17 @@ impl App {
             "agent.dialog-no" => {
                 self.close_question(os);
             }
-            _ => self.agent_act(os, id, arg)?,
+            _ => {
+                // the panel asks the user before it does these: it has to show the agent
+                let asks = matches!(id, "agent.end" | "agent.raise-budget");
+                if asks
+                    && let tab @ Place::Tab(_) = self.chat_at(os, arg.as_ref())
+                    && let Some(session) = self.session_at(tab)
+                {
+                    self.show_agent(os, &session)?;
+                }
+                self.agent_act(os, id, arg)?;
+            }
         }
         self.sync_agents();
         Ok(self.all_dirty())
@@ -94,7 +133,7 @@ impl App {
 
     /// The commands on the selected agent.
     fn agent_act(&mut self, os: u64, id: &str, arg: Option<AnyObj>) -> villa::Result<()> {
-        let row = self.agent_of(os)?;
+        let row = self.agent_of(os, arg.as_ref())?;
         let by_id = json!({ "id": row.id });
         match id {
             "agent.stop" => {
@@ -141,8 +180,24 @@ impl App {
         }
     }
 
+    /// The agent that a command in window OS with the object ARG is about: the one of the conversation in a tab, or the
+    /// one that is selected in the panel.
+    fn agent_of(&self, os: u64, arg: Option<&AnyObj>) -> villa::Result<AgentRow> {
+        let place = self.chat_at(os, arg);
+        if place == Place::Dock(os) {
+            return self.picked_agent(os);
+        }
+        if self.agents_away() {
+            return Err(villa::Error::unavailable("The hub is not connected."));
+        }
+        let session = self.session_at(place);
+        let row = session.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        row.cloned()
+            .ok_or_else(|| invalid("This conversation has ended."))
+    }
+
     /// The agent that is selected in window OS, while its panel shows.
-    fn agent_of(&self, os: u64) -> villa::Result<AgentRow> {
+    fn picked_agent(&self, os: u64) -> villa::Result<AgentRow> {
         if !self.agents_shown(os) {
             return Err(invalid("Show the agents first and select one."));
         }
@@ -224,7 +279,7 @@ impl App {
     }
 
     /// The panel of window OS shows, and its list has the keys. In a narrow window it is the drawer.
-    fn show_agents(&mut self, os: u64) -> villa::Result<()> {
+    pub(super) fn show_agents(&mut self, os: u64) -> villa::Result<()> {
         if self.project.is_none() {
             return Err(invalid("No project is open: there are no agents."));
         }
@@ -235,6 +290,16 @@ impl App {
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
         self.docs.documents().want_list(os, &list::panel(os));
+        Ok(())
+    }
+
+    /// The panel of window OS shows with the agent SESSION selected.
+    pub(super) fn show_agent(&mut self, os: u64, session: &str) -> villa::Result<()> {
+        self.show_agents(os)?;
+        if let Some(v) = self.team.views.get_mut(&os) {
+            v.choose(Pick::Agent(session.to_owned()));
+        }
+        self.sync_agents();
         Ok(())
     }
 
@@ -262,17 +327,13 @@ impl App {
         let Some(next) = next.map(|id| (*id).to_owned()) else {
             return self.show_other(os);
         };
-        self.show_agents(os)?;
-        if let Some(v) = self.team.views.get_mut(&os) {
-            v.choose(Pick::Agent(next));
-        }
-        self.sync_agents();
+        self.show_agent(os, &next)?;
         self.keys_to_question(os);
         Ok(self.all_dirty())
     }
 
     /// The keys of window OS go to the question of its panel, when it shows one.
-    fn keys_to_question(&mut self, os: u64) {
+    pub(super) fn keys_to_question(&mut self, os: u64) {
         let asks = self.team.views.get(&os);
         if asks.is_some_and(|v| v.drawn.ask.0.is_some()) {
             self.docs.documents().want_list(os, &list::card(os));
@@ -320,9 +381,10 @@ impl App {
 
     /// The menu of the selected agent opens under its row.
     fn open_agent_menu(&mut self, os: u64) -> villa::Result<()> {
-        let row = self.agent_of(os)?;
-        if rows::acts(&row, &rows::row_state(&row)).is_empty() {
-            return Err(invalid("There is nothing to do with this agent from here."));
+        let row = self.picked_agent(os)?;
+        let reads = self.talk_is_open(&row.id);
+        if rows::menu(&row, &rows::row_state(&row), reads).is_empty() {
+            return Err(invalid(NOTHING));
         }
         let at = self.agent_menu_place(os).unwrap_or((0, 0));
         let menu = list::menu(os);
@@ -344,10 +406,14 @@ impl App {
             blocks.into_iter().next()
         };
         let whole = docs.placed(tagged(&list::whole(os))?)?.rect;
+        let x = (whole.w.0 - size::MENU - size::S3).max(0.0) as u32;
+        if self.team.chats.reads(os) {
+            // under the button in the head of the conversation
+            return Some((x, size::HEAD as u32));
+        }
         let row = self.team.views.get(&os)?.picked()?;
         let block = docs.item_block(tagged(&list::panel(os))?, row.key())?;
         let rect = docs.placed(block)?.rect;
-        let x = whole.w.0 - size::MENU - size::S3;
         // as high as the most rows that a menu has
         let high = 3.0 * size::FIELD + 2.0 * size::S1;
         let under = rect.bottom().0 - whole.y.0 + size::S2;
@@ -357,42 +423,56 @@ impl App {
         } else {
             under
         };
-        Some((x.max(0.0) as u32, y.max(0.0) as u32))
+        Some((x, y.max(0.0) as u32))
     }
 
     /// The row ACT of the open menu runs (none: the one that is selected in it).
     fn choose_agent_act(&mut self, os: u64, act: Option<AnyObj>) -> villa::Result<Changed> {
+        if let Some(tab) = self.team.chats.menu_in(os) {
+            let at = self.talk_act_at(tab, act);
+            let page = self.team.chats.get(tab).map(|c| c.core.page.erase());
+            let row = self.agent_of(os, page.as_ref())?;
+            let acts = rows::menu(&row, &rows::row_state(&row), true);
+            self.close_talk_menu(tab);
+            return match at.and_then(|at| acts.get(at)) {
+                Some(act) => self.agents_command(os, act.command().0, page),
+                None => Ok(self.all_dirty()),
+            };
+        }
         let act = act.or_else(|| {
             let docs = self.docs.docs();
             docs.chosen_item(&mut self.engine, os, &list::menu(os))
         });
         let v = self.team.views.get(&os).filter(|v| v.menu.is_some());
         let at = v.zip(act).and_then(|(v, it)| v.act_at(it));
-        let row = self.agent_of(os)?;
-        let acts = rows::acts(&row, &rows::row_state(&row));
+        let row = self.picked_agent(os)?;
+        let acts = rows::menu(&row, &rows::row_state(&row), self.talk_is_open(&row.id));
         self.close_agent_menu(os);
+        // it is about the agent of the panel, wherever the keys are
+        let of = self.team.views.get(&os);
+        let of = of.and_then(|v| v.picked()).map(|o| o.erase());
         match at.and_then(|at| acts.get(at)) {
-            Some(act) => self.agents_command(os, act.command().0, None),
+            Some(act) => self.agents_command(os, act.command().0, of),
             None => Ok(self.all_dirty()),
         }
     }
 
-    /// The menu closes, and the list has the keys.
+    /// The menu closes, and the panel has the keys.
     fn close_agent_menu(&mut self, os: u64) -> bool {
         let Some(v) = self.team.views.get_mut(&os).filter(|v| v.menu.is_some()) else {
             return false;
         };
         (v.menu, v.dirty) = (None, true);
-        self.docs.documents().want_list(os, &list::panel(os));
+        self.agents_home(os);
         true
     }
 
-    /// The question over the panel of window OS closes, and the list has the keys.
+    /// The question over the panel of window OS closes, and the panel has the keys.
     fn close_question(&mut self, os: u64) -> Option<Open> {
         let v = self.team.views.get_mut(&os)?;
         let open = v.dialog.take()?;
         v.dirty = true;
-        self.docs.documents().want_list(os, &list::panel(os));
+        self.agents_home(os);
         Some(open)
     }
 
@@ -582,13 +662,17 @@ impl App {
             .insert(row.id.clone(), (row.turn, words.to_owned()));
         self.team.revision += 1;
         // the next question gets no key by itself
-        self.docs.documents().want_list(os, &list::panel(os));
+        self.agents_home(os);
         Ok(())
     }
 
     /// Whether the keys of window OS are in its panel.
     pub fn agents_have_keys(&self, os: u64) -> bool {
         if self.palette.at.is_some() || !self.agents_shown(os) {
+            return false;
+        }
+        // a conversation in a tab is no part of the panel
+        if matches!(self.chat_with_keys(os), Some(Place::Tab(_))) {
             return false;
         }
         let docs = self.docs.docs();
@@ -608,7 +692,8 @@ impl App {
     /// them).
     pub fn agents_boxes(&self, os: u64) -> Vec<mynd::BoxFact> {
         let docs = self.docs.docs();
-        let tags = [list::whole(os), list::menu(os), list::dialog(os)];
+        let mut tags = self.talk_tags(os);
+        tags.extend([list::whole(os), list::menu(os), list::dialog(os)]);
         let roots = tags
             .iter()
             .filter_map(|tag| docs.tagged(os, tag).into_iter().next());
@@ -627,6 +712,9 @@ impl App {
         os: u64,
         ev: KeyEvent,
     ) -> Option<Changed> {
+        if let Some(tab @ Place::Tab(_)) = self.chat_with_keys(os) {
+            return self.chat_key(b, os, tab, ev);
+        }
         if !self.agents_have_keys(os) {
             return None;
         }
@@ -638,12 +726,18 @@ impl App {
             KeyCode::Named(n) if plain && !ev.shift => Some(n),
             _ => None,
         };
+        let v = self.team.views.get(&os)?;
+        let (menu, dialog) = (v.menu.is_some(), v.dialog.is_some());
+        if !dialog
+            && !menu
+            && let Some(did) = self.chat_key(b, os, Place::Dock(os), ev)
+        {
+            return Some(did);
+        }
         let answers = matches!(ev.key, KeyCode::Named(Named::Enter | Named::Escape));
         if held && answers {
             return Some(Changed::Nothing);
         }
-        let v = self.team.views.get(&os)?;
-        let (menu, dialog) = (v.menu.is_some(), v.dialog.is_some());
         if dialog {
             return self.dialog_key(os, ev);
         }
@@ -672,7 +766,7 @@ impl App {
                     self.sync_agents();
                     return Some(self.all_dirty());
                 }
-                return Some(Changed::Nothing);
+                return Some(self.agents_do(os, "agent.open"));
             }
             // the lines of the question are only read
             Some(Named::Enter) if tag.is_some_and(|t| *t == list::card(os)) => {
@@ -681,6 +775,9 @@ impl App {
             // from a button of the card too
             Some(Named::PageDown) if in_card => {
                 return Some(self.agents_do(os, "agent.show-more"));
+            }
+            Some(Named::Escape) if !in_card && self.team.chats.reads(os) => {
+                return Some(self.agents_do(os, "agent.back"));
             }
             Some(Named::Escape) if !in_card && self.docs.drawer_root(os).is_some() => {
                 return Some(self.close_agents_drawer(os));
@@ -691,7 +788,7 @@ impl App {
                     .and_then(|v| v.drawn.ask.0.as_ref()?.no.as_ref())
                     .is_some();
                 if !denies {
-                    self.docs.documents().want_list(os, &list::panel(os));
+                    self.agents_home(os);
                     return Some(self.all_dirty());
                 }
             }
@@ -758,6 +855,19 @@ impl App {
         if hit.is_none() && self.docs.drawer_root(os).is_some() {
             return Some(self.close_agents_drawer(os));
         }
+        let on = |tag: &String| {
+            hit.as_ref()
+                .is_some_and(|h| h.blocks.iter().any(|b| docs.tag(*b) == Some(tag)))
+        };
+        if let Some(tab) = self.team.chats.menu_in(os) {
+            let of = super::talk::menu(&tab.name());
+            if on(&of) {
+                return None;
+            }
+            self.close_talk_menu(tab);
+            self.sync_agents();
+            return Some(self.all_dirty());
+        }
         let v = self.team.views.get(&os)?;
         let tag = if v.dialog.is_some() {
             list::dialog(os)
@@ -766,8 +876,7 @@ impl App {
         } else {
             return None;
         };
-        let on = hit.is_some_and(|h| h.blocks.iter().any(|b| docs.tag(*b) == Some(&tag)));
-        if on {
+        if on(&tag) {
             return None;
         }
         // the menu goes and the click does nothing more; a question stays until it is answered, and what is under it in
@@ -798,6 +907,9 @@ impl App {
     }
 }
 
+/// The agent has no menu.
+const NOTHING: &str = "There is nothing to do with this agent from here.";
+
 macro_rules! agent_command {
     ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
         bod::command! {
@@ -822,6 +934,90 @@ agent_command!(
     "Go to the next agent that needs you",
     "Select the next agent that needs you and give its question the keys. When none in this project does, the project of one that does opens.",
     Palette
+);
+agent_command!(
+    "agent.open",
+    "Read the conversation of the agent",
+    "Open the conversation of the selected agent in the panel, with the keys in its field.",
+    Palette
+);
+agent_command!(
+    "agent.back",
+    "Go back to the agents",
+    "Close the conversation in the panel and show the list of agents. What you wrote in the field stays.",
+    KeyOnly
+);
+agent_command!(
+    "agent.open-tab",
+    "Open the conversation in a tab",
+    "Open the conversation of the selected agent in a tab beside your files.",
+    Palette
+);
+agent_command!(
+    "agent.send",
+    "Send the message",
+    "Send what is in the field to the agent. While the agent works, the message waits for its turn.",
+    KeyOnly
+);
+agent_command!(
+    "agent.mention",
+    "Name a file in the message",
+    "Choose a file of the project and write its path in the message to the agent. A private file is refused.",
+    Palette
+);
+agent_command!(
+    "agent.queue-edit",
+    "Take the waiting message back",
+    "Take the first message that waits for its turn back into the field.",
+    KeyOnly
+);
+agent_command!(
+    "agent.queue-drop",
+    "Do not send the waiting message",
+    "Take the first message that waits for its turn away.",
+    KeyOnly
+);
+agent_command!(
+    "agent.to-end",
+    "Go to the end of the conversation",
+    "Go to the newest text of the conversation, and follow it from there.",
+    Palette
+);
+agent_command!(
+    "agent.step",
+    "Show what the agent did in the step",
+    "Show or hide what is inside the step that was clicked: its files, its output or its changes.",
+    KeyOnly
+);
+agent_command!(
+    "agent.step-more",
+    "Show more of the step",
+    "Read the next part of what is inside the step.",
+    KeyOnly
+);
+agent_command!(
+    "agent.open-file",
+    "Open the file of the step",
+    "Open the file that the agent changed in the step that was clicked.",
+    KeyOnly
+);
+agent_command!(
+    "agent.read-again",
+    "Read the conversation again",
+    "Ask the hub again for the part of the conversation that was not read.",
+    KeyOnly
+);
+agent_command!(
+    "agent.show-question",
+    "Show the question of the agent",
+    "Show the panel with the question of the agent whose conversation is in the tab.",
+    KeyOnly
+);
+agent_command!(
+    "agent.copy-draft",
+    "Copy the message that was not sent",
+    "Put the text of a message on the clipboard whose conversation is gone.",
+    KeyOnly
 );
 agent_command!(
     "agent.stop",

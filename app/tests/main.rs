@@ -8,6 +8,7 @@ mod cursor;
 
 mod agent;
 mod agents;
+mod agents_talk;
 mod chrome;
 mod chrome_overrides;
 mod clipboard;

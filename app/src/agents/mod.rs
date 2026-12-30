@@ -5,13 +5,23 @@
 //! selected, which groups are open. The words of a row are in [`rows`], its layout in [`list`] and [`ask`], and the
 //! commands and the keys in [`act`]. The window's thread waits for nothing: a task of the link's pool asks the hub and
 //! tells what came ([`Told`]).
+//!
+//! A conversation is in [`chat`]: one for each place that shows it, the panel of a window or a tab. The part of it that is
+//! here is in [`talks`], its lines are made in [`steps`] with the words of [`words`], and drawn by [`talk`]. What the user
+//! writes is in [`drafts`].
 
 mod act;
 mod ask;
+mod chat;
+mod drafts;
 mod feed;
 pub(crate) mod list;
 mod rows;
+mod steps;
+mod talk;
+mod talks;
 mod view;
+mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -25,9 +35,11 @@ use tidindi::{Action, DedupTag, Level, Life, Notice};
 use crate::explorer::DEADLINE;
 use crate::frame::App;
 use crate::link::{Link, Msg};
+use chat::Place;
 use feed::{Ask, Feed, Taken};
 
 pub(crate) use act::Press;
+pub(crate) use chat::{Made, MadeInside, follow as follow_talks};
 pub(crate) use rows::made;
 
 /// A question of an agent: its session, and the id of the request as the hub wrote it (JSON).
@@ -75,6 +87,49 @@ enum Got {
     },
     /// The time that a row shows is another one now: the wait of this number.
     Minute(u64),
+    /// The answer to the question NUMBER of the conversation in PLACE, whose view was HOLDER then.
+    Talk {
+        place: Place,
+        holder: String,
+        number: u64,
+        answer: Result<talks::Page, String>,
+    },
+    /// A conversation went on.
+    News(Box<talks::News>),
+    /// What is inside a block that the user opened.
+    Inside {
+        place: Place,
+        holder: String,
+        block: u64,
+        within: steps::Within,
+    },
+    /// The model and the context of the agent in PLACE.
+    Info {
+        place: Place,
+        holder: String,
+        info: chat::Info,
+    },
+    /// What became of the message REQUEST.
+    Sent {
+        os: u64,
+        session: String,
+        request: String,
+        result: Arc<villa::Result<Value>>,
+    },
+    /// A message that waited was taken back; with TEXT, into the field.
+    Unqueued {
+        os: u64,
+        session: String,
+        text: Option<String>,
+        result: Arc<villa::Result<Value>>,
+    },
+    /// What the hub says of the file PATH that a message names.
+    Mention {
+        os: u64,
+        place: Place,
+        path: PathBuf,
+        word: Option<runstav::methods::files::Privacy>,
+    },
 }
 
 /// What was shown as done before the hub said so, and is not so when the hub refuses it.
@@ -92,6 +147,8 @@ pub(crate) struct Team {
     feed: Option<Feed>,
     views: BTreeMap<u64, view::View>,
     spare: view::Spare,
+    chats: chat::Chats,
+    drafts: drafts::Drafts,
     /// The last number of a question to the hub, or of a wait.
     last: u64,
     /// The answers that were given here and the hub's rows do not say yet, and the line that says each.
@@ -113,10 +170,11 @@ pub(crate) struct Team {
     clock: Option<f64>,
     /// The key that runs now ([`App::agents_pressed`]).
     press: Option<act::Press>,
-    /// What needs the user, by session and question; what they were told of; and the rows that it is from.
+    /// What needs the user, by session and question; what they were told of; and the rows that it is from, with whether the
+    /// hub was away.
     need: BTreeMap<AskKey, String>,
     told: BTreeSet<AskKey>,
-    counted: Option<u64>,
+    counted: Option<(u64, bool)>,
     noticed: bool,
     /// This window went to another project for an agent that needs the user: it is selected when the rows are here.
     hurry: Option<u64>,
@@ -151,6 +209,8 @@ fn follow(link: &Link) -> saman::Task<()> {
 impl App {
     /// The agents of the project that is open now are followed; those of the one before it are not any more.
     pub(crate) fn open_agents(&mut self) {
+        self.close_chats();
+        self.close_drafts();
         self.team.feed = None;
         self.team.sent.clear();
         self.team.gone.clear();
@@ -206,6 +266,9 @@ impl App {
         if let (Some(now), Some(feed)) = (now, self.team.feed.as_mut()) {
             feed.connected(now);
         }
+        if now.is_some() {
+            self.send_unsure();
+        }
         self.ask_agents();
         self.sync_agents().redraws()
     }
@@ -237,7 +300,7 @@ impl App {
     }
 
     /// What a task of the panel told; whether something that shows changed.
-    pub(crate) fn agents_told(&mut self, told: &Told) -> bool {
+    pub(crate) fn agents_told(&mut self, b: &saman::Blocking, told: &Told) -> bool {
         match &told.0 {
             Got::Changed(ids) => {
                 if let Some(feed) = self.team.feed.as_mut() {
@@ -299,6 +362,65 @@ impl App {
                 self.team.tick += 1;
                 self.sync_agents().redraws()
             }
+            told => {
+                self.talk_told(b, told);
+                self.sync_agents().redraws()
+            }
+        }
+    }
+
+    /// What a task of a conversation told.
+    fn talk_told(&mut self, b: &saman::Blocking, told: &Got) {
+        match told {
+            Got::Talk {
+                place,
+                holder,
+                number,
+                answer,
+            } => self.chat_told(*place, holder, |c| c.takes(*number, answer)),
+            Got::News(news) => self.chats_news(news),
+            Got::Inside {
+                place,
+                holder,
+                block,
+                within,
+            } => self.chat_told(*place, holder, |c| c.takes_inside(*block, within)),
+            Got::Info {
+                place,
+                holder,
+                info,
+            } => self.chat_told(*place, holder, |c| c.takes_info(info)),
+            Got::Sent {
+                os,
+                session,
+                request,
+                result,
+            } => self.draft_sent(b, (*os, session, request), result),
+            Got::Unqueued {
+                os,
+                session,
+                text,
+                result,
+            } => match (result.as_ref(), text) {
+                // another one was first, or its turn came: it is not in the queue any more
+                (Ok(Value::Bool(false)), _) | (Ok(_), None) => {}
+                (Ok(_), Some(text)) => self.draft_takes(b, session, text),
+                (Err(e), _) => {
+                    self.command_failed_in(*os, "agent.queue-drop", e);
+                }
+            },
+            Got::Mention {
+                os,
+                place,
+                path,
+                word,
+            } => self.mention_told(b, (*os, *place), path, *word),
+            Got::Changed(_)
+            | Got::Resync
+            | Got::Rows { .. }
+            | Got::Did { .. }
+            | Got::Runs { .. }
+            | Got::Minute(_) => {}
         }
     }
 
@@ -317,15 +439,16 @@ impl App {
     }
 
     /// How many agents need the user goes to the title row and the status bar, and one notice says it when no window shows
-    /// the panel. Whether the number changed.
+    /// the panel. While the hub is away nobody knows the number, so there is none. Whether the number changed.
     fn agents_need(&mut self) -> bool {
-        let revision = self.team.feed.as_ref().map(Feed::revision);
+        let away = self.agents_away();
+        let now = self.team.feed.as_ref().map(|f| (f.revision(), away));
         let mut changed = false;
-        if self.team.counted != revision {
-            self.team.counted = revision;
+        if self.team.counted != now {
+            self.team.counted = now;
             self.team.need = self.team.who_needs();
             let who: BTreeSet<&String> = self.team.need.keys().map(|k| &k.0).collect();
-            let n = who.len() as u64;
+            let n = if away { 0 } else { who.len() as u64 };
             changed = self.set_agents_attention(n);
         }
         let shown = self.windows.keys().any(|os| self.agents_shown(*os));

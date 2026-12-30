@@ -201,6 +201,8 @@ pub struct App {
     pub(crate) shell_acts: Vec<(u64, WindowAct)>,
     /// What tells the UI thread that the hub link's state changed.
     _hub_watch: Option<saman::Task<()>>,
+    /// What tells it that a conversation of an agent went on.
+    _talk_watch: Option<saman::Task<()>>,
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
     pub(crate) explorer: Option<crate::explorer::Explorer>,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
@@ -465,6 +467,7 @@ impl App {
                 }
             })
         });
+        let _talk_watch = link.as_ref().and_then(crate::agents::follow_talks);
         // a link that was ready at the first read gets no message for it: the embedder is read now. One that is ready since
         // then gets its message, which reads the embedder (`App::poll_hub_told`)
         if let Some(l) = link.as_ref().filter(|_| ready) {
@@ -492,6 +495,7 @@ impl App {
             hover: None,
             shell_acts: Vec::new(),
             _hub_watch,
+            _talk_watch,
             explorer: None,
             _explorer_watch: None,
             file_intents: Vec::new(),
@@ -941,7 +945,7 @@ impl App {
                     }
                 }
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
-                Msg::Agents(told) => shown |= self.agents_told(told),
+                Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these

@@ -1,0 +1,409 @@
+//! The conversations of the Agents panel on the real hub link (`drgnx::agents`): what shows of them in the panel and in a
+//! tab, and what becomes of the messages that the user writes. test-pattern: real socket (the stub hub of
+//! `erindi::stub`); the blocks are fixed by the test, and its events pushed as the hub would.
+
+use drgnx::frame::App;
+use lykill::{KeyEvent, Named};
+use serde_json::{Value, json};
+
+use crate::agents::{Bench, WIDE, agent, asks, named, notices, place, says, talk, words};
+use crate::common;
+use crate::explorer::{Wire, app_at};
+
+fn said(id: u64, text: &str) -> Value {
+    json!({"id": id, "kind": "text", "text": text})
+}
+
+/// The lines "line N" for each N of IDS.
+fn lines(ids: std::ops::Range<u64>) -> Vec<Value> {
+    ids.map(|n| said(n, &format!("line {n}"))).collect()
+}
+
+/// The hub says that the blocks of SESSION from FROM on are BLOCKS now: its event SEQ.
+fn news(t: &Bench, session: &str, seq: u64, from: u64, blocks: &[Value]) {
+    t.stub.push(&json!({"event": "agent-talk", "data": {
+        "session": session, "epoch": 1, "seq": seq, "from": from, "blocks": blocks}}));
+}
+
+/// The conversation of the selected agent shows in the panel of window OS, with the keys in its field.
+fn open(t: &mut Bench, os: u64) {
+    t.press(os, "agent.focus");
+    t.press(os, "agent.open");
+    t.until("the conversation", |app| app.agents_reads(os));
+    t.turn();
+}
+
+fn typed(t: &mut Bench, os: u64, text: &str) {
+    let b = t.b;
+    common::type_keys(&mut t.app, b, os, text);
+}
+
+fn draft(t: &Bench, session: &str) -> String {
+    t.app.agents_draft(session).unwrap_or_default()
+}
+
+fn shift(n: Named) -> KeyEvent {
+    KeyEvent {
+        shift: true,
+        ..named(n)
+    }
+}
+
+/// The top edge of what says WORDS in window OS.
+fn top(app: &App, os: u64, words: &str) -> f32 {
+    let boxes = app.agents_boxes(os);
+    let it = boxes.iter().find(|x| x.text == words);
+    it.unwrap_or_else(|| panic!("nothing says {words}"))
+        .rect
+        .y
+        .0
+}
+
+macro_rules! tests {
+    ($($(#[$m:meta])* fn $name:ident($b:ident) $body:block)*) => {
+        $(
+            $(#[$m])*
+            #[test]
+            fn $name() {
+                saman::entry(|$b: &saman::Blocking| drop($body)).unwrap();
+            }
+        )*
+    };
+}
+
+tests! {
+
+// Proves: the last steps stand under the list; Enter opens the conversation with the keys in its field, Enter sends, Shift
+// Enter makes a line, and Esc goes back with the text that was not sent.
+fn a_conversation_opens_over_the_list_and_goes_back(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({"task": "repair the retry"}))]);
+    let blocks = [
+        json!({"id": 1, "kind": "you", "text": "Repair the retry"}),
+        said(2, "I read the gateway first."),
+        json!({"id": 3, "kind": "step", "title": "Read src/gateway.rs", "tool": "read", "status": "completed", "secs": 3}),
+    ];
+    t.stub.answer("agents/talk/open", talk(&blocks, false, false));
+    t.says("Claude \u{b7} repair the retry");
+    t.says("src/gateway.rs");
+    assert!(!says(&t.app, 1, "I read the gateway first."), "the list has the steps only");
+    t.press(1, "agent.focus");
+    t.key(named(Named::Enter));
+    t.says("I read the gateway first.");
+    assert!(says(&t.app, 1, "repair the retry"));
+    assert!(!says(&t.app, 1, "1 running"), "the list is not there");
+    typed(&mut t, 1, "one");
+    t.key(shift(Named::Enter));
+    typed(&mut t, 1, "two");
+    assert_eq!(draft(&t, "a"), "one\ntwo");
+    assert_eq!(t.sent("agents/send"), 0);
+    t.key(named(Named::Escape));
+    t.says("1 running");
+    assert_eq!(draft(&t, "a"), "one\ntwo");
+    t.key(named(Named::Enter));
+    t.says("I read the gateway first.");
+    t.turn();
+    t.key(named(Named::Enter));
+    let sent = t.asked("agents/send");
+    assert_eq!(sent["params"]["text"], "one\ntwo");
+    t.until("an empty field", |app| app.agents_draft("a").as_deref() == Some(""));
+    t
+}
+
+// Proves: text that comes does not move what the user reads, and a button says how much came; it goes to the end.
+fn text_that_comes_does_not_move_what_you_read(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.stub.answer("agents/talk/open", talk(&lines(1..101), false, false));
+    t.says("1 running");
+    open(&mut t, 1);
+    t.says("line 100");
+    // at its end it follows
+    news(&t, "a", 1, 100, &[said(100, "line 100"), said(101, "line 101")]);
+    t.says("line 101");
+    let at = place(&t.app, 1, "line 101");
+    common::wheel(&mut t.app, b, 1, at, -900.0, 0);
+    t.turn();
+    assert!(!says(&t.app, 1, "line 101"));
+    let seen = words(&t.app, 1).into_iter().filter(|w| w.starts_with("line ")).nth(8);
+    let seen = seen.expect("lines are there");
+    let before = top(&t.app, 1, &seen);
+    for seq in 2..5 {
+        let id = 100 + seq;
+        news(&t, "a", seq, id, &[said(id, &format!("line {id}"))]);
+        t.says(&format!("{} newer", seq - 1));
+        assert_eq!(top(&t.app, 1, &seen), before);
+    }
+    t.click(1, "3 newer");
+    t.says("line 104");
+    t.turn();
+    assert!(!says(&t.app, 1, "3 newer"));
+    t
+}
+
+// Proves: of a long conversation the editor holds the part round the place where the user reads, and reads the rest page by
+// page while he goes up; each page comes in over what he reads and does not move it.
+fn ten_thousand_blocks_stay_in_the_memory_limit(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.stub.answer("agents/talk/open", talk(&lines(9_901..10_001), true, false));
+    t.stub.hold("agents/talk/page");
+    t.says("1 running");
+    open(&mut t, 1);
+    t.says("line 10000");
+    let (mut first, mut most) = (9_901, 0);
+    let mut pages = 0;
+    for _ in 0..400 {
+        // the middle of the panel
+        common::wheel(&mut t.app, b, 1, (1_240.0, 400.0), -1_200.0, 0);
+        t.turn();
+        if t.stub.waiting("agents/talk/page") > 0 {
+            let ask = t.asked("agents/talk/page");
+            assert_eq!(ask["params"]["before"], first);
+            first -= 200;
+            let seen = words(&t.app, 1).into_iter().find(|w| w.starts_with("line "));
+            let seen = seen.expect("lines are there");
+            let before = top(&t.app, 1, &seen);
+            let page = talk(&lines(first..first + 200), first > 1, true);
+            t.stub.push(&json!({"id": ask["id"], "result": page}));
+            let had = t.app.agents_holds(1);
+            t.until("the page", |app| app.agents_holds(1) != had);
+            t.turn();
+            assert_eq!(top(&t.app, 1, &seen), before, "{seen}");
+            pages += 1;
+        }
+        most = most.max(t.app.agents_holds(1).0);
+        if pages == 8 {
+            break;
+        }
+    }
+    assert_eq!(pages, 8, "the first block here is {first}");
+    assert!(most <= 800, "{most} blocks");
+    t
+}
+
+// Proves: what the user writes is one text for an agent: it is in the other window at once, both can write in it, and it
+// is there after a restart.
+fn a_draft_is_there_after_a_restart_and_in_the_other_window(b) {
+    let rows = [agent("a", "Claude", &json!({}))];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.says("1 running");
+    t.second_window();
+    open(&mut t, 1);
+    open(&mut t, 2);
+    typed(&mut t, 1, "one ");
+    typed(&mut t, 2, "two");
+    let all = draft(&t, "a");
+    assert!(all.contains("one ") && all.contains("two"), "{all}");
+    t.app.keep_unsaved(b).unwrap();
+    let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
+    let Bench { app, stub, rt, dir, .. } = t;
+    drop(app);
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    common::configure(&mut app, 1, WIDE);
+    app.open_now(b, &root).unwrap();
+    let mut t = Bench::over(b, app, stub, rt, dir);
+    t.until("the text of before", |app| app.agents_draft("a").as_deref() == Some(all.as_str()));
+    assert_eq!(t.app.unsaved_tabs(), Vec::<String>::new());
+    t
+}
+
+// Proves: when the conversation goes, its text is not lost without a word, and no journal keeps it for nobody.
+fn a_deleted_conversation_does_not_leave_a_draft_without_an_owner(b) {
+    let c = agent("c", "Codex", &json!({}));
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({})), c.clone()]);
+    t.says("2 running");
+    open(&mut t, 1);
+    typed(&mut t, 1, "do not lose this");
+    t.becomes(&[c]);
+    t.until("the notice", |app| {
+        notices(app).iter().any(|n| n == "Your message to the agent was not sent")
+    });
+    assert_eq!(t.app.agents_draft("a"), None);
+    let at = common::middle(&mut t.app, 1, "Copy the text");
+    common::click(&mut t.app, b, 1, at);
+    let clip = common::clipboard().map(|(text, _)| text);
+    assert_eq!(clip.as_deref(), Some("do not lose this"));
+    t
+}
+
+// Proves: when the connection ends before the answer, the message stays, the editor says that it is not certain, and sends
+// it again with the number that it had: the hub takes a number once. After the answer the field is empty.
+fn a_message_is_not_sent_twice_when_the_connection_ends(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    open(&mut t, 1);
+    t.stub.hold("agents/send");
+    typed(&mut t, 1, "go on");
+    t.key(named(Named::Enter));
+    // a second Enter sends nothing more
+    t.key(named(Named::Enter));
+    let first = t.asked("agents/send");
+    assert_eq!(t.sent("agents/send"), 0);
+    typed(&mut t, 1, " and more");
+    t.stub.drop_connection();
+    let again = t.asked_later("agents/send");
+    assert_eq!(again["params"], first["params"]);
+    assert_eq!(draft(&t, "a"), "go on and more");
+    t.stub.push(&json!({"id": again["id"], "result": true}));
+    t.until("what was written after it", |app| app.agents_draft("a").as_deref() == Some(" and more"));
+    t.key(named(Named::Enter));
+    let next = t.asked("agents/send");
+    assert_eq!(next["params"]["text"], "and more");
+    assert_ne!(next["params"]["request"], first["params"]["request"]);
+    t
+}
+
+// Proves: with the hub away a message stays in the field, and the user hears why.
+fn a_message_with_the_hub_away_stays_in_the_field(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.stub.answer("agents/talk/open", talk(&lines(1..4), false, false));
+    t.says("1 running");
+    open(&mut t, 1);
+    t.says("line 3");
+    let gone = Wire::start(&t.rt);
+    drop(std::mem::replace(&mut t.stub, gone));
+    t.says("Hub away");
+    assert!(says(&t.app, 1, "line 3"), "the text of the last connection stays");
+    typed(&mut t, 1, "later");
+    t.key(named(Named::Enter));
+    t.turn();
+    assert_eq!(draft(&t, "a"), "later");
+    assert!(!notices(&mut t.app).is_empty());
+    t
+}
+
+// Proves: two conversations are two tabs, side by side, each with its own text and its own field; keys in one do nothing
+// in the other or in the panel.
+fn two_conversations_stand_side_by_side(b) {
+    let rows = [agent("a", "Claude", &json!({"task": "the retry"})), agent("c", "Codex", &json!({"task": "the lease"}))];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.stub.hold("agents/talk/open");
+    t.says("2 running");
+    let mut answered = std::collections::BTreeSet::new();
+    for id in ["a", "c"] {
+        t.press(1, "agent.focus");
+        t.key(named(if id == "a" { Named::Home } else { Named::End }));
+        t.press(1, "agent.open-tab");
+        t.turn();
+        if id == "a" {
+            let group = t.app.group_ids(1)[0];
+            let split = t.app.intent(1, |d, _| d.split(group, smidja::Side::Right, smidja::Origin::User));
+            split.unwrap();
+        }
+        t.turn();
+        while t.stub.waiting("agents/talk/open") > 0 {
+            let ask = t.asked("agents/talk/open");
+            let session = ask["params"]["session"].as_str().unwrap().to_owned();
+            let text = [said(1, &format!("the text of {session}"))];
+            t.stub.push(&json!({"id": ask["id"], "result": talk(&text, false, false)}));
+            answered.insert(session);
+            t.turn();
+        }
+    }
+    t.until("both texts", |app| says(app, 1, "the text of a") && says(app, 1, "the text of c"));
+    assert_eq!(answered.len(), 2);
+    for title in ["the retry", "the lease"] {
+        assert!(t.app.window_boxes(1).iter().any(|x| x.text == title && x.rect.y.0 < 80.0), "{title}");
+    }
+    typed(&mut t, 1, "for one");
+    let (a, c) = (draft(&t, "a"), draft(&t, "c"));
+    assert_eq!((a.as_str(), c.as_str()), ("", "for one"), "the keys are in the tab that opened last");
+    assert!(!t.app.agents_have_keys(1));
+    t.key(named(Named::Enter));
+    assert_eq!(t.asked("agents/send")["params"]["id"], "c");
+    t
+}
+
+// Proves: the text of a step with a private file is not in the editor, and a private file does not go into a message.
+fn a_private_file_never_shows_its_text(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    let step = json!({"id": 1, "kind": "step", "title": "Read secrets.env", "tool": "read",
+        "status": "completed", "private": true, "secs": 1});
+    t.stub.answer("agents/talk/open", talk(&[step], false, false));
+    t.stub.answer("search/files", json!({"files": ["secrets.env"]}));
+    t.stub.answer("files/private", json!({"files": ["denied"]}));
+    t.says("1 running");
+    open(&mut t, 1);
+    t.says("\u{b7} private file, text not kept");
+    t.click(1, "secrets.env");
+    assert_eq!(t.sent("agents/talk/block"), 0);
+    t.press(1, "agent.mention");
+    t.until("the files", |app| app.window_boxes(1).iter().filter(|x| x.text == "secrets.env").count() > 1);
+    t.key(named(Named::Enter));
+    t.until("the refusal", |app| {
+        notices(app).iter().any(|n| n.contains("private files"))
+    });
+    assert_eq!(draft(&t, "a"), "");
+    t.stub.answer("files/private", json!({"files": ["normal"]}));
+    t.press(1, "agent.mention");
+    t.until("the files again", |app| app.window_boxes(1).iter().filter(|x| x.text == "secrets.env").count() > 1);
+    t.key(named(Named::Enter));
+    t.until("its path", |app| app.agents_draft("a").as_deref() == Some("@secrets.env "));
+    t
+}
+
+// Proves: a message waits for its turn; the user takes it back into the field, before what he wrote meanwhile, or away.
+fn a_message_that_waits_goes_back_into_the_field(b) {
+    let queue = json!({"queue": [{"item": 7, "text": "add a line"}, {"item": 9, "text": "and test"}]});
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &queue)]);
+    t.stub.answer("agents/do", json!(true));
+    t.says("add a line");
+    assert!(says(&t.app, 1, "and 1 more"));
+    open(&mut t, 1);
+    typed(&mut t, 1, "new");
+    t.press(1, "agent.queue-edit");
+    let sent = t.asked("agents/do");
+    assert_eq!(sent["params"], json!({"id": "a", "op": "unqueue", "item": 7}));
+    t.until("the text", |app| app.agents_draft("a").as_deref() == Some("add a line\n\nnew"));
+    // it was gone already: another window was first
+    t.stub.answer("agents/do", json!(false));
+    t.press(1, "agent.queue-edit");
+    t.asked("agents/do");
+    assert_eq!(t.sent("agents/do"), 0);
+    assert_eq!(draft(&t, "a"), "add a line\n\nnew");
+    t
+}
+
+// Proves: a click on a step shows what is inside it, and the next part of a long output; a second click hides it.
+fn a_step_shows_what_is_inside_it(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    let step = json!({"id": 5, "kind": "step", "title": "aurora test", "tool": "execute",
+        "status": "completed", "secs": 9});
+    t.stub.answer("agents/talk/open", talk(&[step], false, false));
+    t.stub.answer("agents/talk/block", json!({"steps": [], "diffs": [], "output": "call-1"}));
+    t.stub.answer("agents/tool-output", json!({"text": "first part\n", "total_bytes": 20, "truncated": true}));
+    t.says("1 running");
+    open(&mut t, 1);
+    t.click(1, "aurora test");
+    assert_eq!(t.asked("agents/talk/block")["params"], json!({"session": "a", "epoch": 1, "block": 5}));
+    t.says("first part");
+    assert_eq!(t.asked("agents/tool-output")["params"]["from"], 0);
+    t.stub.answer("agents/tool-output", json!({"text": "last one\n", "total_bytes": 20, "truncated": false}));
+    t.click(1, "Show more");
+    t.says("last one");
+    assert_eq!(t.asked("agents/tool-output")["params"]["from"], 11);
+    assert!(says(&t.app, 1, "first part") && !says(&t.app, 1, "Show more"));
+    t.click(1, "aurora test");
+    t.turn();
+    assert!(!says(&t.app, 1, "first part"));
+    t
+}
+
+// Proves: the question of an agent whose conversation is open stands over the field; Esc answers it only when it has the
+// keys, and else goes back to the list.
+fn a_question_stands_over_the_field_and_takes_no_keys(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.says("1 running");
+    open(&mut t, 1);
+    typed(&mut t, 1, "wait");
+    t.becomes(&[asks("a", "Claude", &[1])]);
+    t.says("Claude wants to run a command");
+    typed(&mut t, 1, " for it");
+    assert_eq!(draft(&t, "a"), "wait for it");
+    assert!(!t.app.agents_ask_has_keys(1));
+    t.key(named(Named::Escape));
+    t.turn();
+    assert!(says(&t.app, 1, "1 needs you") || says(&t.app, 1, "Agents"), "the list is back");
+    assert_eq!(t.sent("agents/permission"), 0);
+    t
+}
+
+}

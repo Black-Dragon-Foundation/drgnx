@@ -2,6 +2,8 @@
 //! asked for when they press a key or a button. test-pattern: real socket (the stub hub of `erindi::stub`); the rows are
 //! fixed by the test and its bus changes pushed as the hub would.
 
+use std::future::Future;
+use std::task::Poll;
 use std::time::Duration;
 
 use drgnx::frame::App;
@@ -12,11 +14,11 @@ use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
 use crate::common;
 use crate::explorer::{Wire, app_at, listing, pool, until, woken};
 
-const WIDE: (i32, i32) = (1440, 900);
+pub(crate) const WIDE: (i32, i32) = (1440, 900);
 const NARROW: (i32, i32) = (640, 900);
 
 /// The row of the agent ID, whose name is NAME, with the fields of MORE.
-fn agent(id: &str, name: &str, more: &Value) -> Value {
+pub(crate) fn agent(id: &str, name: &str, more: &Value) -> Value {
     let mut row = json!({
         "id": id, "name": name, "sign": "C", "number": 1, "folder": "/srv/aurora",
         "life": {"state": "live"}, "holds": [], "turn": 1, "working": true, "since": 1_700_000_000.0,
@@ -28,7 +30,7 @@ fn agent(id: &str, name: &str, more: &Value) -> Value {
 }
 
 /// An agent that asks the questions with these ids.
-fn asks(id: &str, name: &str, questions: &[u64]) -> Value {
+pub(crate) fn asks(id: &str, name: &str, questions: &[u64]) -> Value {
     let questions: Vec<Value> = questions
         .iter()
         .map(|q| {
@@ -54,23 +56,32 @@ fn out_of_budget(id: &str, name: &str) -> Value {
 }
 
 /// An app over the stub hub, with one project open. The fields drop in this order: the app before its link's pool.
-struct Bench<'b> {
-    b: &'b saman::Blocking,
-    app: App,
-    stub: Wire,
-    rt: saman::Executor,
-    _dir: tempfile::TempDir,
+pub(crate) struct Bench<'b> {
+    pub b: &'b saman::Blocking,
+    pub app: App,
+    pub stub: Wire,
+    pub rt: saman::Executor,
+    pub dir: tempfile::TempDir,
     version: u64,
-    windows: Vec<u64>,
+    pub windows: Vec<u64>,
+}
+
+/// The conversation with BLOCKS, as `agents/talk/open` and `agents/talk/page` answer it. EARLIER: there are more before
+/// them.
+pub(crate) fn talk(blocks: &[Value], earlier: bool, later: bool) -> Value {
+    json!({"source": {"from": "live"}, "epoch": 1, "seq": 0, "blocks": blocks,
+        "earlier": earlier, "later": later, "tail": {"requests": [], "queue": []}})
 }
 
 impl<'b> Bench<'b> {
     /// A project with the agents ROWS, in a window of SIZE.
-    fn start(b: &'b saman::Blocking, size: (i32, i32), rows: &[Value]) -> Bench<'b> {
+    pub fn start(b: &'b saman::Blocking, size: (i32, i32), rows: &[Value]) -> Bench<'b> {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let stub = Wire::start(&rt);
         stub.answer("explorer/list", listing(&["a.rs"]));
+        stub.answer("agents/talk/open", talk(&[], false, false));
+        stub.answer("agents/get", json!({"seq": 1, "session": {"id": "a"}}));
         let root = dir.path().join("proj");
         eitri::fs::create_dir_all(b, &root).unwrap();
         let root = eitri::fs::canonicalize(b, root).unwrap();
@@ -82,7 +93,7 @@ impl<'b> Bench<'b> {
             app,
             stub,
             rt,
-            _dir: dir,
+            dir,
             version: 0,
             windows: vec![1],
         };
@@ -91,8 +102,27 @@ impl<'b> Bench<'b> {
         bench
     }
 
+    /// APP, which started again over STUB.
+    pub fn over(
+        b: &'b saman::Blocking,
+        app: App,
+        stub: Wire,
+        rt: saman::Executor,
+        dir: tempfile::TempDir,
+    ) -> Bench<'b> {
+        Bench {
+            b,
+            app,
+            stub,
+            rt,
+            dir,
+            version: 1,
+            windows: vec![1],
+        }
+    }
+
     /// The next answers of the hub have ROWS, and the agents OTHERS of other projects.
-    fn answers(&mut self, rows: &[Value], others: &[Value]) {
+    pub fn answers(&mut self, rows: &[Value], others: &[Value]) {
         self.version += 1;
         self.stub.answer(
             "agents/rows",
@@ -108,20 +138,20 @@ impl<'b> Bench<'b> {
     }
 
     /// The hub has ROWS now, and its bus says that all of them changed.
-    fn becomes(&mut self, rows: &[Value]) {
+    pub fn becomes(&mut self, rows: &[Value]) {
         self.answers(rows, &[]);
         let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
         self.event(&ids);
     }
 
-    fn turn(&mut self) {
+    pub fn turn(&mut self) {
         for os in self.windows.clone() {
             common::turn(&mut self.app, self.b, os);
         }
     }
 
     /// Takes what the link tells until WANT is so.
-    fn until(&mut self, what: &str, want: impl Fn(&mut App) -> bool) {
+    pub fn until(&mut self, what: &str, want: impl Fn(&mut App) -> bool) {
         let bound = stund::Instant::now() + Duration::from_secs(10);
         loop {
             self.turn();
@@ -139,30 +169,55 @@ impl<'b> Bench<'b> {
     }
 
     /// Takes what the link tells until the panel of window 1 says WANT.
-    fn says(&mut self, want: &str) {
+    pub fn says(&mut self, want: &str) {
         self.until(want, |app| says(app, 1, want));
     }
 
-    fn asked(&mut self, method: &str) -> Value {
+    pub fn asked(&mut self, method: &str) -> Value {
         self.rt.block_on(until(&mut self.stub, method))
     }
 
+    /// The next request of METHOD, which the app sends only after it took what the link tells.
+    pub fn asked_later(&mut self, method: &str) -> Value {
+        let bound = stund::Instant::now() + Duration::from_secs(10);
+        while self.stub.waiting(method) == 0 {
+            self.turn();
+            let left = bound.saturating_duration_since(stund::Instant::now());
+            let (app, stub) = (&self.app, &mut self.stub);
+            let came = self.rt.block_on(async {
+                let mut told = std::pin::pin!(woken(app));
+                let mut asked = std::pin::pin!(stub.arrives());
+                let either = std::future::poll_fn(|cx| {
+                    if told.as_mut().poll(cx).is_ready() || asked.as_mut().poll(cx).is_ready() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                });
+                stund::timeout(left, either).await
+            });
+            assert!(came.is_ok(), "the hub never got {method}");
+            self.app.poll_hub(self.b).expect("what the link told");
+        }
+        self.asked(method)
+    }
+
     /// How many requests of METHOD the hub got that no wait took. An act that is sent now arrives after them.
-    fn sent(&mut self, method: &str) -> usize {
+    pub fn sent(&mut self, method: &str) -> usize {
         self.press(1, "agent.take-over");
         self.asked("agents/wheel/take");
         self.stub.waiting(method)
     }
 
-    fn press(&mut self, os: u64, id: &str) {
+    pub fn press(&mut self, os: u64, id: &str) {
         common::press(&mut self.app, self.b, os, id, None);
     }
 
-    fn key(&mut self, ev: KeyEvent) {
+    pub fn key(&mut self, ev: KeyEvent) {
         common::key(&mut self.app, self.b, 1, ev);
     }
 
-    fn second_window(&mut self) {
+    pub fn second_window(&mut self) {
         self.app.add_window(2, (1440, 900), 120);
         common::configure(&mut self.app, 2, WIDE);
         self.windows.push(2);
@@ -170,13 +225,13 @@ impl<'b> Bench<'b> {
     }
 
     /// The user clicks what says WORDS in the panel of window OS.
-    fn click(&mut self, os: u64, words: &str) {
+    pub fn click(&mut self, os: u64, words: &str) {
         let at = place(&self.app, os, words);
         common::click(&mut self.app, self.b, os, at);
     }
 }
 
-fn named(n: Named) -> KeyEvent {
+pub(crate) fn named(n: Named) -> KeyEvent {
     KeyEvent::plain(KeyCode::Named(n))
 }
 
@@ -188,23 +243,23 @@ fn allow() -> KeyEvent {
 }
 
 /// What the panel of window OS says, part by part.
-fn words(app: &App, os: u64) -> Vec<String> {
+pub(crate) fn words(app: &App, os: u64) -> Vec<String> {
     let words = app.agents_boxes(os).into_iter().map(|x| x.text);
     words.filter(|t| !t.is_empty()).collect()
 }
 
-fn says(app: &App, os: u64, want: &str) -> bool {
+pub(crate) fn says(app: &App, os: u64, want: &str) -> bool {
     words(app, os).iter().any(|t| t == want)
 }
 
 /// What the notices of window 1 say.
-fn notices(app: &mut App) -> Vec<String> {
+pub(crate) fn notices(app: &mut App) -> Vec<String> {
     let words = app.notice_boxes(1).into_iter().map(|x| x.text);
     words.filter(|t| !t.is_empty()).collect()
 }
 
 /// The middle of what says WORDS in the panel of window OS.
-fn place(app: &App, os: u64, words: &str) -> (f32, f32) {
+pub(crate) fn place(app: &App, os: u64, words: &str) -> (f32, f32) {
     let boxes = app.agents_boxes(os);
     let it = boxes.iter().find(|x| x.text == words);
     let r = it.unwrap_or_else(|| panic!("nothing says {words}")).rect;
@@ -573,8 +628,9 @@ fn the_end_of_a_chat_asks_what_it_stops(b) {
     assert!(!says(&t.app, 1, "Subagent: review the retry"));
     assert_eq!(t.sent("agents/kill"), 0);
     t.press(1, "agent.end");
-    // one thing runs, so the words are about one
+    // one thing runs, so the words are about one; the question names the agent, as it can lie over its row
     t.says("Stop it and end");
+    assert!(says(&t.app, 1, "End the chat of Claude?"));
     assert!(says(&t.app, 1, "This is still running and will stop when the chat ends:"));
     t.click(1, "Stop it and end");
     assert_eq!(t.asked("agents/kill")["params"], json!({"id": "a"}));
@@ -614,10 +670,51 @@ fn the_menu_is_about_the_agent_under_the_pointer(b) {
     t.turn();
     assert!(says(&t.app, 1, "Remove from the list"));
     assert!(!says(&t.app, 1, "Take over"));
+    // the first row reads the conversation
+    t.key(named(Named::Down));
     t.key(named(Named::Enter));
     let sent = t.asked("agents/forget");
     assert_eq!(sent["params"], json!({"session": "c"}));
     assert!(!says(&t.app, 1, "Remove from the list"));
+    t
+}
+
+// Proves: a list that the user scrolled stays where it is when its first row goes: what he looks at does not move.
+fn the_list_keeps_its_place_when_its_top_row_goes(b) {
+    let rows: Vec<Value> = (0..60)
+        .map(|n| {
+            let since = f64::from(1_000 - n);
+            agent(&format!("a{n}"), &format!("Agent {n}"), &json!({"since": since}))
+        })
+        .collect();
+    let mut t = Bench::start(b, WIDE, &rows);
+    let all = json!(100);
+    t.app.settings().set_override(b, "agents.panel.group-after", all, None, "test").unwrap();
+    t.says("60 running");
+    t.says("Agent 3");
+    let at = place(&t.app, 1, "Agent 3");
+    common::wheel(&mut t.app, b, 1, at, 300.0, 0);
+    t.turn();
+    let seen = words(&t.app, 1).into_iter().filter(|w| w.starts_with("Agent ")).nth(5);
+    let seen = seen.expect("rows are there");
+    let before = place(&t.app, 1, &seen);
+    assert!(!says(&t.app, 1, "Agent 0"), "the first row is out of view");
+    t.becomes(&rows[1..]);
+    t.says("59 running");
+    t.turn();
+    assert_eq!(place(&t.app, 1, &seen), before, "{seen}");
+    t
+}
+
+// Proves: while the hub is away the title row says no number of agents that need the user, and it is back with the hub.
+fn with_the_hub_away_the_title_row_says_no_number(b) {
+    let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1])]);
+    let pill = |app: &mut App| app.window_boxes(1).iter().any(|x| x.rect.y.0 < 38.0 && x.text == "1 needs you");
+    t.until("the number", pill);
+    let gone = Wire::start(&t.rt);
+    drop(std::mem::replace(&mut t.stub, gone));
+    t.until("no number", |app| !pill(app));
+    assert!(says(&t.app, 1, "Hub away"));
     t
 }
 

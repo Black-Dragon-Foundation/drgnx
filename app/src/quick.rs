@@ -249,8 +249,12 @@ impl App {
         let Some(path) = first.map(|first| moved.unwrap_or(first)) else {
             return Changed::Nothing;
         };
+        let mention = self.end_mention();
         self.palette_close(os);
-        self.run_id(b, os, "file.open", file_args(&path))
+        match mention {
+            Some(mention) => self.mention_file(mention, &path),
+            None => self.run_id(b, os, "file.open", file_args(&path)),
+        }
     }
 }
 
