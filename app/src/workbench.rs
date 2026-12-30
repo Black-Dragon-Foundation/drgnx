@@ -90,6 +90,7 @@ bod::command! {
     doc: "Close this window. The last window closed ends the editor.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 2, 1).short("Close"),
     handler: |_cx, _args| Ok(json!({ "window": "close" })),
 }
 
@@ -99,6 +100,7 @@ bod::command! {
     doc: "Hide this window in the task bar.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 1, 1).short("Minimise"),
     handler: |_cx, _args| Ok(json!({ "window": "minimise" })),
 }
 
@@ -108,6 +110,7 @@ bod::command! {
     doc: "Make this window fill the screen, or put it back at its size.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 1, 2).short("Maximise or restore"),
     handler: |_cx, _args| Ok(json!({ "window": "maximise" })),
 }
 
@@ -126,6 +129,7 @@ bod::command! {
     doc: "Close the tab that was clicked. A click on a tab's close button runs it.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::KeyOnly,
+    group: bod::Group::at(bod::Menu::File, 4, 1).short("Close the tab"),
     handler: |_cx, _args| Ok(json!({ "tab": "close" })),
 }
 
@@ -177,9 +181,11 @@ pub(crate) fn install_documents(
     welcome: &crate::start::Welcome,
     palette: &crate::palette::Models,
     projects: &crate::projects::Models,
+    menus: &crate::menus::Menus,
 ) {
     welcome.install(docs);
     palette.install(docs);
+    menus.install(docs);
     projects.install(docs, welcome);
     docs.present::<crate::clipboard::PieceRow>();
     docs.present::<crate::forget::ForgetRow>();
@@ -195,7 +201,8 @@ impl App {
         for id in &ids {
             self.docs.close_window(&mut self.engine, *id);
         }
-        self.projects.at = None;
+        (self.projects.at, self.palette.at) = (None, None);
+        self.menus.forget();
         // the texts, their undo and the saves on their way go over to the new documents
         let texts = mynd::Documents::succeed(self.docs.documents());
         self.docs = crate::chrome::ChromeDocs::over(
@@ -211,6 +218,7 @@ impl App {
             &self.welcome,
             &self.palette,
             &self.projects,
+            &self.menus,
         );
         self.agents_again();
         // the views were the old documents': each tab's place and view is made again
@@ -623,6 +631,11 @@ impl App {
             .map(|v| format!("index {}", v.state.name()))
             .unwrap_or_default();
         let shown = crate::nav::shown_tab(parts, win);
+        let path = match shown.and_then(|t| parts.tabs.get(&t)).map(|t| &t.r) {
+            Some(Ref::File { path, .. }) => Some(path_text::decode(path)),
+            _ => None,
+        };
+        self.palette.window_shows(os, path.map(PathBuf::from));
         let (file, hold) = self.status_of(os, shown);
         let (changed, changed_opens) = self.disk_words(shown);
         let empty = self.shows_start(os);
@@ -786,6 +799,9 @@ impl App {
         if moved {
             self.sync_chrome();
         }
+        if self.palette.at == Some(os) {
+            self.card_keeps_keys(os);
+        }
         let Some((cmd, arg)) = self.docs.docs().press_at(os, at) else {
             return if moved {
                 self.all_dirty()
@@ -915,8 +931,17 @@ impl App {
             }
             // the start page's rows and button
             "welcome.open-recent" | "welcome.forget" => self.welcome_press(os, id, arg),
-            // the palette: a row's choice (the app runs it after the step: [`App::run_palette`]) and the commands that open it
-            "palette.run" | "palette.open-file" => self.palette_press(id, arg),
+            // the card: a row's choice (the app runs it after the step: [`App::run_palette`]), a group, and what opens it
+            "palette.run" | "palette.group" => self.palette_press(id, arg),
+            "palette.file-menu" => self.palette_file_menu(os),
+            "menu.open" => {
+                self.queue_menu(os, crate::menus::Ask::Keys);
+                self.all_dirty()
+            }
+            "menu.choose" => {
+                self.menu_choose(os, arg);
+                self.all_dirty()
+            }
             "palette.open" => self.palette_open(os, crate::palette::Mode::Commands),
             "palette.quick-open" => self.palette_open(os, crate::palette::Mode::Files),
             "project.list" => self.project_list(os),

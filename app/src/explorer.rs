@@ -24,7 +24,7 @@ use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
 use crate::views::Head;
 use kvardi::Lp;
-use runstav::methods::explorer::{ListAnswer, Mark};
+use runstav::methods::explorer::{Head as Branch, ListAnswer, Mark};
 use runstav::path_text;
 use serde_json::json;
 use std::cell::RefCell;
@@ -84,7 +84,7 @@ tafl::model! {
 }
 
 /// The path that the text of a row, or of the hub, stands for ([`path_text`]).
-fn path_of(text: &str) -> PathBuf {
+pub(crate) fn path_of(text: &str) -> PathBuf {
     PathBuf::from(path_text::decode(text))
 }
 
@@ -511,6 +511,8 @@ pub struct Told {
     /// The number of the request this answers ([`Explorer::number`]).
     pub ask: u64,
     pub result: Result<(Vec<Item>, u32), String>,
+    /// The branch of the repository that holds the folder, when it is in one that the hub has read.
+    pub branch: Option<Branch>,
 }
 
 /// What a command asked of the app, once the Explorer has taken the ones that are its own (opening and closing).
@@ -834,6 +836,7 @@ impl Explorer {
                     bottom: mynd::kit::size::S2,
                 });
             })
+            .tag("explorer")
             .height(mynd::Size::Fill(1.0));
             Ok(())
         });
@@ -861,11 +864,21 @@ impl Explorer {
         self.asks
     }
 
-    /// An answer of the hub. One that a newer request has passed is dropped.
-    pub(crate) fn answered(&mut self, t: &Told) {
-        if self.asked.get(&t.dir) == Some(&t.ask) {
-            self.listed(t.dir.clone(), t.result.clone());
+    /// An answer of the hub. One that a newer request has passed is dropped. The answer for the project's own folder says
+    /// the project's branch, which this gives back: its name (empty with none) and the commits ahead and behind.
+    pub(crate) fn answered(&mut self, t: &Told) -> Option<(String, u64, u64)> {
+        if self.asked.get(&t.dir) != Some(&t.ask) {
+            return None;
         }
+        self.listed(t.dir.clone(), t.result.clone());
+        if t.dir != self.root || t.result.is_err() {
+            return None;
+        }
+        let on = t.branch.clone().unwrap_or_default();
+        // a checkout with no branch has no name to show, and nothing that it follows
+        Some(on.branch.map_or_else(Default::default, |name| {
+            (name, on.ahead.into(), on.behind.into())
+        }))
     }
 
     /// The hub's answer for DIR. An answer for a folder that is no longer listed (it was dropped meanwhile) is
@@ -1361,7 +1374,7 @@ impl Explorer {
     }
 
     /// The list's key of the row of the file at PATH, if it is one of the list now.
-    fn key_of(&self, e: &mut Engine, path: &Path) -> Option<tafl::Key> {
+    pub(crate) fn key_of(&self, e: &mut Engine, path: &Path) -> Option<tafl::Key> {
         let text = path_text::encode(path);
         e.pull(self.shown)
             .into_iter()
@@ -1421,12 +1434,14 @@ pub fn fetch(link: &Link, root: &Path, all: &BTreeSet<PathBuf>, wants: Vec<(Want
             .spawn("app:explorer-list", async move {
                 let result = call.await;
                 if watch {
+                    let branch = result.as_ref().ok().and_then(|a| a.head.clone());
                     link.tell(Msg::Listed(Box::new(Told {
                         dir,
                         ask,
                         result: result
                             .map(|a| (items(&a), a.total))
                             .map_err(|e| e.to_string()),
+                        branch,
                     })));
                 } else if let Err(e) = result {
                     tracing::warn!("a folder's watch did not end: {e}");
@@ -1461,8 +1476,9 @@ impl App {
     /// root, and followed on the bus.
     pub(crate) fn open_explorer(&mut self) {
         self._explorer_watch = None;
-        // what quick open was told is of the project that was
+        // what quick open was told is of the project that was, and so is the branch
         self.quick.forget();
+        self.branch = Default::default();
         if let Some(mut old) = self.explorer.take() {
             if let Some(link) = self.link.as_ref() {
                 let wants = old.unwatch_all();
@@ -1520,18 +1536,20 @@ impl App {
         self.explorer_told(&Msg::FoldersResync)
     }
 
-    /// What the link told the Explorer. True when its rows changed.
+    /// What the link told the Explorer. True when its rows or the project's branch changed.
     pub(crate) fn explorer_told(&mut self, m: &Msg) -> bool {
         let Some(x) = self.explorer.as_mut() else {
             return false;
         };
+        let mut on = None;
         match m {
-            Msg::Listed(t) => x.answered(t),
+            Msg::Listed(t) => on = x.answered(t),
             Msg::Folders(dirs) => x.changed(dirs),
             Msg::FoldersResync => x.resync(),
             _ => return false,
         }
-        self.explorer_step()
+        let moved = on.is_some_and(|on| std::mem::replace(&mut self.branch, on.clone()) != on);
+        self.explorer_step() || moved
     }
 
     /// The name of the row that is selected in window OS, for a test.
@@ -1870,6 +1888,7 @@ bod::command! {
     doc: "Move the focus to the Explorer, the project's folders in the left dock. The dock opens when it is folded.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::KeyOnly,
+    group: bod::Group::at(bod::Menu::View, 1, 1),
     handler: |_cx, _args| Ok(json!({ "explorer": "focus" })),
 }
 
@@ -1888,6 +1907,7 @@ bod::command! {
     doc: "Turn the Changed chip of the Explorer on or off: on, the Explorer lists the files git marks as changed and the folders that hold them.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 3, 3).short("Changed files only"),
     handler: |_cx, _args| Ok(json!({ "explorer": "toggle-changed" })),
 }
 
@@ -1897,6 +1917,7 @@ bod::command! {
     doc: "Make a new file in the folder of the row that was clicked, or in the project's folder.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 1, 1).short("New file\u{2026}"),
     handler: |_cx, _args| Ok(json!({ "file": "new" })),
 }
 
@@ -1906,6 +1927,7 @@ bod::command! {
     doc: "Choose a folder and open it as the project.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 1, 2),
     handler: |_cx, _args| Ok(json!({ "file": "open-folder" })),
 }
 

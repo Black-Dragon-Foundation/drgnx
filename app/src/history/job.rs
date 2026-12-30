@@ -27,7 +27,7 @@ const SHA: usize = 7;
 
 /// What a row is of.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum What {
+pub(crate) enum What {
     /// The changes from this one on that a person reads as one.
     Run(EventId),
     /// One change of an open row.
@@ -44,7 +44,7 @@ pub(super) enum What {
 
 /// Which row it is, also after the list was read again.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) struct RowId {
+pub(crate) struct RowId {
     pub path: PathBuf,
     pub what: What,
 }

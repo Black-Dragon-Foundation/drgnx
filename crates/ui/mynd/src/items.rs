@@ -389,6 +389,22 @@ impl Emit<'_> {
                 fill: t.colour(fill).to_argb(),
             });
         }
+        if let Some(mark) = n.mods.mark_left {
+            let wide = Lp(2.0).to_px(s).0.max(1);
+            // the left piece of a ring, so that the line is round where the row is
+            self.push(Prim::Clip {
+                id: name.item(221),
+                rect: Rect::new(Px(r.x), Px(r.y), Px(wide), Px(r.h)).intersect(&clip),
+            });
+            self.push(Prim::Ring {
+                id: name.item(222),
+                rect: r,
+                radius: state_radius,
+                width: u32::try_from(wide).unwrap_or(1),
+                argb: t.colour(mark).to_argb(),
+            });
+            self.push(Prim::Unclip { id: name.item(223) });
+        }
         // the pointer's row and the keys' row have one surface: in high contrast the pointer's has a ring of its own; and
         // the thing whose menu is open has it in each theme
         let menu_on = self.menu_on == Some(b) && surface == Some(Token::SelQuiet);

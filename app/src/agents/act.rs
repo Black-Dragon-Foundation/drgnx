@@ -6,7 +6,6 @@ use std::sync::Arc;
 
 use kvardi::Lp;
 use lykill::{KeyCode, KeyEvent, Named};
-use mynd::kit::size;
 use runstav::methods::agent_rows::{AgentRow, RefusalData, RowLife};
 use runstav::methods::agents::{BackgroundItem, BackgroundKind, Transcript};
 use serde_json::{Value, json};
@@ -73,8 +72,6 @@ impl App {
                     v.toggle(group);
                 }
             }
-            "agent.menu" => self.open_agent_menu(os)?,
-            "agent.choose" => return self.choose_agent_act(os, arg),
             "agent.copy-setup" => return Ok(self.copied_words(os, list::SETUP)),
             "agent.show-more" => {
                 let docs = self.docs.documents();
@@ -318,73 +315,58 @@ impl App {
         });
     }
 
-    /// The menu of the selected agent opens under its row.
-    fn open_agent_menu(&mut self, os: u64) -> villa::Result<()> {
-        let row = self.agent_of(os)?;
-        if rows::acts(&row, &rows::row_state(&row)).is_empty() {
-            return Err(invalid("There is nothing to do with this agent from here."));
+    /// The command ID on the agent AGENT, which window OS shows, whatever is selected there. It is selected then.
+    pub(crate) fn act_on_agent(
+        &mut self,
+        os: u64,
+        id: &str,
+        agent: &str,
+    ) -> villa::Result<Changed> {
+        let feed = self.team.feed.as_ref();
+        if feed.and_then(|f| f.row(agent)).is_none() {
+            return Err(villa::Error::not_found(
+                "This agent is not in the list any more.",
+            ));
         }
-        let at = self.agent_menu_place(os).unwrap_or((0, 0));
-        let menu = list::menu(os);
+        self.choose_agent(os, agent);
+        self.agents_command(os, id, None)
+    }
+
+    /// The agent AGENT is selected in window OS.
+    pub(crate) fn choose_agent(&mut self, os: u64, agent: &str) {
         if let Some(v) = self.team.views.get_mut(&os) {
-            (v.menu, v.dirty) = (Some(at), true);
+            v.choose(Pick::Agent(agent.to_owned()));
         }
-        let docs = self.docs.documents();
-        docs.clear_group(os, &menu);
-        docs.want_list(os, &menu);
-        Ok(())
     }
 
-    /// Where the menu stands in the panel of window OS: at the end edge, a little under the selected row, or over it when
-    /// there is no room under it.
-    fn agent_menu_place(&self, os: u64) -> Option<(u32, u32)> {
+    /// What the user can do with the agent AGENT now, as commands with their words; none while the hub is away.
+    pub(crate) fn agent_acts(&self, agent: &str) -> Vec<(&'static str, &'static str)> {
+        let row = self.team.feed.as_ref().and_then(|f| f.row(agent));
+        let row = row.filter(|_| !self.agents_away());
+        let acts = row.map(|row| rows::acts(row, &rows::row_state(row)));
+        acts.into_iter().flatten().map(rows::Act::command).collect()
+    }
+
+    /// The agent that the object IT of the panel of window OS is.
+    pub(crate) fn agent_at(&self, os: u64, it: AnyObj) -> Option<String> {
+        match self.team.views.get(&os)?.item_of(it)? {
+            Pick::Agent(id) => Some(id),
+            Pick::Heading(_) => None,
+        }
+    }
+
+    /// The agent that is selected in the list of window OS, which has its keys, and the block of its row.
+    pub(crate) fn agent_with_keys(&self, os: u64) -> Option<(String, Option<mynd::BlockId>)> {
         let docs = self.docs.docs();
-        let tagged = |tag: &str| {
-            let blocks = docs.tagged(os, tag);
-            blocks.into_iter().next()
-        };
-        let whole = docs.placed(tagged(&list::whole(os))?)?.rect;
-        let row = self.team.views.get(&os)?.picked()?;
-        let block = docs.item_block(tagged(&list::panel(os))?, row.key())?;
-        let rect = docs.placed(block)?.rect;
-        let x = whole.w.0 - size::MENU - size::S3;
-        // as high as the most rows that a menu has
-        let high = 3.0 * size::FIELD + 2.0 * size::S1;
-        let under = rect.bottom().0 - whole.y.0 + size::S2;
-        let over = rect.y.0 - whole.y.0 - high - size::S2;
-        let y = if under + high > whole.h.0 && over > 0.0 {
-            over
-        } else {
-            under
-        };
-        Some((x.max(0.0) as u32, y.max(0.0) as u32))
-    }
-
-    /// The row ACT of the open menu runs (none: the one that is selected in it).
-    fn choose_agent_act(&mut self, os: u64, act: Option<AnyObj>) -> villa::Result<Changed> {
-        let act = act.or_else(|| {
-            let docs = self.docs.docs();
-            docs.chosen_item(&mut self.engine, os, &list::menu(os))
-        });
-        let v = self.team.views.get(&os).filter(|v| v.menu.is_some());
-        let at = v.zip(act).and_then(|(v, it)| v.act_at(it));
-        let row = self.agent_of(os)?;
-        let acts = rows::acts(&row, &rows::row_state(&row));
-        self.close_agent_menu(os);
-        match at.and_then(|at| acts.get(at)) {
-            Some(act) => self.agents_command(os, act.command().0, None),
-            None => Ok(self.all_dirty()),
+        let list = docs
+            .focused(os)
+            .filter(|b| docs.tag(*b) == Some(&list::panel(os)))?;
+        let v = self.team.views.get(&os)?;
+        let row = v.picked().and_then(|o| docs.item_block(list, o.key()));
+        match v.pick()? {
+            Pick::Agent(id) => Some((id.clone(), row)),
+            Pick::Heading(_) => None,
         }
-    }
-
-    /// The menu closes, and the list has the keys.
-    fn close_agent_menu(&mut self, os: u64) -> bool {
-        let Some(v) = self.team.views.get_mut(&os).filter(|v| v.menu.is_some()) else {
-            return false;
-        };
-        (v.menu, v.dirty) = (None, true);
-        self.docs.documents().want_list(os, &list::panel(os));
-        true
     }
 
     /// The question over the panel of window OS closes, and the list has the keys.
@@ -399,7 +381,7 @@ impl App {
     /// The question OPEN stands over the panel of window OS. Its safe button takes the keys.
     pub(super) fn open_question(&mut self, os: u64, open: Open) {
         if let Some(v) = self.team.views.get_mut(&os) {
-            (v.dialog, v.menu, v.dirty) = (Some(open), None, true);
+            (v.dialog, v.dirty) = (Some(open), true);
             self.docs.documents().clear_focus(os);
         }
     }
@@ -604,11 +586,10 @@ impl App {
         self.agents_have_keys(os) && self.agents_in_card(os)
     }
 
-    /// The boxes of the panel over window OS, and of its menu and its question; none while it does not show (a test reads
-    /// them).
+    /// The boxes of the panel over window OS, and of its question; none while it does not show (a test reads them).
     pub fn agents_boxes(&self, os: u64) -> Vec<mynd::BoxFact> {
         let docs = self.docs.docs();
-        let tags = [list::whole(os), list::menu(os), list::dialog(os)];
+        let tags = [list::whole(os), list::dialog(os)];
         let roots = tags
             .iter()
             .filter_map(|tag| docs.tagged(os, tag).into_iter().next());
@@ -643,21 +624,8 @@ impl App {
             return Some(Changed::Nothing);
         }
         let v = self.team.views.get(&os)?;
-        let (menu, dialog) = (v.menu.is_some(), v.dialog.is_some());
-        if dialog {
+        if v.dialog.is_some() {
             return self.dialog_key(os, ev);
-        }
-        if menu {
-            return match named {
-                Some(Named::Escape) => {
-                    self.close_agent_menu(os);
-                    self.sync_agents();
-                    Some(self.all_dirty())
-                }
-                Some(Named::Enter) => Some(self.agents_do(os, "agent.choose")),
-                Some(Named::Up | Named::Down | Named::Home | Named::End) => None,
-                _ => Some(Changed::Nothing),
-            };
         }
         let docs = self.docs.docs();
         let tag = docs.focused(os).and_then(|b| docs.tag(b));
@@ -758,54 +726,35 @@ impl App {
         if hit.is_none() && self.docs.drawer_root(os).is_some() {
             return Some(self.close_agents_drawer(os));
         }
-        let v = self.team.views.get(&os)?;
-        let tag = if v.dialog.is_some() {
-            list::dialog(os)
-        } else if v.menu.is_some() {
-            list::menu(os)
-        } else {
-            return None;
-        };
+        self.team.views.get(&os)?.dialog.as_ref()?;
+        let tag = list::dialog(os);
         let on = hit.is_some_and(|h| h.blocks.iter().any(|b| docs.tag(*b) == Some(&tag)));
         if on {
             return None;
         }
-        // the menu goes and the click does nothing more; a question stays until it is answered, and what is under it in
-        // the panel gets no click
-        if self.close_agent_menu(os) {
-            self.sync_agents();
-            return Some(self.all_dirty());
-        }
-        let docs = self.docs.docs();
+        // the question stays until it is answered, and what is under it in the panel gets no click
         let whole = docs.tagged(os, &list::whole(os)).into_iter().next();
         let rect = whole.and_then(|b| docs.placed(b)).map(|p| p.rect);
         rect.is_some_and(|r| r.contains(at))
             .then_some(Changed::Nothing)
     }
 
-    /// The secondary button went down at AT in window OS: the menu of the agent there opens. None: no agent is there.
-    pub(crate) fn agents_secondary(&mut self, os: u64, at: (Lp, Lp)) -> Option<Changed> {
-        let (cmd, arg) = self.docs.docs().press_at(os, at)?;
-        if cmd.0 != "agent.select" {
-            return None;
-        }
-        let pick = self.team.views.get(&os).and_then(|v| v.item_of(arg?))?;
-        self.docs.documents().click_focus(&mut self.engine, os, at);
-        if let Some(v) = self.team.views.get_mut(&os) {
-            v.choose(pick);
-        }
-        Some(self.agents_do(os, "agent.menu"))
+    /// A question stands over the panel of window OS: nothing under it takes a click.
+    pub(crate) fn agents_ask_over(&self, os: u64) -> bool {
+        let v = self.team.views.get(&os);
+        v.is_some_and(|v| v.dialog.is_some())
     }
 }
 
 macro_rules! agent_command {
-    ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
+    ($id:literal, $title:literal, $doc:literal, $exposure:ident $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::$exposure,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "agents": $id })),
         }
     };
@@ -815,19 +764,22 @@ agent_command!(
     "agent.focus",
     "Go to the agents",
     "Show the agents of this project and give their list the keys. In a narrow window they come in a drawer over the file.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 1, 1)
 );
 agent_command!(
     "agent.next-needs-you",
     "Go to the next agent that needs you",
     "Select the next agent that needs you and give its question the keys. When none in this project does, the project of one that does opens.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 1, 2)
 );
 agent_command!(
     "agent.stop",
     "Stop the agent",
     "Stop what the selected agent does now. The chat stays, and the next message goes on with it.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 1, 3)
 );
 agent_command!(
     "agent.resume",
@@ -863,12 +815,6 @@ agent_command!(
     "agent.raise-budget",
     "Raise the budget of the agent",
     "Ask to raise the limit that the selected agent waits for to two times its value.",
-    Palette
-);
-agent_command!(
-    "agent.menu",
-    "Show what you can do with the agent",
-    "Open the menu of the selected agent.",
     Palette
 );
 agent_command!(
@@ -914,12 +860,6 @@ agent_command!(
     KeyOnly
 );
 agent_command!(
-    "agent.choose",
-    "Do what the menu says",
-    "Run the row of the agent's menu that was clicked.",
-    KeyOnly
-);
-agent_command!(
     "agent.show-project",
     "Show the project whose agent needs you",
     "Open the project that the line below the agents names, and select the agent there that needs you.",
@@ -953,7 +893,8 @@ agent_command!(
     "agent.connect",
     "Connect an agent that you use",
     "Say how an agent that runs in its own program comes into the list.",
-    KeyOnly
+    KeyOnly,
+    bod::Group::at(bod::Menu::Agents, 2, 1).short("Connect an agent\u{2026}")
 );
 agent_command!(
     "agent.copy-setup",

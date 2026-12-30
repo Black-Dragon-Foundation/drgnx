@@ -311,6 +311,12 @@ impl Chrome {
         all.find(|(_, c)| c.obj() == strip).map(|(g, _)| *g)
     }
 
+    /// The group that the breadcrumb CRUMBS stands in.
+    pub fn group_of_crumbs(&self, crumbs: Obj<Crumbs>) -> Option<u64> {
+        let mut all = self.crumbs.held.iter();
+        all.find(|(_, c)| c.obj() == crumbs).map(|(g, _)| *g)
+    }
+
     /// The one writer: window OS's parts hold WHAT. True when any of them changed.
     pub fn sync(&mut self, e: &mut Engine, os: u64, what: Parts) -> bool {
         let own = self.window(e, os);

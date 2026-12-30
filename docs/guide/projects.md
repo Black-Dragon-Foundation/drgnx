@@ -78,7 +78,8 @@ recent projects with theirs, and "Open folder…".
 With more than eight recent projects the list has a filter: type a part of a name or of a folder. A project whose folder
 is gone is grey and says "Folder not found". It stays in the list, because the folder can come back.
 
-The list, the palette and the other cards over a window take each other's place: a window has one at a time.
+The list, the card of the search field, the menus and the other cards over a window take each other's place: a window has one
+at a time. A long list ends above the status bar and scrolls.
 
 ## The recent list
 

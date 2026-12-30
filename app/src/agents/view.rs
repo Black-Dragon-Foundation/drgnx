@@ -12,7 +12,7 @@ use mynd::{Dot, Obj};
 use runstav::methods::agent_rows::{AgentRow, RowHold, RowLife, RowLimit, RowRequest};
 use tafl::{AnyObj, Engine, List, Model};
 
-use super::list::{self, AgentLine, Choice, CodeLine, Core, MenuLine, Page};
+use super::list::{self, AgentLine, Choice, CodeLine, Core, Page};
 use super::rows::{self, Group, Line, RowState};
 use super::{AskKey, Team, ask};
 use crate::frame::{App, Changed};
@@ -81,13 +81,11 @@ pub(super) struct View {
     /// The user did something in it.
     pub dirty: bool,
     pub dialog: Option<Open>,
-    pub menu: Option<(u32, u32)>,
     /// The lines that are drawn, and their objects.
     items: Vec<Pick>,
     own: Vec<(u64, Obj<AgentLine>)>,
     code: Vec<(u64, Obj<CodeLine>)>,
     choices: Vec<(u64, Obj<Choice>)>,
-    acts: Vec<(u64, Obj<MenuLine>)>,
     /// Since when the agents that are drawn are in their state.
     sinces: Vec<f64>,
     pub drawn: Page,
@@ -105,12 +103,10 @@ impl View {
             select: true,
             dirty: true,
             dialog: None,
-            menu: None,
             items: Vec::new(),
             own: Vec::new(),
             code: Vec::new(),
             choices: Vec::new(),
-            acts: Vec::new(),
             sinces: Vec::new(),
             drawn: blank_page(),
             stamp: None,
@@ -144,12 +140,6 @@ impl View {
     pub(super) fn option_of(&self, it: AnyObj) -> Option<usize> {
         let it = it.downcast::<Choice>()?;
         self.choices.iter().position(|(_, o)| *o == it)
-    }
-
-    /// The place in the menu of the row that the object IT stands for.
-    pub(super) fn act_at(&self, it: AnyObj) -> Option<usize> {
-        let it = it.downcast::<MenuLine>()?;
-        self.acts.iter().position(|(_, o)| *o == it)
     }
 
     /// Group GROUP opens, or closes; its heading is selected.
@@ -223,7 +213,6 @@ pub(super) struct Spare {
     lines: Vec<Obj<AgentLine>>,
     code: Vec<Obj<CodeLine>>,
     choices: Vec<Obj<Choice>>,
-    acts: Vec<Obj<MenuLine>>,
 }
 
 impl Spare {
@@ -235,7 +224,6 @@ impl Spare {
             lines: e.list::<AgentLine>(),
             code: e.list::<CodeLine>(),
             choices: e.list::<Choice>(),
-            menu: e.list::<MenuLine>(),
             page: e.write(tafl::Origin::Model, |w| w.insert(blank_page())),
         }
     }
@@ -273,13 +261,6 @@ fn blank_choice() -> Choice {
     }
 }
 
-fn blank_act() -> MenuLine {
-    MenuLine {
-        words: String::new(),
-        command: String::new(),
-    }
-}
-
 fn blank_page() -> Page {
     Page {
         counts: String::new(),
@@ -295,7 +276,6 @@ fn blank_page() -> Page {
         others: String::new(),
         dialog: Keep(None),
         low: false,
-        menu: Keep(None),
         badge: String::new(),
         shown: false,
     }
@@ -501,7 +481,7 @@ impl App {
         if v.root != root {
             v.root = root;
             (v.at, v.select, v.dirty) = (0, true, true);
-            (v.dialog, v.menu) = (None, None);
+            v.dialog = None;
         }
         if !v.select {
             let docs = self.docs.docs();
@@ -510,7 +490,7 @@ impl App {
                 && v.pick() != Some(&pick)
             {
                 v.picks.insert(v.root.clone(), pick);
-                (v.dirty, v.menu) = (true, None);
+                v.dirty = true;
             }
         }
         let away = self.agents_away();
@@ -533,7 +513,6 @@ impl App {
         let lines = Rc::clone(lines);
         if away || v.dialog.as_ref().is_some_and(|d| !self.team.still(d)) {
             let had = v.dialog.take().is_some();
-            v.menu = v.menu.filter(|_| !away);
             if had {
                 self.docs.documents().want_list(os, &group);
             }
@@ -605,15 +584,7 @@ impl App {
             words: a.words,
             command: a.command.to_owned(),
         });
-        let acts = line.map(|l| rows::acts(&l.row, &l.state));
-        let acts = acts.unwrap_or_default().into_iter().map(|a| {
-            let (command, words) = a.command();
-            MenuLine {
-                words: words.to_owned(),
-                command: command.to_owned(),
-            }
-        });
-        let (code, choices, acts) = (numbered(code), numbered(choices), numbered(acts));
+        let (code, choices) = (numbered(code), numbered(choices));
         let (e, spare, core) = (&mut self.engine, &mut self.team.spare, v.core);
         write_list(
             e,
@@ -632,7 +603,6 @@ impl App {
             choices,
             blank_choice,
         );
-        write_list(e, core.menu, &mut v.acts, &mut spare.acts, acts, blank_act);
     }
 
     /// The name of the agent that manages ROW, when it is in the list.
@@ -733,7 +703,6 @@ impl App {
             }
         }));
         page.low = v.items_of(lines, now.after < lines.len()).len() > 1;
-        page.menu = Keep(v.menu);
         page
     }
 

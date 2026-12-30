@@ -61,14 +61,6 @@ tafl::model! {
 }
 
 tafl::model! {
-    /// A row of the menu of an agent.
-    pub struct MenuLine {
-        pub words: String,
-        pub command: String,
-    }
-}
-
-tafl::model! {
     /// What the panel of a window shows beside the lines.
     pub struct Page {
         pub counts: String,
@@ -92,8 +84,6 @@ tafl::model! {
         pub dialog: Keep<Option<ask::Dialog>>,
         /// The list has two rows or more: a dialog stands under the second one.
         pub low: bool,
-        /// Where the menu of the selected agent stands, while it is open.
-        pub menu: Keep<Option<(u32, u32)>>,
         /// How many agents need the user, for the strip; and whether the panel shows.
         pub badge: String,
         pub shown: bool,
@@ -131,16 +121,6 @@ impl mynd::Present for Choice {
     }
 }
 
-impl mynd::Present for MenuLine {
-    fn present(ui: &mut Ui, it: Obj<Self>) {
-        menu_line(ui, it);
-    }
-
-    fn commands(c: &mut mynd::Commands<Self>) {
-        c.user_only();
-    }
-}
-
 /// The models of the panel of one window. They stay when the window closes, for the next one.
 #[derive(Clone, Copy)]
 pub(crate) struct Core {
@@ -148,7 +128,6 @@ pub(crate) struct Core {
     pub lines: List<AgentLine>,
     pub code: List<CodeLine>,
     pub choices: List<Choice>,
-    pub menu: List<MenuLine>,
 }
 
 /// The document of the panel of window OS; its list has this name as its tag and its group too.
@@ -174,11 +153,6 @@ pub(super) fn whole(os: u64) -> String {
 /// The tag of the parts of the question's card that take the keys, and the group of its command.
 pub(super) fn card(os: u64) -> String {
     format!("agents-ask:{os}")
-}
-
-/// The tag and the group of the menu.
-pub(super) fn menu(os: u64) -> String {
-    format!("agents-menu:{os}")
 }
 
 /// The tag of a dialog and of its buttons.
@@ -250,30 +224,6 @@ fn over(ui: &mut Ui, core: Core, os: u64, now: State<(usize, usize)>) {
                     .width(Size::Fill(1.0))
                     .height(Size::Fill(1.0))
                     .tag(&whole(os));
-            },
-        );
-        ui.switch(
-            move |r| p.menu(r).0,
-            move |ui, at| {
-                let Some((x, y)) = *at else {
-                    return;
-                };
-                ui.row(move |ui| {
-                    ui.pop_menu(&menu(os), move |ui| {
-                        ui.list(core.menu, menu_line)
-                            .label("What you can do with the agent")
-                            .group(&menu(os))
-                            .tag(&menu(os))
-                            .width(Size::Fill(1.0))
-                            .max_height(size::CODE_MOST);
-                    });
-                })
-                .pad(Pad {
-                    left: x as f32,
-                    top: y as f32,
-                    right: 0.0,
-                    bottom: 0.0,
-                });
             },
         );
         ui.switch(
@@ -528,25 +478,6 @@ pub(super) fn code_line(ui: &mut Ui, it: Obj<CodeLine>) {
                 .wrap();
         },
     );
-}
-
-fn menu_line(ui: &mut Ui, it: Obj<MenuLine>) {
-    ui.item_row(
-        move |r| it.words(r),
-        move |ui| {
-            ui.pop_row(move |ui| {
-                ui.text(move |r| it.words(r))
-                    .style(Style::Normal)
-                    .width(Size::Fill(1.0))
-                    .cut();
-            })
-            .width(Size::Fill(1.0));
-        },
-    )
-    .pad(Pad::default())
-    .height(Lp(size::FIELD))
-    .width(Size::Fill(1.0))
-    .press("agent.choose", Some(it.erase()));
 }
 
 /// What the program of an agent said last.

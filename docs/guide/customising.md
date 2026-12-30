@@ -14,7 +14,6 @@ The window's chrome is made of parts. Each part is a small Luau file that drgnx 
 | `notices` | the notices at the lower right |
 | `index` | the open project's index: its state, why it waits, and the pause, resume, stop and delete buttons |
 | `welcome` | the start page: the recent projects and the actions that get you into a project |
-| `palette` | the palette and quick open: the field and the list over the window ([the palette](palette.md)) |
 
 ## Override a part
 

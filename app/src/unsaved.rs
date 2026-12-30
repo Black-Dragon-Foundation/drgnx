@@ -31,6 +31,7 @@ bod::command! {
     doc: "Open a tab for each file whose text is not saved and that no window shows.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 3, 1).short("Show unsaved files"),
     handler: |_cx, _args| Ok(json!({ "file": "open-unsaved" })),
 }
 

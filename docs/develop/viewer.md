@@ -88,7 +88,7 @@ resize band lies inside it (ui.md, "The window's own frame").
 `NAME.png` and `NAME-facts.json` (the scene's size, the gap and the radius in pixels, and each card's rectangle). The scenes
 are `window-dark`, `window-light` and `window-hc`: the frames and the title text of a window with no project (`drgnx`),
 drawn by the live window's own `draw::window_scene`. The `palette-dark`, `palette-light` and `palette-hc` scenes are the
-same window with the palette open over it and `open` typed in its field.
+same window with the card of the search field over it, for commands only, and `open` typed in its field.
 A scene whose name ends with a theme can be drawn in the other two by the name alone (`clipboard-nohit-light`).
 
 The `start-ready`, `start-waiting` and `start-no-gpu` scenes are the start page of a hub that answers, with recent

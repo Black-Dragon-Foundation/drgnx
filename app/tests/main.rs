@@ -8,6 +8,7 @@ mod cursor;
 
 mod agent;
 mod agents;
+mod card;
 mod chrome;
 mod chrome_overrides;
 mod clipboard;
@@ -29,6 +30,7 @@ mod many_lines;
 mod marks;
 mod markup;
 mod memory_rows;
+mod menus;
 mod models;
 mod moved;
 mod no_c_abi;

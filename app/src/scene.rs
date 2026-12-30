@@ -14,6 +14,7 @@ mod history;
 mod kit;
 mod made;
 mod many;
+mod menus;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -60,7 +61,9 @@ use std::sync::{Arc, mpsc};
 /// more than fit, `projects-none` only the open one. A `kit` scene is every part of the kit in every state, with its name.
 /// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
-pub const SCENES: [(&str, &str); 380] = [
+/// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
+/// states).
+pub const SCENES: [(&str, &str); 400] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -438,6 +441,26 @@ pub const SCENES: [(&str, &str); 380] = [
     ("projects-960-dark", "dark"),
     ("projects-many-dark", "dark"),
     ("projects-none-dark", "dark"),
+    ("menu-text-dark", "dark"),
+    ("menu-off-dark", "dark"),
+    ("menu-offkey-dark", "dark"),
+    ("menu-file-dark", "dark"),
+    ("menu-folder-dark", "dark"),
+    ("menu-tab-dark", "dark"),
+    ("menu-edge-dark", "dark"),
+    ("menu-keyboard-dark", "dark"),
+    ("menu-clipboard-dark", "dark"),
+    ("menu-agent-dark", "dark"),
+    ("card-400-dark", "dark"),
+    ("card-480-dark", "dark"),
+    ("card-960-dark", "dark"),
+    ("card-1920-dark", "dark"),
+    ("card-file-dark", "dark"),
+    ("card-edit-dark", "dark"),
+    ("card-typed-dark", "dark"),
+    ("card-typedfile-dark", "dark"),
+    ("card-tiles-dark", "dark"),
+    ("card-low-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -468,6 +491,9 @@ pub const SIZE: (i32, i32) = (1440, 900);
 /// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, the page
 /// that deletes a text is drawn in a small window, and a `title` or a `projects` one is low, and as wide as its name says.
 fn size_of(name: &str) -> (i32, i32) {
+    if let Some(size) = menus::size(name) {
+        return size;
+    }
     let low = match name.split('-').next() {
         Some("title") => Some(480),
         Some("projects") => Some(640),
@@ -670,6 +696,8 @@ pub fn render(
         "agents",
         "title",
         "projects",
+        "menu",
+        "card",
         "kit",
     ]
     .iter()
@@ -723,6 +751,9 @@ pub fn render(
     }
     if name.starts_with("agents") {
         agents::draw(b, &mut app, &theme, name)?;
+    }
+    if menus::size(name).is_some() {
+        menus::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {
@@ -900,6 +931,9 @@ pub fn render(
         "small": boxes(&app.small_boxes(WINDOW)),
         // the list of projects: one more
         "projects": boxes(&app.project_boxes(WINDOW)),
+        // the open menu, and the card of the search field
+        "menu": boxes(&app.menu_boxes(WINDOW)),
+        "card": boxes(&app.palette_boxes(WINDOW)),
     });
     Ok(Rendered { size, px, facts })
 }

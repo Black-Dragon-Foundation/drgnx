@@ -322,6 +322,5 @@ fn kept_texts(app: &mut App) {
     });
     let rows = rows.collect();
     app.palette_open(WINDOW, Mode::Kept);
-    app.palette
-        .set_entries(&mut app.engine, Mode::Kept, rows, true, String::new());
+    app.palette_entries(Mode::Kept, rows, String::new());
 }

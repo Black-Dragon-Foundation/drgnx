@@ -59,7 +59,7 @@ impl Ask {
     }
 
     /// The commands that answer it: the strip has a button for each.
-    fn answers(self) -> &'static [&'static str] {
+    pub(crate) fn answers(self) -> &'static [&'static str] {
         match self {
             Ask::Branch | Ask::Disk | Ask::Text => {
                 &["file.compare", "file.keep-mine", "file.keep-disk"]
@@ -998,7 +998,7 @@ impl App {
             let from = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
             Entry {
                 path: path_text::encode(path),
-                icon: crate::explorer::file_icon(&name).to_owned(),
+                icon: crate::explorer::file_icon(&name),
                 name,
                 dir: from
                     .parent()
@@ -1011,13 +1011,14 @@ impl App {
 }
 
 macro_rules! strip_command {
-    ($id:literal, $title:literal, $doc:literal) => {
+    ($id:literal, $title:literal, $doc:literal $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::Palette,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "file": $id })),
         }
     };
@@ -1031,7 +1032,8 @@ strip_command!(
 strip_command!(
     "file.compare",
     "Compare your text with the file",
-    "Show the lines that are different between your unsaved text and the file, in place of the text. The same command goes back to the text."
+    "Show the lines that are different between your unsaved text and the file, in place of the text. The same command goes back to the text.",
+    bod::Group::at(bod::Menu::File, 2, 3).short("Compare with the disk")
 );
 strip_command!(
     "file.keep-mine",
@@ -1056,7 +1058,8 @@ strip_command!(
 strip_command!(
     "file.look-again",
     "Look at the file again",
-    "Read a file that could not be read one more time, to compare it with your unsaved text."
+    "Read a file that could not be read one more time, to compare it with your unsaved text.",
+    bod::Group::at(bod::Menu::File, 2, 2).short("Read again from the disk")
 );
 strip_command!(
     "file.open-changed",
@@ -1066,7 +1069,8 @@ strip_command!(
 strip_command!(
     "file.show-kept",
     "Show kept texts",
-    "List the texts that you did not save and that left their window. Enter compares one with its file, Ctrl+C copies it."
+    "List the texts that you did not save and that left their window. Enter compares one with its file, Ctrl+C copies it.",
+    bod::Group::at(bod::Menu::File, 3, 2)
 );
 
 #[cfg(test)]

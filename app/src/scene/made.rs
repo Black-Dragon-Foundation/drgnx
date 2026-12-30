@@ -567,7 +567,7 @@ fn start(app: &mut App, name: &str) {
     app.embedder = Some(embedder);
 }
 
-fn item(name: &str, folder: bool, git: &str) -> Item {
+pub(super) fn item(name: &str, folder: bool, git: &str) -> Item {
     Item {
         name: name.into(),
         folder,

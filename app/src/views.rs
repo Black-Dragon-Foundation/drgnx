@@ -137,11 +137,8 @@ impl mynd::Present for Head {
                     ui.icon_button(FILTER, "Filter", "explorer.filter");
                 },
             );
-            ui.icon_button(
-                mynd::Icon("ellipsis"),
-                "Changed files only",
-                "explorer.toggle-changed",
-            );
+            ui.icon_button(mynd::Icon("ellipsis"), "More", "menu.open")
+                .tag("explorer-more");
         });
     }
 }

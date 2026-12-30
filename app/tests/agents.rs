@@ -594,7 +594,8 @@ fn the_end_of_a_chat_asks_what_it_stops(b) {
     t
 }
 
-// Proves: the secondary button opens the menu of the agent under it, and its first row has the keys.
+// Proves: the secondary button opens the menu of the agent under it, not of the selected one, and its rows act on that
+// agent.
 fn the_menu_is_about_the_agent_under_the_pointer(b) {
     let ended = json!({"working": false, "life": {"state": "ended", "reason": {"why": "user-stop"}}});
     let rows = [agent("a", "Claude", &json!({})), agent("c", "Codex", &ended)];
@@ -612,12 +613,14 @@ fn the_menu_is_about_the_agent_under_the_pointer(b) {
     }
     t.turn();
     t.turn();
-    assert!(says(&t.app, 1, "Remove from the list"));
-    assert!(!says(&t.app, 1, "Take over"));
-    t.key(named(Named::Enter));
+    let rows: Vec<String> = t.app.menu_rows(1).into_iter().map(|r| r.0).collect();
+    assert!(!rows.iter().any(|r| r == "Take over"), "{rows:?}");
+    let row = t.app.menu_boxes(1).into_iter().find(|x| x.text == "Remove from the list");
+    let r = row.unwrap_or_else(|| panic!("no such row: {rows:?}")).rect;
+    common::click(&mut t.app, b, 1, (r.x.0 + 4.0, r.y.0 + r.h.0 / 2.0));
     let sent = t.asked("agents/forget");
     assert_eq!(sent["params"], json!({"session": "c"}));
-    assert!(!says(&t.app, 1, "Remove from the list"));
+    assert_eq!(t.app.menu_rows(1), []);
     t
 }
 

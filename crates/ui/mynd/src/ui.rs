@@ -369,6 +369,11 @@ impl BlockRef<'_> {
     pub fn mark_top(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.mark_top = Some(colour))
     }
+    /// A line 2 px wide along the left edge, that follows the round corners of a chosen row: the look's sign of the group
+    /// whose rows show.
+    pub fn mark_left(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.mark_left = Some(colour))
+    }
     /// A hairline along the lower edge, under the block's children.
     pub fn rule_below(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.rule_below = Some(colour))

@@ -1,10 +1,26 @@
-# The rows the editor ships for the Emacs profile: the palette (`M-x`) and the zoom keys. The `C-x C-=` family zooms the
+# The rows the editor ships for the Emacs profile: the search field, the menus and the zoom keys. The `C-x C-=` family zooms the
 # focused pane, and `C-x M-=` the window.
 schema = 1
 
 [[bind]]
 command = "palette.open"
 keys = "M-x"
+
+[[bind]]
+command = "palette.quick-open"
+keys = "C-x C-f"
+
+[[bind]]
+command = "palette.file-menu"
+keys = "f10"
+
+[[bind]]
+command = "menu.open"
+keys = "S-f10"
+
+[[bind]]
+command = "menu.open"
+keys = "menu"
 
 [[bind]]
 command = "zoom.pane-in"

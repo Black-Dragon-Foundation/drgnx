@@ -15,9 +15,9 @@ end
 
 -- the file's own words: the order in which they go, and the room of the two that are read as one
 local words = {
-  { name = "cursors", drop = 11, pad = { left = 7 } },
-  { name = "outside", drop = 9, pad = { x = 0 } },
-  { name = "cursor", drop = 12, after = { left = 14, right = 7 } },
+  { name = "cursors", drop = 11, pad = { left = 7 }, tag = "position" },
+  { name = "outside", drop = 9, pad = { x = 0 }, tag = "position" },
+  { name = "cursor", drop = 12, after = { left = 14, right = 7 }, tag = "position" },
   { name = "indent", drop = 3 },
   { name = "encoding", drop = 4 },
   { name = "eol", drop = 5 },
@@ -144,7 +144,7 @@ ui.present("StatusBar", function(ui, s)
       end)
     end)
     ui.when(function() return s.index ~= "" end, function(ui)
-      seg(ui, { drop = 2 }, function(ui)
+      seg(ui, { drop = 2, tag = "index" }, function(ui)
         ui.icon("clock", { width = 14, height = 14, colour = "muted" })
         ui.text(function() return s.index end, { style = "small" })
       end)
@@ -159,7 +159,7 @@ ui.present("StatusBar", function(ui, s)
           return word.after and s.cursors ~= "" and "after" or "shown"
         end, function(ui, key)
           local pad = key == "after" and word.after or word.pad
-          seg(ui, { drop = word.drop, pad = pad, unseen = key == "hold" }, function(ui)
+          seg(ui, { drop = word.drop, pad = pad, unseen = key == "hold", tag = word.tag }, function(ui)
             ui.text(function() return s[word.name] end, { style = "small" })
           end)
         end)

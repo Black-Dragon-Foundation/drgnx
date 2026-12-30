@@ -127,7 +127,7 @@ marked `deleting`, then the transcript file goes, then the row. A crash between 
 |---|---|
 | `feed.rs` | `Feed`: the one copy of the rows, for all windows. Pure: questions and answers go in and out of it |
 | `mod.rs` | `Team`: the state of the panel in all windows, the task that follows the bus, and the tasks that ask the hub |
-| `rows.rs` | Pure: the state of a row, its words, dot, group, menu, notes, and the words of a question |
+| `rows.rs` | Pure: the state of a row, its words, dot, group, the rows of its menu (`app/src/menus` draws it), notes, and the words of a question |
 | `view.rs` | `View`: what one window selected and opened, and the models that its documents draw |
 | `list.rs`, `ask.rs` | The layout: the list, the strip, the drawer; the card and the dialogs |
 | `act.rs` | The commands, the keys and the clicks |

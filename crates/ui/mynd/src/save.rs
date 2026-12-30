@@ -30,6 +30,7 @@ bod::command! {
     doc: "Write the document of the focused view to its file. The file is written on the work pool, so typing goes on while it is written; an edit made meanwhile stays unsaved and comes back after a restart. A save during a save is made when that one ends. A read-only document and a document with no file each show a notice. A write that failed shows above the text.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 2, 1).short("Save").typed_first(),
     handler: |_cx, _args| Ok(Value::String(SAVE.into())),
 }
 

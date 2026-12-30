@@ -1480,6 +1480,11 @@ impl Document {
         self.undone_old
     }
 
+    /// Whether [`Document::undo`] of `by` has a step to take back, or with `redo` one to bring back.
+    pub fn has_step(&self, by: WriterId, user: bool, redo: bool) -> bool {
+        !matches!(self.history.way(Whose::of(by, user), redo), Way::Nothing)
+    }
+
     /// Takes back the last step of `by` (with `user`, of the person at this editor), or with `redo` brings back the last
     /// one that was taken back. It is a step like any other: no hub is asked, and a restart keeps it.
     pub fn undo(

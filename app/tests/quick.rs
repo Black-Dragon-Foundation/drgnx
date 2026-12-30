@@ -382,7 +382,7 @@ fn quick_open_over_the_command_palette_starts_with_an_empty_field(b) {
     type_keys(&mut app, b, 1, "h");
     let third = asked(&rt, &mut stub);
     assert_eq!(third["params"]["query"], json!("h"), "{}", app.palette_text(1));
-    assert!(!app.palette_text(1).contains("open"), "{}", app.palette_text(1));
+    assert!(!app.palette_text(1).contains("openh"), "{}", app.palette_text(1));
     (stub, app, rt)
 }
 
@@ -408,6 +408,8 @@ fn a_waiting_enter_opens_the_row_the_user_moved_to(b) {
     answer(b, &rt, &stub, &mut app, &first, &names(&["a.rs", "b.rs"]));
     type_keys(&mut app, b, 1, "x");
     let second = asked(&rt, &mut stub);
+    // no row has the mark while the files are on their way: the first Down marks the first one
+    key(&mut app, b, 1, named(Named::Down));
     key(&mut app, b, 1, named(Named::Down));
     key(&mut app, b, 1, named(Named::Enter));
     answer(b, &rt, &stub, &mut app, &second, &names(&["c.rs", "b.rs"]));

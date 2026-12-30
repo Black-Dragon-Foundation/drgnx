@@ -267,6 +267,7 @@ bod::command! {
         }],
     },
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Go, 1, 2).short("Go to line\u{2026}"),
     handler: |_cx, _args| Ok(json!({ "view": "goto-line" })),
 }
 

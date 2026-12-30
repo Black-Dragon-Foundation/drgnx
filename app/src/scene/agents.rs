@@ -159,6 +159,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             codex?,
             works("Antigravity", 6, "Running tests")?,
         ],
+        "two" => vec![asks("Claude", 0, &["run the migration?"])?, codex?],
         "gone" => vec![works("Claude", 0, "Running aurora migrate")?, codex?],
         // an agent that offers answers of its own
         "own" => vec![asks_own("Kimi", 1, "Which name shall the table have?")?],
@@ -264,7 +265,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
 }
 
 /// What the hub answers in the scene SCENE.
-fn answer(scene: &str) -> villa::Result<Rows> {
+pub(super) fn answer(scene: &str) -> villa::Result<Rows> {
     let other = Elsewhere {
         project: "2".to_owned(),
         folder: "/projects/borealis".to_owned(),
@@ -387,7 +388,7 @@ pub(super) fn draw(
     }
     match scene {
         "menu" => {
-            app.agents_command(WINDOW, "agent.menu", None)?;
+            app.run_id(b, WINDOW, "menu.open", serde_json::Value::Null);
         }
         "raise" => {
             app.agents_command(WINDOW, "agent.raise-budget", None)?;

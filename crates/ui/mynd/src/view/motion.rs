@@ -109,7 +109,7 @@ pub enum Press {
 
 /// What a press of the secondary button is on in a view.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Under {
+pub enum Pointed {
     Text,
     /// The line numbers, at this line (from 0).
     Line(usize),
@@ -770,7 +770,7 @@ impl Documents {
         e: &mut Engine,
         window: u64,
         at: (Lp, Lp),
-    ) -> Option<(Obj<ViewModel>, Under)> {
+    ) -> Option<(Obj<ViewModel>, Pointed)> {
         let (block, v) = self.view_under(window, at)?;
         // the map may be older than the text: the walk catches it up before the pointer is read
         let seen = self.on_text(v, |t| t.seen)?;
@@ -793,14 +793,14 @@ impl Documents {
         self.inp.wanted.remove(&window);
         self.choose_block(window, block);
         if at.0.0 < seen.x {
-            return Some((v, Under::Line(line)));
+            return Some((v, Pointed::Line(line)));
         }
         if !inside {
             self.end_target(v);
             self.let_go(v);
             self.put(e, v, &[Sel::caret(char)], true);
         }
-        Some((v, Under::Text))
+        Some((v, Pointed::Text))
     }
 
     /// The pointer that holds GRIP is at AT: the selection goes to the character under it, inside what view V shows, and

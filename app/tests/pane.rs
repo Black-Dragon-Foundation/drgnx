@@ -146,7 +146,12 @@ fn marked_cards(app: &mut App, b: &saman::Blocking, window: u64) -> Vec<usize> {
 
 /// The box of the tab NAME in a tab strip of window WINDOW (a row 34 px high), and the strip's: of the leftmost strip that
 /// has it. A file's name is in other places too (the breadcrumbs), so a tab is found by its strip.
-fn tab_in_strip(app: &mut App, b: &saman::Blocking, window: u64, name: &str) -> (LpRect, LpRect) {
+pub(crate) fn tab_in_strip(
+    app: &mut App,
+    b: &saman::Blocking,
+    window: u64,
+    name: &str,
+) -> (LpRect, LpRect) {
     common::draw(app, b, window);
     let all = app.window_boxes(window);
     let strip_of = |x: &mynd::BoxFact| {
