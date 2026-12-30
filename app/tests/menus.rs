@@ -202,7 +202,8 @@ fn a_file_that_is_read_only_says_so_in_its_menu() {
 // Proves: a hand that slips between the press and the release runs nothing, in the middle of a window and in its lower right
 // corner, where the menu lies on the other side of the pointer.
 run!(a_slip_of_7_px_runs_nothing, TWO, |b, rt, app, file| {
-    keys(&mut app, b, &["shift+end", "ctrl+c", "end"]);
+    // the selection stays, so the first row of the menu can run
+    keys(&mut app, b, &["shift+end", "ctrl+c"]);
     common::acts();
     let view = views(&mut app)[0];
     let corner = (view.x.0 + view.w.0 - 20.0, view.y.0 + view.h.0 - 4.0);

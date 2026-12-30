@@ -200,7 +200,8 @@ fn the_text_that_comes_over_its_first_line_moves_nothing(b) {
     let before = top(&t.app, 1, "line 101");
     let ask = t.asked("agents/talk/page");
     let had = t.app.agents_holds(1);
-    t.stub.push(&json!({"id": ask["id"], "result": talk(&lines(1..101), false, true)}));
+    // still earlier text: the line that says it stays over what came
+    t.stub.push(&json!({"id": ask["id"], "result": talk(&lines(51..101), true, true)}));
     t.until("the page", |app| app.agents_holds(1) != had);
     t.turn();
     assert_eq!(top(&t.app, 1, "line 101"), before);
