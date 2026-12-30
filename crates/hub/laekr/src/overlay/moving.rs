@@ -57,7 +57,7 @@ impl Done {
         }
         out.push_str(&self.others);
         out.push_str(
-            "The resolver reads no types: `tx check`, then your type check, is the proof.\n",
+            "The resolver reads no types: `tx check` with `paths`, then your type check, is the proof.\n",
         );
         out
     }

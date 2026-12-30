@@ -305,7 +305,7 @@ fn an_agent_finds_changes_and_commits_five_places_in_five_calls() {
             answered,
         };
         // 4. and 5.
-        let checked = agent.ask(b, "tx", json!({"op": "check"}));
+        let checked = agent.ask(b, "tx", json!({"op": "check", "args": {"paths": paths_in(&files)}}));
         let token = checked
             .lines()
             .find_map(|l| l.strip_prefix("token: "))
@@ -383,6 +383,11 @@ fn shell(b: &saman::Blocking, dir: &Path, cost: &mut Cost, script: &str) -> Stri
     text
 }
 
+/// The `paths` of a `tx` call about FILES.
+fn paths_in<'a>(files: &[(&'a str, String)]) -> Vec<&'a str> {
+    files.iter().map(|(path, _)| *path).collect()
+}
+
 /// [`project`] with the decoy at the top of `src/status.rs`, committed.
 fn project_with_decoy(b: &saman::Blocking, root: &Root) -> (PathBuf, Vec<(&'static str, String)>) {
     let (dir, mut files) = project(b, root);
@@ -457,7 +462,7 @@ fn a_replace_renames_five_places_in_four_calls_and_leaves_the_decoy() {
             replaced.starts_with("replaced 5 matches in 3 files"),
             "{replaced}"
         );
-        let checked = agent.ask(b, "tx", json!({"op": "check"}));
+        let checked = agent.ask(b, "tx", json!({"op": "check", "args": {"paths": paths_in(&files)}}));
         let token = checked
             .lines()
             .find_map(|l| l.strip_prefix("token: "))
@@ -769,7 +774,7 @@ fn a_native_edit_under_an_overlay_is_refused_at_commit_and_both_texts_stay() {
             json!({"op": "replace", "args": {"handles": ["src/retry.rs:all"], "old": OLD, "new": NEW, "word": true}}),
         );
         assert!(replaced.starts_with("replaced"), "{replaced}");
-        let checked = agent.ask(b, "tx", json!({"op": "check"}));
+        let checked = agent.ask(b, "tx", json!({"op": "check", "args": {"paths": ["src/retry.rs"]}}));
         let token = checked
             .lines()
             .find_map(|l| l.strip_prefix("token: "))

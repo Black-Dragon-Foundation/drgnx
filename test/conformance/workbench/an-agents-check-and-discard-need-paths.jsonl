@@ -1,0 +1,25 @@
+{"scenario": "workbench/an-agents-check-and-discard-need-paths", "requires": ["v1"], "doc": "All agents of one session share one overlay: a `tx check` or `tx discard` of an agent with no `paths` is refused while the overlay holds a file, names the files and changes nothing; with `paths` it runs, and an empty overlay answers with no `paths`."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q && printf 'one\\ntwo\\nthree\\nfour\\nfive\\nsix\\n' > src/a.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "outside/bind", "params": {"kind": "codex", "root": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "codex", "--cwd", "$ROOT/p"], "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:3-3@f69369121844", "new": "THREE\n"}]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": {"$text": ["1. "]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "check"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"content": [{"type": "text", "text": {"$text": ["needs `paths`", "src/a.rs", "tx op=check args="]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["needs `paths`", "src/a.rs", "tx op=discard args="]}}], "isError": true}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "status"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"content": [{"type": "text", "text": {"$text": ["src/a.rs"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard", "args": {"paths": ["src/a.rs"]}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 6, "result": {"content": [{"type": "text", "text": {"$text": ["discarded", "src/a.rs"]}}], "isError": "$absent"}}, "within_ms": 20000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "method": "tools/call", "params": {"name": "tx", "arguments": {"op": "discard"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 7, "result": {"content": [{"type": "text", "text": {"$text": ["nothing to discard"]}}], "isError": "$absent"}}, "within_ms": 20000}

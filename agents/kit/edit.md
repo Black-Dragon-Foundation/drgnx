@@ -22,9 +22,9 @@ With `changes` (and with `patch`, `replace` and the other ops) a change goes int
 `commit: true` on a `change` call does the three in one: it writes only what that call changed.
 
 All agents of one session (you and your subagents) share one overlay. Name only your own files in `paths`, at
-`check` and at `discard`: with no `paths` they take every file of the overlay, also another agent's. `paths`
-separates files, not agents: a file that another agent changed too carries its change, so leave it and wait or ask.
-`check` and `discard` name the files that they cover.
+`check` and at `discard`: a call of yours with no `paths` is refused while the overlay holds a file, and the refusal
+names the files. `paths` separates files, not agents: a file that another agent changed too carries its change, so
+leave it and wait or ask. `check` and `discard` name the files that they cover.
 
 | You want | Use |
 |---|---|

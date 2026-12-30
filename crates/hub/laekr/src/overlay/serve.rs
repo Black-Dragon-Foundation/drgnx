@@ -118,6 +118,11 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
     if let Err(e) = svc.overlay_settle(&seat).await {
         return refused(e.to_string());
     }
+    match without_paths(&svc, by, &seat, tool, op, &args).await {
+        Ok(None) => {}
+        Ok(Some(answer)) => return answer,
+        Err(e) => return refused(e.to_string()),
+    }
     // what the key was sent is no proof of what this caller saw: a place must carry its own
     let shared = by == By::Agent && hefill::ledger::may_serve_many(&seat.key);
     let done = match (tool, op) {
@@ -152,6 +157,42 @@ pub async fn serve(f: &dyn Host, by: By, call: Call<'_>) -> WorkbenchAnswer {
         }
         _ => answer,
     }
+}
+
+/// What an agent's `tx check` and `tx discard` with no `paths` answer; none for every other call. All agents of one
+/// session share one overlay, so each file that such a call covers or drops is one that the call names. An empty overlay is
+/// answered here and not by the op: the op would take a file that another agent puts in after this look.
+pub(super) async fn without_paths(
+    svc: &Service,
+    by: By,
+    seat: &Seat,
+    tool: &str,
+    op: &str,
+    args: &Value,
+) -> villa::Result<Option<WorkbenchAnswer>> {
+    let ours = by == By::Agent && tool == "tx" && matches!(op, "check" | "discard");
+    if !ours || paths_of(args)?.is_some() {
+        return Ok(None);
+    }
+    let files: Vec<String> = svc
+        .overlay_files(seat)
+        .await?
+        .into_iter()
+        .map(|c| c.path)
+        .collect();
+    // the placeholder is no JSON: a call that is sent as it stands fails, and drops no file of another agent
+    Ok(Some(if !files.is_empty() {
+        refused(format!(
+            "nothing is done: `tx {op}` needs `paths`. All agents of your session share one overlay, and it holds \
+             {}. Name only the files that you changed: `tx op={op} args={{\"paths\":[YOUR FILES],\"worktree\":{}}}`",
+            files.join(", "),
+            serde_json::json!(seat.root.to_string_lossy())
+        ))
+    } else if op == "check" {
+        ok(super::check::Verdict::default().text())
+    } else {
+        ok(NOTHING_TO_DISCARD.to_owned())
+    }))
 }
 
 /// `commit: true` of a `change`: the call checks and writes what it changed, and nothing else.
@@ -519,12 +560,14 @@ async fn verdict_of(
         .map(Ok)
 }
 
+const NOTHING_TO_DISCARD: &str = "nothing to discard: the overlay is empty";
+
 async fn discard(svc: &Service, seat: &Seat, args: &Value) -> villa::Result<WorkbenchAnswer> {
     let only = paths_of(args)?;
     let part = only.is_some();
     let gone = svc.overlay_discard(seat, only).await?;
     Ok(ok(if gone.is_empty() {
-        "nothing to discard: the overlay is empty".to_owned()
+        NOTHING_TO_DISCARD.to_owned()
     } else if part {
         format!("discarded from the overlay: {}", gone.join(", "))
     } else {
@@ -1103,8 +1146,8 @@ fn refusal_words(why: &Refusal, kept: bool, disk_way: &str, still: &[String]) ->
         Refusal::GitFailed { files, why } => {
             return format!(
                 "these files are written to the disk and are NOT committed: {}. They left the overlay: commit them with \
-                 git. `tx check` again only for a file that stayed in the overlay, as one that changed during the commit \
-                 does. git said: {why}",
+                 git. `tx check` with `paths` again only for a file that stayed in the overlay, as one that changed during \
+                 the commit does. git said: {why}",
                 files.join(", ")
             );
         }
@@ -1177,7 +1220,7 @@ async fn status(svc: &Service, seat: &Seat) -> villa::Result<WorkbenchAnswer> {
     let mut out = format!("overlay: {}\n", state.word());
     if let OverlayState::Diverged { files, .. } = &state {
         out.push_str(&format!(
-            "the disk changed: {} (`tx check` says the next step)\n",
+            "the disk changed: {} (`tx check` with `paths` of your own files says the next step)\n",
             files.join(", ")
         ));
     }

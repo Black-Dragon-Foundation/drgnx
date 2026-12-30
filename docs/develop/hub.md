@@ -7131,7 +7131,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, committing, diverged, ended),
   changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is in
   `laekr::overlay`; `laekr::overlay::serve` answers the tools `change` and `tx` (through `verk::Hub::workbench`) and the
-  user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
+  user's methods alike, but for one rule that holds for an agent only (`serve::without_paths`): its `tx check` and
+  `tx discard` with no `paths` are refused while the overlay holds a file, since the hub cannot know which agent of the
+  session made a change. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
   reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
   are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
   such an overlay `open` again. No timer ends an overlay. A change with `commit: true` (`serve`, `write_made`) is the
