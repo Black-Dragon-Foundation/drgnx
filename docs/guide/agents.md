@@ -284,7 +284,7 @@ plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are on
 
 drgnx takes no environment values and no helper commands from a project's Claude settings (`.claude/settings.json`
 and `.claude/settings.local.json`), because a project that you downloaded could start a program with them. It takes
-only `model`, `effortLevel`, `outputStyle`, `language`, `claudeMdExcludes`, `attribution` and the `deny` and `ask`
+only `model`, `effortLevel`, `outputStyle`, `language`, `attribution` and the `deny` and `ask`
 rules. The chat names what it left out, by name and without values. Put such values in your own
 `~/.claude/settings.json` or in the agent's profile.
 

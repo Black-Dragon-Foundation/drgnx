@@ -18,12 +18,11 @@ use crate::{LaunchPlan, SETTINGS_MAX};
 
 /// The top-level keys of a project's settings that drgnx passes on (with `permissions.deny` and `permissions.ask`).
 /// Every other key, also one that a later Claude Code adds, is left out.
-pub const TAKEN: [&str; 6] = [
+pub const TAKEN: [&str; 5] = [
     "model",
     "effortLevel",
     "outputStyle",
     "language",
-    "claudeMdExcludes",
     "attribution",
 ];
 
