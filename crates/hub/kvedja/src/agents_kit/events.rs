@@ -336,7 +336,7 @@ pub fn bash_report(
 }
 
 /// The output of `git -C DIR ARGS`, when it ran and succeeded.
-fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Option<String> {
+pub(super) fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> Option<String> {
     let out = stofn::proc::Command::new("git")
         .arg("-C")
         .arg(dir)

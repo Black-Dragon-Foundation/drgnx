@@ -175,6 +175,17 @@ impl Bound {
             .map(|(_, a)| a.clone())
     }
 
+    /// Whether PID is the process of an agent with an attached bridge (`ext:KIND:PID[-HASH]`).
+    pub fn is_agent_process(&self, pid: u32) -> bool {
+        let pid = pid.to_string();
+        saman::lock(&self.live).by_id.keys().any(|id| {
+            id.splitn(3, ':')
+                .nth(2)
+                .and_then(|rest| rest.split('-').next())
+                == Some(pid.as_str())
+        })
+    }
+
     /// The attached bridge of an agent of KIND whose process is the first of PIDS that has one (`ext:KIND:PID[-HASH]`).
     pub fn of_process(&self, kind: &str, pids: &[u32]) -> Option<OutsideActor> {
         let live = saman::lock(&self.live);

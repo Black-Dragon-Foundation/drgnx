@@ -514,6 +514,57 @@ fn task_by_number(conn: &Tx, plan: i64, number: &str) -> Result<Option<Ent>, Coo
     Ok(found.pop())
 }
 
+/// The task ID, which exists, is the step NUMBER of PLAN from now: its id, text, notes and links stay, and it gets the
+/// number and the plan as a parent.
+fn take_step(
+    tx: &mut WTx<'_>,
+    plan: &Ent,
+    id: &str,
+    number: &str,
+    scope: &Scope,
+) -> Result<(), CoordError> {
+    let no = |why: String| Err(CoordError::Refused(why));
+    let Some(e) =
+        entity::by_id(tx.sql(), id)?.filter(|e| e.kind == "task" && e.retired_tx.is_none())
+    else {
+        return no(format!("no task {id}"));
+    };
+    scope.allows_ent(tx.sql(), &e)?;
+    norn::tracker::ops::piece_writable(&e)?;
+    if e.project != plan.project {
+        return no(format!("{id} is a task of another project"));
+    }
+    let status = e.status.clone().unwrap_or_default();
+    if matches!(
+        status.as_str(),
+        "done" | "accepted" | "dropped" | "superseded"
+    ) {
+        return no(format!("{id} is closed ({status}): a step is open work"));
+    }
+    if task_by_number(tx.sql(), plan.n, number)?.is_some_and(|other| other.n != e.n) {
+        return no(format!("step {number} of this plan is another task"));
+    }
+    let plans: Vec<i64> = {
+        let mut st = tx.sql().prepare(
+            "select p.n from link l join entity p on p.n = l.src \
+             where l.dst = ?1 and l.kind = 'parent_of' and l.tx_to = ?2 and p.kind = 'plan' and p.retired_tx is null",
+        )?;
+        st.query_map((e.n, SENTINEL), |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    if plans.iter().any(|p| *p != plan.n) {
+        return no(format!("{id} is a step of another plan"));
+    }
+    norn::write::process::number_step(tx, &e, number)
+        .map_err(|r| CoordError::from(urdr::graph::WriteError::from(r)))?;
+    if plans.is_empty() {
+        recorded::link(tx, plan.n, "parent_of", e.n, Origin::Recorded, None)?;
+        norn::lifecycle::stage::forget_approval(tx, &e)
+            .map_err(|r| CoordError::from(urdr::graph::WriteError::from(r)))?;
+    }
+    Ok(())
+}
+
 pub fn write_plan(
     tx: &mut WTx<'_>,
     p: &WriteParams,
@@ -664,6 +715,9 @@ pub fn write_plan(
                     .map(|s| json!({"done": s.done, "text": s.text.as_str()}))
                     .collect();
             data.insert("steps".into(), json!(steps));
+        }
+        if let Some(id) = &w.id {
+            take_step(tx, &plan, id.as_str(), number, scope)?;
         }
         let task = match task_by_number(tx.sql(), plan.n, number)? {
             Some(e) => {

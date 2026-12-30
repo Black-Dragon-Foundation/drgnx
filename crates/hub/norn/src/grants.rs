@@ -1136,6 +1136,52 @@ fn ancestor(
     Ok(false)
 }
 
+/// The most tasks of one branch that [`branch_reach`] looks at.
+const MAX_BRANCH: usize = 10_000;
+
+/// Each (grant, task) pair in which a live `task-write` grant reaches TASK or a task below it (`parent_of`): what
+/// a change of a parent link must not add to. `None` when a grant is live and the branch is too large to check.
+pub(crate) fn branch_reach(
+    conn: &Connection,
+    task: i64,
+    now: f64,
+) -> Result<Option<std::collections::BTreeSet<(i64, i64)>>, urdr::SqliteError> {
+    let mut reach = std::collections::BTreeSet::new();
+    let grants: Vec<Grant> = live(conn)?
+        .into_iter()
+        .filter(|g| g.access == Access::TaskWrite && g.ops.is_some() && g.active(now))
+        .collect();
+    if grants.is_empty() {
+        return Ok(Some(reach));
+    }
+    let mut branch = std::collections::BTreeSet::from([task]);
+    let mut todo = vec![task];
+    let mut below =
+        conn.prepare("select dst from link where src = ?1 and kind = 'parent_of' and tx_to = ?2")?;
+    while let Some(at) = todo.pop() {
+        for dst in below.query_map((at, urdr::graph::schema::SENTINEL), |r| r.get::<_, i64>(0))? {
+            let dst = dst?;
+            if branch.insert(dst) {
+                if branch.len() > MAX_BRANCH {
+                    return Ok(None);
+                }
+                todo.push(dst);
+            }
+        }
+    }
+    for t in branch {
+        let Some(e) = entity::by_n(conn, t)? else {
+            continue;
+        };
+        for g in &grants {
+            if covers(conn, &g.what, t, e.project)? {
+                reach.insert((g.n, t));
+            }
+        }
+    }
+    Ok(Some(reach))
+}
+
 /// Whether CALLER holds an active `task-write` grant that names every one of OPS for TASK (an entity `n`). The user
 /// always may. A grant opens writes across projects when it names that project, plan or task. `status.done` grants
 /// are inert while "only I close my tasks" is on ([`crate::tracker::CloseRule`]).

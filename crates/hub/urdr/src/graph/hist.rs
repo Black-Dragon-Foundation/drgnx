@@ -48,7 +48,8 @@ pub struct LinkVersion {
 pub enum Revert {
     /// The entities given a restoring version, and the links retired or re-added.
     Done { entities: Vec<i64>, links: Vec<i64> },
-    /// A later tx changed an entity the target wrote: nothing written.
+    /// A later tx changed an entity the target wrote, or a link with an end that the revert would link again:
+    /// nothing written.
     Blocked { later: Vec<i64> },
 }
 
@@ -438,10 +439,52 @@ fn revert_one(tx: &mut Tx<'_>, target: i64, ignore: &BTreeSet<i64>) -> Result<Re
         }
         plans.push(Plan { cur, first });
     }
+    // The links the target added are retired; those it retired are added again as new rows.
+    let added: Vec<(i64, String, i64)> = {
+        let mut stmt = tx
+            .sql()
+            .prepare("select src, kind, dst from link where tx_from = ?1 and tx_to = ?2")?;
+        stmt.query_map(params![target, SENTINEL], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?
+    };
+    let gone: Vec<Link> = {
+        let mut stmt = tx.sql().prepare(&format!(
+            "select {LINK_COLS} from link where tx_to = ?1 and tx_from < ?1"
+        ))?;
+        stmt.query_map([target], link_from_row)?
+            .collect::<rusqlite::Result<_>>()?
+    };
+    let is_later = |t: i64| t > target && t != SENTINEL && t != me && !ignore.contains(&t);
+    later.extend(
+        later_links(tx.sql(), &added, &gone)?
+            .into_iter()
+            .filter(|&t| is_later(t)),
+    );
+    let mut circle = false;
+    for l in &gone {
+        if let Some(path) = circle_path(tx.sql(), l, &added, &gone)? {
+            circle = true;
+            later.extend(path.into_iter().filter(|&t| is_later(t)));
+        }
+    }
+    if circle && later.is_empty() {
+        return Err(WriteError::Refused(format!(
+            "the revert of tx {target} would make a circle of links"
+        )));
+    }
     if !later.is_empty() {
         return Ok(Revert::Blocked {
             later: later.into_iter().collect(),
         });
+    }
+    for Plan { cur, first } in &plans {
+        if *first > 1
+            && let Some(prev) = hist_version(tx.sql(), cur.n, first - 1)?
+        {
+            no_held_again(cur, &prev.snap)?;
+        }
     }
     let mut entities = Vec::new();
     for Plan { cur, first } in plans {
@@ -467,16 +510,6 @@ fn revert_one(tx: &mut Tx<'_>, target: i64, ignore: &BTreeSet<i64>) -> Result<Re
             entities.push(cur.n);
         }
     }
-    // Links the target added are retired; links it retired are added again as new rows.
-    let added: Vec<(i64, String, i64)> = {
-        let mut stmt = tx
-            .sql()
-            .prepare("select src, kind, dst from link where tx_from = ?1 and tx_to = ?2")?;
-        stmt.query_map(params![target, SENTINEL], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })?
-        .collect::<rusqlite::Result<_>>()?
-    };
     let mut links = Vec::new();
     for (src, kind, dst) in added {
         let id: Option<i64> = tx
@@ -493,13 +526,6 @@ fn revert_one(tx: &mut Tx<'_>, target: i64, ignore: &BTreeSet<i64>) -> Result<Re
             links.push(id);
         }
     }
-    let gone: Vec<Link> = {
-        let mut stmt = tx.sql().prepare(&format!(
-            "select {LINK_COLS} from link where tx_to = ?1 and tx_from < ?1"
-        ))?;
-        stmt.query_map([target], link_from_row)?
-            .collect::<rusqlite::Result<_>>()?
-    };
     for l in gone {
         let added = link::add(
             tx,
@@ -517,6 +543,105 @@ fn revert_one(tx: &mut Tx<'_>, target: i64, ignore: &BTreeSet<i64>) -> Result<Re
     Ok(Revert::Done { entities, links })
 }
 
+/// The most entities a search for a circle looks at.
+const MAX_CIRCLE: usize = 10_000;
+
+/// The txs that added or retired a link which a revert must not pass over: for a link it would add again, each link
+/// of the same kind to the same `dst` (a second parent, a new blocker); for a link it would retire, the same link.
+fn later_links(
+    conn: &Connection,
+    added: &[(i64, String, i64)],
+    gone: &[Link],
+) -> rusqlite::Result<BTreeSet<i64>> {
+    let mut txs = BTreeSet::new();
+    let mut to_dst =
+        conn.prepare("select tx_from, tx_to from link where kind = ?1 and dst = ?2")?;
+    for l in gone {
+        for row in to_dst.query_map(params![l.kind, l.dst], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (from, to): (i64, i64) = row?;
+            txs.extend([from, to]);
+        }
+    }
+    let mut same =
+        conn.prepare("select tx_from, tx_to from link where src = ?1 and kind = ?2 and dst = ?3")?;
+    for (src, kind, dst) in added {
+        for row in same.query_map(params![src, kind, dst], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (from, to): (i64, i64) = row?;
+            txs.extend([from, to]);
+        }
+    }
+    Ok(txs)
+}
+
+/// When adding L again would close a circle of its kind (only `blocks` and `parent_of` allow none): the txs that
+/// added the links of the path from L's `dst` back to its `src`, over the links the revert leaves.
+fn circle_path(
+    conn: &Connection,
+    l: &Link,
+    added: &[(i64, String, i64)],
+    gone: &[Link],
+) -> rusqlite::Result<Option<Vec<i64>>> {
+    if l.kind != "blocks" && l.kind != "parent_of" {
+        return Ok(None);
+    }
+    let mut stmt =
+        conn.prepare("select dst, tx_from from link where src = ?1 and kind = ?2 and tx_to = ?3")?;
+    // node -> the node and the tx of the link it was reached by
+    let mut from: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+    let mut todo = vec![l.dst];
+    while let Some(at) = todo.pop() {
+        let mut next: Vec<(i64, i64)> = stmt
+            .query_map(params![at, l.kind, SENTINEL], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        next.retain(|(dst, _)| {
+            !added
+                .iter()
+                .any(|(s, k, d)| (*s, k.as_str(), *d) == (at, l.kind.as_str(), *dst))
+        });
+        next.extend(
+            gone.iter()
+                .filter(|g| g.src == at && g.kind == l.kind)
+                .map(|g| (g.dst, g.tx_from)),
+        );
+        for (dst, tx) in next {
+            if dst == l.dst || from.contains_key(&dst) {
+                continue;
+            }
+            from.insert(dst, (at, tx));
+            if dst == l.src {
+                let mut txs = Vec::new();
+                let mut node = dst;
+                while let Some(&(before, tx)) = from.get(&node) {
+                    txs.push(tx);
+                    node = before;
+                }
+                return Ok(Some(txs));
+            }
+            // too large to search: refuse as a circle
+            if from.len() > MAX_CIRCLE {
+                return Ok(Some(Vec::new()));
+            }
+            todo.push(dst);
+        }
+    }
+    Ok(None)
+}
+
+/// A restore never makes a task held again: the lease is not restored, so a task would be `claimed` or `running`
+/// with no holder and no end of lease.
+fn no_held_again(cur: &Ent, snap: &Snap) -> Result<(), WriteError> {
+    let held = matches!(snap.status.as_deref(), Some("claimed" | "running"));
+    if cur.kind == "task" && held && (snap.status != cur.status || snap.assignee != cur.assignee) {
+        return Err(WriteError::Refused(format!(
+            "{}: the older version holds the task for somebody, and a lease cannot be given back: claim it instead",
+            cur.id
+        )));
+    }
+    Ok(())
+}
+
 /// Set entity N's fields to version VER's (a new version). Its retirement is left as it is.
 pub fn restore(tx: &mut Tx<'_>, n: i64, ver: i64) -> Result<Update, WriteError> {
     let cur =
@@ -526,6 +651,7 @@ pub fn restore(tx: &mut Tx<'_>, n: i64, ver: i64) -> Result<Update, WriteError> 
     }
     let h = hist_version(tx.sql(), n, ver)?
         .ok_or_else(|| WriteError::Refused(format!("entity {n} has no version {ver}")))?;
+    no_held_again(&cur, &h.snap)?;
     if entity::set_version(tx, &cur, &h.snap, None)? {
         Ok(Update::Done { ver: cur.ver + 1 })
     } else {
@@ -933,6 +1059,92 @@ mod tests {
         assert_eq!(lh[0].added_by, "user");
         assert_eq!(lh[0].retired_by.as_deref(), Some("agent:s1"));
         assert_eq!(lh[0].retired_class, Some(Class::Agent));
+    }
+
+    /// A revert of TARGET that writes nothing: blocked by LATER, or refused when LATER is empty.
+    fn refused_revert(conn: &mut Connection, target: i64, later: &[i64]) {
+        let links = |c: &Connection| -> i64 {
+            c.query_row("select count(*) from link", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = links(conn);
+        let mut tx = Tx::for_test(conn, user(), Arc::new(Guard::default()));
+        match revert(&mut tx, target) {
+            Ok(Revert::Blocked { later: got }) => assert_eq!(got, later),
+            Err(WriteError::Refused(_)) => assert!(later.is_empty(), "refused"),
+            other => panic!("not stopped: {other:?}"),
+        }
+        tx.commit_for_test().unwrap();
+        assert_eq!(links(conn), before, "nothing was written");
+    }
+
+    fn add(conn: &mut Connection, src: i64, kind: &str, dst: i64) -> i64 {
+        run(conn, user(), |tx| {
+            link::add(tx, src, kind, dst, None, Origin::Recorded, None).unwrap();
+        })
+        .0
+    }
+
+    #[test]
+    fn a_move_that_was_moved_again_blocks_the_revert() {
+        let mut conn = db();
+        let (_, p1) = create(&mut conn, user(), "task:p1", "p1");
+        let (_, p2) = create(&mut conn, user(), "task:p2", "p2");
+        let (_, p3) = create(&mut conn, user(), "task:p3", "p3");
+        let (_, x) = create(&mut conn, user(), "task:x", "x");
+        add(&mut conn, p1, "parent_of", x);
+        let mut move_to = |from: i64, to: i64| {
+            run(&mut conn, user(), |tx| {
+                assert!(link::retire(tx, from, "parent_of", x).unwrap());
+                link::add(tx, to, "parent_of", x, None, Origin::Recorded, None).unwrap();
+            })
+            .0
+        };
+        let first = move_to(p1, p2);
+        let second = move_to(p2, p3);
+        refused_revert(&mut conn, first, &[second]);
+    }
+
+    #[test]
+    fn a_revert_that_would_close_a_circle_is_stopped() {
+        let mut conn = db();
+        let (_, a) = create(&mut conn, user(), "task:a", "a");
+        let (_, b) = create(&mut conn, user(), "task:b", "b");
+        let (_, c) = create(&mut conn, user(), "task:c", "c");
+        add(&mut conn, a, "blocks", b);
+        let (removed, ()) = run(&mut conn, user(), |tx| {
+            assert!(link::retire(tx, a, "blocks", b).unwrap());
+        });
+        let bc = add(&mut conn, b, "blocks", c);
+        let ca = add(&mut conn, c, "blocks", a);
+        refused_revert(&mut conn, removed, &[bc, ca]);
+    }
+
+    #[test]
+    fn a_revert_of_a_reassign_does_not_hold_the_task_again() {
+        let mut conn = db();
+        let (_, n) = create(&mut conn, user(), "task:a", "a");
+        let set = |conn: &mut Connection, status: &str, who: Option<&str>| {
+            run(conn, user(), |tx| {
+                entity::update(
+                    tx,
+                    n,
+                    None,
+                    Changes {
+                        status: Some(Some(status.into())),
+                        assignee: Some(who.map(Into::into)),
+                        ..Changes::default()
+                    },
+                )
+                .unwrap()
+            })
+            .0
+        };
+        set(&mut conn, "claimed", Some("agent:s1"));
+        let reassigned = set(&mut conn, "open", None);
+        refused_revert(&mut conn, reassigned, &[]);
+        let now = entity::by_n(&conn, n).unwrap().unwrap();
+        assert_eq!(now.status.as_deref(), Some("open"));
     }
 
     fn state(conn: &Connection, t: i64) -> String {

@@ -1,5 +1,5 @@
 //! The report writer (agent system part 1, Task 4): what an agent ends a task with is an entity of kind `report`
-//! (id `report:<prefix>-<5 base36>`) with a `report_of` link to its task.  `body` is the report's fields as the
+//! (id `report:<prefix>-<10 base36>`) with a `report_of` link to its task.  `body` is the report's fields as the
 //! `report_submit` tool checked them (commits, checks, decisions, differences, interfaces, followups).
 
 use crate::store::{CoordError, WTx};

@@ -1038,7 +1038,14 @@ pub fn doctor(b: &saman::Blocking, env: &Env, json_out: bool) -> i32 {
             lock_path.display()
         ));
     }
+    let answered = running.is_some();
     let mut v = report(b, env, &binary, running, &sandbox);
+    if answered
+        && let Ok(cwd) = std::env::current_dir()
+        && let Some(note) = crate::agents_cli::records_note(b, env, &cwd, left().max(DOCTOR_PING))
+    {
+        v["records"] = json!(note);
+    }
     if let Some(said) = editor
         .answer(b)
         .unwrap_or_else(|_| Some(crate::update::editor::unknown()))
@@ -1284,6 +1291,9 @@ fn text(v: &Value, sandbox: &Check) -> String {
         out.push_str(&format!("\n{}", t(l)));
     }
     if let Some(line) = v["editor"]["line"].as_str() {
+        out.push_str(&format!("\n{line}"));
+    }
+    if let Some(line) = v["records"].as_str() {
         out.push_str(&format!("\n{line}"));
     }
     out.push_str(&pack_lines(&v["packs"]));

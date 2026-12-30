@@ -10,13 +10,22 @@ owner, `stjorn::records::only::refusal`: it takes the file's real path (links fo
 that project's setting, and the `edit-records` grants of the agent's ids (`norn::grants::may_edit_records`). Who asks
 it:
 
-- the agent hook, with the wire method `records/write-refusal` (`pre-edit`, and the files that a `pre-bash` command
-  writes by a redirect, `tee` or `sed -i`);
+- the agent hook, with the wire method `records/write-refusal` (`pre-edit`, the files that a `pre-bash` command
+  writes by a redirect, `tee`, `sed -i`, `cp`, `mv`, `install`, `ln` or `dd`, and after the command the files it left);
 - `change` (`edit`, `patch`, `replace`) and `tx commit` of an agent (`laekr::overlay::door::records`);
 - a hub-run agent's own edit tool (`einherjar`).
 
 The user's editor, the user's `change/*` methods and the hub's writes of mirrors never ask. A hub that cannot answer
 refuses nothing.
+
+**What a command left** (`kvedja::agents_kit::strays`). `pre-bash` keeps each md file of the record folders, with its
+time and length, in the hook's state (one writer: the session's hook). `post-bash` compares: a file that is new for the
+session, or changed while the command ran, is asked about, unless it is a live mirror, or git tracks it, it is not
+changed and no commit made during the command holds it. `stop` tells once more what is still there, and after a
+command with `run_in_background` also each new file, since such a command writes at any time. With no background
+command, what appears between two commands is taken as someone else's (the user's editor). Limits: a background
+command's change of an existing file is not seen; only the repositories of the command's folder and of the agent's
+project are looked at; a rebase during a command can report files that it wrote again.
 
 ## The project of a record
 

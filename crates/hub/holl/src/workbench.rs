@@ -19,6 +19,7 @@ use muninn::index::{AnswerOp, CanAnswer};
 use runstav::methods::agents::{
     HookCallAnswer, HookCallParams, HookSessionAnswer, HookSessionParams, HookSource, IdCheckAnswer,
 };
+use runstav::methods::mcp::SessionParams;
 use runstav::wire::{Error, ErrorCode};
 
 use stjorn::host::Host as _;
@@ -128,6 +129,45 @@ pub async fn hook_call(f: &Front, _c: &Caller, p: HookCallParams) -> Result<Hook
     Ok(HookCallAnswer {
         bridge: Some(bridge.id),
     })
+}
+
+/// `mcp/session`: a session of the tools, opened on the settings as the file says now.
+pub async fn mcp_session(f: &Front, p: SessionParams) -> Result<serde_json::Value, Error> {
+    let t = crate::clock::real_now();
+    f.refresh_settings().await;
+    if t.elapsed() > crate::sessions::SLOW_OPEN {
+        let ms = t.elapsed().as_millis() as u64;
+        tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
+    }
+    f.mcp.open(p).await.map(|a| serde_json::json!(a))
+}
+
+/// The refusal of an approval that a program of an agent asks for.
+pub fn only_the_user() -> Error {
+    Error::new(
+        ErrorCode::NotAllowed,
+        "only the user approves, and this call comes from a program of an agent: ask the user to run it in their \
+         own terminal or editor",
+    )
+}
+
+/// Whether the process PEER is an agent's, or a program that one started: its parents are walked up to the first
+/// process. A program that leaves its parents (a service started through the system) is not seen.
+pub fn from_an_agent(f: &Front, peer: Option<i32>) -> bool {
+    let mut pid = peer.and_then(|p| u32::try_from(p).ok()).unwrap_or(0);
+    for _ in 0..64 {
+        if pid <= 1 {
+            break;
+        }
+        if f.outside().is_agent_process(pid) {
+            return true;
+        }
+        pid = i32::try_from(pid)
+            .ok()
+            .and_then(|p| stofn::peer::parent_of(p).ok())
+            .map_or(0, |parent| parent.pid);
+    }
+    false
 }
 
 /// `agents/id-check`: the faults of the records of the agents outside drgnx, read now.

@@ -193,6 +193,67 @@ impl Fx {
     }
 }
 
+#[test]
+fn an_old_id_with_five_digits_is_found_linked_and_changed_as_before() {
+    let mut fx = Fx::new();
+    let agent = fx.agent("s1");
+    let made = fx.task(&agent, "Made before the longer ids");
+    let n = fx.n(&made);
+    let short = "task:al-0a9zz";
+    fx.c.execute("update entity set id = ?1 where n = ?2", (short, n))
+        .unwrap();
+    let new = fx.task(&agent, "Made now");
+    fx.link(&agent, short, "blocks", &new);
+    fx.claim(&agent, short);
+    assert_eq!(fx.n(short), n);
+}
+
+#[test]
+fn two_stores_with_one_project_name_make_no_equal_id() {
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..2 {
+        let mut fx = Fx::new();
+        let p = fx.a;
+        fx.write(TxMeta::new("hub", Class::System, "test"), |tx| {
+            for _ in 0..100_000 {
+                let id = new_id(tx, "task", Some(p))?;
+                assert!(seen.insert(id), "an id of the other store");
+            }
+            Ok(())
+        });
+    }
+}
+
+#[test]
+fn an_agent_cannot_link_a_task_under_a_granted_parent() {
+    let mut fx = Fx::new();
+    let agent = fx.agent("s1");
+    let user = fx.user(fx.a);
+    let parent = fx.task(&agent, "Granted parent");
+    let theirs = fx.task(&user, "The user's task");
+    let middle = fx.task(&agent, "The agent's task");
+    let deep = fx.task(&user, "The user's deeper task");
+    fx.link(&user, &middle, "parent_of", &deep);
+    let n = fx.n(&parent);
+    fx.write_grant("s1", What::Task(n), &["link", "update.body"]);
+    for dst in [&theirs, &middle] {
+        let said = no(fx.run(
+            &agent,
+            TaskOp::Link {
+                src: parent.clone(),
+                kind: "parent_of".into(),
+                dst: dst.clone(),
+            },
+        ));
+        assert!(said.contains("only the user"), "{said}");
+    }
+    assert_eq!(
+        fx.count("select count(*) from link where kind = 'parent_of' and tx_to > 1000000"),
+        1
+    );
+    fx.link(&user, &parent, "parent_of", &theirs);
+}
+
 pub(crate) fn create(title: &str) -> TaskOp {
     TaskOp::Create {
         title: title.into(),
@@ -265,7 +326,7 @@ fn create_in_own_project_only() {
     let suffix = id
         .strip_prefix("task:al-")
         .expect("the alias's two letters");
-    assert_eq!(suffix.len(), 5);
+    assert_eq!(suffix.len(), 10);
     assert!(
         suffix
             .bytes()

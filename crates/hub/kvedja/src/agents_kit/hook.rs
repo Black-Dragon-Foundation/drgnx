@@ -1032,6 +1032,62 @@ static REDIRECT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:>>?|\btee(?:\s+-a)?)\s*([^\s;&|<>]+)").expect("a fixed pattern")
 });
 
+/// The files that a `cp`, `mv`, `install`, `ln` or `dd` of CMD writes. A destination that is not an md file is taken as
+/// a folder too, so each source's name in it is one.
+pub fn copied_files(cmd: &str, cwd: &str, cx: &Context) -> Vec<String> {
+    let (code, _) = shell_code(cmd);
+    let mut out = Vec::new();
+    for seg in segments(&code, cwd, cx).unwrap_or_default() {
+        let name = seg.argv[0].rsplit('/').next().unwrap_or_default();
+        let args = &seg.argv[1..];
+        if name == "dd" {
+            out.extend(
+                args.iter()
+                    .filter_map(|a| a.strip_prefix("of="))
+                    .filter(|p| !unknown(p))
+                    .map(|p| cx.norm(&seg.dir, p)),
+            );
+        }
+        if !matches!(name, "cp" | "mv" | "install" | "ln") {
+            continue;
+        }
+        let mut to: Option<&str> = None;
+        let mut plain: Vec<&str> = Vec::new();
+        let mut rest = args.iter();
+        while let Some(a) = rest.next() {
+            if a == "-t" || a == "--target-directory" {
+                to = rest.next().map(String::as_str);
+            } else if let Some(dir) = a.strip_prefix("--target-directory=") {
+                to = Some(dir);
+            } else if name == "install" && matches!(a.as_str(), "-m" | "-o" | "-g") {
+                rest.next();
+            } else if !a.starts_with('-') {
+                plain.push(a);
+            }
+        }
+        let folder_only = to.is_some();
+        let last = match to {
+            Some(dir) => Some(dir),
+            None if plain.len() > 1 => plain.pop(),
+            None => None,
+        };
+        let Some(last) = last.filter(|p| !unknown(p)) else {
+            continue;
+        };
+        if !folder_only && last.to_ascii_lowercase().ends_with(".md") {
+            out.push(cx.norm(&seg.dir, last));
+            continue;
+        }
+        for source in plain.iter().filter(|p| !unknown(p)) {
+            if let Some(file) = source.trim_end_matches('/').rsplit('/').next() {
+                let to = format!("{}/{file}", last.trim_end_matches('/'));
+                out.push(cx.norm(&seg.dir, &to));
+            }
+        }
+    }
+    out
+}
+
 static CD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?:^|[;&|(\n])\s*cd\s+([^\s;&|<>()]+)").expect("a fixed pattern")
 });

@@ -308,6 +308,51 @@ mod tools {
     }
 
     #[test]
+    fn a_users_change_of_the_priority_leaves_an_agents_acceptance_the_agents() {
+        saman::entry(|b| {
+            saman::block_on_current(async {
+                let w = World::new(b).await;
+                let h = w.place(b, "pa");
+                let a = w.agent("a1", &h);
+                let made = w
+                    .call(
+                        &a,
+                        "task_write",
+                        json!({"op": "create", "title": "t", "acceptance": "when I say so"}),
+                    )
+                    .await;
+                let id = id_of(&made);
+                let of = id.clone();
+                w.user_write(move |tx| {
+                    let n = entity::by_id(tx.sql(), &of)?.expect("the task").n;
+                    entity::update(
+                        tx,
+                        n,
+                        None,
+                        entity::Changes {
+                            priority: Some(Some(1)),
+                            ..entity::Changes::default()
+                        },
+                    )?;
+                    Ok(())
+                })
+                .await;
+                let got = w
+                    .call(
+                        &a,
+                        "task_read",
+                        json!({"op": "get", "id": id, "detail": true}),
+                    )
+                    .await;
+                let acc = &got.structured["task"]["acceptance"];
+                assert_eq!(acc["trust"], "untrusted", "{acc}");
+                assert_eq!(acc["by"], got.structured["task"]["title"]["by"], "{acc}");
+            })
+        })
+        .unwrap()
+    }
+
+    #[test]
     fn every_text_is_authored_and_untrusted_text_is_fenced() {
         saman::entry(|b| saman::block_on_current(async {
             let w = World::new(b).await;

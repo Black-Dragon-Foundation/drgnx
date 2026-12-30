@@ -110,6 +110,9 @@ pub struct StepWrite {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct TaskWrite {
     pub number: TaskNumber,
+    // a task that exists, taken as this step of the plan; plain comment: no schema description
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ParsedId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<Bounded<String, 512>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

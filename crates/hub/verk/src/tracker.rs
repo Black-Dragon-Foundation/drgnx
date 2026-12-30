@@ -450,7 +450,14 @@ impl<'a> Look<'a> {
                     if let Some(acc) = e.data.get("acceptance").and_then(Value::as_str) {
                         let mut tmp = e.clone();
                         tmp.body = Some(acc.to_owned());
-                        tmp.field_tx.insert("body".into(), e.updated_tx);
+                        // the writer of the acceptance itself, not of the task's last change: with no key, nothing
+                        // changed it since the task was made
+                        let by = e
+                            .field_tx
+                            .get("data.acceptance")
+                            .copied()
+                            .unwrap_or(e.created_tx);
+                        tmp.field_tx.insert("body".into(), by);
                         o.insert(
                             "acceptance".into(),
                             authored_json(self.conn, &tmp, "body")?.unwrap_or(Value::Null),

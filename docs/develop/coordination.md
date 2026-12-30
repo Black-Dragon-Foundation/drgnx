@@ -252,8 +252,9 @@ lease, parts}`, `Conflict {id, ver, changed_since, next}`, `LeaseLost {by, how, 
 lease writes nothing: `op_or_roll_back` keeps its answer aside and rolls the request back, so not even a tx row
 commits, and the caller answers with the kept answer.
 
-- **A tracker task** is an entity of kind `task`, origin `recorded`, id `task:<pp>-<5 base36>` (`pp`: the first two
-  letters of its project's first alias), in its creator's project (a caller without a project makes none, the user
+- **A tracker task** is an entity of kind `task`, origin `recorded`, id `task:<pp>-<10 base36>` (`pp`: the first two
+  letters of its project's first alias; a record made before 0.1.0's ten digits keeps its five, and no code reads
+  the length), in its creator's project (a caller without a project makes none, the user
   included: `tasks/write` passes the project), with `data {labels?, acceptance?, tracker_tools?, lease_end?}`. The
   ops: `create` (optionally under a `parent`), `update` (title, body, priority, acceptance, status), `claim`,
   `heartbeat`, `release`, `handoff`, `reassign`, `split`, `complete`, `link`, `unlink`, `label` and, user only,
@@ -280,7 +281,11 @@ commits, and the caller answers with the kept answer.
   **only I close my tasks** (`meta` `setting:only-user-closes`, `1`) is on: then `done` is a `close` card (`card` kind
   `close`, `entity` the task, `data {task, ver, by, note}`, merged while one is open) and a notice to the user, and
   the task is unchanged, so it unblocks nothing. An agent's own task goes `in-review` on `complete`.
-  A `task-write` grant (`norn::grants::may_write_task`) lifts these rules per operation: `update.title|body|acceptance`,
+  A grant reaches the tasks under its parent, so only the user puts a task there: a `parent_of` link or unlink of
+any other caller is refused when it makes a live `task-write` grant reach a task that it did not reach before
+(`norn::grants::branch_reach`), also a task deeper in the linked branch.
+
+A `task-write` grant (`norn::grants::may_write_task`) lifts these rules per operation: `update.title|body|acceptance`,
   `status.dropped`, `status.done` (and so `complete` gives `done`, also on an agent's own task); it is also the only
   way to write a task of another project (`note`, `claim`, `split`, `link`, `update.*` on its project, plan or task).
   `status.done` grants do nothing while only-I-close is on. `plans/write` consults the same grant for `done` before
@@ -957,7 +962,17 @@ reuses a live one, and `agents/stop` and `agents/kill` close it. Test builds run
   `data.{number, model, interfaces, steps, role, profile, body}`; a task waits on the tasks that `block` it.
   `plans/get` (and the `work op=plan` tool) returns the tasks with status, deps, steps, their reports and the latest report's interfaces;
   `plans/write` (`work op=plan_write`) creates or changes a plan, its tasks (by number), steps and `blocks` in one
-  transaction and is refused when `base_version` is behind. An agent's write needs the matrix's `graph.change`
+  transaction and is refused when `base_version` is behind. A task written with the `id` of a task that exists makes
+  that task the step: it keeps its id, text, notes and links, and no second task is made. A task of another project, a
+  closed task and a step of another plan are refused. A new plan with `path` takes such steps and the mutations table
+  after its file is made; they are not in the file.
+
+  **The yes to a plan** (`tasks/approve` with the plan's id and `gate: plan`) gives `plan_approved` to each open step
+  the plan has then, with a digest of its text (title, body without status lines and ticks, interfaces, steps, its
+  mutations). A step that is added later has no yes; a step whose text changed does not leave its plan, build or final
+  review until the user says yes again (`norn::lifecycle::stage`). A task that has child tasks and no red row of its
+  own ends when they have: from its build it goes to finish once no child is open and one is done. The hub refuses
+  `tasks/approve` from a process that an agent started. An agent's write needs the matrix's `graph.change`
   (the worker column; an Ask makes a card and the write is refused until it is settled); a task written `done` also
   needs `task.done` (never for a worker). An agent reaches its own project's plans, reports and tasks only (its
   session's project: the plan run's, else the one its folder is in): `plans/get`, `plans/write`, `reports/get` and the

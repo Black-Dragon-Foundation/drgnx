@@ -1,5 +1,5 @@
 //! The evidence writer (orchestration in the hub): one fact a gate reads is an entity of kind `evidence`, id
-//! `evidence:<prefix>-<5 base36>`, its status the evidence's kind and its data the whole record
+//! `evidence:<prefix>-<10 base36>`, its status the evidence's kind and its data the whole record
 //! (`vordr::evidence::Evidence`).  Only the hub writes it; nothing changes it after.
 
 use crate::store::{CoordError, WTx};
