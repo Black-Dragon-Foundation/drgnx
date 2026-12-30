@@ -819,11 +819,11 @@ impl App {
                     self.mark_places(false);
                     self.palette_run(b, os, &id)
                 }
-                Does::On(id) => {
+                Does::On(id, saw) => {
                     self.palette.ran(id);
                     self.mark_places(false);
                     match self.palette.here.clone() {
-                        Some(on) => self.run_here(b, os, id, &on),
+                        Some(on) => self.run_here_as_read(b, os, (id, &saw), &on),
                         None => Changed::Nothing,
                     }
                 }

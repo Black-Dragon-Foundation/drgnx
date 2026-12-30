@@ -52,6 +52,11 @@ impl Opens {
         self.flights.get(&window).map(|f| &f.wanted)
     }
 
+    /// The look of the open that window WINDOW waits for.
+    pub(crate) fn look_of(&self, window: u64) -> Option<u64> {
+        self.flights.get(&window).map(|f| f.look)
+    }
+
     /// Window WINDOW waits for an open.
     pub(crate) fn has(&self, window: u64) -> bool {
         self.flights.contains_key(&window)
@@ -163,6 +168,7 @@ impl App {
         };
         let flight = self.opens.flights.remove(&window);
         self.opens.quiet.remove(&window);
+        self.hurry_over(window);
         let lost = villa::Error::unavailable("The open ended with no answer.");
         if !flight.is_some_and(|f| self.root_not_opened(window, &f.wanted, &lost)) {
             self.command_failed_in(window, &command, &lost);
@@ -215,6 +221,7 @@ impl App {
     /// Window WINDOW waits for no open any more: a newer ask, `open.cancel`, or the window closed. Whether it waited.
     pub(crate) fn end_open(&mut self, window: u64) -> bool {
         self.opens.quiet.remove(&window);
+        self.hurry_over(window);
         let Some(f) = self.opens.flights.remove(&window) else {
             return false;
         };
@@ -257,6 +264,9 @@ impl App {
             return Changed::Nothing;
         };
         self.opens.quiet.remove(&window);
+        let root = project.as_ref().ok().map(Project::root);
+        // a question of the project that comes takes the keys: they stay free for it
+        let asks = self.hurry_answered(window, flight, root);
         match project {
             Ok(project) => {
                 // asked before the project opens: what it closes takes no focus of the user with it
@@ -277,7 +287,9 @@ impl App {
                 }
                 // the window that asked: to the text of its current tab, or with none to what takes the focus; a user
                 // who went elsewhere in the meantime stays there. A start gave the keys to what had them
-                if stayed && !own {
+                if stayed && asks {
+                    self.docs.documents().clear_focus(window);
+                } else if stayed && !own {
                     let tab = self.current_tab(window);
                     self.keys_to(window, tab);
                 }

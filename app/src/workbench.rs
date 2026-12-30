@@ -438,6 +438,13 @@ impl App {
         snap.read().active_tab(w)
     }
 
+    /// Whether something that comes by itself, a question with an answer of the hub, may take the keys of window OS: they
+    /// are in the part that asks, as HERE says, or they are nowhere. Every such question asks this first.
+    pub(crate) fn keys_free(&self, os: u64, here: bool) -> bool {
+        let docs = self.docs.docs();
+        here || (docs.focused(os).is_none() && docs.wanted_view(os).is_none())
+    }
+
     /// A command says where window OS's keys go: the text of tab TAB (when it is built). With no tab the window has no
     /// focus, and an `autofocus` block (the start page's) takes it. No other window changes.
     pub(crate) fn keys_to(&mut self, os: u64, tab: Option<TabId>) {
@@ -923,6 +930,10 @@ impl App {
                     "places.forget-now" => Ok(self.forget_places(&action)),
                     "agent.next-needs-you" => self.agents_command(os, &action, None),
                     a if a.starts_with(crate::review::SHOW) => Ok(self.show_undo(os, a)),
+                    a if a.starts_with(crate::agents::SHOW_AGENT) => {
+                        let session = &a[crate::agents::SHOW_AGENT.len()..];
+                        self.show_agent(os, session).map(|()| self.all_dirty())
+                    }
                     "window.close" => Ok(self.shell_act(os, WindowAct::Close)),
                     a => match a.strip_prefix(OPEN_PROJECT) {
                         Some(root) => {

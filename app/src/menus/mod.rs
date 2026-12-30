@@ -388,8 +388,12 @@ impl App {
         let Some((on, row)) = row.filter(|(_, r)| r.off.is_none()) else {
             return Changed::Nothing;
         };
-        let on = row.to.unwrap_or(on);
+        let now = self.rows_on(os, &on);
+        let on = row.to.clone().unwrap_or(on);
         let closed = self.close_menu(Why::Ran);
+        if rows::says_another(&now, &row) {
+            return self.command_failed_in(os, row.id, &rows::other_words());
+        }
         match self.run_on(b, os, row.id, &on) {
             Changed::Nothing => closed,
             did => did,

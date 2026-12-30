@@ -37,6 +37,8 @@ A click in the selected text keeps the selection. A click beside it puts the cur
 tab have a line round them while their menu is open. A click on a row of the Explorer or on a tab opens and selects nothing.
 
 A row that cannot run now is grey, and the menu says why: "Nothing is selected", "This file is read only."
+A row does what it says. When its words are others by the time you click it, such as "Pin" that is now "Unpin", it does
+nothing and a notice says so.
 
 ## With the pointer
 

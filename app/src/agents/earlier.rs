@@ -787,7 +787,7 @@ impl App {
             Err(why) => s.ours_why.clone_from(why),
         }
         if std::mem::take(&mut s.asks_all) && answer.is_ok() {
-            self.ask_before_all(os);
+            self.ask_before_all(os, true);
         }
     }
 
@@ -1158,7 +1158,7 @@ impl App {
     }
 
     /// The user is asked before all conversations of drgnx are deleted, with their number: as soon as that is known.
-    pub(super) fn ask_before_all(&mut self, os: u64) {
+    pub(super) fn ask_before_all(&mut self, os: u64, late: bool) {
         let project = self.team.feed.as_ref().and_then(|f| f.project());
         let project = project.map(str::to_owned);
         let Some(s) = self.team.shelves.all.get_mut(&os) else {
@@ -1174,7 +1174,12 @@ impl App {
             self.command_failed_in(os, "agent.delete-all-conversations", &why);
             return;
         }
-        self.open_question(os, Open::ForgetAll { all, here });
+        let open = Open::ForgetAll { all, here };
+        if late {
+            self.open_late_question(os, open);
+        } else {
+            self.open_question(os, open);
+        }
     }
 
     /// Yes to the question in window OS: WHAT is deleted.
@@ -1240,7 +1245,7 @@ impl App {
                         },
                         _ => Open::ForgetAll { all: count, here },
                     };
-                    self.open_question(os, open);
+                    self.open_late_question(os, open);
                     return;
                 }
                 let id = match what {
