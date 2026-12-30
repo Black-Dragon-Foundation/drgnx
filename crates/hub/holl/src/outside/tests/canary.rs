@@ -1351,6 +1351,53 @@ async fn asked_twice(w: &World, sid: &str, ids: &Ids) -> Vec<(&'static str, Stri
     ]
 }
 
+/// Another list comes in force between the check of a task and its brief: that is no refusal. Who starts the worker waits
+/// for the list's word, asks again and has the brief.
+#[test]
+fn a_brief_that_a_list_moved_under_is_asked_again_on_the_lists_word() {
+    saman::entry(|b| {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let w = world().await;
+            let ids = seed(&w).await;
+            deny_list(&w, json!({"version": 1, "entries": []}).to_string()).await;
+            let file = w.dir.path().join("config").join(DENY_FILE);
+            let looks = Arc::new(AtomicUsize::new(0));
+            // the look at which the list moves; none at first
+            let moves_at = Arc::new(AtomicUsize::new(usize::MAX));
+            let (seen, at) = (looks.clone(), moves_at.clone());
+            let graph = w.f.tools().graph().expect("the graph store");
+            graph.deny.at_each_step(move |b, step| {
+                if step == Step::Stamps
+                    && seen.fetch_add(1, Ordering::SeqCst) == at.load(Ordering::SeqCst)
+                {
+                    let list =
+                        json!({"version": 1, "entries": [{"kind": "folder", "path": "/nowhere"}]});
+                    eitri::replace_file(b, &file, list.to_string().as_bytes()).unwrap();
+                }
+            });
+            // how many looks the check of the task takes: the next one is the brief's own
+            let checked = stjorn::brief::task_asked(&*w.f, &ids.task).await;
+            assert_eq!(checked, stjorn::brief::Asked::Yes(()));
+            moves_at.store(2 * looks.load(Ordering::SeqCst), Ordering::SeqCst);
+
+            let mut steps = stjorn::runner::Steps::of(&*w.f);
+            let first = stjorn::brief::dispatched(&*w.f, &ids.task, None).await;
+            let stjorn::brief::Asked::NotNow(why) = first else {
+                panic!("a list that moved is no refusal: {first:?}");
+            };
+            assert_eq!(why, norn::deny::LIST_MOVED);
+            // the bound is only for the red: the list's word is there already
+            stund::real::timeout(Duration::from_secs(30), steps.next(&ids.task, &why))
+                .await
+                .expect("the word of the list wakes the start");
+            let again = stjorn::brief::dispatched(&*w.f, &ids.task, None).await;
+            assert!(matches!(again, stjorn::brief::Asked::Yes(_)), "{again:?}");
+            w.f.end_now().await;
+        })
+    })
+    .unwrap();
+}
+
 /// Another list comes in force between the judgement and the answer: no answer leaves, and the manager's digest is not
 /// marked as looked at. Each look at the files finds a new list here, so every judgement is of an older one.
 #[test]

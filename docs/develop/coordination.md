@@ -863,11 +863,12 @@ proposal).
   raises the task's `agent` card. The server sets `HubGit` with `Runs::set_git`; `BasicGit` (plain worktrees, no merge gate) is only the default of a bare `Runs`.
 - **May the agent have the task?** The hub asks the user's deny list before the worker starts and again before its prompt
   (`brief::Asked`): `Yes`; `No` (the list keeps the task out, the deny file has a problem, or the task has no brief), which
-  ends a started worker and makes the `agent` card; `NotNow`, when the look at the list or a read of the store failed. That
-  is no refusal: no card, no kill, a line in the hub's log with the words of what failed, and the start asks again after the
-  runner's next step (`runner::waits::Steps`). The task shows `starting` meanwhile. A stop of the job, a block, or the end
+  ends a started worker and makes the `agent` card; `NotNow`, when the look at the list or a read of the store failed, or
+  when another list came in force while the brief was made. That is no refusal: no card, no kill, a line in the hub's log
+  with the words of what failed, and the start asks again after the runner's next step or the next word of the deny list
+  (`runner::waits::Steps`, `SharedDeny::words`). The task shows `starting` meanwhile. A stop of the job, a block, or the end
   of the worker ends the wait. A task's reviewer and a manager's worker start in the same way. Tests:
-  `a_start_that_cannot_be_judged_now_waits_and_its_worker_lives`, `a_question_that_cannot_be_asked_is_no_word_of_the_list`.
+  `a_start_that_cannot_be_judged_now_waits_and_its_worker_lives`, `a_question_that_cannot_be_asked_is_no_word_of_the_list`, `a_brief_that_a_list_moved_under_is_asked_again_on_the_lists_word`.
 - **A prompt that waits for the list.** A queued text of the hub is judged again as it leaves the queue. While the list
   cannot be asked (a look gave no answer, or the store cannot be read), the turn waits: nothing is sent, no card is
   made and no session ends, and the conversation says why. One question is asked again at once; after that the turn

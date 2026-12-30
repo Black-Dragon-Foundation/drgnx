@@ -1532,7 +1532,7 @@ async fn agent_start(
         tracing::warn!(wsid, "the worker is not registered: {e:?}");
     }
     if let Some(t) = &task {
-        let mut steps = runner::Steps::of(f.runs());
+        let mut steps = runner::Steps::of(f);
         loop {
             match worker_prompt(f, sid, t, &wsid).await {
                 Asked::Yes(out) => {
