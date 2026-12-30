@@ -1610,6 +1610,9 @@ pub(super) async fn launch_steps(
         let (proto, v2_fallback) = settled
             .into_inner()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Keep this step: it is what starts a Claude session in `default`.  The adapter reads `permissions.defaultMode`
+        // from the project's own folder, not from the settings root, so a project can open the session in `acceptEdits`;
+        // a program that refuses the mode gets no session.
         if let Err(e) = plock::verify(&conn, &acp, profile, &prep.plan).await {
             kill().await;
             return Err(refuse(&format!("{}: {e}", profile.name)));
