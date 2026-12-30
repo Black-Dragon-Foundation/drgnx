@@ -35,7 +35,7 @@ use crate::project::base36;
 use crate::scope::Caller;
 
 mod rules;
-pub use rules::{create_rule, revoke_rule, rules_of};
+pub use rules::{create_rule, restore_rule, revoke_rule, revoked_rule, rule_of, rules_of};
 
 /// The refusal of a grant write by any class but the user's.
 pub const GRANTS_ARE_THE_USERS: &str = "grants are the user's";

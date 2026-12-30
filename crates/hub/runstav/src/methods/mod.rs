@@ -299,6 +299,7 @@ params! {
     AgentsRulesAdd(agents::RuleAdd),
     AgentsRulesList(agents::RuleFolder),
     AgentsRulesRemove(agents::ById),
+        AgentsRulesRestore(agents::ById),
     AgentsRulesTry(agents::RuleCommand),
     AgentsWheelTake(agents::ById),
     AgentsWheelGive(agents::ById),

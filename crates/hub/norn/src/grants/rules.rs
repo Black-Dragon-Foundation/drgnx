@@ -53,6 +53,61 @@ pub fn revoke_rule(tx: &mut Tx<'_>, id: &str) -> Result<bool, WriteError> {
     revoke(tx, id)
 }
 
+/// The data of the rule ID, taken back or not.
+pub fn rule_of(conn: &Connection, id: &str) -> Result<Option<Value>, urdr::SqliteError> {
+    Ok(entity::by_id(conn, id)?
+        .filter(|e| e.kind == "grant" && e.data["access"] == Access::Rule.as_str())
+        .and_then(|e| e.data.get("what").cloned())
+        .and_then(|what| What::from_json(&what))
+        .and_then(|what| match what {
+            What::Rule(data) => Some(data),
+            _ => None,
+        }))
+}
+
+/// The project and the data of the rule ID that was taken back; none when ID is no rule or is active.
+pub fn revoked_rule(
+    conn: &Connection,
+    id: &str,
+) -> Result<Option<(i64, Value)>, urdr::SqliteError> {
+    let Some(found) = entity::by_id(conn, id)? else {
+        return Ok(None);
+    };
+    if found.kind != "grant"
+        || found.retired_tx.is_some()
+        || found.status.as_deref() != Some("revoked")
+        || found.data["access"] != Access::Rule.as_str()
+    {
+        return Ok(None);
+    }
+    let grant = super::parse(found.n, found.id, found.status, &found.data.to_string());
+    Ok(grant.and_then(|g| match (g.who, g.what) {
+        (Who::Project(project), What::Rule(data)) => Some((project, data)),
+        _ => None,
+    }))
+}
+
+/// The removed rule ID once more, unchanged, as a new grant at NOW. False when ID is no removed rule, or the same rule
+/// is active again.
+pub fn restore_rule(tx: &mut Tx<'_>, id: &str, now: f64) -> Result<bool, WriteError> {
+    user_only(tx)?;
+    let Some((project, data)) = revoked_rule(tx.sql(), id)? else {
+        return Ok(false);
+    };
+    let there = rules_of(tx.sql(), project, now)?
+        .iter()
+        .any(|g| matches!(&g.what, What::Rule(other) if *other == data));
+    if there {
+        return Ok(false);
+    }
+    let title = entity::by_id(tx.sql(), id)?
+        .and_then(|e| e.title)
+        .and_then(|t| t.split_once(" may run ").map(|(_, said)| said.to_owned()))
+        .unwrap_or_default();
+    create_rule(tx, project, data, title)?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -85,6 +140,8 @@ mod tests {
                 assert!(new.is_err(), "{actor} {class:?} made a rule");
                 let gone = write(&mut conn, meta(), |tx| revoke_rule(tx, &rule.id));
                 assert!(gone.is_err(), "{actor} {class:?} took a rule back");
+                let back = write(&mut conn, meta(), |tx| restore_rule(tx, &rule.id, 0.0));
+                assert!(back.is_err(), "{actor} {class:?} gave a rule again");
             }
         }
         assert_eq!(rules_of(&conn, a, 0.0).unwrap().len(), 1);

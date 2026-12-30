@@ -52,6 +52,9 @@ pub(crate) struct Choosing {
     pub covers: Vec<String>,
     /// Only this command is chosen; none when there is no narrower rule.
     pub exact: Option<bool>,
+    /// A command that the rules run too, and one that still asks; each empty when there is none.
+    pub also: String,
+    pub still: String,
     /// The words of the places of a change, and the one that is chosen.
     pub places: Vec<String>,
     pub place: usize,
@@ -259,6 +262,11 @@ fn choosing(ui: &mut Ui, open: &Choosing) {
         }
         for line in &open.covers {
             muted(ui, line);
+        }
+        for (what, command) in [("Also runs", &open.also), ("Still asks", &open.still)] {
+            if !command.is_empty() {
+                muted(ui, &format!("{what}: {command}"));
+            }
         }
         if let Some(exact) = open.exact {
             let parts = [

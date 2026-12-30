@@ -295,7 +295,8 @@ impl Session {
                 s.note_start(req.get("toolCall")).await;
                 // again when the answer goes: a rule taken back meanwhile asks
                 if let Some(rules) = s.ruled(&question).await {
-                    lock(&s.state).note_ruled(req.get("toolCall"), &rules);
+                    let named = s.rule_names(&rules).await;
+                    lock(&s.state).note_ruled(req.get("toolCall"), &rules, &named);
                     s.changed();
                     s.allow_after_tree(turn, req.get("toolCall"), resp, pick_allow(&options), pass)
                         .await;

@@ -108,6 +108,10 @@ pub enum BlockBody {
         title: String,
         answer: String,
         by: String,
+        /// The rules of the project that allowed it, in words.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 16))]
+        named: Vec<String>,
     },
     Subagent {
         title: String,

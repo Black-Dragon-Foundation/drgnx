@@ -1164,7 +1164,7 @@ card that waits goes through the same order when the user adds a rule; a card th
   program of the project). A changed file asks. A make file with an `include` gets no rule.
 - A rule for files covers the changes of a file, a folder or the project, with both paths of a move. It never covers
   a file that starts programs, a private file, `.git` or the folders of an agent.
-- A step that a rule allowed says `rules` and holds the ids of the rules. (`fylgja::rules`)
+- A step that a rule allowed says `rule`, holds the ids of the rules and their words (`named`). (`fylgja::rules`)
 
 **The card** (`einherjar/src/rules/card.rs`, `agents/rules/card`). The hub derives what the card says from the question
 that waits, with the reader and the check that answer later: each rule with its words and what can change in plain
@@ -1172,7 +1172,16 @@ words ("any package"), or the places of a change; for a command, what the sandbo
 runs code of the project (the table says so of its program, or a file of the project says what it does); why no rule
 is possible; and an earlier yes that does not answer
 this time (another copy, or a file behind the rule that changed). Only the user reads it. The yes is `agents/rules/add`
-with `writes`, as the card says that an agent with its own copy is in the rule.
+with `writes`, as the card says that an agent with its own copy is in the rule. Each offer also has a command that it
+runs too and one that still asks: the hub makes candidates and keeps only those that the same reader confirms
+(`einherjar/src/rules/list.rs`).
+
+**The list** (`app/src/rules/`, the page `Allowed without a question`). `agents/rules/list` gives each rule in words
+with the same examples, the files behind it that changed, what it can do and what it can be changed to.
+`agents/rules/add` with `replace` puts a new rule in the place of another in one transaction (the hub derives it from
+the old one, so the files behind it must be as at that yes). `agents/rules/restore` gives a removed rule again, only
+unchanged and only while its checkout and the files behind it stand. A program with no subcommand (`git`, `cargo`,
+`go`, `npm`) gets no rule; the answer of `try` then names the kinds that can.
 
 A rule allows a kind of step that the user can read in one line. It is not a text pattern: it has fixed words and
 holes with a type, and there is no `*`.
@@ -1199,7 +1208,7 @@ holes with a type, and there is no `*`.
   and a submodule ask.
 - **The methods** (user only): `agents/rules/propose` and `agents/rules/try` say what a command is to the rules
   (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
-  that a caller sends; `agents/rules/list` and `agents/rules/remove`.
+  that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`.
 
 ## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
 

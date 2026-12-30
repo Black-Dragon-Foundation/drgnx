@@ -167,10 +167,20 @@ fn wire_block(folder: &Folder, entries: &[Entry], k: usize) -> TalkBlock {
                 secs: secs_of(e),
             }
         }
-        Block::Answered { title, answer, by } => BlockBody::Answered {
+        Block::Answered {
+            title,
+            answer,
+            by,
+            named,
+        } => BlockBody::Answered {
             title: cut_text(title, TEXT_MOST).0,
             answer: answer.clone(),
             by: by.clone(),
+            named: named
+                .iter()
+                .take(16)
+                .map(|name| cut_text(name, TEXT_MOST).0)
+                .collect(),
         },
         Block::Subagent { title, blocks, .. } => BlockBody::Subagent {
             title: cut_text(title, TEXT_MOST).0,

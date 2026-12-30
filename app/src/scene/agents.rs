@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use lykill::{KeyCode, KeyEvent, Named};
 use mot::Theme;
 use runstav::methods::agent_rows::{AgentRow, Elsewhere, Rows};
-use runstav::methods::agents::{BackgroundItem, RuleCard};
+use runstav::methods::agents::{BackgroundItem, ProjectRule, RuleCard, RuleReading};
 use serde_json::{Value, json};
 use smidja::{Region, Vis};
 
@@ -308,6 +308,83 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
 }
 
 /// What the hub says the card of the scene SCENE can give.
+type MadeRules = (
+    Vec<ProjectRule>,
+    Option<String>,
+    Option<(String, RuleReading)>,
+);
+
+/// The list of the scene `agents-rules*`: its rules, the open one, and the field with the hub's answer.
+fn rules_made(scene: &str) -> villa::Result<MadeRules> {
+    let bad = |e: serde_json::Error| {
+        villa::Error::internal("The scene's rules are not some.").with_source(e)
+    };
+    let rule = |id: &str, more: Value| {
+        let mut rule = json!({
+            "id": id, "title": "", "exact": false, "path": "/projects/aurora", "at": NOW - 90_000.0,
+            "chips": [], "holes": [], "files": false, "also_runs": [], "still_asks": [], "can": [],
+            "changed": [], "changes": [],
+        });
+        if let (Some(into), Some(from)) = (rule.as_object_mut(), more.as_object()) {
+            into.extend(from.clone());
+        }
+        serde_json::from_value::<ProjectRule>(rule).map_err(bad)
+    };
+    let rules = vec![
+        rule(
+            "r1",
+            json!({"title": "cargo test", "chips": ["cargo test"], "holes": ["any package", "any test"],
+            "also_runs": ["cargo test --lib", "cargo test -p core"],
+            "still_asks": ["cargo test --config \u{2026}", "cargo run"],
+            "can": ["Run code of the project, which agents can change. The sandbox holds it."],
+            "changes": [
+                {"label": "All of these", "files": null, "only_this": false, "covers": [], "current": true},
+                {"label": "Only this command", "files": null, "only_this": true, "covers": [], "current": false},
+            ]}),
+        )?,
+        rule(
+            "r2",
+            json!({"title": "read git", "chips": ["git status", "diff", "log", "show", "blame"], "holes": ["only read"]}),
+        )?,
+        rule(
+            "r3",
+            json!({"title": "make test", "chips": ["make test"], "changed": ["Makefile"]}),
+        )?,
+        rule(
+            "r4",
+            json!({"title": "change files in docs/", "chips": ["docs/"], "holes": ["all files in it"], "files": true}),
+        )?,
+    ];
+    let open = matches!(scene, "rulesopen" | "rulespage").then(|| "r1".to_owned());
+    let reading = |value: Value| serde_json::from_value::<RuleReading>(value).map_err(bad);
+    let part = |words: Value, free: bool, by: Value| json!({"words": words, "free": free, "covered_by": by, "proposal": null, "exact": false, "why": null});
+    let asked = match scene {
+        "ruleswide" => Some((
+            "git".to_owned(),
+            reading(
+                json!({"readable": true, "seen": "", "parts": [part(json!(["git"]), false, Value::Null)],
+                "too_wide": {"program": "git", "why": "It would also allow git push and git reset --hard.",
+                    "kinds": [
+                        {"chips": ["git status", "diff", "log", "show", "blame"], "holes": ["only read"],
+                            "command": "git status"},
+                        {"chips": ["git add"], "holes": ["files of the project"], "command": "git add ."},
+                    ]}}),
+            )?,
+        )),
+        "rulestry" => Some((
+            "cargo test 2>&1 | tail -20".to_owned(),
+            reading(
+                json!({"readable": true, "seen": "", "too_wide": null, "parts": [
+                    part(json!(["cargo", "test"]), false, json!("r1")),
+                    part(json!(["tail", "-20"]), true, Value::Null),
+                ]}),
+            )?,
+        )),
+        _ => None,
+    };
+    Ok((rules, open, asked))
+}
+
 fn rule_card(scene: &str) -> villa::Result<RuleCard> {
     const WHERE: &str = "Where: any folder of /projects/aurora and of its worktrees.";
     let mut card = json!({
@@ -317,7 +394,7 @@ fn rule_card(scene: &str) -> villa::Result<RuleCard> {
             "Can change: any package, any test, any feature, any number.",
             "Flags: -p --workspace --lib --release --features; behind --: --exact --nocapture --test-threads.",
             WHERE,
-        ]}],
+        ], "also_runs": ["cargo test -p core"], "still_asks": ["cargo run"]}],
         "only_this": ["Only these words: cargo test -p norn grants.", WHERE],
         "places": [], "place": 0,
         "sandbox": "The sandbox holds it: no open internet, and your files are read only.",
@@ -435,7 +512,8 @@ pub(super) fn draw(
     app.intent(WINDOW, |d, w| {
         d.side(w, Region::Left, Vis::Hide, smidja::Origin::User)?;
         // in a narrow window this opens the drawer, and the strip is the dock that nobody opened
-        if scene == "strip" {
+        // the page of the rules alone: its picture of a narrow window has no drawer over it
+        if matches!(scene, "strip" | "rulespage") {
             return Ok(());
         }
         d.side(w, Region::Right, Vis::Show, smidja::Origin::User)?;
@@ -474,6 +552,12 @@ pub(super) fn draw(
         "strip" | "quiet" | "empty" | "away" => {}
         "askkeys" | "commandhint" | "commandkeys" => {
             app.agents_command(WINDOW, "agent.next-needs-you", None)?;
+        }
+        "rules" | "rulesopen" | "rulespage" | "ruleswide" | "rulestry" => {
+            app.agents_command(WINDOW, "agent.rules", None)?;
+            show(b, app, theme)?;
+            let (rules, open, asked) = rules_made(scene)?;
+            app.hold_made_rules(WINDOW, rules, open, asked);
         }
         "againcard" | "again" | "againp" | "againf" | "againoff" | "againcopy" | "againthin" => {
             app.agents_command(WINDOW, "agent.next-needs-you", None)?;

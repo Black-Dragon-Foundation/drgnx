@@ -368,7 +368,16 @@ fn looks(held: &Held, within: Option<&Within>, name: &str, works: bool) -> Vec<(
             return out;
         }
         BlockBody::Finding { .. } => return parted(&held.parts, false),
-        BlockBody::Answered { title, answer, by } => {
+        BlockBody::Answered { by, named, .. } if by == "rule" => {
+            let words = match named.as_slice() {
+                [] => "Allowed by your rule.".to_owned(),
+                names => format!("Allowed by your rule {}.", names.join(" and ")),
+            };
+            Look::Ruled(words)
+        }
+        BlockBody::Answered {
+            title, answer, by, ..
+        } => {
             let denied = answer == "denied";
             let who = if by == "rules" { "The rules" } else { "You" };
             let did = if denied { "denied" } else { "allowed" };

@@ -493,6 +493,7 @@ mod tests {
                 // the user's rules of a project: a grant in work.db
                 "agents/rules/add",
                 "agents/rules/remove",
+                "agents/rules/restore",
                 // a past session resumed: a session starts
                 "agents/history/resume",
                 // a hook session joined to its agent's session: the runtime store gets a row

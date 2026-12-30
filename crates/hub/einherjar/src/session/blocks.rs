@@ -108,6 +108,8 @@ pub enum Block {
         title: String,
         answer: String,
         by: String,
+        /// The rules of the project that allowed it, in words.
+        named: Vec<String>,
     },
     /// The user went back to an earlier step here (seconds since the epoch).
     Cut {
@@ -294,14 +296,24 @@ impl Folder {
                 self.open = false;
                 None
             }
-            EntryType::Answered => Some(self.push(
-                i,
-                Block::Answered {
-                    title: str_of(e, "title").unwrap_or("").to_owned(),
-                    answer: str_of(e, "answer").unwrap_or("").to_owned(),
-                    by: str_of(e, "by").unwrap_or("").to_owned(),
-                },
-            )),
+            EntryType::Answered => Some(
+                self.push(
+                    i,
+                    Block::Answered {
+                        title: str_of(e, "title").unwrap_or("").to_owned(),
+                        answer: str_of(e, "answer").unwrap_or("").to_owned(),
+                        by: str_of(e, "by").unwrap_or("").to_owned(),
+                        named: e
+                            .rest
+                            .get("named")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|name| name.as_str().map(str::to_owned))
+                            .collect(),
+                    },
+                ),
+            ),
             EntryType::Cut => Some(self.push(
                 i,
                 Block::Cut {

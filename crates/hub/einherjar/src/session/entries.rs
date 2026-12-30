@@ -567,15 +567,16 @@ impl State {
 
     /// A grant of this chat allowed the request for TOOL: the line under its step says so.
     pub(super) fn note_granted(&mut self, tool: Option<&Value>) {
-        self.note_allowed(tool, "chat", &[]);
+        self.note_allowed(tool, "chat", &[], &[]);
     }
 
     /// The rules RULES of the project allowed the request for TOOL: the line under its step names them.
-    pub(super) fn note_ruled(&mut self, tool: Option<&Value>, rules: &[String]) {
-        self.note_allowed(tool, "rules", rules);
+    pub(super) fn note_ruled(&mut self, tool: Option<&Value>, rules: &[String], named: &[String]) {
+        // "rule": a rule of the project; "rules" is the hub's own answer of its permission rows
+        self.note_allowed(tool, "rule", rules, named);
     }
 
-    fn note_allowed(&mut self, tool: Option<&Value>, by: &str, rules: &[String]) {
+    fn note_allowed(&mut self, tool: Option<&Value>, by: &str, rules: &[String], named: &[String]) {
         let mut rest = Map::new();
         let title = tool.and_then(|t| t.get("title")).and_then(Value::as_str);
         rest.insert("title".into(), json!(title.unwrap_or_default()));
@@ -583,6 +584,9 @@ impl State {
         rest.insert("by".into(), json!(by));
         if !rules.is_empty() {
             rest.insert("rules".into(), json!(rules));
+        }
+        if !named.is_empty() {
+            rest.insert("named".into(), json!(named));
         }
         if let Some(places) = tool.and_then(|t| t.get("locations")) {
             rest.insert("locations".into(), places.clone());

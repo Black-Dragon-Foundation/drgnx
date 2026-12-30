@@ -115,6 +115,7 @@ impl App {
             "agent.next-needs-you" => return self.next_needs(os),
             "agent.show-project" => return self.show_other(os),
             "agent.connect" => self.say_connect(),
+            "agent.rules" => self.open_rules(os)?,
             "agent.start-hub" => {
                 let link = self.link.as_ref();
                 let link = link.ok_or_else(|| invalid("The editor has no hub link."))?;
@@ -1340,6 +1341,13 @@ agent_command!(
     "Only this command",
     "The rule of the project covers only this command.",
     KeyOnly
+);
+agent_command!(
+    "agent.rules",
+    "Allowed without a question",
+    "Show what agents of this project may do without a question, try a command, and change the list.",
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 3, 4).short("Allowed without a question\u{2026}")
 );
 agent_command!(
     "agent.rule-place-0",

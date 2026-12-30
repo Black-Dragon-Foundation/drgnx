@@ -47,6 +47,8 @@ pub enum NoRule {
     Untrusted,
     /// A file that says what it does cannot be followed.
     Behind,
+    /// A program that takes subcommands, with no subcommand: a rule for it would allow what always asks.
+    Wide,
 }
 
 /// A part of a command that may have a rule.
@@ -80,6 +82,11 @@ pub fn judge(
     let words = part.texts();
     if part_asks(&words) {
         return Err(NoRule::AlwaysAsks);
+    }
+    if let [one] = words.as_slice()
+        && table::WITH_SUBCOMMANDS.contains(&one.as_str())
+    {
+        return Err(NoRule::Wide);
     }
     let glob = |word: &str| part.words.iter().any(|w| w.glob && w.text == word);
     let call = match table::look(&words) {
@@ -271,6 +278,56 @@ impl Rule {
             warns.push("It can also show text of private files that git does not ignore.");
         }
         warns
+    }
+
+    /// The words of the command that the rule is for; none for a rule of files.
+    pub fn words(&self) -> Option<&[String]> {
+        match self {
+            Rule::Exact { words } | Rule::File { words, .. } => Some(words),
+            Rule::Plain { forms } => forms.first().map(|f| f.words.as_slice()),
+            Rule::Files { .. } => None,
+        }
+    }
+
+    /// The rule as the list shows it: its fixed words, and in words what can change.
+    pub fn shape(&self) -> (Vec<String>, Vec<&'static str>) {
+        match self {
+            Rule::Exact { .. } => (vec![self.title()], Vec::new()),
+            Rule::File { .. } => (vec![self.title()], vec!["any file of the project"]),
+            Rule::Plain { forms } => match forms.as_slice() {
+                [one] => (vec![one.words.join(" ")], can_change(one)),
+                _ => (
+                    forms
+                        .iter()
+                        .enumerate()
+                        .map(|(i, f)| match i {
+                            0 => f.words.join(" "),
+                            _ => f.words.get(1..).unwrap_or_default().join(" "),
+                        })
+                        .collect(),
+                    vec!["only read"],
+                ),
+            },
+            Rule::Files { at, folder } => match (at.as_str(), folder) {
+                ("", _) => (vec!["all files".into()], Vec::new()),
+                (at, true) => (vec![format!("{at}/")], vec!["all files in it"]),
+                (at, false) => (vec![at.to_owned()], Vec::new()),
+            },
+        }
+    }
+
+    /// The rule in one sentence, with what can change.
+    pub fn named(&self) -> String {
+        let holes = match self {
+            Rule::Plain { .. } => self.shape().1,
+            Rule::Exact { .. } | Rule::File { .. } | Rule::Files { .. } => Vec::new(),
+        };
+        let mut named = self.title();
+        for hole in holes {
+            named.push_str(", ");
+            named.push_str(hole);
+        }
+        named
     }
 
     /// The rule in one line.

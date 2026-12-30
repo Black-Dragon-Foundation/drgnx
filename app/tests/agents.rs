@@ -342,7 +342,8 @@ fn asks_with_again(id: &str) -> Value {
 fn rule_card(before: Option<&str>) -> Value {
     json!({
         "project": "aurora", "folder": "/srv/aurora", "command": "cargo test -p norn",
-        "rules": [{"title": "cargo test", "covers": ["Can change: any test."]}], "runs": true,
+        "rules": [{"title": "cargo test", "covers": ["Can change: any test."],
+            "also_runs": ["cargo test -p core"], "still_asks": ["cargo run"]}], "runs": true,
         "only_this": ["Only these words: cargo test -p norn."], "places": [], "place": 0,
         "sandbox": "The sandbox holds it: no open internet, and your files are read only.",
         "notes": [], "before": before, "seen": "s1",
@@ -510,7 +511,8 @@ fn the_open_card_stays_inside_the_panel(b) {
         let mut card = rule_card(None);
         card["rules"] = json!([{"title": format!("python3 {long}/run.py"), "covers": [
             format!("Where: any folder of /srv/{long} and of its worktrees."),
-            "Flags it can have: -p --workspace --lib --bins --tests --test --doc --all-targets."]}]);
+            "Flags it can have: -p --workspace --lib --bins --tests --test --doc --all-targets."],
+            "also_runs": [format!("python3 {long}/run.py --check")], "still_asks": ["git push"]}]);
         let mut t = Bench::start(b, size, &[]);
         t.stub.answer("agents/rules/card", card);
         t.becomes(&[asks_with_again("a")]);

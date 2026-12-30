@@ -324,6 +324,12 @@ impl App {
         self.ask_agents();
     }
 
+    /// The folder of the project whose agents the panel shows.
+    pub(crate) fn agents_folder(&self) -> Option<String> {
+        let feed = self.team.feed.as_ref()?;
+        Some(feed.root().display().to_string())
+    }
+
     /// ROWS are the agents of the project at ROOT at the time NOW, and the hub is AWAY or not: a picture's own
     /// (`drgnx scene`), with no hub.
     pub(crate) fn hold_made_agents(&mut self, root: PathBuf, rows: Rows, now: f64, away: bool) {
@@ -437,8 +443,17 @@ impl App {
                 undo,
                 result,
             } => {
-                if let Err(e) = result.as_ref() {
-                    self.agents_refused(*os, id, undo, e);
+                match result.as_ref() {
+                    Err(e) => self.agents_refused(*os, id, undo, e),
+                    // a new rule of the project is named, with a button that takes it back
+                    Ok(value) if *id == "agent.again-yes" => {
+                        if let Ok(list) = serde_json::from_value::<runstav::methods::agents::RuleList>(
+                            value.clone(),
+                        ) {
+                            self.rules_added(&list);
+                        }
+                    }
+                    Ok(_) => {}
                 }
                 self.sync_agents().redraws()
             }

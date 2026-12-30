@@ -470,7 +470,7 @@ pub enum Looked {
 }
 
 /// The programs of the table whose first word after the name is a subcommand.
-const WITH_SUBCOMMANDS: [&str; 4] = ["cargo", "git", "go", "npm"];
+pub(super) const WITH_SUBCOMMANDS: [&str; 4] = ["cargo", "git", "go", "npm"];
 
 /// ARGS (the program first) against the table.
 pub fn look(args: &[String]) -> Looked {

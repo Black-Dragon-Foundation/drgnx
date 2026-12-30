@@ -3,10 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use fylgja::rules::{Place, Reach, Rule};
+use fylgja::rules::{Behind, Place, Reach, Rule, Stored};
 use runstav::methods::agents::{RuleCard, RuleOffer, RulePlace};
 
-use super::{Bound, Kept, Listed, Reading, judge_command};
+use super::{Bound, Kept, Listed, Reading, judge_command, list};
 
 /// The second sentence of the project row: the rule is for each agent of the project.
 const ALSO_WRITES: &str = "An agent with its own copy of the project can also change files there.";
@@ -53,19 +53,41 @@ fn base(bound: &Bound) -> RuleCard {
     }
 }
 
-fn wheres(bound: &Bound) -> String {
+pub(super) fn wheres(bound: &Bound) -> String {
     format!(
         "Where: any folder of {} and of its worktrees.",
         bound.checkout.path.display()
     )
 }
 
-fn offer(rule: &Rule, bound: &Bound) -> RuleOffer {
+/// The offer of RULE with what it runs too and what still asks, each as the reader that decides says it.
+fn offer(
+    b: &saman::Blocking,
+    bound: &Bound,
+    (rule, files): (&Rule, &[Behind]),
+    as_session: (bool, Reach),
+    listed: &Listed,
+) -> RuleOffer {
     let mut covers = rule.says();
     covers.push(wheres(bound));
+    let kept = Kept {
+        id: "offer".into(),
+        stored: Stored {
+            rule: rule.clone(),
+            reach: as_session.1,
+            behind: files.to_vec(),
+            checkout: bound.checkout.clone(),
+            at: 0.0,
+        },
+    };
+    let (mut also_runs, mut still_asks) = list::examples(b, bound, &kept, as_session, listed);
+    also_runs.truncate(1);
+    still_asks.truncate(1);
     RuleOffer {
         title: rule.title(),
         covers,
+        also_runs,
+        still_asks,
     }
 }
 
@@ -94,6 +116,7 @@ pub fn of_command(
         return card;
     }
     let mut proposed: Vec<&Rule> = Vec::new();
+    let mut files: Vec<&[Behind]> = Vec::new();
     let mut exact: Vec<String> = Vec::new();
     let mut behind: Vec<&str> = Vec::new();
     let mut wider = false;
@@ -103,6 +126,7 @@ pub fn of_command(
         };
         if !proposed.contains(&rule) {
             proposed.push(rule);
+            files.push(&part.behind);
         }
         wider |= !matches!(rule, Rule::Exact { .. });
         exact.extend(
@@ -121,7 +145,11 @@ pub fn of_command(
         card.off = Some("There is no part of it that a rule can add to.".into());
         return card;
     }
-    card.rules = proposed.iter().map(|rule| offer(rule, bound)).collect();
+    card.rules = proposed
+        .iter()
+        .zip(&files)
+        .map(|(rule, files)| offer(b, bound, (rule, files), as_session, listed))
+        .collect();
     if wider {
         exact.push(wheres(bound));
         card.only_this = exact;
@@ -245,7 +273,7 @@ fn common_folder(files: &[PathBuf]) -> PathBuf {
 }
 
 /// The place AT, a folder with all in it or a file, with the words of its button.
-fn place_of(bound: &Bound, at: &Path, folder: bool, label: &str) -> RulePlace {
+pub(super) fn place_of(bound: &Bound, at: &Path, folder: bool, label: &str) -> RulePlace {
     let path = at.to_string_lossy().into_owned();
     let rule = Rule::Files {
         at: path.clone(),

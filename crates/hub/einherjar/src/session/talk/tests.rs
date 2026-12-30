@@ -84,7 +84,8 @@ fn an_answered_question_leaves_a_line() {
         BlockBody::Answered {
             title: "Run make".into(),
             answer: "denied".into(),
-            by: "you".into()
+            by: "you".into(),
+            named: Vec::new()
         }
     );
 }

@@ -120,6 +120,8 @@ pub(super) enum Look {
         /// The agent says that nobody is signed in: a link shows how.
         sign_in: bool,
     },
+    /// A rule of the project allowed the step above; a link shows the list.
+    Ruled(String),
     /// Lines of code, each in its runs: a comparison, or what a program said.
     Code(Arc<Vec<Runs>>),
     /// There is more of the block; a click reads it.
@@ -838,6 +840,22 @@ fn draw(ui: &mut Ui, look: &Look, it: AnyObj) {
                 .wrap()
                 .selectable(0);
         }
+        Look::Ruled(words) => {
+            let words = words.clone();
+            ui.column(move |ui| {
+                ui.label(&words)
+                    .style(Style::Small)
+                    .width(Size::Fill(1.0))
+                    .wrap();
+                ui.label("Show the rule")
+                    .style(Style::LinkSmall)
+                    .press("agent.rules", Some(it));
+            })
+            .pad(Pad::all(size::S2))
+            .width(Size::Fill(1.0))
+            .fill(T::Control)
+            .round(T::RBtn);
+        }
         Look::Code(lines) => code(ui, lines),
         Look::More(words) => {
             ui.row(move |ui| {
@@ -941,7 +959,7 @@ pub(super) fn texts(look: &Look) -> Vec<String> {
             Part::Code(lines) => lines.clone(),
             Part::Rule => Vec::new(),
         },
-        Look::Notice { words, .. } => vec![words.clone()],
+        Look::Notice { words, .. } | Look::Ruled(words) => vec![words.clone()],
         Look::Code(lines) => lines.iter().map(whole).collect(),
         Look::Blank
         | Look::Step(_)

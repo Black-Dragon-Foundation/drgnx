@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use runstav::methods::agent_rows::{AgentRow, RowRequest};
-use runstav::methods::agents::RuleCard;
+use runstav::methods::agents::{RuleCard, RuleOffer};
 use serde_json::json;
 
 use super::{AskKey, Got, Told, Undo, ask};
@@ -87,6 +87,8 @@ impl Asked {
             whom: String::new(),
             rules: Vec::new(),
             covers: Vec::new(),
+            also: String::new(),
+            still: String::new(),
             exact: None,
             places: Vec::new(),
             place: 0,
@@ -119,6 +121,15 @@ impl Asked {
                 Some(true) => card.only_this.clone(),
                 _ => card.rules.iter().flat_map(|r| r.covers.clone()).collect(),
             };
+            // the examples are of the wide rules, not of these words alone
+            if choosing.exact != Some(true) {
+                let first = |of: fn(&RuleOffer) -> &Vec<String>| {
+                    let found = card.rules.iter().find_map(|r| of(r).first());
+                    found.cloned().unwrap_or_default()
+                };
+                choosing.also = first(|r| &r.also_runs);
+                choosing.still = first(|r| &r.still_asks);
+            }
         } else {
             choosing.places = card.places.iter().map(|p| p.label.clone()).collect();
             choosing.place = open.place;

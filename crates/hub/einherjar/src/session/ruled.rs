@@ -195,6 +195,28 @@ impl Session {
         })
     }
 
+    /// The rules IDS of the project in words, as the line under the step says them.
+    pub(super) async fn rule_names(&self, ids: &[String]) -> Vec<String> {
+        let ids = ids.to_vec();
+        let found = self
+            .writer
+            .db
+            .read(move |c| {
+                let mut data = Vec::new();
+                for id in &ids {
+                    data.extend(norn::grants::rule_of(c, id)?);
+                }
+                Ok(data)
+            })
+            .await
+            .unwrap_or_default();
+        found
+            .iter()
+            .filter_map(fylgja::rules::Stored::parse)
+            .map(|stored| stored.rule.named())
+            .collect()
+    }
+
     fn say_unreadable(&self) {
         {
             let mut st = lock(&self.state);

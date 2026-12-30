@@ -162,6 +162,13 @@ fn blocks(scene: &str, name: &str) -> Vec<Value> {
         ("talk" | "talkaway" | "talkmenu" | "talkthin" | "tab" | "inside" | "marked", "Codex") => {
             retry()
         }
+        ("talkruled", "Codex") => vec![
+            you(1, "Run the tests of the two crates."),
+            text(2, "I run the tests of the two crates."),
+            step(3, "cargo test -p norn", "execute", 41, "completed"),
+            json!({ "id": 4, "kind": "answered", "title": "cargo test -p norn", "answer": "allowed once",
+                "by": "rule", "named": ["cargo test, any package, any test"] }),
+        ],
         ("turns" | "stepmenu" | "tell" | "told", "Claude") => {
             let mut all = turn();
             if scene == "turns" {
@@ -259,7 +266,7 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
         "queue": [{ "item": 1, "text": "Also add a line to the changelog" }],
     });
     let one = match scene {
-        "talk" | "talkthin" | "tab" => agent("Codex", 3, next),
+        "talk" | "talkthin" | "tab" | "talkruled" => agent("Codex", 3, next),
         "newer" | "early" | "talkaway" | "talkmenu" | "inside" | "marked" => {
             works("Codex", 3, "Editing src/gateway.rs")
         }

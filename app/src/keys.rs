@@ -395,7 +395,8 @@ impl App {
         let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
         let writes = view.is_some_and(|v| self.is_field(v));
         let keys = self.review_keys(os);
-        let page = clipboard || forget || history || keys != crate::review::Keys::No;
+        let rules = self.rules_at(os).is_some();
+        let page = clipboard || forget || history || rules || keys != crate::review::Keys::No;
         KeyContext::new()
             .with_flag(
                 "fileView",
@@ -523,6 +524,9 @@ impl App {
             return did;
         }
         if !listed && let Some(did) = self.forget_key(b, os, ev) {
+            return did;
+        }
+        if !listed && let Some(did) = self.rules_key(b, os, ev) {
             return did;
         }
         if !listed && let Some(did) = self.past_key(b, os, ev) {
@@ -788,6 +792,7 @@ impl App {
                 Ok(self.forget_step(b, os, id == "forget.previous"))
             }
             i if i.starts_with("forget.") => self.forget_act(os, i, None),
+            i if i.starts_with("rules.") => self.rules_act(os, i, None),
             i if i.starts_with("history.") => self.history_command(b, os, i),
             "agent.undo" => self.undo_command(os, &args),
             i if i.starts_with("agent.") => self.agents_command(os, i, None),

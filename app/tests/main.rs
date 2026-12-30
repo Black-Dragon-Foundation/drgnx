@@ -57,6 +57,7 @@ mod raster;
 mod render;
 mod restore;
 mod review;
+mod rules;
 mod scene;
 mod settings;
 mod single;

@@ -300,6 +300,8 @@ pub struct App {
     pub(crate) copies: crate::clipboard::copies::Copies,
     /// The pages that delete a text (`app::forget`).
     pub(crate) forgets: crate::forget::Forgets,
+    /// The pages of the rules of a project (`app::rules`).
+    pub(crate) rules: crate::rules::Rules,
     pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
@@ -615,6 +617,7 @@ impl App {
             clip: Default::default(),
             copies: Default::default(),
             forgets: Default::default(),
+            rules: Default::default(),
             reviews: Default::default(),
             past: Default::default(),
             team: Default::default(),
@@ -1053,6 +1056,7 @@ impl App {
                 Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
+                Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these
@@ -1265,6 +1269,7 @@ impl App {
         self.end_composition(id);
         self.close_clipboards(id);
         self.close_forgets(id);
+        self.close_rules(id);
         self.close_reviews(id);
         self.close_pasts(id);
         self.unbind_agents(id);

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fylgja::rules::{
-    Behind, Checkout, NoRule, Place, Reach, Rule, Stored, checkout, judge, read, top_of,
+    Behind, Checkout, NoRule, Part as Command, Place, Reach, Rule, Stored, Word, checkout, judge,
+    read, top_of,
 };
 use norn::store::CoordDb;
 use runstav::wire::Error;
@@ -17,6 +18,7 @@ use crate::dispatch::Caller;
 
 pub mod behind;
 pub mod card;
+pub mod list;
 #[cfg(test)]
 mod tests;
 
@@ -42,6 +44,7 @@ pub fn why(why: NoRule) -> &'static str {
         NoRule::Path => "a path leaves the checkout or names a private file",
         NoRule::Untrusted => "git in a folder that you did not trust",
         NoRule::Behind => "a file that says what it does cannot be followed",
+        NoRule::Wide => "the program alone is too wide for a rule",
     }
 }
 
@@ -319,7 +322,7 @@ pub async fn add(
     (only_this, seen): (bool, Option<String>),
     as_session: (bool, Reach),
     listed: Listed,
-) -> Result<(), Error> {
+) -> Result<Vec<String>, Error> {
     let reading = reading(&writer.db, bound, command, as_session, listed).await?;
     if seen.is_some_and(|seen| seen != reading.seen()) {
         return Err(invalid(
@@ -348,7 +351,169 @@ pub async fn add(
             "there is nothing to allow: each part runs already or always asks",
         ));
     }
-    keep(writer, caller, bound, as_session.1, rules).await
+    keep(writer, caller, bound, as_session.1, rules, None).await
+}
+
+/// The folder of the checkout in which the files behind the command of STORED are as at the yes, and the files that are
+/// not (empty: it stands as the user saw it). A rule with nothing behind it stands at the top.
+pub fn standing(b: &saman::Blocking, bound: &Bound, stored: &Stored) -> (PathBuf, Vec<String>) {
+    let top = bound.top.clone();
+    let Some(words) = stored.rule.words().filter(|_| !stored.behind.is_empty()) else {
+        return (top, Vec::new());
+    };
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for file in &stored.behind {
+        let named = file.path.split('#').next().unwrap_or_default();
+        let path = top.join(named);
+        for folder in path.ancestors().skip(1).take_while(|a| a.starts_with(&top)) {
+            if !folders.iter().any(|seen| seen == folder) {
+                folders.push(folder.to_path_buf());
+            }
+        }
+    }
+    let mut best: Option<(PathBuf, Vec<String>)> = None;
+    for folder in folders {
+        let Some(now) = behind::behind(b, &top, &folder, words) else {
+            continue;
+        };
+        let changed = behind::changed(&stored.behind, &now);
+        if best
+            .as_ref()
+            .is_none_or(|(_, was)| changed.len() < was.len())
+        {
+            best = Some((folder, changed));
+        }
+    }
+    best.unwrap_or_else(|| {
+        (
+            top,
+            stored.behind.iter().map(|file| file.path.clone()).collect(),
+        )
+    })
+}
+
+/// The rule that a question about WORDS, run in FOLDER, would propose.
+fn proposed(
+    b: &saman::Blocking,
+    bound: &Bound,
+    folder: &Path,
+    words: &[String],
+    git_ok: bool,
+    listed: &Listed,
+) -> Result<Rule, NoRule> {
+    let refusal = |path: &Path| listed(b, path);
+    let place = Place {
+        root: &bound.top,
+        folder,
+        listed: &refusal,
+    };
+    let part = Command {
+        words: words
+            .iter()
+            .map(|text| Word {
+                text: text.clone(),
+                glob: false,
+            })
+            .collect(),
+        after_pipe: false,
+    };
+    let judged = judge(b, &place, &part, git_ok)?;
+    Ok(Rule::propose(b, &place, &judged, &[], &[]))
+}
+
+/// The active rule ID of BOUND's checkout.
+async fn one(db: &CoordDb, bound: &Bound, id: &str) -> Result<Kept, Error> {
+    kept(db, bound)
+        .await?
+        .into_iter()
+        .find(|kept| kept.id == id)
+        .ok_or_else(|| invalid("replace", "no rule of this checkout with this id"))
+}
+
+/// The user's choice of another width for the command rule ID: a new rule takes its place, or with ONLY_THIS the words
+/// of the command alone. The hub derives it from the old one, so the files behind it must be as at that yes.
+pub async fn change(
+    writer: &Writer,
+    caller: &Caller,
+    bound: &Bound,
+    id: String,
+    only_this: bool,
+    git_ok: bool,
+    listed: Listed,
+) -> Result<Vec<String>, Error> {
+    let old = one(&writer.db, bound, &id).await?;
+    let at = bound.clone();
+    let stored = old.stored.clone();
+    let rule = blocking(move |b| {
+        let Some(words) = stored.rule.words() else {
+            return Err("give the files of a rule of changes".to_owned());
+        };
+        let (folder, changed) = standing(b, &at, &stored);
+        if !changed.is_empty() {
+            return Err(format!(
+                "{} changed since your yes: the next run asks",
+                changed.join(" and ")
+            ));
+        }
+        match only_this {
+            true => Ok(Rule::Exact {
+                words: words.to_vec(),
+            }),
+            false => proposed(b, &at, &folder, words, git_ok, &listed)
+                .map_err(|e| format!("no rule now: {}", why(e))),
+        }
+    })
+    .await?
+    .map_err(|e| invalid("replace", &e))?;
+    let rules = vec![(rule, old.stored.behind)];
+    keep(writer, caller, bound, old.stored.reach, rules, Some(id)).await
+}
+
+/// The removed rule ID once more: only the same rule, and only while its checkout and the files behind it are as at the
+/// user's yes. False when ID is no removed rule.
+pub async fn restore(writer: &Writer, caller: &Caller, id: String) -> Result<bool, Error> {
+    let named = id.clone();
+    let found = writer
+        .db
+        .read(move |c| Ok(norn::grants::revoked_rule(c, &named)?))
+        .await
+        .map_err(|e| internal(format!("the removed rule: {e}")))?;
+    let Some((project, stored)) =
+        found.and_then(|(project, data)| Some((project, Stored::parse(&data)?)))
+    else {
+        return Ok(false);
+    };
+    let gone = || {
+        invalid(
+            "id",
+            "the checkout of this rule changed: it does not come back",
+        )
+    };
+    let at = bound(&writer.db, &stored.checkout.path)
+        .await?
+        .filter(|at| at.project == project && at.checkout == stored.checkout)
+        .ok_or_else(gone)?;
+    let changed = blocking(move |b| standing(b, &at, &stored).1).await?;
+    if !changed.is_empty() {
+        return Err(invalid(
+            "id",
+            format!(
+                "{} changed since your yes: the rule does not come back",
+                changed.join(" and ")
+            ),
+        ));
+    }
+    let now = crate::wake::now();
+    writer
+        .write(caller, "agents/rules/restore", move |tx| {
+            Ok(norn::grants::restore_rule(tx, &id, now)?)
+        })
+        .await
+        .map_err(|e| {
+            internal(format!(
+                "Not restored: drgnx could not write the change: {e}"
+            ))
+        })
 }
 
 /// The user's yes to changes of PATH in BOUND: a file, a folder with all in it, or with an empty PATH the whole
@@ -360,7 +525,18 @@ pub async fn add_files(
     path: String,
     reach: Reach,
     listed: Listed,
-) -> Result<(), Error> {
+    replace: Option<String>,
+) -> Result<Vec<String>, Error> {
+    let reach = match &replace {
+        Some(id) => {
+            let old = one(&writer.db, bound, id).await?;
+            if !matches!(old.stored.rule, Rule::Files { .. }) {
+                return Err(invalid("replace", "the old rule is not one of changes"));
+            }
+            old.stored.reach
+        }
+        None => reach,
+    };
     let (top, wanted) = (bound.top.clone(), path);
     let rule = blocking(move |b| {
         if wanted.is_empty() {
@@ -389,17 +565,27 @@ pub async fn add_files(
             "no rule for this path: it leaves the project, is private, or starts programs",
         ));
     };
-    keep(writer, caller, bound, reach, vec![(rule, Vec::new())]).await
+    keep(
+        writer,
+        caller,
+        bound,
+        reach,
+        vec![(rule, Vec::new())],
+        replace,
+    )
+    .await
 }
 
-/// RULES written as grants of BOUND's project, through the user's one writer.
+/// RULES written as grants of BOUND's project, through the user's one writer: their ids. With REPLACE the old rule goes
+/// in the same transaction, and both stay as they were when it cannot.
 async fn keep(
     writer: &Writer,
     caller: &Caller,
     bound: &Bound,
     reach: Reach,
     rules: Vec<(Rule, Vec<Behind>)>,
-) -> Result<(), Error> {
+    replace: Option<String>,
+) -> Result<Vec<String>, Error> {
     let (project, at) = (bound.project, crate::wake::now());
     let mut stored = Vec::new();
     for (rule, behind) in rules {
@@ -416,13 +602,20 @@ async fn keep(
     }
     writer
         .write(caller, "agents/rules/add", move |tx| {
-            for (data, title) in stored {
-                norn::grants::create_rule(tx, project, data, title)?;
+            if let Some(old) = &replace
+                && !norn::grants::revoke_rule(tx, old)?
+            {
+                return Ok(None);
             }
-            Ok(())
+            let mut ids = Vec::new();
+            for (data, title) in stored {
+                ids.push(norn::grants::create_rule(tx, project, data, title)?.id);
+            }
+            Ok(Some(ids))
         })
         .await
-        .map_err(|e| internal(format!("Not stored: drgnx could not write the rule: {e}")))
+        .map_err(|e| internal(format!("Not stored: drgnx could not write the rule: {e}")))?
+        .ok_or_else(|| invalid("replace", "that rule is not there any more"))
 }
 
 /// Take the rule ID back; false when there is no active rule of this id.

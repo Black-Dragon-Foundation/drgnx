@@ -4,11 +4,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use einherjar::rules::{Bound, Kept, Listed, Reading};
+use einherjar::rules::{Bound, Listed, Reading};
 use fylgja::rules::{Reach, Rule};
 use runstav::methods::agents::{
-    ById, ProjectRule, RuleAdd, RuleAsk, RuleCard, RuleCommand, RuleFolder, RuleList, RulePart,
-    RuleReading, TrustFolder, TrustedFolders,
+    ById, RuleAdd, RuleAsk, RuleCard, RuleCommand, RuleFolder, RuleList, RulePart, RuleReading,
+    RuleWide, TrustFolder, TrustedFolders,
 };
 use runstav::wire::Error;
 use stofn::errors::{internal, invalid_at as invalid};
@@ -31,12 +31,13 @@ fn trust_files() -> Result<(PathBuf, String), Error> {
     ))
 }
 
-fn said(reading: Reading) -> RuleReading {
+fn said(reading: Reading, too_wide: Option<RuleWide>) -> RuleReading {
     let readable = reading.readable && reading.parts.len() <= MOST;
     let seen = reading.seen();
     RuleReading {
         readable,
         seen,
+        too_wide,
         parts: reading
             .parts
             .into_iter()
@@ -48,23 +49,6 @@ fn said(reading: Reading) -> RuleReading {
                 exact: matches!(part.proposal, Some(Rule::Exact { .. })),
                 proposal: part.proposal.map(|rule| rule.title()),
                 why: part.why.map(|w| einherjar::rules::why(w).to_owned()),
-            })
-            .collect(),
-    }
-}
-
-fn listed_rules(mut rules: Vec<Kept>) -> RuleList {
-    rules.sort_by(|a, b| a.stored.at.total_cmp(&b.stored.at).then(a.id.cmp(&b.id)));
-    RuleList {
-        rules: rules
-            .into_iter()
-            .take(MOST)
-            .map(|kept| ProjectRule {
-                id: kept.id,
-                title: kept.stored.rule.title(),
-                exact: matches!(kept.stored.rule, Rule::Exact { .. }),
-                path: kept.stored.checkout.path.display().to_string(),
-                at: kept.stored.at,
             })
             .collect(),
     }
@@ -130,9 +114,37 @@ impl Front {
         let bound = self.rules_bound(p.folder.as_str()).await?;
         let (git_ok, listed) = self.rules_facts(&bound).await?;
         let as_session = (git_ok, Reach::Reads);
-        einherjar::rules::reading(&self.writer.db, &bound, p.command.0, as_session, listed)
-            .await
-            .map(said)
+        let command = p.command.0;
+        let reading =
+            einherjar::rules::reading(&self.writer.db, &bound, command, as_session, listed.clone())
+                .await?;
+        let (reading, too_wide) = crate::clock::blocking(move |b| {
+            let wide = einherjar::rules::list::too_wide(b, &bound, &reading, as_session, &listed);
+            (reading, wide)
+        })
+        .await
+        .map_err(settings_internal)?;
+        Ok(said(reading, too_wide))
+    }
+
+    /// The rules of BOUND's checkout as the list shows them; ADDED are the ids of the call's new rules.
+    async fn rules_shown(&self, bound: Bound, added: Vec<String>) -> Result<RuleList, Error> {
+        let (git_ok, listed) = self.rules_facts(&bound).await?;
+        let kept = einherjar::rules::kept(&self.writer.db, &bound).await?;
+        let mut list = crate::clock::blocking(move |b| {
+            einherjar::rules::list::listed(b, &bound, kept, (git_ok, Reach::Reads), &listed)
+        })
+        .await
+        .map_err(settings_internal)?;
+        list.added = added;
+        Ok(list)
+    }
+
+    /// The questions that wait go through the whole order again.
+    async fn rules_changed(&self) {
+        for session in einherjar::host::Host::agent_hub(self).live_sessions() {
+            session.answer_held_by_rules().await;
+        }
     }
 
     /// `agents/rules/card`.
@@ -152,8 +164,9 @@ impl Front {
         } else {
             Reach::Reads
         };
-        match (p.command, p.files) {
-            (Some(command), None) => {
+        let replace = p.replace.map(|id| id.as_str().to_owned());
+        let added = match (p.command, p.files, replace) {
+            (Some(command), None, None) => {
                 let yes = (p.only_this, p.seen.map(|seen| seen.0));
                 einherjar::rules::add(
                     &self.writer,
@@ -164,28 +177,35 @@ impl Front {
                     (git_ok, reach),
                     listed,
                 )
-                .await?;
+                .await?
             }
-            (None, Some(path)) => {
-                einherjar::rules::add_files(&self.writer, c, &bound, path.0, reach, listed).await?;
+            (None, Some(path), replace) => {
+                einherjar::rules::add_files(&self.writer, c, &bound, path.0, reach, listed, replace)
+                    .await?
+            }
+            (None, None, Some(old)) => {
+                einherjar::rules::change(&self.writer, c, &bound, old, p.only_this, git_ok, listed)
+                    .await?
             }
             _ => return Err(invalid("command", "give a command or a path, one of them")),
+        };
+        self.rules_changed().await;
+        self.rules_shown(bound, added).await
+    }
+
+    /// `agents/rules/restore`.
+    pub(crate) async fn rules_restore(&self, c: &Caller, p: ById) -> Result<bool, Error> {
+        let restored = einherjar::rules::restore(&self.writer, c, p.id.as_str().to_owned()).await?;
+        if restored {
+            self.rules_changed().await;
         }
-        // the questions that wait go through the whole order again
-        for session in einherjar::host::Host::agent_hub(self).live_sessions() {
-            session.answer_held_by_rules().await;
-        }
-        Ok(listed_rules(
-            einherjar::rules::kept(&self.writer.db, &bound).await?,
-        ))
+        Ok(restored)
     }
 
     /// `agents/rules/list`.
     pub(crate) async fn rules_list(&self, p: RuleFolder) -> Result<RuleList, Error> {
         let bound = self.rules_bound(p.folder.as_str()).await?;
-        Ok(listed_rules(
-            einherjar::rules::kept(&self.writer.db, &bound).await?,
-        ))
+        self.rules_shown(bound, Vec::new()).await
     }
 
     /// `agents/rules/remove`.

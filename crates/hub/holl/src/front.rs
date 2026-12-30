@@ -1163,6 +1163,9 @@ impl Front {
             Params::AgentsRulesRemove(p) => {
                 arm!(self.rules_remove(&caller, p).await.map(|r| json!(r)))
             }
+            Params::AgentsRulesRestore(p) => {
+                arm!(self.rules_restore(&caller, p).await.map(|r| json!(r)))
+            }
             Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
             Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({

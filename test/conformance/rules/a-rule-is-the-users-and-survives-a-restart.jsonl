@@ -14,7 +14,7 @@
 {"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}}
 {"do": "kill", "hub": "h", "signal": "TERM"}
 {"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
-{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "start", "hub": "h2", "same_root_as": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c2", "hub": "h2"}
 {"do": "send", "conn": "c2", "json": {"id": 5, "method": "agents/rules/try", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
 {"do": "expect", "conn": "c2", "json": {"id": 5, "result": {"readable": true, "parts": [{"words": ["cargo", "test"], "free": false, "covered_by": "$rule", "proposal": null, "exact": false, "why": null}]}}}
@@ -22,3 +22,10 @@
 {"do": "expect", "conn": "c2", "json": {"id": 6, "result": true}}
 {"do": "send", "conn": "c2", "json": {"id": 7, "method": "agents/rules/list", "params": {"folder": "$ROOT/work/alpha"}}}
 {"do": "expect", "conn": "c2", "json": {"id": 7, "result": {"rules": []}}}
+{"do": "connect", "conn": "a2", "hub": "h2", "socket": "agent:s1", "as": "service"}
+{"do": "send", "conn": "a2", "json": {"id": 8, "method": "agents/rules/restore", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "a2", "json": {"id": 8, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c2", "json": {"id": 9, "method": "agents/rules/restore", "params": {"id": "$rule"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 9, "result": true}}
+{"do": "send", "conn": "c2", "json": {"id": 10, "method": "agents/rules/try", "params": {"folder": "$ROOT/work/alpha", "command": "cargo test"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 10, "result": {"readable": true, "parts": [{"words": ["cargo", "test"], "free": false, "covered_by": "$string", "proposal": null, "exact": false, "why": null}]}}}

@@ -93,7 +93,7 @@ async fn at(db: &CoordDb, folder: &Path) -> Bound {
     bound(db, folder).await.unwrap().expect("a checkout")
 }
 
-async fn yes(w: &World, folder: &Path, command: &str) {
+async fn yes(w: &World, folder: &Path, command: &str) -> Vec<String> {
     let here = at(&w.writer.db, folder).await;
     add(
         &w.writer,
@@ -105,7 +105,16 @@ async fn yes(w: &World, folder: &Path, command: &str) {
         listed(),
     )
     .await
-    .unwrap();
+    .unwrap()
+}
+
+/// The list of the checkout.
+async fn shown(w: &World) -> runstav::methods::agents::RuleList {
+    let here = at(&w.writer.db, &w.alpha).await;
+    let rules = kept(&w.writer.db, &here).await.unwrap();
+    blocking(move |b| list::listed(b, &here, rules, (true, Reach::Reads), &listed()))
+        .await
+        .unwrap()
 }
 
 /// Whether a rule covers COMMAND in FOLDER.
@@ -150,8 +159,10 @@ async fn allow_files(w: &World, path: &str) -> Result<(), Error> {
         path.into(),
         Reach::Reads,
         listed(),
+        None,
     )
     .await
+    .map(|_| ())
 }
 
 /// The card of COMMAND asked in FOLDER.
@@ -393,6 +404,126 @@ fn a_file_that_changes_under_the_card_makes_a_new_card() {
         .await;
         assert!(refused.is_err());
         assert!(!covered(&w.writer.db, &w.alpha, "make test").await);
+    });
+}
+
+#[test]
+fn what_the_list_says_is_what_the_check_does() {
+    saman::block_on_current(async {
+        let w = world().await;
+        yes(&w, &w.alpha, "cargo test").await;
+        let list = shown(&w).await;
+        let [rule] = list.rules.as_slice() else {
+            panic!("one rule: {list:?}");
+        };
+        assert_eq!(rule.chips, ["cargo test"]);
+        assert!(rule.holes.contains(&"any package".to_owned()), "{rule:?}");
+        assert!(!rule.also_runs.is_empty() && !rule.still_asks.is_empty());
+        for command in &rule.also_runs {
+            assert!(covered(&w.writer.db, &w.alpha, command).await, "{command}");
+        }
+        for command in &rule.still_asks {
+            assert!(!covered(&w.writer.db, &w.alpha, command).await, "{command}");
+        }
+        let card = card_of(&w, &w.alpha, "cargo check").await;
+        assert_eq!(card.rules[0].also_runs.len(), 1, "{card:?}");
+        assert_eq!(card.rules[0].still_asks.len(), 1, "{card:?}");
+    });
+}
+
+#[test]
+fn a_program_alone_is_too_wide() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let here = at(&w.writer.db, &w.alpha).await;
+        let refused = add(
+            &w.writer,
+            &crate::runner::user(),
+            &here,
+            "git".into(),
+            (false, None),
+            (true, Reach::Reads),
+            listed(),
+        )
+        .await;
+        assert!(refused.is_err());
+        let said = reading(
+            &w.writer.db,
+            &here,
+            "git".into(),
+            (true, Reach::Reads),
+            listed(),
+        )
+        .await
+        .unwrap();
+        let wide =
+            blocking(move |b| list::too_wide(b, &here, &said, (true, Reach::Reads), &listed()))
+                .await
+                .unwrap()
+                .expect("too wide");
+        assert_eq!(wide.program, "git");
+        assert_eq!(wide.kinds.len(), 2);
+        for kind in &wide.kinds {
+            yes(&w, &w.alpha, &kind.command).await;
+        }
+        assert!(!covered(&w.writer.db, &w.alpha, "git push").await);
+    });
+}
+
+#[test]
+fn another_width_takes_the_place_of_the_rule() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let old = yes(&w, &w.alpha, "cargo test").await.remove(0);
+        let here = at(&w.writer.db, &w.alpha).await;
+        let new = change(
+            &w.writer,
+            &crate::runner::user(),
+            &here,
+            old.clone(),
+            true,
+            true,
+            listed(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(shown(&w).await.rules.len(), 1);
+        assert!(covered(&w.writer.db, &w.alpha, "cargo test").await);
+        assert!(!covered(&w.writer.db, &w.alpha, "cargo test -p core").await);
+        // the old one is gone: a second choice from it changes nothing
+        let refused = change(
+            &w.writer,
+            &crate::runner::user(),
+            &here,
+            old,
+            false,
+            true,
+            listed(),
+        )
+        .await;
+        assert!(refused.is_err());
+        assert_eq!(shown(&w).await.rules[0].id, new[0]);
+    });
+}
+
+#[test]
+fn a_removed_rule_comes_back_only_while_its_files_stand() {
+    saman::block_on_current(async {
+        let w = world().await;
+        let makefile = w.alpha.join("Makefile");
+        put(&makefile, "test:\n\ttrue\n").await;
+        let id = yes(&w, &w.alpha, "make test").await.remove(0);
+        let user = crate::runner::user();
+        assert!(remove(&w.writer, &user, id.clone()).await.unwrap());
+        put(&makefile, "test:\n\tfalse\n").await;
+        assert!(restore(&w.writer, &user, id.clone()).await.is_err());
+        assert!(shown(&w).await.rules.is_empty());
+        put(&makefile, "test:\n\ttrue\n").await;
+        assert!(restore(&w.writer, &user, id.clone()).await.unwrap());
+        assert!(covered(&w.writer.db, &w.alpha, "make test").await);
+        // once only
+        assert!(!restore(&w.writer, &user, id).await.unwrap());
+        assert_eq!(shown(&w).await.rules.len(), 1);
     });
 }
 
