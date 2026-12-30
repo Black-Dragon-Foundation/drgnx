@@ -1162,6 +1162,10 @@ impl Agent {
                     "content": [{"type": "content", "content": {"type": "text", "text": out}}]}),
                 );
             }
+            // `hub:TOOL {input}`: a call of a tool of the hub's own server, in the shape that Claude's adapter sends
+            _ if head.starts_with("hub:") && self.kind == Kind::Claude => {
+                self.hub_tool(b2, sid, turn, &head[4..], rest);
+            }
             _ if head.starts_with("panel:") => panel::word(b2, self, sid, turn, &head[6..], rest),
             // Antigravity CLI's words: one update kind each
             _ if head.starts_with("agy:") && self.kind == Kind::Agy => {
@@ -1586,6 +1590,39 @@ impl Agent {
         false
     }
 
+    /// A call of TOOL of the hub's server with INPUT as Claude's adapter reports it: the `tool_call` has the name as its
+    /// title, the kind `other` and the name in `_meta.claudeCode`; the permission request has the title and the input
+    /// only, no kind and no file.  Allowed, it runs on the server `drgnx`.
+    fn hub_tool(&mut self, b: &saman::Blocking, sid: &str, turn: u64, tool: &str, input: &str) {
+        let Ok(input) = serde_json::from_str::<Value>(input) else {
+            self.say(sid, turn, "usage: hub:TOOL {input}\n");
+            return;
+        };
+        let name = format!("mcp__drgnx__{tool}");
+        let tid = self.tool_id(turn);
+        self.update(
+            sid,
+            json!({"sessionUpdate": "tool_call", "toolCallId": tid, "title": name, "kind": "other",
+            "status": "pending", "rawInput": input, "content": [],
+            "_meta": {"claudeCode": {"toolName": name}}}),
+        );
+        let call = json!({"toolCallId": tid, "title": name, "rawInput": input});
+        let answer = self.permission_for(b, sid, turn, call, Fold::No);
+        let (status, out) = if answer.starts_with("allow") {
+            ("completed", self.mcp(b, sid, tool, input))
+        } else {
+            ("failed", answer)
+        };
+        self.update(
+            sid,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": tid, "status": status,
+            "content": [{"type": "content", "content": {"type": "text", "text": out}}],
+            "_meta": {"claudeCode": {"toolName": name}}}),
+        );
+        self.log("hub", json!({"tool": tool, "out": out}));
+        self.say(sid, turn, &format!("{tool}: {out}"));
+    }
+
     fn tool(&mut self, sid: &str, turn: u64, kind: &str, title: &str, input: Value, out: &str) {
         let tid = format!("tc-{turn}-{}", self.next_out_id);
         self.next_out_id += 1;
@@ -1772,14 +1809,17 @@ impl Agent {
         call: Value,
         fold: Fold,
     ) -> String {
-        let tid = format!("tc-{turn}-{}", self.next_out_id);
-        self.next_out_id += 1;
         let kind = call.get("kind").cloned().unwrap_or(Value::Null);
         let mut call = match call {
             Value::Object(o) => o,
             _ => serde_json::Map::new(),
         };
-        call.insert("toolCallId".into(), json!(tid));
+        // a call that the agent reported before keeps its id
+        if !call.contains_key("toolCallId") {
+            let tid = format!("tc-{turn}-{}", self.next_out_id);
+            self.next_out_id += 1;
+            call.insert("toolCallId".into(), json!(tid));
+        }
         let full = Value::Object(call.clone());
         let lasting = lasting_of(self.kind, &kind, &full["title"]);
         if fold != Fold::No {

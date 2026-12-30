@@ -160,7 +160,21 @@ impl Emit<'_> {
                 lines.as_slice(),
                 pieces.as_slice(),
             );
+            // a surface and a ring are drawn at the block's whole size: a block that the edge of its list cuts is cut
+            // with all it draws, not its text only
+            let cut = px.intersect(&clip) != px;
+            if let Some(n) = tree.get(b).filter(|_| cut) {
+                self.push(Prim::Clip {
+                    id: n.key.item(224),
+                    rect: clip,
+                });
+            }
             self.items(b2, b, px, clip, shown)?;
+            if let Some(n) = tree.get(b).filter(|_| cut) {
+                self.push(Prim::Unclip {
+                    id: n.key.item(225),
+                });
+            }
         }
         let inner = match kind {
             Some(Kind::Card(_) | Kind::Each { windowed: true, .. }) => px.intersect(&clip),

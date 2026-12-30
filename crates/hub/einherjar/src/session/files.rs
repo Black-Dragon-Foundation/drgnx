@@ -395,22 +395,20 @@ impl Session {
                 != norn::matrix::Verdict::Never
     }
 
-    /// A request for TOOL was refused for WHY with no card: the chat says so, so nothing is refused unseen.  A paired
-    /// chat is reminded of the pair door's tools.
+    /// A request for TOOL was refused for WHY with no card: the chat says so, so nothing is refused unseen.
     pub(super) fn refused(self: &Arc<Self>, tool: Option<&Value>, why: &str) {
+        // never a tool's name: a program's own name for a tool says nothing to the user
         let what = tool
             .and_then(|t| t.get("title"))
             .and_then(Value::as_str)
-            .unwrap_or("a tool call");
-        let mut text = format!("refused: {what} ({why})");
-        if self.project_chat() && self.pair.paired_now(&self.id) == Some(true) {
-            text.push_str("; ");
-            text.push_str(plock::PAIR_NATIVE_EDIT_HINT);
-        }
+            .filter(|t| !t.starts_with("mcp__"))
+            .unwrap_or("a step");
+        let text = format!("Not allowed: {what}. {}.", why.trim_end_matches('.'));
         {
             let mut st = lock(&self.state);
             let mut rest = Map::new();
             rest.insert("text".into(), json!(text));
+            rest.insert("by".into(), json!(super::permission::BY_HUB));
             st.push(EntryType::Error, rest);
         }
         self.changed();
