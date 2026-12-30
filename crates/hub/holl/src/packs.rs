@@ -227,6 +227,16 @@ impl Packs {
         next
     }
 
+    /// The packs on the disk changed by another writer (`drgnx packs install`), so each shipped pack is told again. The
+    /// lock is the truth: a follower reads it.
+    pub fn disk_moved(&self) {
+        let names = skald::builtin::manifests()
+            .iter()
+            .map(|m| m.pack.clone())
+            .collect();
+        self.store.transition(straumr::Delta::Packs { names });
+    }
+
     /// Keeps the source that the user is asked about, for the build.
     fn keep_offer(&self, name: &str, offer: Offer) {
         saman::lock(&self.held)

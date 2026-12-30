@@ -13,12 +13,13 @@ macro_rules! packs {
     };
 }
 
-const PACKS: [(&str, &str); 28] = packs![
+const PACKS: [(&str, &str); 30] = packs![
     "c",
     "cpp",
     "csharp",
     "css",
     "dart",
+    "dockerfile",
     "elisp",
     "elixir",
     "go",
@@ -29,6 +30,7 @@ const PACKS: [(&str, &str); 28] = packs![
     "json",
     "kotlin",
     "lua",
+    "markdown",
     "php",
     "python",
     "ruby",

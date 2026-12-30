@@ -8,7 +8,8 @@ license = "GPL-3.0-or-later"
 maintainers = ["drgnx"]
 
 [files]
-extensions = ["json"]
+extensions = ["json", "jsonl", "ndjson", "jsonc", "geojson", "topojson", "webmanifest", "har", "code-workspace"]
+names = [".babelrc", ".swcrc", "composer.lock", "flake.lock", "deno.lock", "bun.lock", "Pipfile.lock"]
 
 [[grammars]]
 name = "json"

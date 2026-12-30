@@ -302,6 +302,9 @@ whole, and the button copies it. A save that set another text aside has one such
 `app/chrome/strip.luau`, between the tabs and the breadcrumb of each group. Its model (`Strip`) is written by
 `Chrome::sync_groups`. So each pane of the file has the strip, and one choice ends all of them.
 
+The same strip asks to install the language pack of a file's language when the file itself asks nothing
+([packs](packs.md), "The editor").
+
 - **A choice** is a job (`App::choose_text`): it asks for the state first, so a second press does nothing. A text that leaves
   the window is in a file of its own (`skra::KeptText`) before the document lets go of it.
 - **A choice that takes the text out** (`file.keep-disk`, `file.close-changed`) asks the hub `files/private` first

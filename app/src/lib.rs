@@ -33,6 +33,7 @@ pub mod nav;
 pub(crate) mod open;
 #[cfg(test)]
 mod order;
+pub mod packs;
 pub mod palette;
 pub mod pane;
 pub(crate) mod parts;
@@ -40,6 +41,7 @@ pub mod paste;
 pub mod pointer;
 pub mod private;
 pub mod project;
+pub mod projects;
 pub mod quick;
 pub mod raster;
 pub mod render;
@@ -53,6 +55,7 @@ pub mod trace;
 pub mod turn;
 pub mod unsaved;
 pub mod views;
+pub(crate) mod window_frame;
 pub mod workbench;
 pub mod zoom;
 

@@ -31,8 +31,45 @@ local answers = {
     { "file.go-back", "Go back" }, { "file.close-changed", "Lose my text" } },
 }
 
+-- the question about the language pack of the file's language (`app::packs`). Its words are all here; `s.name` is the
+-- language and `s.rest` why an install failed. No button has the key cap: Enter is the text's until the strip has the
+-- keys, and no save moves them here. The close sign at the end is "Not now".
+local refuse = { "pack.refuse", "Not for this project" }
+local packs = {
+  pack = { icon = "package", colour = "muted", close = true,
+    says = function(name) return "Install " .. name .. " support?" end,
+    more = "It adds colours. drgnx downloads it from github.com.",
+    { "pack.install", "Install" }, refuse },
+  ["pack-working"] = { icon = "package", colour = "muted",
+    says = function(name) return "Installing " .. name .. " support..." end },
+  ["pack-failed"] = { icon = "triangle-alert", colour = "warn", close = true,
+    says = function(name) return name .. " support was not installed." end,
+    { "pack.install", "Try again" }, refuse },
+}
+
+local function question(ui, s, ask, pack)
+  ui.strip({ label = "Language support" }, function(ui)
+    ui.icon(pack.icon, { width = 14, height = 14, colour = pack.colour })
+    ui.text(function() return pack.says(s.name) end, { style = "medium", colour = "fg" })
+    -- what an install does is never cut: in a narrow pane it takes a row of its own
+    if pack.more then
+      ui.text(pack.more, { style = "label", colour = "muted", wrap = true })
+    elseif ask == "pack-failed" then
+      ui.text(function() return s.rest end, { style = "label", colour = "muted", wrap = true })
+    end
+    for i, b in ipairs(pack) do
+      ui.button(b[1], s, { small = true, quiet = i > 1, words = b[2] })
+    end
+    if pack.close then
+      ui.icon_button("x", "Not now", "pack.later", s,
+                     { width = 18, height = 18, flat = true, colour = "subtle", glyph = 14 })
+    end
+  end)
+end
+
 ui.present("Strip", function(ui, s)
   ui.switch(function() return s.ask end, function(ui, ask)
+    if packs[ask] then return question(ui, s, ask, packs[ask]) end
     local buttons = answers[ask]
     if not buttons then return end
     ui.strip({ label = "What happened to the file" }, function(ui)

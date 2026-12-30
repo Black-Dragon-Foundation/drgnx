@@ -55,6 +55,42 @@ const SID_HEX: usize = 12;
 /// The coordination tools, shared by every connection.
 pub type ToolList = Arc<[Box<dyn Tool<Ctx>>]>;
 
+/// A tool as the hub's own process serves it: when its call ends, the free pages go back if the call left the process
+/// much larger ([`crate::service_child::give_back_if_grown`]).
+struct GiveBack<C>(Box<dyn Tool<C>>);
+
+impl<C: Send + Sync + 'static> Tool<C> for GiveBack<C> {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+    fn input_schema(&self) -> serde_json::Value {
+        self.0.input_schema()
+    }
+    fn output_schema(&self) -> Option<serde_json::Value> {
+        self.0.output_schema()
+    }
+    fn always_load(&self) -> bool {
+        self.0.always_load()
+    }
+    fn check(&self, args: &serde_json::Value) -> Result<(), mimir::ArgsError> {
+        self.0.check(args)
+    }
+    fn call<'a>(
+        &'a self,
+        ctx: &'a C,
+        args: serde_json::Value,
+    ) -> mimir::BoxFuture<'a, mimir::ToolResult> {
+        Box::pin(async move {
+            let result = self.0.call(ctx, args).await;
+            crate::service_child::give_back_if_grown().await;
+            result
+        })
+    }
+}
+
 /// A tool on a session's socket: before its call, the hub's `before-tool` hooks ([`verk::Hub::before_tool`]:
 /// they may refuse it, or change its arguments, which its schema then checks again); once its call ends, the hub
 /// reads what it wrote ([`verk::Hub::after_tool`]), then it answers.
@@ -190,12 +226,13 @@ impl Offer {
 impl mimir::Provider<Ctx> for Offer {
     fn tools(&self) -> ToolList {
         let caller = self.state.borrow().clone();
+        let given_back = |t| Box::new(GiveBack(t)) as Box<dyn Tool<Ctx>>;
         verk::facade::list_for(&caller, &self.loaded, |bodies| match &self.session {
-            None => bodies,
+            None => bodies.into_iter().map(given_back).collect(),
             Some(hooks) => {
                 let mut list: Vec<Box<dyn Tool<Ctx>>> = bodies
                     .into_iter()
-                    .map(|t| Box::new(AfterTool(t)) as Box<dyn Tool<Ctx>>)
+                    .map(|t| given_back(Box::new(AfterTool(t))))
                     .collect();
                 if let Some(front) = hooks.before_tool.clone() {
                     list.push(Box::new(crate::agents::before_tool_tool::BeforeTool {
@@ -1975,6 +2012,73 @@ mod tests {
             assert!(debug_wanted_at(b, None, dir.path()));
         })
         .unwrap();
+    }
+
+    /// A tool whose call leaves 96 MiB behind.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[derive(Default)]
+    struct Grows {
+        held: std::sync::Mutex<Vec<Vec<u8>>>,
+        /// The trims that the process had while the call ran.
+        inside: std::sync::atomic::AtomicU64,
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    struct Shared(Arc<Grows>);
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    impl Tool<()> for Shared {
+        fn name(&self) -> &str {
+            "grows"
+        }
+        fn description(&self) -> &str {
+            "grows"
+        }
+        fn input_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        fn output_schema(&self) -> Option<serde_json::Value> {
+            None
+        }
+        fn always_load(&self) -> bool {
+            false
+        }
+        fn check(&self, _args: &serde_json::Value) -> Result<(), mimir::ArgsError> {
+            Ok(())
+        }
+        fn call<'a>(
+            &'a self,
+            _ctx: &'a (),
+            _args: serde_json::Value,
+        ) -> mimir::BoxFuture<'a, mimir::ToolResult> {
+            Box::pin(async move {
+                *saman::lock(&self.0.held) = (0..24_576).map(|_| vec![1u8; 4096]).collect();
+                self.0
+                    .inside
+                    .store(draugr::heap::trims(), std::sync::atomic::Ordering::Relaxed);
+                mimir::ToolResult::Ok {
+                    text: String::new(),
+                    structured: None,
+                }
+            })
+        }
+    }
+
+    /// The end of a tool's call gives back what it left the process larger by; nothing is given back while it runs.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn the_end_of_a_tool_call_gives_back_what_it_grew_by() {
+        saman::block_on_current(async {
+            let grows = Arc::new(Grows::default());
+            let tool = GiveBack(Box::new(Shared(grows.clone())));
+            let before = draugr::heap::trims();
+            tool.call(&(), serde_json::json!({})).await;
+            assert_eq!(
+                grows.inside.load(std::sync::atomic::Ordering::Relaxed),
+                before
+            );
+            assert_eq!(draugr::heap::trims(), before + 1);
+        })
     }
 
     struct Hub {

@@ -153,6 +153,8 @@ pub enum Role {
     Toolbar,
     Group,
     Alert,
+    /// A row with a `press` that is a button: its name and its key are the block's own.
+    Button,
 }
 
 /// What builds a branch's arm for its key.
@@ -375,6 +377,8 @@ pub(crate) struct Mods {
     pub quiet: bool,
     /// A row of an icon, words and buttons that puts the buttons below the words when it is too narrow.
     pub strip: bool,
+    /// A row of a name, a field in its middle and parts at its end ([`crate::BlockRef::middle`]).
+    pub middle: bool,
     /// An icon button that is a dot until the pointer is on it or on what holds it.
     pub rest_dot: bool,
     /// A block that does nothing now: its texts and icons are in the disabled colour, and a click runs nothing.

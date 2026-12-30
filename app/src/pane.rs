@@ -175,7 +175,8 @@ enum Read {
         watches: Vec<eitri::watch::Watch>,
     },
     Changed(PathBuf),
-    Grammars(Box<Grammars>),
+    /// The grammars, of the read with this number.
+    Grammars(u64, Box<Grammars>),
     /// A work off the UI thread ended: what the app does then ([`App::work_then`]).
     Done(Box<dyn FnOnce(&mut App) + Send>),
 }
@@ -195,6 +196,10 @@ pub(crate) struct Panes {
     hold: Option<Arc<std::sync::Barrier>>,
     /// The pool the parses run on: made with the grammars.
     parsers: Option<Arc<saman::Executor>>,
+    /// The lock and the folder that the grammars are read from, once [`App::load_grammars`] ran.
+    grammar_files: Option<(PathBuf, PathBuf)>,
+    /// The number of the last read of the grammars that was started: an older one that ends later is dropped.
+    loads: u64,
     /// What colours the views, once the grammars are loaded.
     highlighting: Option<mynd::Highlighting>,
     /// The models and the compare rows of closed tabs, for the next ones.
@@ -219,6 +224,8 @@ impl Panes {
             huge: HUGE,
             hold: None,
             parsers: None,
+            grammar_files: None,
+            loads: 0,
             highlighting: None,
             spare: Vec::new(),
             compares: 0,
@@ -234,6 +241,17 @@ fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
         &runstav::paths::config_dir(env),
         &runstav::paths::data_dir(env),
     )
+}
+
+/// Each grammar that GRAMMARS opened, with the hash of its library.
+fn set_of(grammars: &Grammars) -> Vec<(String, String)> {
+    let open = |name: &str| {
+        Some((
+            name.to_owned(),
+            grammars.get(name).ok()?.sha256().to_owned(),
+        ))
+    };
+    grammars.names().filter_map(open).collect()
 }
 
 /// The document of tab TAB's place.
@@ -941,14 +959,39 @@ impl App {
     /// Load the grammars that ENV's folders name, on a thread of their own: the views have their colours from the frame
     /// after they came.
     pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
-        self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
         let (lock, grammars) = grammar_paths(env);
+        self.load_grammars_from(lock, grammars)
+    }
+
+    /// [`App::load_grammars`] from the lock LOCK and the libraries under GRAMMARS; a test names its own.
+    #[doc(hidden)]
+    pub fn load_grammars_from(&mut self, lock: PathBuf, grammars: PathBuf) -> villa::Result<()> {
+        self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
+        self.panes.grammar_files = Some((lock, grammars));
+        self.read_grammars()
+    }
+
+    /// The grammars that colour now, once one read ended: for a test.
+    #[doc(hidden)]
+    pub fn grammar_names(&self) -> Option<Vec<String>> {
+        let h = self.panes.highlighting.as_ref()?;
+        Some(set_of(&h.grammars).into_iter().map(|(n, _)| n).collect())
+    }
+
+    /// Read the grammars again, off this thread, as a pack may have changed (the hub's bus says so, `app::packs`).
+    pub(crate) fn read_grammars(&mut self) -> villa::Result<()> {
+        let Some((lock, grammars)) = self.panes.grammar_files.clone() else {
+            return Ok(());
+        };
+        self.panes.loads += 1;
+        let number = self.panes.loads;
         let (tx, post) = (self.panes.tx.clone(), self.post.clone());
         drop(saman::spawn_thread(
             "app:grammars",
             move |b| match Grammars::load_lock(b, &lock, &grammars) {
                 Ok(g) => {
-                    saman::delivered(tx.send(Read::Grammars(Box::new(g))), "the grammars");
+                    let read = Read::Grammars(number, Box::new(g));
+                    saman::delivered(tx.send(read), "the grammars");
                     post.send(Msg::Pane);
                 }
                 Err(e) => {
@@ -2323,9 +2366,12 @@ impl App {
     pub(crate) fn take_read(&mut self) {
         while let Ok(read) = self.panes.rx.try_recv() {
             match read {
-                Read::Grammars(g) => {
-                    let post = self.post.clone();
-                    self.colour_with(*g, Arc::new(move || post.send(Msg::Pane)));
+                Read::Grammars(number, g) => {
+                    // only the newest read counts, and only when it changes what colours
+                    if number == self.panes.loads && self.colours_change(&g) {
+                        let post = self.post.clone();
+                        self.colour_with(*g, Arc::new(move || post.send(Msg::Pane)));
+                    }
                 }
                 Read::File {
                     path,
@@ -2342,6 +2388,12 @@ impl App {
         self.say_held();
     }
 
+    /// Whether GRAMMARS differs from what colours now: a grammar came, went or was built anew.
+    fn colours_change(&self, grammars: &Grammars) -> bool {
+        let now = self.panes.highlighting.as_ref();
+        now.is_none_or(|h| set_of(&h.grammars) != set_of(grammars))
+    }
+
     fn colour_with(&mut self, grammars: Grammars, wake: mynd::view::Wake) {
         let Some(pool) = self.panes.parsers.as_ref().map(|p| p.handle()) else {
             return;
@@ -2356,7 +2408,10 @@ impl App {
     /// Colours by GRAMMARS from now on, for a test: files above LIMIT bytes show none.
     #[doc(hidden)]
     pub fn colour_now(&mut self, grammars: Grammars, limit: u64) -> villa::Result<()> {
-        let parsers = Arc::new(saman::Executor::new(1)?);
+        let parsers = match &self.panes.parsers {
+            Some(parsers) => parsers.clone(),
+            None => Arc::new(saman::Executor::new(1)?),
+        };
         let pool = parsers.handle();
         self.panes.parsers = Some(parsers);
         self.colour_under(grammars, pool, limit, Arc::new(|| {}));
@@ -2429,6 +2484,28 @@ mod tests {
     fn a_read_that_took_long_is_followed_by_a_long_pause() {
         assert_eq!(pause_after(Duration::ZERO), GAP);
         assert_eq!(pause_after(Duration::from_secs(7)), Duration::from_secs(7));
+    }
+
+    #[test]
+    fn the_newest_read_of_the_grammars_wins() {
+        saman::entry(|b| {
+            let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+            let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+            let g = Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("grammars");
+            let mut app = App::new(b).expect("an app");
+            app.colour_now(g, 1).expect("colours");
+            let now = app.grammar_names();
+            app.panes.loads = 2;
+            let old = Read::Grammars(1, Box::default());
+            saman::delivered(app.panes.tx.send(old), "the old read");
+            app.take_read();
+            assert_eq!(app.grammar_names(), now, "an older read is dropped");
+            let new = Read::Grammars(2, Box::default());
+            saman::delivered(app.panes.tx.send(new), "the new read");
+            app.take_read();
+            assert_eq!(app.grammar_names(), Some(Vec::new()));
+        })
+        .expect("the test's thread");
     }
 
     /// A value that says on which thread it is dropped.

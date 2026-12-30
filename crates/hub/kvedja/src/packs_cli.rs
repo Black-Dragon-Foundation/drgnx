@@ -440,7 +440,8 @@ fn load_check(
     code
 }
 
-/// The packs whose grammars the hub parses with.
+/// The packs whose grammars `packs sync --builtin` builds when none is named: the ones the hub parses with, which the
+/// tests of every crate that parses code run against.
 const HUB_PACKS: [&str; 12] = [
     "rust",
     "c",
@@ -455,6 +456,9 @@ const HUB_PACKS: [&str; 12] = [
     "csharp",
     "elisp",
 ];
+
+/// The packs that a plain `packs install` adds to the hub's: the common documents and config files.
+const USUAL_PACKS: [&str; 5] = ["toml", "yaml", "json", "markdown", "dockerfile"];
 
 /// `packs sync --builtin OUT [PACK…]`: builds the owned grammars of the built-in packs PACKS (the hub's twelve when none
 /// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.toml`, a lock
@@ -727,8 +731,8 @@ fn lay_out(
     Ok(rows)
 }
 
-/// `packs install [PACK…]`: the grammars of the built-in packs PACKS (the hub's eleven when none is named, less the
-/// ones the lock says you removed) built by the pack job into `<data>/grammars/NAME/COMMIT/`, and the lock
+/// `packs install [PACK…]`: the grammars of the built-in packs PACKS (the hub's twelve and the usual document packs when
+/// none is named, less the ones the lock says you removed) built by the pack job into `<data>/grammars/NAME/COMMIT/`, and the lock
 /// `<config>/drgnx.lock.toml` written with them ([`merged_lock`]). It needs git, the network and a C compiler, as the
 /// job does. A running hub is then told to read the packs again (`search/packs-reload`); one not running reads the lock
 /// when it starts. Either way the code index parses its files again (its language stamp moved).
@@ -767,6 +771,7 @@ fn install_into(
     let names: Vec<String> = if packs.is_empty() {
         HUB_PACKS
             .iter()
+            .chain(&USUAL_PACKS)
             .filter(|p| !old.removed_packs.iter().any(|r| r == *p))
             .map(|s| (*s).to_owned())
             .collect()
@@ -1001,6 +1006,33 @@ mod tests {
                 skald::job::LIB_EXT
             ))
         );
+    }
+
+    /// A plain `packs install` builds the hub's packs and the usual ones for documents and config files; a removed one
+    /// stays out.
+    #[test]
+    fn a_plain_install_has_the_document_packs() {
+        saman::entry(|b| {
+            let d = temp(b, "packs-plain");
+            eitri::fs::write(
+                b,
+                d.join(skald::lock::FILE),
+                "schema = 1\nremoved_packs = [\"yaml\"]\n",
+            )
+            .unwrap();
+            let mut asked = Vec::new();
+            install_into(b, &d, &[], |names| {
+                asked = names.to_vec();
+                Ok(Vec::new())
+            })
+            .unwrap();
+            for name in ["rust", "elisp", "toml", "json", "markdown", "dockerfile"] {
+                assert!(asked.iter().any(|n| n == name), "{name}: {asked:?}");
+            }
+            assert!(!asked.iter().any(|n| n == "yaml"), "{asked:?}");
+            annall::done(eitri::fs::remove_dir_all(b, &d), "remove_dir_all");
+        })
+        .unwrap();
     }
 
     #[test]

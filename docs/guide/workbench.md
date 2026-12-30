@@ -246,7 +246,7 @@ leads to its text. Only the lines that were sent are recorded as seen.
   such vectors. The vectors are in memory only: no overlay text is written to the index or sent to another machine.
 - **`tx check`** looks at the overlay only and runs no build and no test. It gives the problems that it found and a
   `token`. The token is of the files that the check saw: every
-  file of the overlay, or with `paths` only those files. The answer names them (`files: …`); an empty overlay gets no
+  file of the overlay, or with `paths` only those files (an agent must give them, see below). The answer names them (`files: …`); an empty overlay gets no
   token. A check of a file that changed on the disk under the overlay gives no token: it names the file and the next
   step. That is `tx rebase` when the two changes can be merged, and `tx discard` with `paths` of the file (then read it
   again and make the change again) when the disk changed the same lines. The words name a file that was removed, one
@@ -313,8 +313,11 @@ leads to its text. Only the lines that were sent are recorded as seen.
   `tx check` is a count; `tx status` names them.
 
 **All agents of one session share one overlay** (a session and its subagents have one key). Each agent passes `paths`
-with its own files to `tx check` and `tx discard`. `paths` separates files, not agents: when two agents changed one
-file, its text holds both changes, and the agent that commits or drops the file does so for both.
+with its own files to `tx check` and `tx discard`. An agent's `tx check` or `tx discard` with no `paths` is refused
+while the overlay holds a file: the answer names the files and the call with `paths` and `worktree`, and nothing
+changes. An empty overlay answers as before, and your own calls (`drgnx tx`) need no `paths`. `paths` separates files,
+not agents: when two agents changed one file, its text holds both changes, and the agent that commits or drops the
+file does so for both.
 
 ### Worktrees
 

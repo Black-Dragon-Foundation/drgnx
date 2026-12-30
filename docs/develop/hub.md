@@ -794,9 +794,10 @@ keep (`draugr::heap::Tally`). The names:
 | runners | `job queue` | the file listings of the unit jobs that have not ended |
 | runners | `job records` | what stays of ended jobs: their packed records and their facts |
 
-Each service trims its allocator at the end of a call when its private memory grew by 64 MiB since the last trim
-(`draugr::heap::trim_if_grown`): a large work gives its pages back at its own end, and a small call reads one status
-file.
+Each service and the hub itself trim their allocator at the end of a call when their private memory grew by 64 MiB
+since the last trim (`draugr::heap::trim_if_grown`): a large work gives its pages back at its own end, and a small
+call reads one status file. In the hub a call is a request of a connection, after its answer is queued, or a call of
+one of its tools (MCP). There is no timer: an idle hub does nothing.
 
 The grammars have no owner: a grammar is a library that the system maps from its file, so it is not in `in_use`.
 
@@ -7131,7 +7132,9 @@ on the task for a write outside it) and adds `StreamsSource` to the disk registe
   `(session key, worktree)`. Its state is one enum (`spor::overlay::OverlayState`: empty, open, checked, committing, diverged, ended),
   changed only by `spor::overlay::step` through the stream store's one writer (`StreamEvent::Overlay`). The service is in
   `laekr::overlay`; `laekr::overlay::serve` answers the tools `change` and `tx` (through `verk::Hub::workbench`) and the
-  user's methods alike. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
+  user's methods alike, but for one rule that holds for an agent only (`serve::without_paths`): its `tx check` and
+  `tx discard` with no `paths` are refused while the overlay holds a file, since the hub cannot know which agent of the
+  session made a change. A commit writes the files from the overlay texts after the token and the per-file disk hash match,
   reads each back, then makes one git commit. The check of the token, the texts to write and the `committing` state
   are one job of the store's writer, so no change goes in between; a service that opens finds no commit running and makes
   such an overlay `open` again. No timer ends an overlay. A change with `commit: true` (`serve`, `write_made`) is the

@@ -453,7 +453,9 @@ containers sit beside it in the job slice at 1000.
   it, through one `poll`. Each wake it reads what it always read, so a missed word costs one bound, never a verdict.
   The bounds with no event: the time box (a deadline the spec sets), the progress guard's reading (`period_s`; a stalled
   job writes nothing; no bound while the job is frozen, as the guard does not read then, `jobexec::wait_bound`) and a look at the job's memory every second (`PEAK_EVERY`; the kernel says no word when
-  `memory.current` grows). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
+  `memory.current` grows). A traced job also waits for the end of its helper (a second pidfd, `Wait::watch_also_end`):
+  a recorder that dies while the job runs ends the job at once with `infra: recorder`, because each notified call of
+  its tree then fails with `ENOSYS` and a thread that ends spins (docs/develop/njosn.md). Where there is no pidfd (a kernel before 5.3), the loop looks every 100 ms and says so once.
   On macOS the same `Wait` uses a kqueue (`mod macos`): `EVFILT_PROC` with `NOTE_EXIT` for the command's end and
   `EVFILT_VNODE` for a watched file, and the `until` deadline is the `kevent` timeout. `kvedja`'s `OsWake` uses the
   same `Wait`, so it wakes on the same events. The desktop has no Apple target: clippy does not check this code until the

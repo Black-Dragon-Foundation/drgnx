@@ -11,7 +11,8 @@ use skald::registry::Grammars;
 use skjal::{Scroll, View};
 use skra::DocId;
 use skuggsja::highlight::{
-    HighlightOff, Highlighter, Told, builtin_queries, grammar_of, token_for,
+    HighlightOff, Highlighter, QUERY_WORK_MOST, Told, builtin_queries, grammar_of, inline_of,
+    token_for,
 };
 use skuggsja::{DisplayCfg, DisplayMap, Highlights, Window, layout_visible};
 use stafr::{FontSettings, Fonts, LineCache, Role, RoleFont};
@@ -120,8 +121,8 @@ fn every_builtin_pack_has_highlights_that_compile() {
     saman::entry(|b| {
         let g = grammars(b);
         let all = builtin_queries();
-        assert_eq!(all.len(), 27, "every built-in pack");
-        let mut compiled = 0;
+        assert_eq!(all.len(), 29, "every built-in pack");
+        let mut compiled = Vec::new();
         for (pack, text) in &all {
             assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
             let why = skald::highlights::check(text);
@@ -129,12 +130,355 @@ fn every_builtin_pack_has_highlights_that_compile() {
             if let Ok(loaded) = g.get(grammar_of(pack)) {
                 tree_sitter::Query::new(loaded.language(), text)
                     .unwrap_or_else(|e| panic!("{pack}: the query does not compile: {e}"));
-                compiled += 1;
+                compiled.push(*pack);
+            }
+            if let Some((name, second)) = inline_of(pack) {
+                let why = skald::highlights::check(second);
+                assert!(why.is_empty(), "{pack}: {why:?}");
+                let loaded = g.get(name).expect("the second grammar is built");
+                tree_sitter::Query::new(loaded.language(), second)
+                    .unwrap_or_else(|e| panic!("{pack}: the second query does not compile: {e}"));
             }
         }
-        assert!(compiled >= 10, "only {compiled} packs met their grammar");
+        assert!(compiled.len() >= 10, "only {compiled:?} met their grammar");
+        for usual in ["toml", "yaml", "json", "markdown", "dockerfile"] {
+            assert!(
+                compiled.contains(&usual),
+                "{usual} did not meet its grammar"
+            );
+        }
     })
     .unwrap();
+}
+
+/// The colour that the last span over the first char of NEEDLE paints, when one does (ASCII text only).
+fn colour(h: &Highlighter, b: &Buffer, needle: &str) -> Option<Token> {
+    let text = String::from_utf8(b.rope().to_vec().expect("the text")).expect("utf-8");
+    let at = text
+        .find(needle)
+        .unwrap_or_else(|| panic!("no {needle} in {text}"));
+    h.spans(0..b.len_chars())
+        .into_iter()
+        .rfind(|(r, _)| r.contains(&at))
+        .map(|(_, t)| t)
+}
+
+/// The tree of TEXT under the grammar of the pack PACK, read by itself.
+fn parsed(g: &Grammars, pack: &str, text: &str) -> tree_sitter::Tree {
+    let loaded = g.get(grammar_of(pack)).expect("the pack's grammar");
+    let mut p = tree_sitter::Parser::new();
+    p.set_language(loaded.language()).expect("the language");
+    p.parse(text, None).expect("a tree")
+}
+
+#[test]
+fn jsonl_has_no_error_node() {
+    saman::entry(|b| {
+        // the grammars hold the library that the tree stands on: they live as long as it does
+        let g = grammars(b);
+        let t = parsed(&g, "json", "{\"a\": 1}\n{\"a\": [true, null]}\n\"s\"\n");
+        assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
+    })
+    .unwrap();
+}
+
+tests! {
+async fn an_empty_arg_does_not_break_the_dockerfile(tok) {
+    let g = grammars(tok);
+    let text = "FROM alpine\nARG NAME=\nRUN echo ok\n";
+    let t = parsed(&g, "dockerfile", text);
+    assert!(!t.root_node().has_error(), "{}", t.root_node().to_sexp());
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "dockerfile", &g, &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Dockerfile").await;
+    assert_eq!(colour(&h, &b, "RUN"), Some(Token::Kw));
+}
+
+async fn markdown_has_the_colours_of_both_layers(tok) {
+    let text = "# Title\n\nSome `code` and **bold** [word](u).\n\n> a *quoted*\n> line\n\n| h |\n|---|\n| _cell_ |\n\n```\n*not*\n```\n";
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Markdown").await;
+    assert_eq!(colour(&h, &b, "Title"), Some(Token::Kw), "the block layer");
+    assert_eq!(colour(&h, &b, "code"), Some(Token::Str), "a code span");
+    assert_eq!(colour(&h, &b, "bold"), Some(Token::Const), "strong text");
+    assert_eq!(colour(&h, &b, "word"), Some(Token::Fn), "a link's text");
+    assert_eq!(colour(&h, &b, "quoted"), Some(Token::Ty), "inside a quote");
+    assert_eq!(colour(&h, &b, "cell"), Some(Token::Ty), "a table cell");
+    assert_eq!(colour(&h, &b, "not"), Some(Token::Str), "a fence is one colour");
+}
+
+async fn an_open_star_in_one_paragraph_does_not_colour_the_next(tok) {
+    let b = Buffer::from_bytes(b"one *open\n\nnext word* here\n");
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the Markdown").await;
+    assert_eq!(colour(&h, &b, "next"), None);
+    assert_eq!(colour(&h, &b, "open"), None);
+}
+
+async fn a_reload_keeps_the_colours_of_the_second_layer(tok) {
+    let g = grammars(tok);
+    let b = Buffer::from_bytes(b"text\n\nsome `code` here\n");
+    let mut h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
+    settle(&mut h, &b, "the first parse").await;
+    let again = Buffer::from_bytes(b"more text\n\nsome `code` here\n");
+    h.replaced(&again);
+    assert!(!h.ready(&again), "the text is not parsed yet");
+    assert_eq!(colour(&h, &again, "code"), Some(Token::Str), "moved with its text");
+}
+
+async fn a_text_keeps_its_colours_only_under_the_same_grammars(tok) {
+    let g = grammars(tok);
+    let b = Buffer::from_bytes(b"some `code` here\n");
+    let h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
+    let without = Highlighter::start(&b, "markdown", &Grammars::default(), &pool(), LIMIT);
+    assert!(h.same_grammars(&g));
+    assert!(!h.same_grammars(&Grammars::default()), "the grammar went");
+    assert!(!without.same_grammars(&g), "the grammar came");
+    assert!(without.same_grammars(&Grammars::default()));
+}
+async fn a_markdown_text_above_four_mebibytes_has_the_block_colours_only(tok) {
+    let mut text = String::from("# Title\n\nsome `code` here\n\n");
+    while text.len() <= 4 << 20 {
+        text.push_str("a plain line of a long paragraph\n\n");
+    }
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the long Markdown").await;
+    let spans = h.spans(0..64);
+    assert!(spans.iter().any(|(_, t)| *t == Token::Kw), "{spans:?}");
+    assert!(!spans.iter().any(|(_, t)| *t == Token::Str), "{spans:?}");
+}
+
+async fn dockerfiles_that_are_broken_do_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    let cases = [
+        String::new(),
+        BROKEN_DOCKERFILE.to_string(),
+        "RUN <<EOF\n".to_string(),
+        "RUN <<\"".to_string(),
+        "\0\0FROM a\0\n".to_string(),
+    ];
+    for text in &cases {
+        survives(&g, "dockerfile", text).await;
+    }
+}
+
+async fn markdown_that_is_broken_does_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    for text in ["", BROKEN_MARKDOWN, "\0# a\0\n\0"] {
+        survives(&g, "markdown", text).await;
+    }
+}
+
+async fn a_document_cut_anywhere_does_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    for (pack, whole) in [("dockerfile", BROKEN_DOCKERFILE), ("markdown", BROKEN_MARKDOWN)] {
+        for end in 0..whole.len() {
+            survives(&g, pack, &whole[..end]).await;
+        }
+    }
+}
+
+async fn many_heredocs_in_one_dockerfile_line(tok) {
+    survives(&grammars(tok), "dockerfile", &format!("RUN {}\n", long("<<A "))).await;
+}
+
+async fn a_very_long_heredoc_name(tok) {
+    survives(&grammars(tok), "dockerfile", &format!("RUN <<{}\n", long("x"))).await;
+}
+
+async fn a_very_long_exec_form(tok) {
+    survives(&grammars(tok), "dockerfile", &format!("RUN [{}\n", long("\"a\","))).await;
+}
+
+async fn a_very_long_line_of_dollars(tok) {
+    survives(&grammars(tok), "dockerfile", &long("$")).await;
+}
+
+async fn a_very_deep_block_quote(tok) {
+    survives(&grammars(tok), "markdown", &long(">")).await;
+}
+
+async fn a_very_deep_list(tok) {
+    survives(&grammars(tok), "markdown", &long("- ")).await;
+}
+
+async fn many_open_stars(tok) {
+    block_colours_only(&grammars(tok), &long("*a ")).await;
+}
+
+async fn many_open_underscores(tok) {
+    block_colours_only(&grammars(tok), &long("_a ")).await;
+}
+
+async fn many_open_brackets(tok) {
+    block_colours_only(&grammars(tok), &long("[")).await;
+}
+
+async fn many_backticks(tok) {
+    block_colours_only(&grammars(tok), &long("`")).await;
+}
+
+async fn many_open_tildes(tok) {
+    block_colours_only(&grammars(tok), &long("~~a ")).await;
+}
+
+async fn many_open_images(tok) {
+    block_colours_only(&grammars(tok), &long("![*_[")).await;
+}
+
+async fn a_paragraph_of_2048_bytes_has_its_marks_and_a_longer_one_does_not(tok) {
+    let g = grammars(tok);
+    let paragraph = |bytes: usize| format!("**bold** {}", "a".repeat(bytes - 9));
+    for (bytes, marked) in [(2048, Some(Token::Const)), (2049, None)] {
+        let text = format!("# Title\n\n{}\n\nthe `code` after it\n", paragraph(bytes));
+        let b = Buffer::from_bytes(text.as_bytes());
+        let mut h = Highlighter::start(&b, "markdown", &g, &pool(), LIMIT);
+        settle(&mut h, &b, "the parse of the long paragraph").await;
+        assert_eq!(colour(&h, &b, "bold"), marked, "{bytes} bytes");
+        assert_eq!(colour(&h, &b, "Title"), Some(Token::Kw), "{bytes} bytes");
+        assert_eq!(colour(&h, &b, "code"), Some(Token::Str), "the next paragraph");
+    }
+}
+
+async fn many_open_marks_just_under_the_bound(tok) {
+    let g = grammars(tok);
+    for unit in ["*a ", "_a ", "[", "`", "~~a ", "![*_["] {
+        survives(&g, "markdown", &unit.repeat(2048 / unit.len())).await;
+    }
+}
+
+async fn hostile_text_in_markdown_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "markdown").await;
+}
+
+async fn hostile_text_in_a_dockerfile_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "dockerfile").await;
+}
+
+// The grammar of JSON Lines too.
+async fn hostile_text_in_json_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "json").await;
+}
+
+async fn hostile_text_in_toml_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "toml").await;
+}
+
+async fn hostile_text_in_yaml_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "yaml").await;
+}
+
+// The scanner keeps one entry for each open block; more than 253 of them do not fit the runtime's buffer.
+async fn deeply_nested_yaml_does_not_stop_the_parser(tok) {
+    let g = grammars(tok);
+    let indented: String = (0..1000).map(|i| format!("{}- a\n", " ".repeat(i))).collect();
+    let mut cases = vec![indented];
+    for unit in ["- ", "? ", "- ? "] {
+        for n in [254, 1000, 100_000] {
+            cases.push(unit.repeat(n));
+        }
+    }
+    cases.push("- - a: - ? b\n".repeat(1000));
+    for text in &cases {
+        bounded(&g, "yaml", text).await;
+    }
+}
+
+async fn a_long_run_of_open_brackets_shows_no_colour_and_asks_no_query(tok) {
+    let b = Buffer::from_bytes("[".repeat(20_000).as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the brackets").await;
+    assert!(h.spans(0..4096).is_empty());
+    assert_eq!(h.query_work(), 0);
+}
+
+async fn a_mistake_in_a_long_json_file_keeps_its_colours(tok) {
+    let text = format!("{{\"a\": [{}1, }}]}}\n", "1,".repeat(100_000));
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the list").await;
+    assert!(!h.spans(0..4096).is_empty());
+    assert!(h.query_work() < QUERY_WORK_MOST);
+}
+
+async fn a_query_that_is_stopped_shows_no_colour_and_is_not_asked_again(tok) {
+    let text = format!("[{}1]\n", "1,".repeat(1_000_000));
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "json", &grammars(tok), &pool(), LIMIT);
+    settle(&mut h, &b, "the parse of the long list").await;
+    assert!(h.spans(0..b.len_chars()).is_empty(), "all the rows at once");
+    assert_eq!(h.query_work(), QUERY_WORK_MOST);
+    assert!(h.spans(0..4096).is_empty(), "a part of the rows that were stopped");
+    assert_eq!(h.query_work(), QUERY_WORK_MOST);
+}
+
+async fn a_very_long_table_row(tok) {
+    survives(&grammars(tok), "markdown", &long("| a ")).await;
+}
+}
+
+const BROKEN_DOCKERFILE: &str = "# syntax=docker/dockerfile:1\n# escape=`\nFROM a:1@sha256:00 AS b\nRUN <<-EOF\n\techo \"${X:-y}\"\nEOF\nRUN [\"a\", \"b\\\"]\nENV A=1 \\\n  B='2\n";
+const BROKEN_MARKDOWN: &str =
+    "# h\n\n> - [a](b \"c\") *d **e `f\n> ```sh\n> x\n| a | b |\n|---|\n| [ | `\n<div>\n";
+
+/// About 200,000 bytes of UNIT, on one line.
+fn long(unit: &str) -> String {
+    unit.repeat(200_000 / unit.len())
+}
+
+/// TEXT parsed and coloured with the grammar of PACK.
+async fn survives(g: &Grammars, pack: &str, text: &str) {
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, pack, g, &pool(), LIMIT);
+    settle(&mut h, &b, &format!("{pack}: {} bytes", text.len())).await;
+    h.spans(0..b.len_chars().min(4096));
+}
+
+/// TEXT parsed with the grammar of PACK, then its first and its last rows coloured, two times. The work of the queries
+/// stays under the bound of one query for each of the two places and each of the two layers, and the second time does
+/// not do more than the first.
+async fn bounded(g: &Grammars, pack: &str, text: &str) {
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, pack, g, &pool(), LIMIT);
+    let what = format!(
+        "{pack}: {:?}... of {} bytes",
+        &text[..text.len().min(12)],
+        text.len()
+    );
+    settle(&mut h, &b, &what).await;
+    let len = b.len_chars();
+    let ask = |h: &Highlighter| {
+        h.spans(0..len.min(4096));
+        h.spans(len.saturating_sub(4096)..len);
+        h.query_work()
+    };
+    let first = ask(&h);
+    assert!(first <= 4 * QUERY_WORK_MOST, "{what}: {first}");
+    assert!(ask(&h) - first <= first, "{what}");
+}
+
+/// Open marks of each kind, 200,000 bytes of them on one line, and 100,000 of each on lines of their own.
+async fn hostile(g: &Grammars, pack: &str) {
+    for unit in ["[", "{", "- ", "\"", "*a "] {
+        bounded(g, pack, &long(unit)).await;
+        bounded(g, pack, &format!("{}\n", unit.trim_end()).repeat(100_000)).await;
+    }
+}
+
+/// A Markdown file of a title and then the one long paragraph TEXT: the title has its colour, and the paragraph, above
+/// the bound of the second grammar, has no mark coloured.
+async fn block_colours_only(g: &Grammars, text: &str) {
+    let b = Buffer::from_bytes(format!("# Title\n\nend {text}\n").as_bytes());
+    let mut h = Highlighter::start(&b, "markdown", g, &pool(), LIMIT);
+    settle(&mut h, &b, &format!("markdown: {} bytes", text.len())).await;
+    assert_eq!(colour(&h, &b, "Title"), Some(Token::Kw), "the block layer");
+    let paragraph = 9..b.len_chars();
+    assert!(
+        h.spans(paragraph).is_empty(),
+        "no layer colours the paragraph"
+    );
 }
 
 tests! {

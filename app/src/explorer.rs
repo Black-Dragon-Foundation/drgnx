@@ -1487,6 +1487,8 @@ impl App {
         }
         self.explorer_away();
         self.explorer_step();
+        // the setting of the packs is the project's
+        self.read_packs();
     }
 
     /// The Explorer's document, presentation and commands are in the documents (after they were made again too).

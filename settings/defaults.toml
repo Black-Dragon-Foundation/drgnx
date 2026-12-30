@@ -497,6 +497,12 @@ name = "history.leave-out"
 kind = "list"
 default = []
 doc = "Files and folders that keep no history, as absolute paths. A folder stands for all files under it, so a project folder turns the history of that project off."
+
+[[setting]]
+name = "packs.do-not-ask"
+kind = "list"
+default = []
+doc = "Language packs, by name, that the strip over a text does not ask to install. In a project's own file it counts for that project: Not for this project writes it there."
 [[setting]]
 name = "agents.panel.group-after"
 kind = "int"

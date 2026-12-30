@@ -50,7 +50,7 @@ impl Registry for NoRegistry {
 /// tree does not hold) replaced by a digest: the planner needs no registry.
 fn found(b: &saman::Blocking) -> Found {
     let mut text = include_str!("../../.drgnx/jobs.toml").to_string();
-    for image in ["ci-rust-image", "ci-fleet-image"] {
+    for image in ["ci-rust-image", "ci-fleet-image", "ci-debug-image"] {
         text = text.replace(
             &format!("image = {{ artifact = \"{image}\" }}"),
             &format!("image = \"registry.example/ci@sha256:{D}\""),

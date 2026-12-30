@@ -77,7 +77,7 @@ fn renders_at_s1_and_s2(n: usize) {
                 let _code = drgnx::scene::run(b, &a).unwrap();
                 let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
                 // a narrow window has no room for the docks: the pictures say what its status bar shows
-                let narrow = ["unkept", "notsaved", "strip", "drawer"]
+                let narrow = ["unkept", "notsaved", "strip", "drawer", "pack"]
                     .iter()
                     .any(|s| name.contains(&format!("-{s}-narrow")));
                 // the question about a forgotten text has a small window in its picture
@@ -89,6 +89,15 @@ fn renders_at_s1_and_s2(n: usize) {
                     (900, 700)
                 } else {
                     (1440, 900)
+                };
+                // the scenes of the title row and of the list of projects say their width
+                let low = name.starts_with("title") || name.starts_with("projects");
+                let (wide, high) = if low {
+                    let says = name.split('-').find_map(|part| part.parse().ok());
+                    let high = if name.starts_with("title") { 480 } else { 640 };
+                    (says.unwrap_or(960), high)
+                } else {
+                    (wide, high)
                 };
                 assert_eq!(png_size(&png), (wide * m, high * m), "{name} at {m}");
                 let facts: serde_json::Value = serde_json::from_slice(
@@ -105,7 +114,7 @@ fn renders_at_s1_and_s2(n: usize) {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
-                if narrow {
+                if narrow || low {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)
@@ -298,6 +307,28 @@ fn the_scenes_of_a_files_states_show_them() {
         );
         let loading = render(b, "file-loading-dark", 1, None).unwrap();
         assert_eq!(loading.facts["rows"], serde_json::json!([]));
+    })
+    .unwrap();
+}
+
+/// The scenes of the list of projects hold it, and the hard ones of its rows.
+#[test]
+fn the_scenes_of_the_projects_show_their_list() {
+    saman::entry(|b| {
+        for (name, said, not) in [
+            ("projects-960-dark", "Folder not found", "Filter projects"),
+            ("projects-960-dark", "harbour-tools", "No match"),
+            ("projects-many-dark", "weather", "No match"),
+            (
+                "projects-none-dark",
+                "Open folder\u{2026}",
+                "Recent projects",
+            ),
+        ] {
+            let list = render(b, name, 1, None).unwrap().facts["projects"].to_string();
+            assert!(list.contains(said), "{name} does not say {said}: {list}");
+            assert!(!list.contains(not), "{name} says {not}: {list}");
+        }
     })
     .unwrap();
 }

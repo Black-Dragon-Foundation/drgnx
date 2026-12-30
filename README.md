@@ -225,14 +225,15 @@ unless you say so.
 Every answer is exact, or it says that it lags. Before an answer, Hrafn reads the git state of the project and of
 your worktree and brings the index up to it. An agent that works in a git worktree passes `worktree` to a search tool
 and gets the answer for that worktree, with its uncommitted changes. The tools are `search`, `files`, `symbols`,
-`outline`, `code op=map`, `code op=usages` and more. Symbols need the language grammars. Build them once:
+`outline`, `code op=map`, `code op=usages` and more. Symbols and the editor's colours need the language grammars. Build them once:
 
 ```sh
 drgnx packs install
 ```
 
-The command needs git, the network and a C compiler. A markdown file needs no grammar: its headings are
-definitions. See [search](docs/guide/search.md) and [your agent's tools](docs/guide/agents.md).
+The command needs git, the network and a C compiler. It builds the grammars of the languages that the hub reads code in,
+and of TOML, YAML, JSON, Markdown and Dockerfile. A markdown file's headings are definitions without a grammar. See
+[search](docs/guide/search.md), [colours](docs/guide/reading-files.md#colours) and [your agent's tools](docs/guide/agents.md).
 
 ### Work tracking and memory
 

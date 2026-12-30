@@ -40,6 +40,8 @@ use stofn::exit::Exit;
 mod cut_tests;
 #[cfg(test)]
 mod gateway_host_tests;
+#[cfg(all(test, target_os = "linux", target_env = "gnu"))]
+mod give_back_tests;
 mod hosts;
 pub(crate) use hosts::DumpedQueue;
 pub(crate) mod index;
@@ -1021,6 +1023,10 @@ impl Front {
                     job: caller.job,
                     conn_id: caller.conn_id,
                 };
+                // `drgnx packs install` changed the lock: each follower is told, and the search reads the packs
+                if r.method == "search/packs-reload" {
+                    self.packs.disk_moved();
+                }
                 self.services.forward(*r, Some(caller), s.conn, out);
                 return;
             }
@@ -1907,6 +1913,8 @@ impl Front {
         if let Some(id) = id {
             out.push(answer_line_off(s.conn, Some(method.name), id, result, ignored).await);
         }
+        // after the answer is queued: what a large call freed goes back, and no caller waits for that
+        crate::service_child::give_back_if_grown().await;
         if let Some(line) = need_keys.and_then(|data| event_line("gateway/need-keys", data)) {
             out.push(line);
         }
@@ -2181,7 +2189,7 @@ mod tests {
     }
 
     /// [`front`] for an async test: made on a blocking thread.
-    async fn front_on(dir: &std::path::Path) -> Front {
+    pub(super) async fn front_on(dir: &std::path::Path) -> Front {
         let dir = dir.to_path_buf();
         let f = crate::clock::blocking(move |b| front(b, &dir))
             .await

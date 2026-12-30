@@ -1,5 +1,5 @@
-//! The made-up state of the `start`, `explorer` and `file` scenes, put into the app's own stores (the hub's answers as the link
-//! would post them): nothing is read from disk and no hub is asked.
+//! The made-up state of the `start`, `explorer`, `file`, `title` and `projects` scenes, put into the app's own stores (the
+//! hub's answers as the link would post them): nothing is read from disk and no hub is asked.
 
 use crate::explorer::Item;
 use crate::frame::App;
@@ -7,13 +7,20 @@ use crate::index::View;
 use crate::project::{Project, Wanted};
 use runstav::methods::agent_rows::Rows;
 use runstav::methods::hub::{EmbedderState, EmbedderStatus};
+use runstav::methods::packs::{PackRow, PackState};
 use runstav::methods::search::{Device, IndexState, PauseWhy};
 use std::path::PathBuf;
 
 /// The project of the `explorer` scenes. It is a name only.
 pub(super) const ROOT: &str = "/projects/aurora";
-/// The project of `explorer-long`: a name that is wider than the head of a dock.
+/// The project of `explorer-long` and `title-long`: a name that is wider than the head of a dock.
 const LONG_ROOT: &str = "/projects/aurora-observatory-control-room";
+
+/// The project's folder in the scene NAME.
+fn root_of(name: &str) -> PathBuf {
+    let long = name.starts_with("explorer-long") || name.starts_with("title-long");
+    PathBuf::from(if long { LONG_ROOT } else { ROOT })
+}
 
 /// A hub that answers, with no detail a scene shows.
 pub(super) fn ready() -> villa::Result<erindi::State> {
@@ -30,6 +37,8 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
     app.hub_state.set(&mut app.engine, hub);
     if name.starts_with("start") {
         start(app, name);
+    } else if name.starts_with("title-none") {
+        start(app, "start-ready");
     } else {
         explorer(app, name);
         // no agent runs in its project
@@ -41,7 +50,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
             others: Vec::new(),
         };
         let away = name.starts_with("explorer-away");
-        app.hold_made_agents(PathBuf::from(ROOT), none, super::agents::NOW, away);
+        app.hold_made_agents(root_of(name), none, super::agents::NOW, away);
     }
     if name.starts_with("explorer-away-small") {
         app.intent(super::WINDOW, |d, w| {
@@ -49,6 +58,10 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
             d.resize(w, smidja::Region::Left, 0, smidja::Origin::User)
         })
         .map_err(|r| villa::Error::refused(r.to_string()))?;
+    }
+    let has_row = name.starts_with("title") || name.starts_with("projects");
+    if has_row && !name.starts_with("title-none") {
+        title(app, name)?;
     }
     if name == "explorer-tab" {
         open(app, "Cargo.toml", MANIFEST, smidja::How::Pin)?;
@@ -69,6 +82,7 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         if let Some(state) = file_state(name) {
             show_state(app, state)?;
         }
+        documents(app, name)?;
     }
     if let Some(path) = opening(name) {
         app.hold_made_open(super::WINDOW, Wanted::Path(path.into()));
@@ -81,6 +95,63 @@ pub(super) fn state(b: &saman::Blocking, app: &mut App, name: &str) -> villa::Re
         app.made_counts(3, 12);
     }
     app.sync_chrome();
+    Ok(())
+}
+
+/// The title row and the status bar with all that they can hold: an agent that needs the user, a file, and a branch with a
+/// long name. `title-two` has a second window. A `projects` scene has recent projects, one of them gone.
+fn title(app: &mut App, name: &str) -> villa::Result<()> {
+    let file = root_of(name).join("src/main.rs");
+    app.hold_made(file.clone(), skjal::Document::made(&file, SOURCE));
+    app.open_tab(super::WINDOW, &file, smidja::How::Pin)?;
+    app.made_branch("feature/a-title-row-that-moves-the-window", 2, 1);
+    app.made_counts(3, 12);
+    app.intent(super::WINDOW, |d, _| Ok(d.set_attention(1, Vec::new())))
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+    if name.starts_with("title-two") {
+        app.add_window(2, super::SIZE, 120);
+    }
+    let some = [
+        "harbour-tools",
+        "billing-service/worktrees/the-invoice-export-that-runs-at-night/billing",
+        "old-notes",
+    ];
+    let more = [
+        "weather",
+        "kiln",
+        "letters",
+        "orchard",
+        "paper-mill",
+        "lantern",
+        "tide-tables",
+        "glasshouse",
+        "north-pier",
+        "bell-tower",
+        "rope-walk",
+        "salt-works",
+        "cartographer",
+        "night-train",
+        "observatory",
+        "windmill",
+        "foundry",
+    ];
+    let few = if name.starts_with("projects-none") {
+        &[][..]
+    } else {
+        &some[..]
+    };
+    let many = if name.starts_with("projects-many") {
+        &more[..]
+    } else {
+        &[][..]
+    };
+    let home = PathBuf::from(HOME);
+    let src = home.join("src");
+    let mut roots = vec![root_of(name)];
+    roots.extend(few.iter().chain(many).map(|folder| src.join(folder)));
+    let gone = roots.iter().map(|r| r.ends_with("old-notes")).collect();
+    app.welcome.set_home(Some(home));
+    app.welcome.set_recent(roots, gone);
     Ok(())
 }
 
@@ -276,6 +347,50 @@ pub(super) fn moves(name: &str) -> Vec<&'static str> {
     } else {
         Vec::new()
     }
+}
+
+/// The text of the `file-markdown` and `file-pack` scenes.
+const GUIDE: &str = "# Aurora\n\nA *small* gateway with **one** reply for each request. Run `aurora serve`.\n\n## Start\n\n\
+- copy `aurora.toml`\n- read the [guide](docs/start.md)\n\n```sh\naurora serve --port 8080\n```\n";
+
+/// The text of the `file-dockerfile` scenes.
+const DOCKERFILE: &str = "# The build of the gateway.\nFROM rust:1 AS build\nWORKDIR /src\nCOPY . .\n\
+RUN cargo build --release\n\nFROM debian:stable-slim\nENV PORT=8080\nCOPY --from=build /src/target/release/aurora /bin/\n\
+ENTRYPOINT [\"/bin/aurora\", \"serve\"]\n";
+
+/// The file in front of a `file-markdown`, `file-dockerfile` or `file-pack` scene NAME, and the hub's row of the
+/// Markdown pack of a `file-pack` one.
+fn documents(app: &mut App, name: &str) -> villa::Result<()> {
+    let file = match name.split('-').nth(1) {
+        Some("markdown" | "pack") => ("docs/guide.md", GUIDE),
+        Some("dockerfile") => ("Dockerfile", DOCKERFILE),
+        _ => return Ok(()),
+    };
+    open(app, file.0, file.1, smidja::How::Pin)?;
+    if name.starts_with("file-pack") {
+        let (state, step, reason) = match name.split('-').nth(2) {
+            Some("works") => (PackState::Working, Some("build"), None),
+            Some("failed") => (
+                PackState::Failed,
+                None,
+                Some(
+                    "markdown: no C compiler in /usr/bin or /bin: install one (failed to find tool)",
+                ),
+            ),
+            _ => (PackState::Absent, None, None),
+        };
+        let row = PackRow {
+            name: "markdown".into(),
+            shipped: true,
+            state,
+            step: step.map(str::to_owned),
+            version: None,
+            offer: None,
+            reason: reason.map(str::to_owned),
+        };
+        app.offers.rows = Some([(row.name.clone(), row)].into());
+    }
+    Ok(())
 }
 
 /// The state of a file that the scene NAME shows, when it is one of the states' scenes (`file-<state>-<theme>`).
@@ -521,11 +636,7 @@ fn typing_folders(scene: &str) -> Vec<(PathBuf, Vec<Item>)> {
 /// files only. `explorer-long` has a project with a long name and a folder that git ignores, `explorer-away-small` a hub that
 /// gave up and the changed files only in a dock of the smallest width.
 pub(super) fn explorer(app: &mut App, name: &str) {
-    let root = PathBuf::from(if name.starts_with("explorer-long") {
-        LONG_ROOT
-    } else {
-        ROOT
-    });
+    let root = root_of(name);
     app.project = Some(Project::unread(root.clone()));
     let gave_up = erindi::State::GaveUp {
         why: erindi::DialFailure::NoSocket,

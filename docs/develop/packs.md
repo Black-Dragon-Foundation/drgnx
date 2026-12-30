@@ -84,6 +84,24 @@ A pack may use only these predicates: `#eq?`, `#match?` and `#not-match?` with a
 regexp (literals, `.`, classes, `^ $ * + ? |`, groups), `#any-of?` and `#not-eq?`. `#set!`, `#lua-match?` and other
 predicates, `{n}` intervals, `\d`-style escapes and `(?…)` groups are refused.
 
+Markdown has a second grammar and a second query, `queries/highlights-inline.scm` (`queries/inline.scm` is another
+thing: the inline-values query). The block grammar `markdown` parses the whole text; then `markdown-inline` parses each
+`inline` and `pipe_table_cell` node by itself, its named children cut out of the ranges, so a mark left open in one
+paragraph does not reach the next. Its spans paint over the block spans. A text above 4 MiB has the block colours only,
+and so does one with no `markdown-inline` library. The editor's table of second grammars is `skuggsja::highlight::inline_of`.
+
+The second grammar also reads no paragraph above 2 KiB (`INLINE_MOST` in `skuggsja::highlight`, with the measured
+numbers): marks that stay open cost it more than linear time and deeper recursion with each byte. A parse that nobody
+waits for (a newer version, a text read again, a closed document) is cancelled through the parser's progress callback.
+
+The query of the colours runs on the UI thread, so it is bounded for every language, by work and not by a clock. A step
+of the runtime's query cursor looks at the siblings after a child up to one with a name; a broken text gives a node with
+a very long run of children with no name, and the query then takes the square of that run. The parse job notes such
+parts (`heavy`, a run above `RUN_MOST`), and no query is asked about them. A query past `QUERY_WORK_MOST` callbacks of
+the cursor is stopped, and its rows stay without colours until the text changes.
+
+A pack's installed library counts only at the pin this binary ships (`skald::state` says `Absent` for an older one, and
+the registry does not open it), so a new pin is offered again in the editor.
 ## Checking a pack
 
 ```
@@ -232,6 +250,25 @@ A shipped pack with no grammar is installed from the start. A removal of a shipp
 `removed_packs` and drops the rows of its grammars, except of a grammar that another installed pack has too; the libraries
 stay on the disk.
 
+## The editor
+
+The editor reads the grammars itself, from the lock and the folder of libraries, on a thread of its own
+(`App::load_grammars`). It follows the bus store `packs` (`app/src/packs.rs`): after each change or resync it reads them
+again, and only the newest read counts. When the set of grammars changed (a name, or the hash of a library), the views
+have the new set, and a text keeps its colours unless its own grammars changed (`Highlighter::same_grammars`).
+`drgnx packs install` ends with `search/packs-reload`, and the hub then tells the store `packs` of each shipped pack
+(`Packs::disk_moved`), so the colours come without a restart.
+
+**The question of the strip.** `packs::strip_of` makes it from the hub's row of the pack of the file's language, the
+setting `packs.do-not-ask` of the open project (read with `settings/get`, as the editor reads no project file) and the
+size limit `view.highlight-above`. It shows only for a shipped pack that has a grammar and is absent or failed, and only
+when the file asks nothing by itself. With no hub there is no row, so no question. The words are in
+`app/chrome/strip.luau`. `pack.install` calls `packs/install`; `pack.refuse` writes the setting in the project's own file
+(`project-local`), or, for a file outside the project, keeps the answer for the session. The bus does not tell a change
+of a project's own file, so the editor reads the setting again after its own write. `pack.later` (the close sign, "Not
+now") keeps the language in memory until the editor ends. The hub's reason of a failed install goes to the editor's log,
+and the strip says what is missing (`packs::why_words`).
+
 ## Migrating the build before packs
 
 `drgnx update` ends with `drgnx packs migrate`: the grammars the old build left in `<data>/tree-sitter/` become the
@@ -325,7 +362,8 @@ grammar the lock names that is built after the hub started is found without a re
 start.
 
 `drgnx packs install [PACK…]` installs them: it builds the grammars of the twelve packs the hub parses with (rust,
-c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp), or of the packs named, with the pack job (git,
+c, cpp, shell, python, javascript, typescript, tsx, go, java, csharp, elisp) and of the five packs for documents and
+config files (toml, yaml, json, markdown, dockerfile), or of the packs named, with the pack job (git,
 the network and a C compiler), puts the libraries in `<data>/grammars/NAME/COMMIT/` and writes the lock
 `<config>/drgnx.lock.toml`. The lock's other grammars and its packs stay; a lock that does not read is refused and left
 as it is, before anything is built. The lock is read again just before the write, under a file lock
@@ -341,7 +379,8 @@ under (`hrafn::chunk::lang_stamp`: the packs, which grammars load, the language 
 before a query, run tier 1 when the stamp moved, though no file changed (`hrafn::index::langs_stale`): after an install
 and a hub restart, symbols, outlines and references come without an edit.
 
-**Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds those twelve packs' grammars with the pack
+**Tests** parse with the same loader. `test/packs/hub-grammars.sh CACHE` builds the grammars of those twelve packs and of the five
+document packs (toml, yaml, json, markdown, dockerfile) with the pack
 job (`drgnx packs sync --builtin OUT [PACK...]`) into `CACHE/KEY` (KEY: a hash of their commits, tree hashes and
 sources) and prints `DRGNX_PACK_LOCK` and `DRGNX_PACK_GRAMMARS`; before the hub installs anything, the registry reads
 those two variables, in a test build only (feature `test-grammars` of `skald`, which the `test-hooks` of `ratatoskr`

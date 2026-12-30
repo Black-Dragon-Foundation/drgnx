@@ -218,7 +218,7 @@ fn a_deleted_conversation_does_not_leave_a_draft_without_an_owner(b) {
     t.says("2 running");
     open(&mut t, 1);
     typed(&mut t, 1, "do not lose this");
-    t.becomes(&[c]);
+    t.goes("a", &[c]);
     t.until("the notice", |app| {
         notices(app).iter().any(|n| n == "Your message to the agent was not sent")
     });

@@ -9,13 +9,14 @@ maintainers = ["drgnx"]
 
 [files]
 extensions = ["yml", "yaml"]
+names = [".clang-format", ".clang-tidy", ".clangd", ".prettierrc", ".eslintrc", "CITATION.cff", "pixi.lock"]
 mode_regexp = "\\.ya?ml\\'"
 
 [[grammars]]
 name = "yaml"
 repo = "https://github.com/tree-sitter-grammars/tree-sitter-yaml"
-commit = "b733d3f5f5005890f324333dd57e1f0badec5c87"
-tree_sha256 = "b9f3594468ac71bbcb5f5c5e9c54f903f033cfc6c401df869ae31989a5380e47"
+commit = "94334abed8e6fdce340151d0bddd6226c36c03e8"
+tree_sha256 = "d695999479b25084b4750c3e59854dc960d488f75495d8ed4239c0591b54a62b"
 src = "src"
 required = true
 

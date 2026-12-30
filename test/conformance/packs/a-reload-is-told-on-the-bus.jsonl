@@ -1,0 +1,8 @@
+{"scenario": "packs/a-reload-is-told-on-the-bus", "requires": ["v1"], "doc": "drgnx packs install changes the lock and calls search/packs-reload: the hub tells the followers of the store packs, also when the parsers of the search did not change."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "bus/subscribe", "params": {"cursors": [{"store": "packs", "instance_id": "", "version": 0}]}}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/resync", "data": {"store": "packs"}}, "within_ms": 10000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "search/packs-reload"}}
+{"do": "expect", "conn": "c", "json": {"event": "bus/change", "data": {"store": "packs", "delta": {"kind": "packs"}}}, "within_ms": 30000}

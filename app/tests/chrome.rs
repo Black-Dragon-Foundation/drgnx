@@ -16,7 +16,7 @@ use skel::event::{ConfigureEv, Record, ShellEvent};
 use smidja::{How, OpenOpts, Origin, Ref, Region, Side, TabId, Vis, WorkbenchRead, load};
 
 pub(crate) const W: u64 = 7;
-const SEARCH: &str = "Search files, commands, symbols";
+const SEARCH: &str = "Search files and commands";
 
 fn configure(serial: u32, size: (i32, i32)) -> Record {
     Record::new(
@@ -114,7 +114,7 @@ fn title_row_is_the_designs() {
         app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
         let text = app.window_text(W);
-        // the project's name, the search box with its key, and the window's three buttons
+        // the project's name, and the search field with its key
         for part in ["orchard", SEARCH, "Ctrl P"] {
             assert!(
                 text.contains(part),
@@ -153,9 +153,8 @@ fn a_window_given_room_shows_its_docks() {
     .unwrap();
 }
 
-/// The text a window's document reads out holds every block, also one the layout leaves out of a narrow row (the layout's
-/// choice is not in the tree), so this row checks what the tree promises: a narrow window still has its project and its
-/// three named buttons, and the wide window's search box is there again after the window grows back.
+/// A narrow window still has its project and its search field, which says less, and the field has all its words again after
+/// the window grows back.
 #[test]
 fn the_title_row_keeps_its_parts_over_a_resize() {
     saman::entry(|b| {
@@ -165,12 +164,17 @@ fn the_title_row_keeps_its_parts_over_a_resize() {
         eitri::fs::create_dir(b, &project).unwrap();
         app.open_now(b, &project).unwrap();
         app.commit(b).expect("a frame for the new title");
-        for (serial, size) in [(2, (420, 700)), (3, (1440, 900))] {
+        for (serial, size, search) in [(2, (420, 700), "Search"), (3, (1440, 900), SEARCH)] {
             crate::common::shown(&mut app, W);
             assert!(app.step(configure(serial, size)).unwrap().redraws());
             app.commit(b).expect("a frame for the new size");
             let text = app.window_text(W);
-            for part in ["orchard", SEARCH] {
+            assert_eq!(
+                text.contains(SEARCH),
+                search == SEARCH,
+                "{size:?}: {text:?}"
+            );
+            for part in ["orchard", search] {
                 assert!(
                     text.contains(part),
                     "the title row lacks `{part}` at {size:?}: {text:?}"

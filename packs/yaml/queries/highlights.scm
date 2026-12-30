@@ -1,4 +1,4 @@
-;; Adapted from the highlights of tree-sitter-grammars/tree-sitter-yaml@b733d3f5f5005890f324333dd57e1f0badec5c87 (queries/highlights.scm).
+;; Adapted from the highlights of tree-sitter-grammars/tree-sitter-yaml@94334abed8e6fdce340151d0bddd6226c36c03e8 (queries/highlights.scm).
 ;; Only the patterns inside the portable predicate subset are kept (eq?, match?, any-of?, not-eq?, not-match?):
 ;; 0 pattern(s) using another predicate or a non-portable regexp were left out.
 

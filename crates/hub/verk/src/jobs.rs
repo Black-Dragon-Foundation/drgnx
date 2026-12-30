@@ -84,7 +84,8 @@ pub struct JobResult;
 impl CoordTool for JobResult {
     type Args = ById;
     const NAME: &'static str = "job_result";
-    const DESCRIPTION: &'static str = "A finished job's status, exit and summary (refused while your own job runs: you are woken instead).";
+    const DESCRIPTION: &'static str =
+        "A finished job's status, exit and summary (refused while your own job runs).";
 
     fn run<'a>(
         &'a self,

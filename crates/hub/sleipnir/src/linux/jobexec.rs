@@ -640,6 +640,21 @@ impl Helper {
     }
 }
 
+/// What job-exec waits on while the command of process JOB runs; RECORDER, the helper of a traced job, wakes it too when
+/// it ends.
+fn job_wait(job: u32, recorder: Option<&Helper>) -> io::Result<jobwait::Wait> {
+    let mut wait = jobwait::Wait::new(job)?;
+    if let Some(h) = recorder {
+        wait.watch_also_end(h.child.id())?;
+    }
+    Ok(wait)
+}
+
+/// Whether the helper has ended while the job runs.
+fn recorder_ended(helper: Option<&mut Helper>) -> bool {
+    helper.is_some_and(|h| matches!(h.child.try_wait(), Ok(Some(_))))
+}
+
 /// The recording that a traced job's helper sent (`recorded <json>`): the last one on OUT.
 #[cfg(target_os = "linux")]
 fn recorded_in(
@@ -786,7 +801,7 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
     }
     // the helper comes up after the swap check, so no key reaches a service that could swap, and before the command,
     // so its sockets are there to mount
-    let helper = match (&seen.setup, &spec.helper) {
+    let mut helper = match (&seen.setup, &spec.helper) {
         (None, Some(h)) => match Helper::start(b, dir, h) {
             Ok(h) => Some(h),
             Err(e) => {
@@ -894,7 +909,8 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                 // the loop waits for a word, not a tick: the command's end (a pidfd), a file made in the attempt's folder
                 // (the scheduler's kill reason) and a write of the slice's `memory.events` (a limit counted); the three
                 // bounds that have no event are in `jobwait`
-                let wait = jobwait::Wait::new(child.id())
+                let traced = spec.helper.as_ref().is_some_and(|h| h.record.is_some());
+                let wait = job_wait(child.id(), helper.as_ref().filter(|_| traced))
                   .map_err(|e| {
                       annall::eline!("sleipnir job-exec: no pidfd for the job ({e}): its end is looked for every {:?}", jobwait::NO_PIDFD_EVERY);
                   })
@@ -973,7 +989,10 @@ pub fn run(b: &saman::Blocking, dir: &Path, spec: &JobExec) -> ResultJson {
                             stuck(b, dir, spec, &stop, slice_dir);
                         }
                     }
-                    if eitri::fs::present(b, dir.join(KILL_REASON)) {
+                    // a traced job whose recorder is gone cannot go on: each notified call of its tree gets `ENOSYS`, and a
+                    // thread that ends then spins (docs/develop/njosn.md, "A listener that dies")
+                    seen.recorder_gone = traced && recorder_ended(helper.as_mut());
+                    if seen.recorder_gone || eitri::fs::present(b, dir.join(KILL_REASON)) {
                         // the scheduler or the disk watch stops the job: its reason is written, the verdict names it
                         seen.stopped = true;
                         drop(child.kill());

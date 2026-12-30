@@ -11,6 +11,8 @@ use crate::paste::Pasted;
 pub trait Desktop {
     /// Do ACT for window WINDOW. After [`WindowAct::Close`] the app forgets the window itself.
     fn act(&mut self, window: u64, act: &WindowAct) -> villa::Result<()>;
+    /// The desktop's title of window WINDOW (its window list, its task bar) is TITLE.
+    fn set_title(&mut self, window: u64, title: &str) -> villa::Result<()>;
     /// Ask the desktop's file chooser for REQUEST.
     fn choose(&mut self, request: Request);
     /// The text on the clipboard; none when it holds no text. It never waits for another program.
@@ -100,6 +102,7 @@ impl App {
         if out == Changed::Nothing {
             out = drawn;
         }
+        self.sync_titles(desk);
         // last: the turn may have moved the focus
         self.sync_text_input(desk);
         Ok(out)

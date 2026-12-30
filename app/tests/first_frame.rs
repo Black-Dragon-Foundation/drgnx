@@ -472,15 +472,15 @@ pub(crate) mod live_frame_path {
             let gap = dark.colour(Token::Gap).to_argb();
             let s = Scale::default();
             let title_h = dark.metric(Token::TitleH).to_px(&s).0;
-            // the project's mark and name: in the title row's left run (above the reach of the cards' shadows), from the
-            // row's 14 px of room, and nowhere left of it
+            // the project's name: in the title row's left run (above the reach of the cards' shadows), from the row's 8 px of
+            // room and the 8 px of the name's button, and nowhere left of it
             let lit: Vec<(i32, i32)> = (0..title_h - 12)
                 .flat_map(|y| (0..320).map(move |x| (x, y)))
                 .filter(|&(x, y)| px[(y * 1440 + x) as usize] != gap)
                 .collect();
             assert!(
                 lit.len() > 20,
-                "no mark or text in the title row: {} pixels",
+                "no text in the title row: {} pixels",
                 lit.len()
             );
             assert!(

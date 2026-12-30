@@ -302,7 +302,7 @@ impl App {
     /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel.
     fn key_context(&self, os: u64) -> KeyContext {
         let docs = self.docs.docs();
-        let free = self.palette.at.is_none();
+        let free = self.palette.at.is_none() && !self.covered(os);
         let view = docs.keys_view(os);
         let text = view.is_some();
         let sels = view.and_then(|v| docs.cursors_of(v, docs.user_writer()).ok());
@@ -394,6 +394,9 @@ impl App {
             if self.palette_mode(os).is_some() {
                 return self.palette_close(os);
             }
+            if self.projects.at == Some(os) {
+                return self.close_projects(os);
+            }
             if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
@@ -402,18 +405,20 @@ impl App {
         if self.palette_mode(os) == Some(Mode::Kept) && self.copies(ev) {
             return self.copy_kept(os);
         }
+        // while the list of projects is open, the keys are its
+        let listed = self.projects.at == Some(os);
         // 3. a Clipboard view that has the keys: its own keys and commands
-        if let Some(did) = self.clip_key(b, os, ev) {
+        if !listed && let Some(did) = self.clip_key(b, os, ev) {
             return did;
         }
-        if let Some(did) = self.forget_key(b, os, ev) {
+        if !listed && let Some(did) = self.forget_key(b, os, ev) {
             return did;
         }
-        if let Some(did) = self.past_key(b, os, ev) {
+        if !listed && let Some(did) = self.past_key(b, os, ev) {
             return did;
         }
         // the Agents panel, when it has the keys: its list, its question and its menu
-        if let Some(did) = self.agents_key(b, os, ev) {
+        if !listed && let Some(did) = self.agents_key(b, os, ev) {
             return did;
         }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
@@ -421,6 +426,7 @@ impl App {
         let tab = plain && ev.key == KeyCode::Named(Named::Tab);
         let docs = self.docs.docs();
         if self.palette.at.is_none()
+            && !listed
             && let Some(view) = docs.keys_view(os)
             && !(tab && docs.editable(view).is_err())
         {
@@ -445,6 +451,7 @@ impl App {
         if ev.key == KeyCode::Named(Named::Tab)
             && plain
             && self.palette.at.is_none()
+            && !listed
             && self.docs.docs().focused(os).is_none()
             && let Some(tab) = self.current_tab(os)
             && self.view_cell(tab).is_some_and(|v| v.get().is_some())
@@ -492,6 +499,7 @@ impl App {
         if let Some(i) = digit_row(&ev)
             && !text_focus
             && self.palette.at.is_none()
+            && !listed
             && self.shows_start(os)
         {
             // only a row that a shown frame has at this place
@@ -543,6 +551,7 @@ impl App {
         // a new command ends the pick that waited for a file
         self.end_pick();
         self.small_for(os, id);
+        self.projects_for(os, id);
         let said = self.hush(os);
         let docs = self.docs.documents();
         if let Some(view) = docs.keys_view(os) {
@@ -600,6 +609,7 @@ impl App {
         match id {
             "palette.open" => Ok(self.palette_open(os, Mode::Commands)),
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
+            "project.list" => Ok(self.project_list(os)),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
             "open.cancel" => Ok(self.cancel_open(os)),
@@ -632,6 +642,7 @@ impl App {
             | "file.close-changed" | "file.look-again" | "file.go-back" => {
                 self.strip_command(os, id, None)
             }
+            "pack.install" | "pack.later" | "pack.refuse" => self.pack_command(os, id, None),
             "focus.next" | "focus.previous" => {
                 let docs = self.docs.documents();
                 docs.walk_focus(os, id == "focus.previous");

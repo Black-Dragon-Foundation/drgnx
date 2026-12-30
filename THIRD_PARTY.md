@@ -109,6 +109,11 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - css: tree-sitter/tree-sitter-css@6a442a3cf461b0ce275339e5afa178693484c927
   - dart: UserNobody14/tree-sitter-dart@0038280b774b65c1b89ba7fec50624d8baed9fe1 (the pack pins no grammar; the
     repository's head when the file was taken)
+  - dockerfile: wharflab/tree-sitter-containerfile@1df9124b22a72dde8683aab6f762ff4857acfeab (MIT, with the notice of
+    tree-sitter-dockerfile, which it builds on); property names have the colour of a type
+  - markdown: tree-sitter-grammars/tree-sitter-markdown@a17750cc77a990ed1995a148dc1fc32acc6929eb (`highlights.scm` of
+    the block grammar and, as `highlights-inline.scm`, of the inline one; MIT; the upstream files say they come from
+    nvim-treesitter); the capture names are changed to names that have a colour
   - elixir: elixir-lang/tree-sitter-elixir@02a6f7fd4be28dd94ee4dd2ca19cb777053ea74e
   - go: tree-sitter/tree-sitter-go@12fe553fdaaa7449f764bc876fd777704d4fb752
   - haskell: tree-sitter/tree-sitter-haskell@c30d812bc90827f1a54106a25bc9a6307f5cdcec

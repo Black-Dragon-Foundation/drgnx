@@ -32,6 +32,30 @@ arrow over a divider that you can drag.
 
 These are the keys of the VS Code profile. The Emacs profile has its own keys ([text pane](../develop/text-pane.md)).
 
+## Colours
+
+A file has syntax colours when the pack of its language is installed. `drgnx packs install` installs the usual ones: the
+languages that the code search knows, and TOML, YAML, JSON, Markdown and Dockerfile. The colours come at once, with no
+restart. In Markdown, a paragraph longer than 2 KiB shows no bold, links or code marks; all its text is there. Rows of a
+text that is badly broken, such as thousands of open brackets, or too large to colour at once show without colours.
+A YAML file with more than about 250 levels of blocks can have wrong colours below that depth.
+After an update of drgnx that brings a newer grammar, the strip asks to install that language again.
+When you open a file whose pack is not installed, a strip over the text asks "Install Markdown support?" (or the name of
+another language). Nothing is downloaded before you answer.
+
+| Button | What it does |
+|---|---|
+| Install | drgnx downloads the grammar from github.com and builds it. The strip says that it works, then the colours come. |
+| Not for this project | the strip does not ask again for this language in this project. It is the setting `packs.do-not-ask`. For a file outside the project the answer counts until you close drgnx. |
+| the close sign ("Not now") | the strip goes. It asks again the next time that you start drgnx. |
+
+The buttons have no key while the text has the keys. To use them with the keyboard, run "Go to the strip", press `Tab` to
+the button and press `Enter`.
+
+The install builds the grammar on your computer, so it needs a C compiler (and git and the network). If it fails, the
+strip says what is missing and has "Try again"; the log of drgnx has the full reason. To install after a No, run "Install
+the language support of this file" in the palette. The strip does not ask about a pack that you removed, for a file too
+large for colours, or while the hub is not running.
 ## What you see in special cases
 
 | What you see | Why |

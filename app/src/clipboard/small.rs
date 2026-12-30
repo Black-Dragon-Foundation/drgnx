@@ -135,6 +135,7 @@ impl App {
 
     fn show_small(&mut self, b: &saman::Blocking, os: u64, small: Small) -> villa::Result<()> {
         self.close_small(os);
+        self.close_projects(os);
         let (id, name) = (small_of(os), format!("clipboard-small:{os}"));
         self.bind_small(os, &name, small, small_page::install);
         // the text of another program is asked for, and the row to start at is chosen when it is there

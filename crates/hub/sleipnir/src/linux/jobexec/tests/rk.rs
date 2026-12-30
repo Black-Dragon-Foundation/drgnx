@@ -84,6 +84,26 @@ fn r11_a_killed_helper_gives_infra_recorder() {
     .unwrap();
 }
 
+/// A recorder that dies while the job runs ends job-exec's wait at once: the job is not left to run untraced, with each
+/// notified call of its tree refused.
+#[test]
+fn a_recorder_that_dies_wakes_the_wait_on_the_job() {
+    saman::entry(|b| {
+        let mut job = stand_in(b, "echo ready 1; exec sleep 600");
+        let mut h = stand_in(b, "echo ready 1; exec sleep 600");
+        let wait = job_wait(job.child.id(), Some(&h)).unwrap();
+        assert!(!recorder_ended(Some(&mut h)));
+        h.child.kill().unwrap();
+        // the bound is only for the red: the green ends by the helper's end
+        let woke = wait.until(b, Duration::from_secs(60));
+        assert!(woke.changed && !woke.exit, "{woke:?}");
+        assert!(recorder_ended(Some(&mut h)));
+        job.child.kill().unwrap();
+        drop((job.end(), h.end()));
+    })
+    .unwrap();
+}
+
 /// A helper that ends the way it should sends its recording on its stdout, and job-exec reads it.
 #[test]
 fn the_recording_line_of_a_helper_is_read_at_its_end() {

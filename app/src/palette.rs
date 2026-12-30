@@ -562,6 +562,7 @@ impl App {
         }
         self.close_small(os);
         self.end_mention();
+        self.close_projects(os);
         // one thing at a time lies over a window
         if self.docs.drawer_root(os).is_some() {
             self.close_agents_drawer(os);
@@ -607,6 +608,8 @@ impl App {
         // the field is there from now, not from the next frame: a caller may write in it
         self.docs.documents().sync(&mut self.engine);
         self.quick_sync();
+        // the title row's field says that it is open
+        self.sync_chrome();
         self.all_dirty()
     }
 
@@ -620,11 +623,12 @@ impl App {
         self.palette.at = None;
         self.end_mention();
         self.quick.new_card();
+        self.sync_chrome();
         self.all_dirty()
     }
 
     /// Where the palette sits in window OS (logical px): centred under the title row.
-    fn palette_area(&self, os: u64) -> (f32, f32) {
+    pub(crate) fn palette_area(&self, os: u64) -> (f32, f32) {
         self.windows
             .get(&os)
             .map_or((1024.0, 768.0), |w| (w.size.0 as f32, w.size.1 as f32))

@@ -9,6 +9,7 @@ maintainers = ["drgnx"]
 
 [files]
 extensions = ["toml"]
+names = ["Cargo.lock", "uv.lock", "poetry.lock", "pdm.lock", "Pipfile"]
 mode_regexp = "\\.toml\\'"
 
 [[grammars]]

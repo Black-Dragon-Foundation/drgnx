@@ -144,6 +144,12 @@ impl<'b> Bench<'b> {
         self.event(&ids);
     }
 
+    /// The agent ID is gone from the hub, which has ROWS now.
+    pub fn goes(&mut self, id: &str, rows: &[Value]) {
+        self.answers(rows, &[]);
+        self.event(&[id]);
+    }
+
     pub fn turn(&mut self) {
         for os in self.windows.clone() {
             common::turn(&mut self.app, self.b, os);
@@ -704,7 +710,7 @@ fn the_list_keeps_its_place_when_its_top_row_goes(b) {
     let seen = rows_here.find(|x| x.text.starts_with("Agent ") && (200.0..500.0).contains(&x.rect.y.0));
     let seen = seen.expect("rows are there").text;
     let before = place(&t.app, 1, &seen);
-    t.becomes(&rows[1..]);
+    t.goes("a0", &rows[1..]);
     t.says("59 running");
     t.turn();
     assert_eq!(place(&t.app, 1, &seen), before, "{seen}");

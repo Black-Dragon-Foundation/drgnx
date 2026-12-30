@@ -8,17 +8,28 @@
 //! parse reuses the tree before it (one `InputEdit` found from the old and the new bytes), so a reload costs the changed
 //! part.
 //!
+//! Markdown has a second layer: after the block tree, one tree of the inline grammar over each paragraph and table cell,
+//! whose spans paint over the block spans. A text above [`CARRIED`] bytes has the block colours only, and so has a
+//! paragraph above [`INLINE_MOST`] bytes.
+//!
+//! A parse that nobody waits for ends: dropping the [`Pending`] that would take its result (a newer version, a text read
+//! again, the document closed) cancels it.
+//!
 //! Spans are tokens, not colours: another theme gives the same spans other colours, with no new parse.
 
 use crate::layout::Highlights;
 use mot::Token;
 use skald::registry::{Grammars, Loaded};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::fmt;
-use std::ops::Range;
+use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
 use tokio::sync::oneshot;
-use tree_sitter::{InputEdit, Parser, Point, Query, QueryCursor, StreamingIterator, Tree};
+use tree_sitter::{
+    InputEdit, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, QueryCursorOptions,
+    QueryCursorState, StreamingIterator, Tree,
+};
 use vefr::{Buffer, Moved, Rope};
 
 /// Why a document shows no colour.
@@ -86,39 +97,84 @@ pub struct HlStats {
 }
 
 /// A pack's query, compiled, with the theme token of each of its captures.
-struct Compiled {
+struct Layer {
     query: Query,
     tokens: Vec<Option<Token>>,
+}
+
+/// The queries of a language: of its grammar, and of its second grammar when it has one.
+struct Compiled {
+    block: Layer,
+    inline: Option<Layer>,
+}
+
+/// The second grammar of a language, with its query: parsed over the nodes of the first one's tree.
+#[derive(Clone)]
+struct Inline {
+    grammar: Arc<Loaded>,
+    source: &'static str,
 }
 
 /// The installed tree, with the text it was parsed from (a clone of the rope: shared, not copied).
 struct Live {
     tree: Tree,
+    /// The second layer's trees, in the order of the text; they do not overlap.
+    inline: Vec<Tree>,
     rope: Rope,
     /// The version of the text that the tree stands on.
     version: u64,
     /// Whether that text was parsed: not for a tree that was moved onto a text read again, whose colours show until the
     /// parse of that text ends.
     parsed: bool,
+    /// The parts of the tree that the query is not asked about ([`heavy`]), in bytes.
+    heavy: Vec<Range<usize>>,
+    /// The parts where a query went past [`QUERY_WORK_MOST`]: not asked again for this tree.
+    stopped: RefCell<Vec<Range<usize>>>,
 }
 
-/// A text of at most this many bytes keeps its colours while it is parsed again: moving the tree reads both texts.
+/// A text of at most this many bytes keeps its colours while it is parsed again (moving the tree reads both texts), and
+/// has the second layer of Markdown.
 const CARRIED: usize = 4 << 20;
+
+/// The second grammar of Markdown reads a paragraph or a table cell of at most this many bytes; a longer one has the
+/// block colours only. Marks that stay open cost this grammar more than linear time and deeper recursion with each byte
+/// (200,000 bytes of them overflow the stack of the pool's thread, 2 MiB). Measured on the runners with the parser's
+/// runtime not optimized, so the product is faster: the worst marks (`![*_[` repeated) take 26 ms for 1 KiB, 53 ms for
+/// 2 KiB, 120 ms for 4 KiB and 196 ms for 8 KiB; plain marked prose takes 33 ms for 8 KiB. 8 KiB of each kind of mark,
+/// and 16 KiB of stars, parse on a stack of 512 KiB, a quarter of that thread's. The hub does not run this grammar.
+const INLINE_MOST: usize = 2 << 10;
+
+/// The work one query may do before it is stopped, in the runtime's own count: one unit is 1000 steps of the query over
+/// the tree. It bounds the colours of any tree, in any language, by work and not by a clock.
+pub const QUERY_WORK_MOST: u64 = 1000;
+
+/// A node with a longer run of children that have no name is in a [`heavy`] part: each step of the query over such a
+/// child looks at all the siblings after it up to one with a name, so the cost grows with the square of the run.
+const RUN_MOST: usize = 1000;
 
 /// What a parse on the pool hands back.
 struct Done {
     tree: Tree,
+    inline: Vec<Tree>,
+    heavy: Vec<Range<usize>>,
     rope: Rope,
     version: u64,
     incremental: bool,
     compiled: Arc<Compiled>,
 }
 
-/// The parse that runs now. Dropping it cancels the task.
+/// The parse that runs now. Dropping it cancels the parse and its task.
 struct Pending {
     version: u64,
     rx: oneshot::Receiver<Result<Done, String>>,
+    stop: saman::Cancel,
     _task: saman::Task<()>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        self.stop.cancel();
+    }
 }
 
 /// What a finished parse calls, from the pool: the owner's wake, so that a frame is drawn with the colours.
@@ -149,6 +205,7 @@ pub struct Highlighter {
     language: String,
     grammar: Option<Arc<Loaded>>,
     source: &'static str,
+    inline: Option<Inline>,
     pool: saman::Handle,
     limit: u64,
     compiled: Option<Arc<Compiled>>,
@@ -162,6 +219,8 @@ pub struct Highlighter {
     /// The query did not compile or the parser failed: nothing more is started.
     broken: bool,
     stats: HlStats,
+    /// The work of all the queries so far, in the units of [`QUERY_WORK_MOST`].
+    work: Cell<u64>,
     off: Option<HighlightOff>,
     wake: Option<Wake>,
 }
@@ -192,6 +251,7 @@ impl Highlighter {
             language: language.to_string(),
             grammar: None,
             source: "",
+            inline: None,
             pool: pool.clone(),
             limit,
             compiled: None,
@@ -201,6 +261,7 @@ impl Highlighter {
             since: None,
             broken: false,
             stats: HlStats::default(),
+            work: Cell::new(0),
             off: None,
             wake,
         };
@@ -218,8 +279,26 @@ impl Highlighter {
         };
         h.grammar = Some(grammar);
         h.source = source;
+        h.inline = inline_of(language).and_then(|(name, source)| {
+            let grammar = grammars.get(name).ok()?;
+            Some(Inline { grammar, source })
+        });
         h.sync(buf);
         h
+    }
+
+    /// Whether GRAMMARS has for this language the same libraries that this colours with, and none where it has none:
+    /// then the colours stay as they are under GRAMMARS.
+    pub fn same_grammars(&self, grammars: &Grammars) -> bool {
+        let hash = |g: &Arc<Loaded>| g.sha256().to_owned();
+        let second = inline_of(&self.language).and_then(|(name, _)| grammars.get(name).ok());
+        self.grammar.as_ref().map(hash)
+            == grammars
+                .get(grammar_of(&self.language))
+                .ok()
+                .as_ref()
+                .map(hash)
+            && self.inline.as_ref().map(|i| hash(&i.grammar)) == second.as_ref().map(hash)
     }
 
     /// On the UI thread, after the document changed: installs a finished parse that is of BUF's version, drops one that is
@@ -290,6 +369,9 @@ impl Highlighter {
         self.compiled = Some(done.compiled);
         self.live = Some(Live {
             tree: done.tree,
+            inline: done.inline,
+            heavy: done.heavy,
+            stopped: RefCell::default(),
             rope: done.rope,
             version: done.version,
             parsed: true,
@@ -303,13 +385,19 @@ impl Highlighter {
         self.pending = None;
         self.broken = false;
         self.live = self.live.take().and_then(|mut live| {
-            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED {
+            // the heavy parts stand on the text before: such a tree is not moved
+            if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED || !live.heavy.is_empty() {
                 return None;
             }
+            live.stopped.get_mut().clear();
             // a mapped text that was written in place cannot be read: its tree goes
             let before = live.rope.to_vec().ok()?;
             let after = buf.rope().to_vec().ok()?;
-            live.tree.edit(&input_edit(&before, &after));
+            let edit = input_edit(&before, &after);
+            live.tree.edit(&edit);
+            for tree in &mut live.inline {
+                tree.edit(&edit);
+            }
             live.rope = buf.rope().clone();
             live.version = buf.local_version();
             live.parsed = false;
@@ -328,10 +416,14 @@ impl Highlighter {
         let rope = buf.rope().clone();
         let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
         let (compiled, source) = (self.compiled.clone(), self.source);
+        let inline = self.inline.clone();
         let wake = self.wake.clone();
+        let stop = saman::Cancel::new();
+        let stopped = stop.clone();
         let task = self.pool.spawn("highlight:parse", async move {
-            // the parse runs on the pool's own worker, in one poll: dropping the task before it runs cancels it
-            let result = parse_job(&grammar, compiled, source, old, rope, version);
+            // the parse runs on the pool's own worker, in one poll: the parser asks STOPPED between its steps
+            let text = (rope, version);
+            let result = parse_job(&grammar, inline, compiled, source, old, text, &stopped);
             saman::delivered(tx.send(result), "the highlight parse");
             if let Some(wake) = wake {
                 wake();
@@ -340,6 +432,7 @@ impl Highlighter {
         self.pending = Some(Pending {
             version,
             rx,
+            stop,
             _task: task,
         });
     }
@@ -363,17 +456,23 @@ impl Highlighter {
     pub fn stats(&self) -> HlStats {
         self.stats
     }
+
+    /// The work that the queries of the colours have done, in the units of [`QUERY_WORK_MOST`].
+    pub fn query_work(&self) -> u64 {
+        self.work.get()
+    }
 }
 
 /// The parse of ROPE (the text of VERSION): the query compiled first where it is not yet, the old tree reused when there
-/// is one.
+/// is one. It ends with an error when STOP is cancelled; then nobody reads the result.
 fn parse_job(
     grammar: &Loaded,
+    second: Option<Inline>,
     compiled: Option<Arc<Compiled>>,
     source: &str,
     old: Option<(Tree, Rope)>,
-    rope: Rope,
-    version: u64,
+    (rope, version): (Rope, u64),
+    stop: &saman::Cancel,
 ) -> Result<Done, String> {
     let bytes = rope.to_vec().map_err(|e| e.to_string())?;
     let mut parser = Parser::new();
@@ -388,25 +487,210 @@ fn parse_job(
         }
         None => (None, false),
     };
-    let tree = parser
-        .parse(&bytes, old_tree.as_ref())
+    let tree = parse_until(&mut parser, &bytes, old_tree.as_ref(), stop)
         .ok_or_else(|| "The parser gave no tree.".to_string())?;
+    let inline = match &second {
+        Some(s) if bytes.len() <= CARRIED => inline_trees(&tree, &bytes, &s.grammar, stop)?,
+        _ => Vec::new(),
+    };
     let compiled = match compiled {
         Some(c) => c,
-        None => {
-            let query = Query::new(grammar.language(), source)
-                .map_err(|e| format!("The pack's highlights do not compile: {e}"))?;
-            let tokens = query.capture_names().iter().map(|n| token_for(n)).collect();
-            Arc::new(Compiled { query, tokens })
-        }
+        None => Arc::new(Compiled {
+            block: Layer::of(grammar, source)?,
+            inline: match &second {
+                Some(s) => Some(Layer::of(&s.grammar, s.source)?),
+                None => None,
+            },
+        }),
     };
     Ok(Done {
+        heavy: heavy(&tree),
         tree,
+        inline,
         rope,
         version,
         incremental,
         compiled,
     })
+}
+
+impl Layer {
+    fn of(grammar: &Loaded, source: &str) -> Result<Layer, String> {
+        let query = Query::new(grammar.language(), source)
+            .map_err(|e| format!("The pack's highlights do not compile: {e}"))?;
+        let tokens = query.capture_names().iter().map(|n| token_for(n)).collect();
+        Ok(Layer { query, tokens })
+    }
+
+    /// Adds the spans of NODE within BYTES of ROPE to OUT, as chars of the text now (BEFORE maps them), clipped to CHARS.
+    /// Adds the work of the query to WORK; false when the query was stopped at [`QUERY_WORK_MOST`], and then OUT has a
+    /// part of the spans only.
+    #[must_use]
+    fn paint(
+        &self,
+        node: tree_sitter::Node<'_>,
+        rope: &Rope,
+        (bytes, chars): (&Range<usize>, &Range<usize>),
+        before: &Before,
+        work: &Cell<u64>,
+        out: &mut Vec<(Range<usize>, Token)>,
+    ) -> bool {
+        let mut cursor = QueryCursor::new();
+        cursor.set_byte_range(bytes.clone());
+        let text = |node: tree_sitter::Node<'_>| {
+            std::iter::once(rope.bytes_in(node.byte_range()).unwrap_or_default())
+        };
+        let mut done = 0;
+        let mut ask = |_: &QueryCursorState| {
+            done += 1;
+            work.set(work.get() + 1);
+            if done < QUERY_WORK_MOST {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        };
+        let mut caps = cursor.captures_with_options(
+            &self.query,
+            node,
+            text,
+            QueryCursorOptions::new().progress_callback(&mut ask),
+        );
+        while let Some((m, i)) = caps.next() {
+            let c = m.captures()[*i];
+            let Some(Some(tok)) = self.tokens.get(c.index as usize) else {
+                continue;
+            };
+            let r = c.node.byte_range();
+            let (s, e) = (r.start.max(bytes.start), r.end.min(bytes.end));
+            if s < e {
+                let now = before.now(rope.char_of_offset(s)..rope.char_of_offset(e));
+                let (s, e) = (now.start.max(chars.start), now.end.min(chars.end));
+                if s < e {
+                    out.push((s..e, *tok));
+                }
+            }
+        }
+        drop(caps);
+        done < QUERY_WORK_MOST
+    }
+}
+
+/// The byte ranges of the parts of TREE where a node has a run of more than [`RUN_MOST`] children with no name. Only an
+/// error has such a run: a list of a grammar is a balanced tree, and its items have names. So the walk enters only what
+/// has an error, and it calls itself nowhere.
+fn heavy(tree: &Tree) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut left = vec![tree.root_node()];
+    let mut cursor = tree.walk();
+    while let Some(node) = left.pop() {
+        if !node.has_error() {
+            continue;
+        }
+        let (mut run, mut most, kept) = (0, 0, left.len());
+        for child in node.children(&mut cursor) {
+            run = if child.is_named() { 0 } else { run + 1 };
+            most = run.max(most);
+            left.push(child);
+        }
+        if most > RUN_MOST {
+            left.truncate(kept);
+            out.push(node.byte_range());
+        }
+    }
+    out
+}
+
+/// The ranges of NODE that the second grammar reads: the node less its named children (the marks that continue a block
+/// quote or a list), as the grammar's own binding cuts them.
+fn cut(node: tree_sitter::Node<'_>) -> Vec<tree_sitter::Range> {
+    let mut out = Vec::new();
+    let (mut at, mut point) = (node.start_byte(), node.start_position());
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.start_byte() > at {
+            out.push(tree_sitter::Range {
+                start_byte: at,
+                end_byte: child.start_byte(),
+                start_point: point,
+                end_point: child.start_position(),
+            });
+        }
+        (at, point) = (child.end_byte(), child.end_position());
+    }
+    if node.end_byte() > at {
+        out.push(tree_sitter::Range {
+            start_byte: at,
+            end_byte: node.end_byte(),
+            start_point: point,
+            end_point: node.end_position(),
+        });
+    }
+    out
+}
+
+/// The tree of BYTES, or none when STOP is cancelled: the parser asks between its steps.
+fn parse_until(
+    parser: &mut Parser,
+    bytes: &[u8],
+    old: Option<&Tree>,
+    stop: &saman::Cancel,
+) -> Option<Tree> {
+    if stop.is_cancelled() {
+        return None;
+    }
+    let mut ask = |_: &ParseState| {
+        if stop.is_cancelled() {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    parser.parse_with_options(
+        &mut |at, _| bytes.get(at..).unwrap_or_default(),
+        old,
+        Some(ParseOptions::new().progress_callback(&mut ask)),
+    )
+}
+
+/// One tree of GRAMMAR for each `inline` and `pipe_table_cell` node of BLOCK of at most [`INLINE_MOST`] bytes, in the
+/// order of the text. One per node, so that a mark left open in one paragraph does not reach the next. The walk calls
+/// itself nowhere: a text may nest deeply.
+fn inline_trees(
+    block: &Tree,
+    bytes: &[u8],
+    grammar: &Loaded,
+    stop: &saman::Cancel,
+) -> Result<Vec<Tree>, String> {
+    let mut parser = Parser::new();
+    parser
+        .set_language(grammar.language())
+        .map_err(|e| format!("The grammar does not load: {e}"))?;
+    let mut out = Vec::new();
+    let mut cursor = block.walk();
+    loop {
+        let node = cursor.node();
+        if matches!(node.kind(), "inline" | "pipe_table_cell") {
+            let ranges = cut(node);
+            // no range at all would mean the whole text to the parser
+            if !ranges.is_empty() && node.byte_range().len() <= INLINE_MOST {
+                parser
+                    .set_included_ranges(&ranges)
+                    .map_err(|e| format!("The ranges of a paragraph are wrong: {e}"))?;
+                // a short paragraph ends before the parser asks: this also asks between them
+                let tree = parse_until(&mut parser, bytes, None, stop)
+                    .ok_or_else(|| "The parser gave no tree.".to_string())?;
+                out.push(tree);
+            }
+        } else if cursor.goto_first_child() {
+            continue;
+        }
+        while !cursor.goto_next_sibling() {
+            if !cursor.goto_parent() {
+                return Ok(out);
+            }
+        }
+    }
 }
 
 /// The one edit that turns BEFORE into AFTER: the bytes between their common start and their common end.
@@ -511,27 +795,30 @@ impl Highlights for Highlighter {
         let before = Before::of(chars.clone(), edits);
         let rope = &live.rope;
         let bytes = rope.offset_of_char(before.chars.start)..rope.offset_of_char(before.chars.end);
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(bytes.clone());
-        let text = |node: tree_sitter::Node<'_>| {
-            std::iter::once(rope.bytes_in(node.byte_range()).unwrap_or_default())
-        };
-        let mut caps = cursor.captures(&compiled.query, live.tree.root_node(), text);
         let mut out = Vec::new();
-        while let Some((m, i)) = caps.next() {
-            let c = m.captures()[*i];
-            let Some(Some(tok)) = compiled.tokens.get(c.index as usize) else {
-                continue;
-            };
-            let r = c.node.byte_range();
-            let (s, e) = (r.start.max(bytes.start), r.end.min(bytes.end));
-            if s < e {
-                let now = before.now(rope.char_of_offset(s)..rope.char_of_offset(e));
-                let (s, e) = (now.start.max(chars.start), now.end.min(chars.end));
-                if s < e {
-                    out.push((s..e, *tok));
-                }
+        let meets = |part: &Range<usize>| part.start < bytes.end && bytes.start < part.end;
+        if live.heavy.iter().any(meets) || live.stopped.borrow().iter().any(meets) {
+            return out;
+        }
+        let at = (&bytes, &chars);
+        let block = &compiled.block;
+        let root = live.tree.root_node();
+        let mut whole = block.paint(root, rope, at, &before, &self.work, &mut out);
+        if let Some(inline) = &compiled.inline {
+            let first = live
+                .inline
+                .partition_point(|t| t.root_node().end_byte() <= bytes.start);
+            for tree in live.inline[first..]
+                .iter()
+                .take_while(|t| t.root_node().start_byte() < bytes.end)
+            {
+                let root = tree.root_node();
+                whole &= inline.paint(root, rope, at, &before, &self.work, &mut out);
             }
+        }
+        if !whole {
+            live.stopped.borrow_mut().push(bytes);
+            out.clear();
         }
         out
     }
@@ -571,6 +858,7 @@ pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
         "csharp",
         "css",
         "dart",
+        "dockerfile",
         "elixir",
         "go",
         "haskell",
@@ -580,6 +868,7 @@ pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
         "json",
         "kotlin",
         "lua",
+        "markdown",
         "php",
         "python",
         "ruby",
@@ -600,7 +889,78 @@ pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
 pub fn grammar_of(pack: &str) -> &str {
     match pack {
         "csharp" => "c-sharp",
+        "dockerfile" => "containerfile",
         "shell" => "bash",
         other => other,
+    }
+}
+
+/// The second grammar of a pack's language, with its query, when it has one.
+pub fn inline_of(pack: &str) -> Option<(&'static str, &'static str)> {
+    match pack {
+        "markdown" => Some((
+            "markdown-inline",
+            include_str!("../../../../packs/markdown/queries/highlights-inline.scm"),
+        )),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    fn grammars(b: &saman::Blocking) -> Grammars {
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        Grammars::load_lock(b, Path::new(&lock), Path::new(&dir)).expect("the pack job's grammars")
+    }
+
+    /// The text takes this grammar minutes, and then more stack than the thread has: it ends only by the cancel.
+    #[test]
+    fn a_parse_that_is_cancelled_ends() {
+        saman::entry(|b| {
+            let g = grammars(b);
+            let loaded = g
+                .get("markdown-inline")
+                .expect("the second grammar is built");
+            let stop = saman::Cancel::new();
+            let stopped = stop.clone();
+            let (begins, begun) = std::sync::mpsc::channel();
+            let parse = saman::spawn_thread("parse", move |_| {
+                let mut parser = Parser::new();
+                parser
+                    .set_language(loaded.language())
+                    .expect("the language");
+                let text = "*a ".repeat(70_000);
+                saman::delivered(begins.send(()), "the parse begins");
+                parse_until(&mut parser, text.as_bytes(), None, &stopped).is_none()
+            })
+            .expect("a thread");
+            saman::recv(b, &begun).expect("the parse begins");
+            stop.cancel();
+            assert!(
+                saman::join(b, parse).expect("the parse"),
+                "no tree of a cancelled parse"
+            );
+        })
+        .expect("the thread");
+    }
+
+    #[test]
+    fn dropping_the_highlighter_cancels_its_parse() {
+        saman::entry(|tok| {
+            saman::block_on_current(async {
+                let b = Buffer::from_bytes(b"fn main() {}\n");
+                let pool = saman::Handle::current().expect("the test's runtime is the pool");
+                let h = Highlighter::start(&b, "rust", &grammars(tok), &pool, 1 << 20);
+                let stop = h.pending.as_ref().expect("a parse waits").stop.clone();
+                assert!(!stop.is_cancelled());
+                drop(h);
+                assert!(stop.is_cancelled());
+            })
+        })
+        .expect("the thread");
     }
 }

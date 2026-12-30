@@ -55,8 +55,13 @@ use std::sync::{Arc, mpsc};
 /// its states). A `forget` scene is the page that deletes a text: with its places, with the field, while it looks,
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
-/// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 366] = [
+/// states). A `title` scene is a low window for its title row and its status bar: `title-400` to `title-1920` are that
+/// wide, `title-long` has a project with a long name, `title-two` is one of two windows, `title-none` has no project, and
+/// in `title-hover` the pointer is on the project's name. A `projects` scene is the list of projects: `projects-many` has
+/// more than fit, `projects-none` only the open one. A `kit` scene is every part of the kit in every state, with its name.
+/// `file-markdown` and `file-dockerfile` show a file of a document pack with its colours; a `file-pack` scene shows the
+/// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
+pub const SCENES: [(&str, &str); 398] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -275,6 +280,24 @@ pub const SCENES: [(&str, &str); 366] = [
     ("file-beside-dark", "dark"),
     ("file-beside-light", "light"),
     ("file-beside-hc", "high-contrast"),
+    ("file-markdown-dark", "dark"),
+    ("file-markdown-light", "light"),
+    ("file-markdown-hc", "high-contrast"),
+    ("file-dockerfile-dark", "dark"),
+    ("file-dockerfile-light", "light"),
+    ("file-dockerfile-hc", "high-contrast"),
+    ("file-pack-asks-dark", "dark"),
+    ("file-pack-asks-light", "light"),
+    ("file-pack-asks-hc", "high-contrast"),
+    ("file-pack-works-dark", "dark"),
+    ("file-pack-works-light", "light"),
+    ("file-pack-works-hc", "high-contrast"),
+    ("file-pack-failed-dark", "dark"),
+    ("file-pack-failed-light", "light"),
+    ("file-pack-failed-hc", "high-contrast"),
+    ("file-pack-narrow-dark", "dark"),
+    ("file-pack-narrow-light", "light"),
+    ("file-pack-narrow-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
     ("clipboard-dark", "dark"),
     ("clipboard-light", "light"),
@@ -420,6 +443,20 @@ pub const SCENES: [(&str, &str); 366] = [
     ("agents-tabask-dark", "dark"),
     ("agents-strip-narrow-dark", "dark"),
     ("agents-drawer-narrow-dark", "dark"),
+    ("title-400-dark", "dark"),
+    ("title-480-dark", "dark"),
+    ("title-960-dark", "dark"),
+    ("title-1920-dark", "dark"),
+    ("title-long-400-dark", "dark"),
+    ("title-long-480-dark", "dark"),
+    ("title-long-960-dark", "dark"),
+    ("title-two-dark", "dark"),
+    ("title-none-dark", "dark"),
+    ("title-hover-dark", "dark"),
+    ("projects-400-dark", "dark"),
+    ("projects-960-dark", "dark"),
+    ("projects-many-dark", "dark"),
+    ("projects-none-dark", "dark"),
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
@@ -447,9 +484,18 @@ fn composing(name: &str) -> Option<(&'static str, &'static str)> {
 /// A scene's size in logical px.
 pub const SIZE: (i32, i32) = (1440, 900);
 
-/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, and the page
-/// that deletes a text is drawn in a small window.
+/// The size of the scene NAME: a `narrow` one is a window with no room for the docks and the whole status bar, the page
+/// that deletes a text is drawn in a small window, and a `title` or a `projects` one is low, and as wide as its name says.
 fn size_of(name: &str) -> (i32, i32) {
+    let low = match name.split('-').next() {
+        Some("title") => Some(480),
+        Some("projects") => Some(640),
+        _ => None,
+    };
+    if let Some(high) = low {
+        let wide = name.split('-').find_map(|part| part.parse().ok());
+        return (wide.unwrap_or(960), high);
+    }
     let narrow = name.split('-').nth(2) == Some("narrow");
     match name.starts_with("forget") {
         true if narrow => (420, 700),
@@ -641,6 +687,8 @@ pub fn render(
         "forget",
         "history",
         "agents",
+        "title",
+        "projects",
         "kit",
     ]
     .iter()
@@ -662,17 +710,24 @@ pub fn render(
         app
     };
     app.add_window(WINDOW, window, kvardi::snap::scale_120ths(scale));
-    if ["start", "explorer", "file", "goto-line"]
-        .iter()
-        .any(|p| name.starts_with(p))
+    if [
+        "start",
+        "explorer",
+        "file",
+        "goto-line",
+        "title",
+        "projects",
+    ]
+    .iter()
+    .any(|p| name.starts_with(p))
     {
         made::state(b, &mut app, name)?;
     }
-    // the states with no text have nothing to colour
+    // the states with no text have nothing to colour, and a file whose pack is asked about has no grammar yet
     let no_text = matches!(
         made::file_state(name),
         Some("binary" | "unreadable" | "empty" | "loading")
-    );
+    ) || name.starts_with("file-pack");
     if name.starts_with("file") && !no_text || name.starts_with("goto-line") {
         colour(b, &mut app, &theme)?;
     }
@@ -749,6 +804,15 @@ pub fn render(
         for c in PALETTE_QUERY.chars() {
             app.key(b, WINDOW, lykill::KeyEvent::ch(c));
         }
+    }
+    if name.starts_with("title-hover") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        let on = app.place_of(WINDOW, "title-name").map(|r| (r.x, r.y));
+        app.docs.documents().hover(WINDOW, on);
+    }
+    if name.starts_with("projects") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.project_list(WINDOW);
     }
     // text that an input method still composes, after what is typed already (the look's `input-method.html`)
     if let Some((typed, composed)) = composing(name) {
@@ -853,6 +917,8 @@ pub fn render(
         "boxes": boxes(&app.window_boxes(WINDOW)),
         // the small list of the clipboard: a document of its own too
         "small": boxes(&app.small_boxes(WINDOW)),
+        // the list of projects: one more
+        "projects": boxes(&app.project_boxes(WINDOW)),
     });
     Ok(Rendered { size, px, facts })
 }

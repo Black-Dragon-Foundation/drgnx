@@ -627,7 +627,8 @@ struct UpdateTask;
 impl CoordTool for UpdateTask {
     type Args = UpdateArgs;
     const NAME: &'static str = "update_task";
-    const DESCRIPTION: &'static str = "Set your task's status: running, needs-input, in-review or failed (in a job: running, needs-input or in-review)";
+    const DESCRIPTION: &'static str =
+        "Set your task's status: running, needs-input, in-review or failed (in a job: not failed)";
 
     fn run<'a>(
         &'a self,

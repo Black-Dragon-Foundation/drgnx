@@ -306,6 +306,12 @@ impl BlockRef<'_> {
         }
         self
     }
+    /// The row's second block is a field in the middle of the row; the first one is a name, and the others stand at the end.
+    /// 60 px stay free in one piece. In a narrow row the field gets shorter and leaves the middle, the blocks with a
+    /// [`Self::drop_order`] go, the name is cut, and the field is as wide as its icon: [`Ui::room`] gives it what it can hold.
+    pub fn middle(&mut self) -> &mut Self {
+        self.mods(|m| m.middle = true)
+    }
     /// The row is a strip ([`Ui::strip`]).
     pub(crate) fn as_strip(&mut self) -> &mut Self {
         self.mods(|m| m.strip = true)

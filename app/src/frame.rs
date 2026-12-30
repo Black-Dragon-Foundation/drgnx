@@ -97,8 +97,10 @@ pub struct Win {
     pub commits: u64,
     /// The compositor configured it: it may draw.
     pub configured: bool,
-    /// The compositor says it is maximised.
-    pub maximised: bool,
+    /// What the compositor says it is (`NHSHELL_STATE_*`): maximised, full screen, tiled at an edge.
+    pub states: u32,
+    /// The title that the desktop has for it ([`App::sync_titles`] is its writer).
+    pub(crate) title: String,
     /// The start page's recent folders in the frame that was given to the compositor last, and in the frame that is on
     /// the screen: a number opens only what a shown frame has at that place.
     pub(crate) recent_drawn: Vec<std::path::PathBuf>,
@@ -109,6 +111,11 @@ pub struct Win {
 }
 
 impl Win {
+    /// The compositor says it is maximised.
+    pub fn maximised(&self) -> bool {
+        self.states & NHSHELL_STATE_MAXIMIZED != 0
+    }
+
     /// Its size in device pixels at its output scale OUTPUT, the one that the compositor prefers for it (the window's
     /// zoom changes the layout, not the buffer).
     pub fn size_px(&self, output: f32) -> (i32, i32) {
@@ -159,8 +166,11 @@ pub struct App {
     model: Option<glitnir::plan::CostModel>,
     /// A drag in progress ([`App::pointer_press`] makes it, [`App::pointer_release`] ends it).
     pub(crate) active_drag: Option<crate::drag::Active>,
-    /// The last press on a file's text in each window ([`crate::drag`]).
+    /// The last press on a file's text or on the title row in each window ([`crate::drag`]).
     pub(crate) presses: BTreeMap<u64, crate::drag::Press>,
+    /// The branch that the status bar shows, and how many commits it is ahead and behind. Nothing tells the editor of it
+    /// yet (the hub reads it for no view); a made state does ([`App::made_branch`]).
+    pub(crate) branch: (String, u64, u64),
     /// The hub link, when there is one (an app made with [`App::new`] has none).
     pub(crate) link: Option<Link>,
     /// What asks the user a question (`index.delete`); none until the UI has a way to ask ([`App::set_ask`]).
@@ -203,6 +213,8 @@ pub struct App {
     _hub_watch: Option<saman::Task<()>>,
     /// What tells it that a conversation of an agent went on.
     _talk_watch: Option<saman::Task<()>>,
+    /// The task that follows the bus store `packs` ([`crate::packs`]).
+    _packs_watch: Option<saman::Task<()>>,
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
     pub(crate) explorer: Option<crate::explorer::Explorer>,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
@@ -214,10 +226,14 @@ pub struct App {
     pub(crate) opens: crate::open::Opens,
     /// The threads of the opens and the file reads.
     pub(crate) asks: crate::looks::Looks,
+    /// What the editor knows of the language packs, for the question of the strip ([`crate::packs`]).
+    pub(crate) offers: crate::packs::Offers,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
     pub(crate) palette: crate::palette::Models,
+    /// The list of projects, and the window it is open over: [`crate::projects`] writes it.
+    pub(crate) projects: crate::projects::Models,
     /// Quick open's request and answer: [`crate::quick`] writes it.
     pub(crate) quick: crate::quick::Quick,
     /// The window that has the pointer, and where it is there: a wheel step says no place of its own, and the shape of
@@ -286,6 +302,15 @@ pub enum WindowAct {
     Minimise,
     /// Maximise (true) or restore (false).
     Maximise(bool),
+    /// The desktop moves the window with the pointer, from the press that is held.
+    Move,
+    /// The desktop resizes the window with the pointer, at these edges (`NHSHELL_EDGE_*`).
+    Resize(u32),
+    /// The desktop's menu of the window, at this place of the window (its logical px).
+    Menu {
+        x: i32,
+        y: i32,
+    },
     /// Put this text, a path, on the clipboard.
     Copy(String),
     /// Put the text that the user selected in a file's view, or a piece, on the clipboard; a `secret` one with the mark that
@@ -456,7 +481,8 @@ impl App {
         docs.documents()
             .on_save_done(move || saved.send(Msg::Saved));
         let palette = crate::palette::Models::new(&mut engine);
-        crate::workbench::install_documents(docs.documents(), &welcome, &palette);
+        let projects = crate::projects::Models::new(&mut engine);
+        crate::workbench::install_documents(docs.documents(), &welcome, &palette, &projects);
         #[cfg(test)]
         crate::order::reached(crate::order::Point::LinkRead, b);
         let _hub_watch = link.as_ref().zip(states).map(|(l, mut rx)| {
@@ -468,6 +494,7 @@ impl App {
             })
         });
         let _talk_watch = link.as_ref().and_then(crate::agents::follow_talks);
+        let _packs_watch = link.as_ref().map(crate::packs::follow);
         // a link that was ready at the first read gets no message for it: the embedder is read now. One that is ready since
         // then gets its message, which reads the embedder (`App::poll_hub_told`)
         if let Some(l) = link.as_ref().filter(|_| ready) {
@@ -496,14 +523,17 @@ impl App {
             shell_acts: Vec::new(),
             _hub_watch,
             _talk_watch,
+            _packs_watch,
             explorer: None,
             _explorer_watch: None,
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
             opens: Default::default(),
             asks: Default::default(),
+            offers: Default::default(),
             welcome,
             palette,
+            projects,
             quick: Default::default(),
             pointer: None,
             mods: 0,
@@ -533,6 +563,7 @@ impl App {
             model: None,
             active_drag: None,
             presses: BTreeMap::new(),
+            branch: Default::default(),
             link,
             ask: None,
             _index: Index::none(),
@@ -614,7 +645,7 @@ impl App {
         self.recent.list(b)
     }
 
-    /// The window's title: the open project's name.
+    /// The title that a new window gets: the open project's name. [`App::sync_titles`] keeps it from then on.
     pub fn title(&self) -> String {
         self.project
             .as_ref()
@@ -854,8 +885,10 @@ impl App {
         let mut shown = self.docs.reload(b, &mut self.engine);
         for m in &told {
             match m {
-                // the settings' own watch says what changed, and `App::due` looks at the notices
-                Msg::Settings | Msg::Notice => {}
+                // the settings' own watch says what changed, and `App::due` looks at the notices; the setting of the
+                // packs is read from the hub, which reads the project's files too
+                Msg::Settings => self.read_packs(),
+                Msg::Notice => {}
                 Msg::Saved => {
                     self.save_ended();
                     shown = true;
@@ -932,6 +965,7 @@ impl App {
                     self.ask_copies();
                     self.forget_typing();
                     self.past.hub_changed();
+                    self.read_packs();
                 }
                 Msg::Embedder(read) => {
                     // the answer of a link that is down again is dropped: the line is only for a hub that answers
@@ -944,6 +978,14 @@ impl App {
                         shown = true;
                     }
                 }
+                Msg::Packs => {
+                    if let Err(e) = self.read_grammars() {
+                        tracing::warn!("the grammars were not read again: {e}");
+                    }
+                    self.read_packs();
+                }
+                Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
+                Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
@@ -1086,10 +1128,11 @@ impl App {
         self.theme.current()
     }
 
-    /// Window `id` was made, `size` logical pixels (until the compositor says otherwise) at scale `scale120`; it draws
-    /// at its first configure.
+    /// Window `id` was made, `size` logical pixels (until the compositor says otherwise) at scale `scale120`, with
+    /// [`App::title`] as its title; it draws at its first configure.
     pub fn add_window(&mut self, id: u64, size: (i32, i32), scale120: u32) {
         self.displays.add_window(id, scale120);
+        let title = self.title();
         self.windows.insert(
             id,
             Win {
@@ -1105,7 +1148,8 @@ impl App {
                 ask_seen: None,
                 commits: 0,
                 configured: false,
-                maximised: false,
+                states: 0,
+                title,
             },
         );
         // the workbench's window and the window's documents (a failure is said, and the window stays empty)
@@ -1149,6 +1193,9 @@ impl App {
         self.pointer = self.pointer.filter(|(os, _)| *os != id);
         if self.palette.at == Some(id) {
             self.palette.at = None;
+        }
+        if self.projects.at == Some(id) {
+            self.projects.at = None;
         }
         self.windows.remove(&id);
         self.status_words.remove(&id);
@@ -1220,9 +1267,9 @@ impl App {
                 w.ack = Some(c.serial);
                 w.configured = true;
                 w.suspended = c.states & NHSHELL_STATE_SUSPENDED != 0;
-                let maximised = c.states & NHSHELL_STATE_MAXIMIZED != 0;
-                let moved = w.maximised != maximised;
-                w.maximised = maximised;
+                let was = w.maximised();
+                w.states = c.states;
+                let moved = w.maximised() != was;
                 w.dirty = true;
                 if moved {
                     self.sync_chrome();
@@ -1248,6 +1295,10 @@ impl App {
                         scaled
                     };
                     self.pressed = Some((ev.window, self.block_at(ev.window, at)));
+                    // the window's own frame first: its edges, and the title row
+                    if let Some(got) = self.frame_press(ev.window, at, ev.time_ns) {
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     self.pointer_press(ev.window, at);
                     let got = self.view_press(ev.window, at, ev.time_ns);
                     return Ok(match got {
@@ -1275,6 +1326,9 @@ impl App {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 if p.button == BTN_RIGHT && p.state == NHSHELL_BUTTON_PRESSED {
+                    if let Some(got) = self.frame_menu(ev.window, at) {
+                        return Ok(got);
+                    }
                     let at = self.lp_at(ev.window, at);
                     return Ok(self.agents_secondary(ev.window, at).unwrap_or(scaled));
                 }
