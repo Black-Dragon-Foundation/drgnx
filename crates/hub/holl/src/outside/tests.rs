@@ -2886,3 +2886,4 @@ fn a_role_change_tells_the_live_bridge_its_list_changed() {
 }
 
 mod canary;
+mod slice;

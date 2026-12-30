@@ -152,6 +152,24 @@ mod gestures {
         common::acts()
     }
 
+    /// BUTTON goes down at AT in window 1 and stays down over a turn: what the desktop was asked. It goes up then. A
+    /// resize goes to the desktop only while the button is down, so a [`click`] never shows one.
+    fn pressed(
+        app: &mut App,
+        b: &saman::Blocking,
+        which: u32,
+        at: (f32, f32),
+    ) -> Vec<(u64, WindowAct)> {
+        motion(app, 1, at);
+        button(app, which, at, true, 0);
+        common::turn(app, b, 1);
+        let got = common::acts();
+        button(app, which, at, false, 40);
+        common::turn(app, b, 1);
+        common::acts();
+        got
+    }
+
     /// The window is told SIZE and its STATES.
     fn told(app: &mut App, b: &saman::Blocking, states: u32) {
         let ev = ConfigureEv {
@@ -314,7 +332,7 @@ mod gestures {
             }
             // just inside the band there is no edge
             for at in [(7.0, 450.0), (1432.0, 450.0), (300.0, 7.0)] {
-                assert_eq!(click(&mut app, b, LEFT, at, 0), [], "at {at:?}");
+                assert_eq!(pressed(&mut app, b, LEFT, at), [], "at {at:?}");
             }
             drop((stub, app, rt));
         })
@@ -331,18 +349,15 @@ mod gestures {
             let (left, right) = ((2.0, 450.0), (1437.0, 450.0));
             for states in [NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_FULLSCREEN] {
                 told(&mut app, b, states);
-                assert_eq!(click(&mut app, b, LEFT, left, 0), []);
-                assert_eq!(click(&mut app, b, LEFT, right, 0), []);
+                assert_eq!(pressed(&mut app, b, LEFT, left), []);
+                assert_eq!(pressed(&mut app, b, LEFT, right), []);
             }
             told(&mut app, b, NHSHELL_STATE_TILED_R);
-            assert_eq!(click(&mut app, b, LEFT, right, 0), []);
+            assert_eq!(pressed(&mut app, b, LEFT, right), []);
             let tiled = NHSHELL_STATE_TILED_L | NHSHELL_STATE_TILED_T | NHSHELL_STATE_TILED_B;
             told(&mut app, b, tiled);
-            assert_eq!(click(&mut app, b, LEFT, left, 0), []);
-            motion(&mut app, 1, right);
-            button(&mut app, LEFT, right, true, 0);
-            common::turn(&mut app, b, 1);
-            let got = common::acts();
+            assert_eq!(pressed(&mut app, b, LEFT, left), []);
+            let got = pressed(&mut app, b, LEFT, right);
             assert_eq!(got, [(1, WindowAct::Resize(NHSHELL_EDGE_RIGHT))]);
             drop((stub, app, rt));
         })

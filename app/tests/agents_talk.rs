@@ -185,6 +185,28 @@ fn ten_thousand_blocks_stay_in_the_memory_limit(b) {
     t
 }
 
+// Proves: the user stands on the line that says that earlier text is on its way: when that text comes, the lines that he
+// reads stay where they are.
+fn the_text_that_comes_over_its_first_line_moves_nothing(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    t.stub.answer("agents/talk/open", talk(&lines(101..201), true, false));
+    t.stub.hold("agents/talk/page");
+    t.says("1 running");
+    open(&mut t, 1);
+    t.says("line 200");
+    common::wheel(&mut t.app, b, 1, (1_240.0, 400.0), -100_000.0, 0);
+    t.turn();
+    t.says("Earlier text is on its way");
+    let before = top(&t.app, 1, "line 101");
+    let ask = t.asked("agents/talk/page");
+    let had = t.app.agents_holds(1);
+    t.stub.push(&json!({"id": ask["id"], "result": talk(&lines(1..101), false, true)}));
+    t.until("the page", |app| app.agents_holds(1) != had);
+    t.turn();
+    assert_eq!(top(&t.app, 1, "line 101"), before);
+    t
+}
+
 // Proves: what the user writes is one text for an agent: it is in the other window at once, both can write in it, and it
 // is there after a restart.
 fn a_draft_is_there_after_a_restart_and_in_the_other_window(b) {

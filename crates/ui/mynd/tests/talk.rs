@@ -12,7 +12,7 @@ use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
 use mynd::kit::size;
-use mynd::{Args, BoxFact, Documents, Ink, InstanceId, Size, Wheel};
+use mynd::{Args, BoxFact, Documents, Ink, InstanceId, Pad, Size, Wheel};
 use tafl::{Engine, List, Obj, Origin, Splice};
 
 /// The first box that says WORDS.
@@ -398,13 +398,37 @@ fn a_long_list_has_a_thumb() {
             .height(Size::Fill(1.0));
             Ok(())
         });
+        // the same list with room beside it: its thumb stands in that room
+        docs.register("padded", |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.row(move |ui| {
+                ui.list(l, |ui, f| {
+                    ui.row(move |ui| {
+                        ui.text(move |r| f.name(r).to_string());
+                    })
+                    .height(Lp(30.0));
+                })
+                .group("padded")
+                .thumb()
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
+            })
+            .pad(Pad {
+                right: 8.0,
+                ..Pad::default()
+            })
+            .width(Size::Fill(1.0))
+            .height(Size::Fill(1.0));
+            Ok(())
+        });
         // the narrow quad at the end edge
-        let thumb = |prims: &[Prim]| {
+        let quad = |prims: &[Prim]| {
             prims.iter().find_map(|p| match p {
-                Prim::Quad { rect, .. } if rect.w < 10 && rect.x > 280 => Some((rect.y, rect.h)),
+                Prim::Quad { rect, .. } if rect.w < 10 && rect.x > 280 => Some(*rect),
                 _ => None,
             })
         };
+        let thumb = |prims: &[Prim]| quad(prims).map(|r| (r.y, r.h));
         let (short, _) = files(&mut e, 3);
         let args = Args::new().with_list(short);
         let i = docs
@@ -428,12 +452,23 @@ fn a_long_list_has_a_thumb() {
             .expect("open");
         let prims = shown(&mut docs, &mut e, &mut w, i);
         let (top, high) = thumb(&prims).expect("a thumb");
+        // 4 px wide, 2 px from the edge
+        let across = quad(&prims).map(|r| (r.x, r.w));
+        assert_eq!(across, Some((294, 4)));
         // a quarter of the rows is in view
         assert!(top <= 1 && (70..=80).contains(&high), "{top} {high}");
         assert!(docs.wheel(&mut e, 1, (Lp(10.0), Lp(10.0)), Wheel::Px(9_000.0)));
         let prims = shown(&mut docs, &mut e, &mut w, i);
         let (end, _) = thumb(&prims).expect("a thumb");
         assert!((end + high - 300).abs() <= 1, "{end}");
+        docs.close(&mut e, i);
+        let (long, _) = files(&mut e, 40);
+        let args = Args::new().with_list(long);
+        let i = docs
+            .open(&mut e, "padded", args, at(300.0, 300.0))
+            .expect("open");
+        let prims = shown(&mut docs, &mut e, &mut w, i);
+        assert_eq!(quad(&prims).map(|r| (r.x, r.w)), Some((294, 4)));
     })
     .unwrap();
 }
