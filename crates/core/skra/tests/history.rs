@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use skra::history::{Entry, Gone, History, Limits, Why, unpacked};
+use skra::history::{Entry, Gone, History, Limits, Why, pack_entries, unpacked};
 use skra::{
     DocId, EventId, Journal, JournalPos, Keep, Made, Settled, Step, StepEdit, StepKind, Version,
     WriterId, content_hash, doc_id_of,
@@ -477,7 +477,8 @@ fn a_secret_typed_one_key_for_each_save_is_in_no_pack() {
         let mut bed = Bed::new(b, sb);
         let key = format!("AKIA{}", "A".repeat(16));
         for (i, c) in key.chars().enumerate() {
-            bed.step(b, i > 0, i, "", &c.to_string());
+            // a save ends the run of typing, as in the editor
+            bed.step(b, false, i, "", &c.to_string());
             bed.write(b);
         }
         bed.step(b, false, 0, &key, "");
@@ -485,12 +486,70 @@ fn a_secret_typed_one_key_for_each_save_is_in_no_pack() {
         for s in ["x", "y", "z"] {
             bed.save(b, s);
         }
-        let packed = bed.packed(b);
-        assert!(!packed.is_empty());
-        assert!(!packed.windows(4).any(|w| w == b"AKIA"));
-        // one key in each entry: the steps read one after the other must not say it either
-        let typed = bed.typed(b, &history);
-        assert!(!typed.contains("AKIA"), "{typed}");
+        assert!(!bed.packed(b).is_empty());
+        says_nothing_of_a_key(b, &bed, &history);
+        history.end(b);
+    })
+    .unwrap();
+}
+
+/// The letters of the key of the tests are in no step: neither as the history gives it, nor as a pack holds it.
+fn says_nothing_of_a_key(b: &saman::Blocking, bed: &Bed, history: &History) {
+    let letters = ['A', 'K', 'I'];
+    let given = bed.typed(b, history);
+    assert!(!given.contains(letters), "given: {given:?}");
+    let kept: String = packs(b, &bed.folder())
+        .iter()
+        .flat_map(|p| pack_entries(b, p).expect("a pack"))
+        .filter_map(|e| match e {
+            Entry::Step(s) => Some(s),
+            _ => None,
+        })
+        .flat_map(|s| s.edits.into_iter().map(|e| e.del + &e.ins))
+        .collect();
+    assert!(!kept.contains(letters), "kept: {kept:?}");
+}
+
+#[test]
+fn a_secret_typed_one_key_across_packs_is_in_no_pack() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let limits = Limits {
+            pack: 300,
+            ..Limits::default()
+        };
+        let history = owner(b, &sb, limits);
+        let mut bed = Bed::new(b, sb);
+        for (i, c) in format!("AKIA{}", "A".repeat(16)).chars().enumerate() {
+            bed.step(b, false, i, "", &c.to_string());
+            bed.write(b);
+        }
+        for s in ["x", "y", "z"] {
+            bed.save(b, s);
+        }
+        assert!(packs(b, &bed.folder()).len() > 2, "the key is in one pack");
+        says_nothing_of_a_key(b, &bed, &history);
+        history.end(b);
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_secret_typed_one_key_is_not_given_before_it_is_packed() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let history = owner(b, &sb, Limits::default());
+        let mut bed = Bed::new(b, sb);
+        for (i, c) in format!("AKIA{}", "A".repeat(16)).chars().enumerate() {
+            bed.step(b, false, i, "", &c.to_string());
+            let saving = bed.saving();
+            bed.saved(b, &saving);
+        }
+        assert!(packs(b, &bed.folder()).is_empty());
+        let steps = bed.entries(b, &history);
+        let steps = steps.iter().filter(|e| matches!(e, Entry::Step(_)));
+        assert_eq!(steps.count(), 20);
+        says_nothing_of_a_key(b, &bed, &history);
         history.end(b);
     })
     .unwrap();
