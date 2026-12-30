@@ -231,6 +231,59 @@ pub(crate) mod tests {
         })
     }
 
+    // a task that exists is a step: its id and notes stay, no second task is made, and the plan's mutations are its own
+    #[test]
+    fn a_plan_takes_a_task_that_exists_as_a_step() {
+        saman::Executor::new(2).unwrap().block_on(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let db = coord(dir.path()).await;
+            let p = |v: serde_json::Value| -> WriteParams { serde_json::from_value(v).unwrap() };
+            let (first, id, count, task, said) = db
+                .write(meta(), move |tx| {
+                    let first = write_plan(
+                        tx,
+                        &p(json!({"title": "A", "tasks": [{"number": "1", "title": "made by hand"}]})),
+                        &Scope::Anyone,
+                    )?;
+                    let id = first.tasks[0].id.clone();
+                    let second = write_plan(tx, &p(json!({"title": "B", "tasks": []})), &Scope::Anyone)?;
+                    let take = |number: &str, id: &str| {
+                        p(json!({"plan": second.plan, "tasks": [{"number": number, "id": id}]}))
+                    };
+                    // a step of another plan, a task that is not there, a closed task
+                    let mut said = Vec::new();
+                    said.push(write_plan(tx, &take("1", &id), &Scope::Anyone).err());
+                    said.push(write_plan(tx, &take("1", "task:none"), &Scope::Anyone).err());
+                    let free = write_plan(
+                        tx,
+                        &p(json!({"title": "C", "tasks": [{"number": "1", "title": "x", "status": "dropped"}]})),
+                        &Scope::Anyone,
+                    )?;
+                    said.push(write_plan(tx, &take("2", &free.tasks[0].id), &Scope::Anyone).err());
+                    // the plan that has it takes it again: nothing new
+                    let again = p(json!({"plan": first.plan, "tasks": [{"number": "1", "id": id}],
+                        "mutations": [{"m": "m1", "task": "1", "mutation": "x", "row": "a::b"}]}));
+                    let again = write_plan(tx, &again, &Scope::Anyone)?;
+                    let count: i64 = tx.sql().query_row(
+                        "select count(*) from entity where kind = 'task' and retired_tx is null",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    let task = again.tasks[0].id.clone();
+                    let said: Vec<String> =
+                        said.into_iter().map(|e| e.map(|e| e.to_string()).unwrap_or_default()).collect();
+                    Ok((first.plan, id, count, task, said))
+                })
+                .await
+                .unwrap();
+            assert_eq!(task, id, "{first}");
+            assert_eq!(count, 2, "no second task is made");
+            assert!(said[0].contains("another plan"), "{said:?}");
+            assert!(said[1].contains("no task"), "{said:?}");
+            assert!(said[2].contains("closed") || said[2].contains("another plan"), "{said:?}");
+        });
+    }
+
     fn write_task(number: &str, blocks: &[&str]) -> TaskWrite {
         serde_json::from_value(json!({"number": number, "title": format!("task {number}"),
             "blocks": blocks}))

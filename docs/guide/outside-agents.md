@@ -385,7 +385,11 @@ drgnx graph settings only-user-closes on          # "only I close my tasks" (no 
 - A task of the process loop rests in its brainstorm, spec or plan stage until you approve: `task approve ID spec`
   lets a design task go from brainstorm through spec to its plan, and `task approve ID plan` lets it go to its build.
   The stages that the hub's own runs decide (a bugfix's debug, a final review) move on by themselves when the run is
-  recorded. No agent can approve.
+  recorded. No agent can approve: the call is refused also when a program that an agent started makes it, so run it in
+  your own terminal.
+- `task approve PLAN plan`, with a plan's id, approves each open step of the plan as its text is now. A step that is
+  added or changed later needs your yes again. A task that only holds other tasks, with no test of its own, ends when
+  they are done.
 - `graph forget` retires what files that moved or were deleted still hold in the store (see `docs/develop/records.md`).
 
 ## Known limits

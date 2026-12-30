@@ -957,7 +957,17 @@ reuses a live one, and `agents/stop` and `agents/kill` close it. Test builds run
   `data.{number, model, interfaces, steps, role, profile, body}`; a task waits on the tasks that `block` it.
   `plans/get` (and the `work op=plan` tool) returns the tasks with status, deps, steps, their reports and the latest report's interfaces;
   `plans/write` (`work op=plan_write`) creates or changes a plan, its tasks (by number), steps and `blocks` in one
-  transaction and is refused when `base_version` is behind. An agent's write needs the matrix's `graph.change`
+  transaction and is refused when `base_version` is behind. A task written with the `id` of a task that exists makes
+  that task the step: it keeps its id, text, notes and links, and no second task is made. A task of another project, a
+  closed task and a step of another plan are refused. A new plan with `path` takes such steps and the mutations table
+  after its file is made; they are not in the file.
+
+  **The yes to a plan** (`tasks/approve` with the plan's id and `gate: plan`) gives `plan_approved` to each open step
+  the plan has then, with a digest of its text (title, body without status lines and ticks, interfaces, steps, its
+  mutations). A step that is added later has no yes; a step whose text changed does not leave its plan, build or final
+  review until the user says yes again (`norn::lifecycle::stage`). A task that has child tasks and no red row of its
+  own ends when they have: from its build it goes to finish once no child is open and one is done. The hub refuses
+  `tasks/approve` from a process that an agent started. An agent's write needs the matrix's `graph.change`
   (the worker column; an Ask makes a card and the write is refused until it is settled); a task written `done` also
   needs `task.done` (never for a worker). An agent reaches its own project's plans, reports and tasks only (its
   session's project: the plan run's, else the one its folder is in): `plans/get`, `plans/write`, `reports/get` and the

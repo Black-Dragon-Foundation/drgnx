@@ -431,6 +431,164 @@ fn settle_moves_the_gate_stages_on_and_rests_at_a_missing_gate() {
     assert_eq!(settled(&mut fx, &feat), Stage::Finish);
 }
 
+/// A plan of the steps STEPS, with one mutation for each step's number.
+fn plan_of(fx: &mut Fx, steps: &[&str]) -> String {
+    let hub = super::super::hub();
+    let plan = "plan:steps".to_owned();
+    as_(fx, &hub, |tx| {
+        entity::create(
+            tx,
+            urdr::graph::entity::EntityNew {
+                id: plan.clone(),
+                kind: "plan".into(),
+                home: crate::project::home_of_writer(tx),
+                title: Some("a plan".into()),
+                status: None,
+                body: None,
+                priority: None,
+                assignee: None,
+                data: json!({}),
+                origin: urdr::graph::entity::Origin::Recorded,
+                source: None,
+            },
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    for id in steps {
+        child_of(fx, &plan, id);
+    }
+    plan
+}
+
+fn set_status(fx: &mut Fx, id: &str, status: &str) {
+    let hub = super::super::hub();
+    let status = status.to_owned();
+    as_(fx, &hub, |tx| {
+        let e = entity::by_id(tx.sql(), id)?.unwrap();
+        entity::update(
+            tx,
+            e.n,
+            None,
+            Changes {
+                status: Some(Some(status)),
+                ..Changes::default()
+            },
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn child_of(fx: &mut Fx, parent: &str, child: &str) {
+    let hub = super::super::hub();
+    as_(fx, &hub, |tx| {
+        let p = entity::by_id(tx.sql(), parent)?.unwrap();
+        let c = entity::by_id(tx.sql(), child)?.unwrap();
+        crate::recorded::link(
+            tx,
+            p.n,
+            "parent_of",
+            c.n,
+            urdr::graph::entity::Origin::Recorded,
+            None,
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn retitle(fx: &mut Fx, id: &str, title: &str) {
+    let hub = super::super::hub();
+    as_(fx, &hub, |tx| {
+        let e = entity::by_id(tx.sql(), id)?.unwrap();
+        entity::update(
+            tx,
+            e.n,
+            None,
+            Changes {
+                title: Some(Some(title.to_owned())),
+                ..Changes::default()
+            },
+        )?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+/// The user's yes to a plan is the yes to each step it has, in the text it has: a step that is changed or added later
+/// needs a new one, and no agent gives it.
+#[test]
+fn a_plans_approval_covers_its_steps_as_they_were_approved() {
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let agent = fx.agent("a");
+    let hub = super::super::hub();
+    let step = task_of(&mut fx, WorkKind::Trivial);
+    let one = task_of(&mut fx, WorkKind::Feature);
+    let two = task_of(&mut fx, WorkKind::Feature);
+    let plan = plan_of(&mut fx, &[&one, &two]);
+    for who in [&agent, &hub] {
+        let got = as_(&mut fx, who, |tx| approve_plan(tx, &plan, "user", who));
+        assert!(matches!(got, Err(Refused::UserOnly { .. })), "{got:?}");
+    }
+    assert!(gates_met(&fx.c, &one).unwrap().is_empty());
+    let got = as_(&mut fx, &user, |tx| approve_plan(tx, &plan, "user", &user));
+    assert_eq!(got, Ok(Stage::Build));
+    assert_eq!(read(&fx.c, &two).unwrap(), Stage::Build);
+    // a step added later has no yes
+    child_of(&mut fx, &plan, &step);
+    assert!(gates_met(&fx.c, &step).unwrap().is_empty());
+    // a changed step does not leave its build until the user says yes again
+    for g in [GateName::Red, GateName::Green, GateName::Mutations] {
+        met(&mut fx, &one, g);
+    }
+    retitle(&mut fx, &one, "another thing");
+    assert_eq!(
+        send(&mut fx, &user, &one, Event::Advance, 9.0),
+        Err(Refused::Gate(GateName::PlanApproved))
+    );
+    as_(&mut fx, &user, |tx| approve_plan(tx, &plan, "user", &user)).unwrap();
+    assert_eq!(
+        send(&mut fx, &user, &one, Event::Advance, 10.0),
+        Ok(Stage::Review { round: 1 })
+    );
+}
+
+/// A task with steps and no test of its own ends when its steps have, and not before.
+#[test]
+fn a_parent_with_no_test_of_its_own_ends_with_its_steps() {
+    let mut fx = Fx::new();
+    let user = fx.user(fx.a);
+    let parent = task_of(&mut fx, WorkKind::Feature);
+    let step = task_of(&mut fx, WorkKind::Trivial);
+    child_of(&mut fx, &parent, &step);
+    met(&mut fx, &parent, GateName::PlanApproved);
+    assert_eq!(settled(&mut fx, &parent), Stage::Build);
+    assert!(ends_by_steps(&fx.c, &parent).unwrap());
+    assert_eq!(
+        send(&mut fx, &user, &parent, Event::Advance, 9.0),
+        Err(Refused::Process(ProcessWhy::OpenSteps { open: 1 }))
+    );
+    // an agent's complete is a review, not an end
+    set_status(&mut fx, &step, "in-review");
+    assert_eq!(
+        send(&mut fx, &user, &parent, Event::Advance, 10.0),
+        Err(Refused::Process(ProcessWhy::OpenSteps { open: 1 }))
+    );
+    // a step that was only dropped did nothing
+    set_status(&mut fx, &step, "dropped");
+    assert_eq!(
+        send(&mut fx, &user, &parent, Event::Advance, 11.0),
+        Err(Refused::Process(ProcessWhy::OpenSteps { open: 0 }))
+    );
+    set_status(&mut fx, &step, "done");
+    assert_eq!(
+        send(&mut fx, &user, &parent, Event::Advance, 12.0),
+        Ok(Stage::Finish)
+    );
+}
+
 /// [gap 1] Only the user approves, and only a spec or a plan: the hub, an agent, and an approval of a run's gate are
 /// refused, and nothing is recorded.
 #[test]

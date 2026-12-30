@@ -1123,19 +1123,13 @@ impl Front {
                 Ok(json!(true))
             }
             // a session starts on the settings as the file says now
-            Params::McpSession(p) => {
-                let t = crate::clock::real_now();
-                arm!({
-                    self.refresh_settings().await;
-                    if t.elapsed() > sessions::SLOW_OPEN {
-                        let ms = t.elapsed().as_millis() as u64;
-                        tracing::warn!(ms, "mcp/session: the settings took {ms} ms to refresh");
-                    }
-                    self.mcp.open(p).await.map(|a| json!(a))
-                })
-            }
+            Params::McpSession(p) => arm!(crate::workbench::mcp_session(self, p).await),
             Params::McpSessionClose(p) => {
                 arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
+            }
+            // the user's yes is the user's: an agent's shell connects as the user, so its processes are told apart
+            Params::TasksApprove(_) if crate::workbench::from_an_agent(self, s.peer_pid) => {
+                Err(crate::workbench::only_the_user())
             }
             // the answer goes out first; the connection loop then hands the connection to MCP
             // with the role the user bound for its kind in its folder's project (none: unbound)

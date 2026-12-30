@@ -304,6 +304,7 @@ fn records_of(b: &saman::Blocking, s: &Sandbox) -> (PathBuf, FakeHub) {
     in_git(b, &top, &["add", "-A"]);
     in_git(b, &top, &["commit", "-q", "-m", "one"]);
     let hub = serving(s, &top)
+        .answering("settings/get:agents.hook-generators", json!({"value": []}))
         .answering(
             "settings/get:agents.record-folders",
             json!({"value": ["docs/plans"]}),

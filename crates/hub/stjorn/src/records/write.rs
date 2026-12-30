@@ -587,10 +587,12 @@ pub async fn create_plan_core(
         .title
         .as_ref()
         .ok_or_else(|| invalid("a new plan needs a title"))?;
+    // a task that exists is no new text of the file: it is taken as a step once the plan is there
     let tasks: Vec<saga::plan::NewTask> = p
         .tasks
         .0
         .iter()
+        .filter(|t| t.id.is_none())
         .map(|t| saga::plan::NewTask {
             number: t.number.as_str().to_owned(),
             title: t
@@ -667,17 +669,41 @@ pub async fn create_plan_core(
         .await
         .map_err(fail)?;
     }
+    let mut written: Vec<TaskId> = ps
+        .iter()
+        .filter(|p| p.role == "task")
+        .map(|p| TaskId {
+            number: p.number().unwrap_or("").to_owned(),
+            id: p.id.clone(),
+        })
+        .collect();
+    let steps: Vec<_> = p
+        .tasks
+        .0
+        .iter()
+        .filter(|t| t.id.is_some())
+        .cloned()
+        .collect();
+    let mut tx = tx;
+    if !steps.is_empty() || p.mutations.is_some() {
+        let mut rest: WriteParams = serde_json::from_value(serde_json::json!({"plan": plan}))
+            .map_err(|e| invalid(e.to_string()))?;
+        rest.tasks = runstav::types::Bounded(steps);
+        rest.mutations = p.mutations.clone();
+        let scope = actor.scope.clone();
+        let more = db
+            .write(actor.meta.clone(), move |w| {
+                crate::runner::effects::write_plan(w, &rest, &scope)
+            })
+            .await
+            .map_err(fail)?;
+        written.extend(more.tasks);
+        tx = more.tx;
+    }
     Ok(PlanWritten {
         plan,
         tx,
-        tasks: ps
-            .iter()
-            .filter(|p| p.role == "task")
-            .map(|p| TaskId {
-                number: p.number().unwrap_or("").to_owned(),
-                id: p.id.clone(),
-            })
-            .collect(),
+        tasks: written,
     })
 }
 

@@ -160,6 +160,11 @@ fn patch_task(tx: &mut Tx<'_>, e: &Ent, patch: Value) -> Result<(), Refused> {
     Ok(())
 }
 
+/// The task E is a plan's step with the number NUMBER from now.
+pub fn number_step(tx: &mut Tx<'_>, e: &Ent, number: &str) -> Result<(), Refused> {
+    patch_task(tx, e, json!({"number": number}))
+}
+
 /// A dispatch recorded; its id.
 pub fn dispatch(
     tx: &mut Tx<'_>,
@@ -270,10 +275,15 @@ pub fn impl_report(
         let green = stage::gates_met(tx.sql(), &r.task)?
             .into_iter()
             .find(|(g, _)| *g == GateName::Green)
-            .map(|(_, ev)| ev)
-            .ok_or(Refused::Gate(GateName::Green))?;
+            .map(|(_, ev)| ev);
+        // a task that ends with its steps has no run of its own
+        if green.is_none() && !(cur == Stage::Build && stage::ends_by_steps(tx.sql(), &r.task)?) {
+            return Err(Refused::Gate(GateName::Green));
+        }
         after = stage::transition(tx, &r.task, Event::Advance, &hub, now)?;
-        if let Stage::Fix { round, .. } = cur {
+        if let Stage::Fix { round, .. } = cur
+            && let Some(green) = &green
+        {
             // the round fixed what it was for; a minor finding stays open as a note
             for f in finding::blocking_for(tx.sql(), &r.task)? {
                 finding::transition(

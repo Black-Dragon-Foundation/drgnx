@@ -2626,6 +2626,12 @@ async fn tasks_approve(
     let after = w
         .write(caller, "tasks/approve", move |tx| {
             let who = StoreCaller::user();
+            // a plan: the yes is for each step it has now, in the text it has now
+            if gate == GateName::PlanApproved
+                && entity::by_id(tx.sql(), &task)?.is_some_and(|e| e.kind == "plan")
+            {
+                return Ok(stage::approve_plan(tx, &task, "user", &who)?);
+            }
             stage::ensure(tx, &task, &who)?;
             let by_user = Event::Approved {
                 by_user: "user".into(),

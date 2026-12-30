@@ -155,6 +155,8 @@ pub enum ProcessWhy {
     NeedsRuling { round: u8 },
     /// A review is not done while findings are open.
     OpenFindings { count: usize },
+    /// A task with steps and no test of its own ends when its steps have.
+    OpenSteps { open: usize },
 }
 
 impl ProcessWhy {
@@ -182,6 +184,10 @@ impl ProcessWhy {
             ),
             ProcessWhy::OpenFindings { count } => format!(
                 "{count} review finding(s) are still open: a fix round closes them, or a ruling does"
+            ),
+            ProcessWhy::OpenSteps { open: 0 } => "no step of this task is done: with no test of its own it ends with its steps".into(),
+            ProcessWhy::OpenSteps { open } => format!(
+                "{open} step(s) of this task are not ended: with no test of its own it ends with its steps"
             ),
             ProcessWhy::NeedsRuling { round } => format!(
                 "round {round} needs the controller's ruling first: record it with work op=ruling (the task, what, why, cost if wrong)"
@@ -495,6 +501,157 @@ fn need(e: &Ent, g: GateName) -> Result<(), Refused> {
     }
 }
 
+// ---- a plan's approval and its steps ----------------------------------------------------------------------------
+
+/// Between a plan's approval of a step and the step's text in the gate's evidence.
+const TEXT_MARK: &str = ", text ";
+
+/// The digest of what the user approves in the step E: its title, its text without status lines and done ticks, its
+/// interfaces and steps, and the mutations its plan has for it.
+fn step_text(conn: &urdr::Connection, e: &Ent) -> Result<String, Refused> {
+    use sha1::{Digest, Sha1};
+    let mut h = Sha1::new();
+    let mut add = |s: &str| {
+        h.update(s.as_bytes());
+        h.update([0]);
+    };
+    add(e.title.as_deref().unwrap_or(""));
+    let bodies = [e.body.as_deref(), e.data["body"].as_str()];
+    for line in bodies.iter().flatten().flat_map(|b| b.lines()) {
+        let line = line.trim_end();
+        if !line.is_empty() && !line.trim_start().starts_with("**Status:**") {
+            add(&line
+                .replacen("- [x]", "- [ ]", 1)
+                .replacen("- [X]", "- [ ]", 1));
+        }
+    }
+    add(e.data["interfaces"].as_str().unwrap_or(""));
+    for s in e.data["steps"].as_array().into_iter().flatten() {
+        add(s["text"].as_str().unwrap_or(""));
+    }
+    let bare = |s: &str| s.trim().trim_start_matches("Task").trim().to_owned();
+    let number = bare(e.data["number"].as_str().unwrap_or(""));
+    let mut st = conn.prepare(
+        "select p.data from link l join entity p on p.n = l.src \
+         where l.dst = ?1 and l.kind = 'parent_of' and l.tx_to = ?2 and p.kind = 'plan' and p.retired_tx is null \
+         order by p.n",
+    )?;
+    let plans: Vec<String> = st
+        .query_map((e.n, urdr::graph::schema::SENTINEL), |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    for data in plans {
+        let data: Value = serde_json::from_str(&data).unwrap_or(Value::Null);
+        for m in data["mutations"].as_array().into_iter().flatten() {
+            if bare(m["task"].as_str().unwrap_or("")) == number {
+                for k in ["m", "mutation", "row"] {
+                    add(m[k].as_str().unwrap_or(""));
+                }
+            }
+        }
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Refused when a plan's approval of E was of another text than E has now: a changed step needs a new yes.
+fn plan_kept(conn: &urdr::Connection, e: &Ent) -> Result<(), Refused> {
+    let Some((_, said)) = e.data["stage_gates"][GateName::PlanApproved.word()]
+        .as_str()
+        .and_then(|v| v.split_once(TEXT_MARK))
+    else {
+        return Ok(());
+    };
+    if said.trim_end_matches(')') == step_text(conn, e)? {
+        Ok(())
+    } else {
+        Err(Refused::Gate(GateName::PlanApproved))
+    }
+}
+
+/// The child tasks of E that are not ended, and those done: none when E has no child task or has a test of its own.
+fn steps_of(conn: &urdr::Connection, e: &Ent) -> Result<Option<(usize, usize)>, Refused> {
+    if !saga::record::red_rows_of(e.body.as_deref().unwrap_or("")).is_empty() {
+        return Ok(None);
+    }
+    let mut st = conn.prepare(
+        "select coalesce(t.status, '') from link l join entity t on t.n = l.dst \
+         where l.src = ?1 and l.kind = 'parent_of' and l.tx_to = ?2 and t.kind = 'task' and t.retired_tx is null",
+    )?;
+    let all: Vec<String> = st
+        .query_map((e.n, urdr::graph::schema::SENTINEL), |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let done = |s: &String| matches!(s.as_str(), "done" | "accepted");
+    let open = all
+        .iter()
+        .filter(|s| !done(s) && !matches!(s.as_str(), "dropped" | "superseded"))
+        .count();
+    Ok(Some((open, all.iter().filter(|s| done(s)).count())))
+}
+
+/// Whether the task ID ends with its steps, not with runs of its own.
+pub fn ends_by_steps(conn: &urdr::Connection, id: &str) -> Result<bool, Refused> {
+    Ok(steps_of(conn, &ent(conn, id)?)?.is_some())
+}
+
+/// The task E comes into a plan: an approval it had before was not of that plan.
+pub fn forget_approval(tx: &mut Tx<'_>, e: &Ent) -> Result<(), Refused> {
+    if has(e, GateName::PlanApproved) {
+        entity::update(
+            tx,
+            e.n,
+            None,
+            Changes {
+                data_patch: Some(json!({"stage_gates": {GateName::PlanApproved.word(): null}})),
+                ..Changes::default()
+            },
+        )?;
+    }
+    Ok(())
+}
+
+/// The user BY_USER approves the plan PLAN: each open step it has now has `plan_approved` for the text it has now. The
+/// stage of the last step is the answer.
+pub fn approve_plan(
+    tx: &mut Tx<'_>,
+    plan: &str,
+    by_user: &str,
+    caller: &Caller,
+) -> Result<Stage, Refused> {
+    let p = entity::by_id(tx.sql(), plan)?
+        .filter(|e| e.kind == "plan" && e.retired_tx.is_none())
+        .ok_or_else(|| Refused::Missing {
+            kind: "plan",
+            id: plan.to_owned(),
+        })?;
+    let steps: Vec<String> = {
+        let mut st = tx.sql().prepare(
+            "select t.id from link l join entity t on t.n = l.dst \
+             where l.src = ?1 and l.kind = 'parent_of' and l.tx_to = ?2 and t.kind = 'task' \
+             and t.retired_tx is null and coalesce(t.status, '') not in ('done', 'accepted', 'dropped', 'superseded') \
+             order by t.n",
+        )?;
+        st.query_map((p.n, urdr::graph::schema::SENTINEL), |r| r.get(0))?
+            .collect::<Result<_, _>>()?
+    };
+    let mut last = None;
+    for id in steps {
+        ensure(tx, &id, caller)?;
+        let text = step_text(tx.sql(), &ent(tx.sql(), &id)?)?;
+        let yes = Event::Approved {
+            by_user: format!("{by_user} (plan {plan}{TEXT_MARK}{text})"),
+            gate: GateName::PlanApproved,
+        };
+        transition(tx, &id, yes, caller, 0.0)?;
+        last = Some(settle(tx, &id, &super::hub())?);
+    }
+    last.ok_or_else(|| Refused::BadTarget {
+        what: "plan with an open step",
+        id: plan.to_owned(),
+    })
+}
+
 /// The question to the user a third failed fix asks: an `ask` card about the task.
 fn ask_architecture(tx: &mut Tx<'_>, e: &Ent) -> Result<(), Refused> {
     let title = format!(
@@ -566,28 +723,36 @@ fn advance(
         }
         Stage::Plan => {
             need(e, PlanApproved)?;
+            plan_kept(tx.sql(), e)?;
             Stage::Build
         }
         Stage::Debug => {
             need(e, Red)?;
             Stage::Build
         }
-        Stage::Build => match kind {
-            WorkKind::Trivial => {
-                need(e, Green)?;
-                Stage::Finish
-            }
-            WorkKind::Bugfix => {
-                need(e, Green)?;
-                Stage::Review { round: 1 }
-            }
-            WorkKind::Feature | WorkKind::Design => {
-                for g in [Red, Green, Mutations] {
-                    need(e, g)?;
+        Stage::Build => {
+            plan_kept(tx.sql(), e)?;
+            match (steps_of(tx.sql(), e)?, kind) {
+                (Some((0, done)), _) if done > 0 => Stage::Finish,
+                (Some((open, _)), _) => {
+                    return Err(Refused::Process(ProcessWhy::OpenSteps { open }));
                 }
-                Stage::Review { round: 1 }
+                (None, WorkKind::Trivial) => {
+                    need(e, Green)?;
+                    Stage::Finish
+                }
+                (None, WorkKind::Bugfix) => {
+                    need(e, Green)?;
+                    Stage::Review { round: 1 }
+                }
+                (None, WorkKind::Feature | WorkKind::Design) => {
+                    for g in [Red, Green, Mutations] {
+                        need(e, g)?;
+                    }
+                    Stage::Review { round: 1 }
+                }
             }
-        },
+        }
         Stage::Review { round } => {
             // a minor finding stays a note: only the critical and important ones start a fix round
             if super::finding::blocking_for(tx.sql(), &e.id)?.is_empty() {
@@ -611,6 +776,7 @@ fn advance(
             {
                 return Err(Refused::Gate(FindingsClosed));
             }
+            plan_kept(tx.sql(), e)?;
             need(e, BranchGreen)?;
             Stage::Finish
         }

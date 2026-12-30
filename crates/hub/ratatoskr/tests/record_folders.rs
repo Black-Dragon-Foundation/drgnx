@@ -44,6 +44,41 @@ fn deny_of(b: &saman::Blocking, root: &Root, proj: &Path, event: &str, input: &V
     out
 }
 
+/// The user's yes is the user's: a program that an agent started connects as the user and is still refused it.
+#[test]
+fn a_program_of_an_agent_approves_no_task() {
+    saman::entry(|b| {
+        let (root, proj, hub) = hub_with(b, "");
+        git(b, &proj, &["init", "-q"]);
+        let mut c = Client::open(b, &root.socket(b));
+        c.hello(b, &root.socket(b));
+        let made = call(
+            &mut c,
+            1,
+            "tasks/write",
+            json!({"op": "create", "title": "x", "cwd": proj}),
+        );
+        let id = made["result"]["id"].as_str().unwrap_or_default().to_owned();
+        assert!(!id.is_empty(), "{made}");
+        let approve = json!({"task": id, "gate": "plan"});
+        // with no agent, this process is the user
+        let a = call(&mut c, 2, "tasks/approve", approve.clone());
+        assert!(a["error"].is_null(), "{a}");
+        // the bridge's parent, this process, is an agent from now: so are the programs it starts
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let a = call(&mut c, 3, "tasks/approve", approve);
+        assert!(
+            a["error"]["message"]
+                .as_str()
+                .is_some_and(|m| m.contains("only the user approves")),
+            "{a}"
+        );
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_agent_writes_no_md_file_into_a_folder_of_records() {
     saman::entry(|b| {
