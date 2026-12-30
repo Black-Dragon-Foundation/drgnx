@@ -2566,7 +2566,7 @@ fn debug_on_runner(
         }
         (None, Some(n)) if n == "trust" => fail(
             "jobs debug",
-            "the project is not trusted: trust it in the editor first",
+            format!("the project is not trusted: run `drgnx trust add {root}` first"),
         ),
         (None, needs) => fail(
             "jobs debug",

@@ -15,8 +15,8 @@
 {"do": "expect", "conn": "c", "json": {"id": 102, "result": true}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "[ \"$(grep -c 'call: debug op=read is not served to this caller now' $STATE/hub/transcripts/$a.jsonl)\" -ge 1 ] || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "write_file", "path": "$ROOT/proj/.vscode/launch.json", "json": {"version": "0.2.0", "configurations": [{"type": "mock", "request": "launch", "name": "Mock", "program": "app"}]}}
-{"do": "send", "conn": "e", "json": {"id": 2, "method": "debug/trust", "params": {"root": "$ROOT/proj", "trusted": true}}}
-{"do": "expect", "conn": "e", "json": {"id": 2, "result": true}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "agents/trust-folder", "params": {"path": "$ROOT/proj"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": {"folders": ["$ROOT/proj/"]}}}
 {"do": "send", "conn": "e", "json": {"id": 3, "method": "debug/start", "params": {"root": "$ROOT/proj", "config": "launch:0", "adapters": [{"id": "mock", "name": "Mock", "types": ["mock"], "find": {"path": "$HUB_BIN"}, "start": {"stdio": ["{program}", "debug-mock", "$ROOT/script.json"]}}]}}}
 {"do": "expect", "conn": "e", "json": {"id": 3, "result": {"session": "$capture:s"}}, "within_ms": 10000}
 {"do": "expect", "conn": "e", "json": {"event": "debug-frame", "data": {"session": "$s", "line": 9, "top": true}}, "within_ms": 10000}

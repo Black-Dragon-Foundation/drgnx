@@ -1422,13 +1422,13 @@ impl Debug {
             .map(|e| e.handle.clone())
     }
 
-    /// The sessions started in ROOT that have no parent.
-    pub fn in_root(&self, root: &str) -> Vec<String> {
+    /// The sessions that have no parent, each with the root it was started in.
+    pub fn session_roots(&self) -> Vec<(String, String)> {
         lock(&self.inner.state)
             .sessions
             .iter()
-            .filter(|(_, e)| e.root == root && e.parent.is_none())
-            .map(|(id, _)| id.clone())
+            .filter(|(_, e)| e.parent.is_none())
+            .map(|(id, e)| (id.clone(), e.root.clone()))
             .collect()
     }
 

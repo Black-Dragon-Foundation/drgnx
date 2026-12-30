@@ -104,7 +104,7 @@ async fn resolve(
     if !given.is_empty() {
         start.inputs = given.to_vec();
     }
-    if !front.debug().is_trusted(&start.root) {
+    if !front.trusted(Path::new(&start.root)).await {
         return Ok(Err(DebugForked {
             fork: None,
             ask: None,
@@ -182,9 +182,12 @@ pub(super) async fn resolved_for(front: &dyn Host, run: &RunInfo) -> villa::Resu
         .map_err(|e| villa::Error::invalid(e.to_string()))?
     {
         Ok(v) => Ok(v),
-        Err(first) if first.needs == Some(serde_json::json!("trust")) => Err(
-            villa::Error::invalid(format!("the project of run {} is not trusted", run.id)),
-        ),
+        Err(first) if first.needs == Some(serde_json::json!("trust")) => {
+            Err(villa::Error::invalid(format!(
+                "the project of run {} is not trusted: run `drgnx trust add PATH` with its folder",
+                run.id
+            )))
+        }
         Err(first) => {
             let ids: Vec<String> = first
                 .needs

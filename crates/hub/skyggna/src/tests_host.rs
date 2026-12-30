@@ -150,6 +150,9 @@ impl Host for Fake {
     fn debug_seen<'a>(&'a self, _roots: Vec<String>) -> Boxed<'a, ()> {
         Box::pin(async {})
     }
+    fn trusted<'a>(&'a self, _root: &'a Path) -> Boxed<'a, bool> {
+        Box::pin(async { false })
+    }
 }
 
 fn run<R>(f: impl Future<Output = R>) -> R {

@@ -5,6 +5,15 @@ stepping, the stack and variables work as they do here.
 
 ## Start it
 
+A debug session starts only in a folder that you trusted, because its `launch.json` names programs that then start.
+Trust the folder once, from a terminal ([Trusted folders](agents.md#trusted-folders)):
+
+```
+drgnx trust add WORKTREE
+```
+
+Then start the session:
+
 ```
 drgnx jobs debug WORKTREE STAGE[=ROW] [--config NAME]
 ```

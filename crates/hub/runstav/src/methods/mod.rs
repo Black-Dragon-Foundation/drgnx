@@ -413,7 +413,6 @@ params! {
     DebugStart(debug::DebugStart),
     DebugControl(debug::DebugControl),
     DebugSelect(debug::DebugSelect),
-    DebugTrust(debug::DebugTrust),
     DebugInstall(debug::DebugInstall),
     DebugSource(debug::DebugSource),
     DebugBreakpointLocations(debug::DebugBreakpointLocations),

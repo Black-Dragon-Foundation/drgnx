@@ -284,6 +284,8 @@ plugin has no `pre-mcp` entry, so for opencode the calls of drgnx's tools are on
 
 Git runs what a repository's own config names (`core.fsmonitor`, `diff.external`, the pager). So a chat's `git status`
 and its kin count as reads only inside a folder that you trusted; outside one, they ask like any other command. The
+debugger uses the same list: a debug session starts only in a trusted folder, and the programs that its `launch.json`
+names may then start. When you remove a folder, its debug sessions stop. The
 list is `<state>/trusted-folders.toml`, and only you change it, from a terminal:
 
 ```sh

@@ -1,5 +1,5 @@
 //! The `debug/*` methods (runstav `methods::debug`): the picker's configurations, starting one (inputs and trust first),
-//! the controls, frame selection and trust; the adapters started over stdio or TCP, or reached at `debugServer`; and
+//! the controls and frame selection; the adapters started over stdio or TCP, or reached at `debugServer`; and
 //! `runInTerminal`'s terminals through the hub's ([`Host::terminals`]).
 
 use super::adapters::{self, Adapter, Table, Transport};
@@ -15,13 +15,12 @@ use runstav::methods::debug::{
     DebugCompletions, DebugConfig, DebugConfigList, DebugConfigs, DebugControl, DebugDisassemble,
     DebugDisassembly, DebugFileError, DebugHotReload, DebugHotReloaded, DebugInstall, DebugMemory,
     DebugMemoryWritten, DebugMissing, DebugReadMemory, DebugRunToCursor, DebugSelect, DebugSource,
-    DebugSourceText, DebugStart, DebugStarted, DebugTrust, DebugWriteMemory,
-    DisassembledInstruction,
+    DebugSourceText, DebugStart, DebugStarted, DebugWriteMemory, DisassembledInstruction,
 };
 use runstav::types::JsonObject;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use stofn::caller::Caller;
@@ -31,11 +30,11 @@ pub const LAUNCH_MAX: u64 = 1 << 20;
 // how an adapter is reached lives in `skyggna::launchers`; the old paths (`wire::Spawned`, `wire::connect_tcp`) hold
 pub use super::launchers::{LISTEN_WITHIN, Server, Spawned, connect_tcp, over_tcp};
 
-/// The debug state the front keeps: the sessions (made on first use), the trusted roots, each root's last start.
+/// The debug state the front keeps: the sessions (made on first use) and each root's last start. Which roots are
+/// trusted is not kept here: the list of `drgnx trust` is its one place ([`Host::trusted`]).
 #[derive(Default)]
 pub struct Hub {
     debug: OnceLock<Debug>,
-    trusted: Mutex<BTreeSet<String>>,
     last: Mutex<HashMap<String, String>>,
     /// The what-if forks (`fork_wire`), made on first use.
     pub(super) forks: OnceLock<super::fork_hub::Forks>,
@@ -107,10 +106,6 @@ impl Hub {
         self.debug()
             .map(|d| d.debugged_roots(b))
             .unwrap_or_default()
-    }
-
-    pub(super) fn is_trusted(&self, root: &str) -> bool {
-        saman::lock(&self.trusted).contains(root)
     }
 
     /// The hub is stopping: every session stops (children first).
@@ -313,7 +308,7 @@ fn missing_of(
 }
 
 async fn configs(front: &dyn Host, p: DebugConfigs) -> Result<DebugConfigList, Error> {
-    let needs_trust = !front.debug().is_trusted(&p.root);
+    let needs_trust = !front.trusted(Path::new(&p.root)).await;
     let (file, error) = read_disk(&p.root).await?.launch;
     let mut out = vec![];
     // an adapter not found marks its rows (the picker offers its install); a table that does not read marks none
@@ -550,7 +545,7 @@ async fn launcher(
 }
 
 async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<DebugStarted, Error> {
-    if !front.debug().is_trusted(&p.root) {
+    if !front.trusted(Path::new(&p.root)).await {
         return Ok(DebugStarted {
             needs: Some(json!("trust")),
             ..DebugStarted::default()
@@ -840,26 +835,25 @@ async fn select(front: &dyn Host, p: DebugSelect) -> Result<bool, Error> {
     Ok(true)
 }
 
-async fn trust(front: &dyn Host, p: DebugTrust) -> Result<bool, Error> {
-    if p.trusted {
-        saman::lock(&front.debug().trusted).insert(p.root);
-        return Ok(true);
+/// The user took trust back (`agents/trust-folder`): every session of a folder that is trusted no longer stops.
+pub async fn stop_untrusted(front: &dyn Host) {
+    let Ok(d) = front.debug().debug() else {
+        return;
+    };
+    for (id, root) in d.session_roots() {
+        if !front.trusted(Path::new(&root)).await {
+            annall::done(
+                d.control(
+                    &id,
+                    Op::Stop {
+                        kill_debuggee: None,
+                    },
+                )
+                .await,
+                "wire",
+            );
+        }
     }
-    saman::lock(&front.debug().trusted).remove(&p.root);
-    let d = front.debug().debug().map_err(err)?;
-    for id in d.in_root(&p.root) {
-        annall::done(
-            d.control(
-                &id,
-                Op::Stop {
-                    kill_debuggee: None,
-                },
-            )
-            .await,
-            "wire",
-        );
-    }
-    Ok(true)
 }
 
 fn bp_op(o: DebugBreakpointOp) -> Result<BpOp, Error> {
@@ -1268,7 +1262,6 @@ pub async fn serve(
         Params::DebugStart(p) => answer(start(front, caller, p).await),
         Params::DebugControl(p) => answer(control(front, p).await),
         Params::DebugSelect(p) => answer(select(front, p).await),
-        Params::DebugTrust(p) => answer(trust(front, p).await),
         Params::DebugInstall(p) => answer(install_adapter(front, p).await),
         Params::DebugSource(p) => answer(source(front, p).await),
         Params::DebugBreakpointLocations(p) => answer(breakpoint_locations(front, p).await),
