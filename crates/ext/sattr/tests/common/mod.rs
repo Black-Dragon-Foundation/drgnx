@@ -73,6 +73,7 @@ pub fn editor() -> (Arc<Mutex<Editor>>, Arc<saman::Executor>) {
                     },
                     exposure,
                     needs: Some(Vec::new()),
+                    group: None,
                 },
                 handler(|_, _| Ok(json!("ran"))),
             )

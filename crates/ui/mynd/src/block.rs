@@ -155,6 +155,8 @@ pub enum Role {
     Alert,
     /// A row with a `press` that is a button: its name and its key are the block's own.
     Button,
+    /// A list that is a menu: its items are menu items.
+    Menu,
 }
 
 /// What builds a branch's arm for its key.

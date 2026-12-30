@@ -177,7 +177,7 @@ impl Documents {
     /// focus, and a key that comes sooner is not lost.
     pub fn keys_view(&self, window: u64) -> Option<Obj<ViewModel>> {
         // another part has the keys, or the one that opened over the window gets them
-        if self.focused(window).is_some() || self.inp.overlay.contains_key(&window) {
+        if self.focused(window).is_some() || self.has_overlay(window) {
             return self.focused_view(window);
         }
         let view = self.wanted_view(window)?.get()?;

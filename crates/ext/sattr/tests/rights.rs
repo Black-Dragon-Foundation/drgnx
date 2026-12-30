@@ -355,6 +355,7 @@ fn command(rig: &Rig, id: &str, needs: Option<Vec<bod::Need>>) {
                     },
                     exposure: bod::Exposure::Extension,
                     needs,
+                    group: None,
                 },
                 bod::handler(|_, _| Ok(serde_json::json!("ran"))),
             )

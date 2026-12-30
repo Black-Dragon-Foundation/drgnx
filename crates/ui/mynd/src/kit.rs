@@ -103,8 +103,12 @@ pub mod size {
     pub const DIALOG_TOP: f32 = 96.0;
     /// The same over a list of two rows or more: under the second one, so that no row is cut.
     pub const DIALOG_LOW: f32 = 108.0;
-    /// A menu of a row.
-    pub const MENU: f32 = 190.0;
+    /// A menu at the pointer: the least and the most of its width, the line between two of its parts with its room, and the
+    /// line that says why a row cannot run.
+    pub const MENU_LEAST: f32 = 220.0;
+    pub const MENU_MOST: f32 = 320.0;
+    pub const MENU_RULE: f32 = 9.0;
+    pub const MENU_WHY: f32 = 16.0;
     /// A box that asks the user, and the line after it.
     pub const ASK_PAD: f32 = 10.0;
     /// The start of what stands under the words of a notice.
@@ -127,13 +131,62 @@ pub(crate) fn button_text(mods: &crate::block::Mods) -> (stafr::Role, f32) {
 }
 
 /// A state a part is drawn in whatever the pointer and the focus say: a picture of the kit shows each.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum State {
     Hover,
     Selected,
     SelectedQuiet,
     /// A button's focus.
     Focus,
+    /// The row of a menu that the pointer marks, and the one that the keys mark.
+    MenuHover,
+    MenuOn,
+}
+
+/// A row of a menu as it is drawn.
+#[derive(Clone, PartialEq, Eq, Hash, Debug, Default)]
+pub struct MenuRow {
+    pub words: String,
+    /// The name of its key, when it has one.
+    pub key: String,
+    /// It begins a new part: a line stands above it.
+    pub part: bool,
+    /// It cannot run now.
+    pub off: bool,
+    /// Why it cannot; it stands under the last one of the rows that cannot run for that reason.
+    pub why: String,
+    /// It deletes something for good.
+    pub danger: bool,
+    /// It is a switch that is on.
+    pub on: bool,
+}
+
+impl MenuRow {
+    /// How high it is with its line and its reason.
+    pub fn height(&self) -> f32 {
+        let line = if self.part { size::MENU_RULE } else { 0.0 };
+        let why = if self.why.is_empty() {
+            0.0
+        } else {
+            size::MENU_WHY + size::S1
+        };
+        line + size::TREE_ROW + why
+    }
+
+    /// How wide a menu has to be for it, when its words, its key and its reason are so wide (logical px).
+    pub fn width(&self, words: f32, key: f32, why: f32) -> f32 {
+        let check = if self.on {
+            size::S6 + size::CHEVRON
+        } else {
+            0.0
+        };
+        let key = if self.key.is_empty() {
+            0.0
+        } else {
+            size::S6 + key
+        };
+        (words + key + check).max(why) + 2.0 * (size::S1 + size::S2)
+    }
 }
 
 /// The tone of a notice.
@@ -154,6 +207,80 @@ impl Tone {
             Tone::Warn => (Token::Warn, Token::WarnTint),
             Tone::Error => (Token::Error, Token::ErrorTint),
         }
+    }
+}
+
+/// The tag of the part of a [`Ui::menu_item`] that a click acts on.
+pub const MENU_ROW: &str = "menu-row";
+
+/// The blocks of ROW: its line, what a click acts on, and its reason.
+fn menu_row_of(
+    ui: &mut Ui,
+    row: &MenuRow,
+    lit: Option<State>,
+    (cmd, arg): (&'static str, tafl::AnyObj),
+) {
+    if row.part {
+        ui.row(|ui| {
+            ui.row(|_| {})
+                .width(Size::Fill(1.0))
+                .height(Lp(1.0))
+                .fill(Token::Border);
+        })
+        .pad(Pad::xy(0.0, size::S1))
+        .height(Lp(size::MENU_RULE))
+        .width(Size::Fill(1.0));
+    }
+    ui.row(|ui| {
+        let mut b = ui.row(|ui| {
+            let mut words = ui.label(&row.words);
+            words.width(Size::Fill(1.0)).cut();
+            if row.danger {
+                words.colour(Token::Error);
+            }
+            if row.on {
+                ui.icon(|_| Icon("check")).width(Lp(size::CHEVRON));
+            }
+            if !row.key.is_empty() {
+                ui.label(&row.key)
+                    .style(Style::Small)
+                    .colour(Token::Subtle)
+                    .strong_selected();
+            }
+        });
+        b.pad(Pad::xy(size::S2, 0.0))
+            .gap(Lp(size::S6))
+            .height(Lp(size::TREE_ROW))
+            .width(Size::Fill(1.0))
+            .centre()
+            .round(Token::RChip)
+            .tag(MENU_ROW)
+            .press(cmd, Some(arg));
+        if row.off {
+            b.disabled();
+        }
+        if let Some(state) = lit {
+            b.shows(state);
+        }
+    })
+    .pad(Pad::xy(size::S1, 0.0))
+    .width(Size::Fill(1.0));
+    if !row.why.is_empty() {
+        ui.row(|ui| {
+            ui.label(&row.why)
+                .style(Style::Small)
+                .colour(Token::Subtle)
+                .width(Size::Fill(1.0))
+                .cut();
+        })
+        .pad(Pad {
+            left: size::S3,
+            top: 0.0,
+            right: size::S3,
+            bottom: size::S1,
+        })
+        .height(Lp(size::MENU_WHY + size::S1))
+        .width(Size::Fill(1.0));
     }
 }
 
@@ -302,25 +429,62 @@ impl Ui<'_> {
         b
     }
 
-    /// A menu that floats over a pane: F puts its rows, each a [`Ui::pop_row`].
-    pub fn pop_menu(&mut self, tag: &str, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
-        let mut b = self.card(crate::Level::Overlay, f);
-        b.pad(Pad::all(size::S1))
-            .width(Lp(size::MENU))
-            .round(Token::RPop)
-            .tag(tag);
+    /// The one menu: ROWS over everything else in its window, as wide as its place and at most as high. Each row is a
+    /// [`Ui::menu_item`]. NAME is what an assistive technology calls it; GROUP is its group and its tag.
+    pub fn menu<T: tafl::Model>(
+        &mut self,
+        rows: tafl::List<T>,
+        (name, group): (&str, &str),
+        f: impl Fn(&mut Ui, tafl::Obj<T>) + 'static,
+    ) -> BlockRef<'_> {
+        let (name, group) = (name.to_owned(), group.to_owned());
+        let mut b = self.card(crate::Level::Overlay, move |ui| {
+            ui.list(rows, f)
+                .label(&name)
+                .role(crate::Role::Menu)
+                .group(&group)
+                .tag(&group)
+                .width(Size::Fill(1.0))
+                // the marked row is the app's, and it draws it
+                .reader()
+                .shrink()
+                .autofocus();
+        });
+        b.pad(Pad::xy(0.0, size::S1))
+            .width(Size::Fill(1.0))
+            .round(Token::RPop);
         b
     }
 
-    /// A row of a [`Ui::pop_menu`].
-    pub fn pop_row(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
-        let mut b = self.row(f);
-        b.pad(Pad::xy(size::CHOICE_PAD, 0.0))
-            .gap(Lp(size::S2))
-            .height(Lp(size::FIELD))
-            .centre()
-            .round(Token::RBtn);
-        b
+    /// A row of a [`Ui::menu`]: ROW, in the state LIT when the pointer or the keys mark it. A click runs CMD with ARG; one
+    /// that is off runs nothing. The part that a click acts on has the tag [`MENU_ROW`].
+    pub fn menu_item(
+        &mut self,
+        row: impl Fn(&Rd) -> MenuRow + 'static,
+        lit: impl Fn(&Rd) -> Option<State> + 'static,
+        (cmd, arg): (&'static str, tafl::AnyObj),
+    ) {
+        let row = std::rc::Rc::new(row);
+        let says = row.clone();
+        self.item_row(
+            move |r| {
+                let row = says(r);
+                let on = if row.on { "on" } else { "" };
+                let parts = [row.words.as_str(), on, row.key.as_str(), row.why.as_str()];
+                let parts = parts.into_iter().filter(|p| !p.is_empty());
+                parts.collect::<Vec<_>>().join(", ")
+            },
+            move |ui| {
+                ui.switch(
+                    move |r| (row(r), lit(r)),
+                    move |ui, (row, lit)| menu_row_of(ui, row, *lit, (cmd, arg)),
+                );
+            },
+        )
+        .pad(Pad::default())
+        .gap(Lp(0.0))
+        .height(Size::Fit)
+        .width(Size::Fill(1.0));
     }
 
     /// A line in a tinted box: what is so and why, in TONE's colour; the icon stands at the first line.

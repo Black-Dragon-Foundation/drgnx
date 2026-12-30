@@ -120,10 +120,8 @@ impl Documents {
         // (a given one stays while an `autofocus` block still puts it there). A chosen focus whose block is gone keeps its
         // entry: it is nowhere until a click or a key moves it
         let over = self
-            .inp
-            .overlay
-            .get(&window)
-            .and_then(|o| self.instance(o.instance))
+            .top_overlay(window)
+            .and_then(|i| self.instance(i))
             .map(|x| x.root);
         let under = |r: BlockId| over.is_none_or(|top| r == top);
         // what a command sent the keys to ([`Documents::focus_view`]), once its block is there. Under an overlay the wish
@@ -277,6 +275,7 @@ impl Documents {
             caret: None,
             selected: &selected,
             hover: self.inp.hover.get(&window).copied(),
+            menu_on: self.inp.menu_on.get(&window).copied(),
             dim: false,
             stale: false,
         };

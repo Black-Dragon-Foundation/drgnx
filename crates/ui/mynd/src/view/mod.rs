@@ -44,7 +44,7 @@ pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
-pub use motion::{Grip, Motion, Press, Taken};
+pub use motion::{Grip, Motion, Press, Taken, Under};
 pub use nav::ScrollBy;
 pub use paste::{PASTE_MAX, PastePlace};
 pub(crate) use rows::ViewIn;

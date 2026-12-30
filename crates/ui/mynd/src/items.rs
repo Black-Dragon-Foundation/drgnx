@@ -59,6 +59,8 @@ pub(crate) struct Emit<'a> {
     pub selected: &'a std::collections::HashMap<BlockId, bool>,
     /// The block under the pointer that a click runs something on.
     pub hover: Option<BlockId>,
+    /// The block whose menu is open.
+    pub menu_on: Option<BlockId>,
     /// Whether the block being emitted is dimmed.
     pub dim: bool,
     /// Whether what the block being emitted shows may be out of date.
@@ -211,7 +213,10 @@ impl Emit<'_> {
         use crate::kit::State;
         self.above(b, |n, id| {
             self.selected.contains_key(&id)
-                || matches!(n.mods.shows, Some(State::Selected | State::SelectedQuiet))
+                || matches!(
+                    n.mods.shows,
+                    Some(State::Selected | State::SelectedQuiet | State::MenuHover | State::MenuOn)
+                )
                 || (self.focus == Some(id) && n.mods.press.is_some())
         })
     }
@@ -323,7 +328,17 @@ impl Emit<'_> {
             crate::kit::State::Selected => (Some(Token::Sel), true),
             crate::kit::State::SelectedQuiet => (Some(Token::SelQuiet), false),
             crate::kit::State::Focus => (None, true),
+            crate::kit::State::MenuHover => (Some(Token::Sel), false),
+            crate::kit::State::MenuOn => (Some(Token::Sel), true),
         });
+        let menu_hover = n.mods.shows == Some(crate::kit::State::MenuHover);
+        // a row of a menu stands inside the menu's round corner: its own is smaller
+        let state_radius = if menu_hover || n.mods.shows == Some(crate::kit::State::MenuOn) {
+            Token::RChip
+        } else {
+            Token::RBtn
+        };
+        let state_radius = t.metric(state_radius).to_px_f32(s);
         // a button draws its own states (its surface would cover these)
         let button = matches!(n.kind, Kind::Button { .. });
         let (surface, ring) = shown.unwrap_or_else(|| match self.selected.get(&b) {
@@ -337,6 +352,7 @@ impl Emit<'_> {
             {
                 (n.mods.press.is_some().then_some(Token::Sel), true)
             }
+            None if self.menu_on == Some(b) => (Some(Token::SelQuiet), false),
             // a selection's surface is stronger than hover, so a selected block has no hover surface
             None => ((self.hover == Some(b)).then_some(Token::Hover), false),
         });
@@ -369,13 +385,25 @@ impl Emit<'_> {
             self.push(Prim::Quad {
                 id: name.item(7),
                 rect: r,
-                radius: t.metric(Token::RBtn).to_px_f32(s),
+                radius: state_radius,
                 fill: t.colour(fill).to_argb(),
+            });
+        }
+        // the pointer's row and the keys' row have one surface: in high contrast the pointer's has a ring of its own; and
+        // the thing whose menu is open has it in each theme
+        let menu_on = self.menu_on == Some(b) && surface == Some(Token::SelQuiet);
+        if menu_on || (menu_hover && hc) {
+            self.push(Prim::Ring {
+                id: name.item(12),
+                rect: r,
+                radius: state_radius,
+                width: hairline(s),
+                argb: t.colour(Token::BorderStrong).to_argb(),
             });
         }
         // a quiet selection has the theme's ring too, where the theme's is not clear (high contrast)
         let edge = t.colour(Token::SelQuietRing).to_argb();
-        if surface == Some(Token::SelQuiet) && edge >> 24 != 0 {
+        if surface == Some(Token::SelQuiet) && edge >> 24 != 0 && !menu_on {
             self.push(Prim::Ring {
                 id: name.item(12),
                 rect: r,
@@ -441,7 +469,7 @@ impl Emit<'_> {
             self.push(Prim::Ring {
                 id: name.item(8),
                 rect: r,
-                radius: t.metric(Token::RBtn).to_px_f32(s),
+                radius: state_radius,
                 width: hairline(s),
                 argb: t.colour(Token::Focus).to_argb(),
             });
@@ -762,7 +790,13 @@ impl Emit<'_> {
                             let words = self.cache.get(b2, self.fonts, role, hint, None, s);
                             (role, (r.w - pad - words.width()).max(pad))
                         } else {
-                            (TextRole::Ui, pad)
+                            // the caret stands at the start of the field: in the head of a card the hint keeps its room
+                            let room = if focused && n.mods.head {
+                                crate::kit::size::S2
+                            } else {
+                                0.0
+                            };
+                            (TextRole::Ui, pad + Lp(room).to_px(s).0)
                         };
                         let at = Placed { r, clip };
                         self.text(b2, name.item(1), (role, Token::Subtle), hint, at, from)?;

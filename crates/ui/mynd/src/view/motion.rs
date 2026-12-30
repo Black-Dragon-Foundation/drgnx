@@ -107,6 +107,14 @@ pub enum Press {
     Columns,
 }
 
+/// What a press of the secondary button is on in a view.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Under {
+    Text,
+    /// The line numbers, at this line (from 0).
+    Line(usize),
+}
+
 /// What a drag selects by.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Unit {
@@ -752,6 +760,47 @@ impl Documents {
             p.many.others = (version, others);
         }
         Some((v, Ok(grip)))
+    }
+
+    /// A press of the secondary button at AT in window WINDOW, on the text or the line numbers of a view: the view has the
+    /// focus. In a selection nothing else changes, with several cursors too; beside it the user has one cursor there. A
+    /// press on the line numbers moves no cursor. None when AT is on no view, or on its scroll bar.
+    pub fn press_for_menu(
+        &mut self,
+        e: &mut Engine,
+        window: u64,
+        at: (Lp, Lp),
+    ) -> Option<(Obj<ViewModel>, Under)> {
+        let (block, v) = self.view_under(window, at)?;
+        // the map may be older than the text: the walk catches it up before the pointer is read
+        let seen = self.on_text(v, |t| t.seen)?;
+        if seen.bar_x.is_some_and(|x| at.0.0 >= x) {
+            return None;
+        }
+        let point = self.view_point(v, at)?;
+        let (char, line, inside) = self.on_text(v, |t| {
+            let char = t.map.to_buffer(t.buf, point);
+            let inside = t.sels.iter().any(|s| {
+                let r = s.range();
+                r.start < r.end && r.start <= char && char <= r.end
+            });
+            (char, t.buf.line_of_char(char), inside)
+        })?;
+        // a press ends a composition, in whichever view it is
+        for p in self.text.panes.values_mut() {
+            p.preedit = None;
+        }
+        self.inp.wanted.remove(&window);
+        self.choose_block(window, block);
+        if at.0.0 < seen.x {
+            return Some((v, Under::Line(line)));
+        }
+        if !inside {
+            self.end_target(v);
+            self.let_go(v);
+            self.put(e, v, &[Sel::caret(char)], true);
+        }
+        Some((v, Under::Text))
     }
 
     /// The pointer that holds GRIP is at AT: the selection goes to the character under it, inside what view V shows, and

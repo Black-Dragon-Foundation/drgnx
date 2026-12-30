@@ -14,6 +14,7 @@ bod::command! {
     doc: "Write the buffer to its file.",
     args: ArgSpec::NONE,
     exposure: Exposure::Palette,
+    group: bod::Group::at(bod::Menu::File, 2, 1).short("Save").typed_first(),
     handler: |_cx, _args| Ok(json!("saved")),
 }
 
@@ -47,6 +48,7 @@ fn cmd(id: &'static str, exposure: Exposure) -> Command {
         },
         exposure,
         needs: None,
+        group: None,
     }
 }
 
@@ -65,6 +67,33 @@ fn every_registered_command_has_a_title_a_doc_and_a_listing() {
             c.id
         );
     }
+}
+
+// Proves: a menu has its commands by part and place, with their short titles, and no command without a place.
+#[test]
+fn a_menu_is_made_of_the_places_that_the_commands_say() {
+    let mut r = Registry::linked().expect("registers");
+    let mut open = cmd("buffer.open", Exposure::Palette);
+    open.group = Some(bod::Group::at(bod::Menu::File, 1, 2));
+    let mut close = cmd("buffer.a-close", Exposure::Palette);
+    close.group = Some(bod::Group::at(bod::Menu::File, 3, 1));
+    for c in [close, open] {
+        r.register(c, handler(|_, _| Ok(Value::Null))).unwrap();
+    }
+    let menu = r.menu(bod::Menu::File);
+    let titles: Vec<(&str, &str)> = menu
+        .iter()
+        .map(|c| (c.id.0.as_str(), c.short_title()))
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            ("buffer.open", "A title"),
+            ("buffer.save", "Save"),
+            ("buffer.a-close", "A title")
+        ]
+    );
+    assert!(r.menu(bod::Menu::Go).is_empty());
 }
 
 #[test]

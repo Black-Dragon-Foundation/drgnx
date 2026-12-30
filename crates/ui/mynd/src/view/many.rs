@@ -550,4 +550,26 @@ impl Documents {
         });
         e.write(tafl::Origin::User, |w| v.update(w, |m| m.cursors += 1));
     }
+
+    /// CHANGE gets the text of view V and the view itself, to change its folds; the lines are laid out again after it. None
+    /// when V shows no text.
+    pub fn change_folds<T>(
+        &mut self,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        change: impl FnOnce(&vefr::Buffer, &mut skjal::View) -> T,
+    ) -> Option<T> {
+        let p = self.text.panes.get_mut(&v.key())?;
+        // the map holds the folds of its view: it is made again
+        p.map = None;
+        let n = p.n;
+        let done = self.text.store.update(|s| {
+            let crate::store::State { docs, views, .. } = s;
+            let view = views.get_mut(&n)?;
+            let doc = docs.get(view.doc).ok()?;
+            Some(change(doc.buffer(), view))
+        });
+        e.write(tafl::Origin::User, |w| v.update(w, |m| m.cursors += 1));
+        done
+    }
 }
