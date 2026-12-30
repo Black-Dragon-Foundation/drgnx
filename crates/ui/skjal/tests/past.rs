@@ -234,6 +234,17 @@ fn beyond_a_gap_only_the_change_itself_is_known() {
 
 // Proves: a save stands between the changes that it came between, and a save with nothing before it is no mark.
 #[test]
+fn a_change_is_not_taken_out_into_the_place_of_a_secret() {
+    // the history gives MASK for a secret that a later step took out of the line
+    let covered = skra::history::MASK.to_string().repeat(8);
+    let mut h = Hand::new(&format!("x = {covered}\n"));
+    h.swap(false, "x", "y");
+    h.mine(&covered, "");
+    let out = h.list().take_out(&h.now(), &(0..1));
+    assert_eq!(out.err(), Some(Cannot::Secret));
+}
+
+#[test]
 fn the_marks_stand_at_their_moments() {
     let mut h = Hand::new(FILE);
     h.save();

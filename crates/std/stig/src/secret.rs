@@ -117,15 +117,46 @@ pub fn pattern(path: &str) -> Option<String> {
 
 /// What a secret looks like inside a text: a private key block with the start of its body (a header alone, in prose, is
 /// none), a cloud key id, a GitHub token, a Slack token.
-static CONTENT: std::sync::LazyLock<regex::RegexSet> = std::sync::LazyLock::new(|| {
-    regex::RegexSet::new([
-        r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?\n[A-Za-z0-9+/=]{16,}",
-        r"\bAKIA[0-9A-Z]{16}\b",
-        r"\bgh[pousr]_[A-Za-z0-9]{36,}",
-        r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
-    ])
-    .expect("fixed patterns")
-});
+static CONTENT: std::sync::LazyLock<regex::RegexSet> =
+    std::sync::LazyLock::new(|| regex::RegexSet::new(PATTERNS).expect("fixed patterns"));
+
+const PATTERNS: [&str; 4] = [
+    r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY(?: BLOCK)?-----\r?\n[A-Za-z0-9+/=]{16,}(?:\r?\n[A-Za-z0-9+/=]+)*",
+    r"\bAKIA[0-9A-Z]{16}\b",
+    r"\bgh[pousr]_[A-Za-z0-9]{36,}",
+    r"\bxox[abprs]-[A-Za-z0-9-]{10,}",
+];
+
+/// How each pattern starts.
+const STARTS: [&str; 8] = [
+    "-----BEGIN ",
+    "AKIA",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "xox",
+];
+
+/// A cheap test: the byte of TEXT where the first start of a pattern is. None: TEXT holds no secret.
+pub fn start(text: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).find(|&i| {
+        matches!(bytes[i], b'-' | b'A' | b'g' | b'x')
+            && STARTS.iter().any(|s| bytes[i..].starts_with(s.as_bytes()))
+    })
+}
+
+/// The places of the secrets that TEXT holds, as ranges of bytes.
+pub fn spans(text: &str) -> Vec<std::ops::Range<usize>> {
+    static EACH: std::sync::LazyLock<Vec<regex::Regex>> = std::sync::LazyLock::new(|| {
+        let each = PATTERNS.iter().map(|p| regex::Regex::new(p));
+        each.collect::<Result<_, _>>().expect("fixed patterns")
+    });
+    let found = EACH.iter().flat_map(|r| r.find_iter(text));
+    found.map(|m| m.range()).collect()
+}
 
 /// Whether BYTES hold a secret, whatever the name of their file: such a file is not listed, and its text is given to no
 /// agent and copied nowhere.

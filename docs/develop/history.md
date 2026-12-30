@@ -89,13 +89,20 @@ file was private, so it is asked for each lost text. With no hub, the request wa
 - A private, denied or ignored file has no history. The history of a file that becomes private goes, with the
   older histories that a rename set aside under its name. The History of a project asks `files/private` for its files and
   leaves out those that are not normal; with no answer of the hub they stay, as in the History of one file.
-- A secret inside a text (`stig::secret::content`) is masked, also when you typed it key by key over many saves. An undo
-  stops there. The characters that the changes put in are followed at their places, across saves and packs, and a line of
-  them that holds a secret is masked. When a saved text holds a secret, the lines that the new changes go on with are
-  masked too. A new pack is judged with the packs before it, up to 512 changes and whole packs, and each older pack that
-  changes is written again. Each reader masks what it reads, so also the records that are still in the journal and the
-  packs that an older drgnx wrote give no such secret. The bytes of an older pack stay on the disk until a new save of the
-  file writes that pack again, or the history of the file is deleted.
+- A secret inside a text (the patterns of `stig::secret`) is masked, also when you typed it key by key over many saves,
+  or removed it letter by letter. Only its characters are masked. An undo stops at a step that has one.
+- Each character that a change puts in or takes out is followed at its place, across saves and packs. After each change,
+  the text round it is judged, over line ends, and also the text that was taken out there. What goes on from a masked
+  character without a blank is masked too, and in a key block each next line of 16 or more letters.
+- When a saved text holds a secret, a start of one (`AKIA`, `-----BEGIN `) near a new change is enough.
+- A change that is not kept (a gap) ends what is followed.
+- A new pack is judged with the packs before it, up to 512 changes and whole packs, and each older pack that changes is
+  written again. A damaged pack is not written again.
+- Each reader masks what it reads, so also the records that are still in the journal and the packs that an older drgnx
+  wrote give no such secret. The bytes of an older pack stay on the disk until a new save of the file writes that pack
+  again, or the history of the file is deleted.
+- Known limits: a secret of which a part is more than 512 characters from the change, or more than 512 changes back in the
+  packs; letters typed by hand after a gap; the last short line of a key block typed by hand.
 - A change above 1 MiB is named and not kept.
 - What was typed during a pause, saved while a file kept no history, or deleted by a command. The journal can give such
   records again, so the owner writes what to leave out in `text-history/cuts`: a time, a file or folder, and why. A
