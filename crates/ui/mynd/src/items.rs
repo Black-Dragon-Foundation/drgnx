@@ -545,7 +545,8 @@ impl Emit<'_> {
                     let own = n.mods.colour.filter(|_| look == Ink::Plain);
                     (role, ink(own.unwrap_or(colour)))
                 };
-                self.rich(b2, name, Placed { r, clip }, pieces, looks)?;
+                let line = n.mods.line_high.map(|l| l.to_px(s).0);
+                self.rich(b2, name, Placed { r, clip }, (pieces, line), looks)?;
             }
             Kind::Text { heading, .. } => {
                 let (role, colour) = text_style(n.mods.style, *heading);
@@ -945,17 +946,18 @@ impl Emit<'_> {
     }
 
     /// The LINES of a text of several looks as the items of block NAME, each piece in what LOOKS gives for its look. Code
-    /// has a surface of its own under it.
+    /// has a surface of its own under it. HIGH: how high a line is, when its letters do not say it.
     fn rich(
         &mut self,
         b: &saman::Blocking,
         name: crate::block::BlockName,
         Placed { r, clip }: Placed,
-        lines: &[Vec<Piece>],
+        (lines, high): (&[Vec<Piece>], Option<i32>),
         looks: impl Fn(Ink) -> (TextRole, Token),
     ) -> villa::Result<()> {
         let (t, s) = (self.theme, self.scale);
-        let line = self.fonts.metrics(b, looks(Ink::Plain).0, s).line_height.0;
+        let own = self.fonts.metrics(b, looks(Ink::Plain).0, s).line_height.0;
+        let line = high.unwrap_or(own);
         let pad = Lp(CODE_PAD).to_px(s).0;
         for (row, pieces) in (0u64..).zip(lines) {
             let y = r.y + i32::try_from(row).unwrap_or(i32::MAX / line.max(1)) * line;

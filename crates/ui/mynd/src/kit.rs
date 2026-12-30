@@ -114,6 +114,9 @@ pub mod size {
     /// A line of what a thing said last, and one at the foot of a pane.
     pub const STEP: f32 = 24.0;
     pub const FOOT: f32 = 34.0;
+    /// The lines of what an agent said, and of what the user said.
+    pub const READ_LINE: f32 = 20.0;
+    pub const SAID_LINE: f32 = 19.0;
     /// The most width of what the user said, and the most rows of the field of a talk: it scrolls then.
     pub const SAID: f32 = 300.0;
     pub const COMPOSER_ROWS: usize = 8;

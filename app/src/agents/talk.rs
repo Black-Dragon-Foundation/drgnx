@@ -294,7 +294,7 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
             let chips = chips.clone();
             ui.row(move |ui| {
                 for (icon, words) in &chips {
-                    ui.chip(None, *icon, words);
+                    ui.chip(None, *icon, words).round(T::RChip);
                 }
             })
             .gap(Lp(size::TREE_GAP))
@@ -340,12 +340,26 @@ pub(super) fn read(ui: &mut Ui, core: &Core, name: &str) {
         move |ui, bare| self::bare(ui, bare, p),
     );
     ui.stack(move |ui| {
-        let (mut b, now) = ui.talk_list(lines, line);
-        b.label("The conversation")
-            .group(&tag)
-            .tag(&tag)
-            .width(Size::Fill(1.0))
-            .height(Size::Fill(1.0));
+        let mut below = None;
+        ui.column(|ui| {
+            let (mut b, now) = ui.talk_list(lines, line);
+            b.label("The conversation")
+                .group(&tag)
+                .tag(&tag)
+                .width(Size::Fill(1.0))
+                .height(Size::Fill(1.0));
+            below = Some(now);
+        })
+        // each line has its room above it, and the last one has this
+        .pad(Pad {
+            bottom: size::S2,
+            ..Pad::default()
+        })
+        .width(Size::Fill(1.0))
+        .height(Size::Fill(1.0));
+        let Some(now) = below else {
+            return;
+        };
         ui.newer_pill(
             move |r| match (now.get(r).1, p.newer(r)) {
                 (false, _) => String::new(),
@@ -405,22 +419,26 @@ pub(super) fn section(ui: &mut Ui, core: &Core) {
                     .width(Lp(size::CHEVRON))
                     .colour(T::Muted);
                 ui.text(move |r| p.section(r))
-                    .style(Style::LabelStrong)
+                    .style(Style::Section)
                     .width(Size::Fill(1.0))
                     .cut();
                 ui.row(|ui| {
-                    ui.label("Conversation").style(Style::Link);
+                    ui.label("Conversation").style(Style::LinkSmall);
                     ui.icon(|_| Icon("chevron-right"))
-                        .width(Lp(size::GIT_MARK))
+                        .width(Lp(size::MARK_CHECK))
                         .colour(T::Accent);
                 })
                 .gap(Lp(size::S1))
                 .centre()
                 .press("agent.open", Some(p.erase()));
             })
-            .gap(Lp(size::S2))
-            .pad(Pad::xy(size::CHEVRON, 0.0))
-            .height(Lp(size::FOOT))
+            .gap(Lp(size::TREE_GAP))
+            .pad(Pad {
+                left: size::CHEVRON,
+                top: size::S2,
+                right: size::CHEVRON,
+                bottom: size::S1,
+            })
             .centre()
             .width(Size::Fill(1.0));
             ui.column(move |ui| {
@@ -659,7 +677,6 @@ fn draw(ui: &mut Ui, look: &Look, it: AnyObj) {
 /// There is more before the first line.
 fn early(ui: &mut Ui, failed: bool, it: AnyObj) {
     ui.row(move |ui| {
-        ui.spacer();
         if failed {
             ui.label("The earlier text was not read")
                 .style(Style::Small);
@@ -668,15 +685,14 @@ fn early(ui: &mut Ui, failed: bool, it: AnyObj) {
                 .press("agent.read-again", Some(it));
         } else {
             ui.icon(|_| Icon("clock"))
-                .width(Lp(size::GIT_MARK))
+                .width(Lp(size::CHEVRON))
                 .colour(T::Muted);
             ui.label("Earlier text is on its way")
                 .style(Style::Small)
                 .role(Role::Status);
         }
-        ui.spacer();
     })
-    .gap(Lp(size::TREE_GAP))
+    .gap(Lp(size::S2))
     .height(Lp(size::STEP))
     .centre()
     .width(Size::Fill(1.0));
@@ -690,7 +706,10 @@ fn said(ui: &mut Ui, part: &Part) {
             mark: None,
             deep: _,
         } => {
-            ui.rich(runs).width(Size::Fill(1.0)).wrap();
+            ui.rich(runs)
+                .line_high(Lp(size::READ_LINE))
+                .width(Size::Fill(1.0))
+                .wrap();
         }
         Part::Words {
             runs,
@@ -704,8 +723,14 @@ fn said(ui: &mut Ui, part: &Part) {
                 MARK
             };
             ui.row(move |ui| {
-                ui.label(&mark).colour(T::Muted).width(Lp(wide));
-                ui.rich(&runs).width(Size::Fill(1.0)).wrap();
+                ui.label(&mark)
+                    .colour(T::Muted)
+                    .width(Lp(wide))
+                    .height(Lp(size::READ_LINE));
+                ui.rich(&runs)
+                    .line_high(Lp(size::READ_LINE))
+                    .width(Size::Fill(1.0))
+                    .wrap();
             })
             .pad(Pad {
                 left: *deep as f32 * MARK,
@@ -744,9 +769,22 @@ fn code(ui: &mut Ui, lines: &Arc<Vec<Runs>>) {
 }
 
 fn step(ui: &mut Ui, s: Step, it: AnyObj) {
-    let (opens, arg) = (s.opens, it);
+    let opens = s.opens;
     let mut row = ui.step_line(move |ui| {
         mark(ui, s.mark);
+        did(ui, &s, it);
+        if !s.time.is_empty() {
+            ui.label(&s.time).style(Style::Time);
+        }
+    });
+    if opens {
+        row.press("agent.step", Some(it));
+    }
+}
+
+/// The words of the step S, one blank apart.
+fn did(ui: &mut Ui, s: &Step, it: AnyObj) {
+    ui.row(|ui| {
         let mut verb = ui.label(&s.verb);
         verb.style(Style::Label).colour(T::Muted);
         if s.name.is_empty() {
@@ -771,17 +809,10 @@ fn step(ui: &mut Ui, s: Step, it: AnyObj) {
             ])
             .style(Style::Label);
         }
-        if !s.name.is_empty() {
-            ui.spacer();
-        }
-        if !s.time.is_empty() {
-            ui.label(&s.time).style(Style::Time);
-        }
-    });
-    row.gap(Lp(size::TREE_GAP));
-    if opens {
-        row.press("agent.step", Some(arg));
-    }
+    })
+    .gap(Lp(size::S1))
+    .centre()
+    .width(Size::Fill(1.0));
 }
 
 fn mark(ui: &mut Ui, mark: Mark) {
@@ -802,6 +833,13 @@ fn mark(ui: &mut Ui, mark: Mark) {
         .colour(colour);
 }
 
+/// A dot in the column of the icons.
 fn dot(ui: &mut Ui, dot: mynd::Dot) {
-    ui.dot(move |_| dot);
+    ui.row(move |ui| {
+        ui.spacer();
+        ui.dot(move |_| dot);
+        ui.spacer();
+    })
+    .width(Lp(size::CHEVRON))
+    .centre();
 }

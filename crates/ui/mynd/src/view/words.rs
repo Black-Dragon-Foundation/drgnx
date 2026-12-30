@@ -123,8 +123,8 @@ impl Documents {
         Ok(v)
     }
 
-    /// The text of document DOC is WORDS from now on, as one step of the user, which an undo takes back. The user's cursor
-    /// of each of its views is at its end.
+    /// The text of document DOC is WORDS from now on: one step of the user while a view shows it, which an undo takes back.
+    /// The user's cursor of each of its views is at its end.
     pub fn put_words(
         &mut self,
         b: &saman::Blocking,
@@ -134,8 +134,14 @@ impl Documents {
     ) -> villa::Result<()> {
         let me = self.user_writer();
         let del = self.text_doc(doc, |d| d.buffer().len_chars())?;
-        let ins = words.to_owned();
-        self.write_text(b, e, doc, me, vec![vefr::Edit { at: 0, del, ins }])?;
+        if del == 0 && words.is_empty() {
+            return Ok(());
+        }
+        let edits = vec![vefr::Edit {
+            at: 0,
+            del,
+            ins: words.to_owned(),
+        }];
         let over: Vec<Obj<ViewModel>> = {
             let st = self.text.store.state();
             let panes = self.text.panes.values();
@@ -145,7 +151,19 @@ impl Documents {
                 .collect()
         };
         let end = skjal::Sel::caret(words.chars().count());
-        for v in over {
+        let Some((first, others)) = over.split_first() else {
+            self.write_text(b, e, doc, me, edits)?;
+            return Ok(());
+        };
+        self.step_view(b, e, *first, |_, _| {
+            Some(crate::store::Typed {
+                edits,
+                after: vec![end],
+                how: skjal::How::Make,
+                made: skra::Made::Other,
+            })
+        })?;
+        for v in others.iter().copied() {
             self.set_cursors(e, v, me, &[end])?;
         }
         Ok(())

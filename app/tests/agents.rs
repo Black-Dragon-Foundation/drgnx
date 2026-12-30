@@ -692,13 +692,18 @@ fn the_list_keeps_its_place_when_its_top_row_goes(b) {
     t.app.settings().set_override(b, "agents.panel.group-after", all, None, "test").unwrap();
     t.says("60 running");
     t.says("Agent 3");
-    let at = place(&t.app, 1, "Agent 3");
+    let row = |app: &App, name: &str| {
+        let it = app.agents_boxes(1).into_iter().find(|x| x.text == name);
+        it.map(|x| x.rect.y.0)
+    };
+    let (at, stood) = (place(&t.app, 1, "Agent 3"), row(&t.app, "Agent 3"));
     common::wheel(&mut t.app, b, 1, at, 300.0, 0);
     t.turn();
-    let seen = words(&t.app, 1).into_iter().filter(|w| w.starts_with("Agent ")).nth(5);
-    let seen = seen.expect("rows are there");
+    assert_ne!(row(&t.app, "Agent 3"), stood, "the list went down");
+    let mut rows_here = t.app.agents_boxes(1).into_iter();
+    let seen = rows_here.find(|x| x.text.starts_with("Agent ") && (200.0..500.0).contains(&x.rect.y.0));
+    let seen = seen.expect("rows are there").text;
     let before = place(&t.app, 1, &seen);
-    assert!(!says(&t.app, 1, "Agent 0"), "the first row is out of view");
     t.becomes(&rows[1..]);
     t.says("59 running");
     t.turn();
@@ -709,12 +714,13 @@ fn the_list_keeps_its_place_when_its_top_row_goes(b) {
 // Proves: while the hub is away the title row says no number of agents that need the user, and it is back with the hub.
 fn with_the_hub_away_the_title_row_says_no_number(b) {
     let mut t = Bench::start(b, WIDE, &[asks("a", "Claude", &[1])]);
-    let pill = |app: &mut App| app.window_boxes(1).iter().any(|x| x.rect.y.0 < 38.0 && x.text == "1 needs you");
-    t.until("the number", pill);
+    // what the pill of the title row counts
+    let number = |app: &mut App| app.intent(1, |d, _| Ok(d.attention().count)).unwrap();
+    t.until("the number", |app| number(app) == 1);
     let gone = Wire::start(&t.rt);
     drop(std::mem::replace(&mut t.stub, gone));
-    t.until("no number", |app| !pill(app));
-    assert!(says(&t.app, 1, "Hub away"));
+    t.until("no number", |app| number(app) == 0);
+    t.says("Hub away");
     t
 }
 

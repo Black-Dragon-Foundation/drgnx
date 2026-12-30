@@ -56,7 +56,7 @@ use std::sync::{Arc, mpsc};
 /// with each kind of place, after a delete that failed at one place and after one that did not, and with the question
 /// before a whole set of backups goes. An `agents` scene is the Agents panel (docs/develop/agents-panel.md names its
 /// states). A `kit` scene is every part of the kit in every state, with its name.
-pub const SCENES: [(&str, &str); 365] = [
+pub const SCENES: [(&str, &str); 366] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -400,6 +400,7 @@ pub const SCENES: [(&str, &str); 365] = [
     ("agents-name-dark", "dark"),
     ("agents-command-dark", "dark"),
     ("agents-thin-dark", "dark"),
+    ("agents-commandhint-dark", "dark"),
     ("agents-commandkeys-dark", "dark"),
     ("agents-endone-dark", "dark"),
     ("agents-talk-dark", "dark"),

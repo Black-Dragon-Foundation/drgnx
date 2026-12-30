@@ -292,6 +292,10 @@ impl BlockRef<'_> {
     pub fn at_most(&mut self, most: Lp) -> &mut Self {
         self.mods(|m| m.at_most = Some(most))
     }
+    /// Each line of a [`Ui::rich`] text is HIGH: more than its letters need, for words that are read.
+    pub fn line_high(&mut self, high: Lp) -> &mut Self {
+        self.mods(|m| m.line_high = Some(high))
+    }
     /// The first block of the row, when it is a text, may be [`Self::cut`].
     pub(crate) fn cut_first_text(&mut self) -> &mut Self {
         let first = self.tree.children(self.id).first().copied();

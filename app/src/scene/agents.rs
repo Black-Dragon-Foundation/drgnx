@@ -250,7 +250,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             let long = "Claude of the team that looks after the store and its leases";
             vec![works(long, 3, "Editing src/gateway.rs")?, codex?]
         }
-        "command" | "commandkeys" => {
+        "command" | "commandhint" | "commandkeys" => {
             let command: String = "aurora migrate --to 14 --store /srv/aurora/store "
                 .chars()
                 .cycle()
@@ -383,7 +383,7 @@ pub(super) fn draw(
     match scene {
         // the strip stays closed, and the list of these has no keys
         "strip" | "quiet" | "empty" | "away" => {}
-        "askkeys" | "commandkeys" => {
+        "askkeys" | "commandhint" | "commandkeys" => {
             app.agents_command(WINDOW, "agent.next-needs-you", None)?;
         }
         _ => {

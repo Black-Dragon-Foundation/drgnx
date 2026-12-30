@@ -17,7 +17,7 @@ impl Ui<'_> {
         let mut b = self.row(move |ui| {
             ui.spacer();
             ui.column(move |ui| {
-                ui.rich(&runs);
+                ui.rich(&runs).line_high(Lp(size::SAID_LINE));
             })
             .pad(Pad::xy(size::CHOICE_PAD, size::TREE_PAD))
             .at_most(Lp(size::SAID))

@@ -193,11 +193,11 @@ fn width(line: &[Piece]) -> f32 {
     line.last().map_or(0.0, |p| p.x + p.w)
 }
 
-/// What is between two blanks in a text of several looks: its parts, and the look of the blank before it.
+/// What is between two blanks in a text of several looks: its parts, and the look of each blank before it.
 #[derive(Default)]
 struct Word<'a> {
     parts: Vec<(Ink, &'a str)>,
-    blank: Option<Ink>,
+    blanks: Vec<Ink>,
 }
 
 /// The words of RUNS in their lines: a newline ends one.
@@ -215,9 +215,11 @@ fn words_of(runs: &[(Ink, String)]) -> Vec<Vec<Word<'_>>> {
             if !word.parts.is_empty() {
                 line.push(std::mem::take(&mut word));
             }
-            word.blank = Some(*ink);
             if c == '\n' {
+                word.blanks.clear();
                 lines.push(std::mem::take(&mut line));
+            } else {
+                word.blanks.push(*ink);
             }
         }
         if from < text.len() {
@@ -232,7 +234,8 @@ fn words_of(runs: &[(Ink, String)]) -> Vec<Vec<Word<'_>>> {
 }
 
 /// RUNS in lines no wider than ROOM device px, broken at blanks, each look in its ROLE; PAD is the room at each side of
-/// code. A word wider than ROOM goes on in the next line, as in [`wrap_lines`].
+/// code. A word wider than ROOM goes on in the next line, as in [`wrap_lines`]. The blanks at the start of a line of RUNS
+/// stay (code has its indent), and those where it is broken go.
 pub(crate) fn wrap_runs(
     b: &saman::Blocking,
     (fonts, scale): (&Fonts, &Scale),
@@ -249,10 +252,8 @@ pub(crate) fn wrap_runs(
         let mut line: Vec<Piece> = Vec::new();
         for word in words {
             let mut next = line.clone();
-            if !line.is_empty()
-                && let Some(ink) = word.blank
-            {
-                next = with(&next, ink, " ", &wide);
+            for ink in &word.blanks {
+                next = with(&next, *ink, " ", &wide);
             }
             for (ink, text) in &word.parts {
                 next = with(&next, *ink, text, &wide);

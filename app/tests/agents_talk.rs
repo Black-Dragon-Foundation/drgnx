@@ -25,11 +25,17 @@ fn news(t: &Bench, session: &str, seq: u64, from: u64, blocks: &[Value]) {
         "session": session, "epoch": 1, "seq": seq, "from": from, "blocks": blocks}}));
 }
 
-/// The conversation of the selected agent shows in the panel of window OS, with the keys in its field.
+/// The conversation of the agent "a", which is selected, shows in the panel of window OS, with the keys in its field.
 fn open(t: &mut Bench, os: u64) {
     t.press(os, "agent.focus");
     t.press(os, "agent.open");
     t.until("the conversation", |app| app.agents_reads(os));
+    field(t, "a");
+}
+
+/// The text that was written before is read, so the field of SESSION is there.
+fn field(t: &mut Bench, session: &str) {
+    t.until("the field", |app| app.agents_draft(session).is_some());
     t.turn();
 }
 
@@ -283,10 +289,13 @@ fn two_conversations_stand_side_by_side(b) {
         t.key(named(if id == "a" { Named::Home } else { Named::End }));
         t.press(1, "agent.open-tab");
         t.turn();
-        if id == "a" {
+        if id == "c" {
             let group = t.app.group_ids(1)[0];
-            let split = t.app.intent(1, |d, _| d.split(group, smidja::Side::Right, smidja::Origin::User));
-            split.unwrap();
+            let moved = t.app.intent(1, |d, w| {
+                let tab = d.active_tab(w).expect("the second tab");
+                d.move_tab(tab, smidja::MoveTarget::NewGroup(group, smidja::Side::Right), smidja::Origin::User)
+            });
+            moved.unwrap();
         }
         t.turn();
         while t.stub.waiting("agents/talk/open") > 0 {
@@ -303,6 +312,8 @@ fn two_conversations_stand_side_by_side(b) {
     for title in ["the retry", "the lease"] {
         assert!(t.app.window_boxes(1).iter().any(|x| x.text == title && x.rect.y.0 < 80.0), "{title}");
     }
+    field(&mut t, "a");
+    field(&mut t, "c");
     typed(&mut t, 1, "for one");
     let (a, c) = (draft(&t, "a"), draft(&t, "c"));
     assert_eq!((a.as_str(), c.as_str()), ("", "for one"), "the keys are in the tab that opened last");
@@ -326,7 +337,8 @@ fn a_private_file_never_shows_its_text(b) {
     t.click(1, "secrets.env");
     assert_eq!(t.sent("agents/talk/block"), 0);
     t.press(1, "agent.mention");
-    t.until("the files", |app| app.window_boxes(1).iter().filter(|x| x.text == "secrets.env").count() > 1);
+    typed(&mut t, 1, "secrets");
+    t.until("the files", |app| app.palette_text(1).contains("secrets.env"));
     t.key(named(Named::Enter));
     t.until("the refusal", |app| {
         notices(app).iter().any(|n| n.contains("private files"))
@@ -334,7 +346,8 @@ fn a_private_file_never_shows_its_text(b) {
     assert_eq!(draft(&t, "a"), "");
     t.stub.answer("files/private", json!({"files": ["normal"]}));
     t.press(1, "agent.mention");
-    t.until("the files again", |app| app.window_boxes(1).iter().filter(|x| x.text == "secrets.env").count() > 1);
+    typed(&mut t, 1, "secrets");
+    t.until("the files again", |app| app.palette_text(1).contains("secrets.env"));
     t.key(named(Named::Enter));
     t.until("its path", |app| app.agents_draft("a").as_deref() == Some("@secrets.env "));
     t
@@ -372,6 +385,7 @@ fn a_step_shows_what_is_inside_it(b) {
     t.stub.answer("agents/tool-output", json!({"text": "first part\n", "total_bytes": 20, "truncated": true}));
     t.says("1 running");
     open(&mut t, 1);
+    t.says("aurora test");
     t.click(1, "aurora test");
     assert_eq!(t.asked("agents/talk/block")["params"], json!({"session": "a", "epoch": 1, "block": 5}));
     t.says("first part");

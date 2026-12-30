@@ -548,7 +548,9 @@ impl<'a> Pass<'a> {
                 let pieces = wrap_runs(b2, fonts, role, runs, (room, pad));
                 let ends = pieces.iter().filter_map(|l| l.last());
                 let wide = ends.map(|p| p.x + p.w).fold(0.0, f32::max);
-                let h = self.line(b2, role(Ink::Plain)) * pieces.len().max(1) as f32;
+                let high = n.mods.line_high.map(|l| l.0);
+                let high = high.unwrap_or_else(|| self.line(b2, role(Ink::Plain)));
+                let h = high * pieces.len().max(1) as f32;
                 Out {
                     pieces: Rc::new(pieces),
                     ..Out::leaf((c.w.unwrap_or((wide / eff).ceil()), c.h.unwrap_or(h)))
@@ -651,7 +653,9 @@ impl<'a> Pass<'a> {
                 _ => None,
             };
             size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
-            if let Some(most) = s.at_most.filter(|m| w.is_none() && size[i].0 > *m) {
+            // no wider than the row either
+            let most = s.at_most.map(|m| c.w.map_or(m, |room| m.min(room)));
+            if let Some(most) = most.filter(|m| w.is_none() && size[i].0 > *m) {
                 let w = Some(most);
                 size[i] = self.lay(b2, *k, Cons { w, h: cross(&s) });
             }

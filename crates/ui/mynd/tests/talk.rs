@@ -111,6 +111,33 @@ fn what_the_user_said_is_at_the_end_edge() {
     );
     let part = box_of(&all, "You went back").rect;
     assert!((part.x.0 + part.w.0 / 2.0 - 150.0).abs() <= 1.0, "{part:?}");
+    // in a narrow place it is no wider than its row
+    let (_, all, _) = drawn("dark", move |ui| {
+        ui.column(|ui| {
+            ui.said_by_user(&[(Ink::Plain, long.to_owned())]);
+        })
+        .width(Size::Fixed(Lp(200.0)));
+    });
+    let r = box_of(&all, long).rect;
+    assert!(
+        r.x.0 >= size::CHOICE_PAD - 1.0 && r.x.0 + r.w.0 <= 201.0 - size::CHOICE_PAD,
+        "{r:?}"
+    );
+}
+
+// Proves: a line of code keeps the blanks that it starts with.
+#[test]
+fn a_line_keeps_its_indent() {
+    let (_, all, _) = drawn("dark", |ui| {
+        for words in ["+x", "+    x", "    y", "y"] {
+            ui.row(|ui| {
+                ui.rich(&[(Ink::Plain, words.to_owned())]);
+            });
+        }
+    });
+    let wide = |words: &str| box_of(&all, words).rect.w.0;
+    assert!(wide("+    x") > wide("+x") + 8.0);
+    assert!(wide("    y") > wide("y") + 8.0);
 }
 
 /// A row NAME after the row AFTER of L, or before all.
@@ -170,7 +197,10 @@ fn a_talk_stands_on_its_end_until_the_user_scrolls_it() {
         let mut show = |docs: &mut Documents, e: &mut Engine| {
             frame(b, docs, e, &mut w, 1.0, &[i]);
             frame(b, docs, e, &mut w, 1.0, &[i]);
-            docs.boxes(docs.root(i).expect("a root"))
+            // the rows just outside the view are built too
+            let mut all = docs.boxes(docs.root(i).expect("a root"));
+            all.retain(|x| x.rect.y.0 < 300.0 && x.rect.y.0 + x.rect.h.0 > 0.0);
+            all
         };
         let says = |all: &[BoxFact], words: &str| all.iter().any(|x| x.text == words);
         let all = show(&mut docs, &mut e);

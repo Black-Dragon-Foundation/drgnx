@@ -69,6 +69,7 @@ pub enum BlockBody {
         secs: u32,
         /// The names of the last files that were read, at most 3.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 3))]
         names: Vec<String>,
         /// The status of the last step.
         #[serde(default, skip_serializing_if = "String::is_empty")]

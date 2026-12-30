@@ -190,7 +190,7 @@ it is `user_only`: no agent and no extension reads it.
 another project has one), `states`, `ask` and `askkeys` (a question, without and with the keys), `own` (answers of the
 agent's own), `gone` (after an answer), `budget`, `raise`, `took` (you took over), `broken` (a program ended), `many` and
 `menu` (groups), `end`, `away`, `empty`, `forty`, `name` and `command` (long ones), `thin` (the narrowest dock, 320), `strip` and
-`drawer` (a narrow window), `commandkeys` (a long command read to its end with the keys), `endone` (the end of a chat in
+`drawer` (a narrow window), `commandhint` and `commandkeys` (a long command with the keys, and read to its end), `endone` (the end of a chat in
 which one thing runs).
 
 The scenes of a conversation are in `app/src/scene/agents_talk.rs`: `talk`, `newer` (an old part, with text that came),

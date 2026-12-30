@@ -343,6 +343,8 @@ pub(crate) struct Mods {
     pub share: Option<f32>,
     /// The most width that a block of a row has when it has no width of its own.
     pub at_most: Option<Lp>,
+    /// How high a line of words of several looks is; else as its letters say.
+    pub line_high: Option<Lp>,
     /// What it holds may be out of date: its texts and icons are as strong as the `stale` token says.
     pub stale: bool,
     /// A text that breaks into lines at its width.

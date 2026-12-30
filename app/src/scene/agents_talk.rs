@@ -79,7 +79,7 @@ fn long() -> Vec<Value> {
         ),
         edit(123, "tests/queue_test.rs", (4, 4), 2, "completed"),
     ];
-    all.extend((0..10).map(|n| text(130 + n, &format!("Test {} of the queue passes now.", n + 1))));
+    all.extend((0..30).map(|n| text(130 + n, &format!("Test {} of the queue passes now.", n + 1))));
     all
 }
 

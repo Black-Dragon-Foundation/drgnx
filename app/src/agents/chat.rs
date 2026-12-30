@@ -918,9 +918,8 @@ impl App {
         }
         if matches!(place, Place::Tab(_)) {
             page.menu = c.menu;
-            if !away && self.team.asked(row).next().is_some() {
-                let words = rows::sentence(&state, None);
-                page.asks = format!("{}: {words}", row.name);
+            if !away && let Some(ask) = self.team.asked(row).next() {
+                page.asks = rows::ask_title(&row.name, ask);
             }
         }
         if !away && let Some(first) = row.queue.first() {
@@ -1617,13 +1616,11 @@ impl App {
         .ok()
     }
 
-    /// How many blocks the conversation in the panel of window OS holds, and how many lines it has (a test reads it).
-    pub fn agents_holds(&self, os: u64) -> (usize, usize) {
-        let c = self.team.chats.get(Place::Dock(os));
-        c.map_or((0, 0), |c| {
-            let blocks = c.talk.as_ref().map_or(0, |t| t.blocks.len());
-            (blocks, c.own.len())
-        })
+    /// How many blocks the conversation in the panel of window OS holds, and the number of the first one (a test reads it).
+    pub fn agents_holds(&self, os: u64) -> (usize, u64) {
+        let talk = self.team.chats.get(Place::Dock(os));
+        let blocks = talk.and_then(|c| c.talk.as_ref()).map(|t| &t.blocks);
+        blocks.map_or((0, 0), |b| (b.len(), b.front().map_or(0, |b| b.id)))
     }
 }
 
