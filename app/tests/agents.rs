@@ -676,7 +676,8 @@ fn the_menu_is_about_the_agent_under_the_pointer(b) {
     t.turn();
     assert!(says(&t.app, 1, "Remove from the list"));
     assert!(!says(&t.app, 1, "Take over"));
-    // the first row reads the conversation
+    // the first row reads the conversation, and the second one starts the agent again
+    t.key(named(Named::Down));
     t.key(named(Named::Down));
     t.key(named(Named::Enter));
     let sent = t.asked("agents/forget");

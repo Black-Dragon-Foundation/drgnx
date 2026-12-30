@@ -41,7 +41,7 @@ fn a_time_has_the_words_of_its_age() {
     let week = of(3.0);
     assert_eq!(week.group, "Last week");
     assert_eq!(week.time.len(), 3, "{}", week.time);
-    let old = of(40.0);
+    let old = of(10.0);
     assert_eq!(old.group, "Older");
     let year = of(500.0);
     assert_eq!(

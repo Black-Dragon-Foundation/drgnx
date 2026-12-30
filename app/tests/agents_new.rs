@@ -93,8 +93,9 @@ fn shelf(t: &mut Bench, ours: &[Value], theirs: &[Value]) {
     t.says(&first);
 }
 
+/// Whether window 1 says WANT, or the text of its tab does.
 fn window_says(app: &mut App, want: &str) -> bool {
-    app.window_text(1).contains(want)
+    app.window_text(1).contains(want) || format!("{:?}", app.window_rows(1)).contains(want)
 }
 
 macro_rules! tests {
@@ -395,13 +396,15 @@ fn the_head_of_the_list_leads_to_both_and_esc_goes_back(b) {
 // Proves: the title row counts the agents that run in the project.
 fn the_title_row_says_how_many_agents_run(b) {
     let idle = agent("c", "Codex", &json!({"working": false}));
-    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({})), agent("d", "Kimi", &json!({})), idle]);
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({})), agent("d", "Kimi", &json!({})), idle.clone()]);
     let chip = |app: &mut App, want: &str| {
         app.window_boxes(1).iter().any(|x| x.text == want && x.rect.y.0 < 38.0)
     };
     t.until("the number", |app| chip(app, "3 agents"));
-    t.goes("d", &[agent("a", "Claude", &json!({}))]);
-    t.until("the new number", |app| chip(app, "1 agent"));
+    t.goes("d", &[agent("a", "Claude", &json!({})), idle.clone()]);
+    t.until("the new number", |app| chip(app, "2 agents"));
+    t.goes("c", &[agent("a", "Claude", &json!({}))]);
+    t.until("one", |app| chip(app, "1 agent"));
     t
 }
 

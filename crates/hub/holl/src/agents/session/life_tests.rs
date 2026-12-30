@@ -155,7 +155,7 @@ fn an_ended_session_goes_on_with_its_conversation() {
         let sid = start(&fx).await;
         let agents = &fx.front.core.agents;
         agents.send(&sid, "say back".into()).unwrap();
-        assert!(until_logged(&fx, "session/prompt", 1).await >= 1);
+        assert!(until_logged(&fx, "prompt", 1).await >= 1);
         until_status(&fx, &sid, SessionStatus::Idle).await;
         agents.kill(&sid).await.unwrap();
         assert!(

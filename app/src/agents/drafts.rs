@@ -386,10 +386,20 @@ impl App {
         os: u64,
         ev: KeyEvent,
     ) -> Option<Changed> {
-        let (_, session) = self.draft_ahead(os)?;
+        let (place, session) = self.draft_ahead(os)?;
         let form = session.starts_with(NEW);
         let held = self.team.press.as_ref().is_some_and(|p| p.held);
         let early = match ev.key {
+            // the way back does not wait for the text
+            KeyCode::Named(Named::Escape)
+                if matches!(place, Place::Dock(_))
+                    && !ev.ctrl
+                    && !ev.alt
+                    && !ev.sup
+                    && !ev.shift =>
+            {
+                return Some(self.agents_do(os, "agent.back"));
+            }
             KeyCode::Named(Named::Enter) if !ev.alt && !ev.sup => {
                 let sends = if form { ev.ctrl } else { !ev.ctrl && !ev.shift };
                 match (sends, held) {

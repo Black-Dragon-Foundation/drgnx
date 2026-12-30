@@ -209,7 +209,7 @@ fn a_resume_through_a_link_out_of_the_clis_root_is_refused() {
 }
 
 /// The page "Earlier conversations": with no word asked, every past session is in the answer; its conversation reads as
-/// one of drgnx, a step on a private file without its name and text, and only for the user.
+/// one of drgnx, a step on a private file with its name and without its text, and only for the user.
 #[test]
 fn a_past_session_is_listed_and_its_conversation_is_read_by_the_user_only() {
     use runstav::methods::agent_talk::{BlockBody, OpenParams, TalkSource};
@@ -270,7 +270,11 @@ fn a_past_session_is_listed_and_its_conversation_is_read_by_the_user_only() {
         );
         let shown = format!("{talk:?}");
         assert!(!shown.contains("canary-private"), "{shown}");
-        assert!(!shown.contains("private.txt"), "{shown}");
+        assert!(
+            talk.blocks.iter().any(|b| matches!(&b.body,
+                BlockBody::Edit { path, plus: 0, minus: 0, .. } if path == "private.txt")),
+            "{shown}"
+        );
 
         let agent = Caller {
             class: runstav::registry::Class::Agent,

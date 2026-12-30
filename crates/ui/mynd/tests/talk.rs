@@ -326,6 +326,7 @@ fn a_long_list_has_a_thumb() {
             })
             .group("rows")
             .thumb()
+            .width(Size::Fill(1.0))
             .height(Size::Fill(1.0));
             Ok(())
         });
