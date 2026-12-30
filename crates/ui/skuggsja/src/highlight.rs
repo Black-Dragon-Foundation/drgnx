@@ -1,5 +1,10 @@
 //! Highlighting: a tree-sitter parse on the pool, the captures of the pack's `highlights.scm` mapped to the theme's syntax
-//! tokens. The parse is the only kept result (no span cache): a layout asks the tree for the spans of its visible chars.
+//! tokens. A layout asks the tree for the spans of its visible chars.
+//!
+//! A file cannot hold the editor. A parse that runs past its time ([`parse_time`]) is stopped by a thread that watches
+//! it, and that file shows no colour. The queries of one frame do at most [`FRAME_WORK_MOST`] of work: the rows past
+//! that come in the next frames, and the answers given are kept until the tree or the text changes, so that each frame
+//! gets further. None of this contains a fault in a grammar's own code, which ends the editor.
 //!
 //! The first paint never waits: [`Highlighter::start`] only starts the parse on the pool, and until the first tree is
 //! installed the spans are empty (plain text). A parse is tagged with the buffer's `local_version` and is installed only
@@ -21,10 +26,13 @@ use crate::layout::Highlights;
 use mot::Token;
 use skald::registry::{Grammars, Loaded};
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::ops::{ControlFlow, Range};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::time::Duration;
 use tokio::sync::oneshot;
 use tree_sitter::{
     InputEdit, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, QueryCursorOptions,
@@ -41,6 +49,8 @@ pub enum HighlightOff {
     NoGrammar { language: String },
     /// The language's pack was fetched by the user and has no `highlights.scm` the editor knows.
     FetchedPack { language: String },
+    /// The parse of this text ran past its time.
+    TooCostly { language: String },
 }
 
 impl fmt::Display for HighlightOff {
@@ -57,6 +67,10 @@ impl fmt::Display for HighlightOff {
             HighlightOff::FetchedPack { language } => write!(
                 f,
                 "The pack of {language} has no highlights the editor knows, so the file shows no colour."
+            ),
+            HighlightOff::TooCostly { language } => write!(
+                f,
+                "The {language} grammar takes too long to read this text, so the file shows no colour. You can still change it."
             ),
         }
     }
@@ -80,6 +94,7 @@ impl Told {
             HighlightOff::AboveLimit { .. } => "above-limit".to_string(),
             HighlightOff::NoGrammar { language } => format!("no-grammar:{language}"),
             HighlightOff::FetchedPack { language } => format!("fetched-pack:{language}"),
+            HighlightOff::TooCostly { language } => format!("too-costly:{language}"),
         };
         self.0.insert(key)
     }
@@ -148,6 +163,38 @@ const INLINE_MOST: usize = 2 << 10;
 /// the tree. It bounds the colours of any tree, in any language, by work and not by a clock.
 pub const QUERY_WORK_MOST: u64 = 1000;
 
+/// The work one query of a short range may do: a query of CHARS chars may do this and a unit for each 100 of them, at
+/// most [`QUERY_WORK_MOST`]. A row of a person's file takes under 10 units; a hostile row took 800 (0.3 s).
+const QUERY_ROW_WORK: u64 = 100;
+
+/// The work of the queries of one frame, after which a row waits for the next one. One more query can pass it.
+const FRAME_WORK_MOST: u64 = 200;
+
+/// The answers kept for one tree and text.
+const KEPT_MOST: usize = 4096;
+
+/// The spans of a range of chars.
+type Spans = Vec<(Range<usize>, Token)>;
+
+/// The time the parse of a text of BYTES may take: 5 s, and 4 s for each MiB. A file of a person's takes a tenth of it
+/// on a free machine, and a busy one is several times slower.
+pub fn parse_time(bytes: usize) -> Duration {
+    Duration::from_secs(5) + Duration::from_micros(bytes as u64 * 4)
+}
+
+/// Why a parse gave no tree.
+enum NoTree {
+    /// It ran past [`parse_time`].
+    Slow,
+    Broken(String),
+}
+
+impl From<String> for NoTree {
+    fn from(why: String) -> NoTree {
+        NoTree::Broken(why)
+    }
+}
+
 /// A node with a longer run of children that have no name is in a [`heavy`] part: each step of the query over such a
 /// child looks at all the siblings after it up to one with a name, so the cost grows with the square of the run.
 const RUN_MOST: usize = 1000;
@@ -166,7 +213,7 @@ struct Done {
 /// The parse that runs now. Dropping it cancels the parse and its task.
 struct Pending {
     version: u64,
-    rx: oneshot::Receiver<Result<Done, String>>,
+    rx: oneshot::Receiver<Result<Done, NoTree>>,
     stop: saman::Cancel,
     _task: saman::Task<()>,
 }
@@ -224,6 +271,12 @@ pub struct Highlighter {
     off: Option<HighlightOff>,
     wake: Option<Wake>,
     guard: Option<Guard>,
+    /// The work of the queries since the last [`Highlighter::sync`].
+    frame: Cell<u64>,
+    /// A row of this frame waits for the next one.
+    owed: Cell<bool>,
+    /// The spans given for a range of chars, of the installed tree and the text of `seen`.
+    kept: RefCell<HashMap<(usize, usize), Spans>>,
 }
 
 /// What its owner wants to have dropped when the first parse of a text ended, or was refused: a parse that ends the process
@@ -284,6 +337,9 @@ impl Highlighter {
             off: None,
             wake,
             guard: None,
+            frame: Cell::new(0),
+            owed: Cell::new(false),
+            kept: RefCell::default(),
         };
         let Ok(grammar) = grammars.get(grammar_of(language)) else {
             h.off = Some(HighlightOff::NoGrammar {
@@ -327,6 +383,11 @@ impl Highlighter {
     /// On the UI thread, after the document changed: installs a finished parse that is of BUF's version, drops one that is
     /// not, and starts the parse of BUF's version.
     pub fn sync(&mut self, buf: &Buffer) {
+        self.frame.set(0);
+        self.owed.set(false);
+        if self.seen != buf.local_version() {
+            self.kept.get_mut().clear();
+        }
         self.seen = buf.local_version();
         self.since = self
             .live
@@ -359,8 +420,21 @@ impl Highlighter {
                 }
                 Ok(Err(why)) => {
                     self.pending = None;
-                    tracing::warn!(language = %self.language, "highlighting stops: {why}");
                     self.broken = true;
+                    match why {
+                        NoTree::Slow => {
+                            let off = HighlightOff::TooCostly {
+                                language: self.language.clone(),
+                            };
+                            tracing::warn!("{off}");
+                            self.off = Some(off);
+                            self.live = None;
+                            self.kept.get_mut().clear();
+                        }
+                        NoTree::Broken(why) => {
+                            tracing::warn!(language = %self.language, "highlighting stops: {why}");
+                        }
+                    }
                     return;
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {
@@ -390,6 +464,7 @@ impl Highlighter {
             self.stats.incremental += 1;
         }
         self.compiled = Some(done.compiled);
+        self.kept.get_mut().clear();
         self.live = Some(Live {
             tree: done.tree,
             inline: done.inline,
@@ -407,6 +482,10 @@ impl Highlighter {
     pub fn replaced(&mut self, buf: &Buffer) {
         self.pending = None;
         self.broken = false;
+        self.kept.get_mut().clear();
+        if matches!(self.off, Some(HighlightOff::TooCostly { .. })) {
+            self.off = None;
+        }
         self.live = self.live.take().and_then(|mut live| {
             // the heavy parts stand on the text before: such a tree is not moved
             if live.rope.len() > CARRIED || buf.len_bytes() > CARRIED || !live.heavy.is_empty() {
@@ -447,7 +526,27 @@ impl Highlighter {
         let task = self.pool.spawn("highlight:parse", async move {
             // the parse runs on the pool's own worker, in one poll: the parser asks STOPPED between its steps
             let text = (rope, version);
-            let result = parse_job(&grammar, inline, compiled, source, old, text, &stopped);
+            let late = Arc::new(AtomicBool::new(false));
+            // the parse holds this thread until it ends: another one watches its time, and ends with it
+            let (running, ended) = mpsc::channel::<()>();
+            let (mark, halt) = (late.clone(), stopped.clone());
+            let limit = parse_time(text.0.len());
+            let watch = saman::spawn_thread("highlight-limit", move |b| {
+                if let Err(mpsc::RecvTimeoutError::Timeout) = saman::recv_timeout(b, &ended, limit)
+                {
+                    mark.store(true, Ordering::Relaxed);
+                    halt.cancel();
+                }
+            });
+            if let Err(e) = watch {
+                tracing::warn!("a parse runs with no limit of time: {e}");
+            }
+            let result = parse_job(&grammar, inline, compiled, source, old, text, &stopped)
+                .map_err(|e| match late.load(Ordering::Relaxed) {
+                    true => NoTree::Slow,
+                    false => e,
+                });
+            drop(running);
             drop(guard);
             saman::delivered(tx.send(result), "the highlight parse");
             if let Some(wake) = wake {
@@ -471,7 +570,7 @@ impl Highlighter {
 
     /// Whether a parse runs, or its tree waits for the next [`Highlighter::sync`].
     pub fn waits(&self) -> bool {
-        self.pending.is_some()
+        self.pending.is_some() || self.owed.get()
     }
 
     pub fn off(&self) -> Option<&HighlightOff> {
@@ -498,7 +597,7 @@ fn parse_job(
     old: Option<(Tree, Rope)>,
     (rope, version): (Rope, u64),
     stop: &saman::Cancel,
-) -> Result<Done, String> {
+) -> Result<Done, NoTree> {
     let bytes = rope.to_vec().map_err(|e| e.to_string())?;
     let mut parser = Parser::new();
     parser
@@ -557,7 +656,7 @@ impl Layer {
         rope: &Rope,
         (bytes, chars): (&Range<usize>, &Range<usize>),
         before: &Before,
-        work: &Cell<u64>,
+        (work, most): (&Cell<u64>, u64),
         out: &mut Vec<(Range<usize>, Token)>,
     ) -> bool {
         let mut cursor = QueryCursor::new();
@@ -569,7 +668,7 @@ impl Layer {
         let mut ask = |_: &QueryCursorState| {
             done += 1;
             work.set(work.get() + 1);
-            if done < QUERY_WORK_MOST {
+            if done < most {
                 ControlFlow::Continue(())
             } else {
                 ControlFlow::Break(())
@@ -597,7 +696,7 @@ impl Layer {
             }
         }
         drop(caps);
-        done < QUERY_WORK_MOST
+        done < most
     }
 }
 
@@ -817,6 +916,21 @@ impl Highlights for Highlighter {
         else {
             return Vec::new();
         };
+        let key = (chars.start, chars.end);
+        if let Some(kept) = self.kept.borrow().get(&key) {
+            return kept.clone();
+        }
+        if self.frame.get() >= FRAME_WORK_MOST {
+            // the next frame asks again, and finds the rows of this one kept
+            if !self.owed.replace(true)
+                && let Some(wake) = &self.wake
+            {
+                wake();
+            }
+            return Vec::new();
+        }
+        let most = (QUERY_ROW_WORK + chars.len() as u64 / 100).min(QUERY_WORK_MOST);
+        let started = self.work.get();
         let before = Before::of(chars.clone(), edits);
         let rope = &live.rope;
         let bytes = rope.offset_of_char(before.chars.start)..rope.offset_of_char(before.chars.end);
@@ -828,7 +942,7 @@ impl Highlights for Highlighter {
         let at = (&bytes, &chars);
         let block = &compiled.block;
         let root = live.tree.root_node();
-        let mut whole = block.paint(root, rope, at, &before, &self.work, &mut out);
+        let mut whole = block.paint(root, rope, at, &before, (&self.work, most), &mut out);
         if let Some(inline) = &compiled.inline {
             let first = live
                 .inline
@@ -838,12 +952,18 @@ impl Highlights for Highlighter {
                 .take_while(|t| t.root_node().start_byte() < bytes.end)
             {
                 let root = tree.root_node();
-                whole &= inline.paint(root, rope, at, &before, &self.work, &mut out);
+                whole &= inline.paint(root, rope, at, &before, (&self.work, most), &mut out);
             }
         }
         if !whole {
             live.stopped.borrow_mut().push(bytes);
             out.clear();
+        }
+        self.frame
+            .set(self.frame.get() + (self.work.get() - started));
+        let mut kept = self.kept.borrow_mut();
+        if kept.len() < KEPT_MOST {
+            kept.insert(key, out.clone());
         }
         out
     }

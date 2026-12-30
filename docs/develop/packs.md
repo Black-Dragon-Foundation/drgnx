@@ -284,6 +284,25 @@ of a project's own file, so the editor reads the setting again after its own wri
 now") keeps the language in memory until the editor ends. The hub's reason of a failed install goes to the editor's log,
 and the strip says what is missing (`packs::why_words`).
 
+## What a grammar may cost, and what it may not end
+
+A grammar is a native library. The rule, which no change of an extension breaks: **a grammar that is not built in never
+loads in the process of the editor or of the hub.** It runs in the parse worker (`hrafn-parse`, below); the editor
+gets one when extensions bring grammars.
+
+The built-in grammars run in process, with these limits against a hostile or broken file:
+
+- **Hub.** A tree with a run of more than 100 unnamed siblings, or more than 1000 levels, is read as text: the pack's
+  chunk query takes cubic time on such a run. The parse and the walks of one file have 10 s. The log names the file
+  and the reason (`hrafn::chunk::bounds`).
+- **Editor.** A parse has 5 s and 4 s more for each MiB (`skuggsja::highlight::parse_time`); past it the file shows
+  no colour, the status bar says so, and the text changes as before. The queries of one frame have a bound of work;
+  rows past it get their colours in the next frames.
+
+**Open risk, accepted:** a fault in a built-in grammar's own code (a crash, an assert, a loop that never asks the
+parser's callback) still ends the editor or the hub's thread. The limits do not contain it. A scanner of the YAML
+grammar had such a fault once; a new pin is the repair.
+
 ## Migrating the build before packs
 
 `drgnx update` ends with `drgnx packs migrate`: the grammars the old build left in `<data>/tree-sitter/` become the
