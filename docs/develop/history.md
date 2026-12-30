@@ -90,7 +90,12 @@ file was private, so it is asked for each lost text. With no hub, the request wa
   older histories that a rename set aside under its name. The History of a project asks `files/private` for its files and
   leaves out those that are not normal; with no answer of the hub they stay, as in the History of one file.
 - A secret inside a text (`stig::secret::content`) is masked, also when you typed it key by key over many saves. An undo
-  stops there.
+  stops there. The characters that the changes put in are followed at their places, across saves and packs, and a line of
+  them that holds a secret is masked. When a saved text holds a secret, the lines that the new changes go on with are
+  masked too. A new pack is judged with the packs before it, up to 512 changes and whole packs, and each older pack that
+  changes is written again. Each reader masks what it reads, so also the records that are still in the journal and the
+  packs that an older drgnx wrote give no such secret. The bytes of an older pack stay on the disk until a new save of the
+  file writes that pack again, or the history of the file is deleted.
 - A change above 1 MiB is named and not kept.
 - What was typed during a pause, saved while a file kept no history, or deleted by a command. The journal can give such
   records again, so the owner writes what to leave out in `text-history/cuts`: a time, a file or folder, and why. A

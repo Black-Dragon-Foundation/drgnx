@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
-use crate::event::{Event, EventId, Reader, Record, decode, encode, put_bytes, put_var};
+use crate::event::{Event, EventId, Op, Reader, Record, decode, encode, put_bytes, put_var};
 use crate::frame::{frame, unframe};
 use crate::journal::{Journal, now_ms};
 use crate::step::{Step, StepEdit, StepKind, decode_step, encode_step};
@@ -809,6 +809,8 @@ fn read_of(
     let mut later = cut(&cuts_in(b, dir)?, path, later, !entries.is_empty());
     said_once(&entries, &mut later);
     entries.extend(later);
+    // also what the journal gives, and what an older drgnx wrote in a pack
+    let (_, entries, _) = masked(entries, Vec::new(), false);
     let gone = match eitri::fs::read_to_string(b, folder.join(GONE)) {
         Ok(word) => Gone::of_word(word.trim()),
         Err(_) => None,
@@ -886,7 +888,8 @@ pub fn unpacked(bytes: &[u8]) -> villa::Result<Vec<u8>> {
     Ok(zstd::stream::decode_all(bytes)?)
 }
 
-fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
+/// The entries of the pack at `path`, as they are on the disk.
+pub fn pack_entries(b: &saman::Blocking, path: &Path) -> villa::Result<Vec<Entry>> {
     let bytes = match eitri::fs::read_capped(b, path, MOST) {
         Ok(bytes) => bytes,
         // removed by the owner since the folder was listed
@@ -1006,37 +1009,177 @@ fn runs(entries: &[Entry]) -> Vec<Vec<usize>> {
     runs
 }
 
-/// What the steps of a run put in, one after the other: a secret that was typed key by key shows only so.
-fn typed(entries: &[Entry], run: &[usize]) -> String {
-    run.iter()
-        .filter_map(|&i| match &entries[i] {
-            Entry::Step(s) => s.edits.last(),
-            _ => None,
-        })
-        .map(|e| e.ins.as_str())
-        .collect()
+/// How many entries of the packs before the new ones are looked at, at least: a secret that was typed key by key, with
+/// saves between, begins that far back at most.
+const BACK: usize = 512;
+/// The most stretches of typed text that are followed at one time.
+const STRETCHES: usize = 64;
+/// The most characters before and after a change, in its line, that are looked at for a secret.
+const SEEN: usize = 4096;
+/// How far after a stretch a change still goes on with it, when a secret was not kept between them.
+const REACH: usize = 64;
+
+/// Text that changes put in one beside the other, at its place in the text of now: a secret that was typed key by key
+/// shows only so, whatever saves and undo steps are between its keys.
+struct Stretch {
+    from: usize,
+    /// Each character, and the entry that put it in.
+    chars: Vec<(char, usize)>,
+    /// A secret was not kept after it: what goes on with it is of the secret.
+    cut: bool,
 }
 
-/// Masks the secrets of `new`, which follow `old`; `old` too, when a secret is complete only with `new`. A step of
-/// `new` that is too large becomes a gap. Whether `old` changed comes first.
-fn masked(old: Vec<Entry>, new: Vec<Entry>) -> (bool, Vec<Entry>, Vec<Entry>) {
+impl Stretch {
+    fn end(&self) -> usize {
+        self.from + self.chars.len()
+    }
+}
+
+/// The changes of an entry: where, how many characters go, and what comes.
+fn edits_of(e: &Entry) -> Vec<(usize, usize, &str)> {
+    match e {
+        Entry::Step(s) => s
+            .edits
+            .iter()
+            .map(|e| (e.at, e.del.chars().count(), e.ins.as_str()))
+            .collect(),
+        Entry::Other(ev) => match &ev.op {
+            Op::Insert { pos, text, .. } => vec![(*pos, 0, text.as_str())],
+            Op::Delete { pos, len, .. } => vec![(*pos, *len, "")],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Makes one of the stretch `k` and those that touch it; gives its new place in `open`.
+fn join(open: &mut Vec<Stretch>, mut k: usize) -> usize {
+    loop {
+        let (from, end) = (open[k].from, open[k].end());
+        let near = |(j, s): (usize, &Stretch)| j != k && (s.from == end || s.end() == from);
+        let Some(j) = open.iter().enumerate().position(near) else {
+            return k;
+        };
+        let other = open.remove(j);
+        k -= usize::from(j < k);
+        let s = &mut open[k];
+        s.cut |= other.cut;
+        if other.from == end {
+            s.chars.extend(other.chars);
+        } else {
+            s.from = other.from;
+            s.chars.splice(0..0, other.chars);
+        }
+    }
+}
+
+/// The entries of `entries` that put a part of a line with a secret into the text. `dropped`: the entries from this one
+/// on are of a text that holds a secret and are not kept, so the lines that they go on with are of it too.
+fn of_secrets(entries: &[Entry], dropped: Option<usize>) -> HashSet<usize> {
+    let flagged =
+        |i: &usize| matches!(&entries[*i], Entry::Step(s) if s.edits.iter().any(|e| e.secret.1));
+    let mut found: HashSet<usize> = runs(entries)
+        .into_iter()
+        .filter(|run| run.iter().any(flagged))
+        .flatten()
+        .collect();
+    let mut open: Vec<Stretch> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        if matches!(
+            e,
+            Entry::Gap {
+                why: Why::Secret,
+                ..
+            }
+        ) {
+            open.iter_mut().for_each(|s| s.cut = true);
+            continue;
+        }
+        for (at, del, ins) in edits_of(e) {
+            let added = ins.chars().count();
+            let hit = open.iter().position(|s| {
+                let reach = if s.cut { REACH } else { 0 };
+                at >= s.from && at <= s.end() + reach
+            });
+            for (k, s) in open.iter_mut().enumerate() {
+                if Some(k) == hit {
+                    continue;
+                }
+                if s.from >= at + del {
+                    s.from = s.from - del + added;
+                } else if s.end() > at {
+                    // only a change from before the stretch reaches into it
+                    s.chars.drain(..(at + del - s.from).min(s.chars.len()));
+                    s.from = at + added;
+                }
+            }
+            let k = match hit {
+                Some(k) => k,
+                None if added == 0 => continue,
+                None => {
+                    if open.len() == STRETCHES {
+                        open.remove(0);
+                    }
+                    open.push(Stretch {
+                        from: at,
+                        chars: Vec::new(),
+                        cut: false,
+                    });
+                    open.len() - 1
+                }
+            };
+            let s = &mut open[k];
+            let off = (at - s.from).min(s.chars.len());
+            let end = (off + del).min(s.chars.len());
+            s.chars.splice(off..end, ins.chars().map(|c| (c, i)));
+            let place = s.from + off;
+            let k = join(&mut open, k);
+            if added == 0 {
+                continue;
+            }
+            let s = &mut open[k];
+            let off = place - s.from;
+            let back = s.chars[off.saturating_sub(SEEN)..off].iter().rev();
+            let lo = off - back.take_while(|(c, _)| *c != '\n').count();
+            let on = s.chars[off + added..].iter().take(SEEN);
+            let hi = off + added + on.take_while(|(c, _)| *c != '\n').count();
+            let line: String = s.chars[lo..hi].iter().map(|(c, _)| *c).collect();
+            let goes_on = std::mem::take(&mut s.cut) && hi - lo > added;
+            if goes_on
+                || dropped.is_some_and(|from| i >= from)
+                || stig::secret::content(line.as_bytes())
+            {
+                found.extend(s.chars[lo..hi].iter().map(|(_, entry)| *entry));
+            }
+        }
+    }
+    found
+}
+
+/// Masks the secrets of `new`, which follow `old`; `old` too, when a secret is complete only with `new`. `dropped`:
+/// `new` is of a text that holds a secret and is not kept. A step of `new` that is too large becomes a gap. Whether
+/// `old` changed comes first.
+///
+/// The one place that says what of a history is a secret: the owner asks it for what it writes into the packs, and each
+/// reader for what it reads.
+fn masked(old: Vec<Entry>, new: Vec<Entry>, dropped: bool) -> (bool, Vec<Entry>, Vec<Entry>) {
     let before = old.clone();
     let at = old.len();
     let mut all = old;
     all.extend(new);
-    let secret =
-        |i: &usize| matches!(&all[*i], Entry::Step(s) if s.edits.iter().any(|e| e.secret.1));
-    let secret_runs: HashSet<usize> = runs(&all)
-        .into_iter()
-        .filter(|run| run.iter().any(secret) || stig::secret::content(typed(&all, run).as_bytes()))
-        .flatten()
-        .collect();
+    let secrets = of_secrets(&all, dropped.then_some(at));
     let mut masker = Masker { at: Vec::new() };
     for (i, e) in all.iter_mut().enumerate() {
+        if let Entry::Other(ev) = e
+            && let Op::Insert { text, .. } = &mut ev.op
+            && (secrets.contains(&i) || stig::secret::content(text.as_bytes()))
+        {
+            *text = text.chars().map(|_| MASK).collect();
+        }
         let Entry::Step(s) = e else {
             continue;
         };
-        masker.step(s, secret_runs.contains(&i));
+        masker.step(s, secrets.contains(&i));
         let bytes: usize = s.edits.iter().map(|e| e.del.len() + e.ins.len()).sum();
         if i >= at && bytes > CHANGE_BYTES {
             *e = Entry::Gap {
@@ -1260,17 +1403,40 @@ impl Owner {
             (self.rule)(&path)
         };
         let packs = packs_in(b, &folder)?;
-        let (mut no, last) = match packs.last() {
-            Some((no, pack)) => (*no, pack_entries(b, pack)?),
-            None => (1, Vec::new()),
-        };
+        let mut no = packs.last().map_or(1, |(no, _)| *no);
+        // the last pack, and as many before it as a secret that was typed key by key can begin in
+        let (mut first, mut count) = (packs.len(), 0);
+        let mut read = Vec::new();
+        while first > 0 && count < BACK {
+            first -= 1;
+            let entries = pack_entries(b, &packs[first].1)?;
+            count += entries.len();
+            read.push(entries);
+        }
         let mut joined = Joined::default();
-        let mut old = Vec::new();
-        joined.add(&mut old, last);
+        let (mut old, mut lens) = (Vec::new(), Vec::new());
+        for entries in read.into_iter().rev() {
+            let had = old.len();
+            joined.add(&mut old, entries);
+            lens.push(old.len() - had);
+        }
         let mut new = Vec::new();
         joined.add(&mut new, entries);
         // before anything is left out: what is new can complete a secret whose start is in the pack
-        let (masked_old, mut pack, mut new) = masked(old, new);
+        let dropped = matches!(why, Some(Why::Secret));
+        let (masked_old, mut old, mut new) = masked(old, new, dropped);
+        let mut pack = old.split_off(old.len() - lens.last().copied().unwrap_or(0));
+        if masked_old {
+            let mut left = old.as_slice();
+            for ((no, _), len) in packs[first..].iter().zip(&lens) {
+                if left.is_empty() {
+                    break;
+                }
+                let (of_it, after) = left.split_at(*len);
+                left = after;
+                write_pack(b, &folder.join(format!("{no:06}{PACK}")), of_it)?;
+            }
+        }
         new = match why {
             // nothing of the time is kept, and the list says so
             Some(why) => new
