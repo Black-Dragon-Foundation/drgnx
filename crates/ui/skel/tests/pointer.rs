@@ -200,35 +200,48 @@ mod pointer {
 
     /// Move, resize and menus carry the serial of the latest press.
     #[test]
-    fn move_carries_press_serial() {
+    fn move_resize_and_menu_carry_press_serial() {
+        type Ask = fn(&mut WaylandShell, u64);
+        let asks: [(&str, &str, Ask); 4] = [
+            ("move", "", |s, id| s.move_window(id).unwrap()),
+            ("move", "", |s, id| s.move_window(id).unwrap()),
+            ("resize", r#""edges":"bottom_right""#, |s, id| {
+                let edges = skel::api::NHSHELL_EDGE_BOTTOM | skel::api::NHSHELL_EDGE_RIGHT;
+                s.resize(id, edges).unwrap();
+            }),
+            ("show_window_menu", r#""location":[7,8]"#, |s, id| {
+                s.show_menu(id, 7, 8).unwrap();
+            }),
+        ];
         saman::entry(|b| {
             let (rec, mut shell, id) = setup(b, "mutter");
             rec.control(b, r#"{"cmd":"pointer","pos":[10,10]}"#);
             let mut seen = Vec::new();
-            for _ in 0..2 {
+            for (what, detail, ask) in asks {
                 rec.control(b, r#"{"cmd":"button","button":272,"state":"press"}"#);
                 wait_for(&mut shell, |e| {
                     e.kind() == Kind::Button && pointer_ev(e).state == NHSHELL_BUTTON_PRESSED
                 });
                 let press = shell.latest_press_serial();
                 assert_ne!(press, 0);
-                shell.move_window(id).unwrap();
+                ask(&mut shell, id);
+                let request = format!(r#""req":"xdg_toplevel.{what}""#);
                 let deadline = Instant::now() + Duration::from_secs(3);
-                let moved = loop {
+                loop {
                     let log = rec.control(b, r#"{"cmd":"input_log","since":1}"#);
-                    if let Some(at) = log.rfind(r#""req":"xdg_toplevel.move""#)
-                        && let Some(s) = number(&log[at..], "serial")
-                        && s == u64::from(press)
+                    if let Some(at) = log.rfind(&request)
+                        && number(&log[at..], "serial") == Some(u64::from(press))
                     {
-                        break s;
+                        assert!(log.contains(detail), "{what} with no {detail}: {log}");
+                        break;
                     }
-                    assert!(Instant::now() < deadline, "no move with serial {press}");
+                    assert!(Instant::now() < deadline, "no {what} with serial {press}");
                     stund::sleep_blocking(Duration::from_millis(10));
-                };
-                seen.push(moved);
+                }
+                assert!(!seen.contains(&press), "each press has its own serial");
+                seen.push(press);
                 rec.control(b, r#"{"cmd":"button","button":272,"state":"release"}"#);
             }
-            assert_ne!(seen[0], seen[1], "each press has its own serial");
         })
         .unwrap();
     }
