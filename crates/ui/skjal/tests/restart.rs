@@ -1,15 +1,12 @@
 //! What survives a restart: unsaved and untitled text from the editor's own journal (no hub), scratch documents in the
-//! per-user stream, and the views per window preset as a TOML file.
+//! per-user stream.
 //!
 //! test-pattern: pure (D) over real files in the sandbox's temp HOME; no hub, no port.
 
 use std::io::Write;
 use std::path::PathBuf;
 
-use skjal::{
-    Conflict, DocEvent, DocState, Docs, Document, Found, OnDisk, Sel, StreamPort, View, Wrap,
-    restore, scratch_stream,
-};
+use skjal::{Conflict, DocEvent, DocState, Document, Found, OnDisk, StreamPort, scratch_stream};
 use skra::{DocId, Event, EventId, Journal, JournalPos, Op, Version, WriterId};
 use vefr::Edit;
 
@@ -1140,117 +1137,4 @@ fn scratch_documents_live_in_the_per_user_stream() {
     assert_ne!(a.id, b.id, "two scratch documents of one user differ");
     assert_eq!(a.binding, None, "a scratch document has no file");
     assert_eq!(text(&a), "");
-}
-
-fn docs_with(d: Document) -> (Docs, DocId) {
-    let id = d.id;
-    let mut docs = Docs::new();
-    docs.insert(d);
-    (docs, id)
-}
-
-#[test]
-fn the_restore_file_is_toml_and_round_trips() {
-    saman::entry(|b2| {
-        let sb = raun::Sandbox::new();
-        let path = file(b2, &sb, "a.txt", "one\ntwo\nthree\nfour\n");
-        let (docs, id) = docs_with(Document::open_file(b2, &path, false).expect("open"));
-        let buf = docs.get(id).expect("open").buffer();
-        let mut v = View::new(id);
-        v.cursors.set(
-            ME,
-            buf,
-            &[Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }],
-        );
-        v.cursors.set(YOU, buf, &[Sel { anchor: 9, head: 9 }]);
-        v.scroll.top_line = 2;
-        v.scroll.left_col = 3;
-        v.folds.fold(buf, 8, 13);
-        v.wrap = Wrap::Soft;
-        v.follow = Some(YOU);
-        let plain = View::new(id);
-
-        let out = restore::save("main", &[v.clone(), plain], &docs).expect("saves");
-        let table: toml::Table = out.parse().expect("the text is TOML");
-        assert_eq!(table["preset"].as_str(), Some("main"));
-        assert_eq!(table["view"].as_array().map(Vec::len), Some(2));
-
-        let back = restore::load(&out, &docs).expect("loads");
-        assert_eq!(back.len(), 2);
-        let b = docs.get(id).expect("open").buffer();
-        assert_eq!(back[0].doc, id);
-        assert_eq!(
-            back[0].cursors.get(ME, b).expect("mine"),
-            vec![Sel { anchor: 4, head: 7 }, Sel { anchor: 0, head: 0 }]
-        );
-        assert_eq!(
-            back[0].cursors.get(YOU, b).expect("yours"),
-            vec![Sel { anchor: 9, head: 9 }]
-        );
-        assert_eq!(back[0].scroll, v.scroll);
-        assert_eq!(back[0].folds.ranges(b).expect("folds"), vec![(8, 13)]);
-        assert_eq!(back[0].wrap, Wrap::Soft);
-        assert_eq!(back[0].follow, Some(YOU));
-        assert_eq!(back[1].scroll, skjal::Scroll::default());
-        assert!(back[1].cursors.writers().is_empty());
-    })
-    .unwrap();
-}
-
-#[test]
-fn an_untitled_document_is_saved_by_its_id_and_a_missing_one_is_refused() {
-    saman::entry(|b| {
-        let mut u = Document::untitled(DocId(77));
-        u.edit(b, ME, ins(0, "abc")).expect("typing");
-        let (docs, id) = docs_with(u);
-        let mut v = View::new(id);
-        v.cursors.set(
-            ME,
-            docs.get(id).expect("open").buffer(),
-            &[Sel { anchor: 2, head: 2 }],
-        );
-        let out = restore::save("main", &[v], &docs).expect("saves");
-        let back = restore::load(&out, &docs).expect("loads");
-        assert_eq!(back[0].doc, DocId(77));
-        let empty = Docs::new();
-        let e = restore::load(&out, &empty).expect_err("the document is not open");
-        assert_eq!(e.kind(), villa::Kind::NotFound);
-    })
-    .unwrap();
-}
-
-#[test]
-fn views_come_back_per_window_preset() {
-    saman::entry(|b| {
-        let sb = raun::Sandbox::new();
-        let state = sb.home().join("state");
-        let path = file(b, &sb, "a.txt", "one\ntwo\nthree\n");
-        let (docs, id) = docs_with(Document::open_file(b, &path, false).expect("open"));
-        let mut left = View::new(id);
-        left.scroll.top_line = 5;
-        let mut right = View::new(id);
-        right.scroll.top_line = 9;
-        restore::write(b, &state, "main", &[left], &docs).expect("writes main");
-        restore::write(b, &state, "review", &[right.clone(), right], &docs).expect("writes review");
-        assert!(
-            eitri::fs::is_file(b, state.join("views").join("main.toml")),
-            "one file per preset"
-        );
-        let main = restore::read(b, &state, "main", &docs).expect("reads main");
-        let review = restore::read(b, &state, "review", &docs).expect("reads review");
-        assert_eq!(main.len(), 1);
-        assert_eq!(main[0].scroll.top_line, 5);
-        assert_eq!(review.len(), 2);
-        assert_eq!(review[1].scroll.top_line, 9);
-        assert!(
-            restore::read(b, &state, "other", &docs)
-                .expect("a preset never saved")
-                .is_empty(),
-            "no file, no views"
-        );
-        let e = restore::write(b, &state, "../escape", &[], &docs)
-            .expect_err("a path is no preset name");
-        assert_eq!(e.kind(), villa::Kind::Invalid);
-    })
-    .unwrap();
 }

@@ -42,6 +42,7 @@ fn decls() -> Vec<Decl> {
             sections: Vec::new(),
             home: home.map(s),
             foot,
+            keeps: smidja::Keeps::Nothing("a test"),
         });
     }
     for (kind, title, place) in [
@@ -59,6 +60,7 @@ fn decls() -> Vec<Decl> {
             place: place.map(s),
             selects: None,
             view: None,
+            keeps: smidja::Keeps::Nothing("a test"),
         });
     }
     for k in ["file", "task"] {
@@ -83,6 +85,7 @@ fn decls() -> Vec<Decl> {
             icon: s(name),
             inspector,
             urgent,
+            keeps: smidja::Keeps::Nothing("a test"),
         }));
     }
     v

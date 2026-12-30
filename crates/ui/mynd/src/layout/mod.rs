@@ -97,6 +97,9 @@ pub(crate) struct Layout {
     pub loose: HashSet<BlockId>,
     /// The row that each list must show, asked for before its layout: the next one brings the row into view.
     pub shows: HashMap<BlockId, tafl::Key>,
+    /// By the name of a group in a window: the row, and the part of it, that its list starts with when it is there and
+    /// has rows ([`crate::Documents::start_list`]).
+    pub starts: HashMap<String, f32>,
     pub heights: HashMap<BlockId, Heights>,
     /// Layout passes per block (a test's look at what a change laid out).
     pub runs: HashMap<BlockId, u64>,

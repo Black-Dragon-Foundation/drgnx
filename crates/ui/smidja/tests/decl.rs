@@ -13,6 +13,7 @@ fn declare_is_idempotent_and_bumps_version() {
         place: None,
         selects: None,
         view: None,
+        keeps: Keeps::Nothing("a test"),
     };
     let v1 = wb.declare(d.clone());
     assert!(v1 > v0, "a new declaration bumps the version");
@@ -26,6 +27,7 @@ fn declare_is_idempotent_and_bumps_version() {
         place: None,
         selects: None,
         view: None,
+        keeps: Keeps::Nothing("a test"),
     });
     assert!(v3 > v2, "a changed declaration bumps it");
     assert_eq!(wb.kinds().pages.len(), 1);
@@ -70,6 +72,7 @@ fn places_keep_layout_a_order() {
         sections: Vec::new(),
         home: Some("graph".into()),
         foot: false,
+        keeps: Keeps::Nothing("a test"),
     });
     let w = wb.window_new("m0", WinSize::Px { w: 1920, h: 1080 }, 1.0, false);
     let names: Vec<QueryItem> = wb.query(w, "places").unwrap();

@@ -349,7 +349,7 @@ fn w10(before: &Draft, after: &Draft, step: &Step) -> Result<(), RuleBroken> {
         .collect();
     let mut held: Vec<Ref> = after.tabs.values().map(|t| t.r.clone()).collect();
     for w in &after.windows {
-        held.extend(w.closed_tabs.iter().cloned());
+        held.extend(w.closed_tabs.iter().map(|t| t.r.clone()));
     }
     for (id, t) in &before.tabs {
         if tools.contains(id) || after.tabs.contains_key(id) {

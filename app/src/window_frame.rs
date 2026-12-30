@@ -213,8 +213,10 @@ impl App {
     fn title_of(&self, parts: &Parts, win: WinId) -> String {
         let tab = crate::nav::shown_tab(parts, win).and_then(|t| parts.tabs.get(&t));
         let file = tab.filter(|t| matches!(t.r, Ref::File { .. }) && !t.title.is_empty());
-        match (file, &self.project) {
-            (Some(file), Some(project)) => format!("{}, {}", file.title, project.name()),
+        match (file, self.root_here()) {
+            (Some(file), Some(root)) => {
+                format!("{}, {}", file.title, crate::restore::root_name(root))
+            }
             (Some(file), None) => file.title.clone(),
             (None, _) => self.title(),
         }

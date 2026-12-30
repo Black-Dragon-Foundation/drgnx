@@ -252,7 +252,6 @@ fn the_crate_names_no_page_kind_or_place() {
         include_str!("../src/layout.rs"),
         include_str!("../src/model.rs"),
         include_str!("../src/multi.rs"),
-        include_str!("../src/persist.rs"),
         include_str!("../src/preset.rs"),
         include_str!("../src/query.rs"),
         include_str!("../src/realise.rs"),

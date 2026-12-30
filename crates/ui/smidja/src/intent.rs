@@ -72,6 +72,8 @@ pub struct OpenOpts {
     pub focus: Option<bool>,
     pub debug_stop: bool,
     pub kind: Option<String>,
+    /// The id that the tab had when it was closed: it has it again.
+    pub was: Option<TabId>,
 }
 
 /// `show_context`'s target: the side panel's own navigation. PANEL is a declared panel's name; KEY is what that panel
@@ -95,14 +97,11 @@ pub struct TabFields {
 const PROGRAM_ONLY_MARKS: &str = "a program may only mark; the user did not ask for this";
 
 impl Draft {
-    /// The origin rule's gate; a user intent during a restore drops the restore's pending part (§4.9).
+    /// The origin rule's gate.
     pub(crate) fn gate(&mut self, origin: Origin, intent: Intent) -> Result<Allowed, Refusal> {
         let a = allowed(origin, intent);
         if a == Allowed::Refuse {
             return refuse(PROGRAM_ONLY_MARKS);
-        }
-        if origin == Origin::User {
-            self.discard_pending();
         }
         Ok(a)
     }
@@ -167,7 +166,7 @@ impl Draft {
         if let Ref::Output { .. } = &r
             && o.group.is_none()
         {
-            let t = self.open_in_bottom(wi, r, focus);
+            let t = self.open_in_bottom(wi, r, focus, o.was);
             return Ok((self.bump(), Some(t)));
         }
         let mut g = o.group.unwrap_or(active);
@@ -246,7 +245,7 @@ impl Draft {
                     *at = Some(a2.clone());
                 }
                 let preview = how == How::Preview && self.groups[&g].preview.is_none();
-                let t = self.new_tab(r, preview, o.kind.clone(), None);
+                let t = self.make_tab(o.was, r, preview, o.kind.clone(), None);
                 let group = self.group_mut(g);
                 let at = match group
                     .active
@@ -273,7 +272,7 @@ impl Draft {
     }
 
     /// The bottom panel's Output tab shows `r`'s channel (one Output tab; the channel switches in place).
-    fn open_in_bottom(&mut self, wi: usize, r: Ref, focus: bool) -> TabId {
+    fn open_in_bottom(&mut self, wi: usize, r: Ref, focus: bool, was: Option<TabId>) -> TabId {
         let existing = self.windows[wi]
             .bottom
             .tabs
@@ -289,7 +288,7 @@ impl Draft {
                 t
             }
             None => {
-                let t = self.new_tab(r, false, None, None);
+                let t = self.make_tab(was, r, false, None, None);
                 self.windows[wi].bottom.tabs.push(t);
                 t
             }
@@ -334,16 +333,22 @@ impl Draft {
         {
             return refuse(temp_reason(&tl.tool));
         }
-        let r = self.tabs[&t].r.clone();
+        self.keep_closed(wi, t);
         self.remove_tab(wi, t);
+        self.fix_focus(wi);
+        Ok(self.bump())
+    }
+
+    /// The tab T is about to close: Reopen Closed Tab of window WI finds it.
+    pub(crate) fn keep_closed(&mut self, wi: usize, t: TabId) {
+        let mut tab = self.snap_tab(t);
+        tab.preview = false;
         let cap = self.defaults.closed_cap;
         let closed = &mut self.windows[wi].closed_tabs;
-        closed.push(r);
+        closed.push(tab);
         while closed.len() > cap {
             closed.remove(0);
         }
-        self.fix_focus(wi);
-        Ok(self.bump())
     }
 
     /// Take a tab out of its group or the bottom panel and forget it (no buffer is touched).
@@ -375,17 +380,28 @@ impl Draft {
         }
     }
 
-    /// Reopen the most recently closed tab of this window (the last 20 are kept; a killed buffer is skipped).
+    /// Reopen the most recently closed tab of this window (the last 20 are kept; a killed buffer is skipped). It has its
+    /// old id and title again, so what the caller keeps for the id is of this tab.
     pub fn reopen_closed(&mut self, w: WinId, origin: Origin) -> Result<Version, Refusal> {
         let wi = self.wi(w)?;
         self.gate(origin, Intent::ReopenClosed)?;
-        while let Some(r) = self.windows[wi].closed_tabs.pop() {
-            if let Ref::Buffer { id, .. } = &r
+        while let Some(closed) = self.windows[wi].closed_tabs.pop() {
+            if let Ref::Buffer { id, .. } = &closed.r
                 && self.gone_buffers.contains(id)
             {
                 continue;
             }
-            let (v, _) = self.open(w, r, How::Pin, OpenOpts::default(), Origin::User)?;
+            let o = OpenOpts {
+                kind: Some(closed.kind),
+                was: Some(closed.id),
+                ..OpenOpts::default()
+            };
+            let (v, t) = self.open(w, closed.r, How::Pin, o, Origin::User)?;
+            if t == Some(closed.id)
+                && let Some(tab) = self.tab_mut(closed.id)
+            {
+                tab.title = closed.title;
+            }
             return Ok(v);
         }
         refuse("no closed tab to reopen")

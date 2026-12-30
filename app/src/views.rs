@@ -54,6 +54,19 @@ pub fn head(ui: &mut mynd::Ui, h: Obj<Head>, query: State<String>) {
     );
 }
 
+/// What the Explorer has in place of its rows when the folder of the project does not open: GONE, and HEAD's words.
+pub(crate) fn no_folder(ui: &mut mynd::Ui, gone: &str, head: Obj<Head>) {
+    ui.empty_state(
+        "folder",
+        gone,
+        move |r| head.get(r).gone_words,
+        |ui| {
+            ui.command_button("file.open-folder")
+                .words("Open folder\u{2026}");
+        },
+    );
+}
+
 tafl::model! {
     /// The head of a view: the card's title row and the notes under it.
     pub struct Head {
@@ -72,6 +85,9 @@ tafl::model! {
         pub of: u32,
         /// Why a narrowed list has no row (empty: it has rows, or nothing narrows it).
         pub none: String,
+        /// The folder of the project does not open: a title (empty: it is there) and what comes then.
+        pub gone: String,
+        pub gone_words: String,
     }
 }
 
@@ -124,23 +140,26 @@ impl mynd::Present for Head {
                     ui.label("Listing\u{2026}").style(mynd::Style::Small);
                 },
             );
-            // a new file and the filter need the listing, which needs the hub
+            // a new file and the filter need the listing, which needs the hub and the folder
+            let lists = move |r: &tafl::Rd| {
+                let h = h.get(r);
+                h.away.is_empty() && h.gone.is_empty()
+            };
+            ui.when(lists, move |ui| {
+                ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
+            });
+            ui.when(lists, move |ui| {
+                ui.icon_button(FILTER, "Filter", "explorer.filter");
+            });
             ui.when(
-                move |r| h.get(r).away.is_empty(),
+                move |r| h.get(r).gone.is_empty(),
                 move |ui| {
-                    ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
+                    ui.icon_button(
+                        mynd::Icon("ellipsis"),
+                        "Changed files only",
+                        "explorer.toggle-changed",
+                    );
                 },
-            );
-            ui.when(
-                move |r| h.get(r).away.is_empty(),
-                move |ui| {
-                    ui.icon_button(FILTER, "Filter", "explorer.filter");
-                },
-            );
-            ui.icon_button(
-                mynd::Icon("ellipsis"),
-                "Changed files only",
-                "explorer.toggle-changed",
             );
         });
     }

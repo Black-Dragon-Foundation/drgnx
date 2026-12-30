@@ -27,6 +27,7 @@ use kvardi::Lp;
 use runstav::methods::explorer::{ListAnswer, Mark};
 use runstav::path_text;
 use serde_json::json;
+use skra::places;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
@@ -587,6 +588,13 @@ pub struct Explorer {
     gone: BTreeSet<PathBuf>,
     /// Why the hub is away ([`crate::views::away_text`]); empty when it is not.
     away: String,
+    /// The folder of the project does not open: what the card says in place of the rows, a title and words.
+    folder_gone: Option<(String, String)>,
+    /// By the window: what the Explorer had there when it was left. It waits until each folder that was open is listed, so
+    /// the rows come one time, at their place.
+    back: BTreeMap<u64, places::Explorer>,
+    /// The windows whose selected row came back with it: the file that shows does not take the selection.
+    placed: BTreeSet<u64>,
     /// The rows built since the Explorer was made (a test counts them).
     work: std::cell::Cell<u64>,
 }
@@ -620,6 +628,8 @@ impl Explorer {
                 found: 0,
                 of: 0,
                 none: String::new(),
+                gone: String::new(),
+                gone_words: String::new(),
             })
         });
         let head_now = e.formula(slab, Stage::Formula, move |r| head.get(r));
@@ -638,6 +648,9 @@ impl Explorer {
             unsaved: BTreeSet::new(),
             gone: BTreeSet::new(),
             away: String::new(),
+            folder_gone: None,
+            back: BTreeMap::new(),
+            placed: BTreeSet::new(),
             root: root.clone(),
             open: BTreeSet::from([root.clone()]),
             kept: VecDeque::new(),
@@ -773,8 +786,80 @@ impl Explorer {
     }
 
     /// How many closed folders are kept.
-    pub fn kept(&self) -> usize {
+    pub fn kept_folders(&self) -> usize {
         self.kept.len()
+    }
+
+    /// What window OS keeps of it. In its list the row of CHOSEN is selected, and TOP is the row at the top.
+    pub(crate) fn kept(&self, os: u64, chosen: Option<&Path>, top: f32) -> places::Kept {
+        let Explorer {
+            root,
+            open,
+            changed_only,
+            back,
+            // each is read or asked again
+            kept: _,
+            listed: _,
+            wants: _,
+            asked: _,
+            connection: _,
+            asks: _,
+            unsaved: _,
+            gone: _,
+            away: _,
+            folder_gone: _,
+            // what the user types is not kept, nor what they did to its rows
+            query: _,
+            filtering: _,
+            shut: _,
+            all: _,
+            // made from the rest
+            outbox: _,
+            list: _,
+            shown: _,
+            slab: _,
+            head: _,
+            head_now: _,
+            marked: _,
+            placed: _,
+            holds: _,
+            work: _,
+        } = self;
+        if let Some(waits) = back.get(&os) {
+            return places::Kept::Explorer(waits.clone());
+        }
+        let of = |p: &Path| places::Path::of(p, Some(root));
+        places::Kept::Explorer(places::Explorer {
+            open: open.iter().filter(|d| *d != root).map(|d| of(d)).collect(),
+            chosen: chosen.map(of),
+            scroll: top,
+            changed_only: *changed_only,
+        })
+    }
+
+    /// Window OS had KEPT here when it was left: its open folders are asked for, all at once.
+    pub(crate) fn come_back(&mut self, os: u64, kept: places::Explorer) {
+        self.changed_only |= kept.changed_only;
+        for dir in &kept.open {
+            self.open_folder(dir.full(Some(&self.root)));
+        }
+        self.back.insert(os, kept);
+    }
+
+    /// Whether the folders that were open are still looked for. With no hub nothing tells when they come.
+    fn is_coming(&self) -> bool {
+        let waits = |d| matches!(self.listed.get(d), None | Some(Listed::Loading));
+        !self.back.is_empty() && self.away.is_empty() && self.open.iter().any(waits)
+    }
+
+    /// What came back, one time, when all its folders were listed.
+    fn take_back(&mut self) -> BTreeMap<u64, places::Explorer> {
+        let there = matches!(self.listed.get(&self.root), Some(Listed::Ready { .. }));
+        if there && !self.is_coming() {
+            std::mem::take(&mut self.back)
+        } else {
+            BTreeMap::new()
+        }
     }
 
     /// The `explorer` document, `File`'s presentation and the file commands, in DOCS.
@@ -805,34 +890,42 @@ impl Explorer {
         docs.register("explorer", move |ui, _| {
             ui.column(move |ui| {
                 crate::views::head(ui, head, query);
-                // the rows stand 6 px inside the card (the look's `.tree`), so a selection touches no edge
-                ui.column(move |ui| {
-                    ui.when(
-                        move |r| !head.get(r).none.is_empty(),
-                        move |ui| {
-                            ui.tree_row(move |ui| {
-                                ui.tree_lead(|_| 0, |_| 0);
-                                ui.icon(|_| mynd::Icon("info")).colour(mot::Token::Subtle);
-                                ui.text(move |r| head.get(r).none)
-                                    .style(mynd::Style::Muted)
-                                    .cut();
-                            });
-                        },
-                    );
-                    ui.list(rows, |ui, f| {
-                        ui.show(f);
-                    })
-                    .group("explorer")
-                    .height(mynd::Size::Fill(1.0));
-                })
-                // the list takes the room the card has left: it scrolls in it
-                .height(mynd::Size::Fill(1.0))
-                .pad(mynd::Pad {
-                    left: mynd::kit::size::TREE_PAD,
-                    top: 2.0,
-                    right: mynd::kit::size::TREE_PAD,
-                    bottom: mynd::kit::size::S2,
-                });
+                ui.switch(
+                    move |r| head.get(r).gone,
+                    move |ui, gone| {
+                        if !gone.is_empty() {
+                            return crate::views::no_folder(ui, gone, head);
+                        }
+                        // the rows stand 6 px inside the card (the look's `.tree`), so a selection touches no edge
+                        ui.column(move |ui| {
+                            ui.when(
+                                move |r| !head.get(r).none.is_empty(),
+                                move |ui| {
+                                    ui.tree_row(move |ui| {
+                                        ui.tree_lead(|_| 0, |_| 0);
+                                        ui.icon(|_| mynd::Icon("info")).colour(mot::Token::Subtle);
+                                        ui.text(move |r| head.get(r).none)
+                                            .style(mynd::Style::Muted)
+                                            .cut();
+                                    });
+                                },
+                            );
+                            ui.list(rows, |ui, f| {
+                                ui.show(f);
+                            })
+                            .group("explorer")
+                            .height(mynd::Size::Fill(1.0));
+                        })
+                        // the list takes the room the card has left: it scrolls in it
+                        .height(mynd::Size::Fill(1.0))
+                        .pad(mynd::Pad {
+                            left: mynd::kit::size::TREE_PAD,
+                            top: 2.0,
+                            right: mynd::kit::size::TREE_PAD,
+                            bottom: mynd::kit::size::S2,
+                        });
+                    },
+                );
             })
             .height(mynd::Size::Fill(1.0));
             Ok(())
@@ -1064,7 +1157,11 @@ impl Explorer {
     pub fn plan(&self, e: &Engine) -> Vec<File> {
         let mut out = Vec::new();
         let q = self.query(e);
-        self.walk(&q, &self.root, 0, &mut out);
+        if self.is_coming() {
+            self.bars(&self.root, 0, &mut out);
+        } else {
+            self.walk(&q, &self.root, 0, &mut out);
+        }
         // the hub is away: what each row says of git may be out of date
         if !self.away.is_empty() {
             out.iter_mut().for_each(|row| row.stale = true);
@@ -1096,6 +1193,25 @@ impl Explorer {
             && (!self.changed_only || (!it.git.is_empty() && it.git != "ignored"))
     }
 
+    /// Bars where the rows of DIR will be: three for the project's first listing, one for a folder.
+    fn bars(&self, dir: &Path, depth: u32, out: &mut Vec<File>) {
+        let widths: &[u32] = if dir == self.root {
+            &[92, 120, 74]
+        } else {
+            &[92]
+        };
+        for (i, w) in widths.iter().enumerate() {
+            let mut bar = File::row(
+                "skeleton",
+                &dir.join(format!("#bar{i}")),
+                "Loading".to_owned(),
+                depth,
+            );
+            bar.bar = *w;
+            out.push(bar);
+        }
+    }
+
     fn walk(&self, q: &str, dir: &Path, depth: u32, out: &mut Vec<File>) {
         let note = |text: String| {
             let mut n = File::row("note", &dir.join("#note"), text, depth);
@@ -1103,24 +1219,7 @@ impl Explorer {
             n
         };
         match self.listed.get(dir) {
-            None | Some(Listed::Loading) => {
-                // bars where the rows will be: three for the project's first listing, one for a folder
-                let widths: &[u32] = if dir == self.root {
-                    &[92, 120, 74]
-                } else {
-                    &[92]
-                };
-                for (i, w) in widths.iter().enumerate() {
-                    let mut bar = File::row(
-                        "skeleton",
-                        &dir.join(format!("#bar{i}")),
-                        "Loading".to_owned(),
-                        depth,
-                    );
-                    bar.bar = *w;
-                    out.push(bar);
-                }
-            }
+            None | Some(Listed::Loading) => self.bars(dir, depth, out),
             Some(Listed::Failed(why)) => {
                 let mut why = why.clone();
                 if let Some(c) = why.get_mut(0..1) {
@@ -1262,6 +1361,19 @@ impl Explorer {
         self.sync(e)
     }
 
+    /// The folder of the project does not open, for what WORDS say; none: it is there. Whether the head changed.
+    pub(crate) fn set_folder_gone(
+        &mut self,
+        e: &mut Engine,
+        words: Option<(String, String)>,
+    ) -> bool {
+        if self.folder_gone == words {
+            return false;
+        }
+        self.folder_gone = words;
+        self.sync(e)
+    }
+
     /// The names of the rows that are crossed out, in their order.
     pub(crate) fn gone_rows(&self, e: &mut Engine) -> Vec<String> {
         let rows = e.pull(self.shown).into_iter();
@@ -1322,15 +1434,20 @@ impl Explorer {
     /// What the head holds now, with ROWS as the list's rows ([`Explorer::plan`]).
     fn head_of(&self, e: &Engine, rows: &[File]) -> Head {
         let (found, of) = self.counts(e);
+        let (gone, gone_words) = self.folder_gone.clone().unwrap_or_default();
         Head {
             title: crate::workbench::LEFT_TITLE.to_owned(),
-            listing: matches!(self.listed.get(&self.root), None | Some(Listed::Loading)),
+            listing: gone.is_empty()
+                && (self.is_coming()
+                    || matches!(self.listed.get(&self.root), None | Some(Listed::Loading))),
             away: self.away.clone(),
             changed_on: self.changed_only,
             filtering: self.filtering || !self.query(e).is_empty(),
             found,
             of,
             none: self.none_line(e, rows),
+            gone,
+            gone_words,
         }
     }
 
@@ -1463,6 +1580,9 @@ impl App {
         self._explorer_watch = None;
         // what quick open was told is of the project that was
         self.quick.forget();
+        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let again = self.explorer.as_ref().map(Explorer::root) == root.as_deref();
+        let back = self.explorers_back(again);
         if let Some(mut old) = self.explorer.take() {
             if let Some(link) = self.link.as_ref() {
                 let wants = old.unwatch_all();
@@ -1470,10 +1590,14 @@ impl App {
             }
             old.close(&mut self.engine);
         }
-        let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
+        let Some(root) = root else {
             return;
         };
-        self.explorer = Some(Explorer::new(&mut self.engine, root));
+        let mut new = Explorer::new(&mut self.engine, root);
+        for (os, kept) in back {
+            new.come_back(os, kept);
+        }
+        self.explorer = Some(new);
         if let (Some(x), Some(link)) = (self.explorer.as_mut(), self.link.as_ref()) {
             x.connection = link.connection_of_a_call();
         }
@@ -1576,6 +1700,9 @@ impl App {
         let mut holds = std::collections::BTreeSet::new();
         for (os, path) in shown {
             let docs = self.docs.documents();
+            if x.placed.remove(&os) {
+                x.marked.insert(os, path.clone());
+            }
             if let Some(key) = x.key_of(&mut self.engine, &path) {
                 if x.marked.get(&os) != Some(&path) {
                     // the selection is the group's, so it holds also before the list is drawn
@@ -1621,10 +1748,42 @@ impl App {
             }
         }
         let changed = x.sync(&mut self.engine);
-        if changed {
+        let came = x.take_back();
+        for (os, kept) in &came {
+            let chosen = kept.chosen.as_ref().map(|p| p.full(Some(&x.root)));
+            let key = chosen.map(|p| x.key_of(&mut self.engine, &p));
+            let docs = self.docs.documents();
+            docs.start_list(*os, "explorer", kept.scroll);
+            // a row that is gone leaves its place to that of the file that shows
+            if let Some(Some(key)) = key {
+                docs.select_in_group(*os, "explorer", key);
+            }
+            if !matches!(key, Some(None)) {
+                x.placed.insert(*os);
+            }
+        }
+        if changed || !came.is_empty() {
             self.mark_open_row();
+            if let Some(x) = self.explorer.as_mut() {
+                x.placed.clear();
+            }
         }
         changed
+    }
+
+    /// What window OS keeps of its Explorer; nothing with no project.
+    pub(crate) fn explorer_kept(&mut self, os: u64) -> places::Kept {
+        let docs = self.docs.docs();
+        let key = docs.group_selection(os, "explorer");
+        let top = docs.list_top(&mut self.engine, os, "explorer");
+        let Some(x) = self.explorer.as_ref() else {
+            return places::Kept::Nothing;
+        };
+        let rows = self.engine.pull(x.shown);
+        let chosen = rows.iter().find(|(o, _)| Some(o.key()) == key);
+        let chosen = chosen.filter(|(_, f)| is_entry(&f.kind));
+        let chosen = chosen.map(|(_, f)| path_of(&f.path));
+        x.kept(os, chosen.as_deref(), top.unwrap_or(0.0))
     }
 
     /// Run the file command ID on ARGS (a row, or two for a drop), as the user: a folder opens or closes here, and what

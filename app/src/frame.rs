@@ -13,6 +13,7 @@ use crate::keys::{Composing, Input};
 use crate::link::{Link, Msg};
 use crate::models;
 use crate::project::{Open, Project, Recent, Wanted};
+use crate::restore::Comes;
 use crate::settings::{self, Applied, Settings};
 use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
@@ -21,8 +22,8 @@ use glitnir::layer::{Frame, LayerCommit, LayerKind};
 use kvardi::{Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
-    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_MAXIMIZED,
-    NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
+    NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
+    NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_SUSPENDED, Record, ShellEvent,
 };
 
 /// The evdev code of the primary button.
@@ -82,6 +83,8 @@ pub enum Flight {
 pub struct Win {
     /// Its size in logical pixels.
     pub size: (i32, i32),
+    /// Its size when it was not maximised or full screen last.
+    pub(crate) plain: (i32, i32),
     /// The configure the next frame acks.
     pub ack: Option<u32>,
     /// The configure that the frame drawn last answers, until its picture is presented ([`App::take_ack`]).
@@ -293,6 +296,10 @@ pub struct App {
     pub(crate) past: crate::history::view::Pasts,
     /// The Agents panel of each window, and the hub's agents that they all show (`app::agents`).
     pub(crate) team: crate::agents::Team,
+    /// What other starts of the editor asked of this one (`app::single`).
+    pub(crate) calls: crate::single::Calls,
+    /// How the editor opens as it was left (`app::restore`).
+    pub(crate) restore: crate::restore::Restore,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -321,6 +328,8 @@ pub enum WindowAct {
     },
     /// The clipboard has nothing, if it has what this editor put there.
     Uncopy,
+    /// The window comes to the front, with the token that the desktop gave another program for it.
+    Activate(Option<String>),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -586,6 +595,8 @@ impl App {
             forgets: Default::default(),
             past: Default::default(),
             team: Default::default(),
+            calls: Default::default(),
+            restore: Default::default(),
         };
         app.check_recent();
         Ok(app)
@@ -647,9 +658,8 @@ impl App {
 
     /// The title that a new window gets: the open project's name. [`App::sync_titles`] keeps it from then on.
     pub fn title(&self) -> String {
-        self.project
-            .as_ref()
-            .map_or_else(|| UNTITLED.into(), Project::name)
+        self.root_here()
+            .map_or_else(|| UNTITLED.into(), crate::restore::root_name)
     }
 
     /// Ask to open PATH, a folder or a file (a file opens its project), for window WINDOW. It reads no file: the file
@@ -668,30 +678,43 @@ impl App {
         Ok(self.opened(project))
     }
 
-    /// PROJECT is the open one: its root is the newest recent project, and every window shows it.
+    /// PROJECT is the open one: its root is the newest recent project, and every window shows it, as it was there last.
     pub(crate) fn opened(&mut self, project: Project) -> Changed {
-        // the list's file is read and written on the work pool: a failure is one notice
-        // the page follows the file: each write tells what the file holds, in the writes' order
-        let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
-        let post = self.post.clone();
-        self.io.run("app:recent", move |b| {
-            if let Some(roots) = recent.remember_canonical(b, &root)? {
-                post.send(Msg::Recent(roots));
-            }
-            Ok(())
-        });
+        self.opened_as(project, Comes::Asked)
+    }
+
+    /// [`App::opened`] for a project that COMES so. One whose folder is not there is no newest recent project.
+    pub(crate) fn opened_as(&mut self, project: Project, comes: Comes) -> Changed {
+        let there = comes != Comes::Gone;
+        // what the windows show for the project before goes away with it
+        let inside = self.change_places(project.root(), comes);
+        if there {
+            // the list's file is read and written on the work pool: a failure is one notice
+            // the page follows the file: each write tells what the file holds, in the writes' order
+            let (recent, root) = (self.recent.clone(), project.root().to_path_buf());
+            let post = self.post.clone();
+            self.io.run("app:recent", move |b| {
+                if let Some(roots) = recent.remember_canonical(b, &root)? {
+                    post.send(Msg::Recent(roots));
+                }
+                Ok(())
+            });
+            // the start page lists the root first (the file's own rule, [`crate::start::after`])
+            self.welcome
+                .remember(project.root(), crate::project::MAX_RECENT);
+        }
         self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
         self.held.clear(&mut self.engine);
         self._index = match &self.link {
-            Some(link) => Index::open(link, project.root().to_string_lossy().into_owned()),
-            None => Index::none(),
+            Some(link) if there => Index::open(link, project.root().to_string_lossy().into_owned()),
+            _ => Index::none(),
         };
-        // the start page lists the root first (the file's own rule, [`crate::start::after`])
-        self.welcome
-            .remember(project.root(), crate::project::MAX_RECENT);
         self.check_recent();
         self.project = Some(project);
+        for (os, inside) in &inside {
+            self.fill_window(*os, inside);
+        }
         self.scan_unsaved();
         self.open_explorer();
         self.open_agents();
@@ -699,8 +722,10 @@ impl App {
         self.all_dirty()
     }
 
-    /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]).
+    /// Take ROOT out of the recent list, off this thread; the page follows when the file is written ([`Msg::Forgot`]). Its
+    /// remembered places go too.
     fn forget_recent(&mut self, root: std::path::PathBuf) -> Changed {
+        self.forget_places_of(&root);
         let (recent, post) = (self.recent.clone(), self.post.clone());
         self.io.run("app:forget-recent", move |b| {
             let done = Arc::new(recent.forget(b, &root));
@@ -888,7 +913,7 @@ impl App {
                 // the settings' own watch says what changed, and `App::due` looks at the notices; the setting of the
                 // packs is read from the hub, which reads the project's files too
                 Msg::Settings => self.read_packs(),
-                Msg::Notice => {}
+                Msg::Notice | Msg::Called => {}
                 Msg::Saved => {
                     self.save_ended();
                     shown = true;
@@ -902,8 +927,16 @@ impl App {
                 Msg::Offered(number) => self.offer_came(*number),
                 Msg::Closed(path) => self.journals_left([path.clone()]),
                 Msg::Probed(doc, probe) => self.docs.documents().probed(*doc, *probe),
-                Msg::Pasted(number) => shown |= self.text_came(b, *number) != Changed::Nothing,
-                Msg::Matched(number) => shown |= self.matches_came(*number) != Changed::Nothing,
+                Msg::Pasted(number) => {
+                    shown |= self.text_came(b, *number) != Changed::Nothing;
+                    self.mark_places(false);
+                }
+                Msg::Matched(number) => {
+                    shown |= self.matches_came(*number) != Changed::Nothing;
+                    self.mark_places(false);
+                }
+                Msg::Proved(of) => self.proved(*of),
+                Msg::Folder(os, root) => self.root_moved(*os, root),
                 Msg::Pieces => self.pieces.answers(),
                 Msg::Clipboard => shown |= self.take_clip_finds(),
                 Msg::LookEnded(look) => {
@@ -1137,6 +1170,7 @@ impl App {
             id,
             Win {
                 size,
+                plain: size,
                 ack: None,
                 drawn_ack: None,
                 suspended: false,
@@ -1177,6 +1211,8 @@ impl App {
     /// Window ID is closed: its documents go too. [`Changed::Quit`] when it was the last one. Nothing asks the user: text
     /// that is not saved is kept, and another window says so.
     pub fn window_closed(&mut self, id: u64) -> Changed {
+        // before its tabs go
+        self.place_closes(id);
         let unsaved = self.unsaved_only_in(id);
         if self.pick_window() == Some(id) {
             self.end_pick();
@@ -1216,6 +1252,7 @@ impl App {
     /// Take one event. No I/O, no waits.
     pub fn step(&mut self, ev: Record) -> villa::Result<Changed> {
         if matches!(ev.event, ShellEvent::Disconnected) {
+            self.places_end(skra::places::Ended::Desktop);
             return Ok(Changed::Quit);
         }
         // the keys that wait for a paste go in first: the turn closes the window after them
@@ -1262,6 +1299,12 @@ impl App {
                         resized = Some((c.w, c.h));
                     }
                     w.size = (c.w, c.h);
+                    if c.states & (NHSHELL_STATE_MAXIMIZED | NHSHELL_STATE_FULLSCREEN) == 0 {
+                        w.plain = w.size;
+                    }
+                }
+                if crate::restore::configure_marks(w.states, c.states, resized.is_some()) {
+                    self.restore.mark(true);
                 }
                 // a configure is acked by the frame drawn for it
                 w.ack = Some(c.serial);
@@ -1306,6 +1349,9 @@ impl App {
                         _ => scaled,
                     });
                 }
+                if p.state == NHSHELL_BUTTON_RELEASED {
+                    self.mark_places(false);
+                }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
                     let got = match self.pointer_release(ev.window, at) {
@@ -1338,6 +1384,10 @@ impl App {
             // pointer (a list scrolls), so the hover surface goes until the pointer moves again
             ShellEvent::Key(k) => {
                 w.dirty |= self.docs.documents().hover(ev.window, None);
+                // a key that is held writes where it began and where it ended
+                if k.repeat == 0 {
+                    self.restore.mark(false);
+                }
                 // a held Enter activates nothing: each press of a row or a button is a press of the key
                 if let Some(key) = lykill::KeyEvent::from_skel(&k)
                     && !(k.repeat != 0 && key.key == lykill::KeyCode::Named(lykill::Named::Enter))
@@ -1380,6 +1430,10 @@ impl App {
                 return Ok(scaled);
             }
             ShellEvent::Scroll(s) => {
+                // of a touchpad only the end of the movement counts
+                if s.v120y != 0 || s.stop != 0 {
+                    self.mark_places(false);
+                }
                 let got = self.scroll(ev.window, &s);
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
@@ -1400,6 +1454,7 @@ impl App {
                     w.recent_seen.clone_from(&w.recent_drawn);
                     w.ask_seen.clone_from(&w.ask_drawn);
                     self.docs.documents().shown(ev.window);
+                    self.restore.shown(ev.window, shown);
                     let due = self.say_waits(ev.window, shown) || dirty;
                     // a drag beyond a view's edge goes one step for each frame callback
                     self.drag_tick(ev.window).redraws() || due

@@ -60,6 +60,7 @@ a module from naming another store's file, so a writer module has no connection 
 | `no-content-length-framing` | a string that is a message's header block ending in `Content-Length: …\r\n\r\n` (also in `format!` and `write!`) outside `crates/hub/vor/`: the framing is `vor::frame` (an HTTP head is not one) |
 | `state-owner` | a type a `[[state_type]]` row declares that is not a struct at the top of its `file`, a child module of that file (its tests aside), a `pub` field, a public method that changes it (`&mut self`, or `self` that gives `Self`) and is not one of its `writers`, a trait method of it that changes it, or a writer that is no function of the file. Always enforced: the row is the declaration |
 | `act-then-record` | a call of a function that the row's `only_from` names, in its file, outside its one caller (`set_control` only in `acted`) |
+| `kept-names-each-field` | a `..` in a pattern of a method `kept` that gives a `Kept`, or such a method that does not take `self` apart with the name of each field: a new field of a view must say whether it comes back after a start ([restore.md](../restore.md)). Always enforced, in every crate |
 | `no-blocking-on-plane` | in a file of `[control_plane] entries`, a call of one of its `apis` outside a closure given to one of its `classes` (docs/develop/standards/concurrency.md, "The control plane"). Always enforced |
 
 **State types** (prevention A and C, 2026-12-21). An entity's state type with a lifecycle gets a `[[state_type]]` row in

@@ -9,6 +9,7 @@
 //! - `checkpoint` and `open`: a checkpoint every 128 events of a document, so an open replays at most 127.
 //! - [`history`]: the older changes of files, in packs, for undo through saves and restarts.
 //! - [`pieces`]: what was copied, cut and killed, with a log of its own (`docs/develop/clipboard.md`).
+//! - [`places`]: the windows, the tabs and the places in them, for the next start (`docs/develop/restore.md`).
 //!
 //! Depends on no SQLite and no hub crate, so the UI side may use it. Docs: `docs/develop/streams.md`.
 
@@ -20,6 +21,7 @@ mod journal;
 mod kept;
 mod open;
 pub mod pieces;
+pub mod places;
 mod segment;
 mod step;
 mod syncer;

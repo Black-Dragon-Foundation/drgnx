@@ -23,6 +23,8 @@ pub struct Args {
     pub announce_window: bool,
     /// `--detach-output`, which `drgnx` adds when it does not wait: after that line, stdout and stderr go to `/dev/null`.
     pub detach_output: bool,
+    /// `--wait`: when an editor runs already, this process ends when the tab of its file closes there.
+    pub wait: bool,
 }
 
 impl Args {
@@ -51,6 +53,8 @@ impl Args {
                 out.announce_window = true;
             } else if a == runstav::editor::DETACH_FLAG {
                 out.detach_output = true;
+            } else if a == runstav::editor::WAIT_FLAG {
+                out.wait = true;
             } else if a.to_str().is_some_and(|s| s.starts_with("--")) {
                 return Err(villa::Error::invalid(format!(
                     "{} is not an option drgnx knows.",

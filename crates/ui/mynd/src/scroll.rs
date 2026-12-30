@@ -51,6 +51,12 @@ impl Documents {
         self.inp.selection.insert(group_name(group, window), k);
     }
 
+    /// The key that is selected in the lists of group GROUP of window WINDOW, whether a list is there or not.
+    pub fn group_selection(&self, window: u64, group: &str) -> Option<Key> {
+        let name = group_name(group, window);
+        self.inp.selection.get(&name).copied()
+    }
+
     /// The lists of group GROUP of window WINDOW have no selection.
     pub fn clear_group(&mut self, window: u64, group: &str) {
         self.inp.selection.remove(&group_name(group, window));
@@ -112,6 +118,83 @@ impl Documents {
         list.pull(e);
         if let Some(i) = self.selection(e, b).and_then(|k| list.index_now(e, k)) {
             self.reveal(e, b, i);
+        }
+    }
+
+    /// The row, and the part of it, that is at the top of the list of group GROUP in window WINDOW. A list that is not there
+    /// has the one that it is to start with; none: nobody scrolled it.
+    pub fn list_top(&self, e: &mut Engine, window: u64, group: &str) -> Option<f32> {
+        if let Some(row) = self.lay.starts.get(&group_name(group, window)) {
+            return Some(*row);
+        }
+        let b = self.list_in_window(window, group)?;
+        let a = self.lay.anchors.get(&b)?;
+        let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+            return None;
+        };
+        list.pull(e);
+        let row = list.index_now(e, a.key)? as f32;
+        let high = self.lay.heights.get(&b).map_or(0.0, |h| h.get(a.key).0);
+        Some(if high > 0.0 {
+            (row - a.offset.0 / high).max(0.0)
+        } else {
+            row
+        })
+    }
+
+    /// The list of group GROUP in window WINDOW has ROW, a row and the part of it, at its top. A list that is not there, or
+    /// has no rows, starts so when it has them.
+    pub fn start_list(&mut self, window: u64, group: &str, row: f32) {
+        if row.is_finite() && row >= 0.0 {
+            self.lay.starts.insert(group_name(group, window), row);
+        }
+    }
+
+    /// The lists of window WINDOW that wait for their rows start where they were asked to ([`Documents::start_list`]).
+    pub(crate) fn start_lists(&mut self, e: &mut Engine, window: u64) {
+        if self.lay.starts.is_empty() {
+            return;
+        }
+        let of_window = format!("\0{window}");
+        let names: Vec<(String, f32)> = self
+            .lay
+            .starts
+            .iter()
+            .filter(|(name, _)| name.ends_with(&of_window))
+            .map(|(name, row)| (name.clone(), *row))
+            .collect();
+        for (name, row) in names {
+            let group = name
+                .strip_prefix("group ")
+                .and_then(|n| n.strip_suffix(&of_window))
+                .unwrap_or_default();
+            let Some(b) = self.list_in_window(window, group) else {
+                continue;
+            };
+            let Some(Kind::Each { list, .. }) = self.tree.get(b).map(|n| &n.kind) else {
+                continue;
+            };
+            let list = *list;
+            list.pull(e);
+            let Some(last) = list.len_now(e).checked_sub(1) else {
+                continue;
+            };
+            let at = (row as usize).min(last);
+            let part = if at as f32 <= row {
+                row - at as f32
+            } else {
+                0.0
+            };
+            let line = self
+                .lay
+                .heights
+                .get(&b)
+                .map_or(crate::kit::size::TREE_ROW, |h| h.estimate().0);
+            if let Some(key) = list.key_now(e, at) {
+                let offset = Lp(-part.min(1.0) * line);
+                self.scroll_to(b, Anchor { key, offset });
+            }
+            self.lay.starts.remove(&name);
         }
     }
 

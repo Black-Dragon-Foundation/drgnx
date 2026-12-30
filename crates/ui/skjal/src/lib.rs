@@ -20,7 +20,6 @@ pub mod head;
 pub mod history;
 mod port;
 mod projection;
-pub mod restore;
 mod scope;
 mod seq;
 mod state;
@@ -31,7 +30,7 @@ mod view;
 pub use context::{ViewKind, context_of};
 pub use cursors::{CURSORS_MOST, Cursors, Sel, join, walked};
 pub use document::{
-    AfterSave, CameLines, Docs, Document, FileText, Found, Given, Giving, How, JournalPlan,
+    AfterSave, Begins, CameLines, Docs, Document, FileText, Found, Given, Giving, How, JournalPlan,
     JournalSync, KEEP_MINE, Keeping, Kept, LANGUAGE_KEY, LanguageId, Merge, Merged, NewStep,
     OnDisk, SaveFailed, SaveJob, SaveReceipt, Slot, Staged, StagedDisk, Took, Undone, Unread,
     WhyUnread, edit_in, forget_saved, give_back_in, hand_over_closed, hand_over_in, keep_in,

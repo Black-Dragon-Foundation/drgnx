@@ -223,7 +223,12 @@ pub struct Highlighter {
     work: Cell<u64>,
     off: Option<HighlightOff>,
     wake: Option<Wake>,
+    guard: Option<Guard>,
 }
+
+/// What its owner wants to have dropped when the first parse of a text ended, or was refused: a parse that ends the process
+/// never drops it.
+pub type Guard = Box<dyn std::any::Any + Send>;
 
 impl Highlighter {
     /// Starts the first parse of BUF as LANGUAGE on POOL, at once and without waiting for it. A file above LIMIT bytes
@@ -247,6 +252,20 @@ impl Highlighter {
         limit: u64,
         wake: Option<Wake>,
     ) -> Highlighter {
+        Highlighter::start_guarded(buf, language, grammars, pool, limit, wake, None)
+    }
+
+    /// [`Highlighter::start_waking`]: the job of the first parse has GUARD, and drops it when it ends. With no parse it is
+    /// dropped here.
+    pub fn start_guarded(
+        buf: &Buffer,
+        language: &str,
+        grammars: &Grammars,
+        pool: &saman::Handle,
+        limit: u64,
+        wake: Option<Wake>,
+        guard: Option<Guard>,
+    ) -> Highlighter {
         let mut h = Highlighter {
             language: language.to_string(),
             grammar: None,
@@ -264,6 +283,7 @@ impl Highlighter {
             work: Cell::new(0),
             off: None,
             wake,
+            guard: None,
         };
         let Ok(grammar) = grammars.get(grammar_of(language)) else {
             h.off = Some(HighlightOff::NoGrammar {
@@ -283,7 +303,10 @@ impl Highlighter {
             let grammar = grammars.get(name).ok()?;
             Some(Inline { grammar, source })
         });
+        h.guard = guard;
         h.sync(buf);
+        // a text that is too large has no parse
+        h.guard = None;
         h
     }
 
@@ -420,10 +443,12 @@ impl Highlighter {
         let wake = self.wake.clone();
         let stop = saman::Cancel::new();
         let stopped = stop.clone();
+        let guard = self.guard.take();
         let task = self.pool.spawn("highlight:parse", async move {
             // the parse runs on the pool's own worker, in one poll: the parser asks STOPPED between its steps
             let text = (rope, version);
             let result = parse_job(&grammar, inline, compiled, source, old, text, &stopped);
+            drop(guard);
             saman::delivered(tx.send(result), "the highlight parse");
             if let Some(wake) = wake {
                 wake();
