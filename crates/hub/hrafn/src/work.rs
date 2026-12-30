@@ -461,7 +461,7 @@ mod tests {
                 path: (*p).into(),
                 blob: (*p).into(),
                 class: Class::Docs,
-                lang: Lang::Text,
+                lang: Lang::TEXT,
                 generated: false,
                 embed: true,
                 size: 1,

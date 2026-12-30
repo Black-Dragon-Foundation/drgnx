@@ -28,6 +28,7 @@ standard = true
 lang = "go"
 chunks = "queries/chunks.scm"
 docs = { line = "//" }
+sigil = "µ"
 
 [inline]
 functions = ["function_declaration", "method_declaration", "func_literal"]

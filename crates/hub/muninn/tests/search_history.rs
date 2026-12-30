@@ -1374,7 +1374,7 @@ async fn one_file_store(b: &saman::Blocking, state: &Path, caches: &Caches) -> h
         path: "x.el".into(),
         blob: "blob-x".into(),
         class: hrafn::Class::Code,
-        lang: hrafn::Lang::Elisp,
+        lang: hrafn::Lang::parse("elisp"),
         generated: false,
         embed: true,
         size: 1,

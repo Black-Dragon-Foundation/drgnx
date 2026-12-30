@@ -4,6 +4,7 @@ summary = "Emacs Lisp language support"
 
 [files]
 extensions = ["el"]
+shebangs = ["^emacs"]
 
 [[grammars]]
 name = "elisp"
@@ -17,3 +18,5 @@ required = true
 lang = "elisp"
 chunks = "queries/chunks.scm"
 docs = { members = ["docstring"], top = ["docstring"] }
+tests = ["-test.el"]
+helpers = ["lisp-forms"]

@@ -50,7 +50,7 @@ impl P {
 #[test]
 fn rust_impl_and_fns_are_units() {
     saman::entry(|b| {
-        let (cs, syms) = run(b, Lang::Rust, RUST, BUDGET);
+        let (cs, syms) = run(b, Lang::RUST, RUST, BUDGET);
         covers(&cs, RUST);
         let add = sym(&syms, "add", "function");
         assert_eq!(add.doc1.as_deref(), Some("Adds two numbers."));
@@ -60,7 +60,7 @@ fn rust_impl_and_fns_are_units() {
         assert_eq!(new.doc1.as_deref(), Some("Makes one."));
         assert!(RUST[new.start as usize..].starts_with("fn new"));
         // a small budget makes the functions units of their own, and the impl splits between its methods
-        let (cs, syms) = run(b, Lang::Rust, RUST, 40);
+        let (cs, syms) = run(b, Lang::RUST, RUST, 40);
         covers(&cs, RUST);
         assert_ne!(
             sym(&syms, "new", "method").chunk,
@@ -81,7 +81,7 @@ fn rust_impl_and_fns_are_units() {
 fn c_function_is_unit() {
     saman::entry(|b| {
     let text = "int add(int a, int b)\n{\n    return a + b;\n}\n\nstruct pt { int x; int y; };\n\n#define TWICE(x) ((x) * 2)\n";
-    let (cs, syms) = run(b, Lang::C, text, 30);
+    let (cs, syms) = run(b, Lang::parse("c"), text, 30);
     covers(&cs, text);
     let add = sym(&syms, "add", "function");
     sym(&syms, "pt", "struct");
@@ -96,7 +96,7 @@ fn c_function_is_unit() {
 fn shell_function_is_unit() {
     saman::entry(|b| {
         let text = "#!/usr/bin/env bash\n# Say hi.\nhello() {\n  echo hi\n}\n\nhello\n";
-        let (cs, syms) = run(b, Lang::Shell, text, BUDGET);
+        let (cs, syms) = run(b, Lang::parse("shell"), text, BUDGET);
         covers(&cs, text);
         let hello = sym(&syms, "hello", "function");
         assert_eq!(hello.doc1.as_deref(), Some("Say hi."));
@@ -108,7 +108,7 @@ fn shell_function_is_unit() {
 fn org_header_is_outline_path() {
     saman::entry(|b| {
         let text = "* A\n** B\nbody text\n* C\nmore text\n";
-        let (cs, syms) = run(b, Lang::Org, text, BUDGET);
+        let (cs, syms) = run(b, Lang::ORG, text, BUDGET);
         covers(&cs, text);
         assert!(syms.is_empty());
         assert_eq!(cs.len(), 2);
@@ -124,7 +124,7 @@ fn org_header_is_outline_path() {
 fn org_logbook_not_embedded() {
     saman::entry(|b| {
     let text = "* TODO t\n:PROPERTIES:\n:ID: abc\n:END:\n:LOGBOOK:\n- State \"DONE\" from \"TODO\"\n:END:\ntext here\n";
-    let (cs, _) = run(b, Lang::Org, text, BUDGET);
+    let (cs, _) = run(b, Lang::ORG, text, BUDGET);
     assert_eq!(cs.len(), 1);
     assert!(cs[0].embed_text.contains("text here"));
     assert!(!cs[0].embed_text.contains(":ID:"));
@@ -140,7 +140,7 @@ fn md_table_split_repeats_header() {
         for i in 0..30 {
             text.push_str(&format!("| row{i} | {i} |\n"));
         }
-        let (cs, _) = run(b, Lang::Markdown, &text, 120);
+        let (cs, _) = run(b, Lang::MARKDOWN, &text, 120);
         covers(&cs, &text);
         assert!(cs.len() > 2);
         for c in &cs {
@@ -170,7 +170,7 @@ fn md_table_split_repeats_header() {
 fn src_block_kept_whole() {
     saman::entry(|b| {
     let text = "* H\n\nfirst paragraph here\nwith two lines\n\n#+begin_src elisp\n(defun a () 1)\n(defun b () 2)\n#+end_src\n\nlast paragraph here\nwith two lines too\n";
-    let (cs, _) = run(b, Lang::Org, text, 70);
+    let (cs, _) = run(b, Lang::ORG, text, 70);
     covers(&cs, text);
     assert!(cs.len() > 1);
     let holder: Vec<&Chunk> = cs
@@ -192,7 +192,7 @@ fn text_windows_cover_file() {
         }
         text.push_str(&"x".repeat(450));
         text.push('\n');
-        let (cs, syms) = run(b, Lang::Text, &text, 100);
+        let (cs, syms) = run(b, Lang::TEXT, &text, 100);
         covers(&cs, &text);
         assert!(syms.is_empty());
         assert!(cs.len() > 10);
@@ -215,7 +215,7 @@ fn a_chunk_starts_on_its_first_line_of_text() {
     let consts = "pub const CARD_CHOICES: [&str; 3] = [\"once\", \"session\", \"refuse\"];\n\n/// The longest value and name taken.\nconst MAX_VALUE: usize = 16_384;\nconst MAX_NAME: usize = 256;\n/// The most names one `settings_get` asks for.\nconst MAX_NAMES: usize = 64;\n\n/// This file's tools.\npub fn tools() {}\n";
     for text in [derive, consts] {
         let lines: Vec<&str> = text.lines().collect();
-        let (cs, _) = run(b, Lang::Rust, text, 60);
+        let (cs, _) = run(b, Lang::RUST, text, 60);
         assert!(cs.len() > 2, "{} chunks", cs.len());
         for c in &cs {
             let first = c.fts.body.lines().find(|l| !l.trim().is_empty()).unwrap();

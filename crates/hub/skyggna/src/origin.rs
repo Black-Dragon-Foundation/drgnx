@@ -265,7 +265,7 @@ pub async fn trail(
     } = *ask;
     let files = sources();
     if let Some(lang) = files.first().and_then(|(p, _)| lang_of(p))
-        && lang != hrafn::Lang::Python
+        && lang != hrafn::Lang::parse("python")
     {
         return probed_trail(
             set, replay, run, stop, question, depth, lang, &files, on_level,
@@ -679,7 +679,15 @@ pub fn candidates(
     };
     let patterns: Vec<Pattern> = ["=", "+=", "-=", "*=", "/=", "|=", "&="]
         .iter()
-        .filter_map(|op| Pattern::new(set, Lang::Python, &format!("{target} {op} $V"), None).ok())
+        .filter_map(|op| {
+            Pattern::new(
+                set,
+                Lang::parse("python"),
+                &format!("{target} {op} $V"),
+                None,
+            )
+            .ok()
+        })
         .collect();
     let mut out: Vec<Link> = Vec::new();
     for (path, text) in files {
@@ -840,24 +848,24 @@ mod pack_tests {
     #[test]
     fn the_extensions_and_declarations_are_the_ones_trails_had() {
         for (path, lang) in [
-            ("a.py", Lang::Python),
-            ("a.js", Lang::JavaScript),
-            ("a.mjs", Lang::JavaScript),
-            ("a.cjs", Lang::JavaScript),
-            ("a.jsx", Lang::JavaScript),
-            ("a.ts", Lang::TypeScript),
-            ("a.mts", Lang::TypeScript),
-            ("a.cts", Lang::TypeScript),
-            ("a.tsx", Lang::Tsx),
-            ("a.go", Lang::Go),
-            ("a.c", Lang::C),
-            ("a.h", Lang::C),
-            ("a.cc", Lang::Cpp),
-            ("a.cpp", Lang::Cpp),
-            ("a.hpp", Lang::Cpp),
-            ("a.rs", Lang::Rust),
-            ("a.java", Lang::Java),
-            ("A.cs", Lang::Csharp),
+            ("a.py", Lang::parse("python")),
+            ("a.js", Lang::parse("javascript")),
+            ("a.mjs", Lang::parse("javascript")),
+            ("a.cjs", Lang::parse("javascript")),
+            ("a.jsx", Lang::parse("javascript")),
+            ("a.ts", Lang::parse("typescript")),
+            ("a.mts", Lang::parse("typescript")),
+            ("a.cts", Lang::parse("typescript")),
+            ("a.tsx", Lang::parse("tsx")),
+            ("a.go", Lang::parse("go")),
+            ("a.c", Lang::parse("c")),
+            ("a.h", Lang::parse("c")),
+            ("a.cc", Lang::parse("cpp")),
+            ("a.cpp", Lang::parse("cpp")),
+            ("a.hpp", Lang::parse("cpp")),
+            ("a.rs", Lang::RUST),
+            ("a.java", Lang::parse("java")),
+            ("A.cs", Lang::parse("csharp")),
         ] {
             assert_eq!(lang_of(path), Some(lang), "{path}");
         }
@@ -866,22 +874,22 @@ mod pack_tests {
             assert_eq!(lang_of(path), None, "{path}");
         }
         assert_eq!(
-            decls_of(Lang::Go),
+            decls_of(Lang::parse("go")),
             ["{t} := $V", "var {t} = $V", "var {t} $TY = $V"]
         );
         assert_eq!(
-            decls_of(Lang::Rust),
+            decls_of(Lang::RUST),
             ["let {t} = $V;", "let mut {t} = $V;", "let {t}: $TY = $V;"]
         );
-        assert_eq!(decls_of(Lang::C), ["$TY {t} = $V;"]);
-        assert_eq!(decls_of(Lang::Cpp), ["$TY {t} = $V;"]);
-        assert_eq!(decls_of(Lang::Java), ["$TY {t} = $V;"]);
-        assert_eq!(decls_of(Lang::Csharp), ["$TY {t} = $V;"]);
+        assert_eq!(decls_of(Lang::parse("c")), ["$TY {t} = $V;"]);
+        assert_eq!(decls_of(Lang::parse("cpp")), ["$TY {t} = $V;"]);
+        assert_eq!(decls_of(Lang::parse("java")), ["$TY {t} = $V;"]);
+        assert_eq!(decls_of(Lang::parse("csharp")), ["$TY {t} = $V;"]);
         assert_eq!(
-            decls_of(Lang::TypeScript),
+            decls_of(Lang::parse("typescript")),
             ["const {t} = $V", "let {t} = $V", "var {t} = $V"]
         );
-        assert!(decls_of(Lang::Python).is_empty());
+        assert!(decls_of(Lang::parse("python")).is_empty());
     }
 
     /// A replay that must not run: a trail with nothing to put logpoints on never asks for one.
@@ -914,7 +922,7 @@ mod pack_tests {
                     1,
                     "x",
                     3,
-                    Lang::Text,
+                    Lang::TEXT,
                     &files,
                     |_| {},
                 )

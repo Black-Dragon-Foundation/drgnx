@@ -76,7 +76,7 @@ fn a_structural_pattern_is_found_in_the_overlay_text() {
     saman::entry(|b| {
         let p = hrafn::structural::Pattern::new(
             crate::set(b),
-            hrafn::Lang::Rust,
+            hrafn::Lang::RUST,
             "only_here($A)",
             None,
         )

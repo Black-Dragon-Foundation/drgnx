@@ -23,7 +23,15 @@ fn chunks_in(
     text: &str,
     budget: usize,
 ) -> (Vec<Chunk>, Vec<Symbol>) {
-    chunk_file(b, set, "core/sample.el", Lang::Elisp, false, text, budget)
+    chunk_file(
+        b,
+        set,
+        "core/sample.el",
+        Lang::parse("elisp"),
+        false,
+        text,
+        budget,
+    )
 }
 
 fn chunks(b: &saman::Blocking, text: &str, budget: usize) -> (Vec<Chunk>, Vec<Symbol>) {
@@ -293,7 +301,7 @@ fn generated_file_fts_only() {
             b,
             crate::set(b),
             "loaddefs.el",
-            Lang::Elisp,
+            Lang::parse("elisp"),
             true,
             &text,
             BUDGET,

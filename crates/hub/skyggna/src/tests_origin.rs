@@ -350,7 +350,7 @@ fn a_cpp_files_stores_are_declarations_and_assignments() {
     let text = "int f(int a, std::vector<int> b) {\n  int x = a + b[0];\n  x += a;\n  x = a;\n  return x;\n}\n";
     let files = vec![("/p/m.cpp".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/m.cpp").unwrap();
-    assert_eq!(lang, hrafn::Lang::Cpp);
+    assert_eq!(lang, hrafn::Lang::parse("cpp"));
     let got: Vec<(u32, Vec<String>, Option<String>)> =
         origin::stores(&crate::test_set(b), lang, &files, "x")
             .into_iter()
@@ -373,7 +373,7 @@ fn a_csharp_files_stores_are_declarations_and_assignments() {
     let text = "class C {\n  int F(int a, int[] b) {\n    int x = a + b[0];\n    x += a;\n    x = a;\n    return x;\n  }\n}\n";
     let files = vec![("/p/M.cs".to_owned(), text.to_owned())];
     let lang = origin::lang_of("/p/M.cs").unwrap();
-    assert_eq!(lang, hrafn::Lang::Csharp);
+    assert_eq!(lang, hrafn::Lang::parse("csharp"));
     let got: Vec<(u32, Vec<String>, Option<String>)> =
         origin::stores(&crate::test_set(b), lang, &files, "x")
             .into_iter()

@@ -70,7 +70,7 @@ fn listed() -> Vec<Listed> {
         path: "big.el".into(),
         blob: "b1".into(),
         class: Class::Code,
-        lang: Lang::Elisp,
+        lang: Lang::parse("elisp"),
         generated: false,
         embed: true,
         size: 1,

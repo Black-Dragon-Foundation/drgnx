@@ -185,7 +185,7 @@ impl Inline {
         } = at;
         let (lang, _) = hrafn::classify(path, text.as_bytes());
         let row = line.saturating_sub(1) as usize;
-        let found = if lang == hrafn::Lang::Text
+        let found = if lang == hrafn::Lang::TEXT
             && let Some(pack) = set.claims(path)
         {
             // a fetched pack's grammar is not loaded here: its worker walks the tree

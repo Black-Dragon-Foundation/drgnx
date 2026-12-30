@@ -28,7 +28,7 @@ fn each_language_gives_its_references() {
         let rust = refs(
             b,
             "src/a.rs",
-            Lang::Rust,
+            Lang::RUST,
             "fn a() {\n    bb();\n    s.cee();\n    mac!();\n    f();\n    bb();\n}\n",
         );
         assert_eq!(
@@ -40,7 +40,7 @@ fn each_language_gives_its_references() {
         let c = refs(
             b,
             "a.c",
-            Lang::C,
+            Lang::parse("c"),
             "int a(void) {\n  return bee(1) + bee(2);\n}\n",
         );
         assert_eq!(names(&c), ["bee"]);
@@ -52,35 +52,35 @@ fn each_language_gives_its_references() {
         let py = refs(
             b,
             "a.py",
-            Lang::Python,
+            Lang::parse("python"),
             "def a():\n    bee()\n    x.cee()\n",
         );
         assert_eq!(names(&py), ["bee", "cee"]);
         let js = refs(
             b,
             "a.js",
-            Lang::JavaScript,
+            Lang::parse("javascript"),
             "function a() {\n  bee();\n  x.cee(1);\n  new Dee();\n}\n",
         );
         assert_eq!(names(&js), ["Dee", "bee", "cee"]);
         let ts = refs(
             b,
             "a.ts",
-            Lang::TypeScript,
+            Lang::parse("typescript"),
             "function a(x: Foo): void {\n  bee();\n  x.cee(1);\n  new Dee();\n}\n",
         );
         assert_eq!(names(&ts), ["Dee", "Foo", "bee", "cee"]);
         let tsx = refs(
             b,
             "a.tsx",
-            Lang::Tsx,
+            Lang::parse("tsx"),
             "const A = () => {\n  bee();\n  return <div />;\n};\n",
         );
         assert_eq!(names(&tsx), ["bee"]);
         let go = refs(
             b,
             "a.go",
-            Lang::Go,
+            Lang::parse("go"),
             "package p\n\nfunc a() {\n\tbee()\n\tx.Cee()\n}\n",
         );
         assert!(
@@ -91,16 +91,21 @@ fn each_language_gives_its_references() {
         let java = refs(
             b,
             "A.java",
-            Lang::Java,
+            Lang::parse("java"),
             "class A {\n  void a() {\n    bee(1);\n    new Dee();\n  }\n}\n",
         );
         assert_eq!(names(&java), ["Dee", "bee"]);
-        let sh = refs(b, "a.sh", Lang::Shell, "a() {\n  grep -q x f\n}\nbee\n");
+        let sh = refs(
+            b,
+            "a.sh",
+            Lang::parse("shell"),
+            "a() {\n  grep -q x f\n}\nbee\n",
+        );
         assert_eq!(names(&sh), ["bee", "grep"]);
         let el = refs(
             b,
             "a.el",
-            Lang::Elisp,
+            Lang::parse("elisp"),
             "(defun my-a (x)\n  (my-b x :key 1)\n  (when t (my-c-d nil)))\n",
         );
         assert_eq!(
@@ -109,9 +114,9 @@ fn each_language_gives_its_references() {
             "every symbol but keywords, t, nil and special forms (the definition's own name too)"
         );
         for (path, lang) in [
-            ("a.org", Lang::Org),
-            ("a.md", Lang::Markdown),
-            ("a.txt", Lang::Text),
+            ("a.org", Lang::ORG),
+            ("a.md", Lang::MARKDOWN),
+            ("a.txt", Lang::TEXT),
         ] {
             assert!(
                 refs(b, path, lang, "* bee()\ncall(x)\n").is_empty(),
@@ -130,7 +135,7 @@ fn every_segment_of_a_rust_path_is_a_use() {
     saman::entry(|b| {
     let rust = refs(b,
         "src/a.rs",
-        Lang::Rust,
+        Lang::RUST,
         "fn a(p: Params) -> u8 {\n    match p {\n        Params::SearchModelDownload => 1,\n        _ => 0,\n    }\n}\n\
          fn b() {\n    let _x = Params::Other;\n    let _y: top::mid::Gamma = make();\n}\n",
     );
@@ -154,7 +159,7 @@ fn a_reference_keeps_its_first_eight_lines() {
             text.push_str("    bee();\n");
         }
         text.push_str("}\n");
-        let r = refs(b, "src/a.rs", Lang::Rust, &text);
+        let r = refs(b, "src/a.rs", Lang::RUST, &text);
         assert_eq!(r["bee"].n, 12);
         assert_eq!(r["bee"].lines, (2..10).collect::<Vec<u32>>());
     })
@@ -279,7 +284,7 @@ fn tier1_writes_references_and_the_reset_clears_them() {
             path: "src/a.rs".into(),
             blob: "b1".into(),
             class: Class::Code,
-            lang: Lang::Rust,
+            lang: Lang::RUST,
             generated: false,
             embed: true,
             size: text.len() as u64,
@@ -326,7 +331,7 @@ fn tier1_gives_back_its_page_cache() {
             path: "src/a.rs".into(),
             blob: "b1".into(),
             class: Class::Code,
-            lang: Lang::Rust,
+            lang: Lang::RUST,
             generated: false,
             embed: true,
             size: text.len() as u64,
@@ -353,7 +358,7 @@ fn a_store_from_the_parse_before_references_gains_them() {
             path: "src/a.rs".into(),
             blob: "b1".into(),
             class: Class::Code,
-            lang: Lang::Rust,
+            lang: Lang::RUST,
             generated: false,
             embed: true,
             size: text.len() as u64,

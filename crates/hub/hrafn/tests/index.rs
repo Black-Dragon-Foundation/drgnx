@@ -22,7 +22,7 @@ fn el(path: &str, blob: &str) -> Listed {
         path: path.into(),
         blob: blob.into(),
         class: Class::Code,
-        lang: Lang::Elisp,
+        lang: Lang::parse("elisp"),
         generated: false,
         embed: true,
         size: 1,
@@ -375,7 +375,7 @@ fn a_first_pass_keeps_the_log_of_the_store_small_while_questions_read() {
         };
         let files: Vec<Listed> = (0..1200)
             .map(|f| Listed {
-                lang: Lang::Text,
+                lang: Lang::TEXT,
                 size: text(f).len() as u64,
                 ..el(&format!("d{}/f{f}.txt", f % 40), &format!("b{f}"))
             })

@@ -19,9 +19,9 @@ use runstav::methods::search as w;
 
 /// The languages that have definitions without a grammar, and no uses.
 const HEADED: [hrafn::Lang; 3] = [
-    hrafn::Lang::Markdown,
-    hrafn::Lang::Org,
-    hrafn::Lang::Notebook,
+    hrafn::Lang::MARKDOWN,
+    hrafn::Lang::ORG,
+    hrafn::Lang::NOTEBOOK,
 ];
 
 impl Project {

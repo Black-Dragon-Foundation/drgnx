@@ -357,6 +357,12 @@ pub struct Hrafn {
     pub sigil: Option<String>,
     #[serde(default)]
     pub helpers: Vec<Helper>,
+    /// The extensions the index reads as this language, when they are not all of `[files] extensions`.
+    #[serde(default)]
+    pub extensions: Option<Vec<String>>,
+    /// Endings of a file name that mark a test (`_test.rs`).
+    #[serde(default)]
+    pub tests: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, serde::Serialize, PartialEq)]
@@ -388,6 +394,8 @@ pub enum DocMember {
 pub enum Helper {
     JsCallbackBody,
     CDeclaratorName,
+    /// A form has no body field: its own child forms are its members.
+    LispForms,
 }
 
 /// Origin trails: ast-grep templates for a variable's declaration.

@@ -26,6 +26,7 @@ lang = "c"
 chunks = "queries/chunks.scm"
 docs = { line = "//" }
 helpers = ["c-declarator-name"]
+sigil = "µ"
 
 [inline]
 functions = ["function_definition"]

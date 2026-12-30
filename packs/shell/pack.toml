@@ -23,6 +23,7 @@ classic = "sh-mode"
 lang = "shell"
 chunks = "queries/chunks.scm"
 docs = { line = "#" }
+sigil = "µ"
 
 [inline]
 functions = ["function_definition"]

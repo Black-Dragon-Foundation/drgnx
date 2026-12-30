@@ -263,31 +263,39 @@ fn an_oversized_class_is_cut_before_its_members() {
 #[test]
 fn files_are_classified_by_extension_and_shebang() {
     for (path, head, lang) in [
-        ("a/b.py", "", Lang::Python),
-        ("a/b.pyi", "", Lang::Python),
-        ("bin/tool", "#!/usr/bin/env python3\n", Lang::Python),
-        ("a.js", "", Lang::JavaScript),
-        ("a.mjs", "", Lang::JavaScript),
-        ("a.cjs", "", Lang::JavaScript),
-        ("a.jsx", "", Lang::JavaScript),
-        ("bin/run", "#!/usr/bin/env node\n", Lang::JavaScript),
-        ("a.ts", "", Lang::TypeScript),
-        ("a.mts", "", Lang::TypeScript),
-        ("a.cts", "", Lang::TypeScript),
-        ("a.tsx", "", Lang::Tsx),
-        ("a.go", "", Lang::Go),
-        ("A.java", "", Lang::Java),
-        ("a.h", "", Lang::C),
+        ("a/b.py", "", Lang::parse("python")),
+        ("a/b.pyi", "", Lang::parse("python")),
+        (
+            "bin/tool",
+            "#!/usr/bin/env python3\n",
+            Lang::parse("python"),
+        ),
+        ("a.js", "", Lang::parse("javascript")),
+        ("a.mjs", "", Lang::parse("javascript")),
+        ("a.cjs", "", Lang::parse("javascript")),
+        ("a.jsx", "", Lang::parse("javascript")),
+        (
+            "bin/run",
+            "#!/usr/bin/env node\n",
+            Lang::parse("javascript"),
+        ),
+        ("a.ts", "", Lang::parse("typescript")),
+        ("a.mts", "", Lang::parse("typescript")),
+        ("a.cts", "", Lang::parse("typescript")),
+        ("a.tsx", "", Lang::parse("tsx")),
+        ("a.go", "", Lang::parse("go")),
+        ("A.java", "", Lang::parse("java")),
+        ("a.h", "", Lang::parse("c")),
     ] {
         assert_eq!(classify(path, head.as_bytes()).0, lang, "{path}");
     }
     for (lang, name) in [
-        (Lang::Python, "python"),
-        (Lang::JavaScript, "javascript"),
-        (Lang::TypeScript, "typescript"),
-        (Lang::Tsx, "tsx"),
-        (Lang::Go, "go"),
-        (Lang::Java, "java"),
+        (Lang::parse("python"), "python"),
+        (Lang::parse("javascript"), "javascript"),
+        (Lang::parse("typescript"), "typescript"),
+        (Lang::parse("tsx"), "tsx"),
+        (Lang::parse("go"), "go"),
+        (Lang::parse("java"), "java"),
     ] {
         assert_eq!(lang.as_str(), name);
     }
@@ -340,8 +348,8 @@ fn oversized_definitions_are_cut_at_nested_statements() {
     }
     java.push_str("  }\n\n  int size() { return 0; }\n}\n");
     for (name, lang, text, first) in [
-        ("loop.go", Lang::Go, &go, "Loop"),
-        ("Queue.java", Lang::Java, &java, "Queue"),
+        ("loop.go", Lang::parse("go"), &go, "Loop"),
+        ("Queue.java", Lang::parse("java"), &java, "Queue"),
     ] {
         let (cs, _) = chunk_file(b, crate::set(b), name, lang, false, text, budget);
         covers(&cs, text);

@@ -26,6 +26,7 @@ lang = "cpp"
 chunks = "queries/chunks.scm"
 docs = { line = "//", block = "/**", members = ["line", "block"] }
 helpers = ["c-declarator-name"]
+sigil = "µ"
 
 [inline]
 functions = ["function_definition", "lambda_expression"]

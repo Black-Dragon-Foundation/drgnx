@@ -88,7 +88,7 @@ pub(super) fn run(
         };
         let (lang, _) = classify(file, &bytes[..bytes.len().min(64 * 1024)]);
         // a file of a fetched pack: its worker searches it (a search for one language of Hrafn's skips it)
-        if lang == Lang::Text
+        if lang == Lang::TEXT
             && find.lang.is_none()
             && let Some(pack) = set.claims(file)
         {
@@ -245,7 +245,7 @@ mod tests {
         );
         put(d.path(), "b.el", "(setq y 1)\n");
         put(d.path(), "c.rs", "fn f() { gethash(k, tbl); }\n");
-        let (found, r) = search(d.path(), "(gethash $K tbl)", Some(Lang::Elisp));
+        let (found, r) = search(d.path(), "(gethash $K tbl)", Some(Lang::parse("elisp")));
         assert_eq!(r, Ok(()));
         assert_eq!(found.len(), 1);
         let rows: Vec<_> = found[0]
@@ -282,7 +282,7 @@ mod tests {
     fn a_pattern_not_valid_in_its_language_is_refused() {
         let d = tempfile::tempdir().unwrap();
         put(d.path(), "a.rs", "fn f() {}\n");
-        let (found, r) = search(d.path(), "fn $F() { let = 1; }", Some(Lang::Rust));
+        let (found, r) = search(d.path(), "fn $F() { let = 1; }", Some(Lang::RUST));
         assert!(found.is_empty());
         assert_eq!(r, Err("pattern is not valid Rust at col 14".into()));
     }
@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn a_language_name_needs_a_grammar() {
         let set = set();
-        assert_eq!(lang_of(&set, "rust"), Ok(Lang::Rust));
+        assert_eq!(lang_of(&set, "rust"), Ok(Lang::RUST));
         assert!(lang_of(&set, "org").is_err());
         assert!(lang_of(&set, "klingon").is_err());
     }

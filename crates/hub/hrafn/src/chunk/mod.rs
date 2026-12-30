@@ -11,7 +11,7 @@ mod merge;
 mod outline;
 mod parsers;
 mod refs;
-mod registry;
+pub(crate) mod registry;
 mod text;
 mod tomlmap;
 mod ts;
@@ -164,7 +164,7 @@ pub fn chunk_file_refs(
     budget: usize,
 ) -> (Vec<Chunk>, Vec<Symbol>, Vec<Ref>) {
     // a fetched pack's file: its grammar runs in a sandboxed worker, never here; when the worker cannot, the file is text
-    if lang == Lang::Text
+    if lang == Lang::TEXT
         && let Some(pack) = set.claims(path)
     {
         match pack.chunk(b, path, generated, text, budget) {
@@ -173,42 +173,18 @@ pub fn chunk_file_refs(
         }
     }
     // a TOML file: plain text chunks, and its tables and keys as the symbols of its outline
-    if lang == Lang::Text && path.ends_with(".toml") {
+    if lang == Lang::TEXT && path.ends_with(".toml") {
         let (chunks, _) = text::chunk(path, generated, text, budget);
         let symbols = tomlmap::symbols(text, &chunks);
         return (chunks, symbols, Vec::new());
     }
-    let tree_sitter = |kind| ts::chunk(set, kind, path, generated, text, budget);
     let none = |(c, s): (Vec<Chunk>, Vec<Symbol>)| (c, s, Vec::new());
+    let outlined = |flavor| Some(none(outline::chunk(flavor, path, generated, text, budget)));
     match lang {
-        Lang::Elisp => tree_sitter(ts::Kind::Elisp),
-        Lang::Rust => tree_sitter(ts::Kind::Rust),
-        Lang::C => tree_sitter(ts::Kind::C),
-        Lang::Cpp => tree_sitter(ts::Kind::Cpp),
-        Lang::Shell => tree_sitter(ts::Kind::Shell),
-        Lang::Python => tree_sitter(ts::Kind::Python),
-        Lang::JavaScript => tree_sitter(ts::Kind::JavaScript),
-        Lang::TypeScript => tree_sitter(ts::Kind::TypeScript),
-        Lang::Tsx => tree_sitter(ts::Kind::Tsx),
-        Lang::Go => tree_sitter(ts::Kind::Go),
-        Lang::Java => tree_sitter(ts::Kind::Java),
-        Lang::Csharp => tree_sitter(ts::Kind::Csharp),
-        Lang::Org => Some(none(outline::chunk(
-            outline::Flavor::Org,
-            path,
-            generated,
-            text,
-            budget,
-        ))),
-        Lang::Markdown => Some(none(outline::chunk(
-            outline::Flavor::Markdown,
-            path,
-            generated,
-            text,
-            budget,
-        ))),
-        Lang::Notebook => crate::notebook::chunk(b, set, path, generated, text, budget),
-        Lang::Text => None,
+        Lang::ORG => outlined(outline::Flavor::Org),
+        Lang::MARKDOWN => outlined(outline::Flavor::Markdown),
+        Lang::NOTEBOOK => crate::notebook::chunk(b, set, path, generated, text, budget),
+        _ => ts::chunk(set, lang, path, generated, text, budget),
     }
     .unwrap_or_else(|| none(text::chunk(path, generated, text, budget)))
 }

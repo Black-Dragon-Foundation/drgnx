@@ -1346,7 +1346,7 @@ impl Hub {
         let pattern = if mode == w::QueryMode::Pattern {
             let name = q.lang.as_deref().unwrap_or("");
             let lang = hrafn::Lang::parse(name);
-            if lang == hrafn::Lang::Text {
+            if lang == hrafn::Lang::TEXT {
                 return Err(error(
                     ErrorCode::InvalidParams,
                     format!("a pattern names its language (rust, python, …); not {name:?}"),

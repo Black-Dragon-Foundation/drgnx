@@ -26,6 +26,9 @@ config_files = ["ruff.toml", ".ruff.toml"]
 lang = "python"
 chunks = "queries/chunks.scm"
 docs = { line = "#", members = ["docstring"] }
+sigil = "µ"
+# `.pyw` stays text for the index
+extensions = ["py", "pyi"]
 
 [inline]
 functions = ["function_definition", "lambda"]

@@ -149,7 +149,7 @@ fn the_worker_chunks_a_file_exactly_as_the_in_process_chunker_does() {
             b,
             &holl::parse_worker::test_set(b),
             "Cache.cs",
-            Lang::Csharp,
+            Lang::parse("csharp"),
             false,
             &text,
             BUDGET,
@@ -372,7 +372,7 @@ fn the_worker_finds_and_scans_exactly_as_the_built_in_c_sharp_does() {
         let found = w.find(b, "Foo($A)", PROBE_TEXT).unwrap();
         let own = hrafn::structural::Pattern::new(
             &holl::parse_worker::test_set(b),
-            Lang::Csharp,
+            Lang::parse("csharp"),
             "Foo($A)",
             None,
         )

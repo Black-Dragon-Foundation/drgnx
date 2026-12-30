@@ -128,7 +128,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
             b,
             &holl::parse_worker::test_set(b),
             "Cache.cs",
-            Lang::Csharp,
+            Lang::parse("csharp"),
             false,
             &text,
             BUDGET,
@@ -138,7 +138,7 @@ fn the_worker_chunks_inside_the_sandbox_exactly_as_the_in_process_chunker_does()
         let probe = "class G { void M() { Foo(2); Foo(3); } }";
         let own = hrafn::structural::Pattern::new(
             &holl::parse_worker::test_set(b),
-            Lang::Csharp,
+            Lang::parse("csharp"),
             "Foo($A)",
             None,
         )

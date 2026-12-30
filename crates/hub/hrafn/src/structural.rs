@@ -3,6 +3,7 @@
 //! template that uses the same names. The engine is `ast-grep-core`, fed Hrafn's own grammars; it stays behind this
 //! module, so a bump or a swap touches nothing else.
 
+use crate::chunk::registry;
 use crate::files::Lang;
 use ast_grep_core::matcher::PatternBuilder;
 use ast_grep_core::matcher::PatternNode;
@@ -30,21 +31,10 @@ impl Grammar {
     /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
     pub fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
         // every grammar is its pack's build
-        let (name, expando): (&str, char) = match lang {
-            Lang::Elisp => ("elisp", '$'),
-            Lang::Rust => ("rust", 'µ'),
-            Lang::C => ("c", 'µ'),
-            Lang::Cpp => ("cpp", 'µ'),
-            Lang::Shell => ("bash", 'µ'),
-            Lang::Python => ("python", 'µ'),
-            Lang::JavaScript => ("javascript", '$'),
-            Lang::TypeScript => ("typescript", '$'),
-            Lang::Tsx => ("tsx", '$'),
-            Lang::Go => ("go", 'µ'),
-            Lang::Java => ("java", '$'),
-            Lang::Csharp => ("c-sharp", 'µ'),
-            Lang::Org | Lang::Markdown | Lang::Notebook | Lang::Text => return None,
-        };
+        if !registry::langs().contains(&lang) {
+            return None;
+        }
+        let (name, expando) = (registry::grammar_name(lang), registry::sigil(lang));
         let loaded = set.loaded(name)?;
         Some(Grammar {
             lang,
@@ -61,7 +51,7 @@ impl Grammar {
     /// its language reads as text to the messages.
     pub fn from_parts(ts: tree_sitter::Language, expando: char, label: &str) -> Grammar {
         Grammar {
-            lang: Lang::Text,
+            lang: Lang::TEXT,
             ts,
             expando,
             label: Some(label.into()),
@@ -164,24 +154,12 @@ impl std::error::Error for PatternError {}
 
 /// LANG as people write it.
 pub fn lang_name(lang: Lang) -> &'static str {
-    match lang {
-        Lang::Elisp => "Emacs Lisp",
-        Lang::Rust => "Rust",
-        Lang::C => "C",
-        Lang::Cpp => "C++",
-        Lang::Shell => "shell",
-        Lang::Python => "Python",
-        Lang::JavaScript => "JavaScript",
-        Lang::TypeScript => "TypeScript",
-        Lang::Tsx => "TSX",
-        Lang::Go => "Go",
-        Lang::Java => "Java",
-        Lang::Csharp => "C#",
-        Lang::Org => "Org",
-        Lang::Markdown => "Markdown",
-        Lang::Notebook => "Jupyter notebook",
-        Lang::Text => "text",
-    }
+    registry::display_name(lang).unwrap_or(match lang {
+        Lang::ORG => "Org",
+        Lang::MARKDOWN => "Markdown",
+        Lang::NOTEBOOK => "Jupyter notebook",
+        _ => "text",
+    })
 }
 
 /// Why a file is not searched.

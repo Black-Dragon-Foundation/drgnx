@@ -361,15 +361,15 @@ fn the_view_is_what_the_buffer_holds_a_boundary_a_source_a_boundary_for_each_cel
 #[test]
 fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views_lines() {
     saman::entry(|b| {
-        assert_eq!(classify("work/cache.ipynb", b"").0, Lang::Notebook);
-        assert_eq!(Lang::Notebook.as_str(), "notebook");
-        assert_eq!(Lang::parse("notebook"), Lang::Notebook);
+        assert_eq!(classify("work/cache.ipynb", b"").0, Lang::NOTEBOOK);
+        assert_eq!(Lang::NOTEBOOK.as_str(), "notebook");
+        assert_eq!(Lang::parse("notebook"), Lang::NOTEBOOK);
         let text = fixture(b, "with-code.ipynb");
         let (chunks, symbols, refs) = chunk_file_refs(
             b,
             crate::set(b),
             "work/cache.ipynb",
-            Lang::Notebook,
+            Lang::NOTEBOOK,
             false,
             &text,
             BUDGET,
@@ -405,7 +405,7 @@ fn ipynb_is_a_notebook_and_its_cells_are_chunked_by_their_languages_in_the_views
             b,
             crate::set(b),
             "x.ipynb",
-            Lang::Notebook,
+            Lang::NOTEBOOK,
             false,
             "not json at all\n",
             BUDGET,
@@ -423,7 +423,7 @@ fn notebook_chunks_and_their_vector_keys_stay_as_designed() {
             b2,
             crate::set(b2),
             "work/cache.ipynb",
-            Lang::Notebook,
+            Lang::NOTEBOOK,
             false,
             &text,
             BUDGET,

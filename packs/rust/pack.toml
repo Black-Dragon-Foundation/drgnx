@@ -28,6 +28,8 @@ standard = true
 lang = "rust"
 chunks = "queries/chunks.scm"
 docs = { line = "///", members = ["line"], top = ["line"] }
+sigil = "µ"
+tests = ["_test.rs"]
 
 [inline]
 functions = ["function_item", "closure_expression"]

@@ -31,7 +31,7 @@ pub struct Unused {
 }
 
 fn parsed(set: &ParserSet, path: &str, text: &str) -> villa::Result<Parsed> {
-    if crate::files::classify(path, text.as_bytes()).0 != crate::files::Lang::Rust {
+    if crate::files::classify(path, text.as_bytes()).0 != crate::files::Lang::RUST {
         return Err(villa::Error::invalid(format!(
             "{path}: only the imports of a Rust file can be changed"
         )));

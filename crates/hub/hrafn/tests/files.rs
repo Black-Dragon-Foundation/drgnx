@@ -169,9 +169,9 @@ fn lists_el_and_shebang_script() {
                 .all(|x| x.parsed || (!x.embed && x.digest.is_none()))
         );
         let by = |p: &str| l.iter().find(|x| x.path == p).unwrap();
-        assert_eq!(by("bin/tool").lang, Lang::Shell);
-        assert_eq!(by("core/a.el").lang, Lang::Elisp);
-        assert_eq!(by("src/lib.rs").lang, Lang::Rust);
+        assert_eq!(by("bin/tool").lang, Lang::parse("shell"));
+        assert_eq!(by("core/a.el").lang, Lang::parse("elisp"));
+        assert_eq!(by("src/lib.rs").lang, Lang::RUST);
         assert_eq!(by("core/a.el").blob.len(), 40);
     })
     .unwrap();
@@ -677,7 +677,7 @@ fn listed(path: &str, class: Class, size: u64) -> Listed {
         path: path.into(),
         blob: "b".into(),
         class,
-        lang: Lang::Text,
+        lang: Lang::TEXT,
         generated: false,
         embed: true,
         size,

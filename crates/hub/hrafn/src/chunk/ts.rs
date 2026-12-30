@@ -1,45 +1,14 @@
-//! Rust, C, C++, shell, Python, JavaScript, TypeScript, TSX, Go, Java, C# and Emacs Lisp: top-level items from the
-//! pack's tree-sitter grammar and `queries/chunks.scm`, merged greedily and split at their members.
+//! A language with a built-in grammar: top-level items from the pack's tree-sitter grammar and `queries/chunks.scm`, merged greedily and split at their members.
 
 use super::engine::Spec;
 use super::merge::{self, Form};
 use super::parsers::ParserSet;
 use super::refs::{self, Ref};
+use super::registry;
 use super::{Chunk, Nws, Symbol};
+use crate::files::Lang;
+use skald::manifest::Helper;
 use tree_sitter::Node;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
-    Rust,
-    C,
-    Cpp,
-    Shell,
-    Python,
-    JavaScript,
-    TypeScript,
-    Tsx,
-    Go,
-    Java,
-    Csharp,
-    Elisp,
-}
-
-impl Kind {
-    pub(super) const ALL: [Kind; 12] = [
-        Kind::Rust,
-        Kind::C,
-        Kind::Cpp,
-        Kind::Shell,
-        Kind::Python,
-        Kind::JavaScript,
-        Kind::TypeScript,
-        Kind::Tsx,
-        Kind::Go,
-        Kind::Java,
-        Kind::Csharp,
-        Kind::Elisp,
-    ];
-}
 
 /// A `/** … */` comment directly above `start` (at most one line break between), as `(first line, whole text)`.
 pub(super) fn block_doc_before(text: &str, start: usize) -> Option<(String, String)> {
@@ -150,7 +119,7 @@ fn callback_body(n: Node) -> Option<Node> {
 /// TypeScript, a callback's body when the statement has none), and inside a member that is over the budget itself, or
 /// that does not begin a line (Go's `statement_list`, a `{` on the header's line), before the forms nested in it.
 fn cuts(
-    kind: Option<Kind>,
+    helpers: &[Helper],
     spec: &Spec,
     root: Node,
     n: Node,
@@ -162,10 +131,8 @@ fn cuts(
     let body = match inner.child_by_field_name("body") {
         Some(b) => Some(b),
         // a Lisp form has no body field: its own child forms are the members
-        None if matches!(kind, Some(Kind::Elisp)) => Some(inner),
-        None if matches!(kind, Some(Kind::JavaScript | Kind::TypeScript | Kind::Tsx)) => {
-            callback_body(n)
-        }
+        None if helpers.contains(&Helper::LispForms) => Some(inner),
+        None if helpers.contains(&Helper::JsCallbackBody) => callback_body(n),
         None => None,
     };
     let mut out = Vec::new();
@@ -205,19 +172,19 @@ fn nested_cuts(root: Node, text: &str, nws: &Nws, budget: usize, out: &mut Vec<(
 
 pub(super) fn chunk(
     set: &ParserSet,
-    kind: Kind,
+    lang: Lang,
     path: &str,
     generated: bool,
     text: &str,
     budget: usize,
 ) -> Option<(Vec<Chunk>, Vec<Symbol>, Vec<Ref>)> {
-    let spec = set.spec(kind)?;
-    let language = set.language(kind)?;
+    let spec = set.spec(lang)?;
+    let language = set.language(lang)?;
     chunk_with(
-        Some(kind),
+        registry::helpers(lang),
         spec,
         language,
-        set.refs(kind),
+        set.refs(lang),
         path,
         generated,
         text,
@@ -228,7 +195,7 @@ pub(super) fn chunk(
 /// A file chunked by SPEC on LANGUAGE (a built-in pack's, or the one a worker was given), its references by TAGS.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn chunk_with(
-    kind: Option<Kind>,
+    helpers: &[Helper],
     spec: &Spec,
     language: &tree_sitter::Language,
     tags: Option<&tree_sitter::Query>,
@@ -270,7 +237,7 @@ pub(super) fn chunk_with(
         heading: &|_, _| None,
         cuts: &|f| {
             node_at(f.start)
-                .map(|n| cuts(kind, spec, root, n, text, &nws, budget))
+                .map(|n| cuts(helpers, spec, root, n, text, &nws, budget))
                 .unwrap_or_default()
         },
     });
@@ -295,15 +262,14 @@ mod tests {
     /// The grammar a kind asks the registry for is the first one its pack owns: the pack is the one place the name lives.
     #[test]
     fn a_kinds_grammar_is_its_packs() {
-        for k in Kind::ALL {
-            let m =
-                skald::builtin::get(super::super::registry::pack_name(k)).expect("a built-in pack");
+        for &k in registry::langs() {
+            let m = skald::builtin::get(registry::pack_name(k)).expect("a built-in pack");
             let first = m
                 .grammars
                 .iter()
                 .find(|g| g.repo.is_some())
                 .expect("it owns one");
-            assert_eq!(first.name, super::super::registry::grammar_name(k));
+            assert_eq!(first.name, registry::grammar_name(k));
         }
     }
 

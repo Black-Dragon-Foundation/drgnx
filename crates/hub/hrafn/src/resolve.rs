@@ -99,7 +99,7 @@ struct Parsed {
 
 impl Parsed {
     fn of(set: &ParserSet, text: &str) -> Option<Parsed> {
-        let lang = crate::structural::language(set, Lang::Rust)?;
+        let lang = crate::structural::language(set, Lang::RUST)?;
         let mut parser = Parser::new();
         parser.set_language(&lang).ok()?;
         let tree = parser.parse(text, None)?;
@@ -417,7 +417,7 @@ fn unresolvable(item: Node<'_>) -> Option<&'static str> {
 
 /// The parse of TEXT, the file PATH, when its definitions can be resolved; else why not.
 fn rust(set: &ParserSet, path: &str, text: &str) -> Result<Parsed, &'static str> {
-    if crate::files::classify(path, text.as_bytes()).0 != Lang::Rust {
+    if crate::files::classify(path, text.as_bytes()).0 != Lang::RUST {
         return Err("only a Rust definition can be resolved");
     }
     Parsed::of(set, text).ok_or("no Rust grammar is installed")
@@ -685,7 +685,7 @@ pub fn uses_of(
             continue;
         }
         let (lang, _) = crate::files::classify(path, text.as_bytes());
-        if lang == Lang::Rust {
+        if lang == Lang::RUST {
             if let Some(p) = Parsed::of(set, &text) {
                 parsed.push((path.clone(), p));
             }
@@ -1053,7 +1053,7 @@ pub fn parse_faults(
     let mut bracket = None;
     // The grammar does not know all of Rust (`&raw.field`, `unsafe extern`): a text that the language's own parser reads
     // has no parse error. A bracket too few or too many never passes that parser, so such a text is not given to it.
-    if lang == Lang::Rust && root.has_error() {
+    if lang == Lang::RUST && root.has_error() {
         bracket = unbalanced(root);
         if bracket.is_some() {
             // an error of the text, whatever else the grammar says
@@ -1095,7 +1095,7 @@ pub fn unresolved(
     text: &str,
 ) -> villa::Result<Vec<(u32, String)>> {
     let (lang, _) = crate::files::classify(path, text.as_bytes());
-    if lang != Lang::Rust {
+    if lang != Lang::RUST {
         return Ok(Vec::new());
     }
     let Some(p) = Parsed::of(set, text) else {

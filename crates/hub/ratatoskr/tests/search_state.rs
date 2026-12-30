@@ -72,7 +72,7 @@ impl Model {
                 path: p.clone(),
                 blob: format!("{p}@{v}"),
                 class: Class::Code,
-                lang: Lang::Elisp,
+                lang: Lang::parse("elisp"),
                 generated: false,
                 embed: true,
                 size: 1,

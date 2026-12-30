@@ -16,7 +16,7 @@ fn definitions(
 ) -> HashMap<String, Vec<(u32, u32)>> {
     let (lang, _) = hrafn::classify(path, text.as_bytes());
     let mut out: HashMap<String, Vec<(u32, u32)>> = HashMap::new();
-    if lang == hrafn::Lang::Text || text.is_empty() {
+    if lang == hrafn::Lang::TEXT || text.is_empty() {
         return out;
     }
     let (_, symbols) =
@@ -38,7 +38,7 @@ pub(super) fn of_file(
     c: &RawCommit,
     f: &RawFile,
 ) -> Vec<(String, String, &'static str)> {
-    if hrafn::classify(&f.path, &[]).0 == hrafn::Lang::Text {
+    if hrafn::classify(&f.path, &[]).0 == hrafn::Lang::TEXT {
         return Vec::new();
     }
     let before_path = f.old_path.as_deref().unwrap_or(&f.path);
