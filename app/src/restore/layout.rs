@@ -12,6 +12,9 @@ use skra::places::{
 };
 use smidja::{Axis, KeptLayout, LayoutSnapshot, Ref, Region, SnapGroup, SnapNode, SnapTab, TabId};
 
+/// The kind that a page of the guide has in the store.
+const GUIDE: &str = "guide";
+
 fn number(n: usize) -> u32 {
     u32::try_from(n).unwrap_or(u32::MAX)
 }
@@ -57,7 +60,14 @@ fn tab_of(t: &SnapTab, root: Option<&Path>) -> Option<Tab> {
         Ref::Output { channel } => Shows::Output {
             channel: channel.clone(),
         },
-        Ref::Buffer { .. } => return None,
+        Ref::Buffer { id, .. } => {
+            crate::guide::page(id)?;
+            title = None;
+            Shows::Page {
+                kind: GUIDE.to_owned(),
+                key: Some(id.clone()),
+            }
+        }
     };
     Some(Tab {
         no: TabNo(t.id.0),
@@ -77,6 +87,7 @@ fn ref_of(t: &Tab, root: Option<&Path>) -> Option<Ref> {
             path: path_text::encode(path.full(root)),
             at: None,
         },
+        Shows::Page { kind, key } if kind == GUIDE => crate::guide::page(key.as_deref()?)?.tab(),
         Shows::Page { kind, key } => Ref::Page {
             page_kind: kind.clone(),
             key: key.clone(),
@@ -102,7 +113,9 @@ fn snap_of(t: &Tab, root: Option<&Path>) -> Option<SnapTab> {
     let title = match (&t.title, &r) {
         (Some(title), _) => title.clone(),
         (None, Ref::File { .. }) => name_of(&path_in(t, root)?),
-        (None, Ref::Session { id }) => id.clone(),
+        // its agent's task or name comes when the agents are read, also while the tab is hidden
+        (None, Ref::Session { .. }) => "Conversation".to_owned(),
+        (None, Ref::Buffer { name, .. }) => name.clone(),
         (None, _) => t.kind.clone(),
     };
     Some(SnapTab {

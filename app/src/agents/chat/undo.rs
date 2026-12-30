@@ -1,13 +1,12 @@
 //! What a conversation says of the changes of its agent, and where an undo starts (docs/develop/review.md, "In the
-//! editor"): the line at the head of each turn, the menu of a step, the line of the changed files, and the line over the
+//! editor"): the line at the head of each turn, what the menu of a step does, the line of the changed files, and the line over the
 //! message field that says what the agent hears of an undo. The hub has the state of all of it
 //! ([`crate::review::Want`]); here it only gets its words. Each way of an undo opens its card first, but for "Take back" of
 //! an undo that is done.
 
 use std::collections::BTreeMap;
 
-use kvardi::Lp;
-use mynd::kit::size;
+use mynd::BlockId;
 use runstav::methods::agent_rows::AgentRow;
 use runstav::methods::agent_talk::BlockBody;
 use runstav::methods::review::{Telling, TurnLine, TurnUndo, Turns};
@@ -15,12 +14,12 @@ use serde_json::{Value, json};
 use tafl::AnyObj;
 
 use super::super::drafts;
-use super::super::list::{self, CodeLine, MenuLine};
-use super::super::rows::{self, Act};
+use super::super::list::CodeLine;
+use super::super::rows;
 use super::super::steps::{self, Line};
 use super::super::talk::{self, Look, TalkPage, Tell, TurnHead, TurnSign};
 use super::super::talks::Talk;
-use super::super::view::{blank_act, blank_code, numbered, write_list};
+use super::super::view::{blank_code, numbered, write_list};
 use super::{Chat, Place};
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
@@ -29,34 +28,17 @@ use crate::review::{Choice, Want};
 /// The name that the hub gives a private file.
 const PRIVATE: &str = "a private file";
 
-/// A menu that a key opened stands so far in its step.
-const STEP_IN: f32 = size::S6;
+/// Why no undo of an agent starts while it works.
+pub(crate) const WORKS: &str = "The agent works now.";
 
-/// The menu of a step: the block of the step, and where the menu stands.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(in crate::agents) struct StepMenu {
-    block: u64,
-    at: (u32, u32),
-}
-
-/// What the menu of a step has, in its order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum StepAct {
-    Step,
-    Turn,
-    All,
-    Copy,
-    Commands,
-}
-
-impl StepAct {
-    const ALL: [StepAct; 5] = [
-        StepAct::Step,
-        StepAct::Turn,
-        StepAct::All,
-        StepAct::Copy,
-        StepAct::Commands,
-    ];
+/// A step of a conversation, for its menu.
+pub(crate) struct DidFacts {
+    /// The name of the agent.
+    pub name: String,
+    /// Why the step, its turn and all of the work cannot be undone now.
+    pub step: Option<&'static str>,
+    pub turn: Option<&'static str>,
+    pub all: Option<&'static str>,
 }
 
 /// The undo that the line of a turn is about.
@@ -147,18 +129,6 @@ pub(super) fn add_turns(lines: &mut Vec<Line>, talk: &Talk, turns: &[TurnLine]) 
     }
 }
 
-/// The step of MENU in LINES has the menu.
-pub(super) fn pick(lines: &mut [Line], menu: &StepMenu) {
-    let line = lines
-        .iter_mut()
-        .find(|l| l.0 == steps::first_of(menu.block));
-    if let Some((_, look, _)) = line
-        && let Look::Step(step) = look
-    {
-        *look = Look::Picked(step.clone());
-    }
-}
-
 /// The line over the message field that says what the agent NAME hears of the undos; none when it hears of none. OPEN: the
 /// names show.
 fn tell_of(telling: &Telling, name: &str, open: bool) -> Option<Tell> {
@@ -206,22 +176,6 @@ fn tell_of(telling: &Telling, name: &str, open: bool) -> Option<Tell> {
     })
 }
 
-/// The rows of the menu of the agent ROW, which has ACTS.
-pub(in crate::agents) fn menu_lines(row: &AgentRow, acts: &[Act]) -> Vec<(u64, MenuLine)> {
-    let line = |(i, act): (usize, &Act)| {
-        let (command, words) = act.command();
-        let before = i.checked_sub(1).and_then(|i| acts.get(i));
-        MenuLine {
-            words: words.to_owned(),
-            command: command.to_owned(),
-            keys: String::new(),
-            off: *act == Act::Undo && row.working,
-            rule: before.is_some_and(|b| *act == Act::Undo || *b == Act::Undo),
-        }
-    };
-    numbered(acts.iter().enumerate().map(line))
-}
-
 impl App {
     /// The agent of SESSION, when it is one of the open project.
     pub(crate) fn agent_row(&self, session: &str) -> Option<&AgentRow> {
@@ -267,7 +221,6 @@ impl App {
         {
             page.tell.0 = tell_of(telling, &row.name, c.names_open);
         }
-        page.step.0 = c.step.map(|s| s.at);
     }
 
     /// The turn of C that BLOCK is in, as the hub says it.
@@ -278,8 +231,8 @@ impl App {
         before.find(|t| t.entry <= block).cloned()
     }
 
-    /// The menu of the step of C, and the names that its message tells.
-    pub(super) fn sync_undo_lists(&mut self, c: &mut Chat, row: Option<&AgentRow>) {
+    /// The names that the message of C tells, while they show.
+    pub(super) fn sync_names(&mut self, c: &mut Chat) {
         let names = if c.names_open {
             let told = c.now().map(|s| Want::Told(s.to_owned()));
             let told = told.map(|w| self.reviews.feed.peek(&w)).unwrap_or_default();
@@ -302,146 +255,82 @@ impl App {
                 blank_code,
             );
         }
-        let (Some(step), Some(row)) = (c.step, row) else {
-            return;
-        };
-        let away = self.agents_away();
-        let turn = self.turn_of(&row.id, step.block);
-        let works = turn.as_ref().is_some_and(|t| t.works);
-        let none = turn.is_none_or(|t| t.undo == TurnUndo::None);
-        let line = |act: &StepAct| {
-            let (words, keys, off) = match act {
-                StepAct::Step => ("Undo this step\u{2026}".to_owned(), None, away || works),
-                StepAct::Turn => (
-                    "Undo this turn\u{2026}".to_owned(),
-                    None,
-                    away || works || none,
-                ),
-                StepAct::All => (
-                    format!("Undo all of {}\u{2019}s work\u{2026}", row.name),
-                    None,
-                    away || row.working,
-                ),
-                StepAct::Copy => ("Copy".to_owned(), Some("edit.copy"), false),
-                StepAct::Commands => {
-                    let keys = Some("palette.open");
-                    ("All commands\u{2026}".to_owned(), keys, false)
-                }
-            };
-            MenuLine {
-                words,
-                command: String::new(),
-                keys: keys.map(|k| self.chord_of(k)).unwrap_or_default(),
-                off,
-                rule: matches!(act, StepAct::Copy | StepAct::Commands),
+    }
+
+    /// The step that the object IT of window OS shows: its session and its block.
+    pub(crate) fn did_at(&self, os: u64, it: AnyObj) -> Option<(String, u64)> {
+        let mut all = self.team.chats.all.values();
+        all.find_map(|c| {
+            let i = c.own.iter().position(|(_, o)| o.erase() == it)?;
+            let step = c.os == os && matches!(c.looks.get(i), Some(Look::Step(_)));
+            let block = steps::block_of(c.own.get(i)?.0)?;
+            step.then_some((c.now()?.to_owned(), block))
+        })
+    }
+
+    /// The step of a conversation of window OS that has the keys, and the block of its line.
+    pub(crate) fn did_with_keys(&self, os: u64) -> Option<((String, u64), BlockId)> {
+        let docs = self.docs.docs();
+        let blocks = docs.above(docs.focused(os)?).into_iter();
+        let mut lines = blocks.filter_map(|b| Some((docs.object(b)?, b)));
+        lines.find_map(|(o, b)| Some((self.did_at(os, o)?, b)))
+    }
+
+    /// What the step BLOCK of SESSION says in window OS, while it is there.
+    fn did_words(&self, os: u64, session: &str, block: u64) -> Option<String> {
+        let first = steps::first_of(block);
+        let all = self.team.chats.all.values();
+        let mut mine = all.filter(|c| c.os == os && c.now() == Some(session));
+        mine.find_map(|c| {
+            let i = c.own.iter().position(|(n, _)| *n == first)?;
+            match c.looks.get(i)? {
+                Look::Step(step) => Some(step.words()),
+                _ => None,
             }
-        };
-        let acts = numbered(StepAct::ALL.iter().map(line));
-        c.off = acts.iter().map(|(_, l)| l.off).collect();
-        write_list(
-            &mut self.engine,
-            c.core.menu,
-            &mut c.acts,
-            &mut self.team.chats.acts,
-            acts,
-            blank_act,
-        );
+        })
     }
 
-    /// The menu of the step that the object ARG shows opens at AT in window OS; none when it is no step.
-    pub(in crate::agents) fn open_step_menu(
+    /// The step BLOCK of SESSION in window OS, for its menu; none when it is gone.
+    pub(crate) fn did_facts(&self, os: u64, session: &str, block: u64) -> Option<DidFacts> {
+        self.did_words(os, session, block)?;
+        let row = self.agent_row(session);
+        let turn = self.turn_of(session, block);
+        let away = match row {
+            Some(_) => self.agents_away().then_some("The hub is not connected."),
+            None => Some("This agent is not in the list any more."),
+        };
+        let works = row.is_some_and(|r| r.working).then_some(WORKS);
+        let now = turn.as_ref().is_some_and(|t| t.works).then_some(WORKS);
+        let none = turn.is_none_or(|t| t.undo == TurnUndo::None);
+        let none = none.then_some("This turn changed no file.");
+        Some(DidFacts {
+            name: row.map_or_else(|| "the agent".to_owned(), |r| r.name.clone()),
+            step: away.or(now),
+            turn: away.or(now).or(none),
+            all: away.or(works),
+        })
+    }
+
+    /// The command ID on the step BLOCK of SESSION in window OS.
+    pub(crate) fn act_on_did(
         &mut self,
         os: u64,
-        at: (Lp, Lp),
-        arg: AnyObj,
-    ) -> Option<Changed> {
-        let place = self.chat_at(os, Some(&arg));
-        let block = self.team.chats.all.get(&place)?.block_of(&arg)?;
-        let tag = match place {
-            Place::Dock(os) => list::whole(os),
-            Place::Tab(_) => talk::whole(&place.name()),
-        };
-        let docs = self.docs.docs();
-        let whole = docs.tagged(os, &tag).into_iter().next()?;
-        let whole = docs.placed(whole)?.rect;
-        // its rows and its two rules
-        let high = StepAct::ALL.len() as f32 * size::FIELD + 2.0 * list::RULE + 2.0 * size::S1;
-        let fits = |at: f32, room: f32, needs: f32| at.min(room - needs - size::S2).max(0.0) as u32;
-        let x = fits(at.0.0 - whole.x.0, whole.w.0, talk::STEP_MENU);
-        let y = fits(at.1.0 - whole.y.0, whole.h.0, high);
-        let c = self.team.chats.all.get_mut(&place)?;
-        c.step = Some(StepMenu { block, at: (x, y) });
-        c.menu = false;
-        let menu = talk::menu(&place.name());
-        let docs = self.docs.documents();
-        docs.clear_group(os, &menu);
-        docs.want_list(os, &menu);
-        self.sync_agents();
-        Some(self.all_dirty())
-    }
-
-    /// The menu of the last step that shows in PLACE opens under it, for a key; nothing when no step shows.
-    pub(super) fn step_menu_of_key(&mut self, os: u64, place: Place) -> Changed {
-        let docs = self.docs.docs();
-        let list = docs.tagged(os, &talk::talk(&place.name()));
-        let found = list.into_iter().next().and_then(|list| {
-            let view = docs.placed(list)?.rect;
-            let c = self.team.chats.all.get(&place)?;
-            c.own.iter().rev().find_map(|(n, o)| {
-                let Some(Look::Step(step)) = c.says.get(n) else {
-                    return None;
-                };
-                let rect = docs.placed(docs.item_block(list, o.key())?)?.rect;
-                let seen = rect.y.0 >= view.y.0 && rect.bottom().0 <= view.bottom().0;
-                let at = (Lp(rect.x.0 + STEP_IN), rect.bottom());
-                (step.opens && seen).then(|| (at, o.erase()))
-            })
-        });
-        found
-            .and_then(|(at, line)| self.open_step_menu(os, at, line))
-            .unwrap_or(Changed::Nothing)
-    }
-
-    /// The row ACT of the open menu of a step in PLACE runs; none: the one that is selected in it.
-    pub(in crate::agents) fn choose_step_act(
-        &mut self,
-        os: u64,
-        place: Place,
-        act: Option<AnyObj>,
+        id: &str,
+        (session, block): (&str, u64),
     ) -> villa::Result<Changed> {
-        let at = self.talk_act_at(place, act);
-        let session = self.session_at(place);
-        let c = self.team.chats.all.get(&place);
-        let step = c.and_then(|c| c.step);
-        let look = c.zip(step);
-        let look = look.and_then(|(c, s)| c.says.get(&steps::first_of(s.block)));
-        let words = look.and_then(|look| match look {
-            Look::Step(s) | Look::Picked(s) => Some(s.words()),
-            _ => None,
-        });
-        let off = c.zip(at).and_then(|(c, at)| c.off.get(at)) == Some(&true);
-        self.close_talk_menu(place);
-        self.sync_agents();
-        let (Some(act), Some(step), Some(session)) =
-            (at.and_then(|at| StepAct::ALL.get(at)), step, session)
-        else {
-            return Ok(self.all_dirty());
-        };
-        if off {
-            return Ok(self.all_dirty());
-        }
-        match act {
-            StepAct::Step => self.open_card(os, &session, Choice::Step(step.block), None),
-            StepAct::Turn => match self.turn_of(&session, step.block) {
-                Some(t) => {
-                    let run = operation(&t.undo);
-                    self.open_card(os, &session, Choice::Turn(t.turn), run)
-                }
-                None => Ok(self.all_dirty()),
-            },
-            StepAct::All => self.open_card(os, &session, Choice::Session, None),
-            StepAct::Copy => Ok(self.copied_words(os, &words.unwrap_or_default())),
-            StepAct::Commands => Ok(self.palette_open(os, crate::palette::Mode::Commands)),
+        let gone = || villa::Error::not_found("This step is not there any more.");
+        match id {
+            "agent.undo" => self.open_card(os, session, Choice::Step(block), None),
+            "agent.undo-turn" => {
+                let turn = self.turn_of(session, block).ok_or_else(gone)?;
+                let run = operation(&turn.undo);
+                self.open_card(os, session, Choice::Turn(turn.turn), run)
+            }
+            "review.undo-all" => self.open_card(os, session, Choice::Session, None),
+            _ => {
+                let words = self.did_words(os, session, block).ok_or_else(gone)?;
+                Ok(self.copied_words(os, &words))
+            }
         }
     }
 
@@ -528,8 +417,8 @@ impl App {
         let c = self.team.chats.all.get(&place);
         // what the line said, also when the hub knows more already
         let head = c.zip(arg).and_then(|(c, arg)| {
-            let (n, _) = c.own.iter().find(|(_, o)| o.erase() == arg)?;
-            match c.says.get(n) {
+            let i = c.own.iter().position(|(_, o)| o.erase() == arg)?;
+            match c.looks.get(i) {
                 Some(Look::Turn(head)) => Some(head.clone()),
                 _ => None,
             }

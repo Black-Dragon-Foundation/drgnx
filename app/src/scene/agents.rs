@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use smidja::{Region, Vis};
 
 use super::made::{COMPANION, MAIN, ROOT, open, ready};
-use super::{WINDOW, agents_talk};
+use super::{WINDOW, agents_new, agents_talk};
 use crate::agents::made;
 use crate::frame::App;
 use crate::project::Project;
@@ -24,14 +24,13 @@ pub(super) const NOW: f64 = 1_800_000_000.0;
 pub(super) fn agent(name: &str, minutes: u32, more: Value) -> villa::Result<AgentRow> {
     let (sign, number) = match name {
         "Antigravity" => ("A", 1),
-        "Claude" => ("C", 2),
-        "opencode" => ("O", 3),
-        "Codex 3" => ("X3", 3),
-        "Codex" => ("X", 4),
-        "Claude 5" => ("C5", 4),
-        "Claude 2" => ("C2", 5),
-        long if long.starts_with("Claude of") => ("C", 2),
-        _ => ("K", 6),
+        "opencode" => ("O", 1),
+        "Codex" => ("X", 1),
+        "Codex 3" => ("X", 3),
+        "Claude 2" => ("C", 2),
+        "Claude 5" => ("C", 5),
+        one if one.starts_with("Claude") => ("C", 1),
+        _ => ("K", 1),
     };
     let (task, branch) = match name {
         "Codex" => ("repair the retry", "fix/retry"),
@@ -141,7 +140,7 @@ fn many() -> villa::Result<Vec<AgentRow>> {
 
 /// The agents of the scene SCENE.
 fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
-    if let Some(rows) = agents_talk::rows(scene) {
+    if let Some(rows) = agents_talk::rows(scene).or_else(|| agents_new::rows(scene)) {
         return rows;
     }
     let codex = works("Codex", 3, "Editing src/gateway.rs");
@@ -229,19 +228,17 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
             ];
             let some = (0..40u32).map(|n| {
                 let (name, sign) = PROGRAMS[n as usize % PROGRAMS.len()];
+                let number = n / PROGRAMS.len() as u32 + 1;
                 // the first one of a program has no number in its name
-                let of = match n as usize / PROGRAMS.len() {
-                    0 => (name.to_owned(), sign.to_owned()),
-                    more => (
-                        format!("{name} {}", more + 1),
-                        format!("{sign}{}", more + 1),
-                    ),
+                let of = match number {
+                    1 => name.to_owned(),
+                    more => format!("{name} {more}"),
                 };
                 works(name, n + 1, "Running tests").map(|r| AgentRow {
                     id: format!("run-{n:02}"),
-                    name: of.0,
-                    sign: of.1,
-                    number: n + 1,
+                    name: of,
+                    sign: sign.to_owned(),
+                    number,
                     ..r
                 })
             });
@@ -274,7 +271,7 @@ fn rows(scene: &str) -> villa::Result<Vec<AgentRow>> {
 }
 
 /// What the hub answers in the scene SCENE.
-fn answer(scene: &str) -> villa::Result<Rows> {
+pub(super) fn answer(scene: &str) -> villa::Result<Rows> {
     let other = Elsewhere {
         project: "2".to_owned(),
         folder: "/projects/borealis".to_owned(),
@@ -370,7 +367,7 @@ pub(super) fn draw(
     }
     agents_talk::hold(app, scene)?;
     app.hold_made_agents(PathBuf::from(ROOT), answer(scene)?, NOW, away);
-    if agents_talk::draw(b, app, theme, scene)? {
+    if agents_talk::draw(b, app, theme, scene)? || agents_new::draw(b, app, theme, scene)? {
         return Ok(());
     }
     let picked = match scene {
@@ -409,7 +406,7 @@ pub(super) fn draw(
     }
     match scene {
         "menu" | "undomenu" => {
-            app.agents_command(WINDOW, "agent.menu", None)?;
+            app.run_id(b, WINDOW, "menu.open", serde_json::Value::Null);
         }
         "raise" => {
             app.agents_command(WINDOW, "agent.raise-budget", None)?;

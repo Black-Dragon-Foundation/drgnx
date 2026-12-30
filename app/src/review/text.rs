@@ -198,6 +198,11 @@ fn heading(
         Some((PartState::Open, p)) if p.proof == ReviewProof::NoState => {
             (Sign::None, "no old text".to_owned(), vec![keep()])
         }
+        Some((PartState::Open, p)) if p.no_take_back => (
+            warns,
+            rows::FOR_GOOD.to_owned(),
+            vec![undo("Undo\u{2026}"), keep()],
+        ),
         Some((PartState::Open, p)) if p.mixed && p.proof == ReviewProof::During => (
             warns,
             "not certain".to_owned(),
@@ -308,6 +313,7 @@ mod tests {
             mixed: false,
             others: Vec::new(),
             also: Vec::new(),
+            no_take_back: false,
         }
     }
 
@@ -469,5 +475,16 @@ mod tests {
         let rows = said(&of_review(&text(vec![two, none]), &shows(false)));
         assert_eq!(rows[0], "# Line 6 | not certain | Undo\u{2026}, Keep");
         assert!(rows.contains(&"# Line 6 | no old text | Keep".to_owned()));
+    }
+
+    #[test]
+    fn a_change_says_before_the_click_that_its_undo_cannot_be_taken_back() {
+        let mut p = part();
+        p.no_take_back = true;
+        let rows = said(&of_review(&text(vec![p]), &shows(false)));
+        assert_eq!(
+            rows[0],
+            "# Line 6 | cannot be taken back | Undo\u{2026}, Keep"
+        );
     }
 }

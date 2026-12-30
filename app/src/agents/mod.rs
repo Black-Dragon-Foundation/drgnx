@@ -9,14 +9,21 @@
 //! A conversation is in [`chat`]: one for each place that shows it, the panel of a window or a tab. The part of it that is
 //! here is in [`talks`], its lines are made in [`steps`] with the words of [`words`], and drawn by [`talk`]. What the user
 //! writes is in [`drafts`].
+//!
+//! In place of the list the panel can show the form that starts an agent ([`start`]), and the conversations that ended
+//! ([`earlier`]).
 
 mod act;
 mod ask;
 mod chat;
 mod drafts;
+mod earlier;
 mod feed;
 pub(crate) mod list;
+mod pointed;
 mod rows;
+mod select;
+mod start;
 mod steps;
 mod talk;
 mod talks;
@@ -28,7 +35,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use erindi::Delivery;
-use runstav::methods::agent_rows::{AgentRow, RowRequest, Rows};
+use runstav::methods::agent_rows::{
+    AgentRow, Conversations, Deleted, Profiles, RowLife, RowRequest, Rows,
+};
+use runstav::methods::agents::Started;
+use runstav::methods::past::PastHits;
 use serde_json::{Value, json};
 use tidindi::{Action, DedupTag, Level, Life, Notice};
 
@@ -39,8 +50,9 @@ use chat::Place;
 use feed::{Ask, Feed, Taken};
 
 pub(crate) use act::Press;
-pub(crate) use chat::{Made, MadeInside, follow as follow_talks, last_turn};
+pub(crate) use chat::{Made, MadeInside, WORKS, follow as follow_talks, last_turn};
 pub(crate) use rows::{clock, made};
+pub(crate) use start::Chooses;
 pub(crate) use view::{numbered, write_list};
 
 /// A question of an agent: its session, and the id of the request as the hub wrote it (JSON).
@@ -51,11 +63,20 @@ fn key_of(row: &AgentRow, ask: &RowRequest) -> AskKey {
     (row.id.clone(), json!(ask.id).to_string())
 }
 
-/// The colour of the agent with NUMBER, in every place that shows it.
-pub(crate) fn identity(number: u32) -> mot::Token {
+/// The colour of the agent NUMBER of the program with the sign SIGN, in every place that shows it. Each known program starts
+/// at a colour of its own, so the first Claude and the first Codex are never the same.
+pub(crate) fn identity(sign: &str, number: u32) -> mot::Token {
     use mot::Token as T;
     const COLOURS: [mot::Token; 6] = [T::A1, T::A2, T::A3, T::A4, T::A5, T::A6];
-    COLOURS[(number.max(1) as usize - 1) % COLOURS.len()]
+    let first = match sign {
+        "A" => 0,
+        "C" => 1,
+        "O" => 2,
+        "X" => 3,
+        "K" => 5,
+        _ => 4,
+    };
+    COLOURS[(first + number.max(1) as usize - 1) % COLOURS.len()]
 }
 
 /// What the tasks of the panel tell the UI thread.
@@ -131,6 +152,43 @@ enum Got {
         path: PathBuf,
         word: Option<runstav::methods::files::Privacy>,
     },
+    /// The agents that can start, as the answer to the question of this number.
+    Profiles {
+        number: u64,
+        answer: Result<Profiles, String>,
+    },
+    /// What became of the start REQUEST in the project at ROOT.
+    Started {
+        root: PathBuf,
+        request: String,
+        result: Arc<villa::Result<Started>>,
+    },
+    /// The conversations that drgnx saved, for the page of window OS.
+    Kept {
+        os: u64,
+        number: u64,
+        answer: Result<Conversations, String>,
+    },
+    /// Those of the other programs, for the search that OF says; and whether it is the next page of it.
+    Hits {
+        os: u64,
+        number: u64,
+        of: (String, bool),
+        answer: Result<PastHits, String>,
+    },
+    /// An earlier conversation goes on, in this session. FOLDER: it is of another project; SHOWS: the panel opens it.
+    GoesOn {
+        os: u64,
+        folder: Option<String>,
+        shows: bool,
+        result: Arc<villa::Result<String>>,
+    },
+    /// Conversations were deleted, or not.
+    Deleted {
+        os: u64,
+        what: earlier::Delete,
+        result: Arc<villa::Result<Deleted>>,
+    },
 }
 
 /// What was shown as done before the hub said so, and is not so when the hub refuses it.
@@ -150,6 +208,10 @@ pub(crate) struct Team {
     spare: view::Spare,
     chats: chat::Chats,
     drafts: drafts::Drafts,
+    starts: start::Starts,
+    shelves: earlier::Shelves,
+    /// The session that a window started or went on with: its conversation opens there when its agent is in the list.
+    expect: BTreeMap<u64, String>,
     /// The last number of a question to the hub, or of a wait.
     last: u64,
     /// The answers that were given here and the hub's rows do not say yet, and the line that says each.
@@ -177,6 +239,8 @@ pub(crate) struct Team {
     told: BTreeSet<AskKey>,
     counted: Option<(u64, bool)>,
     noticed: bool,
+    /// How many agents have not ended, as the title rows say it.
+    running: u64,
     /// This window went to another project for an agent that needs the user: it is selected when the rows are here.
     hurry: Option<u64>,
 }
@@ -211,7 +275,10 @@ impl App {
     /// The agents of the project that is open now are followed; those of the one before it are not any more.
     pub(crate) fn open_agents(&mut self) {
         self.close_chats();
+        self.close_starts();
+        self.close_shelves();
         self.close_drafts();
+        self.team.expect.clear();
         self.team.feed = None;
         self.team.sent.clear();
         self.team.gone.clear();
@@ -269,6 +336,7 @@ impl App {
         }
         if now.is_some() {
             self.send_unsure();
+            self.start_unsure();
         }
         self.ask_agents();
         self.sync_agents().redraws()
@@ -307,6 +375,7 @@ impl App {
                 if let Some(feed) = self.team.feed.as_mut() {
                     feed.changed(ids.clone());
                 }
+                self.shelves_changed();
                 self.ask_agents();
                 false
             }
@@ -314,6 +383,7 @@ impl App {
                 if let Some(feed) = self.team.feed.as_mut() {
                     feed.all();
                 }
+                self.shelves_changed();
                 self.ask_agents();
                 false
             }
@@ -326,6 +396,7 @@ impl App {
                         self.team.settle(&before);
                         self.say_agents_read(None);
                         self.agents_hurry();
+                        self.agents_expected();
                     }
                     Taken::Failed(why) => self.say_agents_read(Some(&why)),
                 }
@@ -416,6 +487,26 @@ impl App {
                 path,
                 word,
             } => self.mention_told(b, (*os, *place), path, *word),
+            Got::Profiles { number, answer } => self.profiles_told(*number, answer),
+            Got::Started {
+                root,
+                request,
+                result,
+            } => self.start_told(b, (root, request), result),
+            Got::Kept { os, number, answer } => self.shelf_told(*os, *number, answer),
+            Got::Hits {
+                os,
+                number,
+                of,
+                answer,
+            } => self.hits_told(*os, *number, of, answer),
+            Got::GoesOn {
+                os,
+                folder,
+                shows,
+                result,
+            } => self.goes_on(*os, folder.as_deref(), *shows, result),
+            Got::Deleted { os, what, result } => self.talks_deleted(*os, what, result),
             Got::Changed(_)
             | Got::Resync
             | Got::Rows { .. }
@@ -451,6 +542,11 @@ impl App {
             let who: BTreeSet<&String> = self.team.need.keys().map(|k| &k.0).collect();
             let n = if away { 0 } else { who.len() as u64 };
             changed = self.set_agents_attention(n);
+            let running = if away { 0 } else { self.team.live() };
+            if std::mem::replace(&mut self.team.running, running) != running {
+                self.sync_chrome();
+                changed = true;
+            }
         }
         let shown = self.windows.keys().any(|os| self.agents_shown(*os));
         let team = &mut self.team;
@@ -482,6 +578,11 @@ impl App {
             ..Notice::default()
         });
         changed
+    }
+
+    /// How many agents of the open project have not ended; 0 while the hub is away, as nobody knows it then.
+    pub(crate) fn agents_running(&self) -> u64 {
+        self.team.running
     }
 
     fn set_agents_attention(&mut self, n: u64) -> bool {
@@ -578,6 +679,13 @@ impl Team {
             .map(|l| (l.card, l.limit.to_bits()))
             .collect();
         self.raised.retain(|l| limits.contains(l));
+    }
+
+    /// How many agents have not ended.
+    fn live(&self) -> u64 {
+        let rows = self.feed.iter().flat_map(|f| f.rows());
+        let live = rows.filter(|r| !matches!(r.life, RowLife::Ended { .. }));
+        live.count() as u64
     }
 
     /// The agents that need the user, by session and question, with their names.

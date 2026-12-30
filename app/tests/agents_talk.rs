@@ -325,6 +325,45 @@ fn two_conversations_stand_side_by_side(b) {
     t
 }
 
+// Proves: the menu of a conversation in a tab is about its agent, and not the one that is selected in the panel; it opens from
+// the button and from the keys. The field has the menu of a text that is no file.
+fn the_menu_of_a_tab_is_about_its_agent(b) {
+    let rows = [agent("a", "Claude", &json!({"task": "the retry"})), agent("c", "Codex", &json!({"task": "the lease"}))];
+    let mut t = Bench::start(b, WIDE, &rows);
+    t.stub.answer("agents/talk/open", talk(&[said(1, "some words")], false, false));
+    t.stub.answer("agents/stop", json!(true));
+    t.says("2 running");
+    t.press(1, "agent.focus");
+    t.key(named(Named::Home));
+    t.press(1, "agent.open-tab");
+    field(&mut t, "a");
+    t.press(1, "agent.focus");
+    t.key(named(Named::End));
+    t.turn();
+    let tab = t.app.intent(1, |d, w| Ok(d.active_tab(w))).unwrap().expect("the tab");
+    t.more(&format!("agents-talk-more:tab-{}", tab.0));
+    let of_tab = t.menu();
+    assert!(of_tab.iter().any(|r| r == "Take over"), "{of_tab:?}");
+    assert!(!of_tab.iter().any(|r| r == "Read the conversation"), "{of_tab:?}");
+    t.choose("Stop");
+    assert_eq!(t.asked("agents/stop")["params"]["id"], "a");
+    t.click(1, "some words");
+    t.key(named(Named::Menu));
+    t.turn();
+    assert_eq!(t.menu(), of_tab);
+    t.key(named(Named::Escape));
+    t.press(1, "agent.focus");
+    t.press(1, "agent.open");
+    t.until("the conversation", |app| app.agents_reads(1));
+    field(&mut t, "c");
+    typed(&mut t, 1, "one");
+    t.key(named(Named::Menu));
+    t.turn();
+    let rows = ["Cut", "Copy", "Paste", "Paste an older piece\u{2026}", "Select all matches", "All commands\u{2026}"];
+    assert_eq!(t.menu(), rows);
+    t
+}
+
 // Proves: the text of a step with a private file is not in the editor, and a private file does not go into a message.
 fn a_private_file_never_shows_its_text(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);

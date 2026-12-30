@@ -85,6 +85,7 @@ bod::command! {
     doc: "Make the text of the focused pane one step (10 %) larger, up to 300 %.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 1),
     handler: |_cx, _args| action(Level::Pane, Step::In),
 }
 
@@ -94,6 +95,7 @@ bod::command! {
     doc: "Make the text of the focused pane one step (10 %) smaller, down to 50 %.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 2),
     handler: |_cx, _args| action(Level::Pane, Step::Out),
 }
 
@@ -103,6 +105,7 @@ bod::command! {
     doc: "Put the focused pane back at 100 %.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 3),
     handler: |_cx, _args| action(Level::Pane, Step::Reset),
 }
 
@@ -112,6 +115,7 @@ bod::command! {
     doc: "Make everything in this window one step (10 %) larger on this display, up to 300 %.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 4),
     handler: |_cx, _args| action(Level::Window, Step::In),
 }
 
@@ -121,6 +125,7 @@ bod::command! {
     doc: "Make everything in this window one step (10 %) smaller on this display, down to 50 %.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 5),
     handler: |_cx, _args| action(Level::Window, Step::Out),
 }
 
@@ -130,6 +135,7 @@ bod::command! {
     doc: "Put this window back at 100 % on this display.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 6),
     handler: |_cx, _args| action(Level::Window, Step::Reset),
 }
 
@@ -139,6 +145,7 @@ bod::command! {
     doc: "Make everything in every window one step (10 %) larger, up to 200 %. It sets the setting ui.zoom.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 7),
     handler: |_cx, _args| action(Level::App, Step::In),
 }
 
@@ -148,6 +155,7 @@ bod::command! {
     doc: "Make everything in every window one step (10 %) smaller, down to 100 %. It sets the setting ui.zoom.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 8),
     handler: |_cx, _args| action(Level::App, Step::Out),
 }
 
@@ -157,5 +165,6 @@ bod::command! {
     doc: "Put every window back at 100 %. It sets the setting ui.zoom.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 2, 9),
     handler: |_cx, _args| action(Level::App, Step::Reset),
 }

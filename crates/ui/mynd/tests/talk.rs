@@ -7,7 +7,7 @@ use crate::view::{document, text_of};
 
 use std::sync::Arc;
 
-use common::{File, at, content_prims, engine, files, frame, win};
+use common::{File, Win, at, content_prims, engine, files, frame, win};
 use glitnir::prim::Prim;
 use kvardi::Lp;
 use mot::Token;
@@ -229,6 +229,143 @@ fn a_talk_stands_on_its_end_until_the_user_scrolls_it() {
         assert!(says(&all, "new-3") && !says(&all, "0 below"));
         put(&mut e, l, "new-4", Some(last));
         assert!(says(&show(&mut docs, &mut e), "new-4"), "it follows again");
+    })
+    .unwrap();
+}
+
+// Proves: the words of a list are selected from one row to another one with the pointer, and by a second and a third press;
+// a place whose row went is no selection.
+#[test]
+fn words_are_selected_over_several_rows() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let (l, rows) = files(&mut e, 5);
+        let mut docs = Documents::new();
+        docs.register("words", |ui, a| {
+            let l = a.list::<File>(0)?;
+            let (mut list, _) = ui.talk_list(l, |ui, f| {
+                ui.switch(
+                    move |r| f.name(r).to_string(),
+                    |ui, name| {
+                        ui.rich(&[(Ink::Plain, name.clone())]).selectable(0);
+                    },
+                );
+            });
+            list.group("words")
+                .height(Size::Fill(1.0))
+                .width(Size::Fill(1.0));
+            Ok(())
+        });
+        let args = Args::new().with_list(l);
+        let i = docs
+            .open(&mut e, "words", args, at(300.0, 300.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let all = docs.boxes(docs.root(i).expect("a root"));
+        let edge = |words: &str, end: bool| {
+            let r = box_of(&all, words).rect;
+            let x = if end {
+                r.x.0 + r.w.0 - 0.5
+            } else {
+                r.x.0 + 0.5
+            };
+            (Lp(x), Lp(r.y.0 + r.h.0 / 2.0))
+        };
+        let (first, last) = ("file-1.rs", "file-3.rs");
+        let group = docs.press_words(1, edge(last, true), 1, false);
+        assert_eq!(group.as_deref(), Some("words"));
+        assert_eq!(
+            docs.picked_words(&mut e, 1, "words"),
+            None,
+            "a press alone selects nothing"
+        );
+        assert!(docs.drag_words(1, "words", edge(first, false)));
+        let (from, to) = docs.picked_words(&mut e, 1, "words").expect("a selection");
+        assert_eq!(
+            (from.row, from.at),
+            (rows[1].key(), 0),
+            "the upper end is first"
+        );
+        assert_eq!((to.row, to.at), (rows[3].key(), last.len()));
+        // a third press takes the whole text, a second one a word of it
+        docs.press_words(1, edge(first, false), 3, false);
+        let (from, to) = docs.picked_words(&mut e, 1, "words").expect("a text");
+        assert_eq!(
+            (from.row, from.at, to.row, to.at),
+            (rows[1].key(), 0, rows[1].key(), first.len())
+        );
+        docs.press_words(1, edge(first, false), 2, false);
+        let (_, to) = docs.picked_words(&mut e, 1, "words").expect("a word");
+        assert!(to.at < first.len(), "{to:?}");
+        let gone = rows[1].key();
+        e.write(Origin::Model, |w| {
+            l.splice(w, Splice::Remove { keys: vec![gone] })
+        });
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(docs.picked_words(&mut e, 1, "words"), None);
+    })
+    .unwrap();
+}
+
+// Proves: a list that is longer than its room has a thumb that goes down with it; a short one has none.
+#[test]
+fn a_long_list_has_a_thumb() {
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("rows", |ui, a| {
+            let l = a.list::<File>(0)?;
+            ui.list(l, |ui, f| {
+                ui.row(move |ui| {
+                    ui.text(move |r| f.name(r).to_string());
+                })
+                .height(Lp(30.0));
+            })
+            .group("rows")
+            .thumb()
+            .width(Size::Fill(1.0))
+            .height(Size::Fill(1.0));
+            Ok(())
+        });
+        // the narrow quad at the end edge
+        let thumb = |prims: &[Prim]| {
+            prims.iter().find_map(|p| match p {
+                Prim::Quad { rect, .. } if rect.w < 10 && rect.x > 280 => Some((rect.y, rect.h)),
+                _ => None,
+            })
+        };
+        let (short, _) = files(&mut e, 3);
+        let args = Args::new().with_list(short);
+        let i = docs
+            .open(&mut e, "rows", args, at(300.0, 300.0))
+            .expect("open");
+        // a frame that changes nothing has no content: the last one that has some is on the screen
+        let shown = |docs: &mut Documents, e: &mut Engine, w: &mut Win, i| {
+            let one = content_prims(&frame(b, docs, e, w, 1.0, &[i]));
+            let two = content_prims(&frame(b, docs, e, w, 1.0, &[i]));
+            let prims = if two.is_empty() { one } else { two };
+            assert!(!prims.is_empty(), "nothing is drawn");
+            prims
+        };
+        let prims = shown(&mut docs, &mut e, &mut w, i);
+        assert_eq!(thumb(&prims), None);
+        docs.close(&mut e, i);
+        let (long, _) = files(&mut e, 40);
+        let args = Args::new().with_list(long);
+        let i = docs
+            .open(&mut e, "rows", args, at(300.0, 300.0))
+            .expect("open");
+        let prims = shown(&mut docs, &mut e, &mut w, i);
+        let (top, high) = thumb(&prims).expect("a thumb");
+        // a quarter of the rows is in view
+        assert!(top <= 1 && (70..=80).contains(&high), "{top} {high}");
+        assert!(docs.wheel(&mut e, 1, (Lp(10.0), Lp(10.0)), Wheel::Px(9_000.0)));
+        let prims = shown(&mut docs, &mut e, &mut w, i);
+        let (end, _) = thumb(&prims).expect("a thumb");
+        assert!((end + high - 300).abs() <= 1, "{end}");
     })
     .unwrap();
 }

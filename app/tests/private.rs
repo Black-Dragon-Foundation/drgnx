@@ -3,6 +3,7 @@
 //! real ones in a temp folder, and what a journal has is read from the bytes of its segments.
 
 use drgnx::frame::App;
+use runstav::methods::files::Privacy;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -111,6 +112,46 @@ run!(
         lose_unseen(&rt, stub);
         until_gone(b, &rt, &mut app, (dir, &file), "typed ");
         assert!(!has(b, dir, &file, "TOKEN"));
+    }
+);
+
+// Proves: a file that becomes private between two saves keeps nothing, also when the word on the first save comes after the
+// second one is on the disk and before the editor has heard of that.
+run!(
+    the_word_on_a_save_is_not_used_for_the_next_one,
+    |b, rt, dir, stub, app, file| {
+        stub.hold(ASKS);
+        put(b, &mut app, "first ");
+        save(b, &rt, &mut app);
+        until_app(b, &rt, &mut app, |app| app.saves_pending() == 0);
+        // the question on its way is the last one of this save
+        while app.journals_ask_again() {
+            app.journals_told(&file, Privacy::NotKnown);
+        }
+        assert_eq!(app.journals_asked(), 1);
+        put(b, &mut app, "second ");
+        keys(&mut app, b, &["ctrl+s"]);
+        app.settle_saves();
+        stub.answer(ASKS, says("denied"));
+        app.journals_told(&file, Privacy::Normal);
+        app.flush_io();
+        until_gone(b, &rt, &mut app, (dir, &file), "second ");
+        assert!(!has(b, dir, &file, "first ") && !has(b, dir, &file, "TOKEN"));
+    }
+);
+
+run!(
+    a_file_that_is_private_now_loses_what_a_normal_one_kept,
+    |b, rt, dir, stub, app, file| {
+        stub.answer(ASKS, says("normal"));
+        put(b, &mut app, "typed ");
+        save(b, &rt, &mut app);
+        until_app(b, &rt, &mut app, |app| app.saves_pending() == 0);
+        answered(b, &rt, &mut app);
+        assert!(has(b, dir, &file, "typed "));
+        app.journals_told(&file, Privacy::Denied);
+        app.flush_io();
+        assert!(!has(b, dir, &file, "typed ") && !has(b, dir, &file, "TOKEN"));
     }
 );
 

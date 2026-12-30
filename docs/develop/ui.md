@@ -58,7 +58,9 @@ pub fn files(ui: &mut Ui, args: &Args) -> villa::Result<()> {
   drawn on this row and not on the whole item, a click on the heading selects nothing, and SAYS computes what an assistive
   technology calls the item. The row can have a `press` for a click; Tab stops at the list and not at the row.
 - `.strong_selected()` on a text or an icon gives it the colour of the text while it is on a selection's surface.
-- `marks(&[(from, to)])` on a text of one line tints the parts that a search found. They are bytes of the text.
+- `why()` on a text in a `disabled` block keeps the text's colour, because it says why the block is off.
+- `marks(&[(from, to)])` on a text of one line tints the parts that a search found. They are bytes of the text. With
+  `marks_ink` their letters have the accent's colour, and there is no tint.
 - `decorate(list, Deco::Match)` on a view tints what a search found, with a hairline in the accent round it. High contrast
   has a line under the letters in place of both, as it has for `marks`.
 - `Documents::sync(e)` brings these structure blocks to their formulas, in document order; the frame runs it.
@@ -74,13 +76,14 @@ and `ui.keycap`.
 |---|---|---|
 | `tree_row`, `tree_lead` | 26 high; 16 per level; chevron column 14 | A tree's row. `tree_lead` is the depth's room and the chevron column; a row with no chevron leaves it empty, so the icons of one depth are in one column |
 | `list_row` | 30 | An icon, a name, what it is, a key at the end |
-| `menu_row` | 32 | A row of the palette or a menu |
+| `menu_row` | 32 | A row of a plain list of commands |
 | `pane_head` | 34 | A pane's title and its buttons. The title is the first block, a text: in too little room it is cut before a chip or a button leaves the head |
 | `section_title` | 24 | The title over a section, in the section role |
 | `keycap` | 18 | A key hint: one line round the key's name, two px thick below |
 | `chip` | 20 | A short word on a tint, with an optional icon. With `.cut()` a row that is too narrow may cut its word |
 | `field_box` | 28 | A field inside a card (a filter, a query). It has the room at the sides, a plain field in it has none. While the field has the keys the box has the focus ring and a soft line of 2 px outside it (high contrast: the ring alone) |
 | `notice` | as high as its text | What is so and why, in the colour of its tone (info, ok, warn, error); the text wraps |
+| `notice_link` | as high as its text | A `notice` of one sentence that goes on in a link: on its line, or under it when there is no room |
 | `empty_state` | as high as its blocks | An icon of 28, a title, a sentence and what to do, at the start edge |
 | `note` | as high as its text | What is so with the thing that the pane shows, and buttons under the words. With no tone nothing is wrong: the box has no tint |
 | `ask_box` | as high as its blocks | A question that waits for the user. Its ring is the focus ring while something in it has the keys (high contrast: 2 px wide then) |
@@ -88,12 +91,13 @@ and `ui.keycap`.
 | `code_box` | 18 a line | What a program said, in small code |
 | `code_reader` | 18 a line, at most the height that it is given | Code that is only read. When it is longer than its box, a line under it says how many lines follow, with a button that goes on. The layout counts them, so the number is right after a resize too |
 | `dialog` | 400 wide, 96 under the top (108 over a list of two rows or more) | A question over a pane, in a `stack` with the pane's column. In a pane with less room it is as wide as the pane. Its buttons stand at the end edge |
-| `pop_menu`, `pop_row` | 190 wide; 28 | A menu over a pane, and its rows |
+| `menu`, `menu_item` | 220 to 320 wide; 26 | The one form of a menu, and its rows (`MenuRow`: the words, the key, a line over it, why it is off, a check, red) |
 | `group_line` | 26 | The heading of a group of a list's rows: its words, and what a click does |
 | `talk_list` | | A list that is only read and stands on its end while more comes, until the user scrolls it. It says how many rows are below its view. `newer_pill` over its foot goes back to the end |
 | `rich` | the line of its style | Static words of several looks (`Ink`: strong, italic, code, link, added, gone) as one text, with its lines broken at its width |
 | `said_by_user` | at most 300 wide | What the user said, on a surface at the end edge |
 | `step_line`, `parting_line` | 24 | A line of what was done; words between two hairlines |
+| `.selectable(part)` on a `rich` | | The user selects its words with the pointer, on over the other texts of its list (`mynd/src/picked.rs`). A place in them is the key of the row, the number PART of the text in the row and a byte ([`Spot`]). The kit keeps the selection of a list by its group; its host says what is copied, as it knows the rows that are not in view |
 | `composer` | 1 to 8 rows of 20 | The field of a talk: a view of words (`Documents::open_words`) with a hint, over a row of buttons. `queue_line` is what waits for its turn, over it |
 | `goes_with` | 20 | Something that goes with the message, over its text in the `composer`: an icon, words, and a cross that takes it away |
 | `result_line` | 32 | What the talk brought, over its field, with a button |
@@ -108,6 +112,7 @@ and `ui.keycap`.
 | `.gap(lp)` on a list | | The room after each row, the last one too |
 | `.flow()`, `.flow_end()` on a row | | Blocks that do not fit go on in the next line, at the start or at the end edge |
 | `.shrink()`, `.max_height(lp)`, `.reader()` on a list | | It is as high as its rows until its pane is full, or until LP; a reader has no selection, and the keys scroll it |
+| `.thumb()` on a list | 4 wide | Where the part in view is, at the end edge; none while all rows are in view. It takes no click |
 | `command_button` | 26 | A button that runs a command and says its title; `.primary()` is the one action of its view. A main button that is off has no surface: a quiet ring and subtle words, which can still be read (high contrast: the weakest ring and the disabled words, because its subtle ones are near the full ones) |
 | `.key_hint(key)` on a button | the cap 18 | The key that runs the button too, after its words; on a main button it is as strong as the words, on another one weaker. With `.cut()` the words end in an ellipsis and the key stays whole; a `.flat()` one has less room at its sides, and muted words until the pointer is on it |
 | `choice` | 28; each part 24 | One of several is on (a filter, a scope): each part runs a command. `small_choice` is one for the head of a small card. The parts of a `wide_choice` share the whole width of its place |
@@ -141,7 +146,7 @@ The scenes `file-<state>-<theme>` show the states of a file's tab (`binary`, `un
 `loading`), and those of a file that changed under its text (`app/src/scene/disk.rs`).
 A block's surface can have square lower corners (`.round_top`), a gradient to a second colour (`.gradient`) or a hairline
 below it (`.rule_below`); a text can be crossed out (`.struck`). A card's hairline lies outside the card. `.mark_top`
-draws a line 2 px high on the upper edge of a block, 10 px in from each side.
+draws a line 2 px high on the upper edge of a block, 10 px in from each side; `.mark_left` one 2 px wide on its left edge.
 
 A window with two groups or more draws that line, in the accent colour, on the current tab of the group worked in last,
 also when the focus is in a dock. No group has a ring. The group's model says it (`marked`, derived from the window's
@@ -364,7 +369,7 @@ module; `require "drgnx.ui"` gives `ui.doc(name, f)` and `ui.present(type, f, { 
 
 ## Input, focus and the meaning
 
-- **Pointer** (`Documents::pointer`). A press notes the block it hits and closes an open menu. A primary click focuses
+- **Pointer** (`Documents::pointer`). A press notes the block it hits. A primary click focuses
   the first focusable block from the innermost out, then gives a picked argument, presses a button (its command with
   its argument), or runs the object's default command. A secondary click opens the object's menu (`menu_open()`),
   default first. A press moved more than 4 logical px with the primary button starts a drag.
@@ -551,18 +556,19 @@ passes the objects as the embedded document's arguments (a wrong type shows its 
   Enter acts only on what was seen. The keys of a row whose wait ended go back to its folder, not to its place
   (`Views` holds the folder). The first recent project, else the first action, has the
   `autofocus` of mynd: the page's first frame gives it the focus and its ring.
-- **`palette`** (`app/chrome/palette.luau`) is opened on `Palette` (`app/src/palette.rs`) over the window, as a third root
-  of the window's documents (`ChromeDocs::open_palette`), and closed again. `Models` is the one owner of its rows
-  (`set_commands`, `set_files`) and keeps the commands that ran (`order`: the recent ones first, then by title). The
-  field and the list are one mynd group: the focus stays in the field, Up and Down move the list, Enter runs the selected
-  row's default typed command, which writes the choice to an outbox that `App::run_palette` takes after the step. The query
-  filters with `ui.match` (native). A command with a required `path` lights the files (`Documents::pick("File")`).
+- **The card of the search field** (`app/src/palette.rs`, a document in Rust) opens over the window as a root of its own
+  (`ChromeDocs::open_palette`). `Models` is the one owner of its page, its rows and its mark. `palette/groups.rs` makes the
+  rows from the registry (`bod::Group`), the recent files, the hub's files and the typed text; `palette/find.rs` says how
+  well a name fits a text; `palette/page.rs` draws them, in two lists, in one, or as what was found. The rows are made
+  again when the text, the page or an answer changes. The field has the keys as long as the card is open, and
+  `App::card_key` moves the mark. What the user chose waits until `App::run_palette` takes it after the step. A command
+  with a required `path` lights the files (`Documents::pick("File")`).
 
 ### Key dispatch
 
 `ShellEvent::Key` becomes a `mynd::KeyEvent` at the edge (`KeyEvent::from_skel`); `App::step` queues it, and the run loop
-does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: the second key of a chord that waits; Esc
-(closes the palette); a Clipboard view that has the keys (`App::clip_key`, [clipboard.md](clipboard.md)); a file's view that
+does the work with the blocking token (`App::run_keys`, `App::key`). A key goes: the open menu of its window, which takes
+them all; the second key of a chord that waits; the card of the search field (Esc, the arrows, Enter); a Clipboard view that has the keys (`App::clip_key`, [clipboard.md](clipboard.md)); a file's view that
 has the focus (its keys of the keymap, then a typed character); Left and Right in a choice that has the focus
 (`Documents::choice_step`); the documents
 (`Documents::key`: Tab, a list's keys, a field's Backspace, a field's Up, Down and Enter in a list's group), the keymap
@@ -622,7 +628,7 @@ and it keeps nothing: the shape follows from what the last built frame has at th
 | An edge or a corner of the window (below) | resize, along it |
 | A held selection of text | text |
 | A held tab or scroll bar's thumb | default |
-| A divider between cards (`smidja`'s 2 px of slack too), when neither the palette nor the list of projects is over the window | resize, east-west or north-south |
+| A divider between cards (`smidja`'s 2 px of slack too), when neither the card of the search field nor the list of projects is over the window | resize, east-west or north-south |
 | The text of a file's view, or a field (`mynd::Under::Text`) | text |
 | Words with `Style::Link` or `Style::LinkSmall` and a `press` (`Under::Link`) | pointer |
 | All the rest: rows, buttons, tabs, line numbers, a scroll bar, text that is only shown, a disabled part | default |
@@ -652,7 +658,8 @@ press. The desktop does the rest: it takes the pointer, and the app sees no more
   the distance that a tab needs too. `title-name` and `title-field` are buttons that move the window as well: a press that
   moves opens nothing. A block with another tag or a `press` keeps its press.
 - **A double click** (the rule for a word: 500 ms, 4 px) on what is free runs `window.maximise`. On the name and the field
-  the second press does nothing, because the first one opened something. The right button asks for the desktop's menu.
+  the second press does nothing, because the first one opened something. The right button asks for the desktop's menu on what is free, and on the project's name
+  it opens the name's own menu.
 - **The title** that the desktop shows is `main.rs, aurora`. `App::sync_titles` is its one writer and asks the desktop only
   for a change. Only a file's name goes into it, because the title of another tab can be a text that the user copied.
 
@@ -665,9 +672,37 @@ On macOS the system's title bar moves the window, and the shell's own band at th
 ### The list of projects
 
 `app/src/projects.rs` is the card under the project's name. Its rows are the start page's objects (`start::Recent`): one
-list, one writer, one check of the folders, one command. A window has one layer at most, so the list, the palette, the
-drawer and the small list of the Clipboard close each other (`App::covered` says that the keys and the presses are not for
-the window). A command that runs closes the list, except those of the focus and the zoom.
+list, one writer, one check of the folders, one command. A command that runs closes the list, except those of the focus and
+the zoom.
+
+A window has one layer at most: the list, the card of the search field, the drawer of the agents or the small list of the
+Clipboard. `App::lay_over` is the only way to open one, and it closes the one that was there. `App::covered` says that the
+keys and the presses are not for the window.
+
+### The menus
+
+A window has one menu at most, over its layer; the layer stays. `app/src/menus` owns it:
+
+- `at.rs` says what is under a place or has the keys, as a `Target`. A target is what stays the same while the menu is open:
+  a view and an anchor, a tab, a path, the id of a piece, a step or an agent. It is never "the selected one".
+- `rows.rs` has the rows of each target, with why one cannot run (`App::rows_on`), and `ACTS`, the one table of what a
+  command does on a target. A command with no act for a place has no row there, so a new row needs one line in both. The
+  rows are asked for again when one runs, and at the end of each step: the menu closes with its thing.
+- `place.rs` puts the menu 2 px beside the pointer: right and below, left and below, right and above, or left and above, 8 px
+  from the window's edges. It covers the pointer in no window, and no red row is within 26 px of it when there is another
+  place.
+- `mod.rs` is the one writer of the open menu, its mark and its keys. The secondary button opens it when it goes down. Its
+  release runs a row only 26 px or more from there, on a row that did not lie under the pointer, and never a red one.
+
+The keys and the presses of one window reach its own menu only. What the pointer asks waits with the keys (`Input::Menu`),
+because a menu needs the width of its texts. The kit's `Documents::mark_menu` draws the ring of the thing that was clicked.
+The page "Here" of the card has the rows of the same table (`App::here_rows`).
+
+The scenes `menu-<state>-<theme>` show a menu over a text (`text`; `off` in a file that is read only, `offkey` with the mark
+on a row that is off), a file, a folder, a tab, at the lower edge (`edge`), from the keys (`keyboard`), over a piece and over
+an agent in the drawer. The scenes `card-<state>-<theme>` show the card in windows of `400` to `1920` px, on the groups
+`file` and `edit`, with a text (`typed`, `typedfile`), with two tiles (`tiles`) and in a low window (`low`).
+
 ## The window bench
 
 The bench driver `app/benches/ui/ui_scene.rs` runs the real editor against `ritari` (the test compositor) and a scene file

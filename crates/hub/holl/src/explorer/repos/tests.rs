@@ -110,6 +110,7 @@ impl World {
         self.truth
             .entry(top.to_path_buf())
             .or_default()
+            .marks
             .insert(name, Mark::Modified);
     }
 
@@ -223,7 +224,10 @@ fn a_write_in_an_ignored_folder_starts_nothing() {
     repos.hold(1, &outer, Some(&at(&outer)));
     let (top, id, rx) = saman::lock(&made).remove(0);
     assert_eq!(rx.try_recv(), Ok(Heard::Asked));
-    let ignored = Status::from([("a".to_owned(), Mark::Ignored)]);
+    let ignored = Status {
+        marks: BTreeMap::from([("a".to_owned(), Mark::Ignored)]),
+        ..Status::default()
+    };
     repos.end(&top, id, Ok(ignored));
     repos.hold(1, &folders[1], Some(&at(&folders[1])));
     assert_eq!(rx.try_recv(), Ok(Heard::Listed), "a listing is no change");
@@ -310,6 +314,7 @@ proptest! {
                 if let Some(status) = repos.status(top) {
                     let own = format!("{}/", top.display());
                     let direct = status
+                        .marks
                         .keys()
                         .all(|k| k.strip_prefix(&own).is_some_and(|n| !n.contains('/')));
                     prop_assert!(direct);

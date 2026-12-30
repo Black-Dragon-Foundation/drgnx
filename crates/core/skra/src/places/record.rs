@@ -783,12 +783,15 @@ pub struct Review {
     pub all: bool,
     /// A page with no room for both shows the text, not the files.
     pub text: bool,
+    /// The row at the top of the changes of the file, from 0.
+    pub top: u32,
 }
 fields!(Review {
     chosen,
     groups,
     all,
     text,
+    top,
 });
 
 /// A view of the history: of a file, or of the project.

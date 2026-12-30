@@ -44,6 +44,64 @@ pub fn content_at(
     }
 }
 
+/// The blobs that one read brought, by tree and path.
+type Held = HashMap<(String, String), (String, Vec<u8>)>;
+
+/// [`content_at`], out of HELD where it has the blob.
+fn held_content(
+    b: &saman::Blocking,
+    (trees, checkout): (&Path, &Path),
+    held: &Held,
+    tree: Option<&str>,
+    mode: u32,
+    path: &str,
+) -> Content {
+    let found = tree.and_then(|t| held.get(&(t.to_owned(), path.to_owned())));
+    let Some((id, bytes)) = found.filter(|_| mode != 0) else {
+        return content_at(b, trees, checkout, tree, mode, path);
+    };
+    let whole = || Content::Whole(format!("{mode:o}:{id}").into());
+    if mode != 0o100644 && mode != 0o100755 {
+        return whole();
+    }
+    text_of(bytes.clone()).unwrap_or_else(whole)
+}
+
+/// The blobs of all that ROWS can ask for, by one read.
+fn read_held(
+    b: &saman::Blocking,
+    trees: &Path,
+    checkout: &Path,
+    rows: &[Vec<Row>],
+) -> villa::Result<Held> {
+    let mut wanted: std::collections::BTreeSet<(&str, &str)> = Default::default();
+    for rows in rows {
+        if let Some(r) = rows.first()
+            && let Some(tree) = &r.op.before
+            && r.from_mode != 0
+            && r.from_mode != 0o160000
+        {
+            wanted.insert((tree, &r.path));
+        }
+        for r in rows {
+            if let Some(tree) = &r.op.after
+                && r.proof != ReviewProof::NoState
+                && r.to_mode != 0
+                && r.to_mode != 0o160000
+            {
+                wanted.insert((tree, &r.path));
+            }
+        }
+    }
+    let wanted: Vec<(&str, &str)> = wanted.into_iter().collect();
+    let found = snapshot::blobs(b, trees, checkout, &wanted)?;
+    Ok(wanted
+        .into_iter()
+        .zip(found)
+        .filter_map(|((tree, path), found)| Some(((tree.to_owned(), path.to_owned()), found?)))
+        .collect())
+}
+
 /// BYTES as a text that is compared by lines; none when it is binary or over the limit.
 pub(crate) fn text_of(bytes: Vec<u8>) -> Option<Content> {
     if bytes.len() > TEXT_LIMIT || bytes.contains(&0) {
@@ -80,6 +138,9 @@ impl OpInfo {
     }
 
     pub fn writer(&self) -> ReviewWriter {
+        if let Some(writer) = &self.data.writer {
+            return writer.clone();
+        }
         match self.kind.as_str() {
             "call" => ReviewWriter::Agent {
                 session: self.session.clone(),
@@ -206,6 +267,7 @@ fn entry(row: &Row, after: Content, maybe: Vec<(ReviewWriter, u64)>) -> Entry {
             edits: edits(),
             after,
             of_agent: data.of_agent.clone(),
+            session: row.op.session.clone(),
         },
         "takeback" => Entry::TakeBack {
             op: row.op.id,
@@ -213,67 +275,117 @@ fn entry(row: &Row, after: Content, maybe: Vec<(ReviewWriter, u64)>) -> Entry {
             edits: edits(),
             after,
         },
-        _ => Entry::Change(parts::Change {
-            op: row.op.id,
-            writers: vec![row.op.writer()],
-            proof: row.proof,
-            after,
-            maybe,
-        }),
+        _ => {
+            let regular = |mode| mode == 0o100644 || mode == 0o100755;
+            let mode =
+                (regular(row.from_mode) && regular(row.to_mode) && row.from_mode != row.to_mode)
+                    .then_some((row.from_mode & 0o777, row.to_mode & 0o777));
+            let mut maybe = maybe;
+            for (path, writer) in &data.saved {
+                if *path == row.path {
+                    maybe.push((writer.clone(), row.op.id));
+                }
+            }
+            Entry::Change(parts::Change {
+                op: row.op.id,
+                writers: vec![row.op.writer()],
+                proof: row.proof,
+                after,
+                maybe,
+                mode,
+            })
+        }
     }
 }
 
 impl Ops {
     /// The history of PATH in CHECKOUT.
     pub async fn history(&self, checkout: &Path, path: &str) -> villa::Result<FileHistory> {
-        let (at, p) = (checkout.to_string_lossy().into_owned(), path.to_owned());
-        let rows = self.read(move |c| chain(c, &at, &p)).await?;
-        let (trees, wt, name): (_, PathBuf, String) =
-            (self.trees.clone(), checkout.to_path_buf(), path.to_owned());
-        crate::clock::blocking(move |b| {
-            let first = rows.first();
-            let initial = first.map_or(Content::Absent, |r| {
-                content_at(b, &trees, &wt, r.op.before.as_deref(), r.from_mode, &r.path)
-            });
-            let entries = rows
-                .iter()
-                .map(|r| {
-                    let after = match r.proof {
-                        ReviewProof::NoState => Content::Unknown,
-                        _ => content_at(b, &trees, &wt, r.op.after.as_deref(), r.to_mode, &r.path),
-                    };
-                    let maybe = match r.proof {
-                        ReviewProof::During => rows
-                            .iter()
-                            .filter(|o| {
-                                o.op.kind == "call"
-                                    && o.op.session != r.op.session
-                                    && o.op.at < r.op.ended
-                                    && o.op.ended > r.op.at
-                            })
-                            .map(|o| (o.op.writer(), o.op.id))
-                            .collect(),
-                        _ => Vec::new(),
-                    };
-                    entry(r, after, maybe)
-                })
-                .collect();
-            FileHistory {
-                initial,
-                entries,
-                renamed_from: rows
-                    .iter()
-                    .filter_map(|r| r.from_path.clone())
-                    .next()
-                    .filter(|f| *f != name),
-                first_mode: first.map_or(0, |r| r.from_mode),
-                last_mode: rows.last().map_or(0, |r| r.to_mode),
-                ops: rows.into_iter().map(|r| (r.op.id, r.op)).collect(),
-            }
-        })
-        .await
+        self.histories(checkout, vec![path.to_owned()])
+            .await?
+            .pop()
+            .ok_or_else(|| villa::Error::internal("no history"))
     }
 
+    /// The history of each of PATHS in CHECKOUT, in their order.  All their texts come out of one read of the states,
+    /// and nothing is held after the answer.
+    pub async fn histories(
+        &self,
+        checkout: &Path,
+        paths: Vec<String>,
+    ) -> villa::Result<Vec<FileHistory>> {
+        let (at, asked) = (checkout.to_string_lossy().into_owned(), paths.clone());
+        let rows = self
+            .read(move |c| {
+                asked
+                    .iter()
+                    .map(|p| chain(c, &at, p))
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+        let (trees, wt): (_, PathBuf) = (self.trees.clone(), checkout.to_path_buf());
+        crate::clock::blocking(move |b| -> villa::Result<Vec<FileHistory>> {
+            let held = read_held(b, &trees, &wt, &rows)?;
+            Ok(paths
+                .into_iter()
+                .zip(rows)
+                .map(|(name, rows)| built(b, (&trees, &wt), &held, name, rows))
+                .collect())
+        })
+        .await?
+    }
+}
+
+/// The history of the file NAME out of its ROWS.
+fn built(
+    b: &saman::Blocking,
+    at: (&Path, &Path),
+    held: &Held,
+    name: String,
+    rows: Vec<Row>,
+) -> FileHistory {
+    let first = rows.first();
+    let initial = first.map_or(Content::Absent, |r| {
+        held_content(b, at, held, r.op.before.as_deref(), r.from_mode, &r.path)
+    });
+    let entries = rows
+        .iter()
+        .map(|r| {
+            let after = match r.proof {
+                ReviewProof::NoState => Content::Unknown,
+                _ => held_content(b, at, held, r.op.after.as_deref(), r.to_mode, &r.path),
+            };
+            let maybe = match r.proof {
+                ReviewProof::During => rows
+                    .iter()
+                    .filter(|o| {
+                        o.op.kind == "call"
+                            && o.op.session != r.op.session
+                            && o.op.at < r.op.ended
+                            && o.op.ended > r.op.at
+                    })
+                    .map(|o| (o.op.writer(), o.op.id))
+                    .collect(),
+                _ => Vec::new(),
+            };
+            entry(r, after, maybe)
+        })
+        .collect();
+    FileHistory {
+        initial,
+        entries,
+        renamed_from: rows
+            .iter()
+            .filter_map(|r| r.from_path.clone())
+            .next()
+            .filter(|f| *f != name),
+        first_mode: first.map_or(0, |r| r.from_mode),
+        last_mode: rows.last().map_or(0, |r| r.to_mode),
+        ops: rows.into_iter().map(|r| (r.op.id, r.op)).collect(),
+    }
+}
+
+impl Ops {
     /// The parts of PATH that are SID's and are not reviewed.
     pub(super) async fn open_parts(
         &self,

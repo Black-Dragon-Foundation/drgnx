@@ -133,6 +133,12 @@ fn click(t: &mut Bench, os: u64, words: &str) {
     common::click(&mut t.app, b, os, at);
 }
 
+/// The secondary button is clicked at AT in window 1.
+fn right_click(t: &mut Bench, at: (f32, f32)) {
+    t.right(at, true);
+    t.right(at, false);
+}
+
 fn ctrl_enter() -> KeyEvent {
     KeyEvent {
         ctrl: true,
@@ -201,6 +207,97 @@ fn an_act_names_the_text_that_showed(b) {
     assert_eq!(sent["params"]["hash"], "h1");
     assert_eq!(sent["params"]["parts"], json!([{"start": 4, "end": 5}, {"start": 9, "end": 10}]));
     assert_eq!(sent["params"]["also"], json!([]));
+    t
+}
+
+// Proves: the menu of a change has the acts of its buttons, acts on that change and not on the one that has the keys, and
+// ends when the review shows another text.
+fn the_menu_of_a_change_acts_on_that_change(b) {
+    let mut t = start(b, WIDE);
+    review(&mut t, &[part(4, &json!({})), part(9, &json!({}))]);
+    t.stub.answer("review/undo", json!({"operation": 5, "refused": [], "ask": []}));
+    let at = common::middle(&mut t.app, 1, "Line 10");
+    right_click(&mut t, at);
+    let menu = t.menu();
+    assert!(["Undo", "Keep"].iter().all(|w| menu.iter().any(|m| m == w)), "{menu:?}");
+    t.choose("Undo");
+    let sent = t.asked("review/undo");
+    assert_eq!(sent["params"]["parts"], json!([{"start": 9, "end": 10}]));
+    t.asked_later("review/files");
+    t.turn();
+    let at = common::middle(&mut t.app, 1, "Line 10");
+    right_click(&mut t, at);
+    assert!(!t.menu().is_empty());
+    t.stub.answer("review/file", text("src/a.rs", "h2", &[part(6, &json!({}))]));
+    t.stub.push(&json!({"event": "bus/change", "data": {
+        "store": "edits", "instance_id": "i1", "version": 2,
+        "delta": {"kind": "edits", "sessions": ["a"], "operations": []}}}));
+    t.until("no menu", |app| app.menu_rows(1).is_empty() && says(app, 1, "Line 7"));
+    t
+}
+
+// Proves: the menu of a file that does not show opens it, and the menu of a private file does not copy its path.
+fn the_menu_of_a_file_is_about_that_file(b) {
+    let mut t = start(b, WIDE);
+    let mut private = row("local.env", 0);
+    private["kind"] = json!("private");
+    private["hash"] = Value::Null;
+    private["no_undo"] = json!({"why": "private"});
+    t.stub.answer("review/files", files(&[row("src/a.rs", 1), row("src/b.rs", 1), private]));
+    t.stub.answer("review/file", text("src/a.rs", "h1", &[part(4, &json!({}))]));
+    t.press(1, "agent.review");
+    sees(&mut t, "local.env");
+    sees(&mut t, "Line 5");
+    let at = common::middle(&mut t.app, 1, "local.env");
+    right_click(&mut t, at);
+    let menu = t.menu();
+    assert!(!menu.iter().any(|w| w == "Copy path"), "{menu:?}");
+    t.key(named(Named::Escape));
+    t.asked("review/file");
+    let at = common::middle(&mut t.app, 1, "b.rs");
+    right_click(&mut t, at);
+    t.choose("Show the changes");
+    assert_eq!(t.asked_later("review/file")["params"]["path"], "src/b.rs");
+    t
+}
+
+// Proves: the menu of a step opens the card of that step, and it is not the last one.
+fn the_menu_of_a_step_opens_its_card(b) {
+    let edit = |id: u32, path: &str| json!({
+        "id": id, "kind": "edit", "path": path, "plus": 1, "minus": 1, "secs": 1, "status": "completed",
+    });
+    let blocks = [
+        json!({"id": 1, "kind": "you", "text": "Repair the retry"}),
+        edit(2, "src/first.rs"),
+        edit(3, "src/last.rs"),
+    ];
+    let mut t = start_with(b, WIDE, &[("agents/talk/open", talk(&blocks, false, false))]);
+    t.stub.answer("undo/card", card(&[of_card("src/first.rs", "h1", true)]));
+    t.press(1, "agent.focus");
+    t.press(1, "agent.open");
+    let step = |app: &App| {
+        let boxes = app.agents_boxes(1);
+        let it = boxes.iter().find(|x| x.text.contains("first.rs"))?.rect;
+        Some((it.x.0 + it.w.0 / 2.0, it.y.0 + it.h.0 / 2.0))
+    };
+    t.until("the step", |app| step(app).is_some());
+    let at = step(&t.app).unwrap();
+    right_click(&mut t, at);
+    t.choose("Undo this step\u{2026}");
+    let asked = t.asked_later("undo/card");
+    assert_eq!(asked["params"]["choice"], json!({"kind": "step", "entry": 2}));
+    sees(&mut t, "Undo 1 file");
+    t
+}
+
+// Proves: what cannot be taken back says so before the click, and asks.
+fn an_undo_for_good_says_so_first(b) {
+    let mut t = start(b, WIDE);
+    review(&mut t, &[part(4, &json!({"no_take_back": true}))]);
+    assert!(says(&mut t.app, 1, "cannot be taken back"));
+    t.press(1, "review.undo");
+    sees(&mut t, "Undo this change for good?");
+    assert_eq!(sent(&mut t, "review/undo"), 0);
     t
 }
 

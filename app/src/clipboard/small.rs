@@ -17,6 +17,7 @@ use super::marks::Goes;
 use super::rows::{Filter, Row};
 use super::view::{View, is_small, small_of};
 use super::{page, small_page};
+use crate::chrome::LayerKind;
 use crate::frame::{App, Changed};
 
 /// The small list of a window.
@@ -52,7 +53,8 @@ fn keeps_paste(id: &str) -> bool {
         "focus.next",
         "focus.previous",
     ];
-    own.contains(&id) || id.starts_with("clipboard.") || id.starts_with("zoom.")
+    let of = ["clipboard.", "zoom.", "menu."];
+    own.contains(&id) || of.iter().any(|of| id.starts_with(of))
 }
 
 /// The row after the one that the paste LAST put in, the first one after the last.
@@ -134,8 +136,8 @@ impl App {
     }
 
     fn show_small(&mut self, b: &saman::Blocking, os: u64, small: Small) -> villa::Result<()> {
+        self.lay_over(os, LayerKind::Small);
         self.close_small(os);
-        self.close_projects(os);
         let (id, name) = (small_of(os), format!("clipboard-small:{os}"));
         self.bind_small(os, &name, small, small_page::install);
         // the text of another program is asked for, and the row to start at is chosen when it is there

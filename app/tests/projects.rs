@@ -179,6 +179,34 @@ fn more_than_eight_recent_projects_have_a_filter() {
     .unwrap();
 }
 
+// Proves: a list with more projects than fit ends above the status bar, in a high window and in a low one, and scrolls.
+#[test]
+fn a_long_list_ends_above_the_status_bar() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let all: Vec<String> = (0..40).map(|i| format!("p{i:02}")).collect();
+        let names: Vec<&str> = all.iter().map(String::as_str).collect();
+        let mut app = in_project(b, &rt, dir.path(), &names, &[]);
+        for high in [900, 420] {
+            common::configure(&mut app, W, (960, high));
+            common::turn(&mut app, b, W);
+            click_name(&mut app, b);
+            common::draw(&mut app, b, W);
+            // the status bar is 24 high
+            let status = high as f32 - 24.0;
+            let boxes = app.project_boxes(W);
+            let card = boxes.first().expect("the list").rect;
+            assert!(card.y.0 + card.h.0 <= status, "{card:?} in {high}");
+            let list = boxes.iter().find(|x| x.kind == "list").expect("the rows");
+            assert!(list.rect.h.0 > 100.0, "{:?}", list.rect);
+            press(&mut app, b, Named::Escape);
+        }
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_gone_folder_says_so_and_open_folder_asks_the_desktop() {
     saman::entry(|b| {

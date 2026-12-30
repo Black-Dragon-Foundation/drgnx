@@ -235,7 +235,7 @@ params! {
     AgentsPermission(agents::PermissionParams),
     AgentsDo(agents::DoParams),
     AgentsRows(agent_rows::RowsParams),
-    AgentsProfiles(Empty),
+    AgentsProfiles(agent_rows::ProfilesParams),
     AgentsForget(agent_rows::ForgetParams),
     // the review of an agent's changes and the undo of them
     ReviewFilesOf(review::ReviewFilesParams),

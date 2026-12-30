@@ -127,13 +127,14 @@ impl App {
 }
 
 macro_rules! cursor_command {
-    ($id:literal, $title:literal, $doc:literal) => {
+    ($id:literal, $title:literal, $doc:literal $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::Palette,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "cursor": $id })),
         }
     };
@@ -202,17 +203,20 @@ cursor_command!(
 cursor_command!(
     "cursor.add-above",
     "Add a cursor above",
-    "Add a cursor in the row above each cursor, in the same column."
+    "Add a cursor in the row above each cursor, in the same column.",
+    bod::Group::at(bod::Menu::Selection, 2, 1)
 );
 cursor_command!(
     "cursor.add-below",
     "Add a cursor below",
-    "Add a cursor in the row below each cursor, in the same column."
+    "Add a cursor in the row below each cursor, in the same column.",
+    bod::Group::at(bod::Menu::Selection, 2, 2)
 );
 cursor_command!(
     "cursor.next-match",
     "Select the next place of the selection",
-    "Select the word at the cursor; then, each time, one more place of the selected text."
+    "Select the word at the cursor; then, each time, one more place of the selected text.",
+    bod::Group::at(bod::Menu::Selection, 2, 4).short("Select the next match")
 );
 cursor_command!(
     "cursor.skip-match",
@@ -222,22 +226,26 @@ cursor_command!(
 cursor_command!(
     "cursor.all-matches",
     "Select all places of the selection",
-    "Select every place of the selected text in the file, or of the word at the cursor."
+    "Select every place of the selected text in the file, or of the word at the cursor.",
+    bod::Group::at(bod::Menu::Selection, 2, 5).short("Select all matches")
 );
 cursor_command!(
     "cursor.each-line",
     "Add a cursor to each selected line",
-    "Put a cursor at the end of each line that is selected."
+    "Put a cursor at the end of each line that is selected.",
+    bod::Group::at(bod::Menu::Selection, 2, 3)
 );
 cursor_command!(
     "cursor.undo",
     "Undo the last cursor change",
-    "Put the cursors back where they were before their last change. A change of the text ends that."
+    "Put the cursors back where they were before their last change. A change of the text ends that.",
+    bod::Group::at(bod::Menu::Selection, 3, 2).short("Take the last cursor back")
 );
 cursor_command!(
     "cursor.single",
     "Back to one cursor",
-    "Keep only the newest cursor; with one cursor, let its selection go."
+    "Keep only the newest cursor; with one cursor, let its selection go.",
+    bod::Group::at(bod::Menu::Selection, 3, 1).short("One cursor")
 );
 cursor_command!("select.up", "Select up", "Select up to the line above.");
 cursor_command!("select.down", "Select down", "Select up to the line below.");
@@ -294,7 +302,8 @@ cursor_command!(
 cursor_command!(
     "select.all",
     "Select all",
-    "Select all the text of the file."
+    "Select all the text of the file.",
+    bod::Group::at(bod::Menu::Selection, 1, 1)
 );
 cursor_command!(
     "select.set-mark",
@@ -304,5 +313,6 @@ cursor_command!(
 cursor_command!(
     "edit.copy",
     "Copy",
-    "Put the selected text on the clipboard."
+    "Put the selected text on the clipboard.",
+    bod::Group::at(bod::Menu::Edit, 2, 2)
 );

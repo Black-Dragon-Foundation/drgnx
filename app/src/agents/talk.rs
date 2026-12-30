@@ -16,7 +16,7 @@ use mynd::view::ViewModel;
 use mynd::{Icon, Ink, Obj, Pad, Role, Size, Style, Ui};
 use tafl::{AnyObj, List};
 
-use super::list::{self, CodeLine, MenuLine};
+use super::list::CodeLine;
 use super::words::{Part, Runs};
 use crate::models::Keep;
 
@@ -24,8 +24,7 @@ use crate::models::Keep;
 const MARK: f32 = 16.0;
 const MARK_WIDE: f32 = 24.0;
 
-/// The menu of a step is as wide as its longest row, and what the agent hears of an undo as wide as the look's.
-pub(super) const STEP_MENU: f32 = 220.0;
+/// What the agent hears of an undo is as wide as the look's.
 const TELLS: f32 = 340.0;
 /// So many names of files show before they scroll.
 const NAMES: f32 = 8.0;
@@ -112,14 +111,14 @@ pub(super) enum Look {
     You(Arc<Part>),
     Part(Arc<Part>),
     Step(Step),
-    /// The step whose menu is open.
-    Picked(Step),
     Turn(TurnHead),
     /// What is before it does not go on with what is after it.
     Parting(String),
     Notice {
         words: String,
         error: bool,
+        /// The agent says that nobody is signed in: a link shows how.
+        sign_in: bool,
     },
     /// Lines of code, each in its runs: a comparison, or what a program said.
     Code(Arc<Vec<Runs>>),
@@ -146,6 +145,8 @@ pub(super) struct Who {
     pub task: String,
     /// What the agent does, for a tab, which has no list that says it.
     pub state: String,
+    /// It is an earlier conversation of no agent in the list; `task` says when it was.
+    pub past: bool,
 }
 
 /// What stands where the lines are, when there are none.
@@ -197,17 +198,14 @@ tafl::model! {
         pub send: Keep<Send>,
         /// The last message may not have come to the agent.
         pub unsure: bool,
-        /// What stands in the place of the field.
+        /// What stands in the place of the field, and whether a button there goes on with the conversation.
         pub foot: String,
+        pub go_on: bool,
         /// The agent of a tab asks the user something: the panel has the question.
         pub asks: String,
-        /// Where the menu of a tab stands, while it is open.
-        pub menu: bool,
         /// How many files of the agent have changes that the user did not review.
         pub changed: u32,
         pub tell: Keep<Option<Tell>>,
-        /// Where the menu of a step stands, while it is open.
-        pub step: Keep<Option<(u32, u32)>>,
     }
 }
 
@@ -227,7 +225,6 @@ impl mynd::Present for TalkLine {
 pub(super) struct Core {
     pub page: Obj<TalkPage>,
     pub lines: List<TalkLine>,
-    pub menu: List<MenuLine>,
     /// The files that the next message names.
     pub names: List<CodeLine>,
     /// The view of the text in the field.
@@ -244,13 +241,14 @@ pub(super) fn field(name: &str) -> String {
     format!("agents-field:{name}")
 }
 
-/// The tag of the whole of a tab, and of its menu.
+/// The tag of the whole of a tab.
 pub(super) fn whole(name: &str) -> String {
     format!("agents-tab:{name}")
 }
 
-pub(super) fn menu(name: &str) -> String {
-    format!("agents-menu:{name}")
+/// The tag of the button that opens the menu of the place NAME.
+pub(super) fn more(name: &str) -> String {
+    format!("agents-talk-more:{name}")
 }
 
 /// The tag of what the next message tells, and of the line that opens it.
@@ -258,101 +256,40 @@ pub(super) fn tells(name: &str) -> String {
     format!("agents-tells:{name}")
 }
 
-/// The menu of a step of the place NAME, over its conversation.
-pub(super) fn step_menu(ui: &mut Ui, core: &Core, name: &str) {
-    let (p, acts, tag) = (core.page, core.menu, menu(name));
-    ui.switch(
-        move |r| p.step(r).0,
-        move |ui, at| {
-            let Some((x, y)) = *at else {
-                return;
-            };
-            let tag = tag.clone();
-            ui.row(move |ui| {
-                ui.pop_menu(&tag, |ui| {
-                    ui.list(acts, list::menu_line)
-                        .label("What you can do with the step")
-                        .group(&tag)
-                        .tag(&tag)
-                        .width(Size::Fill(1.0))
-                        .max_height(size::CODE_MOST);
-                })
-                .width(Lp(STEP_MENU));
-            })
-            .pad(Pad {
-                left: x as f32,
-                top: y as f32,
-                right: 0.0,
-                bottom: 0.0,
-            });
-        },
-    );
-}
-
 /// The document NAME of a tab: the conversation of CORE in the place PLACE.
 pub(super) fn install(docs: &mut mynd::Documents, name: &str, place: &str, core: &Core) {
     let (core, place) = (core.clone(), place.to_owned());
     docs.register(name, move |ui, _| {
-        let (core, place) = (core.clone(), place.clone());
-        ui.stack(move |ui| {
-            let (c, name) = (core.clone(), place.clone());
-            ui.column(move |ui| {
-                head(ui, &c, false);
-                read(ui, &c, &name);
-                asks(ui, &c);
-                foot(ui, &c, &name, true);
-            })
-            .width(Size::Fill(1.0))
-            .height(Size::Fill(1.0))
-            .tag(&whole(&place));
-            step_menu(ui, &core, &place);
-            let (p, acts) = (core.page, core.menu);
-            ui.when(
-                move |r| p.menu(r),
-                move |ui| {
-                    let tag = menu(&place);
-                    ui.row(move |ui| {
-                        ui.spacer();
-                        ui.pop_menu(&tag, |ui| {
-                            ui.list(acts, list::menu_line)
-                                .label("What you can do with the agent")
-                                .group(&tag)
-                                .tag(&tag)
-                                .width(Size::Fill(1.0))
-                                .max_height(size::CODE_MOST);
-                        });
-                    })
-                    .pad(Pad {
-                        left: 0.0,
-                        top: size::HEAD,
-                        right: size::S2,
-                        bottom: 0.0,
-                    })
-                    .width(Size::Fill(1.0));
-                },
-            );
+        let (c, name) = (core.clone(), place.clone());
+        ui.column(move |ui| {
+            head(ui, &c, &name, false);
+            read(ui, &c, &name);
+            asks(ui, &c);
+            foot(ui, &c, &name, true);
         })
         .width(Size::Fill(1.0))
         .height(Size::Fill(1.0))
+        .tag(&whole(&place))
         .fill(T::Editor)
         .user_only();
         Ok(())
     });
 }
 
-/// The head of a conversation, and what is so with its agent. DOCK: it is in the panel, and can go back to the list.
-pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
-    let p = core.page;
+/// The head of the conversation of the place NAME, and what is so with its agent. DOCK: it is in the panel, and can go
+/// back to the list.
+pub(super) fn head(ui: &mut Ui, core: &Core, name: &str, dock: bool) {
+    let (p, tag) = (core.page, more(name));
     ui.switch(
         move |r| (p.who(r).0, p.away(r).is_empty()),
         move |ui, (who, here)| {
-            let (who, here) = (who.clone(), *here);
+            let (who, here, tag) = (who.clone(), *here, tag.clone());
             ui.pane_head(move |ui| {
                 if dock {
                     ui.icon_button(Icon("arrow-left"), "Back to the agents", "agent.back");
                 }
                 if !who.sign.is_empty() {
-                    ui.disc(&who.sign, super::identity(who.number));
+                    ui.disc(&who.sign, super::identity(&who.sign, who.number));
                 }
                 ui.label(&who.name).style(Style::Strong).share(0.45);
                 let beside = if dock { &who.task } else { &who.state };
@@ -363,7 +300,7 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
                 if !here {
                     ui.chip(Some(Tone::Warn), Some("unplug"), "Hub away");
                 }
-                if dock {
+                if dock && !who.past {
                     ui.icon_button(
                         Icon("square"),
                         "Open the conversation in a tab",
@@ -373,10 +310,15 @@ pub(super) fn head(ui: &mut Ui, core: &Core, dock: bool) {
                 }
                 ui.icon_button(
                     Icon("ellipsis"),
-                    "What you can do with the agent",
-                    "agent.menu",
+                    if who.past {
+                        "What you can do with the conversation"
+                    } else {
+                        "What you can do with the agent"
+                    },
+                    "menu.open",
                 )
-                .press("agent.menu", Some(p.erase()));
+                .press("menu.open", Some(p.erase()))
+                .tag(&tag);
             })
             .width(Size::Fill(1.0));
         },
@@ -443,6 +385,7 @@ pub(super) fn read(ui: &mut Ui, core: &Core, name: &str) {
             b.label("The conversation")
                 .group(&tag)
                 .tag(&tag)
+                .thumb()
                 .width(Size::Fill(1.0))
                 .height(Size::Fill(1.0));
             below = Some(now);
@@ -705,6 +648,14 @@ pub(super) fn foot(ui: &mut Ui, core: &Core, name: &str, wide: bool) {
                     .colour(T::Muted)
                     .width(Size::Fill(1.0))
                     .cut();
+                ui.when(
+                    move |r| p.go_on(r),
+                    move |ui| {
+                        ui.button_any("agent.go-on", Some(p.erase()))
+                            .words("Go on")
+                            .small();
+                    },
+                );
             });
         },
     );
@@ -838,16 +789,11 @@ fn line(ui: &mut Ui, it: Obj<TalkLine>) {
         move |r| (it.look(r).0, it.gap(r)),
         move |ui, (look, gap)| {
             let (look, gap) = (look.clone(), *gap);
-            // the surface of the step with the menu is wider than its words
-            let side = match look {
-                Look::Picked(_) => size::CHEVRON - size::S2,
-                _ => size::CHEVRON,
-            };
             ui.column(move |ui| draw(ui, &look, it.erase()))
                 .pad(Pad {
-                    left: side,
+                    left: size::CHEVRON,
                     top: gap as f32,
-                    right: side,
+                    right: size::CHEVRON,
                     bottom: 0.0,
                 })
                 .width(Size::Fill(1.0));
@@ -864,22 +810,31 @@ fn draw(ui: &mut Ui, look: &Look, it: AnyObj) {
             }
         }
         Look::Part(part) => said(ui, part),
-        Look::Step(s) => step(ui, s.clone(), it, false),
-        Look::Picked(s) => step(ui, s.clone(), it, true),
+        Look::Step(s) => step(ui, s.clone(), it),
         Look::Turn(head) => turn(ui, head, it),
         Look::Parting(words) => {
             ui.parting_line(words);
         }
-        Look::Notice { words, error: true } => {
-            let words = words.clone();
-            ui.notice_with("circle-x", Tone::Error, move |_| words.clone(), |_| {})
-                .width(Size::Fill(1.0));
+        Look::Notice {
+            words,
+            error: true,
+            sign_in,
+        } => {
+            ui.said_notice("circle-x", Tone::Error, words, |ui| {
+                if *sign_in {
+                    ui.label("How to sign in")
+                        .style(Style::Link)
+                        .press("agent.how-to-sign-in", Some(it));
+                }
+            })
+            .width(Size::Fill(1.0));
         }
         Look::Notice { words, .. } => {
-            ui.label(words)
+            ui.rich(&[(Ink::Plain, words.clone())])
                 .style(Style::Small)
                 .width(Size::Fill(1.0))
-                .wrap();
+                .wrap()
+                .selectable(0);
         }
         Look::Code(lines) => code(ui, lines),
         Look::More(words) => {
@@ -930,7 +885,8 @@ fn said(ui: &mut Ui, part: &Part) {
             ui.rich(runs)
                 .line_high(Lp(size::READ_LINE))
                 .width(Size::Fill(1.0))
-                .wrap();
+                .wrap()
+                .selectable(0);
         }
         Part::Words {
             runs,
@@ -951,7 +907,8 @@ fn said(ui: &mut Ui, part: &Part) {
                 ui.rich(&runs)
                     .line_high(Lp(size::READ_LINE))
                     .width(Size::Fill(1.0))
-                    .wrap();
+                    .wrap()
+                    .selectable(0);
             })
             .pad(Pad {
                 left: *deep as f32 * MARK,
@@ -960,8 +917,8 @@ fn said(ui: &mut Ui, part: &Part) {
             .width(Size::Fill(1.0));
         }
         Part::Code(lines) => {
-            let lines = lines.clone();
-            ui.code_box(move |_| lines.clone()).width(Size::Fill(1.0));
+            let line = |l: &String| vec![(Ink::Plain, l.clone())];
+            code(ui, &Arc::new(lines.iter().map(line).collect()));
         }
         Part::Rule => {
             ui.row(|_| {})
@@ -972,15 +929,52 @@ fn said(ui: &mut Ui, part: &Part) {
     }
 }
 
+/// The texts of LOOK that the user can select, each at the number that [`draw`] gives it. What an agent did is no text that
+/// it said: a step has none.
+pub(super) fn texts(look: &Look) -> Vec<String> {
+    let whole = |runs: &Runs| runs.iter().map(|(_, t)| t.as_str()).collect::<String>();
+    match look {
+        Look::You(part) | Look::Part(part) => match part.as_ref() {
+            Part::Words { runs, .. } => vec![whole(runs)],
+            Part::Code(lines) => lines.clone(),
+            Part::Rule => Vec::new(),
+        },
+        Look::Notice { words, .. } => vec![words.clone()],
+        Look::Code(lines) => lines.iter().map(whole).collect(),
+        Look::Blank
+        | Look::Step(_)
+        | Look::Turn(_)
+        | Look::Parting(_)
+        | Look::More(_)
+        | Look::Early(_) => Vec::new(),
+    }
+}
+
+/// What stands before the first text of LOOK and is copied with its start: the mark of a row of a list.
+pub(super) fn lead(look: &Look) -> String {
+    match look {
+        Look::Part(part) => match part.as_ref() {
+            Part::Words {
+                mark: Some(m),
+                deep,
+                ..
+            } if !m.is_empty() => format!("{}{m} ", "  ".repeat(*deep as usize)),
+            _ => String::new(),
+        },
+        _ => String::new(),
+    }
+}
+
 /// Lines of code with marks in them, in the kit's box of code.
 fn code(ui: &mut Ui, lines: &Arc<Vec<Runs>>) {
     let lines = Arc::clone(lines);
     ui.column(move |ui| {
-        for runs in lines.iter() {
+        for (i, runs) in lines.iter().enumerate() {
             ui.rich(runs)
                 .style(Style::SmallCode)
                 .width(Size::Fill(1.0))
-                .wrap();
+                .wrap()
+                .selectable(i);
         }
     })
     .pad(Pad::xy(size::S2, size::TREE_PAD))
@@ -1012,34 +1006,25 @@ fn turn(ui: &mut Ui, head: &TurnHead, it: AnyObj) {
     });
 }
 
-/// The step S. ON: its menu is open.
-fn step(ui: &mut Ui, s: Step, it: AnyObj, on: bool) {
+fn step(ui: &mut Ui, s: Step, it: AnyObj) {
     let opens = s.opens;
     let mut row = ui.step_line(move |ui| {
         mark(ui, s.mark);
-        did(ui, &s, it, on);
+        did(ui, &s, it);
         if !s.time.is_empty() {
-            let mut time = ui.label(&s.time);
-            time.style(Style::Time);
-            if on {
-                time.colour(T::Fg);
-            }
+            ui.label(&s.time).style(Style::Time);
         }
     });
-    if on {
-        row.pad(Pad::xy(size::S2, 0.0)).fill(T::Sel).ring(T::Focus);
-    }
     if opens {
         row.press("agent.step", Some(it));
     }
 }
 
-/// The words of the step S, one blank apart. ON: they stand on the selection.
-fn did(ui: &mut Ui, s: &Step, it: AnyObj, on: bool) {
-    let quiet = if on { T::Fg } else { T::Muted };
+/// The words of the step S, one blank apart.
+fn did(ui: &mut Ui, s: &Step, it: AnyObj) {
     ui.row(|ui| {
         let mut verb = ui.label(&s.verb);
-        verb.style(Style::Label).colour(quiet);
+        verb.style(Style::Label).colour(T::Muted);
         if s.name.is_empty() {
             verb.width(Size::Fill(1.0)).cut();
         } else {
@@ -1050,17 +1035,15 @@ fn did(ui: &mut Ui, s: &Step, it: AnyObj, on: bool) {
             }
         }
         if !s.after.is_empty() {
-            ui.label(&s.after).style(Style::Label).colour(quiet).cut();
+            ui.label(&s.after)
+                .style(Style::Label)
+                .colour(T::Muted)
+                .cut();
         }
-        let inks = if on {
-            (Ink::Plain, Ink::Plain)
-        } else {
-            (Ink::Added, Ink::Gone)
-        };
         if s.plus + s.minus > 0 {
             ui.rich(&[
-                (inks.0, format!("+{} ", s.plus)),
-                (inks.1, format!("\u{2212}{}", s.minus)),
+                (Ink::Added, format!("+{} ", s.plus)),
+                (Ink::Gone, format!("\u{2212}{}", s.minus)),
             ])
             .style(Style::Label);
         }

@@ -31,7 +31,7 @@ pub(crate) const PAGE: &str = "history";
 /// A text that changes all the time is looked at so many times for one key.
 const TRIES: u32 = 3;
 
-const NONE_KEPT: &str = "This editor keeps no history.";
+pub(super) const NONE_KEPT: &str = "This editor keeps no history.";
 const NO_FILE: &str = "Open a file first.";
 const NO_PROJECT: &str = "No project is open.";
 
@@ -302,7 +302,7 @@ impl App {
 
     /// The part of the text in view VIEW that is selected, from the first cursor to the last one: whole lines when it is
     /// more than one. With LINE a cursor with no selection gives its line.
-    fn part_of(&self, view: Obj<ViewModel>, line: bool) -> Option<(Anchor, Anchor)> {
+    pub(super) fn part_of(&self, view: Obj<ViewModel>, line: bool) -> Option<(Anchor, Anchor)> {
         let (from, to) = self.selected_in(view)?;
         if from == to && !line {
             return None;
@@ -428,7 +428,7 @@ impl App {
     }
 
     /// Enter in the view of tab TAB, or its button.
-    fn act_past(
+    pub(super) fn act_past(
         &mut self,
         b: &saman::Blocking,
         os: u64,
@@ -1060,13 +1060,14 @@ fn beside(m: Mode, back: bool) -> Mode {
 }
 
 macro_rules! history_command {
-    ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
+    ($id:literal, $title:literal, $doc:literal, $exposure:ident $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::$exposure,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "history": $id })),
         }
     };
@@ -1076,13 +1077,15 @@ history_command!(
     "history.open",
     "Open History",
     "Show the older changes of the file, or of the lines that are selected, in the place of its text. The same key again goes to the next older change.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::Edit, 1, 3).short("Show history")
 );
 history_command!(
     "history.open-project",
     "Open the History of the project",
     "Show the newest changes of all files of the project, also of deleted ones, in a tab of this window. The keys go to its search.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::View, 1, 3)
 );
 history_command!(
     "history.last-save",

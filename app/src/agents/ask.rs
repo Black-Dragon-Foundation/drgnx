@@ -49,6 +49,14 @@ pub(crate) enum Dialog {
     End { name: String, items: Vec<Item> },
     /// The budget: what is so, and the words of the button that raises it.
     Raise { says: String, yes: String },
+    /// A saved conversation is deleted: which one.
+    Forget { says: String },
+    /// All of them are, or those of the open project: the words of the two buttons, and none for a project with none.
+    ForgetAll {
+        says: String,
+        here: Option<String>,
+        all: String,
+    },
 }
 
 /// The question CARD of the agent that is selected in window OS.
@@ -190,9 +198,25 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
             yes.clone(),
             "agent.raise-yes",
         ),
+        Dialog::Forget { .. } => (
+            "Delete this conversation?".to_owned(),
+            "Cancel",
+            "Delete".to_owned(),
+            "agent.delete-yes",
+        ),
+        Dialog::ForgetAll { all, .. } => (
+            "Delete all conversations?".to_owned(),
+            "Cancel",
+            all.clone(),
+            "agent.delete-all",
+        ),
+    };
+    let here = match dialog {
+        Dialog::ForgetAll { here, .. } => here.clone(),
+        _ => None,
     };
     let (body, on) = (dialog.clone(), tag.to_owned());
-    let ends = matches!(dialog, Dialog::End { .. });
+    let ends = !matches!(dialog, Dialog::Raise { .. });
     ui.dialog(
         tag,
         &title,
@@ -214,13 +238,21 @@ pub(super) fn dialog(ui: &mut Ui, dialog: &Dialog, tag: &str, low: bool) {
                     runs(ui, item.clone());
                 }
             }
-            Dialog::Raise { says: words, .. } => says(ui, words),
+            Dialog::Raise { says: words, .. }
+            | Dialog::Forget { says: words }
+            | Dialog::ForgetAll { says: words, .. } => says(ui, words),
         },
         move |ui| {
             ui.command_button("agent.dialog-no")
                 .words(no)
                 .tag(&on)
                 .autofocus();
+            if let Some(here) = &here {
+                ui.command_button("agent.delete-here")
+                    .words(here)
+                    .tag(&on)
+                    .danger();
+            }
             let mut b = ui.command_button(command);
             b.words(&yes).tag(&on);
             if ends {

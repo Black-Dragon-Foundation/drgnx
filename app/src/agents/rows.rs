@@ -460,7 +460,7 @@ impl Act {
             Act::GiveBack => ("agent.give-back", "Give it back"),
             Act::StartAgain => ("agent.resume", "Start again"),
             Act::Undo => ("review.undo-all", "Undo its work\u{2026}"),
-            Act::End => ("agent.end", "End"),
+            Act::End => ("agent.end", "End\u{2026}"),
             Act::Remove => ("agent.forget", "Remove from the list"),
         }
     }
@@ -492,8 +492,8 @@ pub(crate) fn acts(row: &AgentRow, state: &RowState) -> Vec<Act> {
         RowState::ProgramEnded | RowState::DidNotStart { .. } | RowState::Closed(_) => {
             vec![Act::StartAgain, Act::End]
         }
-        // an ended session takes nothing more
-        RowState::Ended(_) => vec![Act::Remove],
+        // the hub starts an ended session again with its conversation
+        RowState::Ended(_) => vec![Act::StartAgain, Act::Remove],
     }
 }
 

@@ -1,13 +1,14 @@
 //! What the review tab and the undo card show.  Nothing here writes a file.
 
 use super::{Shown, private};
-use crate::ops::parts::{Content, Old, Part, Parts};
-use crate::ops::{FileHistory, OpInfo, Ops};
+use crate::ops::parts::{Content, MODE, Old, Part, Parts};
+use crate::ops::{FileHistory, OpInfo, Ops, Undone};
 use runstav::methods::review::{
-    Card, CardFile, CardParams, FileKind, KeptTextBody, Marks, NameChange, NoCopyReason, NoUndo,
-    PartState, ReviewFileParams, ReviewFiles, ReviewFilesParams, ReviewPart, ReviewProof,
-    ReviewRow, ReviewText, ReviewWriter, UndoChoice, UndoneText, UndoneTexts,
+    Card, CardFile, CardParams, FileKind, KeptTextBody, Marks, ModeChange, NameChange,
+    NoCopyReason, NoUndo, PartState, ReviewFileParams, ReviewFiles, ReviewFilesParams, ReviewPart,
+    ReviewProof, ReviewRow, ReviewText, ReviewWriter, UndoChoice, UndoneText, UndoneTexts,
 };
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,13 +17,18 @@ pub(super) fn hex(id: eitri::safe::Id) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The file at PATH of CHECKOUT now: its bytes; none when there is none.
+/// The file at PATH of CHECKOUT now: its bytes, or the target of a link; none when there is none.
 pub(super) async fn disk(checkout: &Path, path: &str) -> villa::Result<Option<Vec<u8>>> {
     let at = checkout.join(path);
-    crate::clock::blocking(move |b| match eitri::fs::read(b, &at) {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(villa::Error::io(format!("{}: {e}", at.display()))),
+    crate::clock::blocking(move |b| {
+        match match eitri::fs::is_symlink(b, &at) {
+            true => eitri::fs::read_link(b, &at).map(|to| to.into_os_string().into_vec()),
+            false => eitri::fs::read(b, &at),
+        } {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(villa::Error::io(format!("{}: {e}", at.display()))),
+        }
     })
     .await?
 }
@@ -60,13 +66,17 @@ fn slice(all: &[String], from: u32, to: u32) -> Vec<String> {
 pub(super) fn wire(part: &Part, now: &[String]) -> ReviewPart {
     ReviewPart {
         now: part.now,
-        mode: None,
+        mode: match part.old {
+            Old::Mode { old, new } => Some(ModeChange { old, new }),
+            _ => None,
+        },
         text: slice(now, part.now.start, part.now.end),
         before: slice(now, part.now.start.saturating_sub(1), part.now.start),
         behind: slice(now, part.now.end, part.now.end.saturating_add(2)),
         old: match &part.old {
             Old::Lines(l) => l.clone(),
             Old::File(c) => lines(c),
+            Old::Mode { .. } => Vec::new(),
         },
         after: part.after.clone(),
         writers: part.writers.clone(),
@@ -75,6 +85,12 @@ pub(super) fn wire(part: &Part, now: &[String]) -> ReviewPart {
         mixed: part.mixed,
         others: part.others.clone(),
         also: part.also.clone(),
+        no_take_back: match &part.old {
+            Old::Mode { .. } => false,
+            _ => {
+                stig::secret::content(slice(now, part.now.start, part.now.end).concat().as_bytes())
+            }
+        },
     }
 }
 
@@ -85,6 +101,8 @@ fn kind(history: &FileHistory, parts: &Parts, private: bool) -> FileKind {
         FileKind::Renamed
     } else if history.first_mode == 0o120000 || history.last_mode == 0o120000 {
         FileKind::Link
+    } else if !parts.parts.is_empty() && parts.parts.iter().all(|p| p.now == MODE) {
+        FileKind::Mode
     } else if matches!(parts.now, Content::Whole(_)) {
         FileKind::Binary
     } else if history.initial == Content::Absent {
@@ -115,6 +133,16 @@ pub(super) fn no_undo(path: &str, parts: &[&Part], private: bool) -> Option<NoUn
     })
 }
 
+/// [`no_undo`], and whether the undo needs a kept copy of a text NOW that has a password or a key.
+fn refused(path: &str, parts: &[&Part], private: bool, now: Option<&[u8]>) -> Option<NoUndo> {
+    no_undo(path, parts, private).or_else(|| {
+        let needed = parts
+            .iter()
+            .any(|p| p.mixed || p.proof == ReviewProof::During);
+        (needed && now.is_some_and(stig::secret::content)).then_some(NoUndo::SecretText)
+    })
+}
+
 fn marks(parts: &[&Part]) -> Marks {
     Marks {
         not_certain: parts
@@ -141,9 +169,9 @@ async fn seen(
     chosen: &(dyn Fn(&OpInfo) -> bool + Send + Sync),
 ) -> villa::Result<Vec<Seen>> {
     let private = private(front, checkout, &paths).await?;
+    let histories = ops.histories(checkout, paths.clone()).await?;
     let mut out = Vec::with_capacity(paths.len());
-    for (path, private) in paths.into_iter().zip(private) {
-        let history = ops.history(checkout, &path).await?;
+    for ((path, private), history) in paths.into_iter().zip(private).zip(histories) {
         let parts = history.parts(chosen);
         out.push(Seen {
             path,
@@ -155,7 +183,8 @@ async fn seen(
     Ok(out)
 }
 
-fn row(f: &Seen, hash: Option<String>) -> ReviewRow {
+fn row(f: &Seen, bytes: Option<Vec<u8>>) -> ReviewRow {
+    let hash = bytes.as_deref().map(|b| hex(eitri::safe::id(b)));
     let now = lines(&f.parts.now);
     let open: Vec<&Part> = f.parts.parts.iter().filter(|p| p.open()).collect();
     let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -193,7 +222,7 @@ fn row(f: &Seen, hash: Option<String>) -> ReviewRow {
                 .count(),
         ),
         writers,
-        no_undo: no_undo(&f.path, &open, f.private),
+        no_undo: refused(&f.path, &open, f.private, bytes.as_deref()),
         hash: hash.filter(|_| !f.private),
     }
 }
@@ -221,10 +250,7 @@ pub(super) async fn files(
         if f.parts.parts.is_empty() {
             continue;
         }
-        let hash = disk(&checkout, &f.path)
-            .await?
-            .map(|b| hex(eitri::safe::id(&b)));
-        let row = row(f, hash);
+        let row = row(f, disk(&checkout, &f.path).await?);
         if row.open > 0 && !f.private {
             unreviewed += 1;
             if !row.marks.not_certain && !row.marks.mixed && !row.marks.no_old_text {
@@ -279,15 +305,14 @@ pub(super) async fn file(
     }
     let now = lines(&f.parts.now);
     let open: Vec<&Part> = f.parts.parts.iter().filter(|p| p.open()).collect();
+    let bytes = disk(&checkout, &f.path).await?;
     Ok(ReviewText {
         name: name_of(&f),
         kind: kind(&f.history, &f.parts, false),
-        hash: disk(&checkout, &f.path)
-            .await?
-            .map(|b| hex(eitri::safe::id(&b))),
+        hash: bytes.as_deref().map(|b| hex(eitri::safe::id(b))),
         version: ops.version().await?,
         parts: f.parts.parts.iter().map(|p| wire(p, &now)).collect(),
-        no_undo: no_undo(&f.path, &open, false),
+        no_undo: refused(&f.path, &open, false, bytes.as_deref()),
         path: f.path.clone(),
     })
 }
@@ -323,6 +348,9 @@ pub(super) async fn card(ops: &Arc<Ops>, front: &dyn Shown, p: &CardParams) -> v
     };
     let paths = ops.paths_of(sid, &checkout, turn, entry).await?;
     let chosen = choose(sid, p.choice.clone());
+    let unsaved = ops
+        .unsaved(&checkout, paths.iter().cloned().collect())
+        .await?;
     for f in seen(ops, front, &checkout, paths, &chosen).await? {
         let now = lines(&f.parts.now);
         let open: Vec<&Part> = f.parts.parts.iter().filter(|p| p.open()).collect();
@@ -330,11 +358,10 @@ pub(super) async fn card(ops: &Arc<Ops>, front: &dyn Shown, p: &CardParams) -> v
             continue;
         }
         let marks = marks(&open);
-        let no_undo = no_undo(&f.path, &open, f.private);
         let during = open.iter().any(|p| p.proof == ReviewProof::During);
-        let hash = disk(&checkout, &f.path)
-            .await?
-            .map(|b| hex(eitri::safe::id(&b)));
+        let bytes = disk(&checkout, &f.path).await?;
+        let no_undo = refused(&f.path, &open, f.private, bytes.as_deref());
+        let hash = bytes.as_deref().map(|b| hex(eitri::safe::id(b)));
         card.files.push(CardFile {
             name: name_of(&f),
             kind: kind(&f.history, &f.parts, f.private),
@@ -352,7 +379,7 @@ pub(super) async fn card(ops: &Arc<Ops>, front: &dyn Shown, p: &CardParams) -> v
                 .iter()
                 .filter(|p| matches!(p.state, PartState::Kept { .. }))
                 .count() as u32,
-            unsaved: false,
+            unsaved: unsaved.contains(&f.path),
             path: f.path.clone(),
         });
     }
@@ -361,9 +388,22 @@ pub(super) async fn card(ops: &Arc<Ops>, front: &dyn Shown, p: &CardParams) -> v
     Ok(card)
 }
 
+/// The writes that have a kept text: each undo, and each take-back that wrote over lines that changed since.
+async fn kept(ops: &Ops) -> villa::Result<Vec<Undone>> {
+    let mut kept = ops.undos().await?;
+    kept.extend(
+        ops.written_back("takeback")
+            .await?
+            .into_iter()
+            .filter(|u| u.data.asked),
+    );
+    kept.retain(|u| !u.data.no_copy);
+    kept.sort_by_key(|u| std::cmp::Reverse(u.id));
+    Ok(kept)
+}
+
 pub(super) async fn kept_texts(ops: &Ops, path: Option<String>) -> villa::Result<UndoneTexts> {
-    let texts = ops
-        .undos()
+    let texts = kept(ops)
         .await?
         .into_iter()
         .filter(|u| path.as_ref().is_none_or(|p| *p == u.path))
@@ -386,8 +426,7 @@ pub(super) async fn kept_text(
     front: &dyn Shown,
     id: u64,
 ) -> villa::Result<KeptTextBody> {
-    let kept = ops
-        .undos()
+    let kept = kept(ops)
         .await?
         .into_iter()
         .find(|u| u.id == id)

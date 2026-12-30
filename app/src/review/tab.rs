@@ -117,6 +117,11 @@ fn has_old(part: &ReviewPart) -> bool {
 
 /// Whether an undo of PART asks first.
 fn asks_first(part: &ReviewPart) -> bool {
+    of_others(part) || part.no_take_back
+}
+
+/// Whether PART has, or can have, the text of another writer.
+fn of_others(part: &ReviewPart) -> bool {
     part.mixed || part.proof == ReviewProof::During
 }
 
@@ -272,7 +277,15 @@ pub(super) fn take_back_asks(operation: u64, later: &[u64], name: &str) -> Asks 
     }
 }
 
-const KEPT_COPY: &str = "It stays in Kept texts, and you can take the undo back.";
+/// What becomes of the text that goes with PARTS.
+fn after<'a>(parts: impl IntoIterator<Item = &'a ReviewPart>) -> String {
+    if rows::for_good(parts) {
+        "Text that looks like a password or key is not kept: you cannot take this undo back."
+    } else {
+        "It stays in Kept texts, and you can take the undo back."
+    }
+    .to_owned()
+}
 
 /// The lines of PART now, as a question shows them.
 fn now(part: &ReviewPart) -> Vec<String> {
@@ -316,23 +329,44 @@ fn question_of(text: &ReviewText, part: &ReviewPart, ctx: &Ctx) -> Question {
     };
     let cancel = btn("review.no", "Cancel", Kind::Plain, false);
     if part.proof == ReviewProof::During {
-        let other = rows::other(part, &ctx.agent.session);
-        let title = match &other {
-            Some(other) => format!("Undo a change that can be {other}\u{2019}s?"),
-            None => "Undo a change that can be another agent\u{2019}s?".to_owned(),
-        };
-        let who = match &other {
-            Some(other) => format!("{name} and {other} worked at the same time."),
-            None => "Another agent worked at the same time.".to_owned(),
+        let (whose, who) = match rows::other(part, &ctx.agent.session) {
+            Some(ReviewWriter::Agent { name: other, .. }) => (
+                format!("{other}\u{2019}s"),
+                format!("{name} and {other} worked at the same time."),
+            ),
+            Some(ReviewWriter::You) => (
+                "yours".to_owned(),
+                "You changed this file at the same time.".to_owned(),
+            ),
+            Some(ReviewWriter::Outside) => (
+                "another program\u{2019}s".to_owned(),
+                "Another program changed this file at the same time.".to_owned(),
+            ),
+            None => (
+                "another agent\u{2019}s".to_owned(),
+                "Another agent worked at the same time.".to_owned(),
+            ),
         };
         return Question {
-            title,
+            title: format!("Undo a change that can be {whose}?"),
             words: vec![
                 (Ink::Plain, format!("{who} {}", gets("its old text"))),
                 (Ink::Strong, "This text goes:".to_owned()),
             ],
             text: now(part),
-            after: KEPT_COPY.to_owned(),
+            after: after([part]),
+            buttons: vec![cancel, btn("review.yes", "Undo", Kind::Danger, false)],
+        };
+    }
+    if !part.mixed {
+        return Question {
+            title: "Undo this change for good?".to_owned(),
+            words: vec![
+                (Ink::Plain, gets("its old text")),
+                (Ink::Strong, "This text goes:".to_owned()),
+            ],
+            text: now(part),
+            after: after([part]),
             buttons: vec![cancel, btn("review.yes", "Undo", Kind::Danger, false)],
         };
     }
@@ -344,20 +378,36 @@ fn question_of(text: &ReviewText, part: &ReviewPart, ctx: &Ctx) -> Question {
             (Ink::Strong, goes),
         ],
         text: now(part),
-        after: KEPT_COPY.to_owned(),
+        after: after([part]),
         buttons: vec![cancel, btn("review.yes", "Undo both", Kind::Danger, false)],
     }
 }
 
-/// The question of a whole file, of which the parts ASKS have the text of another writer. LEAVES: the rest can be undone
-/// without them.
+/// The lines of PARTS, for the start of a sentence, and whether they are more than one.
+fn lines_of(parts: &[&ReviewPart]) -> (String, bool) {
+    let lines = parts.iter().filter_map(|p| rows::first_line(p));
+    let lines: Vec<String> = lines.map(|l| l.to_string()).collect();
+    let what = match (lines.len(), lines.len() < parts.len()) {
+        (0, _) => "The permissions".to_owned(),
+        (1, false) => format!("Line {}", lines[0]),
+        (_, false) => format!("Lines {}", lines.join(", ")),
+        (1, true) => format!("Line {} and the permissions", lines[0]),
+        (_, true) => format!("Lines {} and the permissions", lines.join(", ")),
+    };
+    (what, parts.len() > 1 || lines.is_empty())
+}
+
+/// The question of a whole file, of which the parts ASKS have the text of another writer, or a text that is not kept.
+/// LEAVES: the rest can be undone without them.
 fn question_of_file(text: &ReviewText, asks: &[&ReviewPart], leaves: bool, ctx: &Ctx) -> Question {
     if let ([one], false) = (asks, leaves) {
         return question_of(text, one, ctx);
     }
     let (file, _) = rows::split(&text.path);
+    let (theirs, own): (Vec<&ReviewPart>, Vec<&ReviewPart>) =
+        asks.iter().copied().partition(|p| of_others(p));
     let mut names: Vec<String> = Vec::new();
-    for part in asks {
+    for part in &theirs {
         let who = match rows::later(part, &ctx.agent.session) {
             Some(ReviewWriter::You) => "you".to_owned(),
             Some(ReviewWriter::Agent { name, .. }) => name,
@@ -368,44 +418,45 @@ fn question_of_file(text: &ReviewText, asks: &[&ReviewPart], leaves: bool, ctx: 
             names.push(who);
         }
     }
-    let lines = asks.iter().filter_map(|p| rows::first_line(p));
-    let lines: Vec<String> = lines.map(|l| l.to_string()).collect();
-    let what = match (lines.len(), lines.len() < asks.len()) {
-        (0, _) => "The permissions".to_owned(),
-        (1, false) => format!("Line {}", lines[0]),
-        (_, false) => format!("Lines {}", lines.join(", ")),
-        (1, true) => format!("Line {} and the permissions", lines[0]),
-        (_, true) => format!("Lines {} and the permissions", lines.join(", ")),
-    };
-    let are = if asks.len() == 1 && !lines.is_empty() {
-        "was"
-    } else {
-        "were"
-    };
+    let mut says = String::new();
+    if !theirs.is_empty() {
+        let (what, many) = lines_of(&theirs);
+        let are = if many { "were" } else { "was" };
+        let certain = theirs.iter().all(|p| p.proof != ReviewProof::During);
+        let names = names.join(" and ");
+        says.push_str(&if certain {
+            format!("{what} {are} changed later by {names}. ")
+        } else {
+            format!("{what} can have text of {names}. ")
+        });
+    }
+    if !own.is_empty() {
+        let (what, many) = lines_of(&own);
+        let has = if many { "have" } else { "has" };
+        says.push_str(&format!(
+            "{what} {has} text that looks like a password or key. "
+        ));
+    }
     let them = match asks.len() {
         1 => "This text goes too:",
         _ => "These texts go too:",
-    };
-    let certain = asks.iter().all(|p| p.proof != ReviewProof::During);
-    let by = if certain {
-        format!("{are} changed later by {}", names.join(" and "))
-    } else {
-        format!("can have text of {}", names.join(" and "))
     };
     let mut buttons = vec![btn("review.no", "Cancel", Kind::Plain, false)];
     if leaves {
         let words = "Leave these lines";
         buttons.push(btn("review.leave", words, Kind::Plain, false));
     }
-    buttons.push(btn("review.yes", "Undo both", Kind::Danger, false));
+    let yes = if theirs.is_empty() {
+        "Undo all"
+    } else {
+        "Undo both"
+    };
+    buttons.push(btn("review.yes", yes, Kind::Danger, false));
     Question {
         title: format!("Undo all changes in {file}?"),
-        words: vec![
-            (Ink::Plain, format!("{what} {by}. ")),
-            (Ink::Strong, them.to_owned()),
-        ],
+        words: vec![(Ink::Plain, says), (Ink::Strong, them.to_owned())],
         text: asks.iter().flat_map(|p| now(p)).collect(),
-        after: KEPT_COPY.to_owned(),
+        after: after(asks.iter().copied()),
         buttons,
     }
 }
@@ -429,7 +480,7 @@ fn question_of_two(
         title: "Undo all changes in both files?".to_owned(),
         words,
         text,
-        after: KEPT_COPY.to_owned(),
+        after: after(one.1.iter().chain(two.1).copied()),
         buttons: vec![
             btn("review.no", "Cancel", Kind::Plain, false),
             btn("review.yes", "Undo both", Kind::Danger, false),
@@ -793,6 +844,10 @@ fn head(
     if let Some(part) = clash {
         head.reasons.push(clashes(part, ctx));
     }
+    if no.is_none() {
+        let good = rows::for_good_reason(open.iter().copied());
+        head.reasons.extend(good);
+    }
     let doubts: Vec<ReviewPart> = open
         .iter()
         .filter(|p| matches!(p.proof, ReviewProof::During | ReviewProof::OnlyStep))
@@ -918,6 +973,7 @@ mod tests {
             mixed: false,
             others: Vec::new(),
             also: Vec::new(),
+            no_take_back: false,
         }
     }
 
@@ -1021,6 +1077,32 @@ mod tests {
                 asks.question.title,
                 "Undo a change that can be Codex\u{2019}s?"
             );
+        });
+    }
+
+    #[test]
+    fn an_undo_that_cannot_be_taken_back_asks_and_says_so() {
+        with(None, 0, |ctx| {
+            let mut p = part(7);
+            p.no_take_back = true;
+            let t = text("src/a.rs", vec![part(4), p]);
+            let lost = "you cannot take this undo back.";
+            let Some(Act::Ask(asks)) = undo_one(&t, Change::Part(1), ctx) else {
+                panic!("it does not ask");
+            };
+            assert_eq!(asks.question.title, "Undo this change for good?");
+            assert!(asks.question.after.ends_with(lost));
+            assert_eq!(asks.question.buttons[0].cmd, "review.no");
+            let Some(Act::Ask(asks)) = undo_file(&t, ctx) else {
+                panic!("it does not ask");
+            };
+            assert_eq!(
+                words(&asks.question.words),
+                "Line 8 has text that looks like a password or key. This text goes too:"
+            );
+            assert!(asks.question.after.ends_with(lost));
+            let leave = asks.leave.expect("the other lines");
+            assert_eq!(leave["parts"], json!([{ "start": 4, "end": 5 }]));
         });
     }
 

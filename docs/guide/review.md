@@ -8,8 +8,7 @@ want the old text back. Nothing here changes a file before you see what changes.
 - **In the list of agents** the row says how many files you did not review yet.
 - **In a conversation** a line over the message field says how many files changed. "Review" opens the review.
 - **Each turn** has a line with its time, and "Undo…" at its end.
-- **A step** that changed a file has a menu: click it with the secondary button. `Shift F10` opens the menu of the last step
-  that shows.
+- **A step** that changed a file has a [menu](menus.md): click it with the secondary button.
 
 ## The review
 
@@ -37,15 +36,23 @@ goes back.
 | The old text of everything | Undo all… | |
 
 A Keep does not change the file: it is your mark, and "Not reviewed" at the change takes it away. An undo writes the old text at
-that change only. The other changes of the file stay, yours too. "Take back" puts the agent's text in again.
+that change only. The other changes of the file stay, yours too. "Take back" puts the agent's text in again: that of the whole
+undo, also of the other files that went with it.
+
+The menu of a change, or of a file in the list, has the same acts: click it with the secondary button, or press `Shift F10`.
+
+After a restart the review shows the same file at the same place.
 
 **It asks first** when an undo takes a text that is not only the agent's:
 
 - You or another agent changed the same lines later. You see three texts: from before the agent, from the agent, and the one
   in the file now. "Undo both…" says whose text goes.
-- Two agents worked at the same time, so the change can be the other one's.
+- Two agents worked at the same time, so the change can be the other one's. Or you saved the file, or another program changed
+  it, while the agent worked.
+- The text that goes looks like a password or key. drgnx does not keep such a text, so you cannot take this undo back. The
+  change says "cannot be taken back" before you press "Undo…".
 
-The question starts on "Cancel". The text that goes is kept in Kept texts.
+The question starts on "Cancel". Another text that goes is kept in Kept texts.
 
 When the file changes while you look at it, your click or key changes nothing, and you see the new text.
 
@@ -60,7 +67,8 @@ which lines go and which come back.
 
 - **Undo N files** (`Ctrl Enter`) starts it. There is no second question: the card is the question.
 - **Stop** ends it after the file that it writes now. "Continue" goes on. It does not go on alone, also not after a restart.
-- **Take the undo back** puts the agent's text in again.
+- **Take the undo back** puts the agent's text in again. A file with "cannot be taken back" is not selected, and the line over
+  the buttons says it when you select it: the text that goes looks like a password or key, and drgnx keeps no copy of it.
 - A file that changed after you opened the card is not selected any more. Look at it, and select it again.
 - A file that is open in another program, or that cannot be written, stays as it is. The others are done, and "Try again" is
   for those that are left.

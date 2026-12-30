@@ -433,7 +433,7 @@ fn heading(ui: &mut Ui, p: Obj<Page>, now: State<(usize, usize)>) {
                 }
                 let (h, wide) = (h.clone(), *wide);
                 if !h.sign.is_empty() {
-                    ui.big_disc(&h.sign, crate::agents::identity(h.number));
+                    ui.big_disc(&h.sign, crate::agents::identity(&h.sign, h.number));
                 }
                 ui.column(move |ui| {
                     ui.row(|ui| {

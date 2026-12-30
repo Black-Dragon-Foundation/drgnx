@@ -14,6 +14,7 @@ mod card;
 mod feed;
 mod made;
 mod page;
+mod pointed;
 mod rows;
 mod tab;
 mod text;
@@ -46,6 +47,7 @@ use crate::parts::{ENTER, plural};
 pub(crate) use self::act::{Keys, is_act};
 pub(crate) use self::feed::{Choice, Want};
 pub(crate) use self::page::{FileRow, TextRow};
+pub(crate) use self::pointed::Pointed;
 
 /// The kinds of the two pages ([`crate::workbench::declarations`]).
 pub(crate) const REVIEW: &str = "review";
@@ -241,6 +243,8 @@ struct View {
     /// The place of the selected file among those that show.
     at: usize,
     text_open: bool,
+    /// The row at the top of its text, when it was looked for last ([`App::review_kept`]).
+    top: u32,
     busy: bool,
     /// The user did something in it.
     dirty: bool,
@@ -328,6 +332,7 @@ impl View {
             open,
             of,
             text_open,
+            top,
             rows,
             // the tab has its session
             agent: _,
@@ -372,6 +377,8 @@ impl View {
             Pick::Group(_) | Pick::Note => None,
         });
         Kept::Review(places::Review {
+            // the row is one of the file
+            top: if chosen.is_some() { *top } else { 0 },
             chosen,
             groups: open.iter().map(|(g, open)| (g.number(), *open)).collect(),
             all: *all,
@@ -388,7 +395,7 @@ impl View {
         self.open = groups
             .filter_map(|(n, open)| Some((Group::of(n)?, open)))
             .collect();
-        self.text_open = kept.text;
+        (self.text_open, self.top) = (kept.text, kept.top);
         if let Of::Review(t) = &mut self.of {
             t.all = kept.all;
         }
@@ -519,6 +526,7 @@ impl App {
             file: None,
             at: 0,
             text_open: false,
+            top: 0,
             busy: false,
             dirty: true,
             select: true,
@@ -537,6 +545,8 @@ impl App {
         };
         if let Some(Kept::Review(kept)) = self.page_comes(tab) {
             v.come_back(kept);
+            let docs = self.docs.documents();
+            docs.start_list(os, &page::text(tab), v.top as f32);
         }
         self.reviews.open.insert(tab, v);
     }
@@ -570,7 +580,18 @@ impl App {
         }
     }
 
-    /// What the review in tab TAB keeps.
+    /// The review in tab TAB says where its text stands now, for what it keeps.
+    pub(crate) fn look_at_review(&mut self, tab: u64) {
+        let Some(v) = self.reviews.open.get_mut(&tab) else {
+            return;
+        };
+        let docs = self.docs.docs();
+        if let Some(row) = docs.list_top(&mut self.engine, v.os, &page::text(tab)) {
+            v.top = row as u32;
+        }
+    }
+
+    /// What the review in tab TAB keeps ([`App::look_at_review`] comes before it).
     pub(crate) fn review_kept(&self, tab: u64) -> Option<Kept> {
         self.reviews.open.get(&tab).map(View::kept)
     }
@@ -868,7 +889,9 @@ impl App {
         }
         if had != v.file {
             // the text of another file starts at its first line
-            self.docs.documents().forget_selection(&page::text(tab));
+            let docs = self.docs.documents();
+            docs.forget_selection(&page::text(tab));
+            docs.start_list(os, &page::text(tab), 0.0);
         }
         let mut files = v.rows.iter().filter(|(p, _)| matches!(p, Pick::File(_)));
         let at = files.position(|(p, _)| Some(p) == v.pick.as_ref());

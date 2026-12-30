@@ -50,7 +50,7 @@ agent's changes and undo, the hub's part and the editor's: [develop/review.md](d
 User guides: [debug on a runner](guide/debug-on-a-runner.md), [agents outside drgnx](guide/outside-agents.md) (Claude Code, Codex… joining the work, and binding them
 to a role); [Codex](guide/codex.md) (a gateway profile or your own sign-in, and which one a job may use; the pinned
 codex-acp: [develop/agent-tools.md](develop/agent-tools.md)); [Kimi Code](guide/kimi.md) (a profile on your own Kimi Code sign-in, for your own chats only); [Antigravity CLI](guide/antigravity.md) (`agy acp` as an agent: profile, sign-in, modes, what drgnx shows); [the agent workbench](guide/workbench.md) (one session for each outside agent process, joined to its hooks); [your agent's tools](guide/agents.md) (`drgnx agents setup`, and the hook that points an agent from
-grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (what each agent does and waits for, its questions, stop, take over and end); [review and undo an agent's work](guide/review.md) (keep or undo each change, a step, a turn or all of it); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
+grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (start an agent, what each one does and waits for, its questions, stop, take over and end, earlier conversations); [Claude Code](guide/claude-code.md) (its sign-in and its program); [search](guide/search.md) (the engine per GPU, the download and its total, your CPU, memory and GPU limits);
 [writing style](guide/writing-style.md) (`ai.writing-style`: one style of prose for every agent, and your own style files);
 [memory and research](guide/memory.md) (what agents remember as records, candidates you confirm, `drgnx memory`);
 [store files](guide/stores.md) (updates, backups, a refused file, `drgnx store reset` and `restore`);
@@ -61,8 +61,9 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (what each ag
 [folding and colour](guide/folding.md) (`fold.toggle`, `fold.all`, `fold.none`, `view.highlight-above`; how it works: [develop/display.md](develop/display.md));
 [the window](guide/window.md) (the title row; move it, change its size);
 [projects](guide/projects.md) (`drgnx PATH`, `project.list`, `project.open`, `file.open`, the recent list);
+[the search field](guide/palette.md) (files, commands, the groups File, Edit and View, the keys of the start page);
+[the menus](guide/menus.md) (a right click, `Shift+F10`: what each place has);
 [remembered places](guide/remembered-places.md) (what comes back after a restart, `start.show`, `tab.open-closed`, `places.forget`);
-[the palette](guide/palette.md) (`palette.open`, `palette.quick-open`, the keys of the start page);
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);

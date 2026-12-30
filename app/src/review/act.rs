@@ -1081,13 +1081,14 @@ impl View {
 }
 
 macro_rules! review_command {
-    ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
+    ($id:literal, $title:literal, $doc:literal, $exposure:ident $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::$exposure,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "review": $id })),
         }
     };
@@ -1108,7 +1109,7 @@ review_command!(
 review_command!(
     "review.undo",
     "Undo the change",
-    "Put the old text of the change that the review points at back into the file. You can take it back.",
+    "Put the old text of the change that the review points at back into the file. You can take it back, but not when the text that goes looks like a password or key: then you are asked first.",
     Palette
 );
 review_command!(
@@ -1133,7 +1134,8 @@ review_command!(
     "review.undo-all",
     "Undo all work of the agent\u{2026}",
     "Open the card that shows what an undo of all work of an agent does. No file changes before you press its button.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::Agents, 2, 7)
 );
 review_command!(
     "review.take-back",
@@ -1228,7 +1230,7 @@ review_command!(
 review_command!(
     "undo.start",
     "Undo the selected files",
-    "Put the old text back into the files that are selected in the card. You can take the undo back.",
+    "Put the old text back into the files that are selected in the card. You can take the undo back, but for the files of which the card says that you cannot.",
     Palette
 );
 review_command!(
@@ -1275,5 +1277,6 @@ bod::command! {
         }],
     },
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Agents, 2, 6),
     handler: |_cx, _args| Ok(json!({ "review": "agent.undo" })),
 }

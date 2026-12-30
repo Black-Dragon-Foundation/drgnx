@@ -798,6 +798,7 @@ impl api::commands::Api for Editor {
                     source,
                     exposure,
                     needs: Some(Vec::new()),
+                    group: None,
                 },
                 // the extension's code runs in its host: the command is queued for it
                 bod::handler(move |cx, args| {

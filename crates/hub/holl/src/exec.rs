@@ -69,6 +69,8 @@ impl ReturnedHistory for Histories {
         runner: &str,
         _at: f64,
     ) -> Result<(), crate::runners::returned::Unrecorded> {
+        // in an agent's step, what a runner wrote back is not the step's alone (the review)
+        let _writing = self.front().map(|f| f.core.operations.writing(tree));
         // a tree the streams do not follow has nothing to record
         let Some(svc) = self.front().and_then(|f| laekr::streams::service_of(&f)) else {
             return Ok(());

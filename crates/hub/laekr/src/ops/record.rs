@@ -1,10 +1,11 @@
 //! What goes into the list: a call that starts and ends, a change from outside between two calls, and the entries of
 //! a Keep, an undo and a take-back.
 
+use super::editor::{self, HubWrite};
 use super::{Changed, Ops, content_at, parts::Content};
 use einherjar::history::Report;
 use eykt::snapshot;
-use runstav::methods::review::ReviewProof;
+use runstav::methods::review::{ReviewProof, ReviewWriter};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -48,8 +49,36 @@ pub struct Data {
     pub of: i64,
     /// The sessions whose lines an undo took.
     pub sessions: Vec<String>,
-    /// For an undo: the operations that its parts were calculated from, which its take-back uses again.
-    pub choice: Option<runstav::methods::review::UndoChoice>,
+    /// For a take-back: it wrote over lines that changed since the undo, so its copy is a kept text.
+    pub asked: bool,
+    /// For an undo: the lines that it replaced have a password or a key, so they are not here and it cannot be taken
+    /// back.
+    pub not_kept: bool,
+    /// For an undo: it took the whole file, so its take-back writes the whole file from before.
+    pub whole: bool,
+    /// For an undo: no kept copy of it is shown, because its text has a password or a key.
+    pub no_copy: bool,
+    /// For an undo and a take-back of the permissions: the bits before and after.
+    pub mode: Option<(u32, u32)>,
+    /// For an undo: the turns of its session whose lines it took.
+    pub turns: Vec<u64>,
+    /// For a call: the paths that somebody else can have written during it, and who.
+    pub saved: Vec<(String, ReviewWriter)>,
+    /// For a save or another write that no call made: who wrote.
+    pub writer: Option<ReviewWriter>,
+    /// For an undo that gave a file its old name back: the path it had, and the path it got.
+    pub moved: Option<(String, String)>,
+}
+
+/// Who else wrote a path, as far as it says something of one change.
+struct Elsewhere {
+    writer: ReviewWriter,
+    /// The file has the bytes that this one wrote.
+    matched: bool,
+    /// It wrote in the time of the step.
+    during: bool,
+    /// It was an undo, which the list has as its own operation.
+    undo: bool,
 }
 
 pub(super) fn word(p: ReviewProof) -> String {
@@ -329,33 +358,212 @@ impl Ops {
         for p in &mut paths {
             p.proof = ReviewProof::Recorded;
         }
-        let (at, now, after) = (
+        let changed: Vec<String> = paths.iter().map(|p| p.path.clone()).collect();
+        // what the editor saved, or the hub wrote, is its writer's; the rest came from outside
+        let elsewhere = self.elsewhere(checkout, "", f64::MAX, tree, &paths).await?;
+        let mut by: Vec<(ReviewWriter, Vec<PathChange>)> = Vec::new();
+        for p in paths {
+            let writer = match elsewhere.get(&p.path) {
+                Some(e) if e.matched => e.writer.clone(),
+                _ => ReviewWriter::Outside,
+            };
+            match by.iter_mut().find(|(w, _)| *w == writer) {
+                Some((_, list)) => list.push(p),
+                None => by.push((writer, vec![p])),
+            }
+        }
+        for (writer, paths) in by {
+            let id = self.written(checkout, writer, &last, tree, paths).await?;
+            let (trees, wt, sid, tree) = (
+                self.trees.clone(),
+                checkout.to_path_buf(),
+                sid.to_owned(),
+                tree.to_owned(),
+            );
+            crate::clock::blocking(move |b| pin(b, &trees, &wt, &sid, &format!("op{id}a"), &tree))
+                .await?;
+        }
+        self.changed(checkout, &changed, Vec::new()).await
+    }
+
+    /// An operation that no call made: WRITER changed PATHS between the trees BEFORE and AFTER.
+    async fn written(
+        &self,
+        checkout: &Path,
+        writer: ReviewWriter,
+        before: &str,
+        after: &str,
+        paths: Vec<PathChange>,
+    ) -> villa::Result<i64> {
+        let kind = match writer {
+            ReviewWriter::Outside => "outside",
+            _ => "save",
+        };
+        let data = serde_json::to_string(&Data {
+            writer: Some(writer),
+            ..Data::default()
+        })
+        .map_err(|e| villa::Error::internal(format!("an operation's data: {e}")))?;
+        let (at, now) = (
             checkout.to_string_lossy().into_owned(),
             crate::clock::wall_secs(),
-            tree.to_owned(),
         );
-        let changed: Vec<String> = paths.iter().map(|p| p.path.clone()).collect();
-        let id = self
-            .put(move |c| {
-                c.execute(
-                    "insert into op(checkout, kind, state, session, name, call, turn, entry, at, ended, before, after, data)
-                     values (?1, 'outside', 'closed', '', '', '', 0, 0, ?2, ?2, ?3, ?4, '{}')",
-                    (at, now, last, after),
+        let (before, after) = (before.to_owned(), after.to_owned());
+        self.put(move |c| {
+            c.execute(
+                "insert into op(checkout, kind, state, session, name, call, turn, entry, at, ended, before, after, data)
+                 values (?1, ?2, 'closed', '', '', '', 0, 0, ?3, ?3, ?4, ?5, ?6)",
+                (at, kind, now, before, after, data),
+            )?;
+            let id = c.last_insert_rowid();
+            insert_paths(c, id, &paths)?;
+            Ok(id)
+        })
+        .await
+    }
+
+    /// For each of PATHS, who besides a step of SID wrote it: the editor's saves and the writes of the hub since SINCE,
+    /// or that wrote the bytes that it has in TREE.
+    async fn elsewhere(
+        &self,
+        checkout: &Path,
+        sid: &str,
+        since: f64,
+        tree: &str,
+        paths: &[PathChange],
+    ) -> villa::Result<BTreeMap<String, Elsewhere>> {
+        let at = checkout.to_string_lossy().into_owned();
+        let undone: Vec<(String, String)> = self
+            .read(move |c| {
+                let mut st = c.prepare(
+                    "select path.path, path.to_blob from path join op on op.id = path.op
+                     where op.checkout = ?1 and op.kind in ('undo', 'takeback') and op.ended >= ?2",
                 )?;
-                let id = c.last_insert_rowid();
-                insert_paths(c, id, &paths)?;
-                Ok(id)
+                let rows = st
+                    .query_map((at, since), |r| Ok((r.get(0)?, r.get(1)?)))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(rows)
             })
             .await?;
-        let (trees, wt, sid, tree) = (
+        let hub = self.writes.since(checkout, since, sid);
+        let wanted: BTreeSet<String> = paths.iter().map(|p| p.path.clone()).collect();
+        let (trees, wt, journals, tree) = (
             self.trees.clone(),
             checkout.to_path_buf(),
-            sid.to_owned(),
+            self.journals.clone(),
             tree.to_owned(),
         );
-        crate::clock::blocking(move |b| pin(b, &trees, &wt, &sid, &format!("op{id}a"), &tree))
-            .await?;
-        self.changed(checkout, &changed, Vec::new()).await
+        let paths = paths.to_vec();
+        crate::clock::blocking(move |b| -> villa::Result<BTreeMap<String, Elsewhere>> {
+            let saves = editor::saves(b, &journals, &wt, &wanted)?;
+            let since_ms = (since * 1000.0) as u64;
+            let mut out = BTreeMap::new();
+            for p in &paths {
+                if undone
+                    .iter()
+                    .any(|(path, blob)| *path == p.path && *blob == p.to_blob)
+                {
+                    let e = Elsewhere {
+                        writer: ReviewWriter::You,
+                        matched: true,
+                        during: true,
+                        undo: true,
+                    };
+                    out.insert(p.path.clone(), e);
+                    continue;
+                }
+                let saved = saves.get(&p.path);
+                let written: Vec<_> = hub.iter().filter(|w| w.path == p.path).collect();
+                if saved.is_none() && written.is_empty() {
+                    continue;
+                }
+                let hash = (p.to_mode != 0)
+                    .then(|| eykt::snapshot::blob(b, &trees, &wt, &tree, &p.path).ok())
+                    .flatten()
+                    .map(|bytes| skra::content_hash(&bytes));
+                let newest = saved.and_then(|s| s.iter().max_by_key(|(time, _)| *time));
+                let found = if let Some(saved) = saved {
+                    let during = saved.iter().any(|(time, _)| *time >= since_ms);
+                    let matched = saved.iter().any(|(time, h)| {
+                        Some(*h) == hash && (*time >= since_ms || newest.is_some_and(|n| n.1 == *h))
+                    });
+                    (during || matched).then_some(Elsewhere {
+                        writer: ReviewWriter::You,
+                        matched,
+                        during,
+                        undo: false,
+                    })
+                } else {
+                    None
+                };
+                let found = found.or_else(|| {
+                    let w = written.iter().find(|w| w.hash == hash).or(written.last())?;
+                    Some(Elsewhere {
+                        writer: w.writer.clone(),
+                        matched: w.hash == hash,
+                        during: true,
+                        undo: false,
+                    })
+                });
+                if let Some(found) = found {
+                    out.insert(p.path.clone(), found);
+                }
+            }
+            Ok(out)
+        })
+        .await?
+    }
+
+    /// The hub wrote FILES of CHECKOUT for WRITER: a change of them in a step is not the step's alone.
+    pub async fn hub_wrote(
+        &self,
+        checkout: &Path,
+        files: Vec<String>,
+        key: &str,
+    ) -> villa::Result<()> {
+        let writer = match key.strip_prefix("session:") {
+            Some(sid) => {
+                let session = sid.to_owned();
+                let name: Option<String> = self
+                    .read(move |c| {
+                        let mut st = c.prepare(
+                            "select name from op where session = ?1 and kind = 'call' order by id desc limit 1",
+                        )?;
+                        let mut rows = st.query_map([session], |r| r.get(0))?;
+                        Ok(rows.next().transpose()?)
+                    })
+                    .await?;
+                ReviewWriter::Agent {
+                    session: sid.to_owned(),
+                    name: name.unwrap_or_else(|| "another agent".to_owned()),
+                }
+            }
+            None => ReviewWriter::You,
+        };
+        let wt = checkout.to_path_buf();
+        let at = crate::clock::wall_secs();
+        let hashed = crate::clock::blocking(move |b| {
+            files
+                .into_iter()
+                .map(|path| {
+                    let hash = eitri::fs::read(b, wt.join(&path))
+                        .ok()
+                        .map(|bytes| skra::content_hash(&bytes));
+                    (path, hash)
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        for (path, hash) in hashed {
+            self.writes.push(HubWrite {
+                checkout: checkout.to_path_buf(),
+                path,
+                at,
+                writer: writer.clone(),
+                hash,
+            });
+        }
+        Ok(())
     }
 
     /// The call ended: its paths, each with its proof.
@@ -412,6 +620,8 @@ impl Ops {
                 Ok(ids)
             })
             .await?;
+        let named_by_call: BTreeSet<String> = step.named.iter().cloned().collect();
+        let before_tree = before.clone();
         let (trees, to, reports, named, alone) = (
             self.trees.clone(),
             after.clone(),
@@ -451,11 +661,50 @@ impl Ops {
         })
         .await??;
         let changed: Vec<String> = paths.iter().map(|p| p.path.clone()).collect();
+        // what the user saved or the hub wrote in the step is not the step's alone
+        let elsewhere = self
+            .elsewhere(&wt, &step.session, at, &after, &paths)
+            .await?;
+        let mut own = Vec::new();
+        let mut theirs: Vec<(ReviewWriter, PathChange)> = Vec::new();
+        let mut saved = Vec::new();
+        for mut p in paths {
+            match elsewhere.get(&p.path) {
+                Some(e) if p.proof != ReviewProof::Reported && p.proof != ReviewProof::NoState => {
+                    if e.matched && e.during && !named_by_call.contains(&p.path) {
+                        // it is the other's change, and no part of the step (an undo has its operation already)
+                        if !e.undo {
+                            p.proof = ReviewProof::Recorded;
+                            theirs.push((e.writer.clone(), p));
+                        }
+                        continue;
+                    }
+                    p.proof = ReviewProof::During;
+                    saved.push((p.path.clone(), e.writer.clone()));
+                    own.push(p);
+                }
+                _ => {
+                    // a write that the log cannot name can have made it
+                    if p.proof == ReviewProof::OnlyStep
+                        && !named_by_call.contains(&p.path)
+                        && self.writes.unsure(&wt.join(&p.path), at)
+                    {
+                        p.proof = ReviewProof::During;
+                    }
+                    own.push(p);
+                }
+            }
+        }
+        let paths = own;
+        let saved = serde_json::to_string(&saved)
+            .map_err(|e| villa::Error::internal(format!("a call's data: {e}")))?;
         let now = crate::clock::wall_secs();
+        let tree_after = after.clone();
         self.put(move |c| {
             c.execute(
-                "update op set state = 'closed', ended = ?2, after = ?3 where id = ?1",
-                (id, now, after),
+                "update op set state = 'closed', ended = ?2, after = ?3, data = json_set(data, '$.saved', json(?4))
+                 where id = ?1",
+                (id, now, tree_after, saved),
             )?;
             insert_paths(c, id, &paths)?;
             for other in overlapped {
@@ -475,6 +724,11 @@ impl Ops {
             Ok(())
         })
         .await?;
+        if let Some(before) = before_tree {
+            for (writer, p) in theirs {
+                self.written(&wt, writer, &before, &after, vec![p]).await?;
+            }
+        }
         self.changed(&wt, &changed, vec![id.to_string()]).await
     }
 

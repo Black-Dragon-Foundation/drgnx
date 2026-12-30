@@ -177,6 +177,18 @@ impl BlockRef<'_> {
         self.mods(|m| m.reader = true)
     }
 
+    /// A list that is longer than its room has a thumb at its end edge: where the part in view is, and how much it is of
+    /// the whole.
+    pub fn thumb(&mut self) -> &mut Self {
+        self.mods(|m| m.thumb = true)
+    }
+
+    /// The user can select the words of this text of several looks ([`Ui::rich`]) and of its neighbours in one go: it is
+    /// the text with the number PART in its list's row, counted from the top ([`crate::Documents::press_words`]).
+    pub fn selectable(&mut self, part: usize) -> &mut Self {
+        self.mods(|m| m.part = Some(part))
+    }
+
     /// An icon button with a small number on its upper corner; none for an empty one.
     pub fn badge(&mut self, words: &str) -> &mut Self {
         let words = (!words.is_empty()).then(|| words.to_owned());
@@ -377,6 +389,11 @@ impl BlockRef<'_> {
     pub fn mark_top(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.mark_top = Some(colour))
     }
+    /// A line 2 px wide along the left edge, that follows the round corners of a chosen row: the look's sign of the group
+    /// whose rows show.
+    pub fn mark_left(&mut self, colour: mot::Token) -> &mut Self {
+        self.mods(|m| m.mark_left = Some(colour))
+    }
     /// A hairline along the lower edge, under the block's children.
     pub fn rule_below(&mut self, colour: mot::Token) -> &mut Self {
         self.mods(|m| m.rule_below = Some(colour))
@@ -398,6 +415,15 @@ impl BlockRef<'_> {
     pub fn marks(&mut self, marks: &[(usize, usize)]) -> &mut Self {
         let marks = marks.to_vec();
         self.mods(|m| m.marks = marks)
+    }
+    /// The found parts ([`BlockRef::marks`]) are letters in the accent's colour, with no box. High contrast keeps its line
+    /// under them.
+    pub fn marks_ink(&mut self) -> &mut Self {
+        self.mods(|m| m.marks_ink = true)
+    }
+    /// The text says why the block around it is disabled: it stays readable there.
+    pub fn why(&mut self) -> &mut Self {
+        self.mods(|m| m.why = true)
     }
     /// The colour of a text or an icon.
     pub fn colour(&mut self, colour: mot::Token) -> &mut Self {

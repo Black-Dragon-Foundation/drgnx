@@ -204,6 +204,10 @@ impl Reader {
         &self.entries
     }
 
+    pub fn into_entries(self) -> Vec<Value> {
+        self.entries
+    }
+
     /// The bytes read so far: where the next feed starts in the file.
     pub fn offset(&self) -> u64 {
         self.offset

@@ -316,8 +316,13 @@ impl View {
         (self.look_again, self.enter, self.spot) = (false, false, 0);
     }
 
+    /// The object of the row at AT of the list.
+    pub(super) fn object_at(&self, at: usize) -> Option<Obj<HistoryRow>> {
+        self.own.get(at).map(|(_, o)| *o)
+    }
+
     /// The row of the object IT.
-    fn key_of(&self, it: AnyObj) -> Option<RowId> {
+    pub(super) fn key_of(&self, it: AnyObj) -> Option<RowId> {
         let at = self.own.iter().position(|(_, o)| o.erase() == it)?;
         Some(self.items.get(at)?.key.clone())
     }

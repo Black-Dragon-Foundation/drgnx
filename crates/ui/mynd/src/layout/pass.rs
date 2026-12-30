@@ -385,6 +385,7 @@ impl<'a> Pass<'a> {
             && m.role.is_none()
             && m.round.is_none()
             && m.mark_top.is_none()
+            && m.mark_left.is_none()
             && m.rule_below.is_none()
             && !m.centre
             && !m.ring_current
@@ -1353,6 +1354,9 @@ impl<'a> Pass<'a> {
             .collect();
         if bounded {
             self.lay.tops.insert(b, tops);
+        }
+        if n.mods.thumb {
+            self.lay.bars.insert(b, (sum(0, a) - off, sum(0, len)));
         }
         Out {
             list: Some((anchor, len)),

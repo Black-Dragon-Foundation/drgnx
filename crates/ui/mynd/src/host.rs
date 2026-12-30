@@ -383,18 +383,22 @@ impl Documents {
             }
         }
         for (window, b, same, given, held) in had_focus {
-            if held {
-                self.refocus_back(window, b, &same, given);
-            } else {
-                self.refocus(window, b, &same, given);
+            match held {
+                Some(depth) => self.refocus_back(window, depth, b, &same, given),
+                None => self.refocus(window, b, &same, given),
             }
         }
         built
     }
 
-    /// The windows whose focus is under branch block B, when B is about to build another arm: the focus itself, and the
-    /// one that an overlay holds back (the last value: true). Each with what its block was, and whether it was given.
-    fn focus_under(&self, e: &mut Engine, b: BlockId) -> Vec<(u64, BlockId, Same, bool, bool)> {
+    /// The windows whose focus is under branch block B, when B is about to build another arm: the focus itself, and those
+    /// that its overlays hold back (the last value: the place of the overlay, the lowest first). Each with what its block
+    /// was, and whether it was given.
+    fn focus_under(
+        &self,
+        e: &mut Engine,
+        b: BlockId,
+    ) -> Vec<(u64, BlockId, Same, bool, Option<usize>)> {
         let Some(Kind::Branch { key, shown, .. }) = self.tree.get(b).map(|n| &n.kind) else {
             return Vec::new();
         };
@@ -402,9 +406,11 @@ impl Documents {
             return Vec::new();
         }
         let under = self.tree.subtree(b);
-        let now = self.inp.focus.iter().map(|(w, f)| (*w, *f, false));
-        let back = self.inp.overlay.iter();
-        let back = back.filter_map(|(w, o)| Some((*w, o.back?, true)));
+        let now = self.inp.focus.iter().map(|(w, f)| (*w, *f, None));
+        let back = self.inp.overlay.iter().flat_map(|(w, all)| {
+            let held = all.iter().enumerate();
+            held.filter_map(|(depth, o)| Some((*w, o.back?, Some(depth))))
+        });
         now.chain(back)
             .filter(|(_, f, _)| under.contains(&f.block))
             .filter_map(|(window, f, held)| {
@@ -620,6 +626,12 @@ impl Documents {
         self.tree.children(b)
     }
 
+    /// Block B and the ones that it stands in, the innermost first.
+    pub fn above(&self, b: BlockId) -> Vec<BlockId> {
+        let parent = |b: &BlockId| self.tree.get(*b).and_then(|n| n.parent);
+        std::iter::successors(Some(b), parent).collect()
+    }
+
     /// Block B's stable key.
     pub fn key_of(&self, b: BlockId) -> Option<BlockName> {
         self.tree.get(b).map(|n| n.key)
@@ -659,11 +671,16 @@ impl Documents {
     }
 
     /// The rows that the view blocks under B drew in the last frame, in order: the code a user sees there. The empty line
-    /// after a view's last newline is left out.
+    /// after a view's last newline is left out, and so is a view of words, which is a field and no code.
     pub fn rows_under(&self, b: BlockId) -> Vec<String> {
+        let is_field = |b: BlockId| {
+            let kind = self.tree.get(b).map(|n| &n.kind);
+            matches!(kind, Some(Kind::View(v)) if v.gutter == crate::view::Gutter::Words)
+        };
         self.tree
             .subtree(b)
             .into_iter()
+            .filter(|x| !is_field(*x))
             .filter_map(|x| self.text.drawn.get(&x))
             .flat_map(|d| &d.rows[..d.rows.len() - usize::from(d.tail)])
             .map(|row| row.1.clone())

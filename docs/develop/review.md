@@ -12,8 +12,17 @@ alone. Types are in `runstav::methods::review`; `drgnx methods --markdown` print
   the text that it saw. A file with another text is refused, and nothing is written to it.
 - A part with a writer that was not chosen is **mixed**: an undo of it names the operations that the question showed
   (`also`). Another one is refused with `new-writer`.
-- Before an undo writes a file, the whole text as it was goes into "Kept texts". If that copy cannot be made, nothing
-  is written.
+- Before an undo or a take-back writes a file, the file as it was is kept in the states and pinned. If that copy cannot
+  be made, nothing is written. "Kept texts" lists each undo, and each take-back that wrote over lines changed since.
+- A text with a password or a key is not kept. A write that would take text that is not surely the chosen agent's
+  (a mixed or `during` part, or lines changed since the undo) is then refused with `secret-text`. An undo of the
+  agent's own lines is done, but the lines that it replaces are not stored in `operations.db`, so it cannot be taken
+  back: `ReviewPart.no_take_back` says so before the click, and the take-back is refused with `not-kept`. The stored
+  states still hold the files as they were at each step.
+- An undo closes a part only when it takes all of its lines. Else the part stays open; in another agent's review it
+  is mixed.
+- A take-back writes every place of the undo again, also after lines were added elsewhere in the file. If a later
+  operation changed the lines that the undo wrote, `ask` names it first.
 - A private file gives no text. A file has no undo when the stored states hold no copy of it.
 - `review/undo` and `review/keep` name the parts of the whole session, as the review shows them. `undo/start` names
   the parts of its `choice`, as the card of that choice shows them: a later change of the same session is then another
@@ -60,9 +69,33 @@ session's call ran at that time), `during` (calls overlapped), `no-state` (no tr
 
 A rename is a path that went and a path that came in one operation, with the same bytes or half of the lines.
 
-Not in this version: saves and writes of the hub are not operations of their own (they show as changes from outside);
-a change of permissions alone is no part; the states have no age limit. After an undo of one step or one turn, a place
-of the session's review that holds more than the undone lines is closed as a whole.
+## What a step did not do
+
+The editor's journals say what was saved (`Saving` records), and the hub notes each commit of an overlay and each
+`git/discard`. A change in a step that one of these, or an undo, can have made:
+
+- the file has exactly the bytes that the other wrote, and the call did not name the file: it is the other's operation
+  (`save`), and no part of the agent's review;
+- else it is `during`: the part is mixed and names the other.
+
+The report of an edit tool that gives the whole change wins: that change is the agent's. A change between two calls
+with the bytes of a save is the save's; any other one is from outside.
+
+So a file that the call did not name, and that has exactly the bytes that the user saved, leaves the agent's review:
+it is not undone with the agent's work, also when the agent changed it earlier in that step.
+
+Some writes do not say which bytes they wrote: `git/checkout`, `git/stash`, `git/remote`, a replace in files, what a
+runner wrote back, and a record mirror. A file that one of them reached during a step, and that the call did not name,
+is `during`. A new door that writes into a checkout must do one of the two (`Ops::hub_wrote`, `Slot::writing`). The
+editor has no operation on the file tree yet. A step that was open when the hub ended is not recorded: its changes
+are from outside.
+
+## Permissions and links
+
+A change of a file's permission bits is a part of its own (`ReviewPart.mode`, `now` = `{u32::MAX, u32::MAX}`). A link
+is one part; an undo makes the link anew and never writes through it.
+
+The states have no age limit.
 
 ## Events
 
@@ -81,10 +114,11 @@ panel carry `review`, the number of files of a session with a change not reviewe
 | `rows.rs`, `text.rs` | Pure: the groups, marks and reasons of the files; the lines of a file |
 | `page.rs` | The layout, one for both |
 | `act.rs` | The commands and the keys |
+| `pointed.rs` | What the menu of a change or of a file is about: the buttons that show for it (`app/src/menus` is the menu) |
 | `made.rs` | The hub's answers of a picture |
 
-What a conversation says of the changes is in `app/src/agents/chat/undo.rs`: the line of a turn, the menu of a step, the
-line of the changed files, and "Tell Claude what you undid".
+What a conversation says of the changes is in `app/src/agents/chat/undo.rs`: the line of a turn, what the menu of a step can
+do, the line of the changed files, and "Tell Claude what you undid".
 
 **The tabs.** `review` (its key is the session) and `undo` (its key is `step:N:SESSION`, `turn:N:SESSION` or
 `session:0:SESSION`) are page kinds with `keyed`: each key has a tab of its own.
@@ -97,13 +131,16 @@ that showed, and the later operations by the numbers that the question named. Th
 (`Reviews::revision`). A frame that is on the screen says which number it had (`Win::review_seen`). A key or a click from
 before the newest number does nothing, and a held key keeps and undoes nothing. `undo.stop` always works.
 
+**What cannot be taken back.** A part with `no_take_back` says it at its heading, its "Undo…" asks, and its file is not
+selected in the card. `review/files` has no mark for it, so the list does not say it.
+
 **The card** remembers the hash and the lines of each file as they were when it opened. A file with other ones goes to
 "Changed after you opened this card" and is not selected. It finds its undo again by itself: one of its choice that runs,
 that stopped, or whose end the user did not see. A tab that closes stops nothing.
 
 **Who has which state.** The hub has what is kept, undone, running and told. A tab has what is selected, which groups
-are open, whether the reviewed changes show, and the question that is open. A review keeps the first three for the next
-start (`skra::places::Review`); a card keeps nothing, because it finds its undo at the hub.
+are open, whether the reviewed changes show, where its text stands, and the question that is open. A review keeps all but the
+question for the next start (`skra::places::Review`); a card keeps nothing, because it finds its undo at the hub.
 
 **Events.** The task `app:review-follow` follows the store `edits`. What no tab shows is not asked for again until it
 shows. There is no timer.

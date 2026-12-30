@@ -6,7 +6,8 @@ use crate::ops::Ops;
 use runstav::methods::review::Telling;
 use std::path::PathBuf;
 
-/// One entry: an undo of files, or a take-back of one that the agent heard of.
+/// One entry: an undo of files, or a take-back of one that the agent heard of.  Its `id` names the undo and which of the
+/// two it is, so it never names another entry later: a session keeps the ids that a message of it told.
 struct Untold {
     id: u64,
     names: Vec<String>,
@@ -18,7 +19,7 @@ impl Ops {
         let sid = sid.to_owned();
         self.read(move |c| {
             let mut st = c.prepare(
-                "select id, names, back from untold where session = ?1 order by id limit 1000",
+                "select operation * 2 + back, names, back from untold where session = ?1 order by id limit 1000",
             )?;
             let rows = st
                 .query_map([sid], |r| {
@@ -94,7 +95,7 @@ impl Ops {
                 let mut n = 0;
                 for id in ids {
                     n += c.execute(
-                        "delete from untold where id = ?1 and session = ?2",
+                        "delete from untold where operation * 2 + back = ?1 and session = ?2",
                         (id as i64, &sid),
                     )?;
                 }

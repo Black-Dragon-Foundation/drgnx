@@ -1,6 +1,6 @@
 //! Typed drag and drop: a drag carries its object's type and reference, with text and `text/uri-list` fallbacks for
 //! other apps. Every visible presentation of a type U with a command taking (T, U) is a target and is lit. A drop with
-//! one command runs it; with several it opens a menu of them.
+//! one command runs it; with several the user chooses one ([`Handled::Offers`]).
 
 use bod::CommandId;
 use kvardi::Lp;
@@ -8,7 +8,7 @@ use tafl::{AnyObj, Engine, Origin};
 
 use crate::block::{BlockId, Kind};
 use crate::host::Documents;
-use crate::menu::Menu;
+use crate::input::{Handled, Offer};
 
 /// A drag in progress.
 #[derive(Clone, PartialEq, Debug)]
@@ -101,23 +101,23 @@ impl Documents {
         }
     }
 
-    /// Drop the drag at AT in window WINDOW: on a lit target, its one command runs, or a menu of its commands opens; a
-    /// canvas shape dropped on no target runs its type's `move` by the drag's offset.
-    pub(crate) fn drop_at(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp)) {
+    /// Drop the drag at AT in window WINDOW: on a lit target, its one command runs, or the answer has its commands to
+    /// choose from; a canvas shape dropped on no target runs its type's `move` by the drag's offset.
+    pub(crate) fn drop_at(&mut self, e: &mut Engine, window: u64, at: (Lp, Lp)) -> Handled {
         self.drag_to(at);
         let lit = std::mem::take(&mut self.inp.lit);
         let Some(d) = self.inp.drag.take() else {
-            return;
+            return Handled::Yes;
         };
         let Some(target) = self
             .hit(window, at)
             .and_then(|h| h.blocks.into_iter().find(|b| lit.contains(b)))
         else {
             self.move_shape(e, &d);
-            return;
+            return Handled::Yes;
         };
         let Some(on) = self.object(target) else {
-            return;
+            return Handled::Yes;
         };
         let cmds = self.drop_commands(d.ty, target);
         match cmds.as_slice() {
@@ -128,11 +128,12 @@ impl Documents {
                 }
             }
             _ => {
-                self.inp.menu = Some(Menu {
+                return Handled::Offers(Offer {
                     commands: cmds,
                     args: vec![d.obj, on],
                 });
             }
         }
+        Handled::Yes
     }
 }

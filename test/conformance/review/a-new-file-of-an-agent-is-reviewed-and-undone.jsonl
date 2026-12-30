@@ -1,0 +1,28 @@
+{"scenario": "review/a-new-file-of-an-agent-is-reviewed-and-undone", "requires": ["v1", "test-hooks"], "doc": "The real hub and the mock agent, with the calls as the editor writes them: one step makes b.txt; the review has the file with one open change, a Keep and its end change the numbers, the card of all work selects the file, the undo with the card's hash takes the file away, and the undo is taken back."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work $ROOT/state && cd $ROOT/work && git init -q -b main && echo base > a.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--state\", \"$ROOT/state\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "say first\nfs:write b.txt one\\n"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 901, "method": "review/files", "params": {"session": "$sid", "all": true}}, "expect": {"id": 901, "result": {"files": [{"path": "b.txt", "kind": "new", "open": 1, "kept": 0, "undone": 0, "hash": "$string"}], "unreviewed": 1, "keepable": 1}}, "within_ms": 30000, "every_ms": 200}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "review/file", "params": {"session": "$sid", "path": "b.txt"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"path": "b.txt", "kind": "new", "hash": "$capture:hash", "parts": [{"now": {"start": 0, "end": 1}, "text": ["one\n"], "old": [], "state": {"state": "open"}, "mixed": false}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "review/keep", "params": {"session": "$sid", "items": [{"path": "b.txt", "hash": "$hash", "parts": [{"start": 0, "end": 1}]}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"keep": "$capture:keep", "refused": []}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "review/unkeep", "params": {"keep": "$keep"}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": true}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "undo/card", "params": {"session": "$sid", "choice": {"kind": "session"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"files": [{"path": "b.txt", "kind": "new", "hash": "$hash", "selected": true}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "undo/start", "params": {"session": "$sid", "choice": {"kind": "session"}, "files": [{"path": "b.txt", "hash": "$hash", "parts": [{"start": 0, "end": 1}]}], "also": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"operation": "$capture:op", "refused": [], "ask": []}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "undo/state", "params": {"operation": "$op"}}, "expect": {"id": 902, "result": {"operation": "$op", "run": {"state": "done", "done": 1, "of": 1}, "refused": []}}, "within_ms": 30000, "every_ms": 200}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test ! -e $ROOT/work/b.txt"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "review/take-back", "params": {"operation": "$op", "also": []}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"operation": "$capture:back", "refused": [], "ask": []}}, "within_ms": 15000}
+{"do": "poll", "conn": "c", "json": {"id": 903, "method": "undo/state", "params": {"operation": "$back"}}, "expect": {"id": 903, "result": {"run": {"state": "done"}, "takes_back": "$op"}}, "within_ms": 30000, "every_ms": 200}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "test \"$(cat $ROOT/work/b.txt)\" = one"], "expect_code": 0}

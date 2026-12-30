@@ -693,6 +693,7 @@ fn a_panic_in_the_api_fails_the_extension_and_every_later_call() {
                     },
                     exposure: bod::Exposure::Extension,
                     needs: Some(Vec::new()),
+                    group: None,
                 },
                 bod::handler(|_, _| panic!("a bug in a command")),
             )

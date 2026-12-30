@@ -18,6 +18,8 @@ pub enum Named {
     End,
     PageUp,
     PageDown,
+    /// The key that opens the menu of what has the focus
+    Menu,
     /// F1 to F24
     F(u8),
 }
@@ -79,6 +81,7 @@ fn named(name: &str) -> Option<Named> {
         "end" => Named::End,
         "pageup" | "prior" => Named::PageUp,
         "pagedown" | "next" => Named::PageDown,
+        "menu" => Named::Menu,
         f if f.starts_with('f') => match f[1..].parse::<u8>() {
             Ok(n) if (1..=24).contains(&n) => Named::F(n),
             _ => return None,
@@ -180,6 +183,7 @@ fn key_name(k: KeyCode) -> String {
             Named::End => "end".into(),
             Named::PageUp => "pageup".into(),
             Named::PageDown => "pagedown".into(),
+            Named::Menu => "menu".into(),
             Named::F(n) => format!("f{n}"),
         },
     }
@@ -220,6 +224,7 @@ pub fn shown_chord(chord: &[KeyEvent]) -> String {
                     Named::End => "End".to_owned(),
                     Named::PageUp => "Page Up".to_owned(),
                     Named::PageDown => "Page Down".to_owned(),
+                    Named::Menu => "Menu".to_owned(),
                     Named::F(n) => format!("F{n}"),
                 },
             });

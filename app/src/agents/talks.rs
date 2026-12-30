@@ -153,6 +153,8 @@ pub(super) struct Talk {
     failed: Option<Want>,
     /// The conversation has to be opened (again).
     again: bool,
+    /// The place where the user reads is of an earlier run of the editor: its block counts in the numbers that come.
+    older: bool,
     /// The news that came while an answer was on its way.
     waiting: Vec<News>,
     /// The block at the top of the view, when the user is away from the end, and the last block when they left it.
@@ -178,6 +180,7 @@ impl Talk {
             next: None,
             failed: None,
             again: true,
+            older: false,
             waiting: Vec::new(),
             reads: None,
             left: None,
@@ -187,10 +190,12 @@ impl Talk {
     }
 
     /// The conversation of SESSION again, of which the user read block AT when it had the number EPOCH: the part round that
-    /// block is read, when it still has that number.
-    pub(super) fn resume(session: &str, epoch: u64, at: u64) -> Talk {
+    /// block is read, when it still has that number. No EPOCH: an earlier run of the editor kept the place. The hub counted
+    /// the blocks again since then, and the same conversation gives the same count.
+    pub(super) fn resume(session: &str, epoch: Option<u64>, at: u64) -> Talk {
         Talk {
-            epoch,
+            epoch: epoch.unwrap_or(0),
+            older: epoch.is_none(),
             reads: Some(at),
             ..Talk::new(session)
         }
@@ -290,8 +295,8 @@ impl Talk {
                 }
             }
             Want::Open => {
-                let same =
-                    page.epoch == self.epoch && matches!(self.known, Known::Here | Known::Reads);
+                let same = (std::mem::take(&mut self.older) || page.epoch == self.epoch)
+                    && matches!(self.known, Known::Here | Known::Reads);
                 self.known = match page.source {
                     TalkSource::Live | TalkSource::Stored => Known::Here,
                     TalkSource::Gone => Known::Nothing,
@@ -616,7 +621,7 @@ mod tests {
 
     #[test]
     fn a_conversation_that_is_opened_again_stands_where_the_user_read() {
-        let (mut t, mut last) = (Talk::resume("s", 7, 120), 0);
+        let (mut t, mut last) = (Talk::resume("s", Some(7), 120), 0);
         let ask = t.next(&mut last).expect("a question");
         assert!(t.answered(ask.number, Ok(page(7, 30, 300..400, 400))));
         assert!(t.blocks.is_empty(), "not the end, and then the place");
@@ -625,10 +630,23 @@ mod tests {
         assert!(t.answered(ask.number, Ok(page(7, 30, 70..270, 400))));
         assert_eq!(ids(&t), (70, 269));
         // the numbers mean other blocks now: the end shows
-        let (mut t, mut last) = (Talk::resume("s", 6, 120), 0);
+        let (mut t, mut last) = (Talk::resume("s", Some(6), 120), 0);
         let ask = t.next(&mut last).expect("a question");
         assert!(t.answered(ask.number, Ok(page(7, 30, 300..400, 400))));
         assert_eq!((ids(&t), t.newer()), ((300, 399), None));
+        // an earlier run of the editor kept the place: it holds for the first numbers that come, and for no others
+        let (mut t, mut last) = (Talk::resume("s", None, 120), 0);
+        let ask = t.next(&mut last).expect("a question");
+        assert!(t.answered(ask.number, Ok(page(7, 30, 300..400, 400))));
+        let ask = t.next(&mut last).expect("the part");
+        assert_eq!(
+            (ask.want, ask.epoch, t.generation),
+            (Want::Around(120), 7, 0)
+        );
+        t.connected();
+        let ask = t.next(&mut last).expect("opened again");
+        assert!(t.answered(ask.number, Ok(page(8, 30, 300..400, 400))));
+        assert_eq!((ids(&t), t.generation), ((300, 399), 1));
     }
 
     #[test]

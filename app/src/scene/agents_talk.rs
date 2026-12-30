@@ -3,12 +3,12 @@
 
 use std::collections::BTreeMap;
 
-use lykill::{KeyCode, KeyEvent, Named};
+use lykill::KeyEvent;
 use mot::Theme;
 use runstav::methods::agent_rows::AgentRow;
 use runstav::methods::agent_talk::{AgentTalk, Inside, Talk};
 use serde_json::{Value, from_value, json};
-use skel::event::{PointerEv, Record, ScrollEv, ShellEvent};
+use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, Record, ScrollEv, ShellEvent};
 
 use super::WINDOW;
 use super::agents::{MIGRATE, NOW, agent, asks, ended, show, works};
@@ -157,7 +157,9 @@ fn long() -> Vec<Value> {
 fn blocks(scene: &str, name: &str) -> Vec<Value> {
     match (scene, name) {
         ("newer" | "early", "Codex") => long(),
-        ("talk" | "talkaway" | "talkmenu" | "talkthin" | "tab" | "inside", "Codex") => retry(),
+        ("talk" | "talkaway" | "talkmenu" | "talkthin" | "tab" | "inside" | "marked", "Codex") => {
+            retry()
+        }
         ("turns" | "stepmenu" | "tell" | "told", "Claude") => {
             let mut all = turn();
             if scene == "turns" {
@@ -174,6 +176,11 @@ fn blocks(scene: &str, name: &str) -> Vec<Value> {
                 ]
             })
             .collect(),
+        ("earlierread", _) => vec![
+            you(1, "Which files read the setting?"),
+            explored(2, 4, 0, 5),
+            text(3, "Two files read it: `gateway.rs` and `lease.rs`."),
+        ],
         ("states", "Codex") => (1..5)
             .map(|n| step(n, "the retry tests", "execute", 9, "completed"))
             .collect(),
@@ -251,7 +258,7 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
     });
     let one = match scene {
         "talk" | "talkthin" | "tab" => agent("Codex", 3, next),
-        "newer" | "early" | "talkaway" | "talkmenu" | "inside" => {
+        "newer" | "early" | "talkaway" | "talkmenu" | "inside" | "marked" => {
             works("Codex", 3, "Editing src/gateway.rs")
         }
         "talkask" | "tabask" => asks("Claude", 0, &[MIGRATE]),
@@ -287,7 +294,8 @@ fn repairs(row: AgentRow) -> AgentRow {
 
 /// The conversations of the scene SCENE are here.
 pub(super) fn hold(app: &mut App, scene: &str) -> villa::Result<()> {
-    for name in ["Codex", "Claude", "Claude 2"] {
+    // "s1" is the first one of the earlier conversations
+    for name in ["Codex", "Claude", "Claude 2", "s1"] {
         let source = if scene == "unread" {
             json!({ "from": "unreadable", "why": "The file is damaged." })
         } else {
@@ -328,6 +336,53 @@ fn wheel(app: &mut App, dy: f64) -> villa::Result<()> {
         ..ScrollEv::default()
     };
     for event in [ShellEvent::PointerMotion(at), ShellEvent::Scroll(scroll)] {
+        app.step(Record::new(event, WINDOW, 0))?;
+    }
+    Ok(())
+}
+
+/// The pointer selects from the middle of the first text of the user to the middle of the agent's answer.
+fn mark(app: &mut App) -> villa::Result<()> {
+    let boxes = app.agents_boxes(WINDOW);
+    let of = |words: &str| {
+        let it = boxes.iter().find(|x| x.text.starts_with(words));
+        let r = it.map(|x| (x.rect.x.0 + x.rect.w.0 / 2.0, x.rect.y.0 + x.rect.h.0 / 2.0));
+        r.ok_or_else(|| villa::Error::internal("The scene has no text to select."))
+    };
+    let (first, last) = (of("Explain why")?, of("The count starts")?);
+    let at = |(x, y): (f32, f32), state: u32| PointerEv {
+        x: f64::from(x),
+        y: f64::from(y),
+        button: 0x110,
+        state,
+    };
+    for event in [
+        ShellEvent::PointerMotion(at(first, 0)),
+        ShellEvent::Button(at(first, NHSHELL_BUTTON_PRESSED)),
+        ShellEvent::PointerMotion(at(last, 0)),
+        ShellEvent::Button(at(last, 0)),
+    ] {
+        app.step(Record::new(event, WINDOW, 0))?;
+    }
+    Ok(())
+}
+
+/// The secondary button is clicked on what has WORDS in the panel.
+fn menu_of(app: &mut App, words: &str) -> villa::Result<()> {
+    let boxes = app.agents_boxes(WINDOW);
+    let it = boxes.iter().find(|x| x.text.contains(words));
+    let r = it.ok_or_else(|| villa::Error::internal("The scene has no such step."))?;
+    let at = |state: u32| PointerEv {
+        x: f64::from(r.rect.x.0 + r.rect.w.0 / 2.0),
+        y: f64::from(r.rect.y.0 + r.rect.h.0 / 2.0),
+        button: 0x111,
+        state,
+    };
+    for event in [
+        ShellEvent::PointerMotion(at(0)),
+        ShellEvent::Button(at(NHSHELL_BUTTON_PRESSED)),
+        ShellEvent::Button(at(0)),
+    ] {
         app.step(Record::new(event, WINDOW, 0))?;
     }
     Ok(())
@@ -397,23 +452,17 @@ pub(super) fn draw(
             app.made_news(news);
         }
         "early" => wheel(app, -3_000.0)?,
+        "marked" => mark(app)?,
         "inside" => {
             app.open_made_step(WINDOW, 10)?;
             app.open_made_step(WINDOW, 11)?;
         }
-        "stepmenu" => {
-            let key = KeyCode::Named(Named::F(10));
-            let key = KeyEvent {
-                shift: true,
-                ..KeyEvent::plain(key)
-            };
-            app.key(b, WINDOW, key);
-        }
+        "stepmenu" => menu_of(app, "retry.rs")?,
         "told" => {
             app.agents_command(WINDOW, "agent.told", None)?;
         }
         "talkmenu" => {
-            app.agents_command(WINDOW, "agent.menu", None)?;
+            app.agents_more(b, WINDOW);
         }
         _ => {}
     }

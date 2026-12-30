@@ -99,9 +99,10 @@ impl App {
                 out = drawn;
             }
         }
-        let drawn = self.sync_agents();
-        if out == Changed::Nothing {
-            out = drawn;
+        for drawn in [self.sync_agents(), self.sync_menu(), self.sync_card()] {
+            if out == Changed::Nothing {
+                out = drawn;
+            }
         }
         self.sync_titles(desk);
         // last: the turn may have moved the focus

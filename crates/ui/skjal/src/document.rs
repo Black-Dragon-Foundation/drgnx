@@ -382,6 +382,12 @@ pub struct AfterSave {
 }
 
 impl AfterSave {
+    /// Which text it is of: the last event of the document, and the hash of the file. A word on the file that was asked
+    /// for another text is none for this one.
+    pub fn text(&self) -> (Option<EventId>, [u8; 32]) {
+        (self.settled.upto, self.settled.hash)
+    }
+
     /// Keeps of the text what `keep` says and drops the segments that nobody needs: of a normal file, those that the hub
     /// has `taken` (none: no hub reads them). False when nothing was done, also because an edit came since.
     pub fn run(
@@ -982,7 +988,13 @@ impl Document {
     /// saved, with no journal, and when the journal did it already. The owner runs it when it knows what may be kept of
     /// the file ([`AfterSave::run`]).
     pub fn after_save(&self) -> Option<AfterSave> {
-        let journal = self.journal_of_step().filter(|j| !j.is_settled())?;
+        self.saved_text().filter(|a| !a.journal.is_settled())
+    }
+
+    /// [`Document::after_save`], also when the journal did what it does for a normal file: the file can be a private one
+    /// since.
+    pub fn saved_text(&self) -> Option<AfterSave> {
+        let journal = self.journal_of_step()?;
         let hash = self.disk?;
         if !matches!(self.state, DocState::Clean { .. }) {
             return None;
@@ -1516,6 +1528,11 @@ impl Document {
     /// When the step that the last undo or redo took back was made, when that was before this start.
     pub fn undone_old(&self) -> Option<u64> {
         self.undone_old
+    }
+
+    /// Whether [`Document::undo`] of `by` has a step to take back, or with `redo` one to bring back.
+    pub fn has_step(&self, by: WriterId, user: bool, redo: bool) -> bool {
+        !matches!(self.history.way(Whose::of(by, user), redo), Way::Nothing)
     }
 
     /// Takes back the last step of `by` (with `user`, of the person at this editor), or with `redo` brings back the last

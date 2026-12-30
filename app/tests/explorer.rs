@@ -120,7 +120,7 @@ fn tab_shows(app: &mut App, name: &str) -> bool {
 }
 
 /// A tab shows the file NAME of the project's root.
-fn holds(app: &App, name: &str) -> bool {
+pub(crate) fn holds(app: &App, name: &str) -> bool {
     let name = runstav::path_text::decode(name);
     app.project()
         .is_some_and(|p| app.pane_state(&p.root().join(name)).is_some())
@@ -587,6 +587,60 @@ fn the_root_is_listed_with_a_watch_and_a_change_lists_it_again(b) {
     let again = rt.block_on(until(&mut stub, "explorer/list"));
     assert_eq!(again["params"]["dir"], root.to_string_lossy().as_ref());
     assert_eq!(lines(&mut app), ["  a.rs", "  b.rs"]);
+    (stub, app, rt)
+}
+
+// Proves: the status bar shows the branch that the listing of the project's own folder says, and follows it: another
+// branch, the commit of a checkout with none, and nothing in a folder of no repository. A listing of another folder and one
+// that fails say nothing.
+fn the_status_bar_shows_the_branch_that_the_hub_says(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let on = |head: Value| {
+        let mut tree = tree(&["src"], &["a.rs"]);
+        tree["head"] = head;
+        tree
+    };
+    let main = json!({"branch": "main", "ahead": 2, "behind": 0});
+    let (mut stub, mut app, root) = opened(b, &rt, dir.path(), on(main));
+    app.add_window(2, (1440, 900), 120);
+    common::configure(&mut app, 2, (1440, 900));
+    common::turn(&mut app, b, 1);
+    for os in [1, 2] {
+        assert!(app.place_of(os, "branch").is_some(), "window {os}");
+        let text = app.window_text(os);
+        assert!(text.contains("main") && text.contains("\u{2191}2"), "{text}");
+    }
+    // the listing of a folder inside is of the folder, not of the project
+    click_row(b, &mut app, "src");
+    let inside = on(json!({"branch": "another", "ahead": 0, "behind": 0}));
+    answered(b, &rt, &mut stub, &mut app, &root.join("src"), Some(inside));
+    assert!(app.window_text(1).contains("main"), "{}", app.window_text(1));
+    let mut version = 0;
+    let mut becomes = |stub: &mut Wire, app: &mut App, is: Option<Value>| {
+        version += 1;
+        stub.push(&json!({"event": "bus/change", "data": {
+            "store": "explorer", "instance_id": "i1", "version": version,
+            "delta": {"kind": "folders", "dirs": [root.to_string_lossy()]}}}));
+        rt.block_on(told(b, app, |m| matches!(m, Msg::Folders(_) | Msg::FoldersResync)));
+        common::turn(app, b, 1);
+        answered(b, &rt, stub, app, &root, is);
+        app.place_of(1, "branch").map(|_| app.window_text(1))
+    };
+    let next = json!({"branch": "fix/the-row", "ahead": 0, "behind": 0});
+    let text = becomes(&mut stub, &mut app, Some(on(next))).expect("the branch");
+    assert!(text.contains("fix/the-row") && !text.contains("\u{2191}"), "{text}");
+    let failed = becomes(&mut stub, &mut app, None);
+    assert!(failed.is_some_and(|text| text.contains("fix/the-row")), "the last one stays");
+    let none = json!({"commit": "3f2a91c", "ahead": 0, "behind": 0});
+    let text = becomes(&mut stub, &mut app, Some(on(none))).expect("a commit is checked out");
+    assert!(text.contains("3f2a91c") && !text.contains("fix/the-row"), "{text}");
+    let says = app.role_and_name_of(1, "branch").map(|(_, name)| name);
+    assert_eq!(says.as_deref(), Some("No branch, commit 3f2a91c"));
+    let again = json!({"branch": "main", "ahead": 0, "behind": 0});
+    assert!(becomes(&mut stub, &mut app, Some(on(again))).is_some());
+    let plain = tree(&[], &["a.rs"]);
+    assert_eq!(becomes(&mut stub, &mut app, Some(plain)), None, "no repository");
     (stub, app, rt)
 }
 

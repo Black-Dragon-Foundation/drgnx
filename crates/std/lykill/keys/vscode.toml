@@ -1,4 +1,4 @@
-# The rows the editor ships for the VS Code profile: the palette and the folder, and the zoom keys. Ctrl zooms the focused
+# The rows the editor ships for the VS Code profile: the search field, the menus and the folder, and the zoom keys. Ctrl zooms the focused
 # pane, Ctrl+Alt the window.
 schema = 1
 
@@ -13,6 +13,18 @@ keys = "f1"
 [[bind]]
 command = "palette.quick-open"
 keys = "ctrl+p"
+
+[[bind]]
+command = "palette.file-menu"
+keys = "f10"
+
+[[bind]]
+command = "menu.open"
+keys = "shift+f10"
+
+[[bind]]
+command = "menu.open"
+keys = "menu"
 
 [[bind]]
 command = "file.open-folder"
@@ -557,13 +569,12 @@ command = "agent.focus"
 keys = "ctrl+l"
 
 [[bind]]
-command = "agent.stop"
-keys = "ctrl+shift+backspace"
-when = "agents"
+command = "agent.new"
+keys = "ctrl+shift+a"
 
 [[bind]]
-command = "agent.menu"
-keys = "shift+f10"
+command = "agent.stop"
+keys = "ctrl+shift+backspace"
 when = "agents"
 
 [[bind]]

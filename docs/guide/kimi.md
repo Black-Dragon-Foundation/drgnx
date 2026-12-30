@@ -3,6 +3,11 @@
 drgnx runs Moonshot's Kimi Code (`kimi acp`) as an agent with the provider `kimi`. A Kimi Code profile is one of two
 kinds. The kind decides which sign-in Kimi Code uses, and whether a job may use the profile.
 
+## Install
+
+drgnx does not install Kimi Code. Install it as Moonshot says. The hub looks for the program `kimi` in the folders of its
+`PATH`; a profile can also give its full path. When it is not there, "New agent" says that the agent is not installed.
+
 ## A gateway profile
 
 The built-in profile `kimi` has an `ai` chain (`kimi-moonshot`). Its requests go through drgnx's gateway, with your

@@ -6,13 +6,13 @@ drgnx opens as you left it. After a quit, a restart of the computer, an update o
 - the project, the tiles, the tabs and which tab shows;
 - your place in each file: the lines that show, the cursors, the selections and the folds;
 - the Explorer: the open folders, the selected row and "Changed files only";
-- the Agents panel: the selected agent and the open groups;
+- the Agents panel: the selected agent, the open groups, and your place in each conversation, also in a tab;
 - the Clipboard page and the History views, with their filters and the selected row;
 - the last 20 tabs that you closed, and the last 20 commands of the palette.
 
-Text that you did not save comes back too; it is kept apart from the places ([Projects and files](projects.md)).
+Text that you did not save and messages that you did not send come back too; they are kept apart from the places ([Projects and files](projects.md)).
 
-A search, a filter, a question, a menu and the page "Delete a text" do not come back.
+A search, a filter, a question, a menu, the card of the search field and the page "Delete a text" do not come back.
 
 ## Each project has its own tabs
 

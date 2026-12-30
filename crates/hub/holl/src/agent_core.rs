@@ -152,8 +152,8 @@ pub async fn serve(
         | Params::UndoTurns(_)
         | Params::UndoTold(_)
         | Params::UndoUntell(_)) => arm!(answer(laekr::review::serve(f, p).await)),
-        Params::AgentsProfiles(_) => {
-            arm!(answer(Ok(agents::agents_list::profiles(f).await)))
+        Params::AgentsProfiles(p) => {
+            arm!(answer(agents::agents_list::profiles(f, p).await))
         }
         Params::AgentsForget(p) => arm!(answer(
             agents::agents_list::forget(f, p.session.as_str()).await

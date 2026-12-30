@@ -118,6 +118,83 @@ pub struct SourceLoc {
     pub line: u32,
 }
 
+/// A menu of commands: a group of the editor's card of all commands, and a menu of the system's bar where there is one.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
+pub enum Menu {
+    File,
+    Edit,
+    Selection,
+    View,
+    Go,
+    Agents,
+    Window,
+    Help,
+}
+
+impl Menu {
+    /// Every menu, in the order that the user sees.
+    pub const ALL: [Menu; 8] = [
+        Menu::File,
+        Menu::Edit,
+        Menu::Selection,
+        Menu::View,
+        Menu::Go,
+        Menu::Agents,
+        Menu::Window,
+        Menu::Help,
+    ];
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Menu::File => "File",
+            Menu::Edit => "Edit",
+            Menu::Selection => "Selection",
+            Menu::View => "View",
+            Menu::Go => "Go",
+            Menu::Agents => "Agents",
+            Menu::Window => "Window",
+            Menu::Help => "Help",
+        }
+    }
+}
+
+/// The place of a command in the menus. The menus are made of these: there is no second list.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Group {
+    pub menu: Menu,
+    /// The part of the menu: a line stands between two parts.
+    pub part: u8,
+    /// The place in the part.
+    pub order: u8,
+    /// What a menu calls the command, when its title is too long there.
+    pub short_title: Option<&'static str>,
+    /// It stands before the files that a search finds.
+    pub typed_first: bool,
+}
+
+impl Group {
+    /// The place ORDER in the part PART of MENU.
+    pub const fn at(menu: Menu, part: u8, order: u8) -> Group {
+        Group {
+            menu,
+            part,
+            order,
+            short_title: None,
+            typed_first: false,
+        }
+    }
+
+    pub const fn short(mut self, title: &'static str) -> Group {
+        self.short_title = Some(title);
+        self
+    }
+
+    pub const fn typed_first(mut self) -> Group {
+        self.typed_first = true;
+        self
+    }
+}
+
 /// One command's description.
 #[derive(Clone, Debug)]
 pub struct Command {
@@ -130,6 +207,17 @@ pub struct Command {
     /// What running it does to what an extension may be kept from: one check of the extension host asks each before the
     /// handler runs. None: the command is not open to extensions, whatever its exposure says.
     pub needs: Option<Vec<Need>>,
+    /// Its place in the menus. None: a move of the cursor, or a command that only a click on its object runs; the list of
+    /// all commands has it when its exposure says so.
+    pub group: Option<Group>,
+}
+
+impl Command {
+    /// What a menu calls it.
+    pub fn short_title(&self) -> &str {
+        let short = self.group.and_then(|g| g.short_title);
+        short.unwrap_or(&self.title)
+    }
 }
 
 /// One thing that a command does, which an extension needs a right for.
@@ -225,6 +313,8 @@ inventory::collect!(Registration);
 /// }
 /// ```
 ///
+/// `group: bod::Group::at(bod::Menu::File, 2, 1),` after the exposure gives it a place in the menus.
+///
 /// The doc must not be empty: the `command-has-doc` scan rule rejects an invocation without one.
 #[macro_export]
 macro_rules! command {
@@ -234,6 +324,7 @@ macro_rules! command {
         doc: $doc:literal,
         args: $args:expr,
         exposure: $exposure:expr,
+        $(group: $group:expr,)?
         $(needs: $needs:expr,)?
         handler: $handler:expr $(,)?
     ) => {
@@ -247,6 +338,7 @@ macro_rules! command {
                     source: $crate::SourceLoc { file: file!().to_string(), line: line!() },
                     exposure: $exposure,
                     needs: None $(.or(Some($needs)))?,
+                    group: None $(.or(Some($group)))?,
                 },
                 handler: || $crate::handler($handler),
             }
@@ -397,6 +489,17 @@ impl Registry {
     /// Every command, by id.
     pub fn list(&self) -> impl Iterator<Item = &Command> {
         self.entries.values().map(|e| &e.command)
+    }
+
+    /// The commands of MENU for the user, in the order of the menu.
+    pub fn menu(&self, menu: Menu) -> Vec<&Command> {
+        let place = |c: &Command| c.group.map(|g| (g.part, g.order));
+        let mut all: Vec<&Command> = self
+            .list()
+            .filter(|c| c.group.is_some_and(|g| g.menu == menu))
+            .collect();
+        all.sort_by_key(|c| place(c));
+        all
     }
 
     /// What the palette lists: the commands exposed to the palette or to agents (not the key-only or extension ones).

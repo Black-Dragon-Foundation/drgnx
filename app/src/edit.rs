@@ -305,13 +305,14 @@ impl App {
 }
 
 macro_rules! edit_command {
-    ($id:literal, $title:literal, $doc:literal) => {
+    ($id:literal, $title:literal, $doc:literal $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::Palette,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "edit": $id })),
         }
     };
@@ -385,42 +386,50 @@ edit_command!(
 edit_command!(
     "edit.indent",
     "Indent the line",
-    "Move the lines of the cursors one level to the right."
+    "Move the lines of the cursors one level to the right.",
+    bod::Group::at(bod::Menu::Edit, 3, 1)
 );
 edit_command!(
     "edit.outdent",
     "Outdent the line",
-    "Move the lines of the cursors one level to the left."
+    "Move the lines of the cursors one level to the left.",
+    bod::Group::at(bod::Menu::Edit, 3, 2)
 );
 edit_command!(
     "edit.delete-line",
     "Delete the line",
-    "Delete the lines of the cursors."
+    "Delete the lines of the cursors.",
+    bod::Group::at(bod::Menu::Edit, 3, 8)
 );
 edit_command!(
     "edit.move-line-up",
     "Move the line up",
-    "The lines of the cursors change places with the line before them."
+    "The lines of the cursors change places with the line before them.",
+    bod::Group::at(bod::Menu::Edit, 3, 3)
 );
 edit_command!(
     "edit.move-line-down",
     "Move the line down",
-    "The lines of the cursors change places with the line after them."
+    "The lines of the cursors change places with the line after them.",
+    bod::Group::at(bod::Menu::Edit, 3, 4)
 );
 edit_command!(
     "edit.copy-line-up",
     "Copy the line up",
-    "Put the lines of the cursors in a second time; the cursors are in the upper ones."
+    "Put the lines of the cursors in a second time; the cursors are in the upper ones.",
+    bod::Group::at(bod::Menu::Edit, 3, 5)
 );
 edit_command!(
     "edit.copy-line-down",
     "Copy the line down",
-    "Put the lines of the cursors in a second time; the cursors are in the lower ones."
+    "Put the lines of the cursors in a second time; the cursors are in the lower ones.",
+    bod::Group::at(bod::Menu::Edit, 3, 6)
 );
 edit_command!(
     "edit.join-lines",
     "Join the lines",
-    "Put the next line at the end of the line, or make the selected lines one line, with one blank between two texts."
+    "Put the next line at the end of the line, or make the selected lines one line, with one blank between two texts.",
+    bod::Group::at(bod::Menu::Edit, 3, 7)
 );
 edit_command!(
     "edit.join-line-above",
@@ -440,22 +449,26 @@ edit_command!(
 edit_command!(
     "edit.undo",
     "Undo",
-    "Take back your last step in the file. What others changed since stays."
+    "Take back your last step in the file. What others changed since stays.",
+    bod::Group::at(bod::Menu::Edit, 1, 1).typed_first()
 );
 edit_command!(
     "edit.redo",
     "Redo",
-    "Bring back the step that the last undo took back. A new edit ends it."
+    "Bring back the step that the last undo took back. A new edit ends it.",
+    bod::Group::at(bod::Menu::Edit, 1, 2).typed_first()
 );
 edit_command!(
     "edit.cut",
     "Cut",
-    "Put the selected text on the clipboard and delete it. With nothing selected it does nothing."
+    "Put the selected text on the clipboard and delete it. With nothing selected it does nothing.",
+    bod::Group::at(bod::Menu::Edit, 2, 1)
 );
 edit_command!(
     "edit.paste",
     "Paste",
-    "Put the text of the clipboard in the place of the selection, or at the cursor, as one step."
+    "Put the text of the clipboard in the place of the selection, or at the cursor, as one step.",
+    bod::Group::at(bod::Menu::Edit, 2, 3)
 );
 edit_command!(
     "edit.paste-indented",
@@ -465,7 +478,8 @@ edit_command!(
 edit_command!(
     "edit.paste-older",
     "Paste an older piece",
-    "Open the list of what you copied, cut and deleted, over the text. The selected piece shows at the cursors, and Enter puts it in. In the open list it goes to the next older piece."
+    "Open the list of what you copied, cut and deleted, over the text. The selected piece shows at the cursors, and Enter puts it in. In the open list it goes to the next older piece.",
+    bod::Group::at(bod::Menu::Edit, 2, 4).short("Paste an older piece\u{2026}")
 );
 edit_command!(
     "edit.yank-older",

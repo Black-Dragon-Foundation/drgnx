@@ -58,6 +58,24 @@ fn the_parts_draw_every_scene_one_time() {
     assert_eq!(drawn, all);
 }
 
+/// The window of the scene NAME of a menu or of the card; none for the others.
+fn menus_size(name: &str) -> Option<(u32, u32)> {
+    let mut parts = name.split('-');
+    Some(match (parts.next()?, parts.next()?) {
+        ("menu", "text" | "off" | "offkey") => (1100, 600),
+        ("menu", "agent") => (480, 460),
+        ("menu", _) => (1100, 500),
+        ("card", "400") => (400, 600),
+        ("card", "480") => (480, 540),
+        ("card", "1920") => (1920, 640),
+        ("card", "typed" | "typedfile") => (960, 380),
+        ("card", "low") => (960, 340),
+        ("card", "tiles") => (1200, 560),
+        ("card", _) => (960, 540),
+        _ => return None,
+    })
+}
+
 fn renders_at_s1_and_s2(n: usize) {
     saman::entry(|b| {
         let dir = tempfile::tempdir().unwrap();
@@ -97,6 +115,9 @@ fn renders_at_s1_and_s2(n: usize) {
                 } else {
                     (1440, 900)
                 };
+                // each menu and each form of the card has the window of its picture
+                let own = menus_size(name);
+                let (wide, high) = own.unwrap_or((wide, high));
                 // the scenes of the title row and of the list of projects say their width
                 let low = ["title", "projects", "restore"]
                     .iter()
@@ -133,7 +154,7 @@ fn renders_at_s1_and_s2(n: usize) {
                     assert!(cards.is_empty(), "{facts}");
                     continue;
                 }
-                if narrow || low {
+                if narrow || low || own.is_some() {
                     continue;
                 }
                 // with no project there is no Explorer card and no Agent card (the views spec)

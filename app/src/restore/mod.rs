@@ -460,7 +460,8 @@ impl App {
         });
         let page = self.past_kept(tab, root, place.clone());
         let page = page.or_else(|| self.clipboard_kept(tab));
-        if let Some(page) = page.or_else(|| self.review_kept(tab)) {
+        let page = page.or_else(|| self.review_kept(tab));
+        if let Some(page) = page.or_else(|| self.talk_kept(tab)) {
             return page;
         }
         match (place, self.restore.waits.get(&tab)) {
@@ -472,6 +473,7 @@ impl App {
 
     /// The view of tab TAB, of the file PATH, closes: its place waits for the next one.
     pub(crate) fn view_goes(&mut self, tab: u64, path: Option<&Path>) {
+        self.look_at_review(tab);
         let os = self.wins.keys().next().copied();
         let os = self.file_of_tab(TabId(tab)).map(|f| f.0).or(os);
         let root = os.and_then(|os| self.root_at(os));
@@ -632,6 +634,7 @@ impl App {
         layout::each_tab(&mut inside, |t| {
             let path = layout::path_in(t, root.as_deref());
             t.held = self.restore.held.contains_key(&t.no.0);
+            self.look_at_review(t.no.0);
             t.view = self.kept_of(t.no.0, path.as_deref(), root.as_deref());
         });
         let mine = self.explorer.as_ref().map(|x| x.root()) == root.as_deref();

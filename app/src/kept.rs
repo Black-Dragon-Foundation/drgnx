@@ -58,11 +58,10 @@ pub(crate) fn row_of(id: &str, head: &KeptHead, at: Local, now: Local) -> Entry 
     let name = crate::strip::name_of(&head.path);
     Entry {
         path: id.to_owned(),
-        icon: file_icon(&name).to_owned(),
+        icon: file_icon(&name),
         name,
         detail: what_words(head),
         dir: when_words(at, now),
-        ..Entry::default()
     }
 }
 
@@ -120,8 +119,7 @@ impl App {
                 format!("The kept texts cannot be read: {}", e.message()),
             ),
         };
-        self.palette
-            .set_entries(&mut self.engine, Mode::Kept, rows, true, note);
+        self.palette_entries(Mode::Kept, rows, note);
         self.all_dirty();
     }
 
@@ -160,13 +158,10 @@ impl App {
         Changed::Nothing
     }
 
-    /// The selected text of the list over window OS goes to the clipboard, as a copy from its file does. The list stays
+    /// The marked text of the list over window OS goes to the clipboard, as a copy from its file does. The list stays
     /// open.
     pub(crate) fn copy_kept(&mut self, os: u64) -> Changed {
-        let docs = self.docs.docs();
-        let row = docs.chosen_item(&mut self.engine, os, "palette");
-        let id = self.palette.entry_of(&mut self.engine, row);
-        if let Some(id) = id {
+        if let Some(id) = self.palette.marked_text() {
             self.with_kept(&id, move |app, kept| {
                 let text = String::from_utf8(kept.text)
                     .map_err(|_| villa::Error::invalid("The kept text is no text."))?;

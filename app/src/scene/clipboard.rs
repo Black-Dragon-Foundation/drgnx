@@ -117,7 +117,7 @@ pub(super) fn at((days, hour, minute): Time) -> u64 {
     (today + (hour * 60 + minute) * 60).saturating_sub(days * 86_400) * 1000
 }
 
-fn file(project: &str, name: &str, line: u64) -> Origin {
+pub(super) fn file(project: &str, name: &str, line: u64) -> Origin {
     Origin::File {
         project: project.into(),
         path: Path::new(project).join(name),
@@ -133,7 +133,7 @@ fn program(name: Option<&str>) -> Origin {
 }
 
 /// A piece with the number N.
-fn piece(n: u8, how: How, origin: Origin, text: &str, time: Time) -> Piece {
+pub(super) fn piece(n: u8, how: How, origin: Origin, text: &str, time: Time) -> Piece {
     Piece {
         id: PieceId([n; 16]),
         used: Use {

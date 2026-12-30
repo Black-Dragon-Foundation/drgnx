@@ -3,12 +3,13 @@
 
 use super::show::{choose, disk, hex, look};
 use super::{Shown, private};
-use crate::ops::parts::{self, Content, Old, Part, Parts};
-use crate::ops::{Data, FileHistory, OpInfo, Ops, PathChange, Undone};
+use crate::ops::parts::{self, Content, Entry, MODE, Old, Part, Parts};
+use crate::ops::{Data, FileHistory, Ops, PathChange, Undone};
 use runstav::methods::review::{
-    FileRefusal, KeepParams, Kept, LineRange, NoCopyReason, NoUndo, PartState, ReviewItem,
-    ReviewProof, ReviewUndoParams, UndoAnswer, UndoChoice,
+    FileRefusal, KeepParams, Kept, LineRange, NoCopyReason, NoUndo, ReviewItem, ReviewProof,
+    ReviewUndoParams, UndoAnswer, UndoChoice,
 };
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,15 +27,6 @@ fn named<'a>(computed: &'a Parts, items: &[LineRange]) -> Option<Vec<&'a Part>> 
 
 fn hash_of(bytes: Option<&[u8]>) -> Option<String> {
     bytes.map(|b| hex(eitri::safe::id(b)))
-}
-
-/// The bytes of a content that can be written back.
-fn bytes_of(c: &Content) -> Option<Option<Vec<u8>>> {
-    match c {
-        Content::Absent => Some(None),
-        Content::Text(t) => Some(Some(t.as_bytes().to_vec())),
-        Content::Whole(_) | Content::Unknown => None,
-    }
 }
 
 /// The permission bits of the file at PATH now.
@@ -68,7 +60,7 @@ async fn write(
             path: &at,
             expected: seen.as_deref().map(eitri::safe::id),
             new: new.as_deref(),
-            mode: if seen.is_none() { mode } else { None },
+            mode,
             op: &op,
             root: Some(&root),
         };
@@ -147,14 +139,123 @@ fn git_mode(bytes: Option<&[u8]>, mode: Option<u32>) -> u32 {
     }
 }
 
-/// The state of the folder that holds the copy of PATH as it is (BYTES), before a write over it.
+async fn is_link(path: PathBuf) -> villa::Result<bool> {
+    crate::clock::blocking(move |b| eitri::fs::is_symlink(b, &path)).await
+}
+
+/// What the file holds after a write: bytes of a file, or the target of a link.
+#[derive(Clone, Default)]
+struct Put {
+    bytes: Option<Vec<u8>>,
+    link: bool,
+}
+
+impl Put {
+    fn file(bytes: Option<Vec<u8>>) -> Put {
+        Put { bytes, link: false }
+    }
+
+    fn git_mode(&self, mode: Option<u32>) -> u32 {
+        match (&self.bytes, self.link) {
+            (Some(_), true) => 0o120000,
+            (bytes, _) => git_mode(bytes.as_deref(), mode),
+        }
+    }
+}
+
+/// What a content of HISTORY's file puts back, out of the states when it is no text; none when no state has it.
+async fn put_of(
+    ops: &Ops,
+    checkout: &Path,
+    path: &str,
+    history: &FileHistory,
+    content: &Content,
+) -> villa::Result<Option<Put>> {
+    let id = match content {
+        Content::Absent => return Ok(Some(Put::file(None))),
+        Content::Text(t) => return Ok(Some(Put::file(Some(t.as_bytes().to_vec())))),
+        Content::Unknown => return Ok(None),
+        Content::Whole(id) => id.clone(),
+    };
+    let link = id.starts_with("120000:");
+    let mut names = vec![path.to_owned()];
+    names.extend(history.renamed_from.clone());
+    let trees: Vec<String> = history
+        .ops
+        .values()
+        .flat_map(|op| [op.before.clone(), op.after.clone()])
+        .flatten()
+        .collect();
+    let (at, wt) = (ops.trees().clone(), checkout.to_path_buf());
+    let bytes = crate::clock::blocking(move |b| {
+        let blob = id.split_once(':').map(|(_, blob)| blob.to_owned())?;
+        trees.iter().find_map(|tree| {
+            let name = names.iter().find(|name| {
+                eykt::snapshot::blob_id(b, &at, &wt, tree, name).is_some_and(|held| held == blob)
+            })?;
+            eykt::snapshot::blob(b, &at, &wt, tree, name).ok()
+        })
+    })
+    .await?;
+    Ok(bytes.map(|bytes| Put {
+        bytes: Some(bytes),
+        link,
+    }))
+}
+
+/// Writes PUT over the file or the link at PATH, which has the text SEEN. MODE: the permission bits to give it.
+async fn place(
+    checkout: &Path,
+    path: &str,
+    seen: Option<Vec<u8>>,
+    put: Put,
+    mode: Option<u32>,
+) -> Outcome<()> {
+    let at = checkout.join(path);
+    if !put.link && !is_link(at.clone()).await? {
+        return write(checkout, path, seen, put.bytes, mode).await;
+    }
+    // a link is not written through: it goes, and what stands there then is made anew
+    if disk(checkout, path).await? != seen {
+        return Ok(Err(NoUndo::Changed));
+    }
+    let (gone, made) = (at.clone(), put.clone());
+    let done = crate::clock::blocking(move |b| {
+        if seen.is_some() {
+            eitri::fs::remove_file(b, &gone)?;
+        }
+        match (made.link, &made.bytes) {
+            (true, Some(target)) => {
+                eitri::fs::symlink(b, std::ffi::OsStr::from_bytes(target), &gone)
+            }
+            _ => Ok(()),
+        }
+    })
+    .await?;
+    if let Err(e) = done {
+        return Ok(Err(refusal_of(e.kind(), e.to_string())));
+    }
+    match put.link {
+        true => Ok(Ok(())),
+        false => write(checkout, path, None, put.bytes, mode).await,
+    }
+}
+
+/// The state of the folder that holds the copy of PATH as it is (BYTES), made before a write over it and pinned, so no
+/// limit removes it.  NEEDED: the write takes text that is not the chosen agent's alone.  A text with a password or a
+/// key is not kept, so such a write is refused.
 async fn copy(
     ops: &Ops,
     checkout: &Path,
     sid: &str,
     path: &str,
     bytes: Option<&[u8]>,
+    needed: bool,
 ) -> Outcome<String> {
+    let secret = bytes.is_some_and(stig::secret::content);
+    if secret && needed {
+        return Ok(Err(NoUndo::SecretText));
+    }
     let tree = ops.take_tree(checkout, sid, "copy").await?;
     if let Some(bytes) = bytes {
         let (trees, wt, tree_, path_) = (
@@ -176,16 +277,50 @@ async fn copy(
             }));
         }
     }
+    if !secret {
+        let n = ops.number("copy").await?;
+        let (trees, wt, tree_) = (ops.trees().clone(), checkout.to_path_buf(), tree.clone());
+        let kept = crate::clock::blocking(move |b| {
+            eykt::snapshot::keep(b, &trees, &wt, &format!("refs/drgnx/kept/c{n}"), &tree_)
+        })
+        .await?;
+        if let Err(e) = kept {
+            return Ok(Err(NoUndo::Io {
+                text: format!("the copy could not be kept: {}", e.message()),
+            }));
+        }
+    }
     Ok(Ok(tree))
 }
 
-/// Pins TREE as the copy of the undo ID, which no limit removes.
-async fn pin_copy(ops: &Ops, checkout: &Path, id: i64, tree: String) -> villa::Result<()> {
-    let (trees, wt) = (ops.trees().clone(), checkout.to_path_buf());
-    crate::clock::blocking(move |b| {
-        eykt::snapshot::keep(b, &trees, &wt, &format!("refs/drgnx/kept/op{id}"), &tree)
-    })
-    .await?
+/// The turns of SID whose changes of this file the TAKEN parts hold lines of.
+fn turns_of(history: &FileHistory, sid: &str, taken: &[&Part]) -> Vec<u64> {
+    let mut turns: Vec<u64> = history
+        .ops
+        .values()
+        .filter(|op| op.kind == "call" && op.session == sid)
+        .map(|op| op.turn)
+        .collect();
+    turns.sort_unstable();
+    turns.dedup();
+    turns.retain(|&turn| {
+        let of_turn = history.parts(&choose(sid, UndoChoice::Turn { turn }));
+        of_turn.parts.iter().any(|part| {
+            taken.iter().any(|t| {
+                t.now == part.now || (t.now.start < part.now.end && part.now.start < t.now.end)
+            })
+        })
+    });
+    turns
+}
+
+/// The lines RANGE of CONTENT, each with its line break.
+fn cut(content: &Content, range: LineRange) -> Vec<String> {
+    super::show::lines(content)
+        .into_iter()
+        .take(range.end as usize)
+        .skip(range.start as usize)
+        .collect()
 }
 
 /// Undoes the parts of one file that WANT names, as the list's writer.  Answers the operation.
@@ -219,63 +354,86 @@ pub(super) async fn undo_one(ops: &Ops, checkout: &Path, want: &Want<'_>) -> Out
     let Some((after, edits)) = parts::undone(&computed.now, &taken) else {
         return Ok(lost());
     };
-    // a whole-file part of a binary file has no text to write
-    let new = match (bytes_of(&after), taken.is_empty()) {
-        (_, true) => bytes.clone(),
-        (Some(new), false) => new,
-        (None, false) => return Ok(lost()),
+    let was_link = is_link(checkout.join(&item.path)).await?;
+    let new = if taken.iter().all(|p| p.now == MODE) {
+        Put {
+            bytes: bytes.clone(),
+            link: was_link,
+        }
+    } else {
+        match put_of(ops, checkout, &item.path, &history, &after).await? {
+            Some(put) => put,
+            None => return Ok(lost()),
+        }
     };
-    let replaced: Vec<Vec<String>> = taken
+    let mode_part = taken.iter().find_map(|p| match p.old {
+        Old::Mode { old, new } => Some((new, old)),
+        _ => None,
+    });
+    let whole = taken.iter().any(|p| matches!(p.old, Old::File(_)));
+    let replaced: Vec<Vec<String>> = edits
         .iter()
-        .map(|p| match p.old {
-            Old::File(_) => Vec::new(),
-            Old::Lines(_) => super::show::lines(&computed.now)
-                .into_iter()
-                .take(p.now.end as usize)
-                .skip(p.now.start as usize)
-                .collect(),
-        })
+        .filter(|(a, _)| *a != MODE && !whole)
+        .map(|(a, _)| cut(&computed.now, *a))
         .collect();
     let at = checkout.join(&item.path);
     let now_mode = mode_of(at).await?;
     let old_mode = Some(history.first_mode & 0o777).filter(|m| *m != 0);
-    let tree = match copy(ops, checkout, want.sid, &item.path, bytes.as_deref()).await? {
+    let set_mode = mode_part
+        .map(|(_, back)| back)
+        .or(old_mode.filter(|_| bytes.is_none()));
+    // a kept copy is needed when text goes that is not the chosen agent's for certain
+    let needed = taken
+        .iter()
+        .any(|p| p.mixed || p.proof == ReviewProof::During);
+    let tree = match copy(
+        ops,
+        checkout,
+        want.sid,
+        &item.path,
+        bytes.as_deref(),
+        needed,
+    )
+    .await?
+    {
         Ok(tree) => tree,
         Err(why) => return Ok(Err(why)),
     };
     let mut changes = Vec::new();
-    let from = (git_mode(bytes.as_deref(), now_mode), String::new());
+    let from = (
+        Put {
+            bytes: bytes.clone(),
+            link: was_link,
+        }
+        .git_mode(now_mode),
+        String::new(),
+    );
+    let to = (new.git_mode(set_mode.or(now_mode)), String::new());
     match &rename {
         // the name goes back: the old path must be free; then the new path goes
         Some(old) => {
-            if let Err(why) = write(checkout, old, None, new.clone(), now_mode).await? {
+            if let Err(why) = place(checkout, old, None, new.clone(), set_mode.or(now_mode)).await?
+            {
                 return Ok(Err(match why {
                     NoUndo::Changed => NoUndo::PlaceTaken,
                     other => other,
                 }));
             }
-            if let Err(why) = write(checkout, &item.path, bytes.clone(), None, None).await? {
-                return Ok(Err(why));
-            }
-            changes.push(row(&item.path, from, (0, String::new())));
-            changes.push(row(
-                old,
-                (0, String::new()),
-                (git_mode(new.as_deref(), now_mode), String::new()),
-            ));
-        }
-        None => {
             if let Err(why) =
-                write(checkout, &item.path, bytes.clone(), new.clone(), old_mode).await?
+                place(checkout, &item.path, bytes.clone(), Put::default(), None).await?
             {
                 return Ok(Err(why));
             }
-            let mode = now_mode.or(old_mode);
-            changes.push(row(
-                &item.path,
-                from,
-                (git_mode(new.as_deref(), mode), String::new()),
-            ));
+            changes.push(row(&item.path, from, (0, String::new())));
+            changes.push(row(old, (0, String::new()), to));
+        }
+        None => {
+            if let Err(why) =
+                place(checkout, &item.path, bytes.clone(), new.clone(), set_mode).await?
+            {
+                return Ok(Err(why));
+            }
+            changes.push(row(&item.path, from, to));
         }
     }
     let after_tree = ops.take_tree(checkout, want.sid, "after").await?;
@@ -294,16 +452,31 @@ pub(super) async fn undo_one(ops: &Ops, checkout: &Path, want: &Want<'_>) -> Out
     if sessions.is_empty() {
         sessions.push(want.sid.to_owned());
     }
+    // a secret is never copied into the list
+    let not_kept = match whole {
+        true => bytes.as_deref().is_some_and(stig::secret::content),
+        false => replaced
+            .iter()
+            .any(|lines| stig::secret::content(lines.concat().as_bytes())),
+    };
     let data = Data {
         edits: edits
             .iter()
             .map(|(a, b)| (a.start, a.end, b.start, b.end))
             .collect(),
-        replaced,
+        replaced: match not_kept {
+            true => Vec::new(),
+            false => replaced,
+        },
+        not_kept,
         of_agent,
         run: i64::try_from(want.run).unwrap_or(0),
         sessions: sessions.clone(),
-        choice: Some(want.choice.clone()),
+        whole,
+        no_copy: bytes.as_deref().is_some_and(stig::secret::content),
+        mode: mode_part,
+        moved: rename.clone().map(|old| (item.path.clone(), old)),
+        turns: turns_of(&history, want.sid, &taken),
         ..Data::default()
     };
     let id = ops
@@ -311,12 +484,11 @@ pub(super) async fn undo_one(ops: &Ops, checkout: &Path, want: &Want<'_>) -> Out
             "undo",
             checkout,
             want.sid,
-            (Some(tree.clone()), Some(after_tree)),
+            (Some(tree), Some(after_tree)),
             changes,
             data,
         )
         .await?;
-    pin_copy(ops, checkout, id, tree).await?;
     let mut names = vec![item.path.clone()];
     names.extend(rename);
     let of = if want.run > 0 { want.run } else { id as u64 };
@@ -440,85 +612,220 @@ pub(super) async fn unkeep(ops: &Arc<Ops>, keep: u64) -> villa::Result<bool> {
         .await
 }
 
-/// The operations that UNDO was calculated from.
-fn chosen_of(undo: &Undone) -> impl Fn(&OpInfo) -> bool + Send + Sync {
-    let choice = undo.data.choice.clone().unwrap_or(UndoChoice::Session);
-    choose(&undo.session, choice)
+/// What a take-back of one undone file would do, with the file as it is now.
+struct Back {
+    /// The path whose lines the undo wrote.
+    path: String,
+    history: FileHistory,
+    now: Content,
+    /// Where the lines of each edit are now.
+    ranges: Vec<LineRange>,
+    /// The operations that changed them since.
+    changed: Vec<u64>,
 }
 
-/// Takes one undone file back; the lines that changed since are asked about first.
-async fn back_one(ops: &Ops, checkout: &Path, undo: &Undone, also: &[u64]) -> Outcome<Vec<u64>> {
-    let sid = undo.session.as_str();
-    ops.look_held(checkout, sid).await?;
-    let bytes = disk(checkout, &undo.path).await?;
-    let history = ops.history(checkout, &undo.path).await?;
-    let computed = history.parts(&chosen_of(undo));
+/// None when the undo is not there to take back.
+async fn back_of(ops: &Ops, checkout: &Path, undo: &Undone) -> villa::Result<Option<Back>> {
+    ops.look_held(checkout, &undo.session).await?;
+    let path = match &undo.data.moved {
+        Some((_, old)) => old.clone(),
+        None => undo.path.clone(),
+    };
+    let history = ops.history(checkout, &path).await?;
     let of = undo.run.unwrap_or(undo.id);
-    let mine =
-        |p: &&Part| matches!(&p.state, PartState::Undone { operation, .. } if *operation == of);
-    let mut ask = Vec::new();
-    for p in computed.changed_since.iter().filter(mine) {
-        ask.extend(p.also.iter().copied().filter(|a| !also.contains(a)));
-    }
-    if !ask.is_empty() {
-        ask.sort_unstable();
-        ask.dedup();
-        return Ok(Ok(ask));
-    }
-    let mut undone: Vec<&Part> = computed
-        .parts
+    let Some(at) = history
+        .entries
         .iter()
-        .chain(&computed.changed_since)
-        .filter(mine)
+        .position(|e| matches!(e, Entry::Undo { op, .. } if *op == of))
+    else {
+        return Ok(None);
+    };
+    let Some(Entry::Undo { after, .. }) = history.entries.get(at) else {
+        return Ok(None);
+    };
+    let mut later = Vec::new();
+    let mut mode_changed = None;
+    for e in history.entries.iter().skip(at + 1) {
+        match e {
+            Entry::Change(c) => {
+                later.push((c.op, c.after.clone()));
+                if c.mode.is_some() {
+                    mode_changed = Some(c.op);
+                }
+            }
+            Entry::Undo { op, after, .. } | Entry::TakeBack { op, after, .. } => {
+                later.push((*op, after.clone()));
+            }
+            Entry::Keep { .. } => {}
+        }
+    }
+    let now = later
+        .last()
+        .map_or_else(|| after.clone(), |(_, c)| c.clone());
+    let written: Vec<LineRange> = undo
+        .data
+        .edits
+        .iter()
+        .map(|&(_, _, start, end)| LineRange { start, end })
+        .filter(|r| *r != MODE)
         .collect();
-    if undone.is_empty() {
+    let (mut ranges, mut changed) = (Vec::new(), Vec::new());
+    if undo.data.whole {
+        changed.extend(later.iter().filter(|(_, c)| c != after).map(|(op, _)| *op));
+    } else {
+        for (range, ops) in parts::follow(after, &later, &written) {
+            ranges.push(range);
+            changed.extend(ops);
+        }
+    }
+    if undo.data.mode.is_some() {
+        changed.extend(mode_changed);
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    Ok(Some(Back {
+        path,
+        now,
+        ranges,
+        changed,
+        history,
+    }))
+}
+
+/// Takes one undone file back.  ALSO: the changes since the undo that the answer to the question names.
+pub(super) async fn back_one(
+    ops: &Ops,
+    checkout: &Path,
+    undo: &Undone,
+    also: &[u64],
+) -> Outcome<()> {
+    if undo.data.not_kept {
+        return Ok(Err(NoUndo::NotKept));
+    }
+    let sid = undo.session.as_str();
+    let Some(back) = back_of(ops, checkout, undo).await? else {
+        return Ok(Err(NoUndo::Changed));
+    };
+    // a change that came after the question was not named in it
+    if back.changed.iter().any(|c| !also.contains(c)) {
         return Ok(Err(NoUndo::Changed));
     }
-    undone.sort_by_key(|p| p.now.start);
-    let (new, edits) = if undone.iter().any(|p| matches!(p.old, Old::File(_))) {
-        // the whole file was taken: it comes back as it was
+    let of = undo.run.unwrap_or(undo.id);
+    let bytes = disk(checkout, &back.path).await?;
+    let was_link = is_link(checkout.join(&back.path)).await?;
+    let line_edits: Vec<&(u32, u32, u32, u32)> = undo
+        .data
+        .edits
+        .iter()
+        .filter(|e| {
+            LineRange {
+                start: e.2,
+                end: e.3,
+            } != MODE
+        })
+        .collect();
+    let mut edits: Vec<(u32, u32, u32, u32)> = Vec::new();
+    let new = if undo.data.whole {
         let before = ops.before(checkout, undo).await?;
-        let edit = (0, computed.now.len(), 0, before.len());
-        (before, vec![edit])
+        edits.push((0, back.now.len(), 0, before.len()));
+        match put_of(ops, checkout, &undo.path, &back.history, &before).await? {
+            Some(put) => put,
+            None => return Ok(Err(NoUndo::NoState)),
+        }
+    } else if line_edits.is_empty() {
+        Put {
+            bytes: bytes.clone(),
+            link: was_link,
+        }
     } else {
-        let now = super::show::lines(&computed.now);
-        let (mut out, mut edits, mut at) = (Vec::new(), Vec::new(), 0usize);
-        for p in &undone {
-            let (from, to) = (p.now.start as usize, p.now.end as usize);
+        let now = super::show::lines(&back.now);
+        let mut order: Vec<usize> = (0..back.ranges.len()).collect();
+        order.sort_by_key(|&i| back.ranges.get(i).map(|r| (r.start, r.end)));
+        let (mut out, mut at) = (Vec::new(), 0usize);
+        for i in order {
+            let Some(range) = back.ranges.get(i) else {
+                continue;
+            };
+            let from = (range.start as usize).max(at);
+            let to = (range.end as usize).max(from);
             out.extend(now.iter().take(from).skip(at).cloned());
             let start = out.len() as u32;
-            out.extend(undo.data.replaced.get(p.nth).cloned().unwrap_or_default());
-            edits.push((p.now.start, p.now.end, start, out.len() as u32));
+            out.extend(undo.data.replaced.get(i).cloned().unwrap_or_default());
+            edits.push((from as u32, to as u32, start, out.len() as u32));
             at = to;
         }
         out.extend(now.iter().skip(at).cloned());
-        (Content::Text(out.concat().into()), edits)
+        Put::file(Some(out.concat().into_bytes()))
     };
-    let Some(new) = bytes_of(&new) else {
-        return Ok(Err(NoUndo::NoState));
-    };
-    let now_mode = mode_of(checkout.join(&undo.path)).await?;
-    let tree = match copy(ops, checkout, sid, &undo.path, bytes.as_deref()).await? {
+    // the permissions go back to what they were before the undo
+    let set_mode = undo.data.mode.map(|(before, _)| before);
+    if undo.data.mode.is_some() {
+        edits.push((MODE.start, MODE.end, MODE.start, MODE.end));
+    }
+    let now_mode = mode_of(checkout.join(&back.path)).await?;
+    let tree = match copy(
+        ops,
+        checkout,
+        sid,
+        &back.path,
+        bytes.as_deref(),
+        !back.changed.is_empty(),
+    )
+    .await?
+    {
         Ok(tree) => tree,
         Err(why) => return Ok(Err(why)),
     };
     let old_mode = Some(undo.mode & 0o777).filter(|m| *m != 0);
-    if let Err(why) = write(checkout, &undo.path, bytes.clone(), new.clone(), old_mode).await? {
-        return Ok(Err(why));
+    let from = (
+        Put {
+            bytes: bytes.clone(),
+            link: was_link,
+        }
+        .git_mode(now_mode),
+        String::new(),
+    );
+    let to = (
+        new.git_mode(set_mode.or(now_mode).or(old_mode)),
+        String::new(),
+    );
+    let mut changes = Vec::new();
+    let mut names = vec![back.path.clone()];
+    match &undo.data.moved {
+        // the name goes forward again: that path must be free
+        Some((path, _)) => {
+            if let Err(why) =
+                place(checkout, path, None, new.clone(), set_mode.or(now_mode)).await?
+            {
+                return Ok(Err(match why {
+                    NoUndo::Changed => NoUndo::PlaceTaken,
+                    other => other,
+                }));
+            }
+            if let Err(why) =
+                place(checkout, &back.path, bytes.clone(), Put::default(), None).await?
+            {
+                return Ok(Err(why));
+            }
+            changes.push(row(&back.path, from, (0, String::new())));
+            changes.push(row(path, (0, String::new()), to));
+            names.push(path.clone());
+        }
+        None => {
+            let mode = set_mode.or(old_mode.filter(|_| bytes.is_none()));
+            if let Err(why) = place(checkout, &back.path, bytes.clone(), new.clone(), mode).await? {
+                return Ok(Err(why));
+            }
+            changes.push(row(&back.path, from, to));
+        }
     }
     let after = ops.take_tree(checkout, sid, "after").await?;
-    let change = row(
-        &undo.path,
-        (git_mode(bytes.as_deref(), now_mode), String::new()),
-        (
-            git_mode(new.as_deref(), now_mode.or(old_mode)),
-            String::new(),
-        ),
-    );
     let data = Data {
         edits,
         of: of as i64,
         sessions: undo.data.sessions.clone(),
+        asked: !back.changed.is_empty(),
+        no_copy: bytes.as_deref().is_some_and(stig::secret::content),
         ..Data::default()
     };
     ops.entry(
@@ -526,15 +833,14 @@ async fn back_one(ops: &Ops, checkout: &Path, undo: &Undone, also: &[u64]) -> Ou
         checkout,
         sid,
         (Some(tree), Some(after)),
-        vec![change],
+        changes,
         data,
     )
     .await?;
     for told in &undo.data.sessions {
-        ops.tell_back(told, of, std::slice::from_ref(&undo.path))
-            .await?;
+        ops.tell_back(told, of, &names).await?;
     }
-    Ok(Ok(Vec::new()))
+    Ok(Ok(()))
 }
 
 /// Takes the undo OPERATION back: of one file, or of each file of a running undo.
@@ -550,12 +856,19 @@ pub(super) async fn take_back(
 
 /// The take-back, as the writer.
 async fn take_back_held(ops: &Ops, operation: u64, also: &[u64]) -> villa::Result<UndoAnswer> {
-    let undos: Vec<Undone> = ops
+    let mut undos: Vec<Undone> = ops
         .undos()
         .await?
         .into_iter()
         .filter(|u| u.id == operation || u.run == Some(operation))
         .collect();
+    // a rename has a row for each of its two paths: one of them takes it back
+    undos.retain(|u| {
+        u.data
+            .moved
+            .as_ref()
+            .is_none_or(|(path, _)| *path == u.path)
+    });
     if undos.is_empty() {
         return Err(villa::Error::not_found("there is no such undo"));
     }
@@ -567,16 +880,13 @@ async fn take_back_held(ops: &Ops, operation: u64, also: &[u64]) -> villa::Resul
     // ask about every file before one is written
     for undo in &undos {
         let checkout = PathBuf::from(&undo.checkout);
-        ops.look_held(&checkout, &undo.session).await?;
-        let history = ops.history(&checkout, &undo.path).await?;
-        let computed = history.parts(&chosen_of(undo));
-        let of = undo.run.unwrap_or(undo.id);
-        for p in &computed.changed_since {
-            if matches!(&p.state, PartState::Undone { operation, .. } if *operation == of) {
-                answer
-                    .ask
-                    .extend(p.also.iter().copied().filter(|a| !also.contains(a)));
-            }
+        // a take-back that will be refused asks nothing
+        if !undo.data.not_kept
+            && let Some(back) = back_of(ops, &checkout, undo).await?
+        {
+            answer
+                .ask
+                .extend(back.changed.iter().copied().filter(|a| !also.contains(a)));
         }
     }
     if !answer.ask.is_empty() {
@@ -587,7 +897,7 @@ async fn take_back_held(ops: &Ops, operation: u64, also: &[u64]) -> villa::Resul
     for undo in &undos {
         let checkout = PathBuf::from(&undo.checkout);
         match back_one(ops, &checkout, undo, also).await? {
-            Ok(_) => answer.operation = Some(operation),
+            Ok(()) => answer.operation = Some(operation),
             Err(why) => answer.refused.push(refused(&undo.path, why)),
         }
     }

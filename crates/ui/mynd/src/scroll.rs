@@ -198,7 +198,7 @@ impl Documents {
         }
     }
 
-    fn list_in_window(&self, window: u64, group: &str) -> Option<BlockId> {
+    pub(crate) fn list_in_window(&self, window: u64, group: &str) -> Option<BlockId> {
         self.lists_of(group).into_iter().find(|b| {
             self.tree
                 .get(*b)
@@ -359,7 +359,13 @@ impl Documents {
     }
 
     /// Move the rows LIST of list block B by BY; whether they moved.
-    fn scroll_list(&mut self, e: &mut Engine, b: BlockId, list: tafl::AnyList, by: Wheel) -> bool {
+    pub(crate) fn scroll_list(
+        &mut self,
+        e: &mut Engine,
+        b: BlockId,
+        list: tafl::AnyList,
+        by: Wheel,
+    ) -> bool {
         list.pull(e);
         let len = list.len_now(e);
         let Some(heights) = self.lay.heights.get(&b) else {

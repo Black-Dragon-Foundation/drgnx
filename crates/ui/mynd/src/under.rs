@@ -9,7 +9,7 @@ use crate::host::Documents;
 /// What a point of a window is to the pointer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Under {
-    /// Text that takes a cursor: a file's text, or a field.
+    /// Text that takes a cursor (a file's text, or a field), or that can be selected.
     Text,
     /// Words that a click follows ([`Style::Link`]).
     Link,
@@ -44,7 +44,11 @@ impl Documents {
                 }),
                 _ => None,
             })
-            .unwrap_or(Under::Other)
+            .unwrap_or(if self.on_words(window, at) {
+                Under::Text
+            } else {
+                Under::Other
+            })
     }
 
     /// The place X of view block B: its text has the line numbers before it and the scroll bar after it.

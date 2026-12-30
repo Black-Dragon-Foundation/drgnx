@@ -10,6 +10,12 @@ use std::sync::Arc;
 /// The id of an operation of the list.
 pub type OpId = u64;
 
+/// The place that names the part of a file's permissions, which is no line.
+pub const MODE: LineRange = LineRange {
+    start: u32::MAX,
+    end: u32::MAX,
+};
+
 /// What a path holds at one moment.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Content {
@@ -64,6 +70,8 @@ pub enum Entry {
         edits: Vec<(LineRange, LineRange)>,
         after: Content,
         of_agent: Option<String>,
+        /// The session in whose review or card it was made.
+        session: String,
     },
     /// An undo taken back, the same way.
     TakeBack {
@@ -84,6 +92,8 @@ pub struct Change {
     pub after: Content,
     /// For a proof that is not certain: who else may have written it, and their operations.
     pub maybe: Vec<(ReviewWriter, OpId)>,
+    /// The permission bits before and after, when it changed them.
+    pub mode: Option<(u32, u32)>,
 }
 
 /// What an undo of a part writes.
@@ -92,6 +102,11 @@ pub enum Old {
     Lines(Vec<String>),
     /// The whole file was another one: no file, another kind, or a state that is not there (`Unknown`).
     File(Content),
+    /// The file had other permission bits.
+    Mode {
+        old: u32,
+        new: u32,
+    },
 }
 
 /// One changed place.
@@ -112,8 +127,6 @@ pub struct Part {
     pub proof: ReviewProof,
     pub mixed: bool,
     pub state: PartState,
-    /// For an undone part: which of its undo's edits it is.
-    pub nth: usize,
 }
 
 impl Part {
@@ -132,8 +145,6 @@ impl Part {
 pub struct Parts {
     pub now: Content,
     pub parts: Vec<Part>,
-    /// The undone parts whose lines a later operation changed: they show no more, and a take-back of one asks first.
-    pub changed_since: Vec<Part>,
 }
 
 #[derive(Clone, Debug)]
@@ -204,9 +215,120 @@ fn own<'a>(lines: &'a [&str], from: u32, to: u32) -> impl Iterator<Item = String
         .map(|l| (*l).to_owned())
 }
 
+/// Where the lines R are after EDITS (in order, of one text), and whether an edit reached them.  A line that is added
+/// directly before or after R is not in it.
+fn moved(r: LineRange, edits: &[(LineRange, LineRange)]) -> (LineRange, bool) {
+    let reaches = |a: LineRange| {
+        (a.start < r.end && r.start < a.end) || (a.start < r.start && r.start < a.end) || a == r
+    };
+    let delta =
+        |a: LineRange, b: LineRange| i64::from(b.end - b.start) - i64::from(a.end - a.start);
+    let at = |line: u32, by: i64| u32::try_from(i64::from(line) + by).unwrap_or(0);
+    let start = match edits
+        .iter()
+        .find(|(a, _)| reaches(*a) && a.start <= r.start)
+    {
+        Some((_, b)) => b.start,
+        None => {
+            let by = edits
+                .iter()
+                .filter(|(a, _)| a.end <= r.start)
+                .map(|(a, b)| delta(*a, *b))
+                .sum();
+            at(r.start, by)
+        }
+    };
+    let end = match edits
+        .iter()
+        .rev()
+        .find(|(a, _)| reaches(*a) && a.end >= r.end)
+    {
+        Some((_, b)) => b.end,
+        None => {
+            let by = edits
+                .iter()
+                .filter(|(a, _)| a.end < r.end || (a.end == r.end && a.start < a.end))
+                .map(|(a, b)| delta(*a, *b))
+                .sum();
+            at(r.end, by)
+        }
+    };
+    let range = LineRange {
+        start,
+        end: end.max(start),
+    };
+    (range, edits.iter().any(|(a, _)| reaches(*a)))
+}
+
+/// Whether EDITS take every line of R.
+fn covers(r: LineRange, edits: &[(LineRange, LineRange)]) -> bool {
+    let mut at = r.start;
+    for (a, _) in edits {
+        if a.end >= at && a.start <= at {
+            at = a.end;
+        }
+    }
+    at >= r.end && edits.iter().any(|(a, _)| moved(r, &[(*a, *a)]).1)
+}
+
+/// Where each of RANGES of the text FROM is after the states LATER, each with its operation, and the operations that
+/// changed its lines.
+pub fn follow(
+    from: &Content,
+    later: &[(OpId, Content)],
+    ranges: &[LineRange],
+) -> Vec<(LineRange, Vec<OpId>)> {
+    let mut out: Vec<(LineRange, Vec<OpId>)> = ranges.iter().map(|r| (*r, Vec::new())).collect();
+    let mut at = from.clone();
+    for (op, next) in later {
+        if *next == at {
+            continue;
+        }
+        match (at.lines(), next.lines()) {
+            (Some(a), Some(b)) => {
+                let hunks = hunks(&a, &b);
+                for (r, ops) in &mut out {
+                    let (now, hit) = moved(*r, &hunks);
+                    *r = now;
+                    if hit {
+                        push(ops, *op);
+                    }
+                }
+            }
+            _ => {
+                for (r, ops) in &mut out {
+                    *r = LineRange {
+                        start: 0,
+                        end: next.len(),
+                    };
+                    push(ops, *op);
+                }
+            }
+        }
+        at = next.clone();
+    }
+    out
+}
+
+/// The parts as they were before one undo.
+struct Before {
+    undo: OpId,
+    text: Content,
+    /// The number of changes then.
+    changes: u64,
+    live: Vec<Live>,
+    mode: Option<Live>,
+}
+
 struct Walk {
     now: Content,
     live: Vec<Live>,
+    /// The part of the permissions.
+    mode: Option<Live>,
+    /// The sessions that wrote a chosen change.
+    mine: Vec<String>,
+    undone: Vec<Before>,
+    changes: u64,
 }
 
 impl Walk {
@@ -218,10 +340,193 @@ impl Walk {
             .collect()
     }
 
+    /// The permissions part after a change of the bits.
+    fn change_mode(&mut self, c: &Change, chosen: bool, (from, to): (u32, u32)) {
+        match self.mode.take() {
+            Some(mut l) if l.part.open() => {
+                let Old::Mode { old, .. } = l.part.old else {
+                    return;
+                };
+                if old == to {
+                    return;
+                }
+                l.part.old = Old::Mode { old, new: to };
+                self.writer(&mut l.part, c, chosen, true, None);
+                self.mode = Some(l);
+            }
+            closed => {
+                if !chosen {
+                    // what is closed and changed by another shows no more
+                    self.mode = closed.map(|mut l| {
+                        l.hidden = true;
+                        l
+                    });
+                    return;
+                }
+                let mut part = merged(&[], MODE, Old::Mode { old: from, new: to });
+                self.writer(&mut part, c, chosen, false, None);
+                self.mode = Some(Live {
+                    part,
+                    hidden: false,
+                });
+            }
+        }
+    }
+
+    /// An undo: a part whose lines it all takes is closed; one of which it takes some stays open (rule 7).
+    fn undo(
+        &mut self,
+        op: OpId,
+        session: &str,
+        edits: &[(LineRange, LineRange)],
+        after: &Content,
+        of_agent: Option<&str>,
+    ) {
+        self.undone.push(Before {
+            undo: op,
+            text: self.now.clone(),
+            changes: self.changes,
+            live: self.live.clone(),
+            mode: self.mode.clone(),
+        });
+        // the agent of the undo is not one of this review's: it never wrote here, or it wrote as another writer
+        let together = |part: &Part| {
+            of_agent.map(str::to_owned).filter(|name| {
+                let named = |w: &ReviewWriter| matches!(w, ReviewWriter::Agent { name: n, .. } if n == name);
+                !part.writers.iter().any(named) || part.others.iter().any(named)
+            })
+        };
+        if edits.iter().any(|(a, _)| *a == MODE)
+            && let Some(l) = self.mode.as_mut().filter(|l| l.part.open())
+        {
+            let together = together(&l.part);
+            l.part.state = PartState::Undone {
+                operation: op,
+                together,
+            };
+        }
+        let edits: Vec<(LineRange, LineRange)> =
+            edits.iter().filter(|(a, _)| *a != MODE).copied().collect();
+        let same = self.mine.iter().any(|s| s == session);
+        let was = self.now.lines().unwrap_or_default();
+        let is = after.lines().unwrap_or_default();
+        for l in &mut self.live {
+            let r = l.part.now;
+            let (now, hit) = moved(r, &edits);
+            l.part.now = now;
+            if !hit {
+                continue;
+            }
+            if !l.part.open() {
+                l.hidden = true;
+                continue;
+            }
+            let whole = matches!(l.part.old, Old::File(_));
+            let back = |old: &[String]| *old == own(&is, now.start, now.end).collect::<Vec<_>>();
+            let closes = covers(r, &edits)
+                || matches!(&l.part.old, Old::Lines(o) if back(o))
+                || (whole && matches!(&l.part.old, Old::File(f) if f == after));
+            if closes {
+                let together = together(&l.part);
+                l.part.state = PartState::Undone {
+                    operation: op,
+                    together,
+                };
+                continue;
+            }
+            // the lines that the undo reached outside the part are part of it now
+            let union =
+                edits
+                    .iter()
+                    .filter(|(a, _)| moved(r, &[(*a, *a)]).1)
+                    .fold(r, |u, (a, _)| LineRange {
+                        start: u.start.min(a.start),
+                        end: u.end.max(a.end),
+                    });
+            if union != r && matches!(l.part.old, Old::Lines(_)) {
+                l.part.old = Old::Lines(before_parts(&was, union, &[&l.part]));
+            }
+            if !same {
+                l.part.mixed = true;
+                push(&mut l.part.others, ReviewWriter::You);
+                push(&mut l.part.also, op);
+                if l.part.after.is_none() {
+                    l.part.after = Some(own(&was, r.start, r.end).collect());
+                }
+            }
+        }
+        self.now = after.clone();
+    }
+
+    /// An undo taken back.  With nothing changed since, the parts are as they were before it.
+    fn take_back(&mut self, of: OpId, edits: &[(LineRange, LineRange)], after: &Content) {
+        let exact = self
+            .undone
+            .iter()
+            .rposition(|b| b.undo == of && b.text == *after && b.changes == self.changes);
+        if let Some(at) = exact {
+            let before = self.undone.remove(at);
+            self.now = before.text;
+            self.live = before.live;
+            self.mode = before.mode;
+            return;
+        }
+        let reopen = |l: &mut Live, hit: bool| {
+            if matches!(&l.part.state, PartState::Undone { operation, .. } if *operation == of) {
+                // rule 10: what changed these lines since makes it mixed
+                l.part.mixed = l.part.mixed || l.hidden;
+                l.part.state = PartState::Open;
+                l.hidden = false;
+            } else if hit && !l.part.open() {
+                l.hidden = true;
+            }
+        };
+        if let Some(l) = self.mode.as_mut() {
+            reopen(l, edits.iter().any(|(a, _)| *a == MODE));
+        }
+        let edits: Vec<(LineRange, LineRange)> =
+            edits.iter().filter(|(a, _)| *a != MODE).copied().collect();
+        for l in &mut self.live {
+            let (now, hit) = moved(l.part.now, &edits);
+            l.part.now = now;
+            reopen(l, hit);
+        }
+        self.now = after.clone();
+    }
+
+    /// A Keep of LINES, also in what an exact take-back brings back.
+    fn keep(&mut self, op: OpId, lines: &[LineRange]) {
+        let kept = |l: &mut Live| {
+            let named = match l.part.now == MODE {
+                true => lines.contains(&MODE),
+                false => lines.iter().any(|r| *r != MODE && hits(l.part.now, *r)),
+            };
+            if l.part.open() && named {
+                l.part.state = PartState::Kept { keep: op };
+                l.part.mixed = false;
+                l.part.after = None;
+                l.part.others.clear();
+                l.part.also.clear();
+            }
+        };
+        self.live.iter_mut().chain(&mut self.mode).for_each(kept);
+        for before in &mut self.undone {
+            before
+                .live
+                .iter_mut()
+                .chain(&mut before.mode)
+                .for_each(kept);
+        }
+    }
+
     fn change(&mut self, c: &Change, chosen: bool) {
+        if let Some(mode) = c.mode {
+            self.change_mode(c, chosen, mode);
+        }
         if c.after == self.now {
             return;
         }
+        self.changes += 1;
         let was = self.now.clone();
         match (was.lines(), c.after.lines()) {
             (Some(old), Some(new)) => {
@@ -251,7 +556,7 @@ impl Walk {
         // the file from before the first chosen change
         let old = match open.iter().find_map(|p| match &p.old {
             Old::File(f) => Some(f.clone()),
-            Old::Lines(_) => None,
+            Old::Lines(_) | Old::Mode { .. } => None,
         }) {
             Some(f) => f,
             None => match self.now.lines() {
@@ -324,15 +629,7 @@ impl Walk {
         new: &[&str],
         hunks: &[(LineRange, LineRange)],
     ) {
-        // how far a line of OLD moved: by the hunks that end at or before it
-        let shift = |line: u32| -> i64 {
-            hunks
-                .iter()
-                .filter(|(a, _)| a.end <= line)
-                .map(|(a, b)| i64::from(b.end - b.start) - i64::from(a.end - a.start))
-                .sum()
-        };
-        let moved = |at: u32, by: i64| u32::try_from(i64::from(at) + by).unwrap_or(0);
+        let by_lines = |at: u32, by: i64| u32::try_from(i64::from(at) + by).unwrap_or(0);
         // the open parts and the hunks that touch, one group each
         enum Item {
             Part(usize),
@@ -383,8 +680,8 @@ impl Walk {
                 .map(|(a, b)| i64::from(b.end - b.start) - i64::from(a.end - a.start))
                 .sum();
             let now = LineRange {
-                start: moved(g.start, before),
-                end: moved(g.end, before + inside),
+                start: by_lines(g.start, before),
+                end: by_lines(g.end, before + inside),
             };
             let parts: Vec<Part> = part_at
                 .iter()
@@ -403,7 +700,7 @@ impl Walk {
             }
             let whole = parts.iter().find_map(|p| match &p.old {
                 Old::File(f) => Some(Old::File(f.clone())),
-                Old::Lines(_) => None,
+                Old::Lines(_) | Old::Mode { .. } => None,
             });
             let refs: Vec<&Part> = parts.iter().collect();
             let from = whole.unwrap_or_else(|| Old::Lines(before_parts(old, g, &refs)));
@@ -422,18 +719,9 @@ impl Walk {
         }
         // closed parts move with their lines; a change in them ends their showing
         for l in self.live.iter().filter(|l| !l.part.open()) {
-            let at = l.part.now;
             let mut l = l.clone();
-            let changed = hunks.iter().any(|(a, _)| {
-                (a.start < at.end && at.start < a.end) || (a.start < at.start && at.start < a.end)
-            });
-            let start = moved(at.start, shift(at.start));
-            let end = if at.end == at.start {
-                start
-            } else {
-                moved(at.end, shift(at.end)).max(start)
-            };
-            l.part.now = LineRange { start, end };
+            let (now, changed) = moved(l.part.now, hunks);
+            l.part.now = now;
             if changed {
                 l.hidden = true;
                 for w in &c.writers {
@@ -445,31 +733,6 @@ impl Walk {
         }
         out.sort_by_key(|l| (l.part.now.start, l.part.now.end));
         self.live = out;
-    }
-
-    /// Applies an entry's own lines (rule 9): no comparison.  TAKES says what becomes of a part that an edit hits.
-    fn apply(&mut self, edits: &[(LineRange, LineRange)], mut takes: impl FnMut(&mut Live, usize)) {
-        for l in &mut self.live {
-            if let Some((nth, (_, after))) = edits
-                .iter()
-                .enumerate()
-                .find(|(_, (before, _))| hits(l.part.now, *before))
-            {
-                l.part.now = *after;
-                takes(l, nth);
-                continue;
-            }
-            let by: i64 = edits
-                .iter()
-                .filter(|(before, _)| before.end <= l.part.now.start)
-                .map(|(a, b)| i64::from(b.end - b.start) - i64::from(a.end - a.start))
-                .sum();
-            let moved = |at: u32| u32::try_from(i64::from(at) + by).unwrap_or(0);
-            l.part.now = LineRange {
-                start: moved(l.part.now.start),
-                end: moved(l.part.now.end),
-            };
-        }
     }
 }
 
@@ -485,7 +748,6 @@ fn merged(parts: &[Part], now: LineRange, old: Old) -> Part {
         proof: ReviewProof::Recorded,
         mixed: false,
         state: PartState::Open,
-        nth: 0,
     };
     for p in parts {
         for w in &p.writers {
@@ -543,75 +805,52 @@ fn joined_over_gaps(entries: &[Entry], chosen: &dyn Fn(OpId) -> bool) -> Vec<(En
 
 /// The parts that the CHOSEN operations made in a file that was INITIAL before the first of ENTRIES.
 pub fn parts(initial: &Content, entries: &[Entry], chosen: &dyn Fn(OpId) -> bool) -> Parts {
+    let entries = joined_over_gaps(entries, chosen);
+    let mine = entries
+        .iter()
+        .filter(|(_, mine)| *mine)
+        .filter_map(|(e, _)| match e {
+            Entry::Change(c) => Some(&c.writers),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|w| match w {
+            ReviewWriter::Agent { session, .. } => Some(session.clone()),
+            _ => None,
+        })
+        .collect();
     let mut walk = Walk {
         now: initial.clone(),
         live: Vec::new(),
+        mode: None,
+        mine,
+        undone: Vec::new(),
+        changes: 0,
     };
-    for (entry, mine) in joined_over_gaps(entries, chosen) {
+    for (entry, mine) in entries {
         match entry {
             Entry::Change(c) => walk.change(&c, mine),
-            Entry::Keep { op, lines } => {
-                for l in &mut walk.live {
-                    if l.part.open() && lines.iter().any(|r| hits(l.part.now, *r)) {
-                        l.part.state = PartState::Kept { keep: op };
-                        l.part.mixed = false;
-                        l.part.after = None;
-                        l.part.others.clear();
-                        l.part.also.clear();
-                    }
-                }
-            }
+            Entry::Keep { op, lines } => walk.keep(op, &lines),
             Entry::Undo {
                 op,
                 edits,
                 after,
                 of_agent,
-            } => {
-                walk.apply(&edits, |l, nth| {
-                    if l.part.open() {
-                        l.part.nth = nth;
-                        // the agent of the undo is not one of this review's: it never wrote here, or it wrote
-                        // as another writer
-                        let together = of_agent.clone().filter(|name| {
-                            let named = |w: &ReviewWriter| matches!(w, ReviewWriter::Agent { name: n, .. } if n == name);
-                            !l.part.writers.iter().any(named) || l.part.others.iter().any(named)
-                        });
-                        l.part.state = PartState::Undone {
-                            operation: op,
-                            together,
-                        };
-                    } else {
-                        l.hidden = true;
-                    }
-                });
-                walk.now = after;
-            }
+                session,
+            } => walk.undo(op, &session, &edits, &after, of_agent.as_deref()),
             Entry::TakeBack {
                 of, edits, after, ..
-            } => {
-                walk.apply(&edits, |l, _| {
-                    if matches!(&l.part.state, PartState::Undone { operation, .. } if *operation == of)
-                    {
-                        // rule 10: what changed these lines since makes it mixed
-                        l.part.mixed = l.part.mixed || l.hidden;
-                        l.part.state = PartState::Open;
-                        l.hidden = false;
-                    } else {
-                        l.hidden = true;
-                    }
-                });
-                walk.now = after;
-            }
+            } => walk.take_back(of, &edits, &after),
         }
     }
-    let (hidden, shown): (Vec<Live>, Vec<Live>) = walk.live.into_iter().partition(|l| l.hidden);
     Parts {
         now: walk.now,
-        parts: shown.into_iter().map(|l| l.part).collect(),
-        changed_since: hidden
+        parts: walk
+            .live
             .into_iter()
+            .chain(walk.mode)
+            .filter(|l| !l.hidden)
             .map(|l| l.part)
-            .filter(|p| matches!(p.state, PartState::Undone { .. }))
             .collect(),
     }
 }
@@ -619,10 +858,16 @@ pub fn parts(initial: &Content, entries: &[Entry], chosen: &dyn Fn(OpId) -> bool
 /// What an undo of the TAKEN parts writes over NOW: the file then, and the lines before and after of each (rule 9).
 /// None when a part has no state to go back to.
 pub fn undone(now: &Content, taken: &[&Part]) -> Option<(Content, Vec<(LineRange, LineRange)>)> {
+    // the permissions are no line: their edit stands beside the lines'
+    let mode: Vec<(LineRange, LineRange)> = taken
+        .iter()
+        .filter(|p| p.now == MODE)
+        .map(|_| (MODE, MODE))
+        .collect();
+    let mut taken: Vec<&&Part> = taken.iter().filter(|p| p.now != MODE).collect();
     if taken.is_empty() {
-        return Some((now.clone(), Vec::new()));
+        return Some((now.clone(), mode));
     }
-    let mut taken: Vec<&&Part> = taken.iter().collect();
     taken.sort_by_key(|p| (p.now.start, p.now.end));
     if let Some(Old::File(old)) = taken
         .iter()
@@ -642,7 +887,7 @@ pub fn undone(now: &Content, taken: &[&Part]) -> Option<(Content, Vec<(LineRange
                 end: old.len(),
             },
         );
-        return Some((old.clone(), vec![edit]));
+        return Some((old.clone(), [vec![edit], mode].concat()));
     }
     let lines = now.lines()?;
     let mut out: Vec<String> = Vec::new();
@@ -665,6 +910,7 @@ pub fn undone(now: &Content, taken: &[&Part]) -> Option<(Content, Vec<(LineRange
         at = p.now.end;
     }
     out.extend(own(&lines, at, count(lines.len())));
+    edits.extend(mode);
     Some((joined(&out), edits))
 }
 

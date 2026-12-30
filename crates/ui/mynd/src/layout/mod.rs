@@ -93,6 +93,10 @@ pub(crate) struct Layout {
     /// The rows that the last layout of each list had built, each with its place under the list's top: when the row of the
     /// anchor goes, a row beside it holds the list ([`Layout::held`]).
     pub tops: HashMap<BlockId, Vec<(Key, f32)>>,
+    /// How much of each list with a thumb is over its view, and how high all its rows are (logical px).
+    pub bars: HashMap<BlockId, (f32, f32)>,
+    /// Where the letters of each text that can be selected are.
+    pub words: HashMap<BlockId, crate::picked::Words>,
     /// The lists that follow their end ([`crate::Ui::talk_list`]) and that the user moved away from it.
     pub loose: HashSet<BlockId>,
     /// The row that each list must show, asked for before its layout: the next one brings the row into view.

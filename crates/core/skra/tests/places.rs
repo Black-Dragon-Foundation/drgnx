@@ -151,6 +151,7 @@ fn inside(root: &str, first: u64) -> Inside {
                                         groups: vec![(2, true), (4, false)],
                                         all: true,
                                         text: true,
+                                        top: 12,
                                     }),
                                 ),
                                 tab(

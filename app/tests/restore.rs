@@ -18,7 +18,7 @@ use skra::places::{Kept, Shape, Shows, Whole, WindowNo};
 use smidja::sim::Rng;
 use smidja::{Decl, Keeps};
 
-use crate::agents::agent;
+use crate::agents::{agent, place, says, talk, words};
 use crate::common;
 use crate::cursor::start_of;
 use crate::explorer::{Wire, click_row, pool, tree};
@@ -49,6 +49,70 @@ macro_rules! run {
     };
 }
 
+/// A conversation of 100 lines, whose blocks the hub counted the time EPOCH.
+fn hundred_lines(epoch: u64) -> Value {
+    let line = |n: u64| json!({"id": n, "kind": "text", "text": format!("line {n}")});
+    let mut all = talk(&(1..101).map(line).collect::<Vec<_>>(), false, false);
+    all["epoch"] = json!(epoch);
+    all
+}
+
+/// The lines of a conversation that window 1 shows.
+fn lines_shown(app: &App) -> Vec<String> {
+    let all = words(app, 1).into_iter();
+    all.filter(|w| w.starts_with("line ")).collect()
+}
+
+/// The user goes up in the conversation that window 1 shows at its end.
+fn goes_up(b: &saman::Blocking, app: &mut App) {
+    let at = place(app, 1, "line 100");
+    common::wheel(app, b, 1, at, -900.0, 0);
+    lifts(app, b);
+    assert!(!says(app, 1, "line 100"), "it is still at its end");
+}
+
+/// The conversation of the agent that is selected is read in the panel, not at its end, and a message to the agent is
+/// written and not sent.
+fn reads_talk(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
+    command(app, b, "agent.open");
+    until(b, rt, app, |app| {
+        let field = ["one", "three"]
+            .iter()
+            .any(|s| app.agents_draft(s).is_some());
+        app.agents_reads(1) && field && !lines_shown(app).is_empty()
+    });
+    types(app, b, SECRET);
+    if says(app, 1, "line 100") {
+        goes_up(b, app);
+    }
+}
+
+/// The files PATHS, each with a change that is not reviewed.
+fn changed(paths: &[&str]) -> serde_json::Value {
+    let files = paths.iter().map(|path| {
+        json!({
+            "path": path, "kind": "edited", "hash": "h", "plus": 1, "minus": 0,
+            "marks": {"not_certain": false, "mixed": false, "no_old_text": false},
+            "open": 1, "kept": 0, "undone": 0, "writers": [],
+        })
+    });
+    let files: Vec<_> = files.collect();
+    json!({"version": 1, "unreviewed": files.len(), "keepable": files.len(), "files": files})
+}
+
+/// The changes of the file PATH: more of them than a window has room for.
+fn twenty_changes(path: &str) -> serde_json::Value {
+    let parts = (0..20u32).map(|n| {
+        json!({
+            "now": {"start": 10 * n, "end": 10 * n + 1}, "text": ["new\n"], "old": ["old\n"],
+            "before": ["over\n"], "behind": ["under\n"], "writers": [],
+            "proof": "recorded", "state": {"state": "open"}, "mixed": false,
+        })
+    });
+    let parts: Vec<_> = parts.collect();
+    json!({"path": path, "kind": "edited", "hash": "h", "version": 1, "parts": parts})
+}
+
 /// The folder of a user: two projects, the hub, and where the editor keeps its things.
 struct Home {
     dir: PathBuf,
@@ -66,18 +130,10 @@ impl Home {
         ];
         let agents = json!({"instance": "i1", "version": 1, "rows": agents, "others": []});
         stub.answer("agents/rows", agents);
-        let change = |path: &str| {
-            json!({
-                "path": path, "kind": "edited", "hash": "h", "plus": 1, "minus": 0,
-                "marks": {"not_certain": false, "mixed": false, "no_old_text": false},
-                "open": 1, "kept": 0, "undone": 0, "writers": [],
-            })
-        };
-        let changes = [change("src/first.rs"), change("src/second.rs")];
-        stub.answer(
-            "review/files",
-            json!({"version": 1, "files": changes, "unreviewed": 2, "keepable": 2}),
-        );
+        stub.answer("agents/talk/open", hundred_lines(1));
+        stub.answer("agents/get", json!({"seq": 1, "session": {"id": "one"}}));
+        stub.answer("review/files", changed(&["src/first.rs", "src/second.rs"]));
+        stub.answer("review/file", twenty_changes("src/second.rs"));
         let dir = eitri::fs::canonicalize(b, dir).unwrap();
         let home = Home { dir, stub };
         for project in ["one", "two"] {
@@ -130,7 +186,8 @@ impl Home {
         app
     }
 
-    /// An editor that was started with the project `one` and shows its files NAMES in tabs. The last one has the keys.
+    /// An editor that was started with the project `one` and shows its files NAMES in tabs. The last one has the keys. The
+    /// agents are read, so what it keeps and what it shows are final.
     fn with(&self, b: &saman::Blocking, rt: &saman::Executor, names: &[&str]) -> App {
         let mut app = self.app(b, rt);
         self.begin(b, &mut app, Some(&self.root("one")));
@@ -138,6 +195,7 @@ impl Home {
         for name in names {
             shows(b, rt, &mut app, &self.file("one", name));
         }
+        until(b, rt, &mut app, |app| there(app, "agents"));
         let text = views(&mut app)[0];
         common::click(&mut app, b, 1, start_of(text, 0));
         app
@@ -344,6 +402,8 @@ run!(the_first_picture_of_a_text_is_at_its_place, |b, rt, at| {
     goto(&mut app, b, 5_000);
     let rows = app.window_rows(1);
     assert!(rows.contains(&"line 4999".to_owned()), "{rows:?}");
+    // the message field of the Agents panel is there now, and is no row of the file
+    assert!(rows.iter().all(|r| r.starts_with("line ")), "{rows:?}");
     killed(b, app);
     let gate = eitri::fs::disk::slow(&file);
     let mut app = at.open(b, &rt);
@@ -356,7 +416,10 @@ run!(the_first_picture_of_a_text_is_at_its_place, |b, rt, at| {
     gate.release();
     until_app(b, &rt, &mut app, |app| {
         let now = app.window_rows(1);
-        assert!(now.is_empty() || now == rows, "at another place: {now:?}");
+        assert!(
+            now.is_empty() || now == rows,
+            "at another place: {now:?}, not {rows:?}"
+        );
         !now.is_empty()
     });
     let words = app.window_text(1);
@@ -844,6 +907,7 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             until(b, rt, app, |app| there(app, kind));
             command(app, b, "agent.focus");
             keys(app, b, &["down"]);
+            reads_talk(b, rt, app);
         }
         "clipboard" => {
             keys(app, b, &["ctrl+home", "shift+end", "ctrl+c"]);
@@ -862,6 +926,13 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             until(b, rt, app, |app| there(app, kind));
             keys(app, b, &["down"]);
             command(app, b, "review.all");
+            until(b, rt, app, |app| app.window_text(1).contains("Line 11"));
+            let at = common::middle(app, 1, "Line 11");
+            common::wheel(app, b, 1, at, -900.0, 0);
+            until(b, rt, app, |app| {
+                let kept = kept_of(&app.places_now(), kind);
+                matches!(kept, Kept::Review(r) if r.top > 0)
+            });
         }
         "history" => {
             keys(app, b, &["ctrl+home"]);
@@ -958,6 +1029,10 @@ fn each_view_comes_back() {
                         "{name}: say in `touches` what a user does in it"
                     );
                     let was = kept_of(&app.places_now(), kind);
+                    if let Kept::Agents(kept) = &was {
+                        let all = (kept.tops.len(), kept.drafts.len());
+                        assert_eq!(all, (1, 1), "a conversation and a message: {kept:?}");
+                    }
                     assert_ne!(was, fresh, "{name} keeps nothing of what the user did");
                     assert_ne!(was, Kept::Nothing);
                     ends(b, app);
@@ -983,17 +1058,165 @@ run!(
         let rows = json!({"instance": "i2", "version": 1, "rows": rows, "others": []});
         at.stub.answer("agents/rows", rows);
         let mut app = at.open(b, &rt);
+        // the message that has no field any more is not lost without a word
+        let lost = "Your message to the agent was not sent";
         until(b, &rt, &mut app, |app| {
-            app.agents_boxes(1).iter().any(|x| x.text == "Codex")
+            let there = app.agents_boxes(1).iter().any(|x| x.text == "Codex");
+            there && notices(app).iter().any(|n| n.0 == lost)
         });
         lifts(&mut app, b);
         let Kept::Agents(kept) = app.places_now().windows[0].inside.agents.clone() else {
             panic!("the panel keeps nothing");
         };
         assert_eq!(kept.chosen, None);
+        assert_eq!((kept.tops, kept.drafts), (Vec::new(), Vec::new()));
         drop(app);
     }
 );
+
+// Proves: a conversation in a tab and one in the panel show the same lines after a restart, also when the hub counted the
+// blocks again meanwhile, and the message that was not sent is in its field. When the agent is gone, the tab says so and
+// there is no notice.
+run!(a_conversation_comes_back_at_its_place, |b, rt, at| {
+    let mut app = at.with(b, &rt, &["a.txt"]);
+    until(b, &rt, &mut app, |app| there(app, "agents"));
+    command(&mut app, b, "agent.focus");
+    command(&mut app, b, "agent.open-tab");
+    until(b, &rt, &mut app, |app| says(app, 1, "line 100"));
+    goes_up(b, &mut app);
+    let (seen, was) = (lines_shown(&app), app.places_now());
+    assert!(seen.len() > 5, "{seen:?}");
+    ends(b, app);
+    at.stub.answer("agents/talk/open", hundred_lines(2));
+    let mut app = at.open(b, &rt);
+    assert_eq!(app.places_now().windows, was.windows, "before it is read");
+    until(b, &rt, &mut app, |app| lines_shown(app) == seen);
+    lifts(&mut app, b);
+    assert_eq!(app.places_now().windows, was.windows, "with its text");
+    ends(b, app);
+    let rows = [agent("two", "Codex", &json!({"since": 20.0}))];
+    let rows = json!({"instance": "i2", "version": 1, "rows": rows, "others": []});
+    at.stub.answer("agents/rows", rows);
+    let mut gone = talk(&[], false, false);
+    gone["source"] = json!({"from": "gone"});
+    gone["epoch"] = json!(0);
+    at.stub.answer("agents/talk/open", gone);
+    let mut app = at.open(b, &rt);
+    until(b, &rt, &mut app, |app| {
+        says(app, 1, "This conversation has ended.")
+    });
+    assert_eq!(notices(&app).len(), 0, "{:?}", notices(&app));
+    drop(app);
+});
+
+// Proves: a conversation whose text comes before its project is open keeps its place when the project opens, also when no
+// turn is between the two.
+run!(
+    a_conversation_keeps_its_place_when_its_project_opens,
+    |b, rt, at| {
+        let mut app = at.with(b, &rt, &["a.txt"]);
+        command(&mut app, b, "agent.focus");
+        command(&mut app, b, "agent.open-tab");
+        until(b, &rt, &mut app, |app| says(app, 1, "line 100"));
+        goes_up(b, &mut app);
+        let seen = lines_shown(&app);
+        killed(b, app);
+        let gate = eitri::fs::disk::slow(&at.root("one"));
+        let mut app = at.open(b, &rt);
+        until_app(b, &rt, &mut app, |app| !lines_shown(app).is_empty());
+        assert!(app.project().is_none(), "the text came first");
+        gate.release();
+        until_app(b, &rt, &mut app, |app| app.project().is_some());
+        until(b, &rt, &mut app, |app| lines_shown(app) == seen);
+        drop(app);
+    }
+);
+
+// Proves: the tab of a conversation that is hidden behind a file has the name of its agent when the agents are read, and then
+// what the agent does. No word of it goes into the places.
+run!(a_hidden_conversation_has_its_agents_name, |b, rt, at| {
+    let mut app = at.with(b, &rt, &["a.txt"]);
+    let file = at.file("one", "a.txt");
+    let text = views(&mut app)[0];
+    let strip = |app: &mut App, title: &str| {
+        let (from, to) = (text.x.0, text.x.0 + text.w.0);
+        let over = |r: &mynd::LpRect| r.y.0 < text.y.0 && r.x.0 >= from && r.x.0 < to;
+        let all = app.window_boxes(1);
+        all.iter().any(|x| x.text == title && over(&x.rect))
+    };
+    command(&mut app, b, "agent.focus");
+    command(&mut app, b, "agent.open-tab");
+    until(b, &rt, &mut app, |app| says(app, 1, "line 100"));
+    let names = ["Claude", "Gemini"];
+    let name = names.into_iter().find(|n| strip(&mut app, n));
+    let name = name.expect("the name of the agent");
+    shows(b, &rt, &mut app, &file);
+    ends(b, app);
+    let mut app = at.open(b, &rt);
+    assert!(strip(&mut app, "Conversation"), "no agent is read yet");
+    until(b, &rt, &mut app, |app| strip(app, name));
+    ready(b, &rt, &mut app, &file);
+    assert!(!app.window_rows(1).is_empty(), "the file is over it");
+    // it does something else now
+    let task = format!("look for {SECRET}");
+    let rows = [
+        agent("one", "Claude", &json!({"since": 10.0, "task": task})),
+        agent("three", "Gemini", &json!({"since": 20.0, "task": task})),
+    ];
+    let rows = json!({"instance": "i1", "version": 2, "rows": rows, "others": []});
+    at.stub.answer("agents/rows", rows);
+    let ids = json!({"kind": "agents", "ids": ["one", "three"]});
+    at.stub.push(&json!({"event": "bus/change", "data": {
+        "store": "agents", "instance_id": "i1", "version": 2, "delta": ids}}));
+    until(b, &rt, &mut app, |app| strip(app, &task));
+    ends(b, app);
+    assert!(files_with(b, &at.places(), SECRET).is_empty());
+});
+
+run!(
+    the_panel_opens_a_conversation_where_you_left_it,
+    |b, rt, at| {
+        let mut app = at.with(b, &rt, &["a.txt"]);
+        until(b, &rt, &mut app, |app| there(app, "agents"));
+        command(&mut app, b, "agent.focus");
+        reads_talk(b, &rt, &mut app);
+        let seen = lines_shown(&app);
+        killed(b, app);
+        at.stub.answer("agents/talk/open", hundred_lines(2));
+        let mut app = at.open(b, &rt);
+        until(b, &rt, &mut app, |app| there(app, "agents"));
+        command(&mut app, b, "agent.focus");
+        command(&mut app, b, "agent.open");
+        until(b, &rt, &mut app, |app| lines_shown(app) == seen);
+        let draft = |app: &App| {
+            let all = ["one", "three"].iter().filter_map(|s| app.agents_draft(s));
+            all.collect::<String>()
+        };
+        until(b, &rt, &mut app, |app| draft(app) == SECRET);
+        drop(app);
+    }
+);
+
+run!(a_page_of_the_guide_comes_back, |b, rt, at| {
+    let mut app = at.with(b, &rt, &["a.txt"]);
+    let page = smidja::Ref::Buffer {
+        id: "guide:codex".to_owned(),
+        name: "Guide: Codex (read only)".to_owned(),
+    };
+    let opened = app.intent(1, |d, w| {
+        let (how, by) = (smidja::How::Pin, smidja::Origin::User);
+        d.open(w, page, how, smidja::OpenOpts::default(), by)
+    });
+    opened.unwrap();
+    lifts(&mut app, b);
+    let rows = app.window_rows(1);
+    assert!(!rows.is_empty());
+    ends(b, app);
+    let mut app = at.open(b, &rt);
+    until(b, &rt, &mut app, |app| app.window_rows(1) == rows);
+    assert!(app.window_text(1).contains("Guide: Codex (read only)"));
+    drop(app);
+});
 
 // ---- any order of events
 
@@ -1055,7 +1278,7 @@ impl Life<'_> {
         let project = app.project().map(|p| p.root().to_path_buf()).unwrap();
         let name = ["a.txt", "b.txt", "c.txt"][self.rng.below(3)];
         let file = project.join(name);
-        match self.rng.below(9) {
+        match self.rng.below(10) {
             0 | 1 => {
                 app.pin_file_tab(1, &file).unwrap();
             }
@@ -1079,6 +1302,13 @@ impl Life<'_> {
                 assert!(app.flush_places(b));
                 skra::refuse_writes_under(&places, None);
                 common::configure(app, 1, (1100 + self.turns, 800));
+            }
+            9 => {
+                command(app, b, "agent.focus");
+                until(b, self.rt, app, |app| {
+                    app.agents_reads(1) || there(app, "agents")
+                });
+                reads_talk(b, self.rt, app);
             }
             _ => {}
         }

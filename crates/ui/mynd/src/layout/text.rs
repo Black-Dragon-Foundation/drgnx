@@ -166,13 +166,15 @@ pub(crate) struct Piece {
     pub w: f32,
     pub ink: Ink,
     pub text: String,
+    /// The byte of the whole text at which it starts.
+    pub at: usize,
 }
 
 /// How wide words of a look are.
 type Wide<'a> = &'a dyn Fn(Ink, &str) -> f32;
 
-/// LINE with TEXT after it.
-fn with(line: &[Piece], ink: Ink, text: &str, wide: Wide) -> Vec<Piece> {
+/// LINE with TEXT, which starts at byte AT of the whole, after it.
+fn with(line: &[Piece], ink: Ink, (text, at): (&str, usize), wide: Wide) -> Vec<Piece> {
     let mut out = line.to_vec();
     match out.last_mut() {
         Some(p) if p.ink == ink => {
@@ -184,6 +186,7 @@ fn with(line: &[Piece], ink: Ink, text: &str, wide: Wide) -> Vec<Piece> {
             w: wide(ink, text),
             ink,
             text: text.to_owned(),
+            at,
         }),
     }
     out
@@ -193,11 +196,12 @@ fn width(line: &[Piece]) -> f32 {
     line.last().map_or(0.0, |p| p.x + p.w)
 }
 
-/// What is between two blanks in a text of several looks: its parts, and the look of each blank before it.
+/// What is between two blanks in a text of several looks: its parts, and the look of each blank before it, each with the
+/// byte of the whole text at which it starts.
 #[derive(Default)]
 struct Word<'a> {
-    parts: Vec<(Ink, &'a str)>,
-    blanks: Vec<Ink>,
+    parts: Vec<(Ink, &'a str, usize)>,
+    blanks: Vec<(Ink, usize)>,
 }
 
 /// The words of RUNS in their lines: a newline ends one.
@@ -205,11 +209,12 @@ fn words_of(runs: &[(Ink, String)]) -> Vec<Vec<Word<'_>>> {
     let mut lines = Vec::new();
     let mut line = Vec::new();
     let mut word = Word::default();
+    let mut before = 0;
     for (ink, text) in runs {
         let mut from = 0;
         for (i, c) in text.char_indices().filter(|(_, c)| c.is_whitespace()) {
             if from < i {
-                word.parts.push((*ink, &text[from..i]));
+                word.parts.push((*ink, &text[from..i], before + from));
             }
             from = i + c.len_utf8();
             if !word.parts.is_empty() {
@@ -219,12 +224,13 @@ fn words_of(runs: &[(Ink, String)]) -> Vec<Vec<Word<'_>>> {
                 word.blanks.clear();
                 lines.push(std::mem::take(&mut line));
             } else {
-                word.blanks.push(*ink);
+                word.blanks.push((*ink, before + i));
             }
         }
         if from < text.len() {
-            word.parts.push((*ink, &text[from..]));
+            word.parts.push((*ink, &text[from..], before + from));
         }
+        before += text.len();
     }
     if !word.parts.is_empty() {
         line.push(word);
@@ -252,11 +258,11 @@ pub(crate) fn wrap_runs(
         let mut line: Vec<Piece> = Vec::new();
         for word in words {
             let mut next = line.clone();
-            for ink in &word.blanks {
-                next = with(&next, *ink, " ", &wide);
+            for (ink, at) in &word.blanks {
+                next = with(&next, *ink, (" ", *at), &wide);
             }
-            for (ink, text) in &word.parts {
-                next = with(&next, *ink, text, &wide);
+            for (ink, text, at) in &word.parts {
+                next = with(&next, *ink, (text, *at), &wide);
             }
             if width(&next) <= room {
                 line = next;
@@ -265,10 +271,11 @@ pub(crate) fn wrap_runs(
             if !line.is_empty() {
                 out.push(std::mem::take(&mut line));
             }
-            for (ink, text) in &word.parts {
+            for (ink, text, from) in &word.parts {
                 let mut rest = *text;
                 loop {
-                    let fits = |t: &str| width(&with(&line, *ink, t, &wide)) <= room;
+                    let from = from + text.len() - rest.len();
+                    let fits = |t: &str| width(&with(&line, *ink, (t, from), &wide)) <= room;
                     let at = if fits(rest) {
                         rest.len()
                     } else {
@@ -279,7 +286,7 @@ pub(crate) fn wrap_runs(
                         }
                     };
                     if at > 0 {
-                        line = with(&line, *ink, &rest[..at], &wide);
+                        line = with(&line, *ink, (&rest[..at], from), &wide);
                     }
                     rest = &rest[at..];
                     if rest.is_empty() {

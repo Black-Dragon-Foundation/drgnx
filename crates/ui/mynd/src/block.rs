@@ -155,6 +155,8 @@ pub enum Role {
     Alert,
     /// A row with a `press` that is a button: its name and its key are the block's own.
     Button,
+    /// A list that is a menu: its items are menu items.
+    Menu,
 }
 
 /// What builds a branch's arm for its key.
@@ -323,6 +325,8 @@ pub(crate) struct Mods {
     pub round_top: Option<f32>,
     /// A line 2 px high on the upper edge, 10 px in from each side.
     pub mark_top: Option<mot::Token>,
+    /// A line 2 px wide along the left edge, that follows the round corners.
+    pub mark_left: Option<mot::Token>,
     /// A hairline along the lower edge, under the block's children.
     pub rule_below: Option<mot::Token>,
     /// A surface that goes from `fill` at the left to this colour at the right.
@@ -331,6 +335,10 @@ pub(crate) struct Mods {
     pub struck: bool,
     /// The parts of a text that a search found ([`crate::BlockRef::marks`]).
     pub marks: Vec<(usize, usize)>,
+    /// A text in a disabled block keeps its own colour: it says why the block is off ([`crate::BlockRef::why`]).
+    pub why: bool,
+    /// The found parts have the accent's colour in their letters, and no box ([`crate::BlockRef::marks_ink`]).
+    pub marks_ink: bool,
     /// The colour of a text or an icon, instead of its style's.
     pub colour: Option<mot::Token>,
     /// On a selection's surface the text or the icon has the colour of the text, not its own.
@@ -418,6 +426,11 @@ pub(crate) struct Mods {
     pub user_only: bool,
     /// The text's words with the look of each ([`crate::Ui::rich`]).
     pub rich: Option<Rc<[(Ink, String)]>>,
+    /// The number of a text of several looks among those of its list's row that the user can select
+    /// ([`crate::BlockRef::selectable`]).
+    pub part: Option<usize>,
+    /// A list that shows with a thumb which part of it is in view.
+    pub thumb: bool,
     /// A list that stands on its end until the user scrolls it ([`crate::Ui::talk_list`]).
     pub follow: bool,
     /// In a stack, the block stands in the middle over the lower edge.

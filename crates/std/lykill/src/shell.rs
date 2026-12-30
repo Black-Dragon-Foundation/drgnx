@@ -27,6 +27,7 @@ fn named(keysym: u32) -> Option<Named> {
         0xff55 => Named::PageUp,
         0xff56 => Named::PageDown,
         0xff63 => Named::Insert,
+        0xff67 => Named::Menu,
         0xff57 => Named::End,
         0xffbe..=0xffd5 => Named::F((keysym - 0xffbe + 1) as u8),
         _ => return None,

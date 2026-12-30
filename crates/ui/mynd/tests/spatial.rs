@@ -177,7 +177,7 @@ fn a_canvas_shape_has_the_types_commands() {
                 button,
             },
         );
-        docs.pointer(
+        let got = docs.pointer(
             &mut e,
             PointerEv::Up {
                 window: 1,
@@ -185,13 +185,13 @@ fn a_canvas_shape_has_the_types_commands() {
                 button,
             },
         );
-        let m = docs.menu_open().cloned();
+        let offer = mynd::Offer {
+            commands: vec![CommandId::from("file.open"), CommandId::from("file.rename")],
+            args: vec![f.erase()],
+        };
         assert_eq!(
-            m.map(|m| (m.commands, m.args)),
-            Some((
-                vec![CommandId::from("file.open"), CommandId::from("file.rename")],
-                vec![f.erase()]
-            )),
+            got,
+            mynd::Handled::Offers(offer),
             "the shape has no menu of its type"
         );
     })

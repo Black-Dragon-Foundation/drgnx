@@ -5,7 +5,7 @@
 use super::agents::RpcId;
 use super::matrix::Unit;
 use super::timeline::BudgetScope;
-use super::{Empty, invalid, method};
+use super::{invalid, method};
 use crate::registry::Method;
 use crate::types::{AbsPath, Bounded, Id};
 use crate::wire::Error;
@@ -262,24 +262,48 @@ pub struct RowQueued {
     pub text: String,
 }
 
+/// `agents/profiles`: with PROJECT, a folder, also where an agent of it can work, and what its last start chose.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct ProfilesParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<AbsPath>,
+}
+
+/// A folder that an agent can work in: the project's own, or a worktree of its repository.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartFolder {
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// The last start of the project was in it; the project's own when that one is gone, or when there was none.
+    pub last: bool,
+}
+
 /// `agents/profiles`: what can be started.  No program is started.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::cap::lists_1000)]
 pub struct Profiles {
     pub profiles: Vec<ProfileRow>,
+    /// Of the project that was asked about: its own folder first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<StartFolder>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProfileRow {
     pub name: String,
+    /// Whose program it is, as the row of its agent will say ("Claude"), and its one or two letters.
+    pub word: String,
+    pub sign: String,
     /// Whose program it starts (`claude`, `codex`, …).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// The profile a new agent gets when none is chosen.
+    /// The profile a new agent gets when none is chosen: that of the project's last start, else `claude`.
     pub default: bool,
     /// The program is on this machine.  Whether it can work is known only at a start.
     pub installed: bool,
@@ -318,6 +342,11 @@ pub struct Conversation {
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Its agent's one or two letters and number, as its row in the list has them; none with no `name`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<u32>,
     /// The project's id; none for a conversation with no stored row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
@@ -441,10 +470,10 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "the rows of the agents of a project (live, ended and connected from outside), with the bus place they are at and the other projects that need you; a change is `bus/change` of the store `agents`",
         ),
         method!(
-            "agents/profiles", AgentsProfiles(Empty) -> Profiles,
+            "agents/profiles", AgentsProfiles(ProfilesParams) -> Profiles,
             size: Small,
             classes: [User], writes: false,
-            doc: "the profiles that can be started, and whether each program is on this machine; no program is started",
+            doc: "the profiles that can be started, and whether each program is on this machine; with a project, also its folders and the choice of its last start; no program is started",
         ),
         method!(
             "agents/forget", AgentsForget(ForgetParams) -> bool,

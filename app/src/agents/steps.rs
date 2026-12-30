@@ -385,9 +385,10 @@ fn looks(held: &Held, within: Option<&Within>, name: &str, works: bool) -> Vec<(
                 words: if *error {
                     format!("{name} stopped. It says: \u{201c}{text}\u{201d}.")
                 } else {
-                    text
+                    text.clone()
                 },
                 error: *error,
+                sign_in: *error && asks_to_sign_in(&text),
             }
         }
         BlockBody::Cut { at } => Look::Parting(match rows::clock(*at) {
@@ -407,7 +408,27 @@ fn said(words: String) -> Look {
     Look::Notice {
         words,
         error: false,
+        sign_in: false,
     }
+}
+
+/// Whether WORDS, an agent's own, say that nobody is signed in to it. No agent has a field for it: this looks for the words
+/// that they use, and with none of them no link is shown.
+pub(super) fn asks_to_sign_in(words: &str) -> bool {
+    const SAYS: [&str; 10] = [
+        "login",
+        "log in",
+        "logged out",
+        "not logged in",
+        "sign in",
+        "signed in",
+        "authenticat",
+        "unauthorized",
+        "credentials",
+        "api key",
+    ];
+    let words = words.to_lowercase();
+    SAYS.iter().any(|s| words.contains(s))
 }
 
 /// PARTS as looks: the rows of a list stand nearer together than the paragraphs.

@@ -239,6 +239,7 @@ pub(super) fn cannot(no: &NoUndo) -> End {
             NoCopyReason::OutsideFolder => "outside this folder",
         }),
         NoUndo::SecretText => plain("password or key inside"),
+        NoUndo::NotKept => plain("its text was not kept"),
         NoUndo::NoState => plain("no old text"),
         NoUndo::OtherBranch { branch } => plain(&format!("changed on {branch}")),
         NoUndo::PlaceTaken => plain("its old place is taken"),
@@ -251,10 +252,21 @@ pub(super) fn cannot(no: &NoUndo) -> End {
     }
 }
 
+/// Whether nobody can take back an undo of one of PARTS: the lines there now look like a password or a key.
+pub(super) fn for_good<'a>(parts: impl IntoIterator<Item = &'a ReviewPart>) -> bool {
+    parts.into_iter().any(|p| p.no_take_back)
+}
+
+/// The words of a change whose undo nobody can take back, at its heading or at the row of its file.
+pub(super) const FOR_GOOD: &str = "cannot be taken back";
+
 /// What the row of FILE of a card says. UNSAVED: a window has text of it that is not saved.
 pub(super) fn mark(file: &CardFile, unsaved: bool) -> End {
     if let Some(no) = &file.no_undo {
         return cannot(no);
+    }
+    if for_good(&file.parts) {
+        return signed("triangle-alert", Tone::Warn, FOR_GOOD);
     }
     if file.marks.mixed && !during(&file.parts) {
         return signed("triangle-alert", Tone::Warn, "same lines changed later");
@@ -287,7 +299,7 @@ fn stays(kept: u32) -> String {
 
 /// Whether the user has to look at FILE of a card before it is undone.
 pub(super) fn looks_first(file: &CardFile, unsaved: bool) -> bool {
-    file.marks.mixed || file.marks.not_certain || unsaved
+    file.marks.mixed || file.marks.not_certain || unsaved || for_good(&file.parts)
 }
 
 /// The lines that come back and those that go, when FILE is undone.
@@ -382,6 +394,11 @@ pub(super) fn cannot_reason(no: &NoUndo, name: &str, on: Option<&str>) -> Option
             "This text has a password or key inside.",
             "drgnx does not keep a copy of such a text, so it does not undo this change. Change the file yourself.",
         ),
+        NoUndo::NotKept => reason(
+            WARNS,
+            "This undo cannot be taken back.",
+            "The text that went looked like a password or key, and drgnx keeps no copy of such a text.",
+        ),
         NoUndo::OtherBranch { branch } => reason(
             info,
             &format!("{name} changed this file on another branch."),
@@ -435,6 +452,18 @@ pub(super) fn changed_reason() -> Reason {
         "This file changed after you opened the card.",
         "The undo left it as it is. Here you see its new text.",
     )
+}
+
+/// The first of PARTS whose undo nobody can take back.
+pub(super) fn for_good_reason<'a>(
+    parts: impl IntoIterator<Item = &'a ReviewPart>,
+) -> Option<Reason> {
+    let part = parts.into_iter().find(|p| p.no_take_back)?;
+    Some(reason(
+        WARNS,
+        &format!("You cannot take back an undo of {}.", place(part).0),
+        "The text there now looks like a password or key, and drgnx does not keep such a text.",
+    ))
 }
 
 /// The first line that PART is about, as a user counts; none: it is the permissions of the file.
@@ -497,6 +526,7 @@ pub(super) fn card_reasons(
             "If you undo this file, the later change goes too. It stays in Kept texts.",
         ));
     }
+    out.extend(for_good_reason(&file.parts));
     if unsaved {
         out.push(reason(
             Sign::Dot,
@@ -533,7 +563,15 @@ pub(super) fn not_certain(
     let of = parts.iter().find(|p| p.proof == ReviewProof::During);
     if let Some(part) = of {
         let rest = match other(part, session) {
-            Some(who) => format!("{who} worked at the same time. This can be the work of {who}."),
+            Some(ReviewWriter::Agent { name: who, .. }) => {
+                format!("{who} worked at the same time. This can be the work of {who}.")
+            }
+            Some(ReviewWriter::You) => {
+                "You changed this file at the same time. This can be your work.".to_owned()
+            }
+            Some(ReviewWriter::Outside) => {
+                "Another program changed this file at the same time.".to_owned()
+            }
             None => "Another agent worked at the same time.".to_owned(),
         };
         return Some(reason(ASKS, &lead, &rest));
@@ -548,14 +586,14 @@ pub(super) fn not_certain(
     })
 }
 
-/// The other agent that can have made PART.
-pub(super) fn other(part: &ReviewPart, session: &str) -> Option<String> {
-    let agent = |w: &ReviewWriter| match w {
-        ReviewWriter::Agent { session: s, name } if s != session => Some(name.clone()),
-        _ => None,
-    };
+/// Who else can have made PART: another agent first, else the user or another program.
+pub(super) fn other(part: &ReviewPart, session: &str) -> Option<ReviewWriter> {
+    let agent =
+        |w: &&ReviewWriter| matches!(w, ReviewWriter::Agent { session: s, .. } if s != session);
     let mut all = part.others.iter().chain(&part.writers);
-    all.find_map(agent)
+    let not_agent = |w: &&ReviewWriter| !matches!(w, ReviewWriter::Agent { .. });
+    let rest = || part.others.iter().find(not_agent);
+    all.find(agent).or_else(rest).cloned()
 }
 
 #[cfg(test)]
@@ -584,6 +622,7 @@ mod tests {
             mixed,
             others: Vec::new(),
             also: Vec::new(),
+            no_take_back: false,
         }
     }
 
@@ -629,6 +668,37 @@ mod tests {
         assert_eq!(mark(&f, false), End::default());
         f.kind = FileKind::New;
         assert_eq!(mark(&f, false).words, "new file, goes away");
+        assert!(!looks_first(&f, false));
+        f.parts[0].no_take_back = true;
+        assert_eq!(mark(&f, true).words, FOR_GOOD);
+        assert!(looks_first(&f, false));
+    }
+
+    #[test]
+    fn a_doubt_names_who_else_can_have_made_the_change() {
+        let mut p = part(ReviewProof::During, true);
+        p.writers.truncate(1);
+        let mut says = |others: Vec<ReviewWriter>| {
+            p.others = others;
+            let r = not_certain(std::slice::from_ref(&p), false, "s", "Claude");
+            r.expect("a doubt").words[1].1.trim().to_owned()
+        };
+        assert_eq!(
+            says(vec![ReviewWriter::You]),
+            "You changed this file at the same time. This can be your work."
+        );
+        assert_eq!(
+            says(vec![ReviewWriter::Outside]),
+            "Another program changed this file at the same time."
+        );
+        let codex = ReviewWriter::Agent {
+            session: "x".to_owned(),
+            name: "Codex".to_owned(),
+        };
+        assert_eq!(
+            says(vec![ReviewWriter::You, codex]),
+            "Codex worked at the same time. This can be the work of Codex."
+        );
     }
 
     #[test]

@@ -967,6 +967,14 @@ fn answer(
 /// The files of a commit as an edit of the session's agent: the Work cockpit shows them and their lane gets its `touched`
 /// links, as for `report_edit` (plan Task 12). A refusal of the records is logged: the files are on the disk already.
 async fn report_edit(f: &dyn Host, seat: &Seat, files: &[String]) {
+    // a commit during another agent's step is not that step's change (the review's list)
+    let told = match f.operations().await {
+        Ok(ops) => ops.hub_wrote(&seat.root, files.to_vec(), &seat.key).await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = told {
+        tracing::warn!(error = %e.message(), "a commit's files are not in the review's list");
+    }
     let paths: Vec<String> = files
         .iter()
         .map(|f| seat.root.join(f).to_string_lossy().into_owned())

@@ -9,6 +9,7 @@ pub(crate) mod copies;
 mod marks;
 pub mod owner;
 mod page;
+pub(crate) mod pointed;
 pub mod rows;
 mod small;
 mod small_page;

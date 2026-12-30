@@ -105,7 +105,7 @@ impl CardView {
         }
         match self.picks.get(&f.path) {
             Some((stamp, on)) if *stamp == Stamp::of(f) => *on,
-            _ if self.changed(f) || ctx.unsaved(f) => false,
+            _ if self.changed(f) || ctx.unsaved(f) || rows::for_good(&f.parts) => false,
             _ => match run.and_then(|r| refused(r, &f.path)) {
                 Some(why) => *why == NoUndo::OpenForWriting,
                 // what the user did not select before the undo is not selected after it
@@ -402,7 +402,11 @@ pub(super) fn shown(
         .or_else(|| run.and_then(run_strip))
         .or_else(|| (!v.not_back.is_empty()).then(|| left_behind(&v.not_back)))
         .or_else(|| away_branch(card?, ctx.agent));
-    page.foot.0 = foot(card, run, &items, on, ctx);
+    let lost = card.map_or(0, |c| {
+        let lost = |f: &&CardFile| rows::for_good(&f.parts) && v.on(f, ctx, run);
+        c.files.iter().filter(lost).count()
+    });
+    page.foot.0 = foot(card, run, &items, (on, lost), ctx);
     page.head.0 = at.map(|i| head(i, file, run, v, ctx));
     if listed && !live {
         page.text_foot.0 = at.map(|i| text_foot(i, run, on, ctx));
@@ -759,7 +763,14 @@ fn tries_again(items: &[Item], run: Option<&UndoRun>) -> bool {
     items.iter().any(|i| refused(&i))
 }
 
-fn foot(card: Option<&Card>, run: Option<&UndoRun>, items: &[Item], on: usize, ctx: &Ctx) -> Foot {
+/// ON files are selected, and nobody can take back the undo of LOST of them.
+fn foot(
+    card: Option<&Card>,
+    run: Option<&UndoRun>,
+    items: &[Item],
+    (on, lost): (usize, usize),
+    ctx: &Ctx,
+) -> Foot {
     let words = |w: &str| vec![(Ink::Plain, w.to_owned())];
     if let Some(run) = run {
         let (done, of) = counts(run);
@@ -807,20 +818,26 @@ fn foot(card: Option<&Card>, run: Option<&UndoRun>, items: &[Item], on: usize, c
     }
     let buttons = vec![cancel(), go(on, false, n == 1, ctx)];
     if n == 1 {
+        let for_good = card.files.iter().any(|f| rows::for_good(&f.parts));
         return Foot {
-            words: words("You can take the undo back."),
+            words: words(if for_good {
+                "You cannot take this undo back."
+            } else {
+                "You can take the undo back."
+            }),
             buttons,
             ..Foot::default()
         };
     }
     let count = (Ink::Strong, format!("{on} of {n}"));
+    let back = match lost {
+        0 => "You can take the undo back.".to_owned(),
+        n => format!("{n} of them cannot be taken back."),
+    };
     Foot {
         words: vec![
             count.clone(),
-            (
-                Ink::Plain,
-                " files selected. You can take the undo back.".to_owned(),
-            ),
+            (Ink::Plain, format!(" files selected. {back}")),
         ],
         narrow: vec![count],
         buttons,

@@ -161,6 +161,12 @@ impl Rows {
             .map(|(id, _)| *id)
     }
 
+    /// The object of the toast that shows the notice ID.
+    pub(crate) fn toast(&self, e: &mut Engine, id: u64) -> Option<Obj<NoticeRow>> {
+        let held = e.pull(self.held_toasts);
+        held.iter().find(|(n, _)| *n == id).map(|(_, o)| *o)
+    }
+
     /// The one writer: bring the lists to the list NOTICES now holds, when its version moved. True when they changed.
     pub fn sync(&self, e: &mut Engine, notices: &Notices) -> bool {
         if e.peek(self.version) == notices.version() {

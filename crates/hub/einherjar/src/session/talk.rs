@@ -16,7 +16,8 @@ use runstav::methods::agent_talk::{
     AgentTalk, BlockBody, BlockParams, HolderParams, Inside, InsideDiff, InsideStep, OpenParams,
     PageParams, Talk, TalkBlock, TalkSource, TalkTail,
 };
-use runstav::methods::agents::Entry;
+use runstav::methods::agents::{Entry, EntryType};
+use runstav::methods::past::PastProvider;
 use runstav::wire::Error;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -476,11 +477,54 @@ pub(super) fn ended(editors: &kall::editors::Editors, sid: &str) {
     }
 }
 
-/// A saved conversation, folded, with the file that it was read from.
+/// A saved conversation, folded, with the file that it was read from. Its entries have only what a block or its inside
+/// still reads of them.
 pub(crate) struct Saved {
     stamp: Stamp,
     folder: Folder,
     entries: Vec<Entry>,
+}
+
+impl Saved {
+    /// ENTRIES of a file that was STAMP when the read began, each as [`read_of`] leaves it.
+    fn of(stamp: Stamp, mut entries: Vec<Entry>) -> Saved {
+        let folder = Folder::of(&entries, &Meta::default());
+        for e in &mut entries {
+            // the fold has them
+            if e.kind == EntryType::User {
+                e.rest.remove("text");
+            }
+            e.rest.remove("rawInput");
+        }
+        entries.shrink_to_fit();
+        Saved {
+            stamp,
+            folder,
+            entries,
+        }
+    }
+}
+
+/// E without what no block shows: the output of a step (`agents/tool-output` reads that) and the text of a thought.
+fn read_of(mut e: Entry) -> Entry {
+    match e.kind {
+        EntryType::Tool => {
+            for key in ["rawOutput", "meta", "_meta"] {
+                e.rest.remove(key);
+            }
+            match e.rest.get_mut("content") {
+                Some(Value::Array(items)) => items.retain(|i| i["type"] == "diff"),
+                _ => {
+                    e.rest.remove("content");
+                }
+            }
+        }
+        EntryType::Thought => {
+            e.rest.remove("text");
+        }
+        _ => {}
+    }
+    e
 }
 
 /// The saved conversations that a view holds: a page, a block and a second view read the fold, not the whole file
@@ -524,26 +568,55 @@ fn read_saved(
     if let Some(kept) = kept.filter(|k| k.stamp == stamp) {
         return Ok(Stored::Read(kept));
     }
-    Ok(match store.try_read(b, sid)? {
+    Ok(match store.try_read_as(b, sid, read_of)? {
         None => Stored::Gone,
-        Some(entries) => Stored::Read(Arc::new(Saved {
-            stamp,
-            folder: Folder::of(&entries, &Meta::default()),
-            entries,
-        })),
+        Some(entries) => Stored::Read(Arc::new(Saved::of(stamp, entries))),
     })
 }
 
+/// The past session ID of the CLI P: KEPT while it is what the file holds, else read now.
+async fn read_past(
+    f: &dyn Host,
+    (p, id): (PastProvider, String),
+    kept: Option<Arc<Saved>>,
+) -> Result<Stored, Error> {
+    let (file, cwd) = crate::past::talk_file(f, p, id).await?;
+    let at = file.clone();
+    let stamp = crate::clock::blocking(move |b| Stamp::of(b, &at))
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    let Some(stamp) = stamp else {
+        return Ok(Stored::Gone);
+    };
+    if let Some(kept) = kept.filter(|k| k.stamp == stamp) {
+        return Ok(Stored::Read(kept));
+    }
+    let entries = crate::past::talk_entries(f, p, file, cwd).await?;
+    let made = crate::clock::blocking(move |_| {
+        let entries = entries.into_iter().map(read_of).collect();
+        Saved::of(stamp, entries)
+    });
+    Ok(Stored::Read(Arc::new(made.await.map_err(internal)?)))
+}
+
 async fn stored(f: &dyn Host, sid: &str) -> Result<Stored, Error> {
-    let store = transcripts(f)?;
     let saved = &f.agent_hub().list.saved;
     let kept = saved.get(sid);
-    let id = sid.to_owned();
-    let read = crate::clock::blocking(move |b| {
-        read_saved(b, &store, &id, kept).unwrap_or_else(|e| Stored::Unreadable(e.to_string()))
-    })
-    .await
-    .map_err(internal)?;
+    let read = match crate::past::named(sid) {
+        Some(past) => read_past(f, past, kept)
+            .await
+            .unwrap_or_else(|e| Stored::Unreadable(e.message)),
+        None => {
+            let (store, id) = (transcripts(f)?, sid.to_owned());
+            crate::clock::blocking(move |b| {
+                read_saved(b, &store, &id, kept)
+                    .unwrap_or_else(|e| Stored::Unreadable(e.to_string()))
+            })
+            .await
+            .map_err(internal)?
+        }
+    };
     match &read {
         Stored::Read(s) => {
             saman::lock(&saved.0).insert(sid.to_owned(), s.clone());
@@ -620,6 +693,7 @@ async fn talk(f: &dyn Host, sid: &str, epoch: Option<u64>, want: Want) -> Result
 /// `agents/talk/open`.
 pub async fn talk_open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Talk, Error> {
     let sid = p.session.as_str();
+    crate::past::may_read(c, sid)?;
     // held before it is read: what changes while it is read comes as an event
     f.editors().hold(c.conn_id, p.holder.as_str(), sid);
     let last = p.last.map_or(OPEN_BLOCKS, |n| n as usize);
@@ -627,7 +701,8 @@ pub async fn talk_open(f: &dyn Host, c: &Caller, p: OpenParams) -> Result<Talk, 
 }
 
 /// `agents/talk/page`.
-pub async fn talk_page(f: &dyn Host, _: &Caller, p: PageParams) -> Result<Talk, Error> {
+pub async fn talk_page(f: &dyn Host, c: &Caller, p: PageParams) -> Result<Talk, Error> {
+    crate::past::may_read(c, p.session.as_str())?;
     let limit = p.limit.map_or(PAGE_BLOCKS, |n| n as usize);
     let want = match (p.before, p.after) {
         (Some(id), None) => Want::Before(id, limit),
@@ -638,8 +713,9 @@ pub async fn talk_page(f: &dyn Host, _: &Caller, p: PageParams) -> Result<Talk, 
 }
 
 /// `agents/talk/block`.
-pub async fn talk_block(f: &dyn Host, _: &Caller, p: BlockParams) -> Result<Inside, Error> {
+pub async fn talk_block(f: &dyn Host, c: &Caller, p: BlockParams) -> Result<Inside, Error> {
     let sid = p.session.as_str();
+    crate::past::may_read(c, sid)?;
     let gone = || invalid("block", "a block of this conversation, in its epoch");
     if let Some(s) = process(f, sid) {
         return s

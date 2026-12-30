@@ -665,7 +665,7 @@ fn a_diagnostic_decoration_has_its_types_menu() {
                 button,
             },
         );
-        docs.pointer(
+        let got = docs.pointer(
             &mut e,
             PointerEv::Up {
                 window: 1,
@@ -673,7 +673,10 @@ fn a_diagnostic_decoration_has_its_types_menu() {
                 button,
             },
         );
-        let menu = docs.menu_open().cloned().map(|m| m.commands);
+        let menu = match got {
+            mynd::Handled::Offers(offer) => Some(offer.commands),
+            _ => None,
+        };
         assert_eq!(
             menu,
             Some(vec![

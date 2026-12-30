@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use runstav::methods::search::FilesAnswer;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
@@ -76,6 +76,11 @@ impl Quick {
             .map(|(_, result)| result)
     }
 
+    /// Whether the rows are the files that the Explorer holds: the card looks through them itself.
+    pub(crate) fn is_held(&self) -> bool {
+        self.held.is_some()
+    }
+
     /// The rows are those of the text QUERY in the project ROOT, or of no hub at all.
     pub(crate) fn fresh(&self, root: Option<&Path>, query: &str) -> bool {
         self.held.is_some() || root.is_some_and(|r| self.current(r, query).is_some())
@@ -83,21 +88,19 @@ impl Quick {
 }
 
 impl App {
-    /// Bring the rows of quick open to the typed text: from the last answer, from the Explorer, or by asking the hub.
+    /// Bring the rows of the card to the typed text: from the last answer, from the Explorer, or by asking the hub.
     pub(crate) fn quick_sync(&mut self) {
-        let Some(os) = self.palette.at else {
-            return;
-        };
-        if self.palette.mode(&mut self.engine) != Mode::Files {
-            return;
-        }
+        self.quick_files();
+        self.card_fill();
+    }
+
+    /// The files of [`App::quick_sync`].
+    fn quick_files(&mut self) {
         // `:N` asks for a line of the file that shows, not for a file
-        if let Some(number) = self.palette_query().strip_prefix(':') {
-            let line = number.parse::<u64>().ok().filter(|n| *n > 0);
-            // the files' rows are made again when the text asks for files again
-            self.quick.held = None;
-            self.palette.set_line(&mut self.engine, line);
-            self.dirty(os);
+        if self.palette.at.is_none()
+            || self.palette.mode() != Mode::Files
+            || self.palette_query().starts_with(':')
+        {
             return;
         }
         let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
@@ -118,14 +121,12 @@ impl App {
                 let note = if files.len() >= MOST {
                     format!("The first {MOST} files. Type more to narrow the list.")
                 } else if files.is_empty() {
-                    "No file matches.".to_owned()
+                    crate::palette::NO_FILES.to_owned()
                 } else {
                     String::new()
                 };
                 let paths: Vec<PathBuf> = files.iter().map(|f| root.join(f)).collect();
-                self.palette
-                    .set_files(&mut self.engine, Some(&root), &paths, false, note);
-                self.dirty(os);
+                self.card_files(Some(&root), &paths, note);
             }
             Some(Err(why)) => {
                 self.quick_held(format!("The hub could not list the files: {why}"));
@@ -163,9 +164,6 @@ impl App {
 
     /// The rows are the files the Explorer holds, with NOTE under them (made once, not for each key).
     fn quick_held(&mut self, note: String) {
-        let Some(os) = self.palette.at else {
-            return;
-        };
         if self.quick.held.as_ref() == Some(&note) {
             return;
         }
@@ -176,9 +174,7 @@ impl App {
             .as_ref()
             .map(crate::explorer::Explorer::held_files)
             .unwrap_or_default();
-        self.palette
-            .set_files(&mut self.engine, root.as_deref(), &files, true, note);
-        self.dirty(os);
+        self.card_files(root.as_deref(), &files, note);
     }
 
     /// Whether ASKED is of another connection than the one that answers now, or none answers.
@@ -223,42 +219,25 @@ impl App {
         }
         self.quick.answer = Some((asked, told.result.clone()));
         self.quick_sync();
-        let Some(os) = self.palette.at.filter(|_| self.quick.enter) else {
+        if self.palette.at.is_none() {
             return Changed::Nothing;
-        };
+        }
+        // the rows of an open card are other ones now
+        let filled = self.all_dirty();
+        if !self.quick.enter {
+            return filled;
+        }
         // the answer for what is typed now, in this card and this project: no other runs
         let query = self.palette_query();
         let Some(root) = self.project.as_ref().map(|p| p.root().to_path_buf()) else {
-            return Changed::Nothing;
+            return filled;
         };
         let Some(result) = self.quick.current(&root, &query) else {
-            return Changed::Nothing;
+            return filled;
         };
-        let first = result
-            .as_ref()
-            .ok()
-            .and_then(|files| files.first())
-            .map(|f| root.join(f));
+        let answered = result.is_ok();
         self.quick.enter = false;
-        // the row the user moved to while the answer was on its way, when the answer still has it
-        let moved = self
-            .docs
-            .documents()
-            .selected_item(&mut self.engine, os, "palette")
-            .and_then(|o| self.palette.file_of(&mut self.engine, o));
-        let Some(path) = first.map(|first| moved.unwrap_or(first)) else {
-            return Changed::Nothing;
-        };
-        let mention = self.end_mention();
-        self.palette_close(os);
-        match mention {
-            Some(mention) => self.mention_file(mention, &path),
-            None => self.run_id(b, os, "file.open", file_args(&path)),
-        }
+        // the first row, or the one the user moved to while the answer was on its way, when the answer still has it
+        if answered { self.card_enter(b) } else { filled }
     }
-}
-
-/// `file.open`'s arguments: PATH as path text (`runstav::path_text`), which keeps every byte of its name.
-fn file_args(path: &std::path::Path) -> Value {
-    json!({ "path": runstav::path_text::encode(path) })
 }

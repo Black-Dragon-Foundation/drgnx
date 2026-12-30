@@ -112,6 +112,43 @@ fn a_row_that_does_not_read_back_is_unreadable_not_a_default() {
     })
 }
 
+/// An agent that comes back into the list keeps its number, and gets a free one when another agent has it now.
+#[test]
+fn an_agent_that_comes_back_has_a_number_of_its_own() {
+    saman::block_on_current(async move {
+        let (_d, _s, h) = crate::clock::blocking(db).await.unwrap();
+        let name = |sid: &'static str| {
+            let naming = store::Naming {
+                project: "/p".into(),
+                base: "Claude".into(),
+                request: None,
+            };
+            h.write(move |c| store::label_row(c, sid, naming))
+        };
+        let label = async |sid: &str| {
+            let meta = store::read_meta(&h, sid).await.unwrap();
+            (meta["label"]["number"].as_u64(), meta["unlisted"].clone())
+        };
+        session(&h, "a").await;
+        name("a").await.unwrap();
+        store::set_meta_key(&h, "a", "unlisted", true.into())
+            .await
+            .unwrap();
+        store::relist(&h, "a").await.unwrap();
+        assert_eq!(label("a").await, (Some(1), serde_json::Value::Null));
+
+        store::set_meta_key(&h, "a", "unlisted", true.into())
+            .await
+            .unwrap();
+        session(&h, "b").await;
+        name("b").await.unwrap();
+        assert_eq!(label("b").await.0, Some(1), "the number was free");
+        store::relist(&h, "a").await.unwrap();
+        assert_eq!(label("a").await, (Some(2), serde_json::Value::Null));
+        assert_eq!(label("b").await.0, Some(1));
+    })
+}
+
 /// The jobs whose wakes are on file.
 async fn wakes(h: &urdr::Handle) -> Vec<String> {
     h.read(|c| {

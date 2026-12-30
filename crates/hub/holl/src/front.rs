@@ -370,6 +370,12 @@ impl Front {
         if let Some(graph) = self.tools.graph() {
             self.core.records.start(&self.tree, graph.deny.clone());
         }
+        // a mirror's write in an agent's step is not the step's alone (the review)
+        let writes = self.core.operations.clone();
+        self.core
+            .records
+            .lane()
+            .on_write(Box::new(move |path| drop(writes.writing(path))));
         self.core.predict.start(&self.tree);
         self.core.operations.start(&self.tree);
     }
@@ -1345,11 +1351,9 @@ impl Front {
                     .await
                     .map(|b| json!(b))
             ),
-            Params::GitDiscard(p) => arm!(
-                laekr::git_actions::discard(&self.shell_env, p)
-                    .await
-                    .map(|b| json!(b))
-            ),
+            Params::GitDiscard(p) => {
+                arm!(crate::review::discard(self, p).await.map(|b| json!(b)))
+            }
             Params::GitCommit(p) => arm!(
                 laekr::git_actions::commit(&self.shell_env, p)
                     .await
@@ -1363,24 +1367,32 @@ impl Front {
                 )
             }
             Params::GitRemote(p) => {
+                let root = p.root.as_str().to_owned();
                 arm!(
-                    laekr::git_actions::remote(self, &caller, p)
+                    laekr::git_actions::remote(self, &caller, p, Some(self.writing(&root)))
                         .await
                         .map(|r| json!(r))
                 )
             }
             Params::GitRemoteStop(p) => laekr::git_actions::remote_stop(self, p).map(|b| json!(b)),
             Params::GitBranches(p) => arm!(laekr::git_actions::branches(p).await.map(|r| json!(r))),
-            Params::GitCheckout(p) => arm!(
-                laekr::git_actions::checkout(&self.shell_env, p)
-                    .await
-                    .map(|b| json!(b))
-            ),
-            Params::GitStash(p) => arm!(
-                laekr::git_actions::stash(&self.shell_env, p)
-                    .await
-                    .map(|b| json!(b))
-            ),
+            // git does not say which files these wrote: each change in the repository is unsure
+            Params::GitCheckout(p) => {
+                let _writing = self.writing(p.root.as_str());
+                arm!(
+                    laekr::git_actions::checkout(&self.shell_env, p)
+                        .await
+                        .map(|b| json!(b))
+                )
+            }
+            Params::GitStash(p) => {
+                let _writing = self.writing(p.root.as_str());
+                arm!(
+                    laekr::git_actions::stash(&self.shell_env, p)
+                        .await
+                        .map(|b| json!(b))
+                )
+            }
             Params::GitDeleteBranch(p) => {
                 arm!(
                     laekr::git_actions::delete_branch(&self.shell_env, p)

@@ -118,6 +118,17 @@ fn lease_part(by: Value) -> Value {
     )
 }
 
+/// The text that is there now looks like a password or key: nobody can take back an undo of it.
+fn token_part() -> Value {
+    part(
+        11,
+        &["    let token = given.token;"],
+        &["    let token = read_token(path)?;"],
+        (&["fn sign_in(given: &Given) -> Result<Link> {"], &["}"]),
+        json!({ "no_take_back": true }),
+    )
+}
+
 /// The text of the file PATH in the review.
 fn text(path: &str, kind: &str, parts: Vec<Value>, more: Value) -> (Want, Value) {
     let mut all = json!({
@@ -200,6 +211,10 @@ fn review(scene: &str) -> (Vec<(Want, Value)>, &'static str) {
         "certain" | "askcertain" => {
             let t = text("Cargo.lock", "edited", vec![lock_part()], json!({}));
             (six(t), "Cargo.lock")
+        }
+        "askforgood" => {
+            let t = text("src/retry.rs", "edited", vec![token_part()], json!({}));
+            (six(t), "src/retry.rs")
         }
         "undone" => {
             let undone = json!({ "state": { "state": "undone", "operation": 9 } });
@@ -490,6 +505,13 @@ fn card_scene(scene: &str) -> Shows {
             let one = vec![file("src/retry.rs", "")];
             of(Choice::Step(12), one, None, "")
         }
+        "cardforgood" => {
+            let mut last = file("src/link.rs", "");
+            last["parts"] = json!([token_part()]);
+            last["selected"] = json!(false);
+            let all = vec![file("src/retry.rs", ""), file("src/main.rs", ""), last];
+            of(turn, all, None, "src/link.rs")
+        }
         "cardonelong" => {
             let one = vec![file(LONG, "unsure")];
             of(Choice::Step(12), one, None, "")
@@ -707,8 +729,15 @@ pub(super) fn draw(
         app.pick_made_file(WINDOW, shows, !list);
         show(b, app, theme)?;
         match scene {
-            "both" | "other" | "askcertain" => {
+            "both" | "other" | "askcertain" | "askforgood" => {
                 app.review_act(WINDOW, "review.undo", None)?;
+            }
+            "menu" => {
+                if let Some(tab) = app.current_tab(WINDOW) {
+                    app.keys_to_review(WINDOW, tab.0);
+                }
+                show(b, app, theme)?;
+                app.run_id(b, WINDOW, "menu.open", Value::Null);
             }
             "changed" => app.refuse_made(WINDOW, shows, NoUndo::Changed),
             _ => {}
