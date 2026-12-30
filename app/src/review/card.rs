@@ -669,6 +669,7 @@ fn run_strip(run: &UndoRun) -> Option<Strip> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Why {
     Changed,
+    Step,
     Open,
     Disk,
     Other,
@@ -677,6 +678,7 @@ enum Why {
 fn why_of(no: &NoUndo) -> Why {
     match no {
         NoUndo::Changed | NoUndo::NewWriter => Why::Changed,
+        NoUndo::StepRuns => Why::Step,
         NoUndo::OpenForWriting => Why::Open,
         NoUndo::NoPermission | NoUndo::Io { .. } => Why::Disk,
         _ => Why::Other,
@@ -706,6 +708,7 @@ fn refusals(refused: &[FileRefusal], good: Option<usize>, back: bool) -> Strip {
     if good == Some(0) && n == 1 {
         let rest = match why {
             Why::Changed => "The file changed just now.",
+            Why::Step => "An agent\u{2019}s step still runs. Undo works when it ends.",
             Why::Open => "The file is open in another program.",
             Why::Disk => "The file could not be written.",
             Why::Other => "",
@@ -720,6 +723,7 @@ fn refusals(refused: &[FileRefusal], good: Option<usize>, back: bool) -> Strip {
     };
     let lead = match why {
         Why::Changed => format!("{files} changed just now and {were} not {done}."),
+        Why::Step => format!("{files} {were} not {done}: an agent\u{2019}s step still runs."),
         Why::Open => format!("{files} {are} open in another program and {were} not {done}."),
         Why::Disk => format!("{files} could not be written."),
         Why::Other => format!("{files} {were} not {done}."),

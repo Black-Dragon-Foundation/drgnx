@@ -101,7 +101,36 @@ pub(super) struct Want<'a> {
     pub private: bool,
 }
 
-/// The history and the parts of one file, when the caller saw the text that is there now.
+/// Whether the disk has what NOW, the last state of HISTORY's file, says: BYTES, or the target of a link.  Bytes are
+/// compared, not lines.  None when the list does not know the state.
+pub(super) async fn recorded(
+    ops: &Ops,
+    checkout: &Path,
+    path: &str,
+    history: &FileHistory,
+    now: &Content,
+    bytes: &Option<Vec<u8>>,
+) -> villa::Result<Option<bool>> {
+    let Some(put) = put_of(ops, checkout, path, history, now).await? else {
+        return Ok(None);
+    };
+    Ok(Some(
+        put.bytes == *bytes
+            && (bytes.is_none() || put.link == is_link(checkout.join(path)).await?),
+    ))
+}
+
+/// Why a file whose disk is not the last state is left: an open step keeps the list from reading it, or it changed
+/// this moment.
+pub(super) async fn why_newer(ops: &Ops, checkout: &Path) -> villa::Result<NoUndo> {
+    Ok(match ops.step_runs(checkout).await? {
+        true => NoUndo::StepRuns,
+        false => NoUndo::Changed,
+    })
+}
+
+/// The history and the parts of one file, when the caller saw the text that is there now, and the list's last state
+/// of it is that text.
 async fn seen_now(
     ops: &Ops,
     checkout: &Path,
@@ -116,7 +145,24 @@ async fn seen_now(
     }
     let history = ops.history(checkout, &item.path).await?;
     let computed = history.parts(&choose(sid, choice.clone()));
-    Ok(Ok((history, computed, bytes)))
+    // a part that has no state from before is refused for that, and nothing is written over it
+    let undoable = computed
+        .parts
+        .iter()
+        .filter(|p| p.open() && item.parts.contains(&p.now))
+        .all(Part::undoable);
+    let same = recorded(ops, checkout, &item.path, &history, &computed.now, &bytes).await?;
+    let why = match same {
+        Some(true) => None,
+        Some(false) if undoable => Some(why_newer(ops, checkout).await?),
+        // a change of the permissions writes the bytes that are there
+        None if undoable && item.parts.iter().any(|r| *r != MODE) => Some(NoUndo::NoState),
+        _ => None,
+    };
+    match why {
+        Some(why) => Ok(Err(why)),
+        None => Ok(Ok((history, computed, bytes))),
+    }
 }
 
 fn row(path: &str, from: (u32, String), to: (u32, String)) -> PathChange {
@@ -716,6 +762,12 @@ pub(super) async fn back_one(
     let of = undo.run.unwrap_or(undo.id);
     let bytes = disk(checkout, &back.path).await?;
     let was_link = is_link(checkout.join(&back.path)).await?;
+    // the lines below are computed from the list: the disk must have what the list has
+    match recorded(ops, checkout, &back.path, &back.history, &back.now, &bytes).await? {
+        Some(true) => {}
+        Some(false) => return Ok(Err(why_newer(ops, checkout).await?)),
+        None => return Ok(Err(NoUndo::NoState)),
+    }
     let line_edits: Vec<&(u32, u32, u32, u32)> = undo
         .data
         .edits

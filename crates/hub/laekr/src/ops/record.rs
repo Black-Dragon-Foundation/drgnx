@@ -312,6 +312,19 @@ impl Ops {
         Ok(())
     }
 
+    /// Whether a call of CHECKOUT is open: no change of it is written into the list until it ends.
+    pub(crate) async fn step_runs(&self, checkout: &Path) -> villa::Result<bool> {
+        let at = checkout.to_string_lossy().into_owned();
+        self.read(move |c| {
+            Ok(c.query_row(
+                "select exists(select 1 from op where checkout = ?1 and state = 'open')",
+                [at],
+                |r| r.get(0),
+            )?)
+        })
+        .await
+    }
+
     /// The differences between the last state of CHECKOUT and TREE as an operation from outside, when no call is open.
     pub(super) async fn observed(
         &self,

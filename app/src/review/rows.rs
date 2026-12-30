@@ -249,6 +249,7 @@ pub(super) fn cannot(no: &NoUndo) -> End {
         NoUndo::Changed | NoUndo::NewWriter => {
             signed("triangle-alert", Tone::Warn, "changed just now")
         }
+        NoUndo::StepRuns => signed("triangle-alert", Tone::Warn, "a step runs"),
         NoUndo::Io { .. } => signed("triangle-alert", Tone::Warn, "disk error"),
         NoUndo::DeletedLater { by } => plain(&deleted_later(by)),
     }
@@ -472,6 +473,11 @@ pub(super) fn cannot_reason(no: &NoUndo, name: &str, on: Option<&str>) -> Option
             ),
         ),
         NoUndo::Changed | NoUndo::NewWriter => changed_reason(),
+        NoUndo::StepRuns => reason(
+            WARNS,
+            "An agent\u{2019}s step still runs.",
+            "This file has newer text that drgnx has not recorded yet. Undo works when that step ends.",
+        ),
         NoUndo::NoPermission => reason(
             WARNS,
             "You have no permission to write this file.",

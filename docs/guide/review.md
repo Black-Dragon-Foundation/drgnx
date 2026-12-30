@@ -56,6 +56,10 @@ The question starts on "Cancel". Another text that goes is kept in Kept texts.
 
 When the file changes while you look at it, your click or key changes nothing, and you see the new text.
 
+While a step of an agent runs, drgnx records no change in the folder until the step ends. A file that has newer text in
+that time, for example your save, says "a step runs": the review shows no parts of it, and no undo and no take-back
+writes it. Both work when the step ends. The other files are not held.
+
 Also in the list:
 
 - "You deleted this file later": the review shows the file only with "All", and no undo brings it back. History does.
