@@ -234,16 +234,18 @@ fn a_shell_that_does_not_end_after_its_variables_is_not_waited_for() {
     saman::entry(|b| {
         let tmp = tempfile::tempdir().unwrap();
         let at = tmp.path().join("login-shell");
-        program(b, &at, "/bin/sh -c \"$4\"\nexec sleep 1000");
+        // the file is there only when somebody waited: the read ends the shell before it
+        let waited = tmp.path().join("waited");
+        let body = format!("/bin/sh -c \"$4\"\nsleep 20\n: >'{}'", waited.display());
+        program(b, &at, &body);
         let env = ShellEnv::default();
         env.replace(vec![(
             "SHELL".to_owned(),
             at.to_string_lossy().into_owned(),
         )]);
-        let began = Instant::now();
         let env = UserEnv::read_within(b, &env, tmp.path(), None, Duration::from_secs(60));
         assert_eq!(env.unread(), None);
-        assert!(began.elapsed() < Duration::from_secs(20));
+        assert!(!eitri::fs::present(b, &waited), "the read waited");
     })
     .unwrap();
 }
