@@ -50,6 +50,8 @@ mod linux {
     /// process's one inotify instance, `eitri::watch`, and their function writes the wake).
     pub struct Wait {
         exit: OwnedFd,
+        /// The pidfd of a second process whose end is a word ([`Wait::watch_also_end`]).
+        also: Option<OwnedFd>,
         /// The wake: readable when a watched path changed. The watches' functions hold the other ends.
         wake: Arc<std::fs::File>,
         watches: Mutex<Vec<Watch>>,
@@ -94,6 +96,7 @@ mod linux {
             let wake = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw) });
             Ok(Wait {
                 exit,
+                also: None,
                 wake: Arc::new(wake),
                 watches: Mutex::new(Vec::new()),
             })
@@ -103,6 +106,13 @@ mod linux {
         /// `ESRCH`: no such process, so it has ended. A process that ends before this call is a word too.
         pub fn watch_end(&mut self, pid: u32) -> io::Result<()> {
             self.exit = pidfd(pid)?;
+            Ok(())
+        }
+
+        /// Watches the end of process PID too: its end is a change ([`Woke::changed`]), from then on at every wait.
+        /// `ESRCH`: no such process.
+        pub fn watch_also_end(&mut self, pid: u32) -> io::Result<()> {
+            self.also = Some(pidfd(pid)?);
             Ok(())
         }
 
@@ -155,13 +165,20 @@ mod linux {
                     events: libc::POLLIN,
                     revents: 0,
                 },
+                // poll ignores a negative descriptor
+                libc::pollfd {
+                    fd: self.also.as_ref().map_or(-1, |f| f.as_raw_fd()),
+                    events: libc::POLLIN,
+                    revents: 0,
+                },
             ];
             // up to the next whole millisecond, so a bound never ends a little early and comes back at once
             let ms = within
                 .as_millis()
                 .saturating_add(u128::from(!within.subsec_nanos().is_multiple_of(1_000_000)))
                 .min(libc::c_int::MAX as u128) as libc::c_int;
-            // SAFETY: poll(2) on a live array of two pollfd, its length as given; both descriptors are open (this value owns them).
+            // SAFETY: poll(2) on a live array of pollfd, its length as given; the descriptors are open (this value owns them)
+            // or -1.
             let n = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, ms) };
             if n < 0 {
                 return Woke {
@@ -179,7 +196,7 @@ mod linux {
             }
             Woke {
                 exit: fds[0].revents & (libc::POLLIN | libc::POLLHUP) != 0,
-                changed,
+                changed: changed || fds[2].revents != 0,
             }
         }
 
@@ -316,6 +333,11 @@ mod macos {
             Ok(())
         }
 
+        /// Watches the end of process PID too: its end is a change ([`Woke::changed`]). `ESRCH`: no such process.
+        pub fn watch_also_end(&mut self, pid: u32) -> io::Result<()> {
+            self.add(&change(pid as usize, libc::EVFILT_PROC, libc::NOTE_EXIT))
+        }
+
         /// CHANGE registered with the queue.
         fn add(&self, change: &libc::kevent) -> io::Result<()> {
             // SAFETY: kevent(2) with one change record that outlives the call, no event list and no timeout.
@@ -364,8 +386,12 @@ mod macos {
             }
             let heard = &out[..n as usize];
             Woke {
-                exit: heard.iter().any(|e| e.filter == libc::EVFILT_PROC),
-                changed: heard.iter().any(|e| e.filter == libc::EVFILT_VNODE),
+                exit: heard
+                    .iter()
+                    .any(|e| e.filter == libc::EVFILT_PROC && e.ident == self.pid as usize),
+                changed: heard
+                    .iter()
+                    .any(|e| e.filter == libc::EVFILT_VNODE || e.ident != self.pid as usize),
             }
         }
     }

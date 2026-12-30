@@ -123,7 +123,10 @@ pub fn record_main(
     cmd: &[OsString],
 ) -> i32 {
     let (tx, rx) = std::sync::mpsc::channel();
-    // the worker waits here after its answer, until the process ends: a thread that ended would run the notified `exit`
+    // the worker waits here after its answer, until the process ends: a thread that ended would run the notified `exit`.
+    // It must also hold until its handle is dropped (at the end of the match below): a drop of the handle of a thread that
+    // is already in its end is a `pthread_detach` that waits for that end (glibc 2.34 and later), and no one would answer
+    // its `exit`.
     let (hold_tx, hold_rx) = std::sync::mpsc::channel::<()>();
     let (sock, features, cmd) = (sock.to_path_buf(), *features, cmd.to_vec());
     let worker = saman::spawn_thread("njosn-shim", move |b| {
