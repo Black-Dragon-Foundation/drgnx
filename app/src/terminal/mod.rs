@@ -188,7 +188,8 @@ impl App {
     /// A terminal of window OS's project, with the user's shell.
     pub(crate) fn term_new(&mut self, os: u64) {
         let dir = self
-            .agents_folder()
+            .project_at(os)
+            .map(|p| p.root().to_string_lossy().into_owned())
             .or_else(|| stig::Env::process().home().map(str::to_owned))
             .unwrap_or_else(|| "/".to_owned());
         let lines: i64 = self.term_setting(SCROLLBACK).unwrap_or(10_000);
