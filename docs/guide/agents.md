@@ -327,6 +327,9 @@ chat starts: the name and the size are there, and opening one says `Permission d
 private by itself: put it on your deny list to hide it. The chat needs `/dev/fuse` and `fusermount3` (the package
 `fuse3`); without them it does not start.
 
+A job of a chat that you let change code can read your private files. So can an agent that works in your own project
+folder.
+
 What stays open:
 
 - git's history and objects: `git log -p`, `git show` and a stash give the text of a private file that was committed once;

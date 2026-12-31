@@ -941,7 +941,8 @@ impl MatrixGate {
         saman::lock(&self.st).delegated.insert(sid.to_string(), d);
     }
 
-    /// Worker SID ended (or never started): its delegation goes.
+    /// Worker SID never started: its delegation goes.  A worker that ended keeps it, as long as its session record: what
+    /// it left open is judged as before.
     pub fn drop_delegation(&self, sid: &str) {
         saman::lock(&self.st).delegated.remove(sid);
     }

@@ -875,7 +875,6 @@ impl SessionCell {
         let Some(front) = self.front() else { return };
         let hub = front.agent_hub();
         hub.identities.free(&self.id);
-        front.matrix().drop_delegation(&self.id);
         // its copies for undo may go when the cap needs room
         front.timelines().session_finished(&self.id);
         front

@@ -839,7 +839,8 @@ mod probe {
     }
 }
 
-/// `__test_matrix_ask {action, who, session?, plan?, facts?, locked?}` (test-hooks): the matrix gate asked for ACTION
+/// `__test_matrix_ask {action, who, session?, plan?, facts?, locked?, recheck?}` (test-hooks): the matrix gate asked for ACTION
+/// (with `recheck: N`, the answer of the card N as it is judged now, at execution, and nothing else is read)
 /// by WHO in that session and plan with those facts (`locked: true`: first say that drgnx holds the lock of the
 /// session, which a session with no start has not), as the hub's own callers ask it (an Ask makes and announces the card);
 /// answered `{"gate": "allow"}`, `{"gate": "ask", "card": N}` or `{"gate": "never", "why": W}`.  The rows of the
@@ -868,7 +869,28 @@ mod matrix_ask {
         {
             front.core.matrix.set_cap(&sid, false);
         }
+        let answer = |gate: Gate| match gate {
+            Gate::Allow => json!({"gate": "allow"}),
+            Gate::Ask(card) => json!({"gate": "ask", "card": card}),
+            Gate::Never(why) => json!({"gate": "never", "why": why}),
+        };
         let result = match p["action"].as_str().and_then(Action::from_id) {
+            _ if p["recheck"].is_i64() => {
+                let (m, card) = (
+                    front.core.matrix.clone(),
+                    p["recheck"].as_i64().unwrap_or(0),
+                );
+                let at = crate::matrix_gate::now_secs();
+                match front
+                    .writer
+                    .db
+                    .read(move |c| Ok(m.recheck(c, card, at)))
+                    .await
+                {
+                    Ok(gate) => answer(gate),
+                    Err(e) => json!({"gate": "never", "why": e.to_string()}),
+                }
+            }
             None => json!({"gate": "never", "why": "no such action"}),
             Some(a) => {
                 let ctx = ActionCtx {
@@ -883,11 +905,7 @@ mod matrix_ask {
                     .matrix
                     .decide(&front.settings, &front.writer, who, a, ctx)
                     .await;
-                match gate {
-                    Gate::Allow => json!({"gate": "allow"}),
-                    Gate::Ask(card) => json!({"gate": "ask", "card": card}),
-                    Gate::Never(why) => json!({"gate": "never", "why": why}),
-                }
+                answer(gate)
             }
         };
         if let Some(id) = req.id {

@@ -1,0 +1,39 @@
+{"scenario": "matrix/an-ended-workers-delegation-holds", "requires": ["v1", "test-hooks"], "doc": "A worker that ended is judged by the same cells as directly before its end: its own, narrowed by what its manager delegated (code.edit never). The yes of the user on its open card counts after its end, and still after a restart of the hub. What makes it fail: a hub that drops the delegation at the end of the worker (code.edit is then not never), or that loses it over the restart (the worker is then an agent that can only chat, and the yes does not count)."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\", \"--log\", \"$ROOT/acp.log\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/role", "params": {"id": "$sid", "role": "manager"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}, "within_ms": 30000}
+{"do": "connect", "conn": "m", "hub": "h", "socket": "path:$SOCKET_DIR/s/$sid/mcp.sock", "as": "raw"}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 1, "result": "$any"}}
+{"do": "send", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "agent_start", "arguments": {"profile": "mock-claude", "grants": [{"action": "code.edit", "column": {"role": "worker"}, "verdict": "never"}, {"action": "commit", "column": {"role": "worker"}, "verdict": "ask"}]}}}}
+{"do": "expect", "conn": "m", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "$string"}], "isError": "$absent"}}, "within_ms": 60000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/list"}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"sessions": {"$contains": [{"id": "$capture:w", "parent": "$sid", "role": "worker"}]}}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "__test_matrix_ask", "params": {"action": "code.edit", "who": {"role": "worker"}, "session": "$w", "facts": {}}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"gate": "never", "why": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "__test_matrix_ask", "params": {"action": "commit", "who": {"role": "worker"}, "session": "$w", "facts": {}}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"gate": "ask", "card": "$capture:c1"}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "agents/kill", "params": {"id": "$w"}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 902, "method": "agents/rows", "params": {"ids": ["$w"]}}, "expect": {"id": 902, "result": {"rows": [{"id": "$w", "life": {"state": "ended"}}]}}, "within_ms": 15000}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "__test_matrix_ask", "params": {"action": "code.edit", "who": {"role": "worker"}, "session": "$w", "facts": {}}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "result": {"gate": "never", "why": "$string"}}}
+{"do": "send", "conn": "c", "json": {"id": 8, "method": "cards/settle", "params": {"card": "$c1", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 8, "result": {"settled": true}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "__test_matrix_ask", "params": {"action": "commit", "who": {"role": "worker"}, "recheck": "$c1"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"gate": "allow"}}}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "start", "hub": "h2", "same_root_as": "h"}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"action": "commit", "who": {"role": "worker"}, "recheck": "$c1"}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"gate": "allow"}}}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "__test_matrix_ask", "params": {"action": "code.edit", "who": {"role": "worker"}, "session": "$w", "facts": {}}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"gate": "never", "why": "$string"}}}
