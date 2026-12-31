@@ -44,7 +44,7 @@ pub mod scope;
 pub mod send;
 pub mod sources;
 pub mod tei_support;
-mod text_engine;
+pub mod text_engine;
 pub mod worker;
 
 pub use download::{Consent, DownloadError, download, download_gguf, download_pin};
@@ -595,6 +595,9 @@ impl EngineResolver {
                         limits: settings.limits,
                         systemd: ncpu_systemd.clone(),
                         owners: self.owners.clone(),
+                        make_room: Some(text_engine::make_room(&self.text)),
+                        free: Some(Arc::new(engine_hold::free_native)),
+                        devices: ready_devices.clone(),
                     })));
                 }
             }

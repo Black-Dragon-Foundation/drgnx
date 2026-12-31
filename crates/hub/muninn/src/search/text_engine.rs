@@ -5,7 +5,7 @@
 
 use super::engine::{self, EngineSpec, KeepWarm, LocalEngine, Serves};
 use super::engine_pick::{Plan, Visible};
-use super::{Search, engine_setup, install};
+use super::{Search, engine_hold, engine_limits, engine_setup, install};
 use hrafn_embed::{TEXT_MODEL, default_gguf};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,10 +14,45 @@ use std::sync::{Arc, Mutex};
 const CONTEXT: u32 = 8192;
 
 /// The one text engine, with the key of the settings and the device it was made for.
-pub(super) type TextSlot = Arc<Mutex<Option<(String, Arc<LocalEngine>)>>>;
+pub type TextSlot = Arc<Mutex<Option<(String, Arc<LocalEngine>)>>>;
+
+/// What the text engine runs: the model GGUF on EXE's `llama-server`, started on demand and ended after its idle time.
+pub fn spec(
+    exe: PathBuf,
+    gguf: PathBuf,
+    device: String,
+    limits: engine_limits::Limits,
+    systemd: Option<PathBuf>,
+    devices: Arc<engine_hold::Devices>,
+) -> EngineSpec {
+    let id = TEXT_MODEL.id;
+    EngineSpec {
+        serves: Serves::Text,
+        make_room: None,
+        exe,
+        gguf,
+        // it writes no vectors: the record only names an engine's vectors
+        record: (default_gguf().record)(super::EMBED_TEXT_VERSION),
+        label: format!("the text engine ({id} on {device})"),
+        ctx: CONTEXT,
+        ubatch: engine::DOC_REQUEST_TOKENS,
+        idle: engine::IDLE,
+        selfcheck: None,
+        device: Some(device),
+        limits,
+        systemd,
+        hold: Some({
+            let probe = Arc::new(engine_hold::Probe::new());
+            Arc::new(move |b: &saman::Blocking, d: &str, own: &[i32]| probe.foreign(b, d, own))
+        }),
+        free: Some(Arc::new(engine_hold::free_native)),
+        devices,
+        keep_warm: KeepWarm::OnDemand,
+    }
+}
 
 /// The hook by which a vectors engine takes the memory of the text engine.
-pub(super) fn make_room(slot: &TextSlot) -> engine::MakeRoom {
+pub fn make_room(slot: &TextSlot) -> engine::MakeRoom {
     let slot = slot.clone();
     Arc::new(move || {
         let held = saman::lock(&slot).as_ref().map(|(_, e)| e.clone());
@@ -112,29 +147,14 @@ impl Search {
             old.stop().await;
         }
         let pin = TEXT_MODEL;
-        let engine = Arc::new(LocalEngine::new(EngineSpec {
-            serves: Serves::Text,
-            make_room: None,
+        let engine = Arc::new(LocalEngine::new(spec(
             exe,
-            gguf: models_path(&self.models, pin.id, pin.file),
-            // it writes no vectors: the record only names an engine's vectors
-            record: (default_gguf().record)(super::EMBED_TEXT_VERSION),
-            label: format!("the text engine ({} on {device})", pin.id),
-            ctx: CONTEXT,
-            ubatch: engine::DOC_REQUEST_TOKENS,
-            idle: engine::IDLE,
-            selfcheck: None,
-            device: Some(device),
-            limits: settings.limits,
-            systemd: super::engine_systemd().await,
-            hold: Some({
-                let probe = Arc::new(super::engine_hold::Probe::new());
-                Arc::new(move |b: &saman::Blocking, d: &str, own: &[i32]| probe.foreign(b, d, own))
-            }),
-            free: Some(Arc::new(super::engine_hold::free_native)),
-            devices: self.devices.clone(),
-            keep_warm: KeepWarm::OnDemand,
-        }));
+            self.models.join(pin.id).join(pin.file),
+            device,
+            settings.limits,
+            super::engine_systemd().await,
+            self.devices.clone(),
+        )));
         let mut slot = saman::lock(&self.text);
         Ok(slot.get_or_insert((key, engine)).1.clone())
     }
@@ -146,10 +166,6 @@ impl Search {
             engine.stop().await;
         }
     }
-}
-
-fn models_path(models: &Path, id: &str, file: &str) -> PathBuf {
-    models.join(id).join(file)
 }
 
 #[cfg(test)]

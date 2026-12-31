@@ -11,12 +11,16 @@
 use super::{
     ENV, ENV_PREFIXES, Ordering, PathBuf, Running, START_POLL, START_WAIT, end, http, port_in,
 };
+use crate::search::engine_hold;
 use crate::search::engine_limits::{self, Limits};
 use crate::search::rerank::LlamaRerank;
 use crate::search::send::{Gate, NotOfFiles};
 use hrafn::rerank::{BoxFuture, RerankError, Reranker, check_installable};
 use std::ffi::OsString;
 use std::sync::{Arc, Mutex};
+
+/// The lane's context in tokens.
+const CONTEXT: u32 = 8192;
 
 /// What the reranking lane runs.
 pub struct RerankSpec {
@@ -30,6 +34,12 @@ pub struct RerankSpec {
     pub systemd: Option<PathBuf>,
     /// The stop tree the lane's owner of turns starts in.
     pub owners: saman::tree::Tree,
+    /// Asked when the device has not the memory for the lane at a start, as [`super::EngineSpec::make_room`].
+    pub make_room: Option<super::MakeRoom>,
+    /// The read of the device's free video memory, as [`super::EngineSpec::free`].
+    pub free: Option<engine_hold::FreeFn>,
+    /// The GPU facts every engine shares.
+    pub devices: Arc<engine_hold::Devices>,
 }
 
 /// The reranking lane's handle.
@@ -173,6 +183,17 @@ async fn start(s: &RerankSpec) -> Result<Running, String> {
                 .into(),
         );
     };
+    if let Some(make_room) = &s.make_room {
+        let gguf = s.gguf.clone();
+        let size = crate::clock::blocking(move |b| eitri::fs::metadata(b, gguf))
+            .await
+            .map_or(0, |m| m.map_or(0, |m| m.len()));
+        let free = super::free_memory(&s.devices, &s.exe, s.free.clone(), device).await;
+        let need = engine_limits::vram_need_mib(size, CONTEXT);
+        if engine_limits::vram_check(need, free, s.limits.vram_mib).is_err() {
+            make_room().await;
+        }
+    }
     let ncpu = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
     let threads = s.limits.threads(ncpu).map(|t| t.to_string());
     let mut args: Vec<OsString> = [
