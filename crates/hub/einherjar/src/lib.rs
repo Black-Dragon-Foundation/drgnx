@@ -350,6 +350,19 @@ impl Hub {
             .collect()
     }
 
+    /// Every session that runs the agent NAME ends at once (its extension is removed); whether one is left.
+    pub async fn end_agent(&self, name: &str) -> bool {
+        let of = || {
+            self.live_sessions()
+                .into_iter()
+                .filter(|s| s.profile == name)
+        };
+        for s in of().collect::<Vec<_>>() {
+            annall::done(self.kill(&s.id).await.map(drop), "agents");
+        }
+        of().next().is_some()
+    }
+
     /// A job's result for session ID, keyed KEY (`wake:JOB`), to its cell: a turn when it waits or idles, else queued;
     /// a session closed while it waited is resumed by it, an exited one keeps it queued for the user's resume.  The
     /// job's `wake` row goes with the row write that holds the prompt; one the session holds already is not taken.

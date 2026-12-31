@@ -8,9 +8,12 @@ mod made;
 mod page;
 mod rows;
 mod sheet;
+#[cfg(test)]
+mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use lykill::{KeyCode, KeyEvent, Named};
 use serde_json::json;
 use smidja::{How, OpenOpts, Ref};
 use tafl::{List, Obj, Origin};
@@ -62,6 +65,10 @@ pub(crate) struct Extensions {
     off: BTreeMap<std::path::PathBuf, Vec<String>>,
     /// The field for an address is there.
     adding: bool,
+    /// The extension whose removal is asked about, over the page: its id and its name.
+    ask: Option<(String, String)>,
+    /// The extension whose removal waits for its page, read at the press, and the window of the press.
+    removing: Option<(String, u64)>,
     /// What each project lacks, as the hub said, by its root.
     lacking: BTreeMap<std::path::PathBuf, runstav::methods::shelf::Missing>,
     /// The projects where the user said "Not now" over a file: no strip until the next start.
@@ -111,6 +118,10 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         source: x.source.clone(),
         error: x.error.clone(),
         adding: x.adding,
+        ask: x
+            .ask
+            .as_ref()
+            .map_or_else(String::new, |(_, name)| name.clone()),
         ..page::Head::default()
     };
     if let Some(c) = &x.card {
@@ -316,6 +327,13 @@ impl App {
     /// What the hub told of the extensions. True when the view changed.
     pub(crate) fn extensions_told(&mut self, told: &ExtMsg) -> bool {
         let x = &mut self.extensions;
+        // a removal that waited for this page
+        let removal = match told {
+            ExtMsg::Page(id, _) if x.removing.as_ref().is_some_and(|(of, _)| of == id) => {
+                x.removing.take()
+            }
+            _ => None,
+        };
         match told {
             ExtMsg::Shelf(Ok((shelf, said))) => {
                 x.all = shelf.rows.iter().map(live::language).collect();
@@ -394,6 +412,9 @@ impl App {
         if matches!(told, ExtMsg::Shelf(Ok(_))) && !x.picked.is_empty() && !x.pages.is_empty() {
             let id = x.picked.clone();
             self.read_page(id);
+        }
+        if let Some((id, os)) = removal {
+            self.go_remove(os, id);
         }
         self.draw_extensions();
         self.sync_chrome();
@@ -770,8 +791,21 @@ impl App {
                             self.inspect(json!({ "id": id_of }))?;
                         }
                     }
-                    _ => self.shelf_call("extensions/remove", json!({ "id": id_of }))?,
+                    _ => {
+                        // the page says whether something is lost with it: read at the press, as the agent may
+                        // have made its folder since the page was read
+                        x.removing = Some((id_of.clone(), os));
+                        self.hub_runs()?;
+                        self.read_page(id_of);
+                    }
                 }
+            }
+            "extensions.keep" => x.ask = None,
+            "extensions.remove-yes" => {
+                let Some((id, _)) = x.ask.take() else {
+                    return Ok(Changed::Nothing);
+                };
+                self.shelf_call("extensions/remove", json!({ "id": id, "confirmed": true }))?;
             }
             "extensions.stop" => self.shelf_call("extensions/stop", json!({}))?,
             "extensions.refresh" => self.shelf_call("extensions/refresh", json!({}))?,
@@ -779,6 +813,52 @@ impl App {
         }
         self.draw_extensions();
         Ok(self.all_dirty())
+    }
+}
+
+impl App {
+    /// The removal of ID, pressed in window OS, now that its page is read: asked first when the folder of its agent
+    /// program holds something, as nothing brings that back.
+    fn go_remove(&mut self, os: u64, id: String) {
+        let x = &mut self.extensions;
+        let page = x.page.as_ref();
+        if page.is_some_and(|(of, page)| *of == id && page.keeps) {
+            let name = x.all.iter().find(|l| l.id == id);
+            let name = name.map_or_else(|| id.clone(), |l| l.name.clone());
+            x.ask = Some((id, name));
+            self.docs.documents().clear_focus(os);
+        } else if let Err(e) = self.shelf_call("extensions/remove", json!({ "id": id })) {
+            e.message().clone_into(&mut self.extensions.error);
+        }
+    }
+
+    /// The key EV while the question of a removal in window OS has the keys: they are for its two buttons only, and
+    /// Escape keeps what is there.
+    pub(crate) fn extensions_key(&mut self, os: u64, ev: KeyEvent) -> Option<Changed> {
+        self.extensions.ask.as_ref()?;
+        let buttons: Vec<_> = {
+            let docs = self.docs.docs();
+            let tagged = docs.tagged(os, page::ASK);
+            tagged.into_iter().filter(|b| docs.focusable(*b)).collect()
+        };
+        let focused = self.docs.docs().focused(os);
+        let at = focused.and_then(|f| buttons.iter().position(|b| *b == f))?;
+        let back = match ev.key {
+            KeyCode::Named(Named::Enter) => return None,
+            KeyCode::Named(Named::Escape) => {
+                return Some(self.extensions_press(os, "extensions.keep", None));
+            }
+            KeyCode::Named(Named::Tab) => ev.shift,
+            KeyCode::Named(Named::Left) => true,
+            KeyCode::Named(Named::Right) => false,
+            _ => return Some(Changed::Nothing),
+        };
+        let n = buttons.len();
+        let next = if back { (at + n - 1) % n } else { (at + 1) % n };
+        if let Some(b) = buttons.get(next) {
+            self.docs.documents().set_focus(os, *b);
+        }
+        Some(self.all_dirty())
     }
 }
 
@@ -939,6 +1019,18 @@ extensions_command!(
     "extensions.remove",
     "Remove",
     "Remove the extension from this machine.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.keep",
+    "Keep",
+    "Close the question and remove nothing.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.remove-yes",
+    "Remove",
+    "Remove the extension and the folder of its agent program.",
     KeyOnly
 );
 extensions_command!(

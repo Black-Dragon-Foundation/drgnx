@@ -590,6 +590,9 @@ impl App {
         if !listed && let Some(did) = self.review_key(b, os, ev) {
             return did;
         }
+        if !listed && let Some(did) = self.extensions_key(os, ev) {
+            return did;
+        }
         // the Agents panel, when it has the keys: its list, its question and its menu
         if !listed && let Some(did) = self.agents_key(b, os, ev) {
             return did;

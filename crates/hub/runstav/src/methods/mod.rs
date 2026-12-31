@@ -614,7 +614,7 @@ params! {
     ExtensionsAdd(shelf::ShelfAdd),
     ExtensionsPage(shelf::ShelfId),
     ExtensionsBack(shelf::ShelfId),
-    ExtensionsRemove(shelf::ShelfId),
+    ExtensionsRemove(shelf::ShelfRemove),
     ExtensionsStop(Empty),
     ColoursOpen(colours::ColoursOpen),
     ColoursRows(colours::ColoursRows),
