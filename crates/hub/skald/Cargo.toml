@@ -49,7 +49,7 @@ villa.workspace = true
 [dev-dependencies]
 proptest.workspace = true
 tempfile.workspace = true
-skald = { path = ".", features = ["test-support"] }  # the tests' launcher and checker program
+skald = { path = ".", features = ["test-support", "test-grammars"] }  # the tests' launcher and checker program
 
 
 # every tests/*.rs not named below, as modules of one binary: `cargo test -p skald --test it <file>::`

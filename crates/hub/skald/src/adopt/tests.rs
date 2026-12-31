@@ -122,13 +122,82 @@ fn an_update_keeps_what_the_user_changed_and_removed() {
 }
 
 #[test]
-fn a_fresh_install_takes_nothing() {
+fn a_fresh_install_takes_the_languages_of_the_download() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (from, config, data) = places(root.path());
         release(b, &from);
+        assert_eq!(compare(b, &data, &config, &from).unwrap().len(), HAD.len());
+        let record = store::read(b, &config).unwrap();
+        assert_eq!(record.extensions.len(), HAD.len());
+        assert!(record.extensions.iter().all(|e| e.parsers.is_empty()));
+        // a removal stays at the next start
+        let mut record = record;
+        record.remove("lua");
+        store::write(b, &config, &record).unwrap();
         assert!(compare(b, &data, &config, &from).unwrap().is_empty());
-        assert!(store::read(b, &config).unwrap().extensions.is_empty());
+        assert!(store::read(b, &config).unwrap().get("lua").is_none());
+    })
+    .unwrap();
+}
+
+/// What a release build reads its languages from: the download's texts before the first comparison, then the record.
+#[test]
+fn the_languages_come_from_the_download_then_from_the_record() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let read = || crate::builtin::read_set(b, &data, &config, Some(&from)).manifests;
+        let names = |m: Vec<crate::manifest::Manifest>| -> Vec<String> {
+            m.into_iter().map(|m| m.pack).collect()
+        };
+        assert_eq!(names(read()), HAD);
+        old_lock(b, &config, "removed_packs = [\"lua\"]\n");
+        assert_eq!(read().len(), HAD.len() - 1);
+        compare(b, &data, &config, &from).unwrap();
+        let mut record = store::read(b, &config).unwrap();
+        record.remove("go");
+        store::write(b, &config, &record).unwrap();
+        let now = names(read());
+        assert_eq!(now.len(), HAD.len() - 2);
+        assert!(!now.iter().any(|n| n == "lua" || n == "go"));
+        assert!(
+            crate::builtin::read_set(b, &data, &config, None)
+                .manifests
+                .is_empty()
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_newer_text_reaches_only_a_language_the_user_did_not_change() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        compare(b, &data, &config, &from).unwrap();
+        let first = store::read(b, &config).unwrap();
+        let query = |dir: &Path| dir.join("queries").join("highlights.scm");
+        let own = query(&store::folder(&data, "go", &first.get("go").unwrap().hash));
+        eitri::fs::write(b, &own, "; the user's").unwrap();
+        for id in ["go", "rust"] {
+            let at = query(&from.join(TEXTS).join(id));
+            eitri::fs::write(b, &at, "; newer").unwrap();
+        }
+        let changed = compare(b, &data, &config, &from).unwrap();
+        assert_eq!(changed, BTreeSet::from(["rust".to_owned()]));
+        let now = store::read(b, &config).unwrap();
+        assert_eq!(now.get("go"), first.get("go"));
+        assert_eq!(eitri::fs::read_to_string(b, &own).unwrap(), "; the user's");
+        let rust = now.get("rust").unwrap();
+        let text = query(&store::folder(&data, "rust", &rust.hash));
+        assert_eq!(eitri::fs::read_to_string(b, text).unwrap(), "; newer");
+        assert_eq!(
+            rust.previous.as_ref().map(|p| &p.hash),
+            first.get("rust").map(|e| &e.hash)
+        );
     })
     .unwrap();
 }

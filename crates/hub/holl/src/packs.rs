@@ -156,7 +156,11 @@ impl Packs {
                 store: straumr::Volatile::new(bus, STORE, instance),
                 env: OnceLock::new(),
                 turn: tokio::sync::Semaphore::new(1),
-                shelf: crate::shelf::Shelf::new(skald::signature::RELEASE_KEYS, release(), told),
+                shelf: crate::shelf::Shelf::new(
+                    skald::signature::RELEASE_KEYS,
+                    skald::builtin::release_folder(),
+                    told,
+                ),
             }
         })
     }
@@ -604,13 +608,6 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
         }
         p => return Err(Box::new(p)),
     })
-}
-
-/// `share/extensions` of the version folder that this program runs from (`bin/drgnx` is in it); a build that is no
-/// release has no such folder.
-fn release() -> Option<PathBuf> {
-    let program = std::env::current_exe().ok()?;
-    Some(program.parent()?.parent()?.join("share").join("extensions"))
 }
 
 /// DO on the extensions' owner, on a blocking thread.

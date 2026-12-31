@@ -52,6 +52,13 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     annall::log_panics();
     // the hub of this editor's profile: `--profile` is no variable of the process, so the environment is told it
     let env = stig::Env::process().with_profile(stig::profile());
+    // the languages of this install, before any view asks for one (a release has none in the binary)
+    skald::builtin::open(
+        b,
+        &runstav::paths::data_dir(&env),
+        &runstav::paths::config_dir(&env),
+        skald::builtin::release_folder().as_deref(),
+    );
     // one editor runs for each profile: a second start gives its path to it, and ends here
     let mut first = match crate::single::start(b, &env, &args)? {
         crate::single::Start::First(first) => first,
