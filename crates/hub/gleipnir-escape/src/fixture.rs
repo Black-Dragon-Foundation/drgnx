@@ -832,6 +832,7 @@ fn event_text(e: &ProxyEvent) -> String {
             asked, addr, class, ..
         } => format!("Private {asked} {addr} {class:?}"),
         ProxyEvent::Reached { host, .. } => format!("Reached {host}"),
+        ProxyEvent::Failed { host, why, .. } => format!("Failed {why:?} {host}"),
     }
 }
 

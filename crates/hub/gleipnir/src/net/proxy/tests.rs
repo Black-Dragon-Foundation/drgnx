@@ -8,6 +8,7 @@ use tokio::net::UnixStream;
 use tokio::sync::oneshot;
 
 mod chain;
+mod retry;
 mod socket;
 mod suffix;
 
@@ -24,6 +25,8 @@ fn t(s: &str) -> Target {
 struct Table {
     map: HashMap<String, Vec<Vec<SocketAddr>>>,
     calls: AtomicUsize,
+    /// The first calls, this many, are an error.
+    fails: AtomicUsize,
 }
 
 impl Resolver for Table {
@@ -34,6 +37,9 @@ impl Resolver for Table {
     ) -> Pin<Box<dyn Future<Output = io::Result<Vec<SocketAddr>>> + Send>> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         let r = match self.map.get(host) {
+            Some(_) if n < self.fails.load(Ordering::SeqCst) => {
+                Err(io::Error::other("the resolver is away"))
+            }
             Some(answers) => Ok(answers[n.min(answers.len() - 1)].clone()),
             None => Err(io::Error::new(io::ErrorKind::NotFound, "no such name")),
         };
@@ -74,6 +80,7 @@ fn rig_with(
             .map(|(n, a)| ((*n).to_owned(), a.clone()))
             .collect(),
         calls: AtomicUsize::new(0),
+        fails: AtomicUsize::new(0),
     });
     let attempts = Arc::new(Mutex::new(Vec::new()));
     let seen = attempts.clone();
