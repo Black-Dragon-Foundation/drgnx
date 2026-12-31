@@ -301,6 +301,14 @@ pub fn profile(spec: &ValidSpec, mac: &MacContext) -> Result<String, Refusal> {
             Mode::Ro => deny_any_case("file-write*", "subpath", &[p])?,
         });
     }
+    if let Some(p) = &s.private {
+        let root = text(&p.root)?;
+        push(private_rule("deny", root, &p.names)?);
+        push(private_rule("allow", root, &p.except)?);
+        push(private_rule("deny", root, &p.listed)?);
+        // any folder below the root may hold a private file, and a clone is judged by the folder it names alone
+        push(deny_any_case("file-clone", "subpath", &[root])?);
+    }
     push(deny_any_case("file-read* file-write*", "subpath", &hide)?);
     push(deny_any_case("file-write-unlink", "literal", &moves)?);
     push(deny_any_case("file-clone", "literal", &clones)?);
@@ -567,6 +575,64 @@ fn unicode_forms(path: &str) -> Vec<String> {
         }
     }
     all
+}
+
+/// The regex of the pattern GLOB ([`crate::spec::Private`]) below ROOT, in every case of the letters.
+fn glob_regex(root: &str, glob: &str) -> String {
+    let literal = |re: &mut String, text: &mut String| {
+        if !text.is_empty() {
+            let any_case = case_regex(text, false);
+            let body = any_case.strip_prefix('^').unwrap_or(&any_case);
+            re.push_str(body.strip_suffix('$').unwrap_or(body));
+            text.clear();
+        }
+    };
+    let (mut re, mut text) = (String::from("^"), format!("{root}/"));
+    let mut rest = glob;
+    while let Some(c) = rest.chars().next() {
+        let (piece, taken) = if rest.starts_with("**/") {
+            ("(.*/)?", 3)
+        } else if rest == "**" {
+            (".*", 2)
+        } else if c == '*' {
+            ("[^/]*", 1)
+        } else if c == '?' {
+            ("[^/]", 1)
+        } else {
+            text.push(c);
+            rest = &rest[c.len_utf8()..];
+            continue;
+        };
+        literal(&mut re, &mut text);
+        re.push_str(piece);
+        rest = &rest[taken..];
+    }
+    literal(&mut re, &mut text);
+    re.push('$');
+    re
+}
+
+/// ACTION on reading each file that one of GLOBS means below ROOT.
+fn private_rule(action: &str, root: &str, globs: &[String]) -> Result<Option<String>, Refusal> {
+    if globs.is_empty() {
+        return Ok(None);
+    }
+    let mut r = format!("({action} file-read*");
+    for glob in globs {
+        for form in unicode_forms(root) {
+            let re = quote(&glob_regex(&form, glob)).map_err(|_| {
+                malformed(
+                    format!(
+                        "sbpl: {glob} below {root} is too long to be kept private: its any-case form is longer than a Seatbelt string may be ({MAX_LITERAL} bytes)"
+                    ),
+                    Some(Path::new(glob)),
+                )
+            })?;
+            r.push_str(&format!("\n  (regex {re})"));
+        }
+    }
+    r.push(')');
+    Ok(Some(r))
 }
 
 /// A deny of `ops` on each path as `filter` and again as [`case_regex`], so it holds for every case of the path.
@@ -910,6 +976,7 @@ mod tests {
             layers: Layers::for_target(Target::Macos),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         }
@@ -1014,10 +1081,14 @@ mod tests {
         hits[0]
     }
 
-    /// One piece of a [`re_match`] regex: a character out of a set, or a group of alternatives.
+    /// One piece of a [`re_match`] regex: a character out of a set (or, negated, not out of it), a group of alternatives,
+    /// or a piece any number of times or at most once.
     enum Re {
         One(Vec<char>),
+        Not(Vec<char>),
         Alt(Vec<Vec<Re>>),
+        Star(Box<Re>),
+        Maybe(Box<Re>),
     }
 
     /// The alternatives of `cs` from `at` to the `)` that closes `depth` (or the end, at depth 0).
@@ -1038,7 +1109,21 @@ mod tests {
                             .expect("a closed class");
                     let set = cs[*at..end].to_vec();
                     *at = end + 1;
-                    Re::One(set)
+                    match set.split_first() {
+                        Some(('^', rest)) => Re::Not(rest.to_vec()),
+                        _ => Re::One(set),
+                    }
+                }
+                '.' => Re::Not(Vec::new()),
+                '*' | '?' => {
+                    let last = alts.last_mut().unwrap();
+                    let before = Box::new(last.pop().expect("a piece to repeat"));
+                    last.push(if c == '*' {
+                        Re::Star(before)
+                    } else {
+                        Re::Maybe(before)
+                    });
+                    continue;
                 }
                 '(' => Re::Alt(re_parse(cs, at, depth + 1, re)),
                 ')' if depth > 0 => return alts,
@@ -1046,7 +1131,7 @@ mod tests {
                     alts.push(Vec::new());
                     continue;
                 }
-                '.' | '^' | '$' | '*' | '+' | '?' | ')' | ']' | '{' | '}' | '|' => {
+                '^' | '$' | '+' | ')' | ']' | '{' | '}' | '|' => {
                     panic!("unescaped {c} in {re}")
                 }
                 c => Re::One(vec![c]),
@@ -1069,7 +1154,29 @@ mod tests {
                             next.push(p + 1);
                         }
                     }
+                    Re::Not(set) => {
+                        if s.get(p).is_some_and(|c| !set.contains(c)) {
+                            next.push(p + 1);
+                        }
+                    }
                     Re::Alt(alts) => alts.iter().for_each(|a| next.extend(re_ends(a, s, p))),
+                    Re::Maybe(one) => {
+                        next.push(p);
+                        next.extend(re_ends(std::slice::from_ref(&**one), s, p));
+                    }
+                    Re::Star(one) => {
+                        let mut seen = vec![p];
+                        let mut from = 0;
+                        while from < seen.len() {
+                            for end in re_ends(std::slice::from_ref(&**one), s, seen[from]) {
+                                if !seen.contains(&end) {
+                                    seen.push(end);
+                                }
+                            }
+                            from += 1;
+                        }
+                        next.extend(seen);
+                    }
                 }
             }
             next.sort_unstable();
@@ -1886,6 +1993,103 @@ mod tests {
         let refused = try_prof(s, &mac()).unwrap_err();
         assert!(refused.message.contains(&long), "{}", refused.message);
         assert_eq!(refused.path.as_deref(), Some(Path::new(&long)));
+    }
+
+    fn private(names: Vec<String>, except: Vec<String>, listed: &[&str]) -> Spec {
+        let mut s = spec(Net::Shared);
+        s.private = Some(crate::spec::Private {
+            root: "/w/task".into(),
+            names,
+            except,
+            listed: listed.iter().map(|l| l.to_string()).collect(),
+        });
+        s
+    }
+
+    /// Whether the profile P lets PATH be read, as its private rules say in their order.
+    fn read_by(p: &str, path: &str) -> bool {
+        let forms = own(p);
+        let mut open = true;
+        for r in rules(&forms) {
+            let hit = args(&r, "regex").iter().any(|re| re_match(re, path));
+            if args(&r, "subpath").is_empty() && args(&r, "literal").is_empty() && hit {
+                open = r.action == "allow";
+            }
+        }
+        open
+    }
+
+    #[test]
+    fn each_name_of_the_table_is_denied_by_the_profile() {
+        let (names, except) = stig::secret::path_patterns();
+        let p = prof(private(names, except, &[]));
+        let secrets = stig::secret::NAMES.iter().chain(stig::secret::PLACES);
+        let more = [
+            "a.pem",
+            "x/y/deploy.key",
+            ".env.local",
+            "prod.env",
+            "id_rsa",
+            ".ssh/config",
+            "_netrc",
+        ];
+        for name in secrets.copied().chain(more) {
+            for at in [name.to_owned(), format!(".tool/{name}")] {
+                assert!(stig::secret::named(&at), "{at}");
+                let path = format!("/w/task/{at}");
+                assert!(!read_by(&p, &path), "{path} is read");
+                assert!(
+                    !read_by(&p, &path.to_uppercase().replace("/W/TASK", "/w/task")),
+                    "{path} in capitals"
+                );
+            }
+        }
+        for at in [
+            "main.rs",
+            ".env.example",
+            "id_rsa.pub",
+            "locales/en/auth.json",
+            "netrc.py",
+        ] {
+            assert!(!stig::secret::named(at), "{at}");
+            assert!(read_by(&p, &format!("/w/task/{at}")), "{at} is not read");
+        }
+    }
+
+    #[test]
+    fn a_glob_entry_becomes_its_pattern() {
+        let p = prof(private(vec![], vec![], &["notes/*.txt", "keep/**"]));
+        for denied in ["notes/a.txt", "NOTES/A.TXT", "keep/a", "keep/a/b"] {
+            assert!(!read_by(&p, &format!("/w/task/{denied}")), "{denied}");
+        }
+        for open in ["notes/sub/a.txt", "notes/a.md", "keeper"] {
+            assert!(read_by(&p, &format!("/w/task/{open}")), "{open}");
+        }
+    }
+
+    #[test]
+    fn a_name_with_pattern_letters_is_quoted() {
+        let p = prof(private(vec![], vec![], &["a+(b).[c]"]));
+        assert!(!read_by(&p, "/w/task/a+(b).[c]"));
+        assert!(read_by(&p, "/w/task/aab.c"));
+    }
+
+    #[test]
+    fn a_project_with_patterns_denies_every_clone_in_it() {
+        let p = prof(private(vec![], vec![], &[]));
+        let forms = own(&p);
+        let rs = rules(&forms);
+        let clones = rs
+            .iter()
+            .any(|r| is(r, "deny", &["file-clone"]) && args(r, "subpath").contains(&"/w/task"));
+        assert!(clones, "{p}");
+    }
+
+    #[test]
+    fn a_list_entry_that_does_not_fit_is_named() {
+        let long = format!("{}/end", "x".repeat(300));
+        let refused = try_prof(private(vec![], vec![], &[&long]), &mac()).unwrap_err();
+        assert!(refused.message.contains(&long), "{}", refused.message);
     }
 
     #[test]

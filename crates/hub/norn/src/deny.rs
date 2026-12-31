@@ -905,6 +905,42 @@ impl DenyList {
         }
     }
 
+    /// What this list keeps out below ROOT, canonical, as patterns relative to it (`**/` any folders, a last `**` all
+    /// below, `*` and `?` within one name), for a sandbox that judges paths by patterns. An entry that holds ROOT gives
+    /// `**`; an opt-in takes nothing out.
+    pub fn patterns(&self, root: &Path) -> Vec<String> {
+        let folder = |at: &Path, last: Option<&str>| -> Vec<String> {
+            if root.starts_with(at) && last.is_none() {
+                return vec!["**".to_owned()];
+            }
+            let Ok(below) = at.strip_prefix(root) else {
+                return Vec::new();
+            };
+            let below = below.join(last.unwrap_or_default());
+            let below = below.to_string_lossy();
+            let below = below.trim_end_matches('/');
+            vec![below.to_owned(), format!("{below}/**")]
+        };
+        let mut all: Vec<String> = Vec::new();
+        for entry in &self.user {
+            all.extend(match entry.kind {
+                EntryKind::File | EntryKind::Folder => folder(&entry.path, None),
+                EntryKind::Glob => {
+                    let name = entry.path.file_name().and_then(|n| n.to_str());
+                    folder(entry.zone(), name)
+                }
+            });
+        }
+        for at in self.sessions.iter().chain(std::iter::once(&self.org)) {
+            if !at.as_os_str().is_empty() {
+                all.extend(folder(at, None));
+            }
+        }
+        all.sort();
+        all.dedup();
+        all
+    }
+
     /// Why PATH is denied; none when it is not (allowed, the board, or opted in).
     pub fn refusal(&self, b: &saman::Blocking, path: &Path) -> Option<String> {
         match self.check(b, path) {

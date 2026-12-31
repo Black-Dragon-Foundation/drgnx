@@ -175,6 +175,7 @@ pub fn readable(b: &saman::Blocking, roots: Roots, ctx: &Context, target: Target
             layers: Layers::for_target(target),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };

@@ -1989,6 +1989,7 @@ pub fn session_spec(
         layers: Layers::for_target(target),
         extra_tcp_ports,
         rlimits: None,
+        private: None,
         trace,
         browser: spec_browser,
     };

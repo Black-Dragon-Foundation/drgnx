@@ -261,6 +261,7 @@ pub fn spec(job: &Job) -> Spec {
         layers: Layers::for_target(Target::Macos),
         extra_tcp_ports: vec![],
         rlimits: None,
+        private: None,
         trace: Default::default(),
         browser: None,
     }

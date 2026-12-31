@@ -277,6 +277,7 @@ fn spec_of(
         trace: gleipnir::Trace::Off,
         browser: None,
         rlimits: rlimits(),
+        private: None,
     }
 }
 

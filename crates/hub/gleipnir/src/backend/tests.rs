@@ -79,6 +79,7 @@ impl Fx {
             layers: Layers::for_target(target),
             extra_tcp_ports: vec![],
             rlimits: None,
+            private: None,
             trace: Default::default(),
             browser: None,
         };

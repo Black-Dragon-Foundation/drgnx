@@ -337,6 +337,7 @@ pub fn spec(b: &saman::Blocking, s: &Shape<'_>, target: Target) -> Spec {
         layers: Layers::for_target(target),
         extra_tcp_ports: vec![],
         rlimits: None,
+        private: None,
         trace: Trace::Off,
         browser: None,
     }
