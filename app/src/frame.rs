@@ -301,6 +301,7 @@ pub struct App {
     pub(crate) later: crate::held::Held,
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
+    pub(crate) completion: crate::complete::Completion,
     /// The cards of Find in file (`app::find`).
     pub(crate) finds: crate::find::Finds,
     /// The clipboard's pieces (`app::clipboard`).
@@ -627,6 +628,7 @@ impl App {
             field_paste: None,
             later: Default::default(),
             matches: Default::default(),
+            completion: Default::default(),
             finds: Default::default(),
             pieces,
             clip: Default::default(),
@@ -985,6 +987,12 @@ impl App {
                 Msg::Matched(number) => {
                     shown |= self.matches_came(*number) != Changed::Nothing;
                     self.mark_places(false);
+                }
+                Msg::ServerWords(number) => {
+                    shown |= self.server_rows_came(b, *number) != Changed::Nothing;
+                }
+                Msg::Words(number) => {
+                    shown |= self.words_came(b, *number) != Changed::Nothing;
                 }
                 Msg::Found(number) => {
                     shown |= self.find_came(*number) != Changed::Nothing;

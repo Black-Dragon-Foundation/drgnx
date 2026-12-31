@@ -510,6 +510,11 @@ keys = "C-c u"
 when = "fileText"
 
 [[bind]]
+command = "completion.open"
+keys = "C-M-i"
+when = "fileText"
+
+[[bind]]
 command = "cursor.single"
 keys = "C-g"
 when = "fileText"

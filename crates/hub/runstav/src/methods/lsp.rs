@@ -127,6 +127,28 @@ pub struct Item {
     pub label: String,
     pub detail: Option<String>,
     pub insert: String,
+    /// What kind of thing it is, in words.
+    #[serde(default)]
+    pub kind: Option<String>,
+    /// The text that the typed part is compared with, and the one that the rows are ordered by, when not the label.
+    #[serde(default)]
+    pub filter: Option<String>,
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// The server would mark this row.
+    #[serde(default)]
+    pub preselect: bool,
+    #[serde(default)]
+    pub deprecated: bool,
+    /// What `insert` takes the place of; none: the word before the cursor.
+    #[serde(default)]
+    pub range: Option<Span>,
+    /// What it changes besides (an import), all or none.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub edits: Vec<TextEdit>,
+    #[serde(default)]
+    pub doc: Option<String>,
     /// What `lsp/resolve` takes back.
     pub resolve: serde_json::Value,
 }
@@ -136,7 +158,12 @@ pub struct Item {
 pub struct Action {
     pub title: String,
     pub kind: Option<String>,
+    /// All the edits of the action, never a part of them.
+    #[schemars(length(max = 100_000))]
     pub edits: Vec<TextEdit>,
+    /// Why it has no edits: it is not to be applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused: Option<String>,
 }
 
 /// The answer of a question. It has the field of what was asked; a list ends at 256 entries, and then `cut` is true.
@@ -151,6 +178,9 @@ pub struct LspAnswer {
     pub not_seen: Vec<String>,
     #[serde(default)]
     pub cut: bool,
+    /// Of a completion: the client asks again when more is typed.
+    #[serde(default)]
+    pub incomplete: bool,
     #[serde(default)]
     pub places: Vec<Span>,
     #[serde(default)]
@@ -166,6 +196,7 @@ pub struct LspAnswer {
     #[serde(default)]
     pub problems: Vec<Problem>,
     #[serde(default)]
+    #[schemars(length(max = 100_000))]
     pub edits: Vec<TextEdit>,
     #[serde(default)]
     pub actions: Vec<Action>,

@@ -177,7 +177,11 @@ impl App {
                 docs.edit_lines(b, e, view, op)?;
             }
         }
-        Ok(self.edited(os, view))
+        let changed = self.edited(os, view);
+        if id == "edit.delete-backward" {
+            self.complete_erased(b, os, view);
+        }
+        Ok(changed)
     }
 
     /// `edit.toggle-comment` in view VIEW, with the signs of the file's language; a notice when it has none.
@@ -319,11 +323,19 @@ impl App {
             }
             TextEv::Preedit { .. } => Ok(()),
         };
+        let typed = done.is_ok();
         if let Err(e) = done {
             let path = self.file_of_view(view).unwrap_or_default();
             self.say_not_typed(&path, &e);
         }
-        self.edited(os, view)
+        let changed = self.edited(os, view);
+        match &text {
+            TextEv::Commit(t) if typed && !composed => self.complete_typed(b, os, view, t),
+            _ => {
+                self.complete_close(os);
+            }
+        }
+        changed
     }
 
     /// A text that the user typed in the file PATH did not go in, because of WHY: it is never lost without a word.

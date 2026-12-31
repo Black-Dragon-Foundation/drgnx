@@ -94,6 +94,9 @@ pub(super) const PREVIEW_CHIP: u64 = 0xf7;
 /// The hairline round what a search found, and the corner of its tint, logical px.
 const MATCH: u64 = 0xf6;
 const MATCH_RADIUS: f32 = 2.0;
+/// A text at the end of a line that is no part of the document, and the room before each.
+const GHOST: u64 = 0xf4;
+const GHOST_GAP: f32 = 16.0;
 /// The most places of the find card that one frame marks.
 const MARKS_MOST: usize = 2_000;
 /// The edges of the row of a preview that is in the round corner of its card.
@@ -1501,6 +1504,7 @@ impl Emit<'_> {
                 }
             }
         }
+        let ghosts = p.ghosts.by_line();
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
         let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>, bool)> = Vec::new();
         for (line, _) in &vis.lines {
@@ -1572,6 +1576,18 @@ impl Emit<'_> {
             }
             look_marks.dedup();
         }
+        // where the texts after the end of a line start: on the row that has that end
+        let ghost_rows: HashMap<u64, i32> = texts
+            .iter()
+            .filter(|_| !ghosts.is_empty())
+            .filter_map(|(line, ..)| {
+                let end = ghosts
+                    .get(&line.buffer_line)
+                    .and_then(|_| buf.line_chars(line.buffer_line))?;
+                let end = map.to_display(buf, end.end);
+                (end.row == line.row).then(|| (line.row, x_of(end.row, end.col)))
+            })
+            .collect();
         p.rows = columns;
         if let Some(looks) = &looks {
             let area = whole.intersect(&clip);
@@ -1642,6 +1658,24 @@ impl Emit<'_> {
                 if folds && at.intersect(&whole.intersect(&clip)) == at {
                     let id = piece_id(name, line.row, FOLD_CHEVRON, 0);
                     self.icon(id, "chevron-right", CHEVRON, at, Token::Muted);
+                }
+            }
+            if let (Some(of), Some(end)) =
+                (ghosts.get(&line.buffer_line), ghost_rows.get(&line.row))
+            {
+                let mut x = r.x.saturating_add(*end);
+                for (i, (words, token)) in (0..).zip(of) {
+                    x = x.saturating_add(Lp(GHOST_GAP).to_px(s).0);
+                    let w = self
+                        .cache
+                        .get(b, self.fonts, letters, words, None, s)
+                        .width();
+                    let at = Rect::new(Px(x), Px(row_r.y), Px(w), Px(lh));
+                    let id = piece_id(name, line.row, GHOST, i);
+                    let inside = r.intersect(&clip);
+                    self.row_text(b, id, (words.as_str(), face), at, inside, *token)?;
+                    drawn.ghosts.push((words.clone(), self_lp(at, eff)));
+                    x = x.saturating_add(w);
                 }
             }
             drawn

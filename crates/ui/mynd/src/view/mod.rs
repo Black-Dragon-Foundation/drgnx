@@ -14,11 +14,13 @@
 mod a11y;
 mod by_text;
 mod columns;
+mod complete;
 mod deco;
 mod edit;
 mod excerpts;
 mod fit;
 mod found;
+mod ghost;
 mod ime;
 mod lines;
 mod many;
@@ -43,10 +45,12 @@ pub use skuggsja::highlight::Wake;
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
+pub use complete::{Before, Besides, is_word};
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
 pub use found::{FindAt, FindScan, Found, PLACES_MOST};
+pub use ghost::Ghost;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
 pub(crate) use motion::class;
@@ -89,6 +93,8 @@ pub(crate) struct Pane {
     pub reveal: Option<usize>,
     /// How far above the view's top the row at its top starts: a scroll by pixels stands between two rows.
     pub under: Under,
+    /// Texts that show at the ends of lines and are no part of the document.
+    pub ghosts: ghost::Ghosts,
     /// What the last good draw stood on: what a text that is read again is found by.
     pub kept: Option<nav::Kept>,
     /// Where the view is to be, for what cannot be done yet. A scroll, a click or a jump of the user ends it.
@@ -205,6 +211,8 @@ pub(crate) struct Drawn {
     pub rows: Vec<(u64, String, LpRect)>,
     pub decos: Vec<(Deco, LpRect, Option<AnyObj>)>,
     pub tags: Vec<(String, LpRect)>,
+    /// The texts at the ends of lines that are no part of the document.
+    pub ghosts: Vec<(String, LpRect)>,
     pub caret: Option<LpRect>,
     pub carets: Vec<LpRect>,
     pub marks: Vec<LpRect>,
@@ -646,6 +654,7 @@ impl Documents {
                 rows: columns::Rows::default(),
                 reveal: None,
                 under: Under::default(),
+                ghosts: ghost::Ghosts::default(),
                 wheel_side: 0.0,
                 found: None,
                 kept: None,

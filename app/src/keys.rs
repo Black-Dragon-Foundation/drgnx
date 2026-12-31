@@ -178,6 +178,7 @@ impl App {
             seen: self.agents_seen(os),
             held,
             review: self.review_seen(os),
+            list: self.completion_seen(os),
         };
         self.keys_in.push((os, Input::Key(ev, press)));
     }
@@ -485,6 +486,10 @@ impl App {
         if let Some(did) = self.menu_key(b, os, ev) {
             return did;
         }
+        // the list of completions takes the keys that move in it and take from it
+        if let Some(did) = self.complete_key(b, os, ev) {
+            return did;
+        }
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
         let escape = plain && ev.key == KeyCode::Named(Named::Escape);
         // 1. the key after the first keys of a chord; Esc drops them
@@ -687,6 +692,10 @@ impl App {
             self.hush(os);
             return self.field_command(os, field, id);
         }
+        // any other command ends the list of completions; a letter erased filters it
+        if !id.starts_with("completion.") && id != "edit.delete-backward" && id != "menu.choose" {
+            self.complete_close(os);
+        }
         // a new command ends the pick that waited for a file
         self.end_pick();
         self.small_for(os, id);
@@ -771,6 +780,7 @@ impl App {
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
             i if i.starts_with("find.") => self.find_command(b, os, i),
+            i if i.starts_with("completion.") => self.completion_command(b, os, i),
             i if i.starts_with("fold.") => {
                 let shown = self.shown_view(os);
                 let (_, view) = shown.ok_or_else(|| villa::Error::invalid("No file is open."))?;

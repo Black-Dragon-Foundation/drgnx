@@ -483,6 +483,24 @@ default = true
 doc = "Scrolling glides: a notch of the wheel goes its way in a short time, and a touchpad runs on after the fingers lift. Off: a notch jumps and the text stops with the fingers. A change works at once."
 
 [[setting]]
+name = "completion.list"
+kind = "str"
+default = "typing"
+doc = "When the list of completions opens: `typing` while you type, `key` only at its key. A change works at once."
+
+[[setting]]
+name = "completion.enter"
+kind = "str"
+default = "chosen"
+doc = "When Enter takes the marked row of the list of completions: `chosen` only after you moved in the list, `always` at each time."
+
+[[setting]]
+name = "completion.prose"
+kind = "bool"
+default = false
+doc = "The list of completions opens while you type also in Markdown and plain text."
+
+[[setting]]
 name = "ui.scroll.glide-time"
 kind = "int"
 default = 150

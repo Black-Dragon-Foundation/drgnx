@@ -400,6 +400,11 @@ keys = "alt+f3"
 when = "fileText"
 
 [[bind]]
+command = "completion.open"
+keys = "ctrl+space"
+when = "fileText"
+
+[[bind]]
 command = "cursor.undo"
 keys = "ctrl+u"
 when = "fileText"

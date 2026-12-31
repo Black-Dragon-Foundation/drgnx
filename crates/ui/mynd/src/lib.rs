@@ -62,6 +62,7 @@ pub use store::{DiskLook, DocStore};
 pub use tafl::{List, Obj, Rd, model};
 pub use ui::{BlockRef, Field, ListBlock, Track, Ui};
 pub use under::Under;
+pub mod back;
 pub use value::Icon;
 pub use view::{
     Erase, FindAt, FindScan, Found, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked,
