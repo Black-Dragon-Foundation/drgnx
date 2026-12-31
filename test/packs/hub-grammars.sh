@@ -8,12 +8,24 @@
 # On macOS too (a CI job): RATATOSKR=path/to/drgnx names the hub binary to sync with, so a job does not rebuild it.
 # With a second word, SOURCES, the build needs no network: SOURCES/NAME/COMMIT holds each grammar's source at its pinned
 # commit (the pack's `grammar-sources` fetch makes it), and the pack job checks each tree's hash as it does a clone's.
-#   eval "$(bash test/packs/hub-grammars.sh CACHE SOURCES)"
+#   eval "$(bash test/packs/hub-grammars.sh CACHE SOURCES [MORE])"
+# MORE: a second folder of sources of the same layout, for a grammar that SOURCES has not (the artifact `extensions`).
+# It also builds the pack of each language of the release c78 whose parser pin moved since (etc/parsers-c78 against
+# packs/): the download carries those parsers (etc/extensions-carried.sh).
 set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
-cache=${1:?usage: hub-grammars.sh CACHE [SOURCES]}
+cache=${1:?usage: hub-grammars.sh CACHE [SOURCES [MORE]]}
 sources=${2:-}
+more=${3:-}
 packs="rust c cpp shell python javascript typescript tsx go java csharp elisp dart luau toml yaml json markdown dockerfile"
+while read -r name old; do
+  [[ -n $name && $name != \#* ]] || continue
+  [ -z "$(grep -lxF "commit = \"$old\"" "$here"/packs/*/pack.toml)" ] || continue
+  for toml in $(grep -lxF "name = \"$name\"" "$here"/packs/*/pack.toml || true); do
+    pack=${toml%/pack.toml}
+    [[ " $packs " == *" ${pack##*/} "* ]] || packs="$packs ${pack##*/}"
+  done
+done <"$here/etc/parsers-c78"
 # fixtures5: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
@@ -134,7 +146,22 @@ fixtures() {
 if [ ! -f "$dir/drgnx.lock.toml" ]; then
   mkdir -p "$cache"
   tmp="$(mktemp -d "$cache/.build.XXXXXX")"
-  trap 'rm -rf -- "$tmp"' EXIT
+  trap 'rm -rf -- "$tmp" "$tmp.sources"' EXIT
+  if [ -n "$sources" ] && [ -n "$more" ]; then
+    # one folder for the pack job, which checks the tree hash of each source that it takes from it
+    mkdir "$tmp.sources"
+    cp -R "$sources/." "$tmp.sources"
+    chmod -R u+w "$tmp.sources"
+    for from_more in "$more"/*/*/; do
+      one=${from_more%/}
+      one=${one#"$more"/}
+      [ -e "$tmp.sources/$one" ] && continue
+      mkdir -p "$tmp.sources/${one%/*}"
+      cp -R "$more/$one" "$tmp.sources/$one"
+      chmod -R u+w "$tmp.sources/$one"
+    done
+    sources=$tmp.sources
+  fi
   # RATATOSKR: a hub binary already built (a job that built it with its own features keeps that build), else cargo's
   from=()
   [ -z "$sources" ] || from=(--sources "$sources")

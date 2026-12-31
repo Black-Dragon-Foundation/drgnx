@@ -132,13 +132,14 @@ steps = [["bash", "test/packs/extensions-fetch.sh", "{out}", "etc/extensions.pin
 name = "hub-grammars"
 kind = "command"
 toolchain = "ci-rust"
-inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.toml"]
+inputs = ["test/packs/hub-grammars.sh", "packs/*/pack.toml", "etc/parsers-c78"]
 uses = [
   { artifact = "grammar-sources", use = "ro" },
+  { artifact = "extensions", use = "ro" },
   { artifact = "deps-cargo", use = "cow" },
   { artifact = "ghostty-vt-tarballs", use = "ro" },
 ]
-steps = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml" && CARGO_HOME="$0" CARGO_NET_OFFLINE=true exec bash test/packs/hub-grammars.sh "$1" "$2"', "{art:deps-cargo}", "{build}", "{art:grammar-sources}"]]
+steps = [["sh", "-c", 'sed "s|^directory = .*|directory = \"$0/vendor\"|" "$0/vendor-config.toml" > "$0/config.toml" && CARGO_HOME="$0" CARGO_NET_OFFLINE=true exec bash test/packs/hub-grammars.sh "$1" "$2" "$3"', "{art:deps-cargo}", "{build}", "{art:grammar-sources}", "{art:extensions}/grammars"]]
 keep = { from = ".", paths = ["**"] }
 class = "io-heavy"
 # the script's last step loads each grammar in the parse worker's sandbox, which a runner's container allows only with its
@@ -546,8 +547,10 @@ caches = ["sccache"]
 # the release folder is reused: a new commit compiles what changed and nothing else, because the commit and the build id are
 # written into the binary after the build (`drgnx version --stamp`, in the script), not compiled in
 outputs-share = "release"
-uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
-env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+# the download carries the parsers that hub-grammars built and loaded; the script copies those whose sha256 the signed
+# list names (etc/extensions-carried.sh)
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }, { artifact = "hub-grammars", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}", PARSERS_DIR = "{art:hub-grammars}" }
 
 # A timing run takes the machine's island when it has one: `cargo xtask measure` refuses to run on any other cores.
 [[stage]]

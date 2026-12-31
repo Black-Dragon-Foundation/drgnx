@@ -137,6 +137,8 @@ if [ -n "$install" ]; then
   if [ -f "$list/list.toml" ]; then
     cp "$list/list.toml" "$list/list.toml.sig" "$install/share/extensions/"
   fi
+  # the parser of each language of c78 whose pin moved, from the artifact hub-grammars (PARSERS_DIR)
+  bash etc/extensions-carried.sh "$install/share/extensions/parsers" "$list"
   if [ -n "$editor" ]; then
     cp "$target/release/drgnx-editor" "$install/bin/drgnx-editor"
     chmod 755 "$install/bin/drgnx-editor"

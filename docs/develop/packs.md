@@ -411,8 +411,10 @@ At each start the hub compares the texts of the download and the lock of an olde
 - each language that the record does not have and that was not removed goes in, on a fresh install too;
 - each parser that the lock names at the commit of its text, and whose library has the hash of the row, goes in;
 - for a language of the lock whose parser pin moved, the parser of `share/extensions/parsers/NAME/COMMIT/` goes in
-  when the download has one (`etc/parsers-c78` has the pins of the release before; no release build fills the folder
-  yet);
+  when the download has one. `etc/parsers-c78` has the pins of the release before. The stage `install-bundle` fills
+  the folder (`etc/extensions-carried.sh`): the parsers that the artifact `hub-grammars` built and loaded, each with
+  the sha256 of its ready row in the signed list. The list needs a ready parser for the platform of the release, or
+  the release build stops (only `linux-x64` has rows now); a hand build names the language and goes on;
 
 A row of `extensions/shelf` says `parser_missing` for an installed extension with a grammar that has no parser on this
 computer, `extensions/missing` offers it again, and `extensions/install` brings the parser.
