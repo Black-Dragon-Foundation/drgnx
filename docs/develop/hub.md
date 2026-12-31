@@ -4025,6 +4025,10 @@ One folder's entries as plain values, for the Explorer's models in the editor (`
 the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
 row: the editor owns the open folders, the order it shows and its compact folders.
 
+**A listing runs off the connection's line**, so a folder on a slow or dead disk holds no other call of the editor. The
+listings of one folder by one connection answer in the order of their calls; those of different folders answer as they
+are ready, each with the id of its call.
+
 - `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total, head?}`. `entries` is the window
   from `offset` (default 0), at most `limit` (1 to 20000, default 5000); each is `{name, folder, git?}`. `total` is how
   many entries the folder has, so a window knows what is past it. A folder that cannot be read is `invalid-params` at

@@ -6,10 +6,9 @@
 mod marks;
 mod names;
 mod repos;
+mod turns;
 mod watch;
 
-use crate::dispatch::Caller;
-use crate::front::Front;
 use marks::mark;
 #[cfg(test)]
 pub(crate) use marks::read as read_status;
@@ -65,17 +64,32 @@ fn read_window(
     })
 }
 
+/// `explorer/list` off the connection's line, so that a slow folder holds no other call: ANSWER gets what [`list`]
+/// says. The listings of one folder by one connection run in the order of their calls, so a watch ends after it began.
+pub(crate) fn list_off(
+    dirs: Dirs,
+    conn: u64,
+    p: ListParams,
+    answer: impl FnOnce(Result<ListAnswer, Error>) + Send + 'static,
+) {
+    let turn = dirs.turns.take(conn, p.dir.as_str());
+    crate::clock::spawn("explorer:list", async move {
+        let turn = turn.wait().await;
+        answer(list(dirs, conn, p).await);
+        drop(turn);
+    });
+}
+
 /// `explorer/list`: DIR's window of entries, marked from the status of the innermost repository that holds DIR when the
 /// call names `repo`, and DIR watched for this connection (or no longer) as `watch` says. The watch is set before the
 /// folder is read, so a change made once the answer is read is never missed.
-pub(crate) async fn list(f: &Front, c: &Caller, p: ListParams) -> Result<ListAnswer, Error> {
+async fn list(dirs: Dirs, conn: u64, p: ListParams) -> Result<ListAnswer, Error> {
     let dir = PathBuf::from(runstav::path_text::decode(p.dir.as_str()));
     let exclude = p.exclude.map_or_else(Exclude::default, Exclude::new);
     let offset = p.offset.unwrap_or(0) as usize;
     let limit = p.limit.unwrap_or(LIMIT_DEFAULT) as usize;
     let marks = p.repo.is_some();
-    let (conn, watch) = (c.conn_id, p.watch);
-    let dirs = f.explorer.clone();
+    let watch = p.watch;
     crate::clock::blocking(move |b| {
         let ask = Listing {
             conn,

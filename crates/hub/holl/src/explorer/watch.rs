@@ -62,6 +62,8 @@ struct Conn {
 /// The folders each connection watches.
 #[derive(Clone)]
 pub struct Dirs {
+    /// The order of the listings of one folder.
+    pub(super) turns: super::turns::Turns,
     conns: Arc<Mutex<BTreeMap<u64, Conn>>>,
     /// What a watch does when a folder changed.
     tell: Tell,
@@ -84,6 +86,7 @@ impl Dirs {
     /// Watches that do TELL when a folder changed.
     pub fn telling(tell: Tell) -> Dirs {
         Dirs {
+            turns: super::turns::Turns::default(),
             conns: Arc::default(),
             repos: Repos::new(tell.clone()),
             tell,
@@ -94,6 +97,7 @@ impl Dirs {
     #[cfg(test)]
     pub(super) fn over(tell: Tell, repos: Arc<Repos>) -> Dirs {
         Dirs {
+            turns: super::turns::Turns::default(),
             conns: Arc::default(),
             tell,
             repos,
