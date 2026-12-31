@@ -26,10 +26,10 @@ while read -r name old; do
     [[ " $packs " == *" ${pack##*/} "* ]] || packs="$packs ${pack##*/}"
   done
 done <"$here/etc/parsers-c78"
-# fixtures6: the fixture grammars below are part of the folder, so a change to them is a new key
+# fixtures7: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
-key=$({ echo fixtures6; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
+key=$({ echo fixtures7; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
 dir="$cache/$key"
 
 # Two broken grammars for the parse worker's tests (language packs Task 6b): the JSON grammar at its pinned commit with its
@@ -178,6 +178,28 @@ __attribute__((constructor)) static void tries(void) {
 EOF
 }
 
+# What the `greedy` grammar does when it parses: takes 160 MiB of memory in parts of 4 MiB, and ends with a trap if a
+# part is refused. A test starts a colour worker with a data limit under that, where it must end, and one with the
+# product's limit, where it must answer: only the data limit is between the two. That limit (`RLIMIT_DATA`) holds the
+# heap and each private writable anonymous mapping. It does not count shared memory or the mappings of files: the
+# address space of 1 GiB of each parse worker limits these.
+greedy_c() {
+  cat <<'EOF'
+#include <stdlib.h>
+
+void greedy(void) {
+  static void *volatile part[40];
+  static int done;
+  if (done) return;
+  done = 1;
+  for (int i = 0; i < 40; i++) {
+    part[i] = malloc(4 << 20);
+    if (!part[i]) __builtin_trap();
+  }
+}
+EOF
+}
+
 # the linker's flag for a shared library (the pack job's own: a dylib on macOS)
 shared=-shared
 [ "$(uname -s)" = Darwin ] && shared=-dynamiclib
@@ -193,17 +215,19 @@ fixtures() {
   else
     git init -q "$out/src" && git -C "$out/src" fetch -q --depth 1 "$repo" "$commit" && git -C "$out/src" checkout -q FETCH_HEAD
   fi
-  for kind in loopy crashy probe burn; do
+  for kind in loopy crashy probe burn greedy; do
     case $kind in
       loopy) body='{ volatile int spin = 1; while (spin) {} }' ;;
       crashy) body='*(volatile int *)0 = 1;' ;;
       probe) body='' ;;
       burn) body='' ;;
+      greedy) body='{ extern void greedy(void); greedy(); }' ;;
     esac
     sed "s|^  START_LEXER();\$|  START_LEXER(); $body|" "$out/src/src/parser.c" > "$out/$kind.c"
     [ $kind = probe ] || grep -q "START_LEXER(); " "$out/$kind.c"
     if [ $kind = probe ]; then probe_c >> "$out/$kind.c"; fi
     if [ $kind = burn ]; then burn_c >> "$out/$kind.c"; fi
+    if [ $kind = greedy ]; then greedy_c >> "$out/$kind.c"; fi
     cc "$shared" -fPIC -O1 -D_GNU_SOURCE -I"$out/src/src" -Dtree_sitter_json=tree_sitter_$kind -o "$out/lib$kind.so" "$out/$kind.c" -ldl
   done
   rm -rf "$out/src" "$out/loopy.c" "$out/crashy.c"
