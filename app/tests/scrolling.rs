@@ -138,7 +138,7 @@ fn a_notch_glides_to_its_place_and_then_no_picture_is_made() {
 }
 
 #[test]
-fn a_lift_runs_out_with_the_speed_of_the_fingers_and_a_key_stops_it() {
+fn a_lift_runs_out_with_the_speed_of_the_fingers_and_a_click_stops_it() {
     on_a_still_clock(|b, app, clock| {
         for _ in 0..3 {
             fingers(app, 4.0);
@@ -158,11 +158,10 @@ fn a_lift_runs_out_with_the_speed_of_the_fingers_and_a_key_stops_it() {
         lift(app);
         frame(app, b);
         after(app, b, clock, Duration::from_millis(50));
-        common::key(app, b, 1, lykill::KeyEvent::ch('x'));
-        frame(app, b);
+        line_at(app, b, 100.0);
         let stopped = top(app);
         after(app, b, clock, Duration::from_secs(3));
-        assert_eq!(top(app), stopped, "a key stops the run-out");
+        assert_eq!(top(app), stopped, "a click stops the run-out");
     });
 }
 
