@@ -13,6 +13,7 @@
 use gleipnir::{Sandbox, Tier};
 use holl::parse_worker::Sandboxed;
 use hrafn::Lang;
+use hrafn::chunk::worker::colours::{Colours, Edit, Row};
 use hrafn::chunk::worker::{Init, Launch, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
 use runstav::paths::Env;
@@ -439,6 +440,333 @@ fn the_reduced_tier_starts_nothing_and_says_why() {
             worker.chunk(b, "a.cs", false, "class A {}", BUDGET),
             Err(WorkerError::Dead(_))
         ));
+    })
+    .unwrap();
+}
+
+/// The rows as the editor paints them: the one painter over TREE, a row at a time.
+fn painted(layer: &skald::paint::Layer, tree: &tree_sitter::Tree, text: &str) -> Vec<Row> {
+    let heavy = skald::paint::heavy(tree);
+    let mut start = 0;
+    text.split('\n')
+        .enumerate()
+        .map(|(row, line)| {
+            let bytes = start..start + line.len();
+            start = bytes.end + 1;
+            let mut spans = Vec::new();
+            let chars = |byte: usize| line[..byte - bytes.start].chars().count() as u32;
+            let met = heavy
+                .iter()
+                .any(|p| p.start < bytes.end && bytes.start < p.end);
+            if !met {
+                let whole = layer.paint(
+                    tree.root_node(),
+                    &bytes,
+                    |part| &text.as_bytes()[part],
+                    (
+                        &std::cell::Cell::new(0),
+                        skald::paint::row_work(line.chars().count()),
+                    ),
+                    |span, colour| {
+                        let (s, e) = (chars(span.start), chars(span.end));
+                        if s < e {
+                            spans.push((s, e - s, colour as u8));
+                        }
+                    },
+                );
+                if !whole {
+                    spans.clear();
+                }
+            }
+            Row {
+                row: row as u32,
+                spans,
+            }
+        })
+        .collect()
+}
+
+const RUST_TEXT: &str = "//! Caf\u{e9} \u{1f600}\nuse std::fmt;\n\n/// A thing.\nstruct Thing<'a> {\n    name: &'a str,\n    size: usize,\n}\n\nimpl fmt::Display for Thing<'_> {\n    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {\n        write!(f, \"{} \u{fc} {}\", self.name, 42)\n    }\n}\n";
+
+fn query_text(b: &saman::Blocking, pack: &str) -> String {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs");
+    eitri::fs::read_to_string(b, dir.join(pack).join("queries/highlights.scm")).unwrap()
+}
+
+// Fault: the worker paints another way than the editor (its limits, its columns, its order), or keeps a tree that an
+// edit did not reach.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn the_rows_of_the_worker_equal_the_editors() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "rust", "rust", "rust");
+        let query = query_text(b, "rust");
+        let (_library, language) = skald::job::load_for_worker(&wspec.lib, "rust").unwrap();
+        let layer = skald::paint::Layer::of(&language, &query).unwrap();
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&language).unwrap();
+        let mut worker = Colours::start(b, &launcher(b, &fx), &wspec, query)
+            .unwrap()
+            .expect("the query compiles");
+        let mut text = RUST_TEXT.to_owned();
+        let mut tree = parser.parse(&text, None).unwrap();
+        worker.text(b, &text, true).unwrap();
+        const PUT: [&str; 10] = [
+            "",
+            "x",
+            "fn f() {}\n",
+            "\"",
+            "// \u{e9}\n",
+            "{",
+            "}",
+            "let y = 1;",
+            " ",
+            "\n",
+        ];
+        let mut seed = 7u64;
+        let mut next = move |most: usize| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as usize % most.max(1)
+        };
+        for step in 0..200 {
+            let mut at = next(text.len() + 1);
+            while !text.is_char_boundary(at) {
+                at -= 1;
+            }
+            let mut end = (at + next(9)).min(text.len());
+            while !text.is_char_boundary(end) {
+                end += 1;
+            }
+            let edit = Edit {
+                at,
+                del: end - at,
+                ins: PUT[next(PUT.len())].to_owned(),
+            };
+            let before = text.clone();
+            text.replace_range(at..end, &edit.ins);
+            tree.edit(&skald::paint::input_edit(
+                before.as_bytes(),
+                text.as_bytes(),
+            ));
+            tree = parser.parse(&text, Some(&tree)).unwrap();
+            let rows = text.split('\n').count() as u32;
+            let want = 0..rows;
+            let got = worker
+                .rows(b, vec![edit], std::slice::from_ref(&want))
+                .unwrap();
+            assert_eq!(
+                got,
+                painted(&layer, &tree, &text),
+                "after edit {step}: {text:?}"
+            );
+        }
+    })
+    .unwrap();
+}
+
+/// (state, processor ticks) of the process or thread whose `stat` is at PATH.
+fn stat(b: &saman::Blocking, path: impl AsRef<Path>) -> (char, u64) {
+    let text = eitri::fs::read_to_string(b, path).unwrap();
+    let fields: Vec<&str> = text
+        .rsplit_once(')')
+        .unwrap()
+        .1
+        .split_whitespace()
+        .collect();
+    let ticks = |i: usize| fields[i].parse::<u64>().unwrap();
+    (fields[0].chars().next().unwrap(), ticks(11) + ticks(12))
+}
+
+/// Returns when this process has used TICKS of processor time: the interval over which another process is watched,
+/// measured in processor time, not on the clock.
+fn use_own_time(b: &saman::Blocking, ticks: u64) {
+    let end = stat(b, "/proc/self/stat").1 + ticks;
+    while stat(b, "/proc/self/stat").1 < end {}
+}
+
+/// The processes below PID that have no child and whose command line holds WORD.
+fn leaves(b: &saman::Blocking, pid: u32, word: &str, into: &mut Vec<u32>) {
+    let below: Vec<u32> = eitri::fs::read_dir(b, format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|t| eitri::fs::read_to_string(b, t.path().join("children")).ok())
+        .flat_map(|list| {
+            list.split_whitespace()
+                .filter_map(|p| p.parse().ok())
+                .collect::<Vec<u32>>()
+        })
+        .collect();
+    if below.is_empty()
+        && eitri::fs::read_to_string(b, format!("/proc/{pid}/cmdline"))
+            .is_ok_and(|line| line.contains("hrafn-parse") && line.contains(word))
+    {
+        into.push(pid);
+    }
+    for p in below {
+        leaves(b, p, word, into);
+    }
+}
+
+// Fault: a thread that a stranger's library starts goes on using the processor between two requests (the process is not
+// stopped, or the wrong one is), or the worker does not go on for the next request.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_thread_of_the_library_stands_still_between_two_answers() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "burn", "burn", "fixture:burn");
+        let mut worker = Colours::start(b, &launcher(b, &fx), &wspec, "(string) @string".into())
+            .unwrap()
+            .expect("the query compiles");
+        worker.text(b, "{\"a\": 1}", true).unwrap();
+        let mut found = Vec::new();
+        leaves(b, std::process::id(), "burn", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let pid = found[0];
+        let still = |when: &str| {
+            let threads: Vec<PathBuf> = eitri::fs::read_dir(b, format!("/proc/{pid}/task"))
+                .unwrap()
+                .flatten()
+                .map(|t| t.path().join("stat"))
+                .collect();
+            assert!(
+                threads.len() > 1,
+                "{when}: the library's thread is not there"
+            );
+            for t in &threads {
+                assert_eq!(stat(b, t).0, 'T', "{when}: a thread is not stopped");
+            }
+            let used = stat(b, format!("/proc/{pid}/stat")).1;
+            use_own_time(b, 50);
+            assert_eq!(
+                stat(b, format!("/proc/{pid}/stat")).1,
+                used,
+                "{when}: it used the processor"
+            );
+            used
+        };
+        let first = still("after the text");
+        let mut last = first;
+        // the thread runs only while a request is answered, so it gets a little time with each
+        for request in 0..2000 {
+            worker
+                .rows(b, Vec::new(), std::slice::from_ref(&(0..1)))
+                .unwrap();
+            last = stat(b, format!("/proc/{pid}/stat")).1;
+            if request > 5 && last > first {
+                break;
+            }
+        }
+        assert!(last > first, "the worker did not go on");
+        still("after a request");
+    })
+    .unwrap();
+}
+
+/// The `BURN` lines of SAID, as (what was tried, `refused` or `works`).
+fn burn_lines(said: &str) -> Vec<(String, String)> {
+    said.lines()
+        .filter_map(|l| l.strip_prefix("BURN ")?.split_once(' '))
+        .map(|(what, how)| (what.to_owned(), how.to_owned()))
+        .collect()
+}
+
+const WAYS: [&str; 5] = ["fork", "vfork", "clone3", "posix_spawn", "execve"];
+
+/// The control: the same library loaded with no filter (the load check, plainly) starts a process in each way, and its
+/// thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn the_burn_library_started_plainly_starts_processes_and_burns() {
+    saman::entry(|b| {
+        use holl::proc::{Command, Io};
+        let (lib, _) = lib_of(b, "fixture:burn");
+        let job = skald::job::CheckJob {
+            lib,
+            name: "burn".into(),
+            min_abi: 14,
+            queries: Vec::new(),
+            stress: None,
+        };
+        let mut command = Command::new(BIN);
+        for arg in job.args() {
+            command.arg(arg);
+        }
+        let mut child = command
+            .env("BURN_WAIT", "30")
+            .new_session()
+            .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
+            .unwrap();
+        let path = format!("/proc/{}/stat", child.id());
+        // it ends this loop by using the processor; a load that fails ends the process and the read fails
+        while stat(b, &path).1 < 30 {
+            assert_ne!(stat(b, &path).0, 'Z', "it ended");
+        }
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut said).unwrap();
+        let lines = burn_lines(&said);
+        assert_eq!(lines.len(), WAYS.len(), "{said}");
+        for ((what, how), way) in lines.iter().zip(WAYS) {
+            assert_eq!(what, way, "{said}");
+            assert!(how == "works" || way == "clone3", "{said}");
+        }
+    })
+    .unwrap();
+}
+
+// Fault: the worker loads the library before it refuses new processes, or refuses one way of them only; or a worker of
+// colours keeps what the library wrote (it could be the user's text).
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_library_in_a_worker_starts_no_process_and_colours_keep_nothing_it_writes() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let l = launcher(b, &fx);
+        let wspec = spec(b, "burn", "burn", "fixture:burn");
+        let said = |mut started: hrafn::chunk::worker::Started| {
+            let init = serde_json::to_vec(&probe_init()).unwrap();
+            hrafn::chunk::worker::write_frame(&mut started.stdin, &init).unwrap();
+            let first = hrafn::chunk::worker::read_frame(&mut started.stdout, 1 << 20)
+                .unwrap()
+                .expect("the worker is ready");
+            assert!(!first.is_empty());
+            (started.kill)();
+            (started.stderr)()
+        };
+        let search = said(l.start(b, &wspec).unwrap());
+        let lines = burn_lines(&search);
+        assert_eq!(lines.len(), WAYS.len(), "{search}");
+        for ((what, how), way) in lines.iter().zip(WAYS) {
+            assert_eq!((what.as_str(), how.as_str()), (way, "refused"), "{search}");
+        }
+        assert_eq!(said(l.start_colours(b, &wspec).unwrap()), "");
+    })
+    .unwrap();
+}
+
+// Fault: a query that does not compile ends the worker as a fault, or a parse that never ends holds the hub.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_query_that_does_not_compile_is_plain_and_a_parse_that_never_ends_is_cut() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let l = launcher(b, &fx);
+        let csharp = spec(b, "csharp", "c-sharp", "c-sharp");
+        let none = Colours::start(b, &l, &csharp, "(no_such_node) @keyword".into()).unwrap();
+        assert!(none.is_none());
+        let loopy = spec(b, "loopy", "loopy", "fixture:loopy");
+        let mut worker = Colours::start(b, &l, &loopy, "(string) @string".into())
+            .unwrap()
+            .expect("the query compiles");
+        worker.text(b, "{\"a\": 1}", true).unwrap();
+        let cut = worker
+            .rows(b, Vec::new(), std::slice::from_ref(&(0..1)))
+            .unwrap_err();
+        assert!(cut.message().contains("did not answer"), "{cut}");
     })
     .unwrap();
 }
