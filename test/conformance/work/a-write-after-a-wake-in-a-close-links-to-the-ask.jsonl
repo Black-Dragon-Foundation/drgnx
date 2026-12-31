@@ -1,4 +1,4 @@
-{"scenario": "work/a-write-after-a-wake-in-a-close-links-to-the-ask", "requires": ["v1", "test-hooks"], "doc": "A job ends while its session's idle process is still being closed (the mock holds its `session/close`): the launch that the wake asks for waits for that clean-up, which ends the session's asks, and only then restores the current ask. A task the resumed session writes links to it."}
+{"scenario": "work/a-write-after-a-wake-in-a-close-links-to-the-ask", "requires": ["v1", "test-hooks"], "doc": "A job ends while its session's idle process is still being closed (the mock holds its `session/close`): the launch that the wake asks for waits for that clean-up, which ends the session's asks, and only then restores the current ask. A task the resumed session writes links to it. The new role closes the first process too: the gate is open for that close, so `gated` in the log is the idle one's."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && mkfifo $ROOT/gate && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m init"], "expect_code": 0}
@@ -7,8 +7,10 @@
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/work"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 30000}
+{"do": "write_file", "path": "$ROOT/close-gate", "mode": "600", "text": "go\n"}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/role", "params": {"id": "$sid", "role": "manager"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}, "within_ms": 30000}
+{"do": "remove", "path": "$ROOT/close-gate"}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:job_start args={\"argv\": [\"sh\", \"-c\", \"cat $ROOT/gate\"]}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
 {"do": "file", "path": "$ROOT/acp.log", "contains": "\"gated\"", "within_ms": 30000}

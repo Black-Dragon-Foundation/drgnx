@@ -1093,6 +1093,22 @@ caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The unit test binary of `einherjar`, as `probe-out/einherjar-probe`: its ignored `claude_real` tests ask the real Claude
+# Code, which no runner has, so a person runs the binary in a closed box (the head of
+# crates/hub/einherjar/src/claude_real.rs). On request only: in no pipeline and not in `[gate]`.
+[[stage]]
+name = "probe-bin"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["bash", "-c", 'set -euo pipefail; mkdir -p probe-out; bin=$(cargo test --locked -j {jobs} -p einherjar --lib --no-run --message-format=json-render-diagnostics | jq -r "select(.reason == \"compiler-artifact\" and .target.name == \"einherjar\" and .profile.test) | .executable // empty"); test -x "$bin"; cp "$bin" probe-out/einherjar-probe']
+parser = "exit"
+outputs = ["probe-out/"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The tools of the workflows check (actionlint, zizmor), installed by mise at the versions and checksums of `mise.lock`, and
 # nothing else: the artifact never re-resolves a lock (`mise lock` looks up provenance at a host this list does not hold).
 # The check that each `mise.lock` is what `mise lock` writes is `workflows-check.sh --lock-check`, which `drgnx-check.sh` runs.

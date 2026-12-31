@@ -35,7 +35,7 @@ pub(super) fn answer_init(a: &Agent) -> Value {
         caps["_meta"] = meta;
     }
     json!({"protocolVersion": 2, "authMethods": [],
-        "info": {"name": format!("ratatoskr-mock-{}", a.kind_name()), "version": "0.1.0"},
+        "info": a.who(),
         "capabilities": caps})
 }
 

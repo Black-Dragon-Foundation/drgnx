@@ -670,6 +670,26 @@ impl State {
         self.stash = None;
     }
 
+    /// Adds NOTE, on what was left out of a project's Claude settings, as a notice, unless the last such notice says
+    /// the same (a resumed chat keeps its rows).  True when it was added.
+    pub(super) fn say_left_out(&mut self, note: &str) -> bool {
+        const HEAD: &str = "drgnx did not take these from this project's Claude settings";
+        let last = self
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| e.kind == EntryType::Notice)
+            .filter_map(|e| e.rest.get("text").and_then(Value::as_str))
+            .find(|t| t.starts_with(HEAD));
+        if last == Some(note) {
+            return false;
+        }
+        let mut rest = Map::new();
+        rest.insert("text".into(), json!(note));
+        self.push(EntryType::Notice, rest);
+        true
+    }
+
     pub(super) fn push(&mut self, kind: EntryType, rest: Map<String, Value>) -> usize {
         let user = kind == EntryType::User;
         self.entries.push(Entry { kind, rest });

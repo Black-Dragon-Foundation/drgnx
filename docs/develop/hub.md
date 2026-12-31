@@ -1836,6 +1836,19 @@ counts (lane V and the shell rows own it); the hub client knows nothing of the s
 
 ## Session start: lock, sandbox and matrix
 
+A Claude session never reads the project's own settings (`las::project_settings`): with the SDK their `env` and
+helper commands run with no trust question. At each start the hub writes `claude-project/.claude/` into the session's
+folder (read-only in the sandbox), with `settings.json` of the keys it takes, links to the project's commands,
+skills and output styles, and a copy of its agents whose front matter the hub writes new with `AGENT_FIELDS` only
+(an agent's `permissionMode`, hooks and tool servers are its own rights; the other three have no such field that the
+managed settings do not refuse). It gives it as `projectConfigRoot` with `settingSources` `user` and `project`. The
+plan's default is `user` alone, so a path that makes no root reads nothing of the project; when the root cannot be
+made, the session does not start. The text of a `CLAUDE.local.md` that `git ls-files` (the hub's safe call) says is
+not tracked goes with the writing style; with no answer it does not. The wrapper of shell steps stands also in the
+option `settings.env`, above the settings files. At `initialize` every program is refused that does not call itself
+`@agentclientprotocol/claude-agent-acp` 0.93.0 or later, and every one when the profile or the plan sets
+`CLAUDE_CODE_EXECUTABLE` (`las::project_settings::no_settings_root_reader`). The probe with the real program is `crates/hub/einherjar/src/claude_real.rs` (ignored tests).
+
 A session starts in this order (`einherjar/src/session.rs`): the matrix's cells for the session's columns, `lock::plan` (Claude's
 managed settings plus the deny/ask rules of the user's and the worktree's settings, Codex's `CODEX_CONFIG` and
 `INITIAL_AGENT_MODE=read-only`, Kimi Code's and DeepSeek Harness's hub-owned homes), then
@@ -2009,7 +2022,9 @@ resume, the tick goes on from the store with the same workers, and the wakes sti
 
 - **A resumed session is launched exactly as a new one**: `session/resume` and `session/load` carry the same
   `_meta` options (`hermod::Conn::resume_session`/`load_session` take `meta`), so a resumed Claude session has its lock
-  (`managedSettings`) as before. `restart/resumed-session-gets-the-options`.
+  (`managedSettings`) as before. `restart/resumed-session-gets-the-options`. Its `permissions.ask` always holds
+  what `acceptEdits` lets through (`las::CLAUDE_ALWAYS_ASK`), because a subagent sets its own mode. A redirect
+  (`> file`) is no command of such a rule. `agents/a-subagents-own-mode-does-not-skip-the-hub`.
 - **A session that waited on a job still waits** (status `waiting`, the `job-wait` step, idle close as before) when
   its job is still running.
 - **If the agent can neither resume nor load**: a fresh session on the same transcript, told so by a hub prompt (`RESTART_NOTICE`, followed by the
@@ -2661,7 +2676,9 @@ and name. The session is recorded in `runtime.db` (`asession`, migration 5) and 
   peer's or manager's message is approval. The matrix (Task 12) is asked first; a `Never` rejects at once. A request
   the matrix asks about carries its `matrix` card's id: the answer settles the card, settling the card
   (`cards/settle`) answers the request, and the matrix is checked again before the agent goes on. A request without a
-  card (the store made none) has the id `r<n>`.
+  card (the store made none) has the id `r<n>`. Requests of one session share a card only when they show the same
+  call: the card's facts hold the SHA-256 of the whole tool call but its id and state (`diff_hash`), and facts that
+  cannot be made (a command over 65,536 bytes) are equal to no other facts.
 - **Files.** `fs/read_text_file` and `fs/write_text_file` are served inside the session's directory only (symlinks
   resolved first). A brainstorm session may read the project and write only its design document. A write goes through
   `pair::disk::replace` (written and synced beside the file, then renamed; attributes kept).
@@ -4139,7 +4156,8 @@ editor asks which files are private. `files/private {paths}` (at most 1000 absol
   asked for by its own name and by the file that it leads to. A file that is in git's index is not ignored, also when a
   pattern names it.
 - `normal`: neither. A file in no repository is judged by the deny list and its name alone. A file whose folder is gone
-  is never `normal`.
+  is never `normal`. The change tool asks with the worktree that it works in: while that stands, a missing folder below
+  it is one that is not there yet, and the deny list and git judge the path by the folders that are.
 - `not-known`: the deny list or git gave no answer (a broken deny file, a repository that git cannot read, the limit of
   10 s), and nothing else says that the file is private. It never reads as `normal`.
 
@@ -4634,26 +4652,19 @@ an identity from the agent: not from a tool's arguments, and never from `DRGNX_A
 
 Rows: `test/conformance/mcp/`.
 
-### The session's keychain bus (`secrets.sock`)
+### No session reaches the user's keyring
 
-A CLI that keeps its login in the OS keychain (the Secret Service, on the D-Bus session bus) gets a bus of its own:
-the lock sets `LaunchPlan::secrets_bus` (Antigravity CLI only). On a sandboxed Linux launch:
+A session gets no session bus and no way to the Secret Service, and on macOS no Keychain service. The service gives a
+caller each item of an unlocked collection, and a proxy cannot bind a caller to one item: it reads a message's header,
+not its body, where the item paths are.
 
-- **The spec** (`dromi::session_spec`) lists `secrets.sock` in the session directory
-  (`runstav::paths::SESSION_SECRETS_SOCKET`) among the sockets the program may connect to, and sets
-  `DBUS_SESSION_BUS_ADDRESS=unix:path=<that socket>`. A profile's own value of that variable is dropped.
-- **The proxy** (`einherjar::net::SecretsBus`) is `xdg-dbus-proxy --fd=3 UPSTREAM SOCKET --filter
-  --talk=org.freedesktop.secrets`, started by `launch()` before the spawn. UPSTREAM is the session bus of the hub's
-  shell environment (`DBUS_SESSION_BUS_ADDRESS`, else `$XDG_RUNTIME_DIR/bus`). The hub reads one ready byte on the pipe
-  of `--fd` (at most 10 s) and holds the pipe's read end.
-- **Its life** is the session network's: `SessionNet` owns it. When the read end closes (the session's end, or a hub that
-  dies), the proxy exits by itself, and the network's end (`SessionNet::end`) removes the socket on a blocking thread.
-  There is no other state.
-- **Refusals:** no session bus, or no `xdg-dbus-proxy` on the shell's `PATH`, refuses the session with the reason. macOS
-  has no session bus: there the plan's flag does nothing.
+Antigravity CLI keeps its Google sign-in there, so that sign-in does not work in a session. A profile of it starts only
+when its `env` gives a key (`las::no_sign_in`: `GEMINI_API_KEY`, `GOOGLE_API_KEY` or
+`GOOGLE_APPLICATION_CREDENTIALS`). Else `launch()` refuses the session with the reason, and `agents/profiles` says
+`no_sign_in` for the profile. Not tried with the real `agy`: that it works with the key alone.
 
-Rows: `einherjar` `net::tests::the_keychain_bus_is_ready_at_start_and_ends_with_its_holder` (with `ratatoskr-mock
-dbus-proxy` in place of the real proxy), `dromi` `tests::the_keychain_bus_is_the_sessions_secrets_socket`.
+Rows: `dromi` `tests::an_antigravity_session_gets_no_session_bus`, `las` `tests::antigravity_needs_a_key_in_its_profile`,
+conformance `agents/agy-with-no-key-says-why`.
 
 ### The session's provider proxy (`proxy.sock`)
 

@@ -1002,7 +1002,7 @@ impl App {
     /// The view PLACE of the left panel of window OS shows and its list takes the keys. While it has them already they
     /// go back to the text and the panel stays ([`smidja::Draft::navigate`]). A window too narrow for the panel says
     /// so: a folded side is not drawn yet.
-    pub(crate) fn show_place(
+    pub(crate) fn go_to_view(
         &mut self,
         os: u64,
         place: &str,

@@ -820,7 +820,7 @@ impl App {
             }
             // a view of the left panel that declares this command as its own
             i => match crate::workbench::place_of_command(i) {
-                Some(place) => self.show_place(os, &place, true),
+                Some(place) => self.go_to_view(os, &place, true),
                 None => Err(villa::Error::unavailable("The editor cannot do this yet.")),
             },
         }

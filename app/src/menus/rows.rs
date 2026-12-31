@@ -584,7 +584,7 @@ fn act(id: &str, place: Place) -> Option<Run> {
     if place == Place::Views {
         return Some(
             |app, _, os, id, _| match crate::workbench::place_of_command(id) {
-                Some(place) => app.show_place(os, &place, false),
+                Some(place) => app.go_to_view(os, &place, false),
                 None => app.toggle_panel(os),
             },
         );

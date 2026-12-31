@@ -204,7 +204,7 @@ pub(crate) fn inside_of(kept: &KeptLayout, root: Option<PathBuf>) -> Inside {
             active: number(a.active),
             full: a.full_size.map(number),
             focus: match kept.focus {
-                Region::Left | Region::Rail => Side::Left,
+                Region::Left => Side::Left,
                 Region::Center => Side::Centre,
                 Region::Right => Side::Right,
                 Region::Bottom => Side::Bottom,

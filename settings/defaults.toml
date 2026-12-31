@@ -251,7 +251,7 @@ name = "antigravity"
 command = ["agy", "acp"]
 mode = "queue"
 provider = "agy"
-doc = "Antigravity CLI, Google's own agent, on your own sign-in"
+doc = "Antigravity CLI, Google's own agent; it needs a Gemini API key"
 
 [[agents.builtin-profiles]]
 name = "opencode"

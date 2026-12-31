@@ -563,6 +563,7 @@ impl SessionCell {
         let fresh = how != life::How::Resume;
         let level = l.level;
         let workspace = norn::project::folder::workspace_of(front.tools().db(), &ident.cwd).await;
+        let project_note = l.project_note.clone();
         let (s, done) = assemble(ident, workspace, cell, &profile, l, front, hub.step_bus());
         // a manager's restart or rotation, and a resume that could not restore, are told FIRST; a fork what its level
         // needs
@@ -646,6 +647,8 @@ impl SessionCell {
             drop(st);
             s.flush_transcript();
         }
+        // after the transcript as it was: said again only when the names changed
+        s.say_left_out(project_note);
         // the queue and the holds as the row keeps them (a restart's through its rules: a pause on a turn that is gone
         // drops with it, a wheel being taken is held), what it is told first at the queue's front (a fork's, a fresh
         // start's), held when a fork's summary waits for the user's message; the core is made from it as the launch lands

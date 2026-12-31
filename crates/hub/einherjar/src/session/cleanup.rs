@@ -93,7 +93,7 @@ impl Session {
         }
     }
 
-    /// Its network ends (the provider proxy, the browser's, the keychain bus): taken from its slot first, so the lock is
+    /// Its network ends (the provider proxy, the browser's): taken from its slot first, so the lock is
     /// never held across the end's wait.
     pub(super) async fn end_net(&self) {
         let net = lock(&self.net).take();

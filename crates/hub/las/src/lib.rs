@@ -302,10 +302,6 @@ pub struct LaunchPlan {
     /// Variables that get the gateway's base URL beside `ANTHROPIC_BASE_URL` on a gateway plan (Kimi Code's
     /// `KIMI_MODEL_BASE_URL`, DeepSeek Harness's `DEEPSEEK_BASE_URL`).
     pub gateway_url_env: Vec<String>,
-    /// The CLI keeps its login in the OS keychain (the Secret Service, on the D-Bus session bus): the session gets a bus
-    /// that reaches `org.freedesktop.secrets` alone (`net::SecretsBus`, bound by `sandbox::session_spec`), never the
-    /// whole bus.  Antigravity CLI only.
-    pub secrets_bus: bool,
 }
 
 /// Where a session's lock puts what it writes, and what it reads of the host.
@@ -374,10 +370,16 @@ fn claude_options() -> Value {
         "managedSettings": {
             "allowManagedPermissionRulesOnly": true,
             "allowManagedHooksOnly": true,
-            "permissions": {"disableBypassPermissionsMode": "disable", "disableAutoMode": "disable"},
+            "permissions": {
+                "disableBypassPermissionsMode": "disable",
+                "disableAutoMode": "disable",
+                "ask": CLAUDE_ALWAYS_ASK,
+            },
         },
         "strictMcpConfig": true,
         "settings": {"sandbox": {"enabled": false}},
+        // the project's own settings only through a root the hub makes (`project_settings`)
+        "settingSources": ["user"],
     })
 }
 
@@ -401,6 +403,24 @@ fn env_object(env: &[String]) -> Value {
     }
     Value::Object(object)
 }
+
+/// What Claude Code's `acceptEdits` mode lets through with no question: its edit tools and its file commands
+/// (code.claude.com/docs/en/permission-modes). A project's subagent can set that mode for itself, so each is a managed
+/// ask rule of every Claude session and the hub decides it in every mode. A redirect (`> file`) is no command of a
+/// rule.
+pub const CLAUDE_ALWAYS_ASK: [&str; 11] = [
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "Bash(mkdir *)",
+    "Bash(touch *)",
+    "Bash(rm *)",
+    "Bash(rmdir *)",
+    "Bash(mv *)",
+    "Bash(cp *)",
+    "Bash(sed *)",
+];
 
 /// The prompt cache time to live a Claude session is asked for, and its length in seconds.
 pub const LONG_CACHE_TTL: &str = "1h";
@@ -537,7 +557,6 @@ pub fn plan(p: &AgentProfile, role: Role, _e: &Effective) -> LaunchPlan {
         trace: None,
         ro_files,
         gateway_url_env: Vec::new(),
-        secrets_bus: p.provider() == Some(Provider::Agy),
     }
 }
 
@@ -1123,11 +1142,33 @@ pub fn login_entries(login_dir: &Path) -> &'static [(&'static str, LoginUse)] {
         // a gateway Codex session shares nothing: its log and rollouts may hold the session's gateway token
         Some(CODEX_HUB_HOME) => &[("log", Own), ("sessions", Own)],
         // Antigravity CLI: the folder it writes its logs in (`log/acp-*.log`) and its installation id, which
-        // `session/new` opens (agy 1.5.20 refuses to start without it). The login is in the OS keychain, not here: the
-        // session reaches it through its keychain bus (`LaunchPlan::secrets_bus`)
+        // `session/new` opens (agy 1.5.20 refuses to start without it). Its Google sign-in is in the user's keyring, not
+        // here, and no session reaches the keyring
         Some(AGY_LOGIN) => &[("log", Dir), ("installation_id", Read)],
         _ => &[],
     }
+}
+
+/// The variables of a profile that sign Antigravity CLI in without the keyring.
+const AGY_KEY_VARS: [&str; 3] = [
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+/// Whether P is an Antigravity CLI profile that cannot sign in: its `env` gives no key.  Its Google sign-in is in the
+/// user's keyring, and no session reaches the keyring.
+pub fn no_sign_in(p: &AgentProfile) -> bool {
+    if p.provider() != Some(Provider::Agy) {
+        return false;
+    }
+    let env = env_object(&p.env);
+    AGY_KEY_VARS.iter().all(|k| {
+        env.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty()
+    })
 }
 
 /// The longest folder name Claude Code uses as it is under `projects`; a longer one it cuts and gives a hash.
@@ -1230,8 +1271,17 @@ impl LaunchPlan {
             if !deny.is_empty() {
                 perms.insert("deny".into(), json!(deny));
             }
-            if !ask.is_empty() {
-                perms.insert("ask".into(), json!(ask));
+            if let Some(all) = perms
+                .entry("ask")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+            {
+                for rule in ask {
+                    let rule = json!(rule);
+                    if !all.contains(&rule) {
+                        all.push(rule);
+                    }
+                }
             }
         }
         self
@@ -1510,6 +1560,8 @@ pub async fn verify(
         None => Err(LockBroken("this agent has no lock".into())),
     }
 }
+
+pub mod project_settings;
 
 #[cfg(test)]
 mod tests;

@@ -328,6 +328,10 @@ pub struct ProfileRow {
     /// The providers whose key the hub does not hold, when the agent can use no other: it does not start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub no_key: Option<String>,
+    /// The agent cannot sign in: its sign-in is in the user's keyring, which no agent reaches, and its profile gives no
+    /// key.  It does not start.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_sign_in: bool,
 }
 
 /// `agents/forget`: the row leaves the list; its conversation stays.

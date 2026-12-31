@@ -710,6 +710,17 @@ async fn machine_memory() -> tulkr::host::Memory {
 
 /// The edit history's port ([`laekr::host::Host`]).
 impl laekr::host::Shown for Front {
+    fn privacy_below<'a>(
+        &'a self,
+        root: PathBuf,
+        paths: Vec<PathBuf>,
+    ) -> Boxed<'a, villa::Result<Vec<runstav::methods::files::Privacy>>> {
+        Box::pin(async move {
+            crate::private::words_below(self, paths, Some(root))
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
     fn privacy<'a>(
         &'a self,
         paths: Vec<PathBuf>,

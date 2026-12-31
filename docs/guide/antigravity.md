@@ -6,9 +6,10 @@ directly and shows everything it sends.
 ## Profile
 
 ```toml
-[profiles.agy]
+[agents.profiles.antigravity]
 provider = "agy"
 command = ["agy", "acp"]
+env = ["GEMINI_API_KEY=YOUR_KEY"]
 ```
 
 - `provider = "agy"` is optional: drgnx finds the provider from a command named `agy` or `antigravity`.
@@ -18,20 +19,19 @@ command = ["agy", "acp"]
 
 ## Sign in
 
-Sign in yourself, outside drgnx: run `agy` once in a terminal and sign in, or set `GEMINI_API_KEY` (or Google
-application default credentials) in the profile's environment. The hub never calls the agent's `authenticate`
-method and never signs in for you. The agent's list of sign-in methods is in the session snapshot, field
-`agent.authMethods`.
+**The Google sign-in does not work in drgnx for now.** `agy` keeps it in your system keychain (GNOME Keyring or
+KWallet). A program that can use the keychain can read every item in it, so drgnx gives no agent a way to it.
 
-`agy` keeps a Google sign-in in your system keychain (the Secret Service: GNOME Keyring or KWallet), not in a file.
-On Linux, each `agy` session gets its own keychain bus: drgnx starts `xdg-dbus-proxy` for the session, and the proxy
-lets the session reach the keychain service only. The session cannot reach systemd or any other service on your
-session bus. The bus stops when the session stops.
+To use `agy`, give it a Gemini API key in the `env` of its profile, as above, in your own settings file
+(`~/.config/drgnx/settings.toml`). The editor has no field for it. The key is plain text in that file, and the agent can
+read it. `GOOGLE_API_KEY` or `GOOGLE_APPLICATION_CREDENTIALS` count too. Without one of them `agy` does not start, and
+"New agent" says so. drgnx has not tried the real `agy` with a key alone.
 
-- Install `xdg-dbus-proxy` (Fedora, Debian and Ubuntu: the package `xdg-dbus-proxy`). If it is missing, drgnx refuses
-  to start the session and says why.
-- The session sees two entries of `~/.gemini/antigravity-cli`: `log` (it writes its logs there) and `installation_id`
-  (read only).
+The hub never calls the agent's `authenticate` method and never signs in for you. The agent's list of sign-in methods is
+in the session snapshot, field `agent.authMethods`.
+
+The session sees two entries of `~/.gemini/antigravity-cli`: `log` (it writes its logs there) and `installation_id`
+(read only).
 
 drgnx opens the network for `generativelanguage.googleapis.com:443`, `oauth2.googleapis.com:443` and
 `daily-cloudcode-pa.googleapis.com:443` (the Antigravity model service). `agy` also tries some optional hosts
