@@ -991,7 +991,7 @@ fn plain_why(action: Action) -> &'static str {
 }
 
 /// Why each step but reading is refused to an agent with no lock, and what the user can do.
-const CHAT_ONLY: &str = "This agent can only chat: drgnx holds no lock for it. To change files or run commands, use \
+pub(super) const CHAT_ONLY: &str = "This agent can only chat: drgnx holds no lock for it. To change files or run commands, use \
                          Claude, Codex or Kimi";
 
 /// Why a request with a lasting yes and no "allow once" is refused, as the chat says it.

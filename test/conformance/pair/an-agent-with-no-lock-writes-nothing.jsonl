@@ -1,4 +1,4 @@
-{"scenario": "pair/an-agent-with-no-lock-writes-nothing", "requires": ["v1", "test-hooks"], "doc": "An Antigravity chat, whose agent has no lock that drgnx holds, can only chat: its fs/write_text_file of a file of the project is refused at the pair door with a reason, also under the autonomous preset, and the file keeps its text. What makes it fail: the write going through, or an answer with no reason."}
+{"scenario": "pair/an-agent-with-no-lock-writes-nothing", "requires": ["v1", "test-hooks"], "doc": "An Antigravity chat, whose agent has no lock that drgnx holds, can only chat: its fs/write_text_file of a file of the project is refused before the pair door, in the words of the chat's other refusals to such an agent, also under the autonomous preset, and the file keeps its text. What makes it fail: the write going through, or an answer with no reason."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && echo readme > $ROOT/project/README"], "expect_code": 0}
@@ -9,5 +9,5 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "provider:whole-diff README"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
-{"do": "file", "path": "$ROOT/agent.log", "contains": "chat.project-edit is never", "within_ms": 30000}
+{"do": "file", "path": "$ROOT/agent.log", "contains": "This agent can only chat: drgnx holds no lock for it", "within_ms": 30000}
 {"do": "file", "path": "$ROOT/project/README", "lacks": "ratatoskr-mock"}

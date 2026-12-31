@@ -281,6 +281,11 @@ impl Session {
             .cells_now()
             .await
             .inspect_err(|_| stopped("refused: the matrix cells"))?;
+        // an agent with no lock is told so: the door's own words are of the user's matrix, which is not why here
+        if self.gate.capped(&self.id) {
+            stopped("refused: the agent can only chat");
+            return Err(super::permission::CHAT_ONLY.into());
+        }
         // the step the write is made in: the editor's change, and the disk's record, carry it into the history
         let step = self.current_step().unwrap_or(0);
         // an open buffer's editor applies the write and names only this session and step: the history keeps the
