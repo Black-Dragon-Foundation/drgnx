@@ -1011,6 +1011,20 @@ impl Front {
             params,
             ignored,
         } = call;
+        // a listing runs off the line: a folder on a dead disk holds no other call of the connection
+        let params = match params {
+            Params::ExplorerList(p) => {
+                let (conn, out, name) = (s.conn, out.clone(), method.name);
+                crate::explorer::list_off(self.explorer.clone(), conn, p, move |r| {
+                    if let Some(id) = id {
+                        let r = r.map(|r| json!(r));
+                        out.push(answer_line(conn, Some(name), id, r, ignored));
+                    }
+                });
+                return;
+            }
+            other => other,
+        };
         let caller = s.caller();
         let mut stop = false;
         let mut restart = false;
@@ -1209,12 +1223,10 @@ impl Front {
                 };
                 Ok(json!(self.editors.ui_answered(s.conn, p.req, answer)))
             }
-            // the Explorer's listing of one folder, with its watch (crate::explorer::list)
-            Params::ExplorerList(p) => arm!(
-                crate::explorer::list(self, &caller, p)
-                    .await
-                    .map(|r| json!(r))
-            ),
+            // taken off the line above
+            Params::ExplorerList(_) => Err(internal(
+                "the listing was not taken off the line".to_owned(),
+            )),
             // whether files are private, asked fresh of the deny list and of git (crate::private)
             Params::FilesPrivate(p) => {
                 arm!(crate::private::private(self, p).await.map(|r| json!(r)))
