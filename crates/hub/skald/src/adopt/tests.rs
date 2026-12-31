@@ -141,6 +141,47 @@ fn a_fresh_install_takes_the_languages_of_the_download() {
     .unwrap();
 }
 
+/// An install of the 30 gets the other languages of the download too: in the record, with no parser, "available" by
+/// its lock, which stays as it was.
+#[test]
+fn the_new_languages_of_an_update_are_only_available() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        for (name, folder) in crate::builtin::FOLDERS {
+            for (file, text) in *folder {
+                let path = from.join(TEXTS).join(name).join(file);
+                eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+                eitri::fs::write(b, path, text).unwrap();
+            }
+        }
+        let rows: String = HAD
+            .iter()
+            .map(|n| format!("[[packs]]\nname = \"{n}\"\nwanted = true\n"))
+            .collect();
+        old_lock(b, &config, &rows);
+        let before = eitri::fs::read_to_string(b, config.join(lock::FILE)).unwrap();
+        compare(b, &data, &config, &from).unwrap();
+        let record = store::read(b, &config).unwrap();
+        let now = eitri::fs::read_to_string(b, config.join(lock::FILE)).unwrap();
+        assert_eq!(now, before);
+        assert!(!eitri::fs::exists(b, data.join("grammars")).unwrap());
+        let held = lock::read(now.as_bytes()).unwrap();
+        let new: Vec<&str> = crate::builtin::FOLDERS
+            .iter()
+            .map(|f| f.0)
+            .filter(|n| !HAD.contains(n))
+            .collect();
+        assert!(!new.is_empty());
+        for id in new {
+            assert!(record.get(id).unwrap().parsers.is_empty(), "{id}");
+            let state = crate::operate::shipped_state(&held, id);
+            assert!(matches!(state, crate::state::State::Absent), "{id}");
+        }
+    })
+    .unwrap();
+}
+
 /// What a release build reads its languages from: the download's texts before the first comparison, then the record.
 #[test]
 fn the_languages_come_from_the_download_then_from_the_record() {
