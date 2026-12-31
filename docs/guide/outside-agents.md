@@ -251,6 +251,7 @@ gets an error that names the op and its tier.
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_link` |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_unlink` |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_label` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_move` |
 | `claim_task` | core | bound, not chat | graph.change, and the claim overlap check |
 | `update_task` | core | bound, not chat | graph.change |
 | `complete_task` | core | bound, not chat | task.done is an ask at most: a card |
@@ -386,14 +387,32 @@ drgnx graph settings only-user-closes on          # "only I close my tasks" (no 
   lets a design task go from brainstorm through spec to its plan, and `task approve ID plan` lets it go to its build.
   The stages that the hub's own runs decide (a bugfix's debug, a final review) move on by themselves when the run is
   recorded. No agent can approve: the call is refused also when a program that an agent started makes it, so run it in
-  your own terminal.
+  your own terminal ([commands with `!`](#commands-with--in-claude-code)).
 - `task approve PLAN plan`, with a plan's id, approves each open step of the plan as its text is now. A step that is
   added or changed later needs your yes again. A task that only holds other tasks, with no test of its own, ends when
   they are done.
 - `graph forget` retires what files that moved or were deleted still hold in the store (see `docs/develop/records.md`).
 
+## Commands with ! in Claude Code
+
+When you type a command with `!` in Claude Code, drgnx sees a command that Claude Code started: it cannot see who
+typed it. So the command is a program of the agent, as each command that the agent runs is. `drgnx status` says what a
+command is for the hub.
+
+- `! drgnx card settle …` and `! drgnx task approve …` are refused. So are the answers to the questions of a session
+  and the reading and changing of a project's rules. Type the command in a terminal of your own, or use the editor.
+- A terminal of drgnx that an agent typed into is that agent's from then on. A card is not answered from it: use the
+  editor, or a new terminal.
+- The commands of each day work as before: `drgnx jobs check`, `green` and `log`, `drgnx task`, `drgnx card list`,
+  and the hooks.
+- drgnx counts the other acts that only you do, when a program of an agent asks for them: `drgnx agents hook stats`
+  shows them. With `agents.programs = "refuse"` it refuses those that have a place in the editor.
+
 ## Known limits
 
+- drgnx tells a program of an agent by its parents. A program that leaves them (a double fork, `systemd-run`, a
+  `tmux` server that ran before) is another program of your account to drgnx. The sandbox of drgnx closes this; a
+  check inside drgnx cannot.
 - An outside agent is a plain process of yours, and so is a session of drgnx that runs with
   `agents.allow-unsandboxed`: what such an agent may do is decided by its own permission settings, not by the class that
   the hub gives its connection.

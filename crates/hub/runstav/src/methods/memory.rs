@@ -167,19 +167,19 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "records/mirror-kind", RecordsMirrorKind(MirrorKindParams) -> MirrorKind,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "what a file is to the records: a memory, a research, the memory index, or none",
         ),
         method!(
             "memory/write", MemoryWriteOp(MemoryWrite) -> MemoryWritten,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: AsAgent,
             doc: "memories changed: forget, confirm, an agent's hooked file write made a record write, a recap boundary",
         ),
         method!(
             "memory/read", MemoryReadOp(MemoryRead) -> MemoryRows,
             size: Paged { default: MEMORY_DEFAULT_LIMIT, max: MEMORY_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "memories read: the list and the weekly check's findings (a page at a time: limit, cursor; next and remaining in the answer), one, a session's brief, recall, findings, why",
         ),
     ]

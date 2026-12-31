@@ -55,8 +55,37 @@ async fn answer(t: &Terms, id: &str, make: impl FnOnce(u64) -> In) -> Result<Val
     }
 }
 
+/// The terminal that P writes into, when it is a method whose call can put bytes on the program's input (the
+/// terminal's settings too: some name an answer that the terminal types itself).
+fn writes_to(p: &Params) -> Option<&str> {
+    let id: &str = match p {
+        Params::TermKey(p) => &p.id,
+        Params::TermText(p) => &p.id,
+        Params::TermPaste(p) => &p.id,
+        Params::TermMouse(p) => &p.id,
+        Params::TermFocus(p) => &p.id,
+        Params::TermClipboardReply(p) => &p.id,
+        Params::TermConfig(p) => &p.id,
+        _ => return None,
+    };
+    Some(id)
+}
+
 /// Serve P, a `term/*` request on connection CONN.
-pub async fn serve(t: &Terms, conn: u64, p: Params) -> Result<Value, Error> {
+pub async fn serve(
+    t: &Terms,
+    conn: u64,
+    by_agent: Option<String>,
+    p: Params,
+) -> Result<Value, Error> {
+    // a program of an agent that writes into a terminal makes what runs there the agent's, before the input is there
+    if let Some(agent) = &by_agent
+        && let Some(id) = writes_to(&p)
+    {
+        t.typed_into(id, agent)
+            .await
+            .map_err(|e| error(ErrorCode::Internal, e.to_string(), None))?;
+    }
     match p {
         Params::TermOpen(p) => {
             let spawn = Spawn {
@@ -76,6 +105,7 @@ pub async fn serve(t: &Terms, conn: u64, p: Params) -> Result<Value, Error> {
                 place: p.place,
                 remote: p.remote,
                 rows_in_sja: p.rows_in_sja,
+                asked_by_agent: by_agent,
             };
             let rec = t
                 .spawn(conn, t.session_of(conn), spawn)

@@ -20,6 +20,8 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["nothing is written", "card"]}}]}}, "within_ms": 20000}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select title from card where kind = 'matrix' order by title", "rows": [["code.edit: tx commit -m \"fix the third line\": src/a.rs"], ["commit: tx commit -m \"fix the third line\": src/a.rs"]]}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select id from card where kind = 'matrix' order by id", "rows": [["$capture:c1"], ["$capture:c2"]]}
+{"do": "send", "conn": "c", "json": {"id": 900, "method": "__test_origin", "params": {"origin": "editor"}}}
+{"do": "expect", "conn": "c", "json": {"id": 900, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 10, "method": "cards/settle", "params": {"card": "$c1", "choice": "allow"}}}
 {"do": "expect", "conn": "c", "json": {"id": 10, "result": {"settled": true}}}
 {"do": "send", "conn": "c", "json": {"id": 11, "method": "cards/settle", "params": {"card": "$c2", "choice": "allow"}}}
