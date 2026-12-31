@@ -4,7 +4,8 @@
 //! that are not in place yet. Each change is one change of the bus store `packs`.
 
 use runstav::methods::shelf::{
-    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInstall, ShelfRow, ShelfState,
+    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInspect, ShelfInstall, ShelfRow,
+    ShelfState, ShelfUpdate,
 };
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -22,6 +23,9 @@ const AT_ONCE: usize = 4;
 /// The folder of the newest list that was taken, under `<data>/extensions`.
 const TAKEN: &str = ".list";
 
+/// How often the hub looks at the size of a download, for the one event of each step of the shown bar.
+const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
+
 fn invalid(message: impl ToString) -> Error {
     Error::new(ErrorCode::InvalidParams, message.to_string())
 }
@@ -35,6 +39,10 @@ struct Held {
     /// By id: the operation at work on it, and its step.
     working: BTreeMap<String, (u64, &'static str)>,
     failed: BTreeMap<String, String>,
+    /// By id: the bytes on the disk of one that is at work.
+    got: BTreeMap<String, u64>,
+    /// By id: the hash of the newer version that was read, and whether it reaches more.
+    asks: BTreeMap<String, (String, bool)>,
 }
 
 /// The folders that the owner reads and writes.
@@ -157,6 +165,15 @@ impl Shelf {
             eitri::fs::copy(b, from.join(name), at.join(name)).map_err(internal)?;
         }
         record.seen = taken.seen;
+        // a later list does not say again what it withdrew
+        for row in &taken.list.rows {
+            if let Some(why) = &row.withdrawn {
+                let said = format!("{} {} {why}", row.id, row.version);
+                if !record.withdrawn.contains(&said) {
+                    record.withdrawn.push(said);
+                }
+            }
+        }
         store::write(b, &dirs.config, &record).map_err(internal)
     }
 
@@ -212,6 +229,11 @@ impl Shelf {
                     address: installed
                         .filter(|_| row.is_none())
                         .map(|e| e.address.clone()),
+                    asks_more: row
+                        .zip(held.asks.get(id))
+                        .filter(|(r, (hash, _))| r.hash == *hash)
+                        .map(|(_, (_, more))| *more),
+                    got: working.and(held.got.get(id).copied()),
                 }
             })
             .collect();
@@ -273,9 +295,51 @@ impl Shelf {
         let this = self.clone();
         let ids = p.ids;
         let from = folder.clone();
-        let started = crate::clock::blocking(move |b| this.start(b, &ids, from.as_deref()))
+        let started = crate::clock::blocking(move |b| {
+            // a newer version of an installed one goes through `extensions/update`, which compares what it reaches
+            if let Some(folder) = &from {
+                this.take(b, &Folder::list(b, folder))?;
+            }
+            let record = this.record(b)?;
+            if let Some((list, _)) = this.current(b, &record) {
+                let newer = ids.iter().find(|id| {
+                    let row = list.rows.iter().find(|r| r.id == **id);
+                    row.zip(record.get(id))
+                        .is_some_and(|(r, e)| r.hash != e.hash)
+                });
+                if let Some(id) = newer {
+                    return Err(invalid(format!(
+                        "{id} is installed: its newer version comes by an update"
+                    )));
+                }
+            }
+            this.start(b, &ids, from.as_deref())
+        })
+        .await
+        .map_err(internal)??;
+        self.work(started, folder);
+        let this = self.clone();
+        crate::clock::blocking(move |b| this.shelf(b))
+            .await
+            .map_err(internal)?
+    }
+
+    /// `extensions/update`: the comparison is made here, before anything changes.
+    pub async fn update(self: &Arc<Self>, p: ShelfUpdate) -> Result<Rows, Error> {
+        let folder = p.folder.as_ref().map(|f| PathBuf::from(f.as_str()));
+        let this = self.clone();
+        let started = crate::clock::blocking(move |b| this.may_update(b, &p))
             .await
             .map_err(internal)??;
+        self.work(started, folder);
+        let this = self.clone();
+        crate::clock::blocking(move |b| this.shelf(b))
+            .await
+            .map_err(internal)?
+    }
+
+    /// Each of STARTED runs on its own, and goes on when the caller goes away.
+    fn work(self: &Arc<Self>, started: Vec<(Row, u64)>, folder: Option<PathBuf>) {
         for (row, op) in started {
             let this = self.clone();
             let folder = folder.clone();
@@ -283,10 +347,6 @@ impl Shelf {
                 this.run(row, op, folder).await;
             }));
         }
-        let this = self.clone();
-        crate::clock::blocking(move |b| this.shelf(b))
-            .await
-            .map_err(internal)?
     }
 
     /// The rows of IDS, each marked as at work. One that is at work already is left to it.
@@ -323,7 +383,8 @@ impl Shelf {
                     }
                     let op = self.ops.fetch_add(1, Ordering::Relaxed);
                     held.failed.remove(&row.id);
-                    held.working.insert(row.id.clone(), (op, "fetch"));
+                    held.working.insert(row.id.clone(), (op, "wait"));
+                    held.got.remove(&row.id);
                     Some((row, op))
                 })
                 .collect()
@@ -347,16 +408,42 @@ impl Shelf {
         if !self.wanted(&row.id, op) {
             return;
         }
-        let (this, id) = (self.clone(), row.id.clone());
-        let done = crate::clock::blocking(move |b| this.place(b, &row, op, folder))
+        if let Some(at) = saman::lock(&self.held).working.get_mut(&row.id) {
+            at.1 = "fetch";
+        }
+        (self.told)(BTreeSet::from([row.id.clone()]));
+        let (this, id, size) = (self.clone(), row.id.clone(), row.size);
+        let placing = crate::clock::blocking(move |b| this.place(b, &row, op, folder));
+        tokio::pin!(placing);
+        // one change of the store for each step of 1 % of the bar, not for each block
+        let mut shown = 0;
+        let done = loop {
+            tokio::select! {
+                done = &mut placing => break done.unwrap_or_else(|e| Err(e.to_string())),
+                () = crate::clock::sleep(LOOK_EVERY) => {}
+            }
+            let this = self.clone();
+            let got = crate::clock::blocking(move |b| match this.dirs() {
+                Ok(dirs) => cards::bytes_under(b, &dirs.staging(op), size).min(size),
+                Err(_) => 0,
+            })
             .await
-            .unwrap_or_else(|e| Err(e.to_string()));
+            .unwrap_or_default();
+            let step = got.saturating_mul(100) / size.max(1);
+            if step != shown {
+                shown = step;
+                saman::lock(&self.held).got.insert(id.clone(), got);
+                (self.told)(BTreeSet::from([id.clone()]));
+            }
+        };
         {
             let mut held = saman::lock(&self.held);
             if held.working.get(&id).is_none_or(|(of, _)| *of != op) {
                 return;
             }
             held.working.remove(&id);
+            held.got.remove(&id);
+            held.asks.remove(&id);
             if let Err(why) = done {
                 held.failed.insert(id.clone(), why);
             }
@@ -397,7 +484,7 @@ impl Shelf {
             store::clear(b, &dirs.data, &record);
             return Ok(());
         }
-        record.put(placed.entry);
+        record.replace(placed.entry);
         store::write(b, &dirs.config, &record).map_err(|e| e.to_string())?;
         store::clear(b, &dirs.data, &record);
         Ok(())
@@ -451,12 +538,32 @@ impl Shelf {
         skald::operate::discard(b, &staging);
         fetched?;
         (self.told)(BTreeSet::new());
+        // the files of each newer version of an installed one, so that the view can say which asks for more
+        let rows = self.shelf(b)?.rows;
+        for row in rows
+            .iter()
+            .filter(|r| r.update.is_some() && r.asks_more.is_none())
+        {
+            let ask = ShelfInspect {
+                id: Some(row.id.clone()),
+                address: None,
+                commit: None,
+                folder: None,
+            };
+            if let Err(e) = self.inspect(b, ask) {
+                tracing::warn!("extensions: the newer {}: {}", row.id, e.message);
+            }
+        }
         self.shelf(b)
     }
 }
 
+mod cards;
+
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_cards;
 
 /// Whether the file at PATH is one of the language of ROW.
 fn is_of(row: &Row, path: &str) -> bool {

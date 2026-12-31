@@ -111,6 +111,8 @@ fn put_in(b: &saman::Blocking, data: &Path, id: &str, from: &Path) -> villa::Res
         address: String::new(),
         commit: String::new(),
         parsers: Vec::new(),
+        endings: Vec::new(),
+        previous: None,
     })
 }
 

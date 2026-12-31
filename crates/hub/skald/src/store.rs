@@ -37,6 +37,9 @@ pub struct Store {
     /// The pack lock of an older release as it was at the last comparison ([`crate::adopt`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub old_lock: Option<String>,
+    /// Every version that a list withdrew, as `id version`: a later list does not say it again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub withdrawn: Vec<String>,
     #[serde(default, rename = "extension", skip_serializing_if = "Vec::is_empty")]
     pub extensions: Vec<Entry>,
 }
@@ -53,6 +56,12 @@ pub struct Entry {
     pub commit: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parsers: Vec<Parser>,
+    /// File endings of our list that the user gave this extension on its card.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endings: Vec<String>,
+    /// The version before this one, which stays on the disk: "Go back".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous: Option<Box<Entry>>,
 }
 
 /// A parser that is in place: `<data>/grammars/NAME/COMMIT/`, with the hash of its library.
@@ -70,6 +79,19 @@ impl Store {
     }
 
     /// ENTRY in place of the one with its id.
+    /// Installs ENTRY over a version of its id: that one stays as the version to go back to.
+    pub fn replace(&mut self, mut entry: Entry) {
+        if let Some(mut old) = self.get(&entry.id).cloned() {
+            entry.previous = if old.hash == entry.hash {
+                old.previous.take()
+            } else {
+                old.previous = None;
+                Some(Box::new(old))
+            };
+        }
+        self.put(entry);
+    }
+
     pub fn put(&mut self, entry: Entry) {
         self.removed.retain(|id| *id != entry.id);
         self.extensions.retain(|e| e.id != entry.id);
@@ -183,8 +205,13 @@ fn said(why: impl std::fmt::Display) -> villa::Error {
 /// Where the files of an extension come from: the network, or a folder on this computer.
 pub trait Source {
     /// The repository of ROW into the folder AT, which is not there yet. The answer is the folder of the extension in
-    /// it, before [`Row::folder`].
-    fn repository(&self, b: &saman::Blocking, row: &Row, at: &Path) -> villa::Result<PathBuf>;
+    /// it, before [`Row::folder`], and the commit that was read.
+    fn repository(
+        &self,
+        b: &saman::Blocking,
+        row: &Row,
+        at: &Path,
+    ) -> villa::Result<(PathBuf, String)>;
     /// The ready library READY of ROW as a file, under AT.
     fn library(
         &self,
@@ -220,7 +247,12 @@ fn repository_name(address: &str) -> &str {
 }
 
 impl Source for Folder {
-    fn repository(&self, b: &saman::Blocking, row: &Row, _at: &Path) -> villa::Result<PathBuf> {
+    fn repository(
+        &self,
+        b: &saman::Blocking,
+        row: &Row,
+        _at: &Path,
+    ) -> villa::Result<(PathBuf, String)> {
         let name = repository_name(&row.address);
         // any name that a person gave the repository, as long as it is one folder's name
         if matches!(name, "" | "." | "..") || name.contains(['\\', ':']) {
@@ -231,7 +263,7 @@ impl Source for Folder {
         }
         let repo = self.0.join(name);
         if eitri::fs::is_dir(b, &repo) {
-            Ok(repo)
+            Ok((repo, row.commit.clone()))
         } else {
             Err(said(format!("the folder has no {name}")))
         }
@@ -255,9 +287,14 @@ impl Source for Folder {
 pub struct Git<'a>(pub &'a job::Options);
 
 impl Source for Git<'_> {
-    fn repository(&self, b: &saman::Blocking, row: &Row, at: &Path) -> villa::Result<PathBuf> {
-        job::fetch_tree(b, &row.address, &row.commit, at, self.0).map_err(said)?;
-        Ok(at.to_path_buf())
+    fn repository(
+        &self,
+        b: &saman::Blocking,
+        row: &Row,
+        at: &Path,
+    ) -> villa::Result<(PathBuf, String)> {
+        let commit = job::fetch_tree(b, &row.address, &row.commit, at, self.0).map_err(said)?;
+        Ok((at.to_path_buf(), commit))
     }
 
     fn library(
@@ -341,16 +378,28 @@ pub fn place(
     placed
 }
 
-fn place_from(
+/// The files of an extension as they are at its source, before anything is in place.
+#[derive(Debug)]
+pub struct Looked {
+    pub manifest: Manifest,
+    /// The copy of its folder, under the staging folder of the call.
+    pub tree: PathBuf,
+    pub hash: String,
+    /// The commit that was read.
+    pub commit: String,
+}
+
+/// Fetches the folder of ROW from SOURCE into STAGING and reads it. Nothing else is written, and nothing is run. A
+/// ROW with no hash is taken as it is: its address is given by the user, who reads what came before the yes.
+pub fn look(
     b: &saman::Blocking,
-    data: &Path,
     row: &Row,
     source: &dyn Source,
     staging: &Path,
-) -> villa::Result<Placed> {
+) -> villa::Result<Looked> {
     let io = |e: std::io::Error| said(e);
     eitri::fs::create_dir_all(b, staging).map_err(io)?;
-    let mut from = source.repository(b, row, &staging.join("repository"))?;
+    let (mut from, commit) = source.repository(b, row, &staging.join("repository"))?;
     // no part of the folder is a link that leads out of the repository
     for part in row.folder.iter().flat_map(|f| f.split('/')) {
         from.push(part);
@@ -362,16 +411,44 @@ fn place_from(
     job::copy_tree(b, &from, &tree).map_err(said)?;
     // the hash is of the copy: what is checked is what stays
     let hash = job::tree_hash(b, &tree).map_err(said)?;
-    if hash != row.hash {
-        return Err(said("the files are not those that the signed list names"));
+    if !row.hash.is_empty() && hash != row.hash {
+        return Err(said("the files are not those that were named for the yes"));
     }
     let manifest = dir::manifest_of(b, &tree).map_err(|e| said(e.message))?;
-    if manifest.pack != row.id {
+    if !row.id.is_empty() && manifest.pack != row.id {
         return Err(said(format!(
             "the folder says that it is {:?}, not {:?}",
             manifest.pack, row.id
         )));
     }
+    Ok(Looked {
+        manifest,
+        tree,
+        hash,
+        commit,
+    })
+}
+
+fn place_from(
+    b: &saman::Blocking,
+    data: &Path,
+    row: &Row,
+    source: &dyn Source,
+    staging: &Path,
+) -> villa::Result<Placed> {
+    let io = |e: std::io::Error| said(e);
+    // what is put in place is exactly what a signed list or the user's yes names
+    if row.hash.is_empty() || row.id.is_empty() {
+        return Err(said(
+            "an install names its extension and the hash of its files",
+        ));
+    }
+    let Looked {
+        manifest,
+        tree,
+        hash,
+        commit,
+    } = look(b, row, source, staging)?;
     let (parsers, unbuilt) = libraries(b, data, row, &manifest, source, staging)?;
     let dest = folder(data, &row.id, &hash);
     if job::tree_hash(b, &dest).ok().as_ref() != Some(&hash) {
@@ -385,8 +462,10 @@ fn place_from(
             version: row.version.clone(),
             hash,
             address: row.address.clone(),
-            commit: row.commit.clone(),
+            commit,
             parsers,
+            endings: Vec::new(),
+            previous: None,
         },
         unbuilt,
     })
@@ -474,7 +553,9 @@ pub fn clear(b: &saman::Blocking, data: &Path, store: &Store) {
             None => crate::operate::discard(b, &id),
             Some(entry) => {
                 for hash in under(&id) {
-                    if hash.file_name().and_then(|n| n.to_str()) != Some(entry.hash.as_str()) {
+                    let name = hash.file_name().and_then(|n| n.to_str());
+                    let kept = entry.previous.as_ref().map(|p| p.hash.as_str());
+                    if name != Some(entry.hash.as_str()) && name != kept {
                         crate::operate::discard(b, &hash);
                     }
                 }

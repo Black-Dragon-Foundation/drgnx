@@ -1694,6 +1694,10 @@ impl Front {
             | Params::ExtensionsMissing(_)
             | Params::ExtensionsInstall(_)
             | Params::ExtensionsUpdate(_)
+            | Params::ExtensionsInspect(_)
+            | Params::ExtensionsAdd(_)
+            | Params::ExtensionsPage(_)
+            | Params::ExtensionsBack(_)
             | Params::ExtensionsRemove(_)
             | Params::ExtensionsStop(_)) => arm!(
                 crate::packs::serve(self, p)

@@ -334,6 +334,32 @@ of an agent. Nothing is fetched before the yes.
 The changes of the rows are events of the bus store `packs`. No program installs a language server yet:
 `extensions/missing` names none, and `install` refuses them.
 
+### What the card says
+
+Before a yes the hub gives a card (`skald/src/card.rs`): the parts, and one line for each thing that the extension
+makes drgnx run, read or get (a command line, the settings of a server, a folder, the host of a download, the
+repository of a parser, a helper of a debugger, a file ending). An update asks for more when it has a line that the
+installed version has not; the kind, the name and the value are compared.
+
+| Method | What it does |
+|---|---|
+| `extensions/inspect` | the card of an id, or of an address at one commit; it fetches, and installs and runs nothing |
+| `extensions/add` | the yes for an address: the hash of its card |
+| `extensions/update` | the newer version. When it reaches more, or is not ours, it needs the hash of its card. The hub compares, also when the view did not ask |
+| `extensions/page` | the row, the card of the installed version and the versions, from the disk |
+| `extensions/back` | the version before, which stays on the disk; a version that a list withdrew is refused |
+
+All but `page` are never for a program of an agent. `extensions/install` refuses a newer version of an installed
+extension. An extension that is not in our list comes by its address: only `https` with plain ASCII, the host alone
+is reached and no private address, no redirect is followed, and its files are at most 16 MiB. The card shows the
+address that was used. It is refused when its id is one of our list, or when a text of it is too long or holds a
+control character or one that turns the direction of the text. A file ending of our list stays ours unless the user
+gives it on the card. Its parser never runs in the editor or the hub.
+
+The setting `packs.off` names the extensions that are turned off; in a project's own file it counts for that
+project. While an extension is at work, its row has `got`, the bytes on the disk, and the store changes at each step
+of 1 % of its size.
+
 ### The move of an existing install
 
 An install of a release that had the languages in the binary has `<config>/drgnx.lock.toml` and no record of

@@ -16,6 +16,7 @@
 
 pub mod adopt;
 pub mod builtin;
+pub mod card;
 pub mod check;
 pub mod dir;
 pub mod fetch;

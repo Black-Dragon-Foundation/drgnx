@@ -11,7 +11,7 @@ use runstav::methods::packs::{
     AddParams, InstallParams, MissingPacks, MissingParams, PackList, PackOffer, PackRow,
     PackSource, PackState, RemoveParams,
 };
-use runstav::methods::shelf::{ProjectParams, ShelfId, ShelfInstall};
+use runstav::methods::shelf::{ProjectParams, ShelfId};
 use runstav::methods::{Empty, Params};
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -580,13 +580,14 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
             own(async move { packs.remove(name, index).await }).await
         }
         Params::ExtensionsInstall(p) => packs.shelf.install(p).await.map(|r| json!(r)),
-        Params::ExtensionsUpdate(ShelfId { id }) => {
-            let p = ShelfInstall {
-                ids: vec![id],
-                servers: Vec::new(),
-                folder: None,
-            };
-            packs.shelf.install(p).await.map(|r| json!(r))
+        Params::ExtensionsUpdate(p) => packs.shelf.update(p).await.map(|r| json!(r)),
+        Params::ExtensionsInspect(p) => on_shelf(&packs, move |b, shelf| shelf.inspect(b, p)).await,
+        Params::ExtensionsAdd(p) => on_shelf(&packs, move |b, shelf| shelf.add(b, p)).await,
+        Params::ExtensionsPage(ShelfId { id }) => {
+            on_shelf(&packs, move |b, shelf| shelf.page(b, &id)).await
+        }
+        Params::ExtensionsBack(ShelfId { id }) => {
+            on_shelf(&packs, move |b, shelf| shelf.back(b, &id)).await
         }
         Params::ExtensionsShelf(Empty {}) => on_shelf(&packs, |b, shelf| shelf.shelf(b)).await,
         Params::ExtensionsRefresh(Empty {}) => on_shelf(&packs, |b, shelf| shelf.refresh(b)).await,
