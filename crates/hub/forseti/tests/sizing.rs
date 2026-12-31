@@ -169,6 +169,20 @@ fn a_keys_siblings_are_the_same_stage_on_other_trees() {
 }
 
 #[test]
+fn an_optimized_build_has_a_history_of_its_own() {
+    use forseti::history::history_key;
+    let mut spec = forseti_spec();
+    spec.suite = Some("build".into());
+    let normal = history_key(&spec);
+    spec.derived.optimized = true;
+    let optimized = history_key(&spec);
+    assert_ne!(normal, optimized);
+    // a stage's other keys are its past only while it has no run of its own, and never of the same work
+    let all = [normal.clone(), optimized.clone()];
+    assert!(forseti::near_size_keys(&normal, all.iter()).is_empty());
+}
+
+#[test]
 fn the_command_key_writes_jobs_for_any_parallelism_flag() {
     use forseti::history::history_key;
     let key = |cmd: &[&str]| {

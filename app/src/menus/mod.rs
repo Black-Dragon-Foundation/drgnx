@@ -59,6 +59,8 @@ pub(crate) enum Ask {
     At((Lp, Lp)),
     /// The menu of what has the keys.
     Keys,
+    /// The list of the views, under the title of the left panel.
+    Views,
     /// The secondary button went up here.
     Up((Lp, Lp)),
     /// This row was clicked.
@@ -200,6 +202,7 @@ fn drawn(rows: &[Row], key: impl Fn(&str) -> String) -> Vec<MenuRow> {
             let colour = crate::agents::identity(sign, *number);
             (crate::agents::mark(sign, *number), colour)
         }),
+        icon: r.icon.clone(),
     });
     rows.collect()
 }
@@ -244,6 +247,9 @@ impl App {
         if what != LayerKind::Drawer && self.docs.drawer_root(os).is_some() {
             self.close_agents_drawer(os);
         }
+        if what != LayerKind::LeftDrawer {
+            self.close_left_drawer(os);
+        }
     }
 
     /// ASK of window OS waits for the run loop, with the keys.
@@ -265,6 +271,21 @@ impl App {
                 }
             }
             Ask::Row(i) => self.menu_run(b, os, i),
+            Ask::Views => {
+                self.close_menu(Why::Replaced);
+                match self.place_of(os, "panel-title") {
+                    Some(title) => self.open_menu(
+                        b,
+                        os,
+                        Found {
+                            on: Target::Views,
+                            ring: None,
+                        },
+                        At::Thing(title),
+                    ),
+                    None => self.all_dirty(),
+                }
+            }
             Ask::Up(at) => {
                 let on = self.menu_row_at(os, at);
                 let Some(open) = self.menus.open.as_mut().filter(|o| o.os == os) else {
@@ -578,6 +599,7 @@ mod tests {
             key: None,
             to: None,
             sign: None,
+            icon: String::new(),
         }
     }
 

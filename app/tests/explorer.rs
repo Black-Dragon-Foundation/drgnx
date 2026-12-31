@@ -1249,6 +1249,48 @@ fn explorer_focus_gives_the_keys_to_the_explorer(b) {
     ((), rt)
 }
 
+// Proves: the key of the shown view gives the keys back to the text and the panel stays; `panel.toggle` hides it and
+// shows it again with the same view.
+fn the_key_of_the_shown_view_again_keeps_the_panel_and_the_toggle_hides_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+    app.pin_file_tab(1, &root.join("a.rs")).unwrap();
+    common::draw(&mut app, b, 1);
+    crate::pane::click_tab(&mut app, b, 1, "a.rs");
+    let run = |app: &mut App, id: &str| {
+        app.run_id(b, 1, id, Value::Null);
+        common::turn(app, b, 1);
+        common::draw(app, b, 1);
+    };
+    run(&mut app, "explorer.focus");
+    assert_eq!(app.keys_in(1), None, "the Explorer has the keys");
+    run(&mut app, "explorer.focus");
+    assert!(app.keys_in(1).is_some(), "the text has them again");
+    assert!(app.place_of(1, "panel-title").is_some(), "the panel stays");
+    run(&mut app, "panel.toggle");
+    assert!(app.place_of(1, "panel-title").is_none(), "the panel is hidden");
+    run(&mut app, "panel.toggle");
+    assert!(app.place_of(1, "panel-title").is_some(), "it shows again");
+    (stub, app, rt)
+}
+
+// Proves: the title of the panel opens the list of the views, with the row that hides the panel.
+fn the_title_of_the_panel_opens_the_list_of_the_views(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let (stub, mut app, _root) = opened(b, &rt, dir.path(), tree(&[], &["a.rs"]));
+    app.run_id(b, 1, "panel.views", Value::Null);
+    common::turn(&mut app, b, 1);
+    common::draw(&mut app, b, 1);
+    assert!(
+        app.window_text(1).contains("Hide this panel"),
+        "{}",
+        app.window_text(1)
+    );
+    (stub, app, rt)
+}
+
 fn a_preview_tab_that_shows_another_file_shows_its_text_and_lets_the_first_go(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

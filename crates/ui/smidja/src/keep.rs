@@ -123,7 +123,7 @@ impl Draft {
                 Region::Left => Focus::Left,
                 Region::Right => Focus::Right,
                 Region::Bottom => Focus::Bottom,
-                Region::Center | Region::Rail => Focus::Center(active),
+                Region::Center => Focus::Center(active),
             },
         );
         self.refold(wi);

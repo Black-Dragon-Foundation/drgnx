@@ -7200,8 +7200,9 @@ Methods (`runstav::methods::runners`): `runners/disk {name?}` reads (the user an
 dry_run}` and `runners/pin {name, id, on}` are the user's alone. A pin on an `unknown` item or a source's item is
 refused; one on an item the hub hasn't heard of is not found. The CLI: `runner disk [NAME] [--json]` (per machine its
 free space, what drgnx keeps, the quota and btrfs's unallocated space, the floors and the total of the policy the hub
-resolves for the disk; per kind its size, its budget and what may go; every item with its size and state, its reason,
-and its value, cost, uses and style from the runner's `values` in the report), `runner reclaim NAME [--dry-run]`,
+resolves for the disk; per kind its size, its budget and what may go; with NAME, the 256 biggest items with size and
+state, reason, value, cost, uses and style from the runner's `values` in the report). `runners/disk` gives items only
+for a named machine, a page of at most 256, the biggest first (`offset`, `items_total`, `items_next`), `runner reclaim NAME [--dry-run]`,
 `runner pin NAME ID on|off`.
 `runners/net {name?}` (the user's alone; CLI `runner net [NAME] [--json]`; runner networking design §4.3) answers each
 runner's interfaces from its last probe (`Facts::net`, read by `jord::linux::netfacts` from `getifaddrs` and

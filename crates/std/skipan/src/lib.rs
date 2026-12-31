@@ -20,10 +20,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+mod facts;
 mod file;
 mod shipped;
 mod theme;
 mod wire;
+pub use facts::{FactKind, Facts, GROUPS, Reach};
 use file::FileSpec;
 pub use file::{inside, parse_toml};
 pub use shipped::define_shipped;
@@ -333,6 +335,8 @@ struct Def {
     merge: Merge,
     on_error: OnError,
     decoder: Option<Decoder>,
+    /// What the key says about itself, for the settings page.
+    facts: Option<Arc<Facts>>,
 }
 
 impl Def {
@@ -534,6 +538,51 @@ impl SettingsSnapshot {
         Ok(std::iter::once(from).chain(below).collect())
     }
 
+    /// What each level says of KEY for SCOPE, the most specific first; the definition's default is last. A union
+    /// setting's levels are each their own list here.
+    pub fn levels_in(&self, key: &str, scope: &Scope) -> villa::Result<Vec<(Value, Provenance)>> {
+        let def = self.def(key)?;
+        let mut out = Vec::new();
+        for level in Level::ALL.into_iter().rev() {
+            if level == Level::BuiltIn {
+                break;
+            }
+            for tag in scope.tags(level).into_iter().flatten() {
+                if let Some(e) = self.entry(key, level, tag) {
+                    out.push((
+                        e.value.clone(),
+                        Provenance {
+                            level,
+                            source: e.source.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        out.push((
+            def.default.clone(),
+            Provenance {
+                level: Level::BuiltIn,
+                source: Source::Default,
+            },
+        ));
+        Ok(out)
+    }
+
+    /// The files of SCOPE's levels that the last read refused: the level, the file and why.
+    pub fn unread_files(&self, scope: &Scope) -> Vec<(Level, String, String)> {
+        let mut out = Vec::new();
+        for level in Level::ALL {
+            for tag in scope.tags(level).into_iter().flatten() {
+                if let Some(Unread::File { why, path }) = self.unread.get(&(level, tag.to_string()))
+                {
+                    out.push((level, path.clone().unwrap_or_default(), why.clone()));
+                }
+            }
+        }
+        out
+    }
+
     /// The level whose file can say another value of KEY for SCOPE than the value here, and why: the last read refused
     /// the file, or its entry of KEY. None when no such file can change the value (a more specific level holds it, or
     /// every file was read). For a reader that must not go on with a fallback.
@@ -689,6 +738,73 @@ pub fn read_file(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u
     }
 }
 
+/// PATH's bytes, with a link followed: the reader of the user's own levels, whose files can be links (a dotfiles
+/// repository). Anything that is not a regular file, a file over 1 MiB and one that another user owns are refused.
+pub fn read_own(b: &saman::Blocking, path: &Path) -> villa::Result<Option<Vec<u8>>> {
+    let real = own_target(b, path)?;
+    read_file(b, &real)
+}
+
+/// The file that PATH stands for: itself, or the target of the link in it, which has to be of the link's owner.
+fn own_target(b: &saman::Blocking, path: &Path) -> villa::Result<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let link = path
+        .ancestors()
+        .filter_map(|p| eitri::fs::symlink_metadata(b, p).ok())
+        .find(|m| m.file_type().is_symlink());
+    let Some(link) = link else {
+        return Ok(path.to_path_buf());
+    };
+    let refused = |why: &str| {
+        Err(villa::Error::refused(format!(
+            "The settings file {} is a link {why}: nothing is changed.",
+            path.display()
+        )))
+    };
+    let real = match eitri::fs::canonicalize(b, path) {
+        Ok(real) => real,
+        // the folder is linked and the file is not there yet
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+                return refused("to no file");
+            };
+            if eitri::fs::symlink_metadata(b, path).is_ok() {
+                return refused("to a file that is not there");
+            }
+            match eitri::fs::canonicalize(b, parent) {
+                Ok(parent) => return Ok(parent.join(name)),
+                Err(_) => return refused("to a folder that is not there"),
+            }
+        }
+        Err(_) => return refused("that cannot be followed"),
+    };
+    match eitri::fs::metadata(b, &real) {
+        Ok(m) if m.uid() != link.uid() => refused("to a file of another user"),
+        Ok(_) => Ok(real),
+        Err(_) => refused("to a file that cannot be looked at"),
+    }
+}
+
+/// TEXT in place of the file of LEVEL at PATH. At the user's own levels a link stays and its target changes; a target
+/// that is not writable is refused. The repository's level replaces a link and never follows it.
+fn replace(b: &saman::Blocking, level: Level, path: &Path, text: &str) -> villa::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let real = if level == Level::Project {
+        path.to_path_buf()
+    } else {
+        own_target(b, path)?
+    };
+    if real != path
+        && eitri::fs::metadata(b, &real).is_ok_and(|m| m.permissions().mode() & 0o200 == 0)
+    {
+        return Err(villa::Error::refused(format!(
+            "The settings file {} is a link to a file that is not writable: nothing is changed.",
+            path.display()
+        )));
+    }
+    eitri::replace_file(b, &real, text.as_bytes()).map_err(|e| fs_error(path, e))
+}
+
 /// The file's text, or empty for a file that is not there yet.
 fn read_text(
     b: &saman::Blocking,
@@ -773,10 +889,30 @@ impl Settings {
                 merge: options.merge,
                 on_error: options.on_error,
                 decoder: options.decoder,
+                facts: None,
             },
         );
         g.cur = Arc::new(next);
         Ok(())
+    }
+
+    /// What KEY says about itself from now on. A key that is not defined is refused.
+    pub fn set_facts(&self, key: &str, facts: Facts) -> villa::Result<()> {
+        let mut g = self.lock();
+        let mut next = (*g.cur).clone();
+        let Some(def) = next.defs.get_mut(key) else {
+            return Err(villa::Error::not_found(format!(
+                "The setting `{key}` is not defined."
+            )));
+        };
+        def.facts = Some(Arc::new(facts));
+        g.cur = Arc::new(next);
+        Ok(())
+    }
+
+    /// What KEY says about itself (none: a key with no facts, or no such key).
+    pub fn facts(&self, key: &str) -> Option<Arc<Facts>> {
+        self.lock().cur.defs.get(key)?.facts.clone()
     }
 
     /// Where the file of LEVEL is (user or machine). It is read by [`Settings::reload`] and written by `set`. A
@@ -952,6 +1088,109 @@ impl Settings {
         self.set_at(b, key, value, level, "", Source::Runtime)
     }
 
+    /// Remove KEY from the file of LEVEL (user or machine) and whether it was there: the value then comes from the
+    /// levels below. A key that is not in the file writes nothing.
+    pub fn unset(&self, b: &saman::Blocking, key: &str, level: Level) -> villa::Result<bool> {
+        if level.takes_id() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level needs the id it applies to: use unset_scoped."
+            )));
+        }
+        self.unset_at(b, key, level, "")
+    }
+
+    /// [`Settings::unset`] for a level of a project, for the project SCOPE_ID.
+    pub fn unset_scoped(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        level: Level,
+        scope_id: &str,
+    ) -> villa::Result<bool> {
+        if !level.takes_id() || level == Level::Override {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level takes no scope id here."
+            )));
+        }
+        check_id(scope_id)?;
+        self.unset_at(b, key, level, scope_id)
+    }
+
+    fn unset_at(
+        &self,
+        b: &saman::Blocking,
+        key: &str,
+        level: Level,
+        tag: &str,
+    ) -> villa::Result<bool> {
+        if !level.is_file() {
+            return Err(villa::Error::invalid(format!(
+                "The {level} level has no file to remove a key from."
+            )));
+        }
+        // one turn, as a set has
+        let _turn = self.turn.enter(b);
+        let (cur, spec, rules, reader, lenient) = {
+            let g = self.lock();
+            (
+                Arc::clone(&g.cur),
+                g.files.get(&(level, tag.to_string())).cloned(),
+                g.rules.get(&level).cloned().unwrap_or_default(),
+                g.readers.get(&level).cloned(),
+                g.lenient,
+            )
+        };
+        if !cur.defs.contains_key(key) {
+            return Err(villa::Error::not_found(format!(
+                "There is no setting `{key}`."
+            )));
+        }
+        let Some(spec) = spec else {
+            return Ok(false);
+        };
+        let old = read_text(b, reader.as_ref(), &spec.path)?;
+        let Some(text) = file::remove(&old, key)? else {
+            return Ok(false);
+        };
+        replace(b, level, &spec.path, &text)?;
+        let parsed = file::read(
+            b,
+            file::Input {
+                defs: &cur.defs,
+                level,
+                path: &spec.path,
+                text: &text,
+                rules: &rules,
+                root: spec.root.as_deref(),
+                lenient,
+            },
+        )
+        .map_err(|p| {
+            villa::Error::invalid(format!("The file was written but reads back wrong: {p}"))
+        })?;
+        let mut g = self.lock();
+        let mut next = (*g.cur).clone();
+        next.note_unread(
+            level,
+            tag,
+            Unread::Keys {
+                keys: parsed.bad,
+                lines: parsed.lines,
+                path: Some(spec.path.display().to_string()),
+            },
+        );
+        next.entries
+            .retain(|(_, l, t), _| !(*l == level && t == tag));
+        for (k, e) in parsed.entries {
+            next.entries.insert((k, level, tag.to_string()), e);
+        }
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, vec![key.to_string()], generation);
+        Ok(true)
+    }
+
     /// Set KEY at a level that takes an id, for the project, stream, language, document or pane named SCOPE_ID. A
     /// project level with a file is written to it.
     pub fn set_scoped(
@@ -1044,6 +1283,21 @@ impl Settings {
                 source: origin.to_string(),
             },
         )
+    }
+
+    /// Drop the override of KEY for every project: a later value of the files wins again. Watchers hear of it.
+    pub fn clear_override(&self, key: &str) {
+        let at = (key.to_string(), Level::Override, GLOBAL.to_string());
+        let mut g = self.lock();
+        if !g.cur.entries.contains_key(&at) {
+            return;
+        }
+        let mut next = (*g.cur).clone();
+        next.entries.remove(&at);
+        next.generation += 1;
+        let generation = next.generation;
+        g.cur = Arc::new(next);
+        Self::announce(&mut g, vec![key.to_string()], generation);
     }
 
     /// Drop every override of the project PROJECT, or the ones for every project (None): the owner then sets the whole
@@ -1161,8 +1415,7 @@ impl Settings {
             Some(spec) => {
                 // a file level is written first: a failed write leaves memory as it was
                 let text = file::edit(&read_text(b, reader.as_ref(), &spec.path)?, key, &value)?;
-                eitri::replace_file(b, &spec.path, text.as_bytes())
-                    .map_err(|e| fs_error(&spec.path, e))?;
+                replace(b, level, &spec.path, &text)?;
                 let parsed = file::read(
                     b,
                     file::Input {

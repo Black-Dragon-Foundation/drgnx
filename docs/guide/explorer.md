@@ -1,7 +1,17 @@
 # The Explorer
 
-The Explorer is in the left dock. It shows the folders and files of the open project. The hub lists them, and a folder
-is listed when you open it. When files change on disk, the rows change too.
+The Explorer is a view of the left panel. It shows the folders and files of the open project. The hub lists them, and a
+folder is listed when you open it. When files change on disk, the rows change too.
+
+## The left panel
+
+The title of the panel, **Explorer** with a small arrow, is a button. It opens the list of the views, with a check at
+the one that shows and each view's key. There is no icon bar.
+
+| What you do | What happens |
+|---|---|
+| `Ctrl Shift E` (Emacs keys: `C-x d`) | the Explorer shows and gets the keys; the same key again gives them back to the text |
+| `Ctrl B` (`C-c b`), the button at the left of the status bar, or "Hide this panel" in the list | the panel shows or hides, with the view it had |
 
 ## Rows
 

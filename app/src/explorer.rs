@@ -2007,17 +2007,14 @@ impl App {
         self.explorer_redraw()
     }
 
-    /// `explorer.focus`: the left dock of window OS shows, and its Explorer's list takes the keys. A window too
-    /// narrow for the dock says so: a folded side is not drawn yet.
+    /// `explorer.focus` ([`App::show_place`]).
     pub(crate) fn explorer_focus(&mut self, os: u64) -> villa::Result<Changed> {
         if self.explorer.is_none() {
             return Err(villa::Error::invalid(
                 "No project is open: there is no Explorer.",
             ));
         }
-        self.show_left(os, "files", "the Explorer")?;
-        self.docs.documents().want_list(os, "explorer");
-        Ok(self.all_dirty())
+        self.go_to_view(os, "files", true)
     }
     /// The user asked for a folder to open (the start page's action; the Explorer's own is `file.open-folder`).
     pub(crate) fn want_folder(&mut self) {

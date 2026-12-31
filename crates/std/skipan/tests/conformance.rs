@@ -39,6 +39,100 @@ fn user_file(sb: &raun::Sandbox) -> PathBuf {
     sb.home().join("user.toml")
 }
 
+#[test]
+fn a_set_through_a_link_keeps_the_link_and_changes_the_target() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let kept = sb.home().join("dotfiles");
+        eitri::fs::create_dir(b, &kept).unwrap();
+        put(b, &kept.join("settings.toml"), "editor.wrap = true\n");
+        let path = user_file(&sb);
+        eitri::fs::symlink(b, kept.join("settings.toml"), &path).unwrap();
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.read_files_with(Level::User, std::sync::Arc::new(skipan::read_own));
+        s.reload(b).expect("reloads");
+        assert!(s.get::<bool>("editor.wrap").expect("get"));
+        s.set(b, "editor.tab-width", json!(2), Level::User)
+            .expect("set");
+        let link = eitri::fs::symlink_metadata(b, &path).unwrap();
+        assert!(link.file_type().is_symlink());
+        assert!(text(b, &kept.join("settings.toml")).contains("tab-width = 2"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_set_through_a_linked_folder_writes_in_the_target_folder() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let kept = sb.home().join("dotfiles");
+        eitri::fs::create_dir(b, &kept).unwrap();
+        eitri::fs::symlink(b, &kept, sb.home().join("config")).unwrap();
+        let path = sb.home().join("config").join("settings.toml");
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.read_files_with(Level::User, std::sync::Arc::new(skipan::read_own));
+        s.set(b, "editor.tab-width", json!(2), Level::User)
+            .expect("set");
+        assert!(text(b, &kept.join("settings.toml")).contains("tab-width = 2"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_set_through_a_link_to_no_file_changes_nothing() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        eitri::fs::symlink(b, sb.home().join("gone.toml"), &path).unwrap();
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        let refused = s.set(b, "editor.tab-width", json!(2), Level::User);
+        assert!(refused.is_err());
+        let link = eitri::fs::symlink_metadata(b, &path).unwrap();
+        assert!(link.file_type().is_symlink());
+    })
+    .unwrap();
+}
+
+#[test]
+fn unset_removes_one_entry_and_keeps_the_comments_and_the_other_keys() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        let before = "# root = \"/x\"\n\n[editor]\n# how wide a tab is\ntab-width = 4 # four\nwrap = true\ntheme = \"dark\"\n";
+        put(b, &path, before);
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
+        assert!(s.unset(b, "editor.tab-width", Level::User).expect("unset"));
+        assert_eq!(text(b, &path), before.replace("tab-width = 4 # four\n", ""));
+        assert_eq!(s.get::<i64>("editor.tab-width").expect("get"), 8);
+        assert!(s.get::<bool>("editor.wrap").expect("get"));
+    })
+    .unwrap();
+}
+
+#[test]
+fn unset_of_a_key_that_is_not_there_writes_nothing() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let path = user_file(&sb);
+        let before = "[editor]\nwrap = true\n";
+        put(b, &path, before);
+        let s = settings();
+        s.attach(Level::User, &path).expect("attaches");
+        s.reload(b).expect("reloads");
+        let stamp = eitri::fs::metadata(b, &path).expect("stat").modified().ok();
+        assert!(!s.unset(b, "editor.tab-width", Level::User).expect("unset"));
+        assert_eq!(text(b, &path), before);
+        let after = eitri::fs::metadata(b, &path).expect("stat").modified().ok();
+        assert_eq!(after, stamp);
+    })
+    .unwrap();
+}
+
 fn project(id: &str) -> Scope {
     Scope {
         project: Some(id.into()),

@@ -278,13 +278,7 @@ pub fn step(wb: &mut Draft, rng: &mut Rng) -> Step {
         14 => {
             let t = match rng.below(4) {
                 0 => FocusTarget::Region(
-                    [
-                        Region::Rail,
-                        Region::Left,
-                        Region::Center,
-                        Region::Right,
-                        Region::Bottom,
-                    ][rng.below(5)],
+                    [Region::Left, Region::Center, Region::Right, Region::Bottom][rng.below(4)],
                 ),
                 1 => FocusTarget::Group(some_group(wb, w, rng)),
                 _ => FocusTarget::Tab(some_tab(wb, rng)),

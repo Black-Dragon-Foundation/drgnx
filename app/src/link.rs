@@ -22,6 +22,12 @@ pub enum Msg {
     Debug(Box<crate::debug::DebugMsg>),
     /// What the hub said of the extensions (`app::extensions`).
     Extensions(Box<crate::extensions::ExtMsg>),
+    /// What the hub answered to a settings page.
+    SettingsPage(Box<crate::settings::view::Told>),
+    /// What a call of the Work view told.
+    Work(Box<crate::work::Told>),
+    /// What a call of the cards' page told.
+    Cards(Box<crate::cards::Told>),
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
     /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
@@ -83,6 +89,8 @@ pub enum Msg {
     PackRows(u64, Box<Vec<runstav::methods::packs::PackRow>>),
     /// The value of `packs.do-not-ask`, of the read of this number.
     Refused(u64, Box<serde_json::Value>),
+    /// The tab size of the project at this folder (`app::project_values`).
+    ProjectTab(std::path::PathBuf, Box<serde_json::Value>),
     Files(Box<crate::quick::Told>),
     /// The hub's status was read once the link was ready (`app::embedder`): the embedder it names, none when it names none.
     Embedder(Box<Option<runstav::methods::hub::EmbedderStatus>>),

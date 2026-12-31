@@ -250,7 +250,6 @@ impl Draft {
         };
         let width = win.size.width();
         let height = win.size.height();
-        let rail = crate::fold::rail_width(t, width, self.no_rail(wi));
         let left = if win.left.visible && win.fold.left == SideFold::Open {
             win.left.width
         } else {
@@ -261,7 +260,7 @@ impl Draft {
             (true, SideFold::Folded) => (0, true),
             _ => (0, false),
         };
-        let cw = crate::fold::center_width(t, width, rail, left, right, strip).max(1) as i32;
+        let cw = crate::fold::center_width(&t, width, left, right, strip).max(1) as i32;
         let gap = t.gap as i32;
         let body = height.saturating_sub(title + status) as i32;
         let bottom = if win.bottom.visible {
@@ -271,18 +270,6 @@ impl Draft {
         };
         let mut v = Vec::new();
         let mut x = 0;
-        if rail > 0 {
-            v.push((
-                Region::Rail,
-                Rect {
-                    x,
-                    y: title as i32,
-                    w: rail as i32,
-                    h: body,
-                },
-            ));
-            x += rail as i32;
-        }
         x += gap;
         if left > 0 {
             v.push((
@@ -694,6 +681,31 @@ impl Draft {
             self.detach(g, a);
             a
         };
+        let n = self.add_group_beside(wi, g, side, t);
+        Ok((self.bump(), n))
+    }
+
+    /// A new group beside G with one more tab of the active tab's ref, of the kind KIND: a second view of one file, as
+    /// its page beside its text. Refused as [`Draft::split`] is.
+    pub fn split_as(
+        &mut self,
+        g: GroupId,
+        side: Side,
+        kind: &str,
+        origin: Origin,
+    ) -> Result<(Version, GroupId), Refusal> {
+        let wi = self.layout_gate(g, origin)?;
+        let grp = &self.groups[&g];
+        if let Some(tl) = &grp.temp {
+            return refuse(crate::intent::temp_reason(&tl.tool));
+        }
+        let Some(a) = grp.active else {
+            return refuse("an empty group has nothing to show beside");
+        };
+        self.check_split(wi, g, side)?;
+        self.push_undo(wi);
+        let tab = self.tabs[&a].clone();
+        let t = self.new_tab(tab.r, false, Some(kind.to_owned()), Some(tab.title));
         let n = self.add_group_beside(wi, g, side, t);
         Ok((self.bump(), n))
     }

@@ -9,8 +9,9 @@
 //!   `settings/explained` and `settings/confirm`. The editor writes the file; the hub never does.
 
 use super::method;
+use crate::page::PageInfo;
 use crate::registry::Method;
-use crate::types::{Bounded, JsonObject, Text};
+use crate::types::{Bounded, Cursor, JsonObject, Text};
 use crate::wire::{Error, ErrorCode};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -251,6 +252,112 @@ pub struct SetParams {
     pub project: Option<Bounded<String, 4096>>,
 }
 
+/// `settings/list`: every setting of a project, a page at a time.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListParams {
+    /// The project's folder: its project files are read too. Without it only the user's levels count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 4096>>,
+    /// The `next` of the page before; without it the first page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+    /// The most rows of the page (1 to 256; 200 when none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+
+/// The rows of a page of `settings/list` when none are asked for, and the most.
+pub const LIST_DEFAULT_LIMIT: u32 = 200;
+pub const LIST_MAX_LIMIT: u32 = 256;
+
+/// A value a text may have, with its words.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Choice {
+    pub value: String,
+    pub words: String,
+}
+
+/// What one level says about a setting.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ListedLayer {
+    pub level: String,
+    pub value: serde_json::Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+}
+
+/// A level that cannot take a setting, and why.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Cannot {
+    pub level: String,
+    pub why: String,
+}
+
+/// One setting of `settings/list`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Listed {
+    pub key: String,
+    pub title: String,
+    pub group: String,
+    pub words: String,
+    pub unit: String,
+    pub choices: Vec<Choice>,
+    /// `app`: one value for all projects; `project`: a project can have its own.
+    pub reach: String,
+    /// `bool`, `int`, `float`, `str`, `list` or `table`.
+    pub kind: String,
+    pub doc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    /// The value in effect.
+    pub value: serde_json::Value,
+    /// The levels that set it, the one that wins first; the shipped value is last.
+    pub layers: Vec<ListedLayer>,
+    pub cannot: Vec<Cannot>,
+}
+
+/// A settings file that cannot be read.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FileProblem {
+    pub level: String,
+    pub file: String,
+    pub why: String,
+}
+
+/// A page of `settings/list`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct ListAnswer {
+    pub settings: Vec<Listed>,
+    /// Given with each page.
+    pub problems: Vec<FileProblem>,
+    #[serde(flatten)]
+    pub page: PageInfo,
+}
+
+/// `settings/unset`: take a setting out of one level's file.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct UnsetParams {
+    pub key: Bounded<String, 256>,
+    /// `user`, `machine`, `project` or `project-local`.
+    pub level: String,
+    /// The project's folder: needed by `project` and `project-local`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<Bounded<String, 4096>>,
+}
+
 /// What `settings/set` wrote.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -274,6 +381,18 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false, program: Never,
             doc: "set one setting in the user's, the machine's, a project's own or the repository's settings file (`Settings::set`); a key a repository may not set is refused at `project` with the reason; a value the setting's decoder refuses is refused with its path",
+        ),
+        method!(
+            "settings/list", SettingsList(ListParams) -> ListAnswer,
+            size: Paged { default: LIST_DEFAULT_LIMIT, max: LIST_MAX_LIMIT },
+            classes: [User], writes: false, program: Free,
+            doc: "every setting with its facts, its value in effect, what each level says with its file and line, the levels that cannot take it and why, and the settings files that cannot be read; a page at a time (cursor, limit)",
+        ),
+        method!(
+            "settings/unset", SettingsUnset(UnsetParams) -> SetDone,
+            size: Small,
+            classes: [User], writes: false, program: Never at "settings",
+            doc: "take one setting out of the user's, the machine's, a project's own or the repository's settings file: the value then comes from the levels below; a key that is not there gives the same answer and writes nothing",
         ),
         method!(
             "settings/record", SettingsRecord(RecordParams) -> RecordAnswer,

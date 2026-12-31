@@ -1067,6 +1067,31 @@ impl RunGit for HubGit {
         Box::pin(self.diff_files(repo, tree))
     }
 
+    fn tip<'a>(
+        &'a self,
+        repo: &'a Path,
+        tree: &'a TaskTree,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Option<String>> + Send + 'a>> {
+        let (repo, branch) = (repo.to_path_buf(), tree.branch.clone());
+        // a snapshot's diff first imports its bundle, so the bundle file is a part of what the diff was read from
+        let bundle = (tree.mode == TreeMode::Snapshot).then(|| Self::bundle_path(tree));
+        Box::pin(async move {
+            crate::clock::blocking(move |b| {
+                let tip = eykt::snapshot::tip_of(b, &repo, &branch);
+                let Some(bundle) = bundle else {
+                    return tip;
+                };
+                let meta = eitri::fs::metadata(b, &bundle).ok();
+                let at = meta.as_ref().and_then(|m| m.modified().ok());
+                let len = meta.map(|m| m.len());
+                Some(format!("{tip:?} {len:?} {at:?}"))
+            })
+            .await
+            .ok()
+            .flatten()
+        })
+    }
+
     fn touched<'a>(&'a self, folder: &'a Path) -> GitFuture<'a, ()> {
         Box::pin(self.touch(folder))
     }

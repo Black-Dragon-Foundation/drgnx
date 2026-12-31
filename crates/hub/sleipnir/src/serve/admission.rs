@@ -302,6 +302,10 @@ impl<W: Write + 'static> Serve<W> {
         if self.flush_state() == Next::Stop {
             return Next::Stop;
         }
+        // the disk is under its clean limit: the cleaning goes before new jobs, and its end asks again (an event)
+        if self.disk.cleaning {
+            return Next::Go;
+        }
         // the room an offer is judged on is the frame the hub last heard: the admission and the frame never disagree
         let Some(frame) = self.link.sent_frame() else {
             return Next::Go;
@@ -352,7 +356,8 @@ impl<W: Write + 'static> Serve<W> {
         self.admit_call(o)
     }
 
-    /// Offer O on the admission class. A guard pass that runs holds nothing: admission reads the measured free space only.
+    /// Offer O on the admission class. Admission reads the measured free space only; [`Serve::offers_go`] holds the offers back
+    /// while a pass cleans the disk.
     fn admit_call(&mut self, o: OfferIn) -> Next {
         let r = o.r.clone();
         let key: AttemptKey = (r.job.clone(), r.attempt);

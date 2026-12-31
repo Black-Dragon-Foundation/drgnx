@@ -69,11 +69,6 @@ fn w6_program_never_changes_visibility_or_right_tab() {
 }
 
 #[test]
-fn w7_rail_equals_left() {
-    holds(Rule::W7);
-}
-
-#[test]
 fn w8_one_selection_per_window() {
     holds(Rule::W8);
 }

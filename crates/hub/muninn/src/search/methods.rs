@@ -2652,7 +2652,7 @@ async fn symbol_at(
 
 /// The paths `search/files` answers when the call does not say, and the most it answers.
 const FILES_N: u32 = 100;
-const FILES_MAX: u32 = 200;
+const FILES_MAX: u32 = 1000;
 
 /// The rules that a search by file name takes for the project that ROOT is in: its main checkout, its settings, and the
 /// `.drgnx/search.toml` of its base checkout. A file of them that does not read is an error, as for each other question of
@@ -2694,7 +2694,7 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
     }
     let n = p.n.unwrap_or(FILES_N);
     if !(1..=FILES_MAX).contains(&n) {
-        return Err(error(ErrorCode::InvalidParams, "1 to 200", Some("n")));
+        return Err(error(ErrorCode::InvalidParams, "1 to 1000", Some("n")));
     }
     let root = PathBuf::from(p.root.as_str());
     if !eitri::fs::is_dir_async(&root).await {

@@ -61,12 +61,6 @@ impl Draft {
         };
         let regions = vec![
             RegionReal {
-                region: Region::Rail,
-                visible: size(Region::Rail) > 0,
-                folded: false,
-                size: dev(size(Region::Rail)),
-            },
-            RegionReal {
                 region: Region::Left,
                 visible: win.left.visible && win.fold.left == SideFold::Open,
                 folded: win.left.visible && win.fold.left == SideFold::Folded,

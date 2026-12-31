@@ -90,6 +90,7 @@ impl App {
         if let Some(Place::Tab(tab)) = self.team.chats.place_of(&group) {
             self.work_in_tab(os, TabId(tab));
         }
+        self.page_pressed(os, &group);
         Some(group)
     }
 

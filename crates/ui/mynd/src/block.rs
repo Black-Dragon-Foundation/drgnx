@@ -420,6 +420,11 @@ pub(crate) struct Mods {
     pub keycap: Option<String>,
     /// A list whose typed letters go to the field of its group.
     pub letters_to_field: bool,
+    /// The block is a part of a drop-down or of a number field (`crate::chooser`).
+    pub part_of: Option<crate::chooser::Part>,
+    /// The block is a popup of its stack: it takes no room there, stands this far below the stack's top, and lies over
+    /// the page, inside the window.
+    pub popup: Option<f32>,
     /// The column says how much room it has ([`crate::Ui::room`]).
     pub room: Option<Rc<RoomSteps>>,
     /// The block is the row of its list's item ([`crate::Ui::item_row`]): what the item is called.

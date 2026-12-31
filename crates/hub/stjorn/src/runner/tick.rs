@@ -381,7 +381,8 @@ pub async fn clashes(front: &Arc<dyn Host>, id: &str) -> Result<(), crate::runne
             base: base.to_owned(),
             mode: git.mode(),
         };
-        if let Ok(files) = git.diffs(&repo, &tree).await {
+        let kept = &front.runs().diffs;
+        if let Some(files) = kept.of(git.as_ref(), &repo, &tree, &t.row.id).await {
             diffs.insert(t.row.id.clone(), files);
         }
     }

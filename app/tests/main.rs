@@ -19,6 +19,7 @@ mod embedder;
 mod explorer;
 mod fields;
 mod first_frame;
+mod fixed;
 mod folds;
 mod fonts;
 mod forget;

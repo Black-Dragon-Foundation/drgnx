@@ -281,7 +281,7 @@ fn set_of(grammars: &Grammars) -> Vec<(String, String)> {
 }
 
 /// The document of tab TAB's place.
-fn source_name(tab: u64) -> String {
+pub(crate) fn source_name(tab: u64) -> String {
     format!("source:{tab}")
 }
 
@@ -789,9 +789,8 @@ fn place(
     match (status, view) {
         (READY, Some(v)) => {
             ui.view(v)
-                .line_numbers()
-                // the approved cursor does not blink, so an idle editor wakes for nothing
-                .steady()
+                // its caret blinks only where the settings say so: an idle editor wakes for nothing
+                .file_text()
                 .width(mynd::Size::Fill(1.0))
                 .height(mynd::Size::Fill(1.0));
         }
@@ -1272,7 +1271,7 @@ impl App {
     pub(crate) fn mark_file_tabs(&mut self) {
         let unsaved = self.unsaved_paths();
         let snap = self.workbench.snapshot(&mut self.engine);
-        let want: Vec<(TabId, &'static str, Vec<String>, bool)> = snap
+        let want: Vec<(TabId, &'static str, String, Vec<String>, bool)> = snap
             .parts()
             .tabs
             .iter()
@@ -1288,10 +1287,24 @@ impl App {
                     } else {
                         Vec::new()
                     };
-                let icon = crate::explorer::file_icon(&t.title);
+                // the page of a Markdown file has the book and says so in its name
+                use crate::markdown::page::{KIND, MARK, is_markdown};
+                let marked = t.title.strip_suffix(MARK).filter(|b| is_markdown(b));
+                let base = marked.unwrap_or(&t.title);
+                let reads = t.kind == KIND;
+                let title = if reads {
+                    format!("{base}{MARK}")
+                } else {
+                    base.to_owned()
+                };
+                let icon = if reads {
+                    "book-open"
+                } else {
+                    crate::explorer::file_icon(base)
+                };
                 let dirty = unsaved.contains(&path);
-                (t.icon != icon || t.marks != marks || t.dirty != dirty)
-                    .then_some((*id, icon, marks, dirty))
+                (t.icon != icon || t.title != title || t.marks != marks || t.dirty != dirty)
+                    .then_some((*id, icon, title, marks, dirty))
             })
             .collect();
         if want.is_empty() {
@@ -1309,11 +1322,12 @@ impl App {
         };
         let mut saved = want
             .iter()
-            .filter_map(|(id, _, _, dirty)| saved(id, *dirty));
+            .filter_map(|(id, _, _, _, dirty)| saved(id, *dirty));
         let ask = saved.any(|path| !self.private.asks_for(&path));
         let done = smidja::transact(&snap, |d| {
-            for (id, icon, marks, dirty) in want {
+            for (id, icon, title, marks, dirty) in want {
                 let fields = smidja::TabFields {
+                    title: Some(title),
                     icon: Some(icon.to_owned()),
                     marks: Some(marks),
                     dirty: Some(dirty),
@@ -1500,6 +1514,29 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.reading_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_reading(id);
+            }
+        }
+        for id in self.settings_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_settings(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.cards_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_cards(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.work_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_work(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for id in self.past_pages() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.view_goes(id, None);
@@ -1549,6 +1586,15 @@ impl App {
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::debug::code::PAGE => {
                     self.bind_code(id, os, &source_name(id));
                 }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::settings::view::PAGE => {
+                    self.bind_settings(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::work::PAGE => {
+                    self.bind_work(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::cards::PAGE => {
+                    self.bind_cards(id, os, &source_name(id));
+                }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
                 }
@@ -1574,7 +1620,15 @@ impl App {
                     }
                     self.show_tab(id);
                 }
-                _ => self.bind_tab(id, os, path),
+                _ => {
+                    self.bind_tab(id, os, path);
+                    let kind = parts.tabs.get(&TabId(id)).map(|t| t.kind.as_str());
+                    if kind == Some(crate::markdown::page::KIND) {
+                        self.bind_reading(id, &source_name(id));
+                    } else if self.unbind_reading(id) {
+                        self.text_again(id);
+                    }
+                }
             }
         }
     }
@@ -1638,6 +1692,10 @@ impl App {
         self.extensions_again(source_name);
         self.code_again(source_name);
         self.terms_again(source_name);
+        self.settings_again(source_name);
+        self.work_again(source_name);
+        self.cards_again(source_name);
+        self.readings_again(source_name);
         self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);
@@ -1858,6 +1916,14 @@ impl App {
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
+    /// The tab ID shows its text again, after it showed something else in its document.
+    pub(crate) fn text_again(&mut self, id: u64) {
+        if let Some(t) = self.panes.tabs.get(&id) {
+            let (model, view, list) = (t.model, t.view.clone(), t.rows.list);
+            install(self.docs.documents(), id, model, view, list);
+        }
+    }
+
     fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
         let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
         if fresh {
@@ -2551,6 +2617,7 @@ impl App {
                     None => (docs.open_text(doc), false),
                 };
                 self.set_file(&path, Shows::Text(id), false);
+                self.retab();
                 self.file_notice(&path, "failed", None);
                 if old.is_none() {
                     self.unsaved.has_text(&path);

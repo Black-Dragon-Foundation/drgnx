@@ -52,6 +52,10 @@ pub(crate) struct Emit<'a> {
     pub into: Option<usize>,
     /// The innermost card that the walk is inside (device px), and the radius of its corners.
     pub card: Option<(Rect, f32)>,
+    /// The window (device px): a popup stays inside it, whatever its stack is cut by.
+    pub window: Rect,
+    /// The host's values of the views.
+    pub rules: crate::Rules,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
     /// What the input method still composes, by field: shown, never in the field's value.
@@ -129,6 +133,23 @@ impl Emit<'_> {
         };
         let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
         let (content, lines, pieces) = (en.content.clone(), en.lines.clone(), en.pieces.clone());
+        let (x, y, clip) = match self.tree.get(b).and_then(|n| n.mods.popup) {
+            Some(anchor) => {
+                // the window's right and lower edge in logical px
+                let factor = self.scale.effective();
+                let right = (self.window.x + self.window.w) as f32 / factor;
+                let bottom = (self.window.y + self.window.h) as f32 / factor;
+                let x = x.min(right - size.0).max(0.0);
+                // with no room below it stands above its button
+                let y = if y + size.1 > bottom {
+                    (y - anchor - size.1 - 2.0).max(0.0)
+                } else {
+                    y
+                };
+                (x, y, self.window)
+            }
+            None => (x, y, clip),
+        };
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,

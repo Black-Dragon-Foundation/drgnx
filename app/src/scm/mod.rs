@@ -491,33 +491,6 @@ impl App {
         Some(done.unwrap_or_else(|e| self.command_failed_in(os, "scm.commit", &e)))
     }
 
-    /// The view PLACE of window OS's left dock shows and takes the keys. NAME: what a refusal calls it.
-    pub(crate) fn show_left(&mut self, os: u64, place: &str, name: &str) -> villa::Result<()> {
-        self.intent(os, |d, w| {
-            let now = d.window(w).and_then(|win| win.left.place.clone());
-            // to navigate to the place that shows already would hide the dock
-            if now.as_deref().unwrap_or("files") != place {
-                d.navigate(w, place, smidja::Origin::User)?;
-            }
-            d.side(
-                w,
-                smidja::Region::Left,
-                smidja::Vis::Show,
-                smidja::Origin::User,
-            )?;
-            if d.fold(w)
-                .is_some_and(|f| f.left == smidja::SideFold::Folded)
-            {
-                return Err(smidja::Refusal::new(format!(
-                    "The window is too narrow to show {name}."
-                )));
-            }
-            let left = smidja::FocusTarget::Region(smidja::Region::Left);
-            d.focus(w, left, smidja::Origin::User).map(|_| ())
-        })
-        .map_err(|r| villa::Error::refused(r.to_string()))
-    }
-
     /// A command of the view with no row: from the palette, a key or the head's buttons.
     pub(crate) fn scm_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
         if id == "scm.focus" {
@@ -550,9 +523,7 @@ impl App {
                 "No project is open: there is no Source Control.",
             ));
         }
-        self.show_left(os, DOC, "Source Control")?;
-        self.docs.documents().want_list(os, DOC);
-        Ok(self.all_dirty())
+        self.go_to_view(os, DOC, true)
     }
 
     /// A command that writes, one at a time.

@@ -74,17 +74,10 @@ local function dock(ui, side, header, width, focused, body)
   end)
 end
 
--- The rail of places (shown when the app declares two or more).
-local function rail(ui)
-  ui.column({ width = 44, height = "fill", gap = 4, pad = { x = 4, y = 8 }, role = "toolbar", label = "Places" },
-    function(ui) end)
-end
-
 ui.doc("window", function(ui, v)
   ui.column({ fill = "gap", width = "fill", height = "fill", label = "Window" }, function(ui)
     ui.show(ui.field(v, "title"))
     ui.row({ width = "fill", height = "fill", gap = GAP, pad = { x = GAP } }, function(ui)
-      ui.when(function() return v.rail end, function(ui) rail(ui) end)
       -- with no project (the start page) a dock with no view of its own is not shown: never a blank card
       ui.switch(function() return v.left and not (v.welcome and v.left_view == "") and v.left_width or 0 end, function(ui, w)
         if tonumber(w) > 0 then

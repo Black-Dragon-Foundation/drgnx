@@ -30,6 +30,15 @@ keys = "menu"
 command = "file.open-folder"
 keys = "ctrl+o"
 
+# The left panel: each view has a key, and Ctrl+B shows or hides the panel.
+[[bind]]
+command = "explorer.focus"
+keys = "ctrl+shift+e"
+
+[[bind]]
+command = "panel.toggle"
+keys = "ctrl+b"
+
 [[bind]]
 command = "zoom.pane-in"
 keys = "ctrl+="
@@ -517,6 +526,22 @@ when = "review"
 command = "undo.start"
 keys = "ctrl+enter"
 when = "undoCard"
+
+[[bind]]
+command = "view.as-page"
+keys = "ctrl+k shift+v"
+
+[[bind]]
+command = "settings.open"
+keys = "ctrl+,"
+
+[[bind]]
+command = "view.page-beside"
+keys = "ctrl+k v"
+
+[[bind]]
+command = "work.focus"
+keys = "ctrl+shift+j"
 
 # The older changes of a file, or of the selected lines. The same keys again go to the next older one.
 [[bind]]

@@ -21,6 +21,7 @@
 
 pub mod containers;
 pub mod disk;
+mod facts;
 pub mod host;
 pub mod load;
 pub mod matrix;

@@ -268,7 +268,7 @@ impl App {
     }
 
     /// Read the configurations and the sessions of the project.
-    fn debug_read(&mut self) {
+    pub(crate) fn debug_read(&mut self) {
         // the defaults are those of the language of the file that is open
         let file = self
             .wins
@@ -795,9 +795,7 @@ impl App {
         }
         match id {
             "debug.focus" => {
-                self.show_left(os, DOC, "Run and Debug")?;
-                self.docs.documents().want_list(os, DOC);
-                self.debug_read();
+                self.go_to_view(os, DOC, true)?;
             }
             "debug.start" => self.debug_start(os, None)?,
             "debug.continue" => self.debug_control("continue")?,

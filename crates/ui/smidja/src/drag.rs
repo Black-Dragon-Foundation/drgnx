@@ -4,7 +4,7 @@
 //!
 //! `smidja` draws nothing and finds nothing under a pointer: the caller says what is there. [`Over`] is what the
 //! window's documents found at the pointer (the group, the tab, the part of the window) and [`Cards`] is where the
-//! cards are (device px from the OS window's top-left). A tab drag starts once the pointer moved [`THRESHOLD`] logical
+//! cards are (device px from the OS window's top-left). A tab drag starts once the pointer moved [`crate::Defaults::drag_px`] logical
 //! px from the press (less is a click).  Its zone is the group card under the pointer (its right or bottom quarter: a
 //! new group on that side), the bottom panel's card, or, outside the window, a new OS window.  A divider is the gap
 //! beside a side region's card or between two parts of a split; dragging it resizes live, at most one resize handed on
@@ -76,9 +76,6 @@ fn px(lp: f32, scale: f32) -> i32 {
         })
         .0
 }
-
-/// Logical px the pointer moves from the press before a tab drag starts.
-pub const THRESHOLD: f32 = 4.0;
 
 /// What a drag ends in: one command for Lisp.
 #[derive(Clone, Debug, PartialEq)]
@@ -264,7 +261,7 @@ impl Drag {
     /// The pointer moved to (X, Y); a divider's resize there waits for [`Drag::take_live`].
     pub fn motion(&mut self, wb: &Draft, cards: &Cards, x: i32, y: i32) {
         self.at = (x, y);
-        let t = px(THRESHOLD, cards.scale);
+        let t = px(wb.defaults.drag_px as f32, cards.scale);
         if (x - self.from.0).abs() >= t || (y - self.from.1).abs() >= t {
             self.started = true;
         }

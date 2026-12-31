@@ -19,7 +19,7 @@ use forseti::disk::policy::{
 };
 use forseti::disk::{HUB_MACHINE, ItemKind};
 use serde_json::Value;
-use skipan::{Kind, Level, Merge, Options, Rule, Scope, SettingsSnapshot};
+use skipan::{FactKind, Facts, Kind, Level, Merge, Options, Reach, Rule, Scope, SettingsSnapshot};
 
 /// Who may set a key at a project level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -339,6 +339,62 @@ pub fn define(stack: &skipan::Settings) {
                 },
             )
             .expect("a disk setting defines");
+    }
+    for k in keys() {
+        stack
+            .set_facts(&k.name, facts_of(k))
+            .expect("a disk setting takes its facts");
+    }
+}
+
+/// What key K says to the settings page: its title is made of the key's own words (`disk.kinds.output.max-age` is
+/// "Disk, output: max age").
+fn facts_of(k: &Setting) -> Facts {
+    let rest = k.name.trim_start_matches("disk.");
+    let title = match rest.strip_prefix("kinds.").and_then(|r| r.split_once('.')) {
+        Some((kind, field)) => format!(
+            "Disk, {}: {}",
+            kind.replace('-', " "),
+            field.replace('-', " ")
+        ),
+        None => format!("Disk: {}", rest.replace('-', " ")),
+    };
+    let kind = match k.shape {
+        Shape::Count | Shape::Layers => FactKind::Int,
+        Shape::Number => FactKind::Float,
+        Shape::Paths => FactKind::List,
+        Shape::Machines => FactKind::Table,
+        Shape::Size { .. }
+        | Shape::SizeOrPlus
+        | Shape::Pct
+        | Shape::Duration
+        | Shape::Style
+        | Shape::CheckEvery => FactKind::Str,
+    };
+    let choices = match k.shape {
+        Shape::Style => [
+            ("value", "Value"),
+            ("lru", "Least recently used"),
+            ("never", "Never"),
+        ]
+        .map(|(v, w)| (v.to_owned(), w.to_owned()))
+        .to_vec(),
+        _ => Vec::new(),
+    };
+    Facts {
+        title,
+        group: "Storage".to_owned(),
+        words: "disk space cleanup".to_owned(),
+        unit: String::new(),
+        choices,
+        reach: match k.role {
+            Role::Lowering => Reach::Project,
+            Role::Parent | Role::Share => Reach::App,
+        },
+        doc: k.doc.clone(),
+        min: None,
+        max: None,
+        kind,
     }
 }
 

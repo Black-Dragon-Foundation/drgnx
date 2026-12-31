@@ -28,6 +28,7 @@ use tokio::sync::watch;
 /// The most conversations one answer holds.
 const CONVERSATIONS: usize = 1000;
 /// The most last error lines a row shows.
+/// How many of the last lines of a program that ended a row has when `agents.panel.last-lines` does not say.
 const LAST_LINES: usize = 4;
 /// What a row says of a step that works on a private file.
 const PRIVATE: &str = "Reading a private file";
@@ -216,7 +217,7 @@ fn branch_of(b: &saman::Blocking, folder: &Path) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn row_life(life: &Life) -> RowLife {
+fn row_life(life: &Life, last_lines: usize) -> RowLife {
     match life {
         Life::Starting { .. } => RowLife::Starting,
         Life::Live { .. } => RowLife::Live,
@@ -245,7 +246,7 @@ fn row_life(life: &Life) -> RowLife {
                 .collect();
             RowLife::ProgramEnded {
                 code: exit.status(),
-                last: lines[lines.len().saturating_sub(LAST_LINES)..]
+                last: lines[lines.len().saturating_sub(last_lines)..]
                     .iter()
                     .map(|l| redact(l))
                     .collect(),
@@ -389,7 +390,12 @@ pub(crate) fn row_option(option: &Value) -> Option<RowOption> {
 }
 
 /// LISTED's row as it is now: of its cell when the hub holds it, else of its stored row.
-async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> AgentRow {
+async fn row(
+    front: &dyn Host,
+    hub: &crate::Hub,
+    listed: &store::Listed,
+    last_lines: usize,
+) -> AgentRow {
     let sid = &listed.rec.0;
     let folder = listed.rec.4.clone();
     let cell = hub.find_cell(sid).ok();
@@ -488,7 +494,7 @@ async fn row(front: &dyn Host, hub: &crate::Hub, listed: &store::Listed) -> Agen
         folder,
         branch,
         task: listed.rec.5.clone(),
-        life: row_life(&stored.life),
+        life: row_life(&stored.life, last_lines),
         holds,
         turn,
         working,
@@ -590,8 +596,13 @@ pub async fn rows(front: &dyn Host, p: RowsParams) -> Result<Rows, Error> {
             here.push(row);
         }
     };
+    let last_lines = front
+        .settings()
+        .defined_value("agents.panel.last-lines")
+        .and_then(|v| v.as_u64())
+        .map_or(LAST_LINES, |n| n as usize);
     for l in &listed {
-        take(row(front, hub, l).await, &mut others);
+        take(row(front, hub, l, last_lines).await, &mut others);
     }
     for outside in outside_rows(front, &listed) {
         take(outside, &mut others);
@@ -1142,7 +1153,27 @@ mod tests {
                 swap,
                 deadline: 2,
             };
-            assert_eq!(row_life(&life), RowLife::Changes { swap: said });
+            assert_eq!(row_life(&life, LAST_LINES), RowLife::Changes { swap: said });
         }
+    }
+
+    #[test]
+    fn an_ended_program_shows_as_many_last_lines_as_the_setting() {
+        let text: String = (1..=12).map(|n| format!("line {n}\n")).collect();
+        // made here, so that no file has the shape of a key
+        let key = ["ghp_", "abcdefghijklmnopqrstuvwxyz0123456789"].concat();
+        let life = Life::Exited {
+            exit: crate::session::life::AgentExit {
+                stderr_tail: format!("{text}token {key}\n"),
+                ..Default::default()
+            },
+            at: 0,
+        };
+        let RowLife::ProgramEnded { last, .. } = row_life(&life, 10) else {
+            panic!("not an ended program");
+        };
+        assert_eq!(last.len(), 10);
+        assert_eq!(last[0], "line 4");
+        assert!(!last[9].contains("ghp_"), "{}", last[9]);
     }
 }

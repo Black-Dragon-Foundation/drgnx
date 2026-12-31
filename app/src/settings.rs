@@ -21,6 +21,10 @@ const SHIPPED: &str = include_str!("../../settings/defaults.toml");
 /// How long the hub has to answer a write.
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
 
+pub mod find;
+pub(crate) mod page;
+pub(crate) mod view;
+
 /// The files the editor reads (the hub's config folder), and the one it keeps itself.
 #[derive(Clone, Debug)]
 pub struct Files {
@@ -102,6 +106,10 @@ impl Settings {
         let inner = defined()?;
         inner.attach(Level::User, &files.user)?;
         inner.attach(Level::Machine, &files.machine)?;
+        // the user's files can be links (a dotfiles repository): read through them, as the hub does
+        for level in [Level::User, Level::Machine] {
+            inner.read_files_with(level, Arc::new(skipan::read_own));
+        }
         for problem in inner.reload(b)? {
             tracing::warn!("settings: {problem}");
         }
@@ -142,6 +150,7 @@ impl Settings {
                 .clone()
                 .spawn("app:settings-set", async move {
                     if let Err(e) = call.await {
+                        // the hub did not save it: the value stays in memory
                         let why = format!("the hub did not save it: {e}");
                         let name = key.clone();
                         // keeping it in memory writes the notice's file: on the FS class
@@ -154,6 +163,10 @@ impl Settings {
                             Ok(Ok(())) => link.tell(Msg::Settings),
                             Ok(Err(e)) | Err(e) => tracing::warn!("setting {name}: {e}"),
                         }
+                    } else {
+                        // saved: a value that an earlier failed save left in memory would hide it
+                        inner.clear_override(&key);
+                        link.tell(Msg::Settings);
                     }
                 })
                 .detach("a write ends with the hub's answer");

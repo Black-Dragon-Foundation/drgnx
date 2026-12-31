@@ -33,6 +33,9 @@ pub struct Kept {
     pub claim: Claim,
     /// Since when the room is kept, seconds.
     pub since_s: u64,
+    /// The earliest time at which the running jobs' ends give the job its memory, seconds; none: not known, so no
+    /// shorter job takes that memory before it ([`may_start`]).
+    pub opens_s: Option<u64>,
     /// The jobs that started on the runner after that, with what each takes.
     pub beside: Vec<(JobId, Claim)>,
 }
@@ -54,6 +57,9 @@ pub struct Seat {
     pub running: Vec<JobId>,
     /// A job that acts in place runs there, one with a planned end (no server): the runner does not know it.
     pub in_place: bool,
+    /// For each job of `running`: when it usually ends, seconds (none: it is over its usual time, or it is held), and
+    /// the memory it took.
+    pub ends: Vec<(Option<u64>, u64)>,
 }
 
 /// A runner that could take a waiting job (its files, its host, its features, no pause, no bench).
@@ -286,6 +292,27 @@ fn fits_now(offer: &Offer, seat: &Seat) -> bool {
     offer.disk_short.is_none() && fits(&offer.est, offer.min_mib, &frame, free).is_ok()
 }
 
+/// When the job that takes CLAIM of SEAT gets its memory: the time of the running job's end at which enough is free.
+/// None: it does not wait for memory, the end of one of the jobs is not known (that job can end at any moment), or all
+/// their ends do not give enough.
+fn opens(claim: Claim, seat: &Seat) -> Option<u64> {
+    let free = seat.pull_mib.unwrap_or(frame_now(seat).free_for_jobs_mib);
+    let need = i64::try_from(claim.need_mib).unwrap_or(i64::MAX);
+    if free >= need {
+        return None;
+    }
+    let mut ends = Vec::with_capacity(seat.ends.len());
+    for (at, mib) in &seat.ends {
+        ends.push(((*at)?, i64::try_from(*mib).unwrap_or(i64::MAX)));
+    }
+    ends.sort_unstable();
+    let mut have = free;
+    ends.into_iter().find_map(|(at, mib)| {
+        have = have.saturating_add(mib);
+        (have >= need).then_some(at)
+    })
+}
+
 /// Give each runner of NEXT the job that keeps its room: the first job of the order that the runner could take, that is
 /// not passed there and that keeps no room on another runner, when it does not fit now. A job that keeps a room goes
 /// before the others of its priority, and only a job of a strictly higher priority takes its room.
@@ -329,9 +356,11 @@ fn keep(
             && let (Some(offer), Some(seat), Some(room)) =
                 (offer_on(w, name), seats.get(name), next.get_mut(name))
         {
+            let takes = claim(&offer.est, offer.min_mib, &seat.frame);
             room.kept = Some(Kept {
                 priority: w.priority,
-                claim: claim(&offer.est, offer.min_mib, &seat.frame),
+                claim: takes,
+                opens_s: opens(takes, seat),
                 ..k.clone()
             });
             decided.insert(name);
@@ -369,11 +398,13 @@ fn keep(
         if let Some((name, offer, seat)) = first
             && let Some(room) = next.get_mut(*name)
         {
+            let takes = claim(&offer.est, offer.min_mib, &seat.frame);
             room.kept = Some(Kept {
                 job: w.job.clone(),
                 priority: w.priority,
-                claim: claim(&offer.est, offer.min_mib, &seat.frame),
+                claim: takes,
                 since_s: now_s,
+                opens_s: opens(takes, seat),
                 beside: Vec::new(),
             });
             decided.insert(name);
@@ -393,6 +424,8 @@ pub struct Ask<'a> {
     pub free_mib: i64,
     /// The jobs of ours there.
     pub running: &'a [JobId],
+    /// Now, seconds.
+    pub now_s: u64,
 }
 
 /// Put each job of ORDER that keeps a room before the jobs of its priority or a lower one that keep none; the others
@@ -425,7 +458,8 @@ pub fn kept_first<T>(
 
 /// Whether the job of ASK may start now on the runner of ROOM: it fits now, and, when the room is kept for another job
 /// that is not less urgent, the empty runner still holds that job with its cache margin beside the estimates of this one
-/// and of the jobs that started since, and the ceiling holds the estimates of all of them. Err: why it waits.
+/// and of the jobs that started since, and the ceiling holds the estimates of all of them; or it fits now and, by the p95
+/// of its own time, ends before the kept job can have its memory ([`Kept::opens_s`]). Err: why it waits.
 pub fn may_start(room: Option<&Room>, ask: Ask<'_>) -> Result<(), WaitReason> {
     fits(ask.est, ask.min_mib, ask.frame, ask.free_mib)?;
     let Some(k) = room.and_then(|r| r.kept.as_ref()) else {
@@ -442,7 +476,11 @@ pub fn may_start(room: Option<&Room>, ask: Ask<'_>) -> Result<(), WaitReason> {
     let beside = since.map(|(_, c)| c.est_mib).sum::<u64>() + mine.est_mib;
     let under_ceiling =
         ask.frame.ceiling_mib == 0 || k.claim.est_mib + beside <= ask.frame.ceiling_mib;
-    if ((k.claim.need_mib + beside) as i64) < when.free_mib && under_ceiling {
+    let ends_first = || {
+        let at = k.opens_s.zip(ask.est.wall_p95_s);
+        at.is_some_and(|(opens, wall)| ask.now_s.saturating_add(wall.ceil() as u64) <= opens)
+    };
+    if ((k.claim.need_mib + beside) as i64) < when.free_mib && under_ceiling || ends_first() {
         Ok(())
     } else {
         Err(kept())

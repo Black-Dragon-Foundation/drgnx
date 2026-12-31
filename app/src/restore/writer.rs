@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use skra::Trouble;
-use skra::places::{Change, Panel, PlacesLog, Whole};
+use skra::places::{Change, PROJECTS_AWAY, Panel, PlacesLog, WINDOWS_AWAY, Whole};
 use tidindi::{DedupTag, Level, Life, Notice, Notices};
 
 /// How long the end of the editor waits for the last write: the disk may be gone, and nothing tells that.
@@ -66,6 +66,8 @@ struct State {
     /// What was remembered before must go from the disk.
     forget: bool,
     after: Vec<After>,
+    /// How many projects that are away, and windows of each, are kept.
+    counts: (usize, usize),
 }
 
 /// What the thread takes at one time.
@@ -99,6 +101,7 @@ impl Writer {
     ) -> villa::Result<Writer> {
         let state = Arc::new(Mutex::new(State {
             whole,
+            counts: (PROJECTS_AWAY, WINDOWS_AWAY),
             ..State::default()
         }));
         let (wake, woken) = mpsc::channel();
@@ -141,11 +144,28 @@ impl Writer {
         self.put(changes, |s| s.forget = true);
     }
 
+    /// Keep PROJECTS projects that are away, and WINDOWS windows of each, from now on. The names of those that go leave
+    /// the disk with the next write, which comes at once.
+    pub(crate) fn keep(&self, projects: usize, windows: usize) {
+        let mut s = saman::lock(&self.state);
+        s.counts = (projects, windows);
+        if !s.keep_counts() {
+            return;
+        }
+        s.forget = true;
+        drop(s);
+        if let Some(thread) = &self.thread {
+            saman::delivered(thread.wake.send(()), "the places");
+        }
+    }
+
     fn put(&self, changes: Vec<Change>, how: impl FnOnce(&mut State)) {
         let mut s = saman::lock(&self.state);
         for change in &changes {
             s.whole.apply(change);
         }
+        // a project that goes for the count goes from the disk too: a higher count must not bring it back
+        s.forget |= s.keep_counts();
         let Some(thread) = &self.thread else {
             return;
         };
@@ -168,6 +188,14 @@ impl Writer {
         if let Err(mpsc::RecvTimeoutError::Timeout) = saman::recv_timeout(b, &ended, LAST_WRITE) {
             tracing::warn!("the editor ends while its places are written");
         }
+    }
+}
+
+impl State {
+    /// The places keep to the counts; whether any went. With no counts set yet nothing goes.
+    fn keep_counts(&mut self) -> bool {
+        let (projects, windows) = self.counts;
+        projects > 0 && self.whole.keep(projects, windows)
     }
 }
 

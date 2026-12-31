@@ -325,6 +325,57 @@ impl Texts {
 }
 
 impl Documents {
+    /// Each view, and the input, goes by RULES from the next frame on; whether that changed.
+    pub fn set_rules(&mut self, e: &mut Engine, rules: crate::Rules) -> bool {
+        let was = std::mem::replace(&mut self.shared.rules, rules);
+        if was.blink_time != rules.blink_time {
+            let views: Vec<BlockId> = self.tree.ids().collect();
+            for b in views {
+                if let Some(Kind::View(v)) = self.tree.get_mut(b).map(|n| &mut n.kind) {
+                    v.blink = blink_of(e, v.slab, v.focus, rules.blink_time);
+                }
+            }
+        }
+        was != rules
+    }
+
+    /// Each open text, and each one that comes in later, has tabs of TAB columns.
+    pub fn set_tab(&mut self, tab: u32) {
+        self.text.store.update(|s| s.docs.set_tab(tab));
+    }
+
+    /// Each open text has tabs of as many columns as TAB_OF says of its file; whether one changed.
+    pub fn retab(&mut self, tab_of: impl Fn(Option<&std::path::Path>) -> u32) -> bool {
+        let mut changed = false;
+        self.text.store.update(|s| changed = s.docs.retab(&tab_of));
+        changed
+    }
+
+    /// The whole text of view V when it is another one than the one SEEN tells; SEEN then tells this one.
+    pub fn changed_text(&self, v: Obj<ViewModel>, seen: &mut u64) -> Option<String> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let n = self.pane(v).ok()?.n;
+        let st = self.text.store.state();
+        let view = st.view(n).ok()?;
+        let doc = st.docs.get(view.doc).ok()?;
+        let mut hasher = DefaultHasher::new();
+        (view.doc, doc.version()).hash(&mut hasher);
+        let now = hasher.finish().max(1);
+        if std::mem::replace(seen, now) == now {
+            return None;
+        }
+        let buf = doc.buffer();
+        Some(buf.slice(0..buf.len_chars()))
+    }
+
+    /// The tab width of the open text of FILE, for a test.
+    #[doc(hidden)]
+    pub fn tab_of(&self, file: &std::path::Path) -> Option<u32> {
+        let st = self.text.store.state();
+        let found = st.docs.iter().find(|d| d.binding.as_deref() == Some(file));
+        found.map(skjal::Document::tab)
+    }
+
     /// Which texts wrap their lines from now on; whether that changed.
     pub fn set_wrap_rule(&mut self, rule: WrapRule) -> bool {
         let changed = self.text.wrap != rule;
@@ -393,6 +444,12 @@ pub(crate) struct ViewKind {
     pub focus: State<bool>,
     /// The caret's blink phase: on while the view is unfocused (it reads the clock only while focused).
     pub blink: Formula<bool>,
+    /// The caret does not blink: the frame does not read `blink`.
+    pub steady: bool,
+    /// A text of a file: the host's values say whether it has line numbers and whether its caret blinks.
+    pub file: bool,
+    /// The slab of its instance, for a new `blink`.
+    slab: SlabId,
 }
 
 /// A view block just built: its modifiers and decorations are set through this.
@@ -433,9 +490,17 @@ impl ViewBlock<'_> {
 
     /// The caret does not blink: it reads no clock, so it arms no timer.
     pub fn steady(mut self) -> Self {
-        let steady = self.e.formula(self.slab, Stage::Formula, |_| true);
         if let Some(v) = self.kind() {
-            v.blink = steady;
+            v.steady = true;
+        }
+        self
+    }
+
+    /// The view shows a text of a file: it has line numbers and a caret that blinks only where [`crate::Rules`] say so.
+    pub fn file_text(mut self) -> Self {
+        if let Some(v) = self.kind() {
+            v.file = true;
+            v.gutter = Gutter::File;
         }
         self
     }
@@ -796,10 +861,11 @@ impl Documents {
         by: WriterId,
         sels: &[Sel],
     ) -> villa::Result<()> {
-        if sels.len() > skjal::CURSORS_MOST {
+        let most = self.shared.rules.cursors_most;
+        if sels.len() > most {
             return Err(villa::Error::refused(format!(
                 "A view has at most {} cursors.",
-                thousands(skjal::CURSORS_MOST)
+                thousands(most)
             )));
         }
         let n = self.pane(v)?.n;
@@ -961,11 +1027,8 @@ impl<'a> Ui<'a> {
 
     pub(crate) fn view_of(&mut self, src: Source) -> ViewBlock<'_> {
         let focus = self.e.state(self.slab, false);
-        let clock = self.e.clock(BLINK);
-        let blink = self.e.formula(self.slab, Stage::Formula, move |r| {
-            // the clock is read only while focused, so an unfocused view arms no timer
-            !focus.get(r) || (clock.get(r).as_millis() / BLINK.as_millis()).is_multiple_of(2)
-        });
+        let blink = blink_of(self.e, self.slab, focus, self.shared.rules.blink_time);
+        let slab = self.slab;
         let id = self.tree.add(
             self.inst,
             Some(self.parent),
@@ -976,6 +1039,9 @@ impl<'a> Ui<'a> {
                 decos: Vec::new(),
                 focus,
                 blink,
+                steady: false,
+                file: false,
+                slab,
             }),
         );
         ViewBlock {
@@ -987,5 +1053,11 @@ impl<'a> Ui<'a> {
     }
 }
 
-/// The caret's blink: on for this long, then off for as long.
-pub(crate) const BLINK: Duration = Duration::from_millis(530);
+/// Whether the caret of a view with FOCUS is on: on for TIME, then off for as long.
+fn blink_of(e: &mut Engine, slab: SlabId, focus: State<bool>, time: Duration) -> Formula<bool> {
+    let clock = e.clock(time);
+    e.formula(slab, Stage::Formula, move |r| {
+        // the clock is read only while focused, so an unfocused view arms no timer
+        !focus.get(r) || (clock.get(r).as_millis() / time.as_millis().max(1)).is_multiple_of(2)
+    })
+}

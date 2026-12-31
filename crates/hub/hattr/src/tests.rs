@@ -839,6 +839,126 @@ fn a_repositorys_file_is_refused_a_deny_listed_key_at_set_level() {
     .unwrap();
 }
 
+/// A hub's settings over a fresh config folder; the folders stay alive with the answer.
+fn served(b: &saman::Blocking) -> (Settings, tempfile::TempDir, tempfile::TempDir, urdr::Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let (store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
+    let s = Settings::new();
+    s.open(dir.path().to_path_buf(), db);
+    (s, dir, db_dir, store)
+}
+
+#[test]
+fn the_list_has_each_key_once_with_its_levels_file_and_line() {
+    saman::entry(|b| {
+        let (s, dir, ..) = served(b);
+        let folder = tempfile::tempdir().unwrap();
+        let at = Some(folder.path());
+        s.set_level(b, "ui.zoom", serde_json::json!(1.5), "user", None)
+            .unwrap();
+        s.set_level(b, "search.off", true.into(), "project-local", at)
+            .unwrap();
+        let (rows, problems) = s.list(b, at).unwrap();
+        assert!(problems.is_empty(), "{problems:?}");
+        let one = |key: &str| {
+            let found: Vec<_> = rows.iter().filter(|r| r.key == key).collect();
+            assert_eq!(found.len(), 1, "{key}");
+            found[0]
+        };
+        let zoom = one("ui.zoom");
+        assert_eq!(zoom.value, serde_json::json!(1.5));
+        assert_eq!(zoom.layers[0].level, "user");
+        assert_eq!(
+            zoom.layers[0].file.as_deref(),
+            Some(dir.path().join(load::FILE).to_str().unwrap())
+        );
+        assert_eq!(zoom.layers[0].line, Some(2));
+        assert_eq!(zoom.layers.last().unwrap().level, "default");
+        let off = one("search.off");
+        assert_eq!(off.layers[0].level, "project-local");
+        assert_eq!(off.value, serde_json::json!(true));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_list_of_two_projects_gives_each_its_own_values() {
+    saman::entry(|b| {
+        let (s, ..) = served(b);
+        let one = tempfile::tempdir().unwrap();
+        let two = tempfile::tempdir().unwrap();
+        s.set_level(
+            b,
+            "search.off",
+            true.into(),
+            "project-local",
+            Some(one.path()),
+        )
+        .unwrap();
+        let off = |folder: &std::path::Path| {
+            let (rows, _) = s.list(b, Some(folder)).unwrap();
+            rows.into_iter()
+                .find(|r| r.key == "search.off")
+                .unwrap()
+                .value
+        };
+        assert_eq!(off(one.path()), serde_json::json!(true));
+        assert_eq!(off(two.path()), serde_json::json!(false));
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_list_says_why_a_level_cannot_take_a_key() {
+    saman::entry(|b| {
+        let (s, ..) = served(b);
+        let (rows, _) = s.list(b, None).unwrap();
+        let cannot = |key: &str| {
+            let row = rows.iter().find(|r| r.key == key).unwrap();
+            row.cannot
+                .iter()
+                .map(|c| c.level.as_str())
+                .collect::<Vec<_>>()
+        };
+        // a repository may not set it
+        assert_eq!(cannot("work.only-user-closes"), ["project"]);
+        // one value for all projects
+        assert_eq!(cannot("ui.zoom"), ["project", "project-local"]);
+    })
+    .unwrap();
+}
+
+#[test]
+fn unset_at_project_of_a_denied_key_is_refused_with_the_reason() {
+    saman::entry(|b| {
+        let (s, ..) = served(b);
+        let folder = tempfile::tempdir().unwrap();
+        let e = s
+            .unset_level(b, "work.only-user-closes", "project", Some(folder.path()))
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("A repository's file may not set it"), "{e}");
+    })
+    .unwrap();
+}
+
+#[test]
+fn unset_in_a_file_that_cannot_be_read_is_refused_and_leaves_it() {
+    saman::entry(|b| {
+        let (s, dir, ..) = served(b);
+        s.set_level(b, "ui.zoom", serde_json::json!(1.5), "user", None)
+            .unwrap();
+        let file = dir.path().join(load::FILE);
+        let broken = "[ui]\nzoom = 1.5\n[[[\n";
+        eitri::replace_file(b, &file, broken.as_bytes()).unwrap();
+        let e = s.unset_level(b, "ui.zoom", "user", None);
+        assert!(e.is_err(), "{e:?}");
+        assert_eq!(eitri::read_string(b, &file, 1 << 20).unwrap(), broken);
+    })
+    .unwrap();
+}
+
 /// A fresh install has no config folder yet: a `set` at the user or the machine level makes it and writes the file
 /// (the org hub's first `settings set runners.image … --level user` answered "could not be used").
 #[test]

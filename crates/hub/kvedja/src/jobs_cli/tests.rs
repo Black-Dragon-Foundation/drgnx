@@ -1641,6 +1641,10 @@ fn every_other_subcommand_maps_to_its_method() {
             m(&["artifacts", "--kind", "image"]),
             Some(("jobs/artifacts", json!({"kind": "image"})))
         );
+        assert_eq!(
+            m(&["artifacts", "--offset", "256"]),
+            Some(("jobs/artifacts", json!({"offset": 256})))
+        );
         // these work here, not by one hub call
         assert_eq!(m(&["pack", "show"]), None);
         assert_eq!(m(&["pack", "lint", "f.toml"]), None);

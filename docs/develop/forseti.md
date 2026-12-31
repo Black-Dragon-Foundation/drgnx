@@ -142,13 +142,14 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   each family wholly in S; `Freeing` is the same rule one removal at a time, which the plan uses. Step 2 (the quota)
   takes a family whole or not at all, never one with a pinned or running member, and the `Shortfall` then names that
   member and its family. `Sizing` says whether `bytes` is a size: `Measuring` (made or written, not read yet: never
-  planned), `Known{extents or blocks}`, or `Unreadable{why}` (the read hit its bound: its blocks count and a pass may
+  for a budget until it has a size), `Known{extents or blocks}`, or `Unreadable{why}` (the read hit its bound: its blocks count and a pass may
   remove it). A filesystem without extent sharing reads `Blocks` and `shared` 0.
 - **The pass** (`pass`). `PassState` is `Idle`, `Planning{why}` or `Freeing{why, step, planned_bytes}`; `step` is its
   one writer. `why_due` gives the reason a pass is due (`Floor`, `Clean`, `Quota`, `Budget`; an order from the hub is
-  `Order`, job folders past their `keep` are `Aged`). The disk hold (`hold::disk_hold`) takes no pass: a pass that runs holds no job. While a size is not read
-  (`freed::all_read`), the sum of the items is too low: `why_due` gives only `Floor` and `Clean`, and the plan leaves out its
-  steps 2, 4 and 5. A model with late sizes and failing joins holds the total against the real one at each step
+  `Order`, job folders past their `keep` are `Aged`). The disk hold (`hold::disk_hold`) takes no pass; the runner holds its
+  offers back while a `Floor` or `Clean` pass makes the disk free (`Why::cleans`). A size that is read again counts with
+  its last value and one never read counts 0, so `why_due` and the plan judge every budget by a sum that is never too high.
+  A model with late sizes and failing joins holds the total against the real one at each step
   (`sizes_that_come_late_and_joins_that_fail_never_make_the_total_too_low`).
 - **Plan** (`plan`). `plan(pass, items, pins, policy)` returns at most `max_removals` removals, in the order of
   spec §5.3: 1 below `S` (everything not active or user-pinned, lowest value first, no `min-age`; the queued jobs' pins
@@ -516,6 +517,12 @@ them again.
 - `may_start` is the one answer to a pull and to a job that acts in place: the job fits now, and, when the room is kept
   for another job that is not less urgent, the kept job, the jobs beside it and this job still fit the empty runner and
   its ceiling.
+- A short job fills the gap. A look says in `opens_s` when the kept job can have its memory: the time at which enough
+  of the running jobs end, each at its usual time. A job that fits now, and whose own time (p95) ends before that, may
+  start in the kept memory, and `jobs why` of the kept job names that time. With a running job that is over its usual
+  time, is held, or has no known end, the time is not known and no job fills the gap; the same when the kept job waits
+  for something else than memory. The bound holds as far as the running jobs do not end before their usual time: an
+  early end makes the kept job wait for the rest of the short job, at most its p95.
 
 Tests: `tests/room_props.rs` (the invariants over random traces and the two nights of 28 December), `tests/evening.rs`
 (the replay of one evening).
@@ -570,7 +577,9 @@ build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and 
 
 - **`history_key(spec)`**: the kind, then the suite (a check's stage), the dialect and the class of the rows selected
   (`dialect::class_of`: `all`, `prefix`, `alt`, `other`; two dialects never share a key) and the tree's
-  size bucket (`Derived::tree_bucket`, `floor(log2(MiB))` of the frozen tree, set by the hub at submit); or else the
+  size bucket (`Derived::tree_bucket`, `floor(log2(MiB))` of the frozen tree, set by the hub at submit). A tree whose
+  `Cargo.toml` sets an `opt-level` above 0 in `[profile.dev]` or `[profile.test]` (`Derived::optimized`) has a class of
+  its own: such a build takes far more memory, and its runs must not raise what a normal build asks for. Or else the
   command with paths normalised (the job's tree and any `.claude/worktrees/<name>` path become `{tree}`, a
   `.claude/tmp` path `{tmp}`), so one command run from two worktrees has one history. Both end with the job's project:
   two projects' stages of one name are two histories, so one's fast runs never size another's time box

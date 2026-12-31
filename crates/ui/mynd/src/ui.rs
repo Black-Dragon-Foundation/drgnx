@@ -28,6 +28,8 @@ pub(crate) struct Shared {
     pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
     /// The commands' titles by id (`Documents::set_command_titles`).
     pub titles: std::collections::HashMap<String, String>,
+    /// The host's values of the views and of the input (`Documents::set_rules`).
+    pub rules: crate::Rules,
 }
 
 /// The builder of one instance: its engine, its slab and the block under construction.
@@ -439,6 +441,14 @@ impl BlockRef<'_> {
     /// A button with no surface of its own.
     pub fn flat(&mut self) -> &mut Self {
         self.mods(|m| m.flat = true)
+    }
+    /// The block is PART of a drop-down or of a number field.
+    pub(crate) fn part_of(&mut self, part: crate::chooser::Part) -> &mut Self {
+        self.mods(|m| m.part_of = Some(part))
+    }
+    /// The block is the popup of its stack, ANCHOR below its top.
+    pub(crate) fn popup(&mut self, anchor: f32) -> &mut Self {
+        self.mods(|m| m.popup = Some(anchor))
     }
     /// A click on the block, or on what it holds, runs CMD on ARG (as a button does).
     pub fn press(&mut self, cmd: &str, arg: Option<AnyObj>) -> &mut Self {

@@ -6,8 +6,7 @@ use crate::dispatch::Caller;
 use crate::host::Host;
 use norn::lifecycle::merge::State as MergeState;
 use norn::write::merges::{self, Merge, NewMerge};
-use runstav::methods::Empty;
-use runstav::methods::queue::{MergeRow, Queue, QueueWrite, QueueWritten};
+use runstav::methods::queue::{MergeRow, Queue, QueueListParams, QueueWrite, QueueWritten};
 use runstav::wire::Error;
 use urdr::graph::{Class, TxMeta};
 
@@ -35,17 +34,21 @@ pub fn row(m: Merge) -> MergeRow {
 }
 
 /// `queue/list`.
-pub async fn list(f: &dyn Host, _: &Caller, _: Empty) -> Result<Queue, Error> {
-    let all = f
+pub async fn list(f: &dyn Host, _: &Caller, p: QueueListParams) -> Result<Queue, Error> {
+    let page = f
         .writer()
         .db
-        .read(|c| Ok(merges::list(c)?))
+        .read(move |c| Ok(merges::page(c, p.cursor.as_deref(), PAGE)?))
         .await
         .map_err(fail)?;
     Ok(Queue {
-        merges: all.into_iter().map(row).collect(),
+        merges: page.merges.into_iter().map(row).collect(),
+        next: page.next,
     })
 }
+
+/// The most merges one `queue/list` answers (the schema's cap).
+const PAGE: usize = 256;
 
 fn not_allowed(message: String) -> Error {
     Error::new(runstav::wire::ErrorCode::NotAllowed, message)

@@ -194,6 +194,8 @@ pub struct MenuRow {
     pub on: bool,
     /// The letters of an agent and its colour, before the words of a row that is about one.
     pub sign: Option<(String, Token)>,
+    /// The icon before the words (empty: none). Only the list of the views has them; its check stands before the icon.
+    pub icon: String,
 }
 
 impl MenuRow {
@@ -224,7 +226,13 @@ impl MenuRow {
             None => 0.0,
             Some((sign, _)) => size::S2 + size::disc(sign),
         };
-        (sign + words + key + check).max(why) + 2.0 * (size::S1 + size::S2)
+        // the check's column and the icon stand before the words
+        let before = if self.icon.is_empty() {
+            0.0
+        } else {
+            2.0 * (size::CHEVRON + size::S2)
+        };
+        (before + sign + words + key + check).max(why) + 2.0 * (size::S1 + size::S2)
     }
 }
 
@@ -247,6 +255,19 @@ impl Tone {
             Tone::Error => (Token::Error, Token::ErrorTint),
         }
     }
+}
+
+/// The icon that a row of the list of views names, from the set that the list can show (a new view adds its own).
+fn lucide(name: &str) -> &'static str {
+    const SET: [&str; 6] = [
+        "files",
+        "search",
+        "git-branch",
+        "play",
+        "panel-left",
+        "list-todo",
+    ];
+    SET.into_iter().find(|n| *n == name).unwrap_or("square")
 }
 
 /// The tag of the part of a [`Ui::menu_item`] that a click acts on.
@@ -280,7 +301,25 @@ fn menu_row_of(
                 }
             };
             match &row.sign {
-                None => words(ui),
+                None if row.icon.is_empty() => words(ui),
+                None => {
+                    let (icon, on) = (row.icon.clone(), row.on);
+                    ui.row(|ui| {
+                        ui.row(|ui| {
+                            if on {
+                                ui.icon(|_| Icon("check")).width(Lp(size::CHEVRON));
+                            }
+                        })
+                        .width(Lp(size::CHEVRON));
+                        ui.icon(move |_| Icon(lucide(&icon)))
+                            .width(Lp(size::CHEVRON))
+                            .colour(Token::Subtle);
+                        words(ui);
+                    })
+                    .gap(Lp(size::S2))
+                    .width(Size::Fill(1.0))
+                    .centre();
+                }
                 Some((sign, colour)) => {
                     ui.row(|ui| {
                         ui.disc(sign, *colour);
@@ -291,7 +330,7 @@ fn menu_row_of(
                     .centre();
                 }
             }
-            if row.on {
+            if row.on && row.icon.is_empty() {
                 ui.icon(|_| Icon("check")).width(Lp(size::CHEVRON));
             }
             if !row.key.is_empty() {
@@ -426,6 +465,43 @@ impl Ui<'_> {
         .height(Lp(size::HEAD))
         .centre()
         .cut_first_text();
+        b
+    }
+
+    /// The head of a view of the left panel: [`Ui::view_title`], then the view's chips and buttons. The title's own
+    /// room at its left makes up the head's, so the words stand where a pane's title stands.
+    pub fn view_head(&mut self, f: impl FnOnce(&mut Ui)) -> BlockRef<'_> {
+        let mut b = self.row(f);
+        b.pad(Pad {
+            left: size::S1,
+            top: 0.0,
+            right: size::S2,
+            bottom: 0.0,
+        })
+        .gap(Lp(size::TREE_GAP))
+        .height(Lp(size::HEAD))
+        .centre()
+        .cut_first_text();
+        b
+    }
+
+    /// The title of the view of the left panel: its name with a small arrow, a button that opens the list of the views
+    /// (`panel.views`). Its tag says where the list stands.
+    pub fn view_title(&mut self, words: impl Fn(&tafl::Rd) -> String + 'static) -> BlockRef<'_> {
+        let mut b = self.row(move |ui| {
+            ui.text(words).style(Style::Strong).cut();
+            ui.icon(|_| Icon("chevron-down"))
+                .width(Lp(size::CHEVRON))
+                .colour(Token::Muted);
+        });
+        b.pad(Pad::xy(size::S2, 0.0))
+            .gap(Lp(size::S1))
+            .height(Lp(size::MENU_ROW))
+            .centre()
+            .round(Token::RBtn)
+            .role(crate::Role::Button)
+            .tag("panel-title")
+            .press("panel.views", None);
         b
     }
 

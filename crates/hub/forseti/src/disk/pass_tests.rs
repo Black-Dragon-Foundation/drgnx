@@ -147,11 +147,11 @@ fn the_triggers_name_their_reason() {
     assert_eq!(why_due(&[a, b], &q, df(50), 0, &|_| true), None);
 }
 
-// [D] (review of the flat folder, 2026-12-28: the total was far too low between two reads) While one size is not read the
-// total is not known: the quota, `total` and the shares give no reason, and the free space gives its own as before. The
-// report counts what is not read.
+// [D] (2026-12-31: unread sizes kept a disk over its quota) A size that is not read hides no budget: the known sum, with
+// the last size of an item that is read again, gives its reason; a size never read adds nothing. The free space gives its
+// own as before.
 #[test]
-fn a_total_with_a_size_that_is_not_read_gives_no_reason() {
+fn a_size_that_is_not_read_hides_no_reason() {
     let df = |gb: u64| Df {
         total: 100 * GB,
         avail: gb * GB,
@@ -161,7 +161,14 @@ fn a_total_with_a_size_that_is_not_read_gives_no_reason() {
     let all = [item("a", 60 * GB), item("b", GB)];
     assert!(why_due(&all, &q, df(50), 0, &|_| true).is_some());
     let mut some = all;
+    some[0].sizing = super::Sizing::Measuring;
+    assert!(
+        why_due(&some, &q, df(50), 0, &|_| true).is_some(),
+        "the last size of the one that is read again counts"
+    );
+    some[0].bytes = 0;
     some[1].sizing = super::Sizing::Measuring;
+    some[1].bytes = 0;
     for p in [&q, &policy()] {
         assert_eq!(why_due(&some, p, df(50), 0, &|_| true), None);
         assert!(matches!(
@@ -174,6 +181,7 @@ fn a_total_with_a_size_that_is_not_read_gives_no_reason() {
         ));
     }
     // an unknown folder counts for no limit
+    some[0].bytes = 60 * GB;
     some[1].kind = ItemKind::Unknown;
     assert!(why_due(&some, &q, df(50), 0, &|_| true).is_some());
 }

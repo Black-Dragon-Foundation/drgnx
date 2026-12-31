@@ -156,7 +156,7 @@ fn navigate_opens_the_home_page_pinned_and_focuses_the_left() {
 }
 
 #[test]
-fn rail_click_on_the_current_place_with_a_home_never_hides_the_left() {
+fn the_same_place_with_a_home_never_hides_the_left() {
     for place in ["work", "extensions", "machines", "settings", "keys"] {
         let (mut wb, w) = wb_1920();
         let (_, home) = wb.navigate(w, place, U).unwrap();
@@ -175,20 +175,17 @@ fn rail_click_on_the_current_place_with_a_home_never_hides_the_left() {
 }
 
 #[test]
-fn rail_click_on_the_current_place_without_a_home_toggles() {
+fn the_same_place_again_gives_the_keys_to_the_text_and_keeps_the_panel() {
     for place in ["files", "search", "changes", "run"] {
         let (mut wb, w) = wb_1920();
         wb.navigate(w, "work", U).unwrap();
         wb.navigate(w, place, U).unwrap();
-        assert!(win(&wb, w).left.visible);
+        assert_eq!(focus(&wb, w), Focus::Left);
         wb.navigate(w, place, U).unwrap();
-        assert!(
-            !win(&wb, w).left.visible,
-            "{place}: a second click hides the left"
-        );
+        assert!(win(&wb, w).left.visible, "{place}: the panel stays");
         assert_eq!(focus(&wb, w), Focus::Center(ag(&wb, w)));
         wb.navigate(w, place, U).unwrap();
-        assert!(win(&wb, w).left.visible, "{place}: a third shows it");
+        assert_eq!(focus(&wb, w), Focus::Left, "{place}: the keys come back");
     }
 }
 
@@ -211,31 +208,4 @@ fn each_place_restores_its_own_selection_and_scroll() {
     assert_eq!(wb.place_state(w), Some(&f));
     wb.navigate(w, "search", U).unwrap();
     assert_eq!(wb.place_state(w), Some(&s));
-}
-
-#[test]
-fn rail_lit_place_equals_the_left_place() {
-    let (mut wb, w) = wb_1920();
-    let lit = |wb: &Draft| {
-        let r = wb
-            .roles(w)
-            .into_iter()
-            .find(|r| r.key.starts_with("place:") && r.pressed)
-            .map(|r| r.name);
-        (
-            r,
-            wb.rail_lit(w).map(str::to_string),
-            win(wb, w).left.place.clone(),
-        )
-    };
-    let ext = open(&mut wb, w, page("extensions"), How::Pin);
-    wb.navigate(w, "search", U).unwrap();
-    wb.focus(w, FocusTarget::Tab(ext), U).unwrap();
-    wb.navigate(w, "work", U).unwrap();
-    for _ in 0..2 {
-        let (a, b, c) = lit(&wb);
-        assert_eq!(a, c);
-        assert_eq!(b, c);
-        wb.navigate(w, "files", U).unwrap();
-    }
 }

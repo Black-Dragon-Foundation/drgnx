@@ -726,6 +726,15 @@ command = "agent.again-project"
 keys = "down"
 when = "agentAgain"
 
+# The left panel: each view has a key, and C-c b shows or hides the panel.
+[[bind]]
+command = "explorer.focus"
+keys = "C-x d"
+
+[[bind]]
+command = "panel.toggle"
+keys = "C-c b"
+
 # The card that shows what an undo of an agent's work does.
 [[bind]]
 command = "undo.start"
@@ -737,6 +746,26 @@ when = "undoCard"
 command = "edit.undo-in-selection"
 keys = "C-/"
 when = "fileText && selection"
+
+[[bind]]
+command = "view.as-page"
+keys = "C-c m"
+
+[[bind]]
+command = "settings.open"
+keys = "C-c ,"
+
+[[bind]]
+command = "view.page-beside"
+keys = "C-c M"
+
+[[bind]]
+command = "work.focus"
+keys = "C-c w"
+
+[[bind]]
+command = "settings.open"
+keys = "ctrl+,"
 
 # The older changes of a file, or of the region. The same keys again go to the next older one.
 [[bind]]

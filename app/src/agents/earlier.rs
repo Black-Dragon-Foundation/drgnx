@@ -28,9 +28,6 @@ use crate::link::{Link, Msg};
 use crate::models::Keep;
 use crate::parts::plural;
 
-/// So many conversations of the other programs are asked for at a time.
-const PAGE: u32 = 50;
-
 /// Which conversation it is.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Saved {
@@ -746,7 +743,7 @@ impl App {
         self.team.last += 1;
         let number = self.team.last;
         (s.theirs_flight, s.more) = (Some(number), false);
-        let mut params = json!({ "query": query, "limit": PAGE });
+        let mut params = json!({ "query": query, "limit": self.fixed.earlier });
         let more = next.is_some();
         if let Some(next) = next {
             params["cursor"] = json!(next);

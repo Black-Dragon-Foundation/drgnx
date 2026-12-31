@@ -5,7 +5,6 @@ use lykill::{KeyCode, KeyEvent, Named, Resolution, Session};
 use serde_json::{Value, json};
 
 use crate::frame::{App, Changed};
-use crate::keys::CHORD_WAIT;
 
 /// The setting: the commands, by the start of their name, whose keys stay the editor's while a terminal has the keys.
 const EDITOR_KEYS: &str = "terminal.editor-keys";
@@ -106,7 +105,9 @@ impl App {
     /// Whether EV is the key of a command that stays the editor's over a terminal.
     fn editor_keeps(&mut self, os: u64, ev: KeyEvent) -> bool {
         let cx = self.key_context(os);
-        let Resolution::Command(id) = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx) else {
+        let Resolution::Command(id) =
+            Session::new(self.fixed.chord_wait).feed(&self.keymap, ev, &cx)
+        else {
             return false;
         };
         let kept: Vec<String> = self.term_setting(EDITOR_KEYS).unwrap_or_default();

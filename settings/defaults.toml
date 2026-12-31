@@ -451,6 +451,10 @@ ignore-rules = "index"
 
 [[setting]]
 name = "ui.zoom"
+title = "Zoom"
+group = "Look"
+reach = "app"
+words = "scale size bigger"
 kind = "float"
 default = 1.0
 min = 1.0
@@ -459,18 +463,30 @@ doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
 name = "editor.wrap"
+title = "Wrap long lines"
+group = "Editor"
+reach = "project"
+words = "word wrap"
 kind = "bool"
 default = false
 doc = "Wrap long lines in every file: a line that is wider than its view goes on in the next row. A change works at once."
 
 [[setting]]
 name = "editor.wrap-languages"
+title = "Languages that wrap"
+group = "Editor"
+reach = "project"
 kind = "list"
 default = ["markdown", "text"]
 doc = "The languages that wrap long lines when `editor.wrap` is off, by their pack names."
 
 [[setting]]
 name = "ui.scroll.wheel-lines"
+title = "Lines for each notch of the wheel"
+group = "Workbench"
+reach = "app"
+unit = "lines"
+words = "scroll speed mouse"
 kind = "int"
 default = 5
 min = 1
@@ -479,6 +495,10 @@ doc = "How many lines one notch of the mouse wheel moves a file, a list or anoth
 
 [[setting]]
 name = "ui.scroll.touchpad-speed"
+title = "Touchpad scroll speed"
+group = "Workbench"
+reach = "app"
+words = "scroll speed"
 kind = "float"
 default = 1.5
 min = 0.1
@@ -487,18 +507,32 @@ doc = "How far a file, a list or another view moves for the movement of your fin
 
 [[setting]]
 name = "ui.theme"
+title = "Theme"
+group = "Look"
+reach = "app"
+words = "colour dark light"
+choices = [{ value = "dark", words = "Dark" }, { value = "light", words = "Light" }, { value = "high-contrast", words = "High contrast" }]
 kind = "str"
 default = "dark"
 doc = "The theme: dark, light or high-contrast. A change shows at once."
 
 [[setting]]
 name = "keys.profile"
+title = "Keys"
+group = "Keys"
+reach = "app"
+words = "shortcuts keyboard"
+choices = [{ value = "vscode", words = "VS Code" }, { value = "emacs", words = "Emacs" }]
 kind = "str"
 default = "vscode"
 doc = "The keys: vscode or emacs. A change works at once in every window."
 
 [[setting]]
 name = "clipboard.pieces"
+title = "Most pieces in the Clipboard"
+group = "Storage"
+reach = "app"
+unit = "pieces"
 kind = "int"
 default = 1000
 min = 1
@@ -507,6 +541,10 @@ doc = "How many pieces the Clipboard keeps. The oldest go first; a pinned one st
 
 [[setting]]
 name = "clipboard.days"
+title = "Days the Clipboard keeps a piece"
+group = "Storage"
+reach = "app"
+unit = "days"
 kind = "int"
 default = 30
 min = 1
@@ -515,6 +553,10 @@ doc = "How many days the Clipboard keeps a piece after its last use. A pinned on
 
 [[setting]]
 name = "clipboard.limit-mib"
+title = "Most text in the Clipboard"
+group = "Storage"
+reach = "app"
+unit = "MiB"
 kind = "int"
 default = 64
 min = 1
@@ -523,12 +565,19 @@ doc = "How much text the Clipboard keeps in all, in MiB. One piece has at most 1
 
 [[setting]]
 name = "clipboard.outside"
+title = "Keep copies of other programs"
+group = "Storage"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Also keep the newest copy of other programs when you come back to drgnx. Without this drgnx reads their copies only when you paste, and when the Clipboard opens."
 
 [[setting]]
 name = "history.days"
+title = "Days a file's history is kept"
+group = "Storage"
+reach = "app"
+unit = "days"
 kind = "int"
 default = 90
 min = 1
@@ -537,6 +586,10 @@ doc = "How many days the history of a file keeps a change."
 
 [[setting]]
 name = "history.limit-mib"
+title = "Most disk for file histories"
+group = "Storage"
+reach = "app"
+unit = "MiB"
 kind = "int"
 default = 256
 min = 4
@@ -545,23 +598,38 @@ doc = "How much disk all histories take at most, in MiB. One file takes a quarte
 
 [[setting]]
 name = "history.keep"
+title = "Keep the history of files"
+group = "Storage"
+reach = "app"
+words = "undo"
 kind = "bool"
 default = true
 doc = "Keep the history of files. With false, nothing new is kept: undo after a restart stops there."
 
 [[setting]]
 name = "history.leave-out"
+title = "Folders with no history"
+group = "Storage"
+reach = "app"
+words = "private exclude"
 kind = "list"
 default = []
 doc = "Files and folders that keep no history, as absolute paths. A folder stands for all files under it, so a project folder turns the history of that project off."
 
 [[setting]]
 name = "packs.do-not-ask"
+title = "Language packs not to offer"
+group = "Extensions"
+reach = "project"
 kind = "list"
 default = []
 doc = "Language packs, by name, that the strip over a text does not ask to install. In a project's own file it counts for that project: Not for this project writes it there."
 [[setting]]
 name = "agents.panel.group-after"
+title = "Group agents after"
+group = "Agents"
+reach = "app"
+unit = "agents"
 kind = "int"
 default = 10
 min = 1
@@ -570,12 +638,20 @@ doc = "With more agents than this the Agents panel puts them in groups that open
 
 [[setting]]
 name = "font.ui.family"
+title = "Interface text: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the interface text: a name, or a generic one (sans, monospace)."
 
 [[setting]]
 name = "font.ui.size"
+title = "Interface text: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 13.0
 min = 4.0
@@ -584,6 +660,9 @@ doc = "The size of the interface text, in logical pixels."
 
 [[setting]]
 name = "font.ui.weight"
+title = "Interface text: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -592,12 +671,19 @@ doc = "The weight of the interface text, 100 to 900."
 
 [[setting]]
 name = "font.ui.italic"
+title = "Interface text: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the interface text is italic."
 
 [[setting]]
 name = "font.ui.line-height"
+title = "Interface text: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -606,12 +692,20 @@ doc = "The height of a line of interface text, in logical pixels."
 
 [[setting]]
 name = "font.ui-strong.family"
+title = "Strong interface text: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the strong interface text."
 
 [[setting]]
 name = "font.ui-strong.size"
+title = "Strong interface text: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 13.0
 min = 4.0
@@ -620,6 +714,9 @@ doc = "The size of the strong interface text, in logical pixels."
 
 [[setting]]
 name = "font.ui-strong.weight"
+title = "Strong interface text: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -628,12 +725,19 @@ doc = "The weight of the strong interface text, 100 to 900."
 
 [[setting]]
 name = "font.ui-strong.italic"
+title = "Strong interface text: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the strong interface text is italic."
 
 [[setting]]
 name = "font.ui-strong.line-height"
+title = "Strong interface text: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -642,12 +746,20 @@ doc = "The height of a line of strong interface text, in logical pixels."
 
 [[setting]]
 name = "font.ui-italic.family"
+title = "Slanted interface text: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the italic interface text."
 
 [[setting]]
 name = "font.ui-italic.size"
+title = "Slanted interface text: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 13.0
 min = 4.0
@@ -656,6 +768,9 @@ doc = "The size of the italic interface text, in logical pixels."
 
 [[setting]]
 name = "font.ui-italic.weight"
+title = "Slanted interface text: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -664,12 +779,19 @@ doc = "The weight of the italic interface text, 100 to 900."
 
 [[setting]]
 name = "font.ui-italic.italic"
+title = "Slanted interface text: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = true
 doc = "Whether the italic interface text is italic."
 
 [[setting]]
 name = "font.ui-italic.line-height"
+title = "Slanted interface text: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -678,12 +800,20 @@ doc = "The height of a line of italic interface text, in logical pixels."
 
 [[setting]]
 name = "font.code.family"
+title = "Code: family"
+group = "Editor"
+reach = "app"
+words = "font typeface monospace"
 kind = "str"
 default = "JetBrains Mono"
 doc = "The family of code."
 
 [[setting]]
 name = "font.code.size"
+title = "Code: size"
+group = "Editor"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 13.5
 min = 4.0
@@ -692,6 +822,9 @@ doc = "The size of code, in logical pixels."
 
 [[setting]]
 name = "font.code.weight"
+title = "Code: weight"
+group = "Editor"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -700,12 +833,19 @@ doc = "The weight of code, 100 to 900."
 
 [[setting]]
 name = "font.code.italic"
+title = "Code: italic"
+group = "Editor"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether code is italic."
 
 [[setting]]
 name = "font.code.line-height"
+title = "Code: line height"
+group = "Editor"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 21.0
 min = 4.0
@@ -714,12 +854,20 @@ doc = "The height of a line of code, in logical pixels."
 
 [[setting]]
 name = "font.small-code.family"
+title = "Small code: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "JetBrains Mono"
 doc = "The family of small code."
 
 [[setting]]
 name = "font.small-code.size"
+title = "Small code: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.0
 min = 4.0
@@ -728,6 +876,9 @@ doc = "The size of small code, in logical pixels."
 
 [[setting]]
 name = "font.small-code.weight"
+title = "Small code: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -736,12 +887,19 @@ doc = "The weight of small code, 100 to 900."
 
 [[setting]]
 name = "font.small-code.italic"
+title = "Small code: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether small code is italic."
 
 [[setting]]
 name = "font.small-code.line-height"
+title = "Small code: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -750,12 +908,20 @@ doc = "The height of a line of small code, in logical pixels."
 
 [[setting]]
 name = "font.list-code.family"
+title = "Code in lists: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "JetBrains Mono"
 doc = "The family of code in the row of a list."
 
 [[setting]]
 name = "font.list-code.size"
+title = "Code in lists: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.5
 min = 4.0
@@ -764,6 +930,9 @@ doc = "The size of code in the row of a list, in logical pixels."
 
 [[setting]]
 name = "font.list-code.weight"
+title = "Code in lists: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -772,12 +941,19 @@ doc = "The weight of code in the row of a list, 100 to 900."
 
 [[setting]]
 name = "font.list-code.italic"
+title = "Code in lists: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether code in the row of a list is italic."
 
 [[setting]]
 name = "font.list-code.line-height"
+title = "Code in lists: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -786,12 +962,20 @@ doc = "The height of a line of code in the row of a list, in logical pixels."
 
 [[setting]]
 name = "font.compare.family"
+title = "Comparison: family"
+group = "Editor"
+reach = "app"
+words = "font typeface diff"
 kind = "str"
 default = "JetBrains Mono"
 doc = "The family of the lines in a compare view."
 
 [[setting]]
 name = "font.compare.size"
+title = "Comparison: size"
+group = "Editor"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.5
 min = 4.0
@@ -800,6 +984,9 @@ doc = "The size of the lines in a compare view, in logical pixels."
 
 [[setting]]
 name = "font.compare.weight"
+title = "Comparison: weight"
+group = "Editor"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -808,12 +995,19 @@ doc = "The weight of the lines in a compare view, 100 to 900."
 
 [[setting]]
 name = "font.compare.italic"
+title = "Comparison: italic"
+group = "Editor"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the lines in a compare view are italic."
 
 [[setting]]
 name = "font.compare.line-height"
+title = "Comparison: line height"
+group = "Editor"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 21.0
 min = 4.0
@@ -822,12 +1016,20 @@ doc = "The height of a line in a compare view, in logical pixels."
 
 [[setting]]
 name = "font.heading.family"
+title = "Headings: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of headings."
 
 [[setting]]
 name = "font.heading.size"
+title = "Headings: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 15.0
 min = 4.0
@@ -836,6 +1038,9 @@ doc = "The size of headings, in logical pixels."
 
 [[setting]]
 name = "font.heading.weight"
+title = "Headings: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -844,12 +1049,19 @@ doc = "The weight of headings, 100 to 900."
 
 [[setting]]
 name = "font.heading.italic"
+title = "Headings: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether headings are italic."
 
 [[setting]]
 name = "font.heading.line-height"
+title = "Headings: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 22.0
 min = 4.0
@@ -858,12 +1070,20 @@ doc = "The height of a line of a heading, in logical pixels."
 
 [[setting]]
 name = "font.caption.family"
+title = "Captions: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of captions."
 
 [[setting]]
 name = "font.caption.size"
+title = "Captions: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 11.0
 min = 4.0
@@ -872,6 +1092,9 @@ doc = "The size of captions, in logical pixels."
 
 [[setting]]
 name = "font.caption.weight"
+title = "Captions: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -880,12 +1103,19 @@ doc = "The weight of captions, 100 to 900."
 
 [[setting]]
 name = "font.caption.italic"
+title = "Captions: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether captions are italic."
 
 [[setting]]
 name = "font.caption.line-height"
+title = "Captions: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 15.0
 min = 4.0
@@ -894,12 +1124,20 @@ doc = "The height of a line of a caption, in logical pixels."
 
 [[setting]]
 name = "font.title.family"
+title = "Titles: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of window titles."
 
 [[setting]]
 name = "font.title.size"
+title = "Titles: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 13.0
 min = 4.0
@@ -908,6 +1146,9 @@ doc = "The size of window titles, in logical pixels."
 
 [[setting]]
 name = "font.title.weight"
+title = "Titles: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -916,12 +1157,19 @@ doc = "The weight of window titles, 100 to 900."
 
 [[setting]]
 name = "font.title.italic"
+title = "Titles: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether window titles are italic."
 
 [[setting]]
 name = "font.title.line-height"
+title = "Titles: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -930,12 +1178,20 @@ doc = "The height of a line of a window title, in logical pixels."
 
 [[setting]]
 name = "font.display.family"
+title = "Large titles: family"
+group = "Look"
+reach = "app"
+words = "font typeface display"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of page titles."
 
 [[setting]]
 name = "font.display.size"
+title = "Large titles: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 20.0
 min = 4.0
@@ -944,6 +1200,9 @@ doc = "The size of page titles, in logical pixels."
 
 [[setting]]
 name = "font.display.weight"
+title = "Large titles: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 650
 min = 100
@@ -952,12 +1211,19 @@ doc = "The weight of page titles, 100 to 900."
 
 [[setting]]
 name = "font.display.italic"
+title = "Large titles: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether page titles are italic."
 
 [[setting]]
 name = "font.display.line-height"
+title = "Large titles: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 28.0
 min = 4.0
@@ -966,12 +1232,20 @@ doc = "The height of a line of a page title, in logical pixels."
 
 [[setting]]
 name = "font.label.family"
+title = "Labels: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of rows and notices."
 
 [[setting]]
 name = "font.label.size"
+title = "Labels: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.5
 min = 4.0
@@ -980,6 +1254,9 @@ doc = "The size of rows and notices, in logical pixels."
 
 [[setting]]
 name = "font.label.weight"
+title = "Labels: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -988,12 +1265,19 @@ doc = "The weight of rows and notices, 100 to 900."
 
 [[setting]]
 name = "font.label.italic"
+title = "Labels: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether rows and notices are italic."
 
 [[setting]]
 name = "font.label.line-height"
+title = "Labels: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -1002,12 +1286,20 @@ doc = "The height of a line of a row or a notice, in logical pixels."
 
 [[setting]]
 name = "font.label-strong.family"
+title = "Strong labels: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of a row's name."
 
 [[setting]]
 name = "font.label-strong.size"
+title = "Strong labels: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.5
 min = 4.0
@@ -1016,6 +1308,9 @@ doc = "The size of a row's name, in logical pixels."
 
 [[setting]]
 name = "font.label-strong.weight"
+title = "Strong labels: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -1024,12 +1319,19 @@ doc = "The weight of a row's name, 100 to 900."
 
 [[setting]]
 name = "font.label-strong.italic"
+title = "Strong labels: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether a row's name is italic."
 
 [[setting]]
 name = "font.label-strong.line-height"
+title = "Strong labels: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -1038,12 +1340,20 @@ doc = "The height of a line of a row's name, in logical pixels."
 
 [[setting]]
 name = "font.button.family"
+title = "Buttons: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of buttons."
 
 [[setting]]
 name = "font.button.size"
+title = "Buttons: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.5
 min = 4.0
@@ -1052,6 +1362,9 @@ doc = "The size of button text, in logical pixels."
 
 [[setting]]
 name = "font.button.weight"
+title = "Buttons: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 500
 min = 100
@@ -1060,12 +1373,19 @@ doc = "The weight of button text, 100 to 900."
 
 [[setting]]
 name = "font.button.italic"
+title = "Buttons: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether button text is italic."
 
 [[setting]]
 name = "font.button.line-height"
+title = "Buttons: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -1074,12 +1394,20 @@ doc = "The height of a line of button text, in logical pixels."
 
 [[setting]]
 name = "font.button-small.family"
+title = "Small buttons: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of small buttons, as in a notice."
 
 [[setting]]
 name = "font.button-small.size"
+title = "Small buttons: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.0
 min = 4.0
@@ -1088,6 +1416,9 @@ doc = "The size of small button text, in logical pixels."
 
 [[setting]]
 name = "font.button-small.weight"
+title = "Small buttons: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 500
 min = 100
@@ -1096,12 +1427,19 @@ doc = "The weight of small button text, 100 to 900."
 
 [[setting]]
 name = "font.button-small.italic"
+title = "Small buttons: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether small button text is italic."
 
 [[setting]]
 name = "font.button-small.line-height"
+title = "Small buttons: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 16.0
 min = 4.0
@@ -1110,12 +1448,20 @@ doc = "The height of a line of small button text, in logical pixels."
 
 [[setting]]
 name = "font.small.family"
+title = "Small text: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of paths and the status bar."
 
 [[setting]]
 name = "font.small.size"
+title = "Small text: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.0
 min = 4.0
@@ -1124,6 +1470,9 @@ doc = "The size of paths and the status bar, in logical pixels."
 
 [[setting]]
 name = "font.small.weight"
+title = "Small text: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -1132,12 +1481,19 @@ doc = "The weight of paths and the status bar, 100 to 900."
 
 [[setting]]
 name = "font.small.italic"
+title = "Small text: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether paths and the status bar are italic."
 
 [[setting]]
 name = "font.small.line-height"
+title = "Small text: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 16.0
 min = 4.0
@@ -1146,12 +1502,20 @@ doc = "The height of a line of a path or the status bar, in logical pixels."
 
 [[setting]]
 name = "font.section.family"
+title = "Section headings: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of section titles."
 
 [[setting]]
 name = "font.section.size"
+title = "Section headings: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 11.5
 min = 4.0
@@ -1160,6 +1524,9 @@ doc = "The size of section titles, in logical pixels."
 
 [[setting]]
 name = "font.section.weight"
+title = "Section headings: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -1168,12 +1535,19 @@ doc = "The weight of section titles, 100 to 900."
 
 [[setting]]
 name = "font.section.italic"
+title = "Section headings: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether section titles are italic."
 
 [[setting]]
 name = "font.section.line-height"
+title = "Section headings: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 16.0
 min = 4.0
@@ -1182,12 +1556,20 @@ doc = "The height of a line of a section title, in logical pixels."
 
 [[setting]]
 name = "font.time.family"
+title = "Times: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the times in a narrow row."
 
 [[setting]]
 name = "font.time.size"
+title = "Times: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 11.5
 min = 4.0
@@ -1196,6 +1578,9 @@ doc = "The size of the times in a narrow row, in logical pixels."
 
 [[setting]]
 name = "font.time.weight"
+title = "Times: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -1204,12 +1589,19 @@ doc = "The weight of the times in a narrow row, 100 to 900."
 
 [[setting]]
 name = "font.time.italic"
+title = "Times: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the times in a narrow row are italic."
 
 [[setting]]
 name = "font.time.line-height"
+title = "Times: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 16.0
 min = 4.0
@@ -1218,12 +1610,20 @@ doc = "The height of a line of a time in a narrow row, in logical pixels."
 
 [[setting]]
 name = "font.sign.family"
+title = "Signs: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the letters in an agent's disc."
 
 [[setting]]
 name = "font.sign.size"
+title = "Signs: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 9.0
 min = 4.0
@@ -1232,6 +1632,9 @@ doc = "The size of the letters in an agent's disc, in logical pixels."
 
 [[setting]]
 name = "font.sign.weight"
+title = "Signs: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 700
 min = 100
@@ -1240,12 +1643,19 @@ doc = "The weight of the letters in an agent's disc, 100 to 900."
 
 [[setting]]
 name = "font.sign.italic"
+title = "Signs: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the letters in an agent's disc are italic."
 
 [[setting]]
 name = "font.sign.line-height"
+title = "Signs: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.0
 min = 4.0
@@ -1254,12 +1664,20 @@ doc = "The height of a line of the letters in an agent's disc, in logical pixels
 
 [[setting]]
 name = "font.field.family"
+title = "Fields: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of what is typed in the search field's card."
 
 [[setting]]
 name = "font.field.size"
+title = "Fields: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 15.0
 min = 4.0
@@ -1268,6 +1686,9 @@ doc = "The size of what is typed in the search field's card, in logical pixels."
 
 [[setting]]
 name = "font.field.weight"
+title = "Fields: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 400
 min = 100
@@ -1276,12 +1697,19 @@ doc = "The weight of what is typed in the search field's card, 100 to 900."
 
 [[setting]]
 name = "font.field.italic"
+title = "Fields: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether what is typed in the search field's card is italic."
 
 [[setting]]
 name = "font.field.line-height"
+title = "Fields: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 22.0
 min = 4.0
@@ -1290,12 +1718,20 @@ doc = "The height of a line of what is typed in the search field's card, in logi
 
 [[setting]]
 name = "font.mark.family"
+title = "Marks: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "JetBrains Mono"
 doc = "The family of git letters."
 
 [[setting]]
 name = "font.mark.size"
+title = "Marks: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 11.0
 min = 4.0
@@ -1304,6 +1740,9 @@ doc = "The size of git letters, in logical pixels."
 
 [[setting]]
 name = "font.mark.weight"
+title = "Marks: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -1312,12 +1751,19 @@ doc = "The weight of git letters, 100 to 900."
 
 [[setting]]
 name = "font.mark.italic"
+title = "Marks: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether git letters are italic."
 
 [[setting]]
 name = "font.mark.line-height"
+title = "Marks: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 15.0
 min = 4.0
@@ -1326,12 +1772,20 @@ doc = "The height of a line of a git letter, in logical pixels."
 
 [[setting]]
 name = "font.group.family"
+title = "Group names: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the headings between the rows of a list."
 
 [[setting]]
 name = "font.group.size"
+title = "Group names: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 12.0
 min = 4.0
@@ -1340,6 +1794,9 @@ doc = "The size of the headings between the rows of a list, in logical pixels."
 
 [[setting]]
 name = "font.group.weight"
+title = "Group names: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -1348,12 +1805,19 @@ doc = "The weight of the headings between the rows of a list, 100 to 900."
 
 [[setting]]
 name = "font.group.italic"
+title = "Group names: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the headings between the rows of a list are italic."
 
 [[setting]]
 name = "font.group.line-height"
+title = "Group names: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 16.0
 min = 4.0
@@ -1362,12 +1826,20 @@ doc = "The height of a line of a heading between the rows of a list, in logical 
 
 [[setting]]
 name = "font.tag.family"
+title = "Tags: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the word on a tag in a text, such as Preview."
 
 [[setting]]
 name = "font.tag.size"
+title = "Tags: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 10.5
 min = 4.0
@@ -1376,6 +1848,9 @@ doc = "The size of the word on a tag in a text, in logical pixels."
 
 [[setting]]
 name = "font.tag.weight"
+title = "Tags: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -1384,12 +1859,19 @@ doc = "The weight of the word on a tag in a text, 100 to 900."
 
 [[setting]]
 name = "font.tag.italic"
+title = "Tags: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the word on a tag in a text is italic."
 
 [[setting]]
 name = "font.tag.line-height"
+title = "Tags: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 16.0
 min = 4.0
@@ -1398,12 +1880,20 @@ doc = "The height of a line of the word on a tag in a text, in logical pixels."
 
 [[setting]]
 name = "font.state.family"
+title = "State words: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the title of a page that has nothing to show."
 
 [[setting]]
 name = "font.state.size"
+title = "State words: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 14.0
 min = 4.0
@@ -1412,6 +1902,9 @@ doc = "The size of the title of a page that has nothing to show, in logical pixe
 
 [[setting]]
 name = "font.state.weight"
+title = "State words: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 600
 min = 100
@@ -1420,12 +1913,19 @@ doc = "The weight of the title of a page that has nothing to show, 100 to 900."
 
 [[setting]]
 name = "font.state.italic"
+title = "State words: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the title of a page that has nothing to show is italic."
 
 [[setting]]
 name = "font.state.line-height"
+title = "State words: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 20.0
 min = 4.0
@@ -1434,12 +1934,20 @@ doc = "The height of a line of the title of a page that has nothing to show, in 
 
 [[setting]]
 name = "font.ui-medium.family"
+title = "Medium interface text: family"
+group = "Look"
+reach = "app"
+words = "font typeface"
 kind = "str"
 default = "Adwaita Sans"
 doc = "The family of the words of a setting in a page."
 
 [[setting]]
 name = "font.ui-medium.size"
+title = "Medium interface text: size"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 13.0
 min = 4.0
@@ -1448,6 +1956,9 @@ doc = "The size of the words of a setting in a page, in logical pixels."
 
 [[setting]]
 name = "font.ui-medium.weight"
+title = "Medium interface text: weight"
+group = "Look"
+reach = "app"
 kind = "int"
 default = 500
 min = 100
@@ -1456,12 +1967,19 @@ doc = "The weight of the words of a setting in a page, 100 to 900."
 
 [[setting]]
 name = "font.ui-medium.italic"
+title = "Medium interface text: italic"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether the words of a setting in a page are italic."
 
 [[setting]]
 name = "font.ui-medium.line-height"
+title = "Medium interface text: line height"
+group = "Look"
+reach = "app"
+unit = "px"
 kind = "float"
 default = 18.0
 min = 4.0
@@ -1470,12 +1988,20 @@ doc = "The height of a line of the words of a setting in a page, in logical pixe
 
 [[setting]]
 name = "text.antialias"
+title = "Text smoothing"
+group = "Look"
+reach = "app"
+words = "antialias subpixel"
+choices = [{ value = "auto", words = "Automatic" }, { value = "lcd", words = "Subpixel" }, { value = "grey", words = "Grey" }]
 kind = "str"
 default = "auto"
 doc = "How text is smoothed: auto (subpixel on opaque layers of an unrotated output that reports its subpixels, else grey), lcd, or grey."
 
 [[setting]]
 name = "text.gamma"
+title = "Text gamma"
+group = "Look"
+reach = "app"
 kind = "float"
 default = 1.0
 min = 0.5
@@ -1484,30 +2010,50 @@ doc = "The gamma text coverage is blended with; 1.0 is FreeType's linear coverag
 
 [[setting]]
 name = "text.stem-darkening"
+title = "Darken thin strokes"
+group = "Look"
+reach = "app"
 kind = "bool"
 default = false
 doc = "Whether thin strokes of small text are made a little darker, as macOS does."
 
 [[setting]]
 name = "text.lcd-order"
+title = "Subpixel order"
+group = "Look"
+reach = "app"
+choices = [{ value = "auto", words = "Automatic" }, { value = "rgb", words = "RGB" }, { value = "bgr", words = "BGR" }, { value = "vrgb", words = "Vertical RGB" }, { value = "vbgr", words = "Vertical BGR" }]
 kind = "str"
 default = "auto"
 doc = "The order of the screen's subpixels for subpixel text: auto (what the output reports), rgb, bgr, vrgb or vbgr."
 
 [[setting]]
 name = "render.gpu"
+title = "Draw with the GPU"
+group = "Look"
+reach = "app"
+choices = [{ value = "auto", words = "When needed" }, { value = "never", words = "Never" }, { value = "always", words = "Always" }]
 kind = "str"
 default = "auto"
 doc = "When the GPU draws: auto (only an effect or an animation that the CPU cannot hold at the frame rate), never, or always."
 
 [[setting]]
 name = "render.flash-damage"
+title = "Show what is drawn again"
+group = "Look"
+reach = "app"
+words = "damage debug"
 kind = "bool"
 default = false
 doc = "Tint every changed rectangle for a moment by what drew it (CPU, compositor or GPU), to find needless redraws."
 
 [[setting]]
 name = "start.show"
+title = "When drgnx starts"
+group = "Workbench"
+reach = "app"
+words = "restore startup"
+choices = [{ value = "as-left", words = "As I left it" }, { value = "start-page", words = "Start page" }]
 kind = "str"
 default = "as-left"
 doc = "When drgnx starts: as-left (open the window, files and places of the last time), or start-page (only the start page)."
@@ -1560,7 +2106,396 @@ min = 1
 doc = "How far a border between two tiles moves at one press of an arrow in resize mode, in logical pixels."
 
 [[setting]]
+name = "markdown.open-as"
+title = "Open a Markdown file as"
+group = "Editor"
+reach = "app"
+words = "preview page view"
+choices = [{ value = "text", words = "Text" }, { value = "page", words = "Page" }]
+kind = "str"
+default = "text"
+doc = "How a Markdown file that you open for the first time shows: text, or page (read it as a document)."
+
+[[setting]]
+name = "editor.tab-size"
+title = "Tab size"
+group = "Editor"
+reach = "project"
+unit = "columns"
+words = "indent width"
+kind = "int"
+default = 4
+min = 1
+max = 16
+doc = "How wide a tab is, and how far a file indents that has no indent of its own."
+
+[[setting]]
+name = "editor.line-numbers"
+title = "Line numbers"
+group = "Editor"
+reach = "app"
+words = "gutter"
+kind = "bool"
+default = true
+doc = "Show the number of each line. Without them the text takes their width."
+
+[[setting]]
+name = "editor.cursor.blink"
+title = "Cursor blinks"
+group = "Editor"
+reach = "app"
+words = "caret"
+kind = "bool"
+default = false
+doc = "The cursor goes on and off while you do not type. Off, an editor that nobody uses wakes for nothing."
+
+[[setting]]
+name = "editor.cursor.blink-time"
+title = "Time of one blink"
+group = "Editor"
+reach = "app"
+unit = "ms"
+words = "caret"
+kind = "int"
+default = 530
+min = 100
+max = 2000
+doc = "How long the cursor is on, and how long it is off."
+
+[[setting]]
+name = "editor.cursor.width"
+title = "Width of the cursor"
+group = "Editor"
+reach = "app"
+unit = "px"
+words = "caret thickness"
+kind = "int"
+default = 2
+min = 1
+max = 6
+doc = "How wide the cursor is."
+
+[[setting]]
+name = "editor.cursor.most"
+title = "Most cursors at once"
+group = "Editor"
+reach = "app"
+unit = "cursors"
+words = "multiple cursors limit"
+kind = "int"
+default = 10000
+min = 1
+max = 100000
+doc = "The most cursors in one view. With many cursors, each key press takes longer."
+
+[[setting]]
+name = "editor.copy-limit"
+title = "Largest copy"
+group = "Editor"
+reach = "app"
+unit = "MiB"
+words = "clipboard size"
+kind = "int"
+default = 8
+min = 1
+max = 16
+doc = "The largest text that one copy takes. A large copy can stop the window for a moment."
+
+[[setting]]
+name = "keys.chord-wait"
+title = "Wait for the second key"
+group = "Keys"
+reach = "app"
+unit = "ms"
+words = "chord prefix"
+kind = "int"
+default = 2000
+min = 200
+max = 10000
+doc = "How long the first keys of a chord wait for the next one."
+
+[[setting]]
+name = "ui.double-click-time"
+title = "Time of a double click"
+group = "Workbench"
+reach = "app"
+unit = "ms"
+words = "mouse"
+kind = "int"
+default = 500
+min = 100
+max = 2000
+doc = "Two clicks that are nearer in time than this are a double click."
+
+[[setting]]
+name = "ui.double-click-distance"
+title = "Distance of a double click"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "mouse"
+kind = "int"
+default = 4
+min = 1
+max = 32
+doc = "Two clicks that are nearer than this are a double click. A larger distance helps when the hand moves between the clicks."
+
+[[setting]]
+name = "ui.drag-distance"
+title = "Mouse movement that starts a drag"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "mouse drag"
+kind = "int"
+default = 4
+min = 1
+max = 32
+doc = "How far a press moves before it is a drag. A larger distance prevents a drag that you did not want."
+
+[[setting]]
+name = "ui.left-panel.fold-below"
+title = "Fold the left panel below"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "sidebar narrow"
+kind = "int"
+default = 800
+min = 400
+max = 1600
+doc = "The left panel folds when the centre would be narrower than this. A larger number folds the panel sooner."
+
+[[setting]]
+name = "notices.shown"
+title = "Notices on the screen at once"
+group = "Workbench"
+reach = "app"
+words = "toast message"
+kind = "int"
+default = 3
+min = 1
+max = 10
+doc = "How many notices stand on the screen at once."
+
+[[setting]]
+name = "notices.listed"
+title = "Notices in the list"
+group = "Workbench"
+reach = "app"
+words = "message history"
+kind = "int"
+default = 50
+min = 10
+max = 200
+doc = "How many notices the list keeps."
+
+[[setting]]
+name = "recent.projects"
+title = "Recent projects"
+group = "Workbench"
+reach = "app"
+words = "history"
+kind = "int"
+default = 50
+min = 1
+max = 200
+doc = "How many recent projects are kept."
+
+[[setting]]
+name = "recent.files"
+title = "Recent files in quick open"
+group = "Workbench"
+reach = "app"
+words = "history palette"
+kind = "int"
+default = 50
+min = 1
+max = 500
+doc = "How many recent files quick open remembers."
+
+[[setting]]
+name = "recent.commands"
+title = "Commands remembered"
+group = "Workbench"
+reach = "app"
+words = "history palette"
+kind = "int"
+default = 20
+min = 1
+max = 100
+doc = "How many of the last commands are remembered."
+
+[[setting]]
+name = "recent.closed-tabs"
+title = "Closed tabs that can come back"
+group = "Workbench"
+reach = "app"
+words = "reopen"
+kind = "int"
+default = 20
+min = 0
+max = 100
+doc = "How many closed tabs can be opened again."
+
+[[setting]]
+name = "palette.found"
+title = "Most files and commands that the card finds"
+group = "Workbench"
+reach = "app"
+unit = "rows"
+words = "quick open results"
+kind = "int"
+default = 200
+min = 10
+max = 1000
+doc = "The most files, and the most commands, that a search in the card finds. More rows make the list slower while you type."
+
+[[setting]]
+name = "history.found"
+title = "Most rows of a search in History"
+group = "Workbench"
+reach = "app"
+unit = "rows"
+words = "git log results"
+kind = "int"
+default = 1000
+min = 10
+max = 2000
+doc = "The most rows that a search in History shows. More rows make the search in History slower."
+
+[[setting]]
+name = "places.projects"
+title = "Projects whose places are kept"
+group = "Storage"
+reach = "app"
+unit = "projects"
+words = "remember restore"
+kind = "int"
+default = 50
+min = 1
+max = 200
+doc = "For so many projects drgnx keeps where you were. A larger number keeps the names of more files on this computer."
+
+[[setting]]
+name = "places.windows"
+title = "Windows of a project whose places are kept"
+group = "Storage"
+reach = "app"
+unit = "windows"
+words = "remember restore"
+kind = "int"
+default = 8
+min = 1
+max = 32
+doc = "For so many windows of one project drgnx keeps where you were. A larger number keeps the names of more files on this computer."
+
+[[setting]]
+name = "compare.lines-before"
+title = "Lines before a change"
+group = "Editor"
+reach = "app"
+unit = "lines"
+words = "diff context"
+kind = "int"
+default = 1
+min = 0
+max = 20
+doc = "How many lines a comparison shows before a change."
+
+[[setting]]
+name = "compare.lines-after"
+title = "Lines after a change"
+group = "Editor"
+reach = "app"
+unit = "lines"
+words = "diff context"
+kind = "int"
+default = 2
+min = 0
+max = 20
+doc = "How many lines a comparison shows after a change."
+
+[[setting]]
+name = "agents.panel.last-steps"
+title = "Last steps under an agent"
+group = "Agents"
+reach = "app"
+unit = "steps"
+kind = "int"
+default = 3
+min = 1
+max = 20
+doc = "How many of its last steps the panel shows under an agent."
+
+[[setting]]
+name = "agents.panel.change-lines"
+title = "Lines around a change in a step"
+group = "Agents"
+reach = "app"
+unit = "lines"
+words = "diff context"
+kind = "int"
+default = 2
+min = 0
+max = 20
+doc = "How many lines a step shows around a change."
+
+[[setting]]
+name = "agents.panel.message-rows"
+title = "Largest height of the message field"
+group = "Agents"
+reach = "app"
+unit = "rows"
+kind = "int"
+default = 8
+min = 2
+max = 30
+doc = "The most rows of the field in which you write to an agent. It scrolls then."
+
+[[setting]]
+name = "agents.panel.output-lines"
+title = "Lines of an output shown at a time"
+group = "Agents"
+reach = "app"
+unit = "lines"
+kind = "int"
+default = 200
+min = 20
+max = 2000
+doc = "How many lines of an output or a comparison are shown at a time. More lines make a long conversation slower to draw."
+
+[[setting]]
+name = "agents.panel.earlier"
+title = "Earlier conversations in one part"
+group = "Agents"
+reach = "app"
+unit = "conversations"
+kind = "int"
+default = 50
+min = 10
+max = 200
+doc = "How many earlier conversations come at a time. More conversations take longer to come."
+
+[[setting]]
+name = "agents.panel.last-lines"
+title = "Last lines of an agent that ended"
+group = "Agents"
+reach = "app"
+unit = "lines"
+kind = "int"
+default = 4
+min = 1
+max = 20
+doc = "How many of its last lines the panel shows for an agent that ended. More lines make the panel longer for each agent that ended."
+
+[[setting]]
 name = "view.highlight-above"
+title = "No syntax colour above"
+group = "Files"
+reach = "app"
+unit = "bytes"
+words = "large file"
 kind = "int"
 default = 52428800
 min = 0

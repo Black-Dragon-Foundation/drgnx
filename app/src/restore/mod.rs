@@ -47,9 +47,6 @@ use writer::Writer;
 const SHOW: &str = "start.show";
 const START_PAGE: &str = "start-page";
 
-/// So many commands of the palette are remembered.
-const RAN_MOST: usize = 20;
-
 /// The kinds of places that the views of the editor keep ([`smidja::Keeps`]).
 pub(crate) mod kept {
     use smidja::KeptKind;
@@ -59,6 +56,7 @@ pub(crate) mod kept {
     pub(crate) const CLIPBOARD: KeptKind = KeptKind("clipboard");
     pub(crate) const HISTORY: KeptKind = KeptKind("history");
     pub(crate) const REVIEW: KeptKind = KeptKind("review");
+    pub(crate) const WORK: KeptKind = KeptKind("work");
 }
 
 /// What a [`Token`] proves when its last copy is dropped.
@@ -707,7 +705,7 @@ impl App {
             let snap = self.workbench.snapshot(&mut self.engine);
             snap.read().last_id() + 1
         };
-        let ran = self.palette.last_ran(RAN_MOST);
+        let ran = self.palette.last_ran(self.fixed.recent_commands);
         if self.restore.writer.read(|w| w.ran != ran) {
             out.push(Change::Ran(ran));
         }
@@ -769,6 +767,14 @@ impl App {
         self.restore.writer.end(b);
     }
 
+    /// The places keep as many projects and windows as the settings say.
+    pub(crate) fn keep_bounds(&mut self) {
+        let f = &self.fixed;
+        self.restore
+            .writer
+            .keep(f.places_projects, f.places_windows);
+    }
+
     /// What is remembered now, for a test.
     #[doc(hidden)]
     pub fn places_now(&self) -> Whole {
@@ -806,6 +812,7 @@ impl App {
                     Found::Places(whole) => (*whole, None),
                 };
                 self.restore.writer = Writer::start(read.log, whole.clone(), self.notices.clone())?;
+                self.keep_places();
                 (whole, why)
             }
             Err(e) => {
@@ -831,7 +838,7 @@ impl App {
             more,
             mut changes,
             held,
-        } = state::begin(&whole, &how, now_ms());
+        } = state::begin(&whole, &how, now_ms(), self.fixed.closed_tabs);
         self.restore.more = more.into();
         let root = window.inside.root.as_deref();
         let reads = layout::shown_tabs(&window.inside)
@@ -1067,7 +1074,8 @@ impl App {
         let Some(window) = self.window_now(os) else {
             return;
         };
-        let read = |w: &Whole| state::leave(w, &window, now_ms());
+        let keep = self.fixed.closed_tabs;
+        let read = |w: &Whole| state::leave(w, &window, now_ms(), keep);
         let (changes, inside) = self.restore.writer.read(read);
         self.restore.writer.give(changes, true);
         self.restore.projects.remove(&os);
@@ -1105,7 +1113,7 @@ impl App {
                 }
                 Comes::Asked | Comes::Gone => {
                     self.say_left(os);
-                    state::change_root(&now, &window, root, ms)
+                    state::change_root(&now, &window, root, ms, self.fixed.closed_tabs)
                 }
             };
             more.iter().for_each(|c| now.apply(c));

@@ -50,6 +50,9 @@ fn tab_of(t: &SnapTab, root: Option<&Path>) -> Option<Tab> {
         Ref::Page { page_kind, .. } if page_kind == crate::terminal::PAGE => return None,
         // the project of its list is that of the window when it opens
         Ref::Page { page_kind, .. } if page_kind == crate::rules::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::settings::view::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::work::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::cards::PAGE => return None,
         // what it showed is of the moment when it opened
         Ref::Page { page_kind, .. } if page_kind == crate::review::CARD => return None,
         Ref::Page { page_kind, key } => Shows::Page {
@@ -206,7 +209,7 @@ pub(crate) fn inside_of(kept: &KeptLayout, root: Option<PathBuf>) -> Inside {
             active: number(a.active),
             full: a.full_size.map(number),
             focus: match kept.focus {
-                Region::Left | Region::Rail => Side::Left,
+                Region::Left => Side::Left,
                 Region::Center => Side::Centre,
                 Region::Right => Side::Right,
                 Region::Bottom => Side::Bottom,

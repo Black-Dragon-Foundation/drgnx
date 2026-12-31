@@ -362,6 +362,234 @@ fn a_button_shows_its_key_and_a_long_name_gives_way_to_it() {
 }
 
 /// A field and a list of five files in one group; the list gives its letters when GIVES.
+/// A page with a drop-down of three themes, a button, and a number from 1 to 32.
+struct Controls {
+    docs: Documents,
+    e: Engine,
+    win: common::Win,
+    i: mynd::InstanceId,
+    chosen: tafl::State<String>,
+    number: tafl::State<f64>,
+    _sb: raun::Sandbox,
+}
+
+const THEMES: [(&str, &str); 3] = [("dark", "Dark"), ("light", "Light"), ("sepia", "Sepia")];
+
+fn controls(b: &saman::Blocking, size: (f32, f32), above: f32) -> Controls {
+    let (sb, mut e) = engine();
+    let slab = e.slab(tafl::InstanceKey {
+        doc: "values".into(),
+        path: std::sync::Arc::from(&[][..]),
+    });
+    let chosen = e.state(slab, "dark".to_owned());
+    let number = e.state(slab, 4.0f64);
+    let mut docs = Documents::new();
+    docs.register("one", move |ui, _| {
+        ui.row(|_| {}).height(Lp(above));
+        ui.drop_down("Theme", &THEMES, move |r| chosen.get(r), "a.theme", None);
+        let bounds = mynd::Bounds {
+            min: Some(1.0),
+            max: Some(32.0),
+            whole: true,
+        };
+        ui.number_field(
+            "Tab size",
+            move |r| number.get(r),
+            bounds,
+            "columns",
+            "a.size",
+            None,
+        );
+        ui.command_button("a.after");
+        Ok(())
+    });
+    let i = docs
+        .open(&mut e, "one", Args::new(), at(size.0, size.1))
+        .expect("open");
+    let mut c = Controls {
+        docs,
+        e,
+        win: win("dark"),
+        i,
+        chosen,
+        number,
+        _sb: sb,
+    };
+    c.draw(b);
+    c
+}
+
+impl Controls {
+    fn draw(&mut self, b: &saman::Blocking) {
+        for _ in 0..2 {
+            frame(
+                b,
+                &mut self.docs,
+                &mut self.e,
+                &mut self.win,
+                1.0,
+                &[self.i],
+            );
+        }
+    }
+    fn key(&mut self, b: &saman::Blocking, k: KeyCode) -> Handled {
+        let done = self.docs.key(b, &mut self.e, 1, KeyEvent::plain(k));
+        self.draw(b);
+        done
+    }
+    fn named(&mut self, b: &saman::Blocking, k: Named) -> Handled {
+        self.key(b, KeyCode::Named(k))
+    }
+    /// The boxes of the texts T.
+    fn texts(&self, t: &str) -> Vec<mynd::LpRect> {
+        let all = self.docs.boxes(self.docs.root(self.i).expect("a root"));
+        all.iter()
+            .filter(|x| x.kind == "text" && x.text == t)
+            .map(|x| x.rect)
+            .collect()
+    }
+    fn click(&mut self, b: &saman::Blocking, r: mynd::LpRect) {
+        let on = (Lp(r.x.0 + 2.0), Lp(r.y.0 + 2.0));
+        self.docs.click_focus(&mut self.e, 1, on);
+        self.draw(b);
+    }
+    fn given(&mut self) -> Vec<mynd::Chosen> {
+        self.docs
+            .take_given(1)
+            .into_iter()
+            .map(|g| g.value)
+            .collect()
+    }
+    /// Tab to the number, and type TEXT in place of what stands there.
+    fn type_number(&mut self, b: &saman::Blocking, text: &str) {
+        self.docs.walk_focus(1, false);
+        self.docs.walk_focus(1, false);
+        let field = self.docs.focused(1).expect("the field");
+        assert!(self.docs.field_select_all(&self.e, field), "no field");
+        self.docs
+            .text_input(b, &mut self.e, 1, TextEv::Commit(text.to_owned()));
+        self.draw(b);
+    }
+    fn typed(&self) -> String {
+        self.docs.focused_field(&self.e, 1).expect("a field").1
+    }
+}
+
+fn choice(v: &str) -> mynd::Chosen {
+    mynd::Chosen::Choice(v.to_owned())
+}
+
+// Proves: a drop-down opens and takes a choice with the mouse, with the arrows and Enter, and with a first letter.
+#[test]
+fn a_drop_down_chooses_by_mouse_by_arrow_and_by_letter() {
+    saman::entry(|b| {
+        let mut c = controls(b, (600.0, 400.0), 0.0);
+        let button = c.texts("Dark")[0];
+        c.click(b, button);
+        let row = c.texts("Sepia")[0];
+        c.click(b, row);
+        assert_eq!(c.given(), [choice("sepia")]);
+        assert!(c.texts("Sepia").is_empty(), "the list stayed open");
+
+        c.named(b, Named::Enter);
+        c.named(b, Named::Down);
+        c.named(b, Named::Enter);
+        assert_eq!(c.given(), [choice("light")]);
+
+        c.key(b, KeyCode::Char('s'));
+        assert_eq!(c.given(), [choice("sepia")]);
+    })
+    .unwrap();
+}
+
+// Proves: Escape closes the list and nothing is chosen; the keys that leave the button close it too.
+#[test]
+fn escape_closes_the_list_and_keeps_the_choice() {
+    saman::entry(|b| {
+        let mut c = controls(b, (600.0, 400.0), 0.0);
+        c.docs.walk_focus(1, false);
+        c.named(b, Named::Enter);
+        c.named(b, Named::Down);
+        assert_eq!(c.named(b, Named::Escape), Handled::Yes);
+        assert!(c.texts("Light").is_empty());
+        assert!(c.given().is_empty());
+        assert_eq!(c.e.peek(c.chosen), "dark");
+
+        c.named(b, Named::Enter);
+        c.named(b, Named::Tab);
+        assert!(c.texts("Light").is_empty(), "open with the keys elsewhere");
+    })
+    .unwrap();
+}
+
+// Proves: the open list stays inside the window: at the lower edge it opens above, at the right edge it moves left.
+#[test]
+fn the_open_list_stays_inside_a_small_window() {
+    saman::entry(|b| {
+        let mut c = controls(b, (150.0, 200.0), 140.0);
+        let button = c.texts("Dark")[0];
+        c.click(b, button);
+        for word in ["Light", "Sepia"] {
+            let r = c.texts(word)[0];
+            assert!(r.y.0 >= 0.0 && r.y.0 + r.h.0 <= button.y.0, "{word}: {r:?}");
+            assert!(r.x.0 >= 0.0 && r.x.0 < 150.0, "{word}: {r:?}");
+        }
+    })
+    .unwrap();
+}
+
+// Proves: a number is given once at Enter, and once when the keys leave the field, never at each key.
+#[test]
+fn a_number_is_given_at_enter_and_when_the_focus_leaves() {
+    saman::entry(|b| {
+        let mut c = controls(b, (600.0, 400.0), 0.0);
+        c.type_number(b, "8");
+        assert!(c.given().is_empty(), "given at a key");
+        c.named(b, Named::Enter);
+        assert_eq!(c.given(), [mynd::Chosen::Number(8.0)]);
+        c.named(b, Named::Tab);
+        assert!(c.given().is_empty(), "the same number went twice");
+
+        let mut c = controls(b, (600.0, 400.0), 0.0);
+        c.type_number(b, "2");
+        c.named(b, Named::Tab);
+        assert_eq!(c.given(), [mynd::Chosen::Number(2.0)]);
+    })
+    .unwrap();
+}
+
+// Proves: a number outside its bounds is refused with the bounds in words, the typed text stays, and nothing is given.
+#[test]
+fn a_number_out_of_its_bounds_is_refused_with_the_bounds() {
+    saman::entry(|b| {
+        let mut c = controls(b, (600.0, 400.0), 0.0);
+        c.type_number(b, "99");
+        c.named(b, Named::Enter);
+        assert!(c.given().is_empty());
+        assert_eq!(c.typed(), "99");
+        assert_eq!(c.texts("Type a whole number from 1 to 32.").len(), 1);
+        c.e.write(Origin::Model, |w| c.number.set(w, 6.0));
+        c.draw(b);
+        assert_eq!(c.typed(), "99", "the typed text is gone");
+        assert_eq!(c.texts("Changed in the file.").len(), 1);
+    })
+    .unwrap();
+}
+
+// Proves: Escape puts the old number back.
+#[test]
+fn escape_puts_the_old_number_back() {
+    saman::entry(|b| {
+        let mut c = controls(b, (600.0, 400.0), 0.0);
+        c.type_number(b, "9");
+        assert_eq!(c.named(b, Named::Escape), Handled::Yes);
+        assert_eq!(c.typed(), "4");
+        c.named(b, Named::Tab);
+        assert!(c.given().is_empty());
+    })
+    .unwrap();
+}
+
 struct Bench {
     docs: Documents,
     e: Engine,

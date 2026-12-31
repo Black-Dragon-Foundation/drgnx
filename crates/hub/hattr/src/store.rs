@@ -17,6 +17,7 @@ use super::overrides::{self, Override};
 use super::writing::Writing;
 use super::{RuntimeValues, defaults, providers, trust};
 
+mod list;
 mod view;
 pub use view::View;
 
@@ -1249,6 +1250,12 @@ impl Settings {
         let seen = project.is_none_or(|p| saman::lock(&self.overrides).scope(Some(p)).is_some());
         let value = view::effective_in(&self.stack.snapshot(), name, &scope(project))?;
         Some((value, seen))
+    }
+
+    /// The value of KEY, a setting of the editor that the hub reads too, at the user's levels; none for a key with no
+    /// definition.
+    pub fn defined_value(&self, key: &str) -> Option<Value> {
+        self.stack.snapshot().value_in(key, &scope(None)).ok()
     }
 
     /// NAME's value in PROJECT's own set, or none when PROJECT never sent one for it (unlike [`Self::effective`], which

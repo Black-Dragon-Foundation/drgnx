@@ -4,6 +4,23 @@ drgnx reads its settings from TOML files. Every setting has a key of the form `<
 (`search.battery-gpu`, `runners.jobs-overlay`, `recordings.root`), a shipped default, and a value that comes from the
 first level that sets it.
 
+## The page
+
+`Ctrl ,` (`C-c ,` with the Emacs keys), or Settings in the card of commands, opens the settings in a tab. A second
+use shows the tab that is open in that window. The page is made from the list of settings, so each setting is in it.
+
+- **Search** finds the title, the key, the text and the value. `@modified` shows what you changed, `@overridden`
+  what the chosen place sets and another wins over, `@source:machine` what comes from one place.
+- **Places:** a change goes to User, Machine, Project (your own file for the project) or Shared (the file of the
+  repository). A window with no project has User and Machine.
+- A switch and a choice write at once. A number or a text writes at Enter; a number also writes when you leave the
+  field. The control shows the new value when the hub has written it; a refusal is below the control.
+- **Reset** takes the setting out of the chosen place. "Effective: ... from ..." opens the file that wins.
+- The five settings of each kind of text are one row that opens.
+- With no hub the page shows only the editor's own settings, and a change holds until you close drgnx.
+
+The keys of the page, while no field has them: `/` the search, `t` the next place, `g` the next group, `r` Reset.
+
 ## The levels
 
 Highest first, so a higher level wins over a lower one:
@@ -260,6 +277,25 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
   gets grey text.
   **`text.gamma`** (default `1.0`, 0.5 to 3.0) and **`text.stem-darkening`** (default `false`) tune how heavy text
   looks. Each change applies at once: the glyphs are drawn again in every window.
+
+A value that you notice is a setting. These change at once, in each window:
+
+| Key | Default | What it is |
+|---|---|---|
+| `editor.tab-size` | 4 | Columns of a tab, and the indent of a file that has none. A project may set its own, which its files use when the hub runs |
+| `editor.line-numbers` | `true` | The numbers beside the text of a file |
+| `editor.cursor.blink`, `.blink-time`, `.width` | `false`, 530, 2 | The cursor |
+| `editor.cursor.most` | 10000 | Cursors of one view |
+| `editor.copy-limit` | 8 | MiB of one copy |
+| `keys.chord-wait` | 2000 | ms that a chord waits for its next key |
+| `ui.double-click-time`, `-distance`, `ui.drag-distance` | 500, 4, 4 | The mouse |
+| `ui.left-panel.fold-below` | 800 | px of the centre below which the left panel folds |
+| `notices.shown`, `notices.listed` | 3, 50 | Notices on the screen and in the list |
+| `recent.projects`, `.files`, `.commands`, `.closed-tabs` | 50, 50, 20, 20 | What drgnx remembers |
+| `palette.found`, `history.found` | 200, 1000 | Most results |
+| `places.projects`, `places.windows` | 50, 8 | Projects, and windows of each, whose places are kept. A lower number takes the names from the disk at once |
+| `compare.lines-before`, `.lines-after` | 1, 2 | Lines around a change in a comparison |
+| `agents.panel.last-steps`, `.change-lines`, `.message-rows`, `.output-lines`, `.earlier`, `.last-lines` | 3, 2, 8, 200, 50, 4 | The Agents panel |
 
 ## The disk
 

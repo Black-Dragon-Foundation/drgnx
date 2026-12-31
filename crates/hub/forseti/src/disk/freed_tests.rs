@@ -199,16 +199,13 @@ proptest! {
         prop_assert!(out.len() <= max_removals as usize);
         let now_ours = ours(&w.items);
         let counted = freed(&w.items, &removed);
-        let unread = w.items.iter().any(|i| !i.sizing.settled());
         match short.into_iter().next() {
             // a quota the plan could not meet takes no live item and tells the shortfall
             Some(s) => {
-                prop_assert!(!unread, "a total that is not known has no shortfall: {s:?}");
                 prop_assert!(out.is_empty(), "{out:?} went for a quota that stays unmet");
                 prop_assert!(s.over > 0);
                 prop_assert!(s.holder.is_some() || w.items.iter().all(|i| i.bytes + i.shared == 0));
             }
-            None if unread => prop_assert!(out.is_empty(), "{out:?} went for a total that is not known"),
             None => {
                 // what it removed brings the owner's own bytes to the quota, by what it counted
                 prop_assert!(
@@ -265,9 +262,10 @@ fn a_clone_pair_counts_its_shared_bytes_once() {
     assert_eq!(freed(&[a, b], &one), 0);
 }
 
-// A size that is not read is not a size: the item is never planned for any step.
+// A size that was never read is not a size: no budget takes such an item. A step for the free space takes it only when
+// it is an output, which makes its files again.
 #[test]
-fn an_item_whose_size_is_not_read_is_never_planned() {
+fn an_item_whose_size_was_never_read_goes_for_free_space_only() {
     let mut a = item("a".into(), 0, 0, None);
     a.sizing = Sizing::Measuring;
     let entries = [entry(&a)];
@@ -283,7 +281,13 @@ fn an_item_whose_size_is_not_read_is_never_planned() {
         now: NOW,
     };
     let (out, _) = plan_noted(&pass, &entries, &PlanPins::default(), &p);
-    assert!(out.is_empty(), "{out:?}");
+    let steps: Vec<u8> = out.iter().map(|e| e.step).collect();
+    let floor = a.kind == ItemKind::Output;
+    assert_eq!(steps, if floor { vec![1] } else { vec![] }, "{out:?}");
+    let mut output = a.clone();
+    output.kind = ItemKind::Output;
+    let (out, _) = plan_noted(&pass, &[entry(&output)], &PlanPins::default(), &p);
+    assert_eq!(out.iter().map(|e| e.step).collect::<Vec<_>>(), [1]);
     // the same item, read, may go
     let mut read = a.clone();
     read.sizing = Sizing::default();
@@ -299,13 +303,15 @@ fn an_item_whose_size_is_not_read_is_never_planned() {
     assert_eq!(out.len(), 1);
 }
 
-// [D] (review of the flat folder, 2026-12-28) No budget is judged by a total that is not known, whether the item that is not
-// read is at rest or not. The floors go by the free space, so they take what was read.
+// [D] (2026-12-31: 145 of 155 sizes were unread and the disk stayed over its quota) A size that is not read hides no
+// budget: an item with a last size counts with it, one with none counts nothing and no budget takes it.
 #[test]
-fn a_total_that_is_not_known_is_judged_by_no_budget_and_the_floors_act() {
+fn an_unread_size_hides_no_budget() {
     let big = item("big".into(), 10 * GB, 0, None);
     let mut late = item("late".into(), 0, 0, None);
     late.sizing = Sizing::Measuring;
+    let mut stale = item("stale".into(), 10 * GB, 0, None);
+    stale.sizing = Sizing::Measuring;
     let mut p = policy(GB, 64);
     p.total = GB;
     p.reserve = 0;
@@ -323,21 +329,13 @@ fn a_total_that_is_not_known_is_judged_by_no_budget_and_the_floors_act() {
     };
     let free = 90_000 * GB;
     let known = PlanPins::default();
-    let held = PlanPins {
-        unread: true,
-        ..PlanPins::default()
-    };
-    let (out, _) = plan_noted(&pass(free), &[entry(&big)], &known, &p);
-    assert_eq!(out.len(), 1, "the row can fail");
-    for (items, pins) in [
-        (vec![entry(&big), entry(&late)], &known),
-        (vec![entry(&big)], &held),
+    for items in [
+        vec![entry(&big), entry(&late)],
+        vec![entry(&stale), entry(&late)],
     ] {
-        let (out, short) = plan_noted(&pass(free), &items, pins, &p);
-        let for_a_budget = |e: &&super::plan::Evict| (2..=5).contains(&e.step);
-        assert_eq!(out.iter().filter(for_a_budget).count(), 0, "{out:?}");
-        assert!(short.is_empty(), "{short:?}");
-        let (out, _) = plan_noted(&pass(0), &items, pins, &p);
-        assert_eq!((out.len(), out[0].step), (1, 1), "{out:?}");
+        let (out, _) = plan_noted(&pass(free), &items, &known, &p);
+        let ids: Vec<&str> = out.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, [items[0].item.id.as_str()], "{out:?}");
+        assert!(out.iter().all(|e| (2..=5).contains(&e.step)), "{out:?}");
     }
 }

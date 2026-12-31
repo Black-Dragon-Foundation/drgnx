@@ -56,6 +56,7 @@ mod opens;
 #[cfg(test)]
 mod routing_tests;
 mod rules;
+mod settings_methods;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
 /// that cannot give one refuses to start the session.
@@ -801,35 +802,6 @@ impl Front {
         })
     }
 
-    /// `settings/get`: a setting's value in effect, its source, and every level that sets it.
-    pub(crate) async fn settings_get(
-        &self,
-        p: runstav::methods::settings::GetParams,
-    ) -> Result<runstav::methods::settings::Got, Error> {
-        let settings = self.settings.clone();
-        let key = p.key.into_inner();
-        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
-        let k = key.clone();
-        let e = crate::clock::blocking(move |b| settings.explain(b, &k, folder.as_deref()))
-            .await
-            .map_err(settings_internal)?
-            .map_err(settings_refused)?;
-        Ok(runstav::methods::settings::Got {
-            key,
-            value: e.value,
-            from: e.from,
-            layers: e
-                .layers
-                .into_iter()
-                .map(|l| runstav::methods::settings::Layer {
-                    level: l.level.to_owned(),
-                    value: l.value,
-                    file: l.file.map(|f| f.display().to_string()),
-                })
-                .collect(),
-        })
-    }
-
     /// `config/style`: the writing style in effect for the project: the setting `ai.writing-style`, resolved to its name
     /// and text (none when it is empty).
     pub(crate) async fn config_style(
@@ -855,29 +827,6 @@ impl Front {
         Ok(runstav::methods::config::StyleAnswer {
             name: style.as_ref().map(|s| s.name.clone()),
             text: style.map(|s| s.text),
-        })
-    }
-
-    /// `settings/set`: a value into one level's file, then the hub reads its files again.
-    pub(crate) async fn settings_set(
-        &self,
-        p: runstav::methods::settings::SetParams,
-    ) -> Result<runstav::methods::settings::SetDone, Error> {
-        let settings = self.settings.clone();
-        let key = p.key.into_inner();
-        let folder = p.project.map(|f| std::path::PathBuf::from(f.into_inner()));
-        let (k, v, level) = (key.clone(), p.value.0, p.level.clone());
-        let file = crate::clock::blocking(move |b| {
-            settings.set_level(b, &k, v, &level, folder.as_deref())
-        })
-        .await
-        .map_err(settings_internal)?
-        .map_err(settings_refused)?;
-        self.refresh_settings().await;
-        Ok(runstav::methods::settings::SetDone {
-            key,
-            level: p.level,
-            file: file.display().to_string(),
         })
     }
 
@@ -1207,6 +1156,8 @@ impl Front {
             }
             Params::SettingsGet(p) => arm!(self.settings_get(p).await.map(|r| json!(r))),
             Params::SettingsSet(p) => arm!(self.settings_set(p).await.map(|r| json!(r))),
+            Params::SettingsList(p) => arm!(self.settings_list(p).await.map(|r| json!(r))),
+            Params::SettingsUnset(p) => arm!(self.settings_unset(p).await.map(|r| json!(r))),
             Params::ConfigChanged(_) => arm!({
                 self.refresh_settings().await;
                 Ok(json!(true))

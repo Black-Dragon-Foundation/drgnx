@@ -231,6 +231,8 @@ pub(crate) fn build_stack(kv: &Kv, writing: &Arc<Writing>) -> skipan::Settings {
     // the editor's settings (`ui.zoom`, `font.*`): the shipped file's `[[setting]]` tables, the one data the editor
     // defines its own copy from. The hub is their one writer (`settings/set`); it reads none of them itself.
     skipan::define_shipped(&stack, super::DEFAULTS).expect("the shipped editor settings define");
+    // what each of the hub's own keys says to the settings page (the disk keys give theirs where they are defined)
+    crate::facts::set_all(&stack);
     stack
         .restrict(Level::Project, crate::trust::rules())
         .expect("the project level takes rules");

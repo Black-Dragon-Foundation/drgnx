@@ -318,6 +318,10 @@ pub struct Derived {
     /// `floor(log2(MiB))` of the frozen tree the job reads ([`tree_bucket`]): a history key class, so a tree ten times
     /// bigger keeps its own expected time and memory.
     pub tree_bucket: Option<u8>,
+    /// The tree builds its own crates optimized in a dev or test build. Such a run takes far more memory and time, so it
+    /// keeps its own history ([`crate::history::history_key`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optimized: bool,
     /// The progress guard's stall and silent limits in seconds, when the starter or the pack names them (none: the
     /// defaults, `jord::linux::progress`).
     pub stall_s: Option<u64>,
