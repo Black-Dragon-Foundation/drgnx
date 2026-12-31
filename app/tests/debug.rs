@@ -50,6 +50,9 @@ fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {
         let dir = tempfile::tempdir().unwrap();
         let stub = Wire::start(&rt);
         stub.hold("explorer/list");
+        // what else the view reads when it shows; the stub's own answer to a method is not its wire form
+        stub.answer("debug/configs", json!({ "configs": [] }));
+        stub.answer("debug/runs/list", json!({ "runs": [] }));
         stub.answer(
             "debug/state",
             json!({

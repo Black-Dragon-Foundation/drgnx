@@ -68,7 +68,7 @@ impl Tab {
 
 tafl::model! {
     #[derive(Default)]
-    pub struct Row {
+    pub struct ExtensionRow {
         pub id: u64,
         /// `section`, `language` or `none`.
         pub kind: String,
@@ -92,7 +92,7 @@ tafl::model! {
 tafl::model! {
     /// A line of the picked one's page.
     #[derive(Default)]
-    pub struct Line {
+    pub struct ExtensionLine {
         /// `head` (a box's title) or `line`.
         pub kind: String,
         pub name: String,
@@ -150,7 +150,7 @@ pub(crate) fn gives(kinds: &[String]) -> String {
     }
 }
 
-fn language_row(l: &Language, picked: &str) -> Row {
+fn language_row(l: &Language, picked: &str) -> ExtensionRow {
     let version = if l.next.is_empty() {
         l.version.clone()
     } else {
@@ -165,7 +165,7 @@ fn language_row(l: &Language, picked: &str) -> Row {
         Stands::Working => "Stop",
         Stands::Failed => "Try again",
     };
-    Row {
+    ExtensionRow {
         id: id_of("language", &l.id),
         kind: "language".to_owned(),
         key: l.id.clone(),
@@ -205,7 +205,7 @@ pub(crate) fn list(
     query: &str,
     picked: &str,
     folded: &std::collections::BTreeSet<String>,
-) -> Vec<Row> {
+) -> Vec<ExtensionRow> {
     let query = query.trim().to_lowercase();
     let shown: Vec<&Language> = all
         .iter()
@@ -229,14 +229,14 @@ pub(crate) fn list(
             continue;
         }
         let open = !folded.contains(title);
-        out.push(Row {
+        out.push(ExtensionRow {
             id: id_of("section", title),
             kind: "section".to_owned(),
             key: title.to_owned(),
             name: title.to_owned(),
             version: inside.len().to_string(),
             open,
-            ..Row::default()
+            ..ExtensionRow::default()
         });
         if open {
             out.extend(inside.into_iter().map(|l| language_row(l, picked)));
@@ -252,11 +252,11 @@ pub(crate) fn list(
                 Tab::Available => "Every language of the list is installed.",
             }
         };
-        out.push(Row {
+        out.push(ExtensionRow {
             id: id_of("none", ""),
             kind: "none".to_owned(),
             name: words.to_owned(),
-            ..Row::default()
+            ..ExtensionRow::default()
         });
     }
     out
@@ -279,7 +279,7 @@ mod tests {
         }
     }
 
-    fn keys(rows: &[Row]) -> Vec<&str> {
+    fn keys(rows: &[ExtensionRow]) -> Vec<&str> {
         rows.iter().map(|r| r.key.as_str()).collect()
     }
 

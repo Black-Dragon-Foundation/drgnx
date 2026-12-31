@@ -11,6 +11,8 @@ mod agents_new;
 mod agents_talk;
 mod clipboard;
 mod disk;
+#[cfg(test)]
+mod every_view;
 mod extensions;
 mod forget;
 mod history;

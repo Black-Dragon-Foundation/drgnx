@@ -4,7 +4,7 @@
 
 use serde_json::Value;
 
-use super::rows::{Line, gives};
+use super::rows::{ExtensionLine, gives};
 
 /// One thing that an extension can reach: what kind, which one, and how.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -139,8 +139,8 @@ fn reach_words(kind: &str, name: &str) -> String {
     format!("{what} {name}").trim_end().to_owned()
 }
 
-fn line(name: &str, words: &str, state: &str) -> Line {
-    Line {
+fn line(name: &str, words: &str, state: &str) -> ExtensionLine {
+    ExtensionLine {
         kind: "line".to_owned(),
         name: name.to_owned(),
         words: words.to_owned(),
@@ -148,16 +148,16 @@ fn line(name: &str, words: &str, state: &str) -> Line {
     }
 }
 
-fn head(name: &str) -> Line {
-    Line {
+fn head(name: &str) -> ExtensionLine {
+    ExtensionLine {
         kind: "head".to_owned(),
         name: name.to_owned(),
-        ..Line::default()
+        ..ExtensionLine::default()
     }
 }
 
 /// A line for each part that gives something, with STATE; the colours and the definitions are one grammar.
-fn part_lines(parts: &[(String, String)], state: &str) -> Vec<Line> {
+fn part_lines(parts: &[(String, String)], state: &str) -> Vec<ExtensionLine> {
     let mut out = Vec::new();
     let grammar: Vec<String> = parts
         .iter()
@@ -180,7 +180,7 @@ fn part_lines(parts: &[(String, String)], state: &str) -> Vec<Line> {
 }
 
 /// The boxes of a card: its parts, what it can reach with what is new marked, and the endings that it does not get.
-pub(super) fn card_lines(c: &Card) -> Vec<Line> {
+pub(super) fn card_lines(c: &Card) -> Vec<ExtensionLine> {
     let mut out = Vec::new();
     let parts = part_lines(&c.parts, "");
     if !parts.is_empty() {
@@ -207,7 +207,7 @@ pub(super) fn card_lines(c: &Card) -> Vec<Line> {
 }
 
 /// The boxes of the page of an installed one, whose parts are ON unless it is turned off in this project.
-pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<Line> {
+pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<ExtensionLine> {
     let mut out = Vec::new();
     if let Some(c) = &of.card {
         let parts = part_lines(&c.parts, if on { "on" } else { "off" });

@@ -19,7 +19,7 @@ use crate::frame::{App, Changed};
 
 pub use live::ExtMsg;
 pub(crate) use rows::Language;
-use rows::{Line, Row, Stands, Tab};
+use rows::{ExtensionLine, ExtensionRow, Stands, Tab};
 
 pub(crate) const PAGE: &str = "extensions";
 
@@ -73,10 +73,10 @@ struct TabPage {
     /// The project that the page was drawn for.
     root: Option<std::path::PathBuf>,
     head: Obj<page::Head>,
-    rows: List<Row>,
-    shown: Vec<(u64, Obj<Row>)>,
-    lines: List<Line>,
-    held: Vec<(u64, Obj<Line>)>,
+    rows: List<ExtensionRow>,
+    shown: Vec<(u64, Obj<ExtensionRow>)>,
+    lines: List<ExtensionLine>,
+    held: Vec<(u64, Obj<ExtensionLine>)>,
 }
 
 impl TabPage {
@@ -283,9 +283,9 @@ impl App {
             os,
             root: None,
             head: e.write(Origin::Model, |w| w.insert(page::Head::default())),
-            rows: e.list::<Row>(),
+            rows: e.list::<ExtensionRow>(),
             shown: Vec::new(),
-            lines: e.list::<Line>(),
+            lines: e.list::<ExtensionLine>(),
             held: Vec::new(),
         };
         page::install(self.docs.documents(), name, page.core(shared));
@@ -517,7 +517,7 @@ impl App {
             let off = root.as_ref().and_then(|_| x.off.get(&key));
             let rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
             x.keys.extend(rows.iter().map(|r| (r.id, r.key.clone())));
-            let rows: Vec<(u64, Row)> = rows.into_iter().map(|r| (r.id, r)).collect();
+            let rows: Vec<(u64, ExtensionRow)> = rows.into_iter().map(|r| (r.id, r)).collect();
             let lines = match &x.card {
                 Some(c) => Some(card::card_lines(c)),
                 None => x
@@ -528,7 +528,8 @@ impl App {
                         card::page_lines(page, !off.is_some_and(|off| off.contains(id)))
                     }),
             };
-            let lines: Vec<(u64, Line)> = (0u64..).zip(lines.unwrap_or_default()).collect();
+            let lines: Vec<(u64, ExtensionLine)> =
+                (0u64..).zip(lines.unwrap_or_default()).collect();
             let head = head_of(x, &all, off);
             let Some(page) = x.pages.get_mut(&tab) else {
                 continue;
