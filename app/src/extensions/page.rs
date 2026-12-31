@@ -202,6 +202,16 @@ impl mynd::Present for Line {
     }
 }
 
+/// What the pages of all tabs have in common: the words of the search, the question and the address.
+#[derive(Clone, Copy)]
+pub(super) struct Shared {
+    pub query: State<String>,
+    pub sheet: Obj<Sheet>,
+    pub items: List<Item>,
+    pub address: State<String>,
+}
+
+/// The objects of one tab's page: the head, the list and the picked one's lines are of the project of its window.
 #[derive(Clone, Copy)]
 pub(super) struct Core {
     pub head: Obj<Head>,

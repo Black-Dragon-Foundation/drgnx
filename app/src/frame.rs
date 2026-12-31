@@ -202,9 +202,9 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
-    /// The errors and warnings that the status bar counts: `code` writes them from what the language servers report,
-    /// and a made state does ([`App::made_counts`]).
-    pub(crate) counts: (u64, u64),
+    /// The errors and warnings that a made state gives each status bar ([`App::made_counts`]); none: each window counts
+    /// those of its project ([`App::problem_counts`]).
+    pub(crate) made_counts: Option<(u64, u64)>,
     /// The file words that each window's status bar showed last: the room that a file that is read keeps.
     /// [`App::status_of`] is its writer.
     pub(crate) status_words: BTreeMap<u64, crate::nav::FileStatus>,
@@ -599,7 +599,7 @@ impl App {
             held,
             hub_state,
             rows,
-            counts: (0, 0),
+            made_counts: None,
             status_words: BTreeMap::new(),
             workbench,
             chrome,

@@ -194,7 +194,7 @@ async fn told(link: Link, ask: Ask, tx: Sender<Told>) -> Told {
     }
     // the name as written and the file that it leads to: neither may be private
     let both = vec![ask.path.clone(), real.clone()];
-    let said = crate::private::answered(&link, both, None).await;
+    let said = crate::private::answered(&link, both, Vec::new()).await;
     if said.files.iter().any(|(_, word)| word.is_none()) {
         return refused(AWAY);
     }

@@ -398,7 +398,7 @@ pub(super) async fn judged(link: &Link, job: Job) -> villa::Result<Job> {
         Ok::<_, villa::Error>((job, files))
     });
     let (mut job, files) = listed.await??;
-    let told = crate::private::answered(link, files, None).await;
+    let told = crate::private::answered(link, files, Vec::new()).await;
     let private = |(path, word): (PathBuf, Option<Privacy>)| {
         word.filter(|w| *w != Privacy::Normal).map(|_| path)
     };

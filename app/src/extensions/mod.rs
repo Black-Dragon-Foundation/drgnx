@@ -39,13 +39,11 @@ pub(crate) struct Extensions {
     items: Vec<(u64, Obj<sheet::Item>)>,
     /// The search field's words as the rows were last made with them.
     asked: String,
-    core: Option<page::Core>,
-    shown: Vec<(u64, Obj<Row>)>,
+    shared: Option<page::Shared>,
     /// The language or section of each row.
     keys: std::collections::HashMap<u64, String>,
-    lines: Vec<(u64, Obj<Line>)>,
-    /// The tabs that have the page, each with its window.
-    open: BTreeMap<u64, u64>,
+    /// The tabs that have the page.
+    pages: BTreeMap<u64, TabPage>,
     /// For each line of the question: the language and its servers.
     offered: Vec<(String, Vec<String>)>,
     /// The languages that a question installs.
@@ -58,8 +56,8 @@ pub(crate) struct Extensions {
     card: Option<card::Card>,
     /// The picked one's page: the id and what the hub said of it.
     page: Option<(String, card::PageOf)>,
-    /// What is turned off in the project; none: the hub has no such setting.
-    off: Option<Vec<String>>,
+    /// What is turned off in each project, by its root (empty: no project); no entry: the hub has no such setting.
+    off: BTreeMap<std::path::PathBuf, Vec<String>>,
     /// The field for an address is there.
     adding: bool,
     /// What each project lacks, as the hub said, by its root.
@@ -68,8 +66,37 @@ pub(crate) struct Extensions {
     later: std::collections::BTreeSet<std::path::PathBuf>,
 }
 
-fn head_of(x: &Extensions) -> page::Head {
-    let count = |t: Tab| u32::try_from(x.all.iter().filter(|l| t.holds(l)).count()).unwrap_or(0);
+/// The page of one tab, as it was last drawn.
+struct TabPage {
+    /// The window of the tab.
+    os: u64,
+    /// The project that the page was drawn for.
+    root: Option<std::path::PathBuf>,
+    head: Obj<page::Head>,
+    rows: List<Row>,
+    shown: Vec<(u64, Obj<Row>)>,
+    lines: List<Line>,
+    held: Vec<(u64, Obj<Line>)>,
+}
+
+impl TabPage {
+    fn core(&self, shared: page::Shared) -> page::Core {
+        page::Core {
+            head: self.head,
+            rows: self.rows,
+            lines: self.lines,
+            query: shared.query,
+            sheet: shared.sheet,
+            items: shared.items,
+            address: shared.address,
+        }
+    }
+}
+
+/// The head of the page over ALL, the languages with the files of the page's project, and OFF, what that project turns
+/// off.
+fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page::Head {
+    let count = |t: Tab| u32::try_from(all.iter().filter(|l| t.holds(l)).count()).unwrap_or(0);
     let mut head = page::Head {
         tab: match x.tab {
             Tab::Installed => 0,
@@ -88,7 +115,7 @@ fn head_of(x: &Extensions) -> page::Head {
         head_of_card(&mut head, c);
         return head;
     }
-    let Some(l) = x.all.iter().find(|l| l.id == x.picked) else {
+    let Some(l) = all.iter().find(|l| l.id == x.picked) else {
         return head;
     };
     head.picked = true;
@@ -115,7 +142,7 @@ fn head_of(x: &Extensions) -> page::Head {
     head.updates_run = l.asks == Some(false);
     // only what is here can be turned off, and only where the hub has the setting
     let here = !matches!(l.stands, Stands::Available) && !l.version.is_empty();
-    head.off_words = match &x.off {
+    head.off_words = match off {
         Some(off) if here && off.contains(&l.id) => "Turn on in this project".to_owned(),
         Some(_) if here => "Turn off in this project".to_owned(),
         _ => String::new(),
@@ -228,31 +255,41 @@ impl App {
 
     /// Tab TAB of window OS has the page, in the document NAME.
     pub(crate) fn bind_extensions(&mut self, tab: u64, os: u64, name: &str) {
-        if self.extensions.open.insert(tab, os).is_some() {
+        if let Some(page) = self.extensions.pages.get_mut(&tab) {
+            // the tab can go to another window
+            page.os = os;
             return;
         }
-        let core = match self.extensions.core {
-            Some(core) => core,
+        let shared = match self.extensions.shared {
+            Some(shared) => shared,
             None => {
                 let e = &mut self.engine;
                 let slab = e.slab(tafl::InstanceKey {
                     doc: PAGE.into(),
                     path: std::sync::Arc::from(&[][..]),
                 });
-                let core = page::Core {
+                let shared = page::Shared {
                     query: e.durable(slab, String::new()),
-                    rows: e.list::<Row>(),
-                    lines: e.list::<Line>(),
-                    head: e.write(Origin::Model, |w| w.insert(page::Head::default())),
                     sheet: e.write(Origin::Model, |w| w.insert(sheet::Sheet::default())),
                     items: e.list::<sheet::Item>(),
                     address: e.durable(slab, String::new()),
                 };
-                self.extensions.core = Some(core);
-                core
+                self.extensions.shared = Some(shared);
+                shared
             }
         };
-        page::install(self.docs.documents(), name, core);
+        let e = &mut self.engine;
+        let page = TabPage {
+            os,
+            root: None,
+            head: e.write(Origin::Model, |w| w.insert(page::Head::default())),
+            rows: e.list::<Row>(),
+            shown: Vec::new(),
+            lines: e.list::<Line>(),
+            held: Vec::new(),
+        };
+        page::install(self.docs.documents(), name, page.core(shared));
+        self.extensions.pages.insert(tab, page);
         self.draw_extensions();
         self.read_shelf();
         self.ask_missing();
@@ -307,7 +344,12 @@ impl App {
             ExtMsg::Page(id, Ok(said)) => x.page = Some((id.clone(), card::page(said))),
             // a hub with no such method shows the page without these
             ExtMsg::Page(_, Err(e)) => tracing::debug!("extensions/page: {}", e.1),
-            ExtMsg::Off(off) => x.off.clone_from(off),
+            ExtMsg::Off(root, Some(off)) => {
+                x.off.insert(root.clone(), off.clone());
+            }
+            ExtMsg::Off(root, None) => {
+                x.off.remove(root);
+            }
             ExtMsg::OffSet(Ok(_)) => self.read_off(),
             ExtMsg::Shelf(Err(e))
             | ExtMsg::Missing(_, Err(e))
@@ -315,21 +357,9 @@ impl App {
             | ExtMsg::OffSet(Err(e)) => x.error.clone_from(&e.1),
         }
         let x = &self.extensions;
-        if matches!(told, ExtMsg::Shelf(Ok(_))) && !x.picked.is_empty() && !x.open.is_empty() {
+        if matches!(told, ExtMsg::Shelf(Ok(_))) && !x.picked.is_empty() && !x.pages.is_empty() {
             let id = x.picked.clone();
             self.read_page(id);
-        }
-        let here = self
-            .root_here()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or_default();
-        let x = &mut self.extensions;
-        // only the project's question knows how many files each language has
-        if let Some(missing) = x.lacking.get(&here) {
-            for l in &mut x.all {
-                let of = missing.languages.iter().find(|m| m.id == l.id);
-                l.files = of.map_or(0, |m| m.files);
-            }
         }
         self.draw_extensions();
         self.sync_chrome();
@@ -404,6 +434,7 @@ impl App {
         self.extensions.lacking.remove(root);
         self.extensions.asked_of.remove(root);
         self.extensions.later.remove(root);
+        self.extensions.off.remove(root);
     }
 
     /// The status bar's words of an installation; empty: none goes on.
@@ -417,65 +448,105 @@ impl App {
     }
 
     pub(crate) fn unbind_extensions(&mut self, tab: u64) {
-        self.extensions.open.remove(&tab);
+        let x = &mut self.extensions;
+        if let Some(mut page) = x.pages.remove(&tab) {
+            self.engine.write(Origin::Model, |w| {
+                put(w, page.rows, &mut page.shown, Vec::new());
+                put(w, page.lines, &mut page.held, Vec::new());
+            });
+        }
     }
 
     pub(crate) fn extensions_tabs(&self) -> Vec<u64> {
-        self.extensions.open.keys().copied().collect()
+        self.extensions.pages.keys().copied().collect()
     }
 
     /// The documents were made again: each page is installed in the new ones.
     pub(crate) fn extensions_again(&mut self, name: impl Fn(u64) -> String) {
-        let Some(core) = self.extensions.core else {
+        let Some(shared) = self.extensions.shared else {
             return;
         };
-        for tab in self.extensions.open.keys() {
-            page::install(self.docs.documents(), &name(*tab), core);
+        for (tab, page) in &self.extensions.pages {
+            page::install(self.docs.documents(), &name(*tab), page.core(shared));
         }
     }
 
-    /// Write what the view shows: the head, the list and the picked one's lines.
+    /// Write what the views show: the question, and in each tab the head, the list and the picked one's lines, over the
+    /// project of the tab's window.
     fn draw_extensions(&mut self) {
-        let x = &mut self.extensions;
-        let Some(core) = x.core else {
+        let Some(shared) = self.extensions.shared else {
             return;
         };
-        x.asked = self.engine.peek(core.query);
-        let rows = rows::list(&x.all, x.tab, &x.asked, &x.picked, &x.folded);
-        x.keys = rows.iter().map(|r| (r.id, r.key.clone())).collect();
-        let rows: Vec<(u64, Row)> = rows.into_iter().map(|r| (r.id, r)).collect();
-        let lines = match &x.card {
-            Some(c) => Some(card::card_lines(c)),
-            None => x.all.iter().find(|l| l.id == x.picked).map(|l| {
-                match x.page.as_ref().filter(|(id, _)| *id == l.id) {
-                    Some((_, page)) => {
-                        let off = x.off.as_ref().is_some_and(|off| off.contains(&l.id));
-                        card::page_lines(page, !off)
-                    }
-                    None => rows::lines(l),
+        let tabs: Vec<(u64, u64)> = (self.extensions.pages.iter())
+            .map(|(tab, page)| (*tab, page.os))
+            .collect();
+        let tabs: Vec<(u64, Option<std::path::PathBuf>)> = tabs
+            .into_iter()
+            .map(|(tab, os)| (tab, self.root_at(os).map(std::path::Path::to_path_buf)))
+            .collect();
+        let x = &mut self.extensions;
+        x.asked = self.engine.peek(shared.query);
+        x.keys.clear();
+        for (tab, root) in tabs {
+            let key = root.clone().unwrap_or_default();
+            let mut all = x.all.clone();
+            // only the project's question knows how many files each language has
+            if let Some(missing) = x.lacking.get(&key) {
+                for l in &mut all {
+                    let of = missing.languages.iter().find(|m| m.id == l.id);
+                    l.files = of.map_or(0, |m| m.files);
                 }
-            }),
-        };
-        let lines: Vec<(u64, Line)> = (0u64..).zip(lines.unwrap_or_default()).collect();
-        let head = head_of(x);
+            }
+            let off = x.off.get(&key);
+            let rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
+            x.keys.extend(rows.iter().map(|r| (r.id, r.key.clone())));
+            let rows: Vec<(u64, Row)> = rows.into_iter().map(|r| (r.id, r)).collect();
+            let lines = match &x.card {
+                Some(c) => Some(card::card_lines(c)),
+                None => all.iter().find(|l| l.id == x.picked).map(|l| {
+                    match x.page.as_ref().filter(|(id, _)| *id == l.id) {
+                        Some((_, page)) => {
+                            let off = off.is_some_and(|off| off.contains(&l.id));
+                            card::page_lines(page, !off)
+                        }
+                        None => rows::lines(l),
+                    }
+                }),
+            };
+            let lines: Vec<(u64, Line)> = (0u64..).zip(lines.unwrap_or_default()).collect();
+            let head = head_of(x, &all, off);
+            let Some(page) = x.pages.get_mut(&tab) else {
+                continue;
+            };
+            page.root = root;
+            self.engine.write(Origin::Model, |w| {
+                page.head.update(w, |m| *m = head);
+                put(w, page.rows, &mut page.shown, rows);
+                put(w, page.lines, &mut page.held, lines);
+            });
+        }
         let (asked, items) = sheet::parts(x.offer.as_ref());
         self.engine.write(Origin::Model, |w| {
-            core.sheet.update(w, |m| *m = asked);
-            put(w, core.items, &mut x.items, items);
-            core.head.update(w, |m| *m = head);
-            put(w, core.rows, &mut x.shown, rows);
-            put(w, core.lines, &mut x.lines, lines);
+            shared.sheet.update(w, |m| *m = asked);
+            put(w, shared.items, &mut x.items, items);
         });
         self.all_dirty();
     }
 
     /// The turn's end: the typed letters of the search field reach the list. True when it changed.
     pub(crate) fn sync_extensions(&mut self) -> bool {
-        let Some(core) = self.extensions.core else {
+        let Some(shared) = self.extensions.shared else {
             return false;
         };
-        if self.extensions.open.is_empty() || self.engine.peek(core.query) == self.extensions.asked
-        {
+        let pages = &self.extensions.pages;
+        if pages.is_empty() {
+            return false;
+        }
+        // a window that shows another project now draws its page again
+        let moved = pages
+            .values()
+            .any(|p| self.root_at(p.os) != p.root.as_deref());
+        if !moved && self.engine.peek(shared.query) == self.extensions.asked {
             return false;
         }
         self.draw_extensions();
@@ -535,7 +606,8 @@ impl App {
         let item = arg.and_then(|a| x.items.iter().find(|(_, o)| o.erase() == a));
         let item = item.map(|(id, _)| *id);
         // the row under the press: its language or section
-        let row = arg.and_then(|a| x.shown.iter().find(|(_, o)| o.erase() == a));
+        let mut shown = x.pages.values().flat_map(|p| p.shown.iter());
+        let row = arg.and_then(|a| shown.find(|(_, o)| o.erase() == a));
         let key = row.and_then(|(id, _)| x.keys.get(id)).cloned();
         x.error = String::new();
         // the row under the press, else the picked one: a kept version's line is of that one
@@ -564,7 +636,7 @@ impl App {
             "extensions.add" => x.adding = !x.adding,
             "extensions.add-go" => {
                 // only the press looks at the address
-                let typed = x.core.map(|c| self.engine.peek(c.address));
+                let typed = x.shared.map(|c| self.engine.peek(c.address));
                 let address = typed.unwrap_or_default().trim().to_owned();
                 if !address.starts_with("https://") {
                     return Err(villa::Error::invalid(
@@ -596,7 +668,7 @@ impl App {
             "extensions.go-back" => {
                 self.shelf_call("extensions/back", json!({ "id": id_of }))?;
             }
-            "extensions.turn-off-here" => self.turn_off_here(&id_of)?,
+            "extensions.turn-off-here" => self.turn_off_here(os, &id_of)?,
             "extensions.fold" => {
                 if let Some(section) = key
                     && !x.folded.remove(&section)

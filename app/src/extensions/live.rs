@@ -2,6 +2,7 @@
 //! the view, a yes of the user goes to the hub, and the questions of a project follow the states that the hub gives.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use runstav::methods::shelf::{Missing, Shelf, ShelfRow, ShelfState};
@@ -35,8 +36,9 @@ pub enum ExtMsg {
     Card(Result<Value, Why>),
     /// `extensions/page` of this id.
     Page(String, Result<Value, Why>),
-    /// The setting of what is turned off in the project; none: the hub has no such setting.
-    Off(Option<Vec<String>>),
+    /// The setting of what is turned off in the project at this root (empty: no project); none: the hub has no such
+    /// setting.
+    Off(std::path::PathBuf, Option<Vec<String>>),
     /// The setting was written, or why not.
     OffSet(Result<Value, Why>),
 }
@@ -289,35 +291,48 @@ impl App {
         self.read_off();
     }
 
-    /// Read what is turned off in the open project.
-    pub(super) fn read_off(&mut self) {
-        let mut params = json!({ "key": OFF });
-        if let Some(project) = self.open_projects.shown() {
-            params["project"] = json!(project.root().to_string_lossy());
+    /// Read what is turned off in each project that a window shows.
+    pub(crate) fn read_off(&mut self) {
+        // only a page says it
+        if self.extensions.pages.is_empty() {
+            return;
         }
-        ask!(self, Value, "settings/get", params, |got: Result<
-            Value,
-            Why,
-        >| ExtMsg::Off(
-            got.ok().map(|v| {
-                let names = v
-                    .get("value")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten();
-                names
-                    .filter_map(|n| n.as_str().map(str::to_owned))
-                    .collect()
-            })
-        ));
+        let mut roots: Vec<PathBuf> = self.open_projects.roots().map(Path::to_path_buf).collect();
+        if roots.is_empty() {
+            roots.push(PathBuf::new());
+        }
+        for root in roots {
+            let mut params = json!({ "key": OFF });
+            if !root.as_os_str().is_empty() {
+                params["project"] = json!(root.to_string_lossy());
+            }
+            ask!(self, Value, "settings/get", params, |got: Result<
+                Value,
+                Why,
+            >| {
+                ExtMsg::Off(
+                    root,
+                    got.ok().map(|v| {
+                        let names = v
+                            .get("value")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten();
+                        names
+                            .filter_map(|n| n.as_str().map(str::to_owned))
+                            .collect()
+                    }),
+                )
+            });
+        }
     }
 
-    /// Turn ID off in the open project, or on again.
-    pub(super) fn turn_off_here(&mut self, id: &str) -> villa::Result<()> {
-        let project = self.open_projects.shown();
-        let project = project.ok_or_else(|| villa::Error::refused("No project is open."))?;
-        let project = project.root().to_string_lossy().into_owned();
-        let mut off = self.extensions.off.clone().unwrap_or_default();
+    /// Turn ID off in the project of window OS, or on again.
+    pub(super) fn turn_off_here(&mut self, os: u64, id: &str) -> villa::Result<()> {
+        let root = self.root_at(os).map(Path::to_path_buf);
+        let root = root.ok_or_else(|| villa::Error::refused("No project is open."))?;
+        let project = root.to_string_lossy().into_owned();
+        let mut off = self.extensions.off.get(&root).cloned().unwrap_or_default();
         match off.iter().position(|o| o == id) {
             Some(at) => {
                 off.remove(at);

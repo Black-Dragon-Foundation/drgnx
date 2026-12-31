@@ -123,8 +123,9 @@ fn limited(mut rows: Vec<Row>, limits: Limits) -> Vec<Row> {
     rows
 }
 
-/// The rows of the file PATH. A text that holds a secret is none, and a file with the name of a secret has none.
-fn rows_of(b: &saman::Blocking, history: &History, root: Option<&Path>, path: &Path) -> Vec<Row> {
+/// The rows of the file PATH, of the one of the project folders ROOTS that holds it, or of its own folder. A text that
+/// holds a secret is none, and a file with the name of a secret has none.
+fn rows_of(b: &saman::Blocking, history: &History, roots: &[PathBuf], path: &Path) -> Vec<Row> {
     if stig::secret::named(&path.to_string_lossy()) {
         return Vec::new();
     }
@@ -135,7 +136,11 @@ fn rows_of(b: &saman::Blocking, history: &History, root: Option<&Path>, path: &P
             return Vec::new();
         }
     };
-    let project = root.filter(|r| path.starts_with(r)).or(path.parent());
+    let inside = roots.iter().filter(|r| path.starts_with(r));
+    let root = inside
+        .max_by_key(|r| r.as_os_str().len())
+        .map(PathBuf::as_path);
+    let project = root.or(path.parent());
     let (project, doc) = (project.unwrap_or(path), skra::doc_id_of(path));
     let rows = found.iter().map(|d| Row::deletion(doc, d, project, path));
     rows.filter(|r| !stig::secret::content(r.text.as_bytes()))
@@ -155,7 +160,8 @@ impl App {
         let closed = &mut self.clip.closed;
         closed.last += 1;
         let (number, tx, post) = (closed.last, closed.came.0.clone(), self.post.clone());
-        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
+        let roots = self.open_projects.roots().map(Path::to_path_buf);
+        let roots: Vec<PathBuf> = roots.collect();
         let limits = self.pieces.limits();
         let started = saman::spawn_thread("app:deletions", move |b| {
             // what the text wrote before it closed
@@ -165,7 +171,7 @@ impl App {
             let paths = of.clone().map_or_else(|| history.files(b), |p| vec![p]);
             let mut rows = Vec::new();
             for path in &paths {
-                rows.extend(rows_of(b, &history, root.as_deref(), path));
+                rows.extend(rows_of(b, &history, &roots, path));
                 // the texts of many files are not in memory at one time
                 if rows.len() > 2 * limits.pieces {
                     rows = limited(rows, limits);
