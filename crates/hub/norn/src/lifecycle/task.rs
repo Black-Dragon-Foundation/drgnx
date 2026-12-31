@@ -1544,21 +1544,39 @@ pub(crate) fn status_reached(
 /// until the blocker reaches its `status` (or closes), or, for `landed`, until a merge that carries the blocker
 /// landed (its status alone never clears it).
 pub(crate) fn ready_sql() -> String {
+    let holds = holds_sql();
     format!(
         "(e.status = 'open' or (e.status in ('claimed', 'running') and e.lease_until <= ?1)) \
          and (e.lease_holder is null or e.lease_until is null or e.lease_until <= ?1) \
-         and not exists (select 1 from link l join entity b on b.n = l.src \
-                         where l.dst = e.n and l.kind = 'blocks' and l.tx_to = {SENTINEL} and b.retired_tx is null \
-                         and case coalesce(json_extract(l.data, '$.wait'), '') \
-                           when 'landed' then not exists (select 1 from entity m where m.kind = 'merge' \
-                             and m.retired_tx is null and m.status = 'landed' \
-                             and exists (select 1 from json_each(m.data, '$.tasks') t where t.value = b.id)) \
-                           when 'status' then coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') \
-                             and coalesce(b.status, '') <> coalesce(json_extract(l.data, '$.status'), '') \
-                           else coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') end) \
+         and not exists (select 1 from link l join entity b on b.n = l.src where l.dst = e.n and {holds}) \
          and not exists (select 1 from link l join entity c on c.n = l.dst \
                          where l.src = e.n and l.kind = 'parent_of' and l.tx_to = {SENTINEL} \
                          and c.retired_tx is null and coalesce(c.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded'))"
+    )
+}
+
+/// Whether the link `l` from the entity `b` still holds back what it points at: a live `blocks` whose wait point is not
+/// reached.
+pub(crate) fn holds_sql() -> String {
+    format!(
+        "l.kind = 'blocks' and l.tx_to = {SENTINEL} and b.retired_tx is null \
+         and case coalesce(json_extract(l.data, '$.wait'), '') \
+           when 'landed' then not exists (select 1 from entity m where m.kind = 'merge' \
+             and m.retired_tx is null and m.status = 'landed' \
+             and exists (select 1 from json_each(m.data, '$.tasks') t where t.value = b.id)) \
+           when 'status' then coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') \
+             and coalesce(b.status, '') <> coalesce(json_extract(l.data, '$.status'), '') \
+           else coalesce(b.status, '') not in ('done', 'dropped', 'accepted', 'parked', 'superseded') end"
+    )
+}
+
+/// What a `claim` takes, as a clause on the entity `e` at the time `?1`: a ready task that the tracker itself writes,
+/// so no task of a job and none that comes from a file.
+pub(crate) fn claim_sql() -> String {
+    format!(
+        "e.kind = 'task' and e.retired_tx is null and json_extract(e.data, '$.job') is null \
+         and e.origin <> 'parsed' and e.id not like 'task:/%' and json_type(e.data, '$.records') is null and {}",
+        ready_sql()
     )
 }
 

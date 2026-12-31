@@ -33,6 +33,7 @@ use norn::grants::{self, Access, What, Who};
 use norn::lifecycle::card::FollowUpResult;
 use norn::parsed;
 use norn::project::ProjectCache;
+use norn::read::outline;
 use norn::scope::{self, Caller as StoreCaller};
 use norn::store::{CoordError, WTx};
 use norn::tracker::{self, TaskAnswer, TaskOp, tree};
@@ -273,6 +274,7 @@ pub async fn serve(
         }
         Params::TasksReady(p) => tasks_ready(w, p).await,
         Params::TasksFind(p) => tasks_find(w, p).await,
+        Params::TasksOutline(p) => tasks_outline(w, p).await,
         Params::TasksWrite(p) => tasks_write(w, caller, p).await,
         Params::TasksApprove(p) => tasks_approve(w, caller, p).await,
         other => return Err(Box::new(other)),
@@ -2418,6 +2420,41 @@ async fn tasks_ready(w: &Writer, p: tasks_api::ReadyParams) -> Result<Value, Err
         next: None,
         remaining: None,
     }))
+}
+
+/// `tasks/outline`.
+async fn tasks_outline(w: &Writer, p: tasks_api::OutlineParams) -> Result<Value, Error> {
+    let project = p.project.into_inner();
+    let all = p.all.unwrap_or(false);
+    let scope = format!(
+        "tasks/outline|{project:?}|{:?}|{all}",
+        p.closed_since.map(f64::to_bits)
+    );
+    let page = Page::resolve(
+        None,
+        p.cursor.as_ref(),
+        tasks_api::OUTLINE_PAGE,
+        tasks_api::OUTLINE_PAGE,
+        &scope,
+    )?;
+    let after: i64 = after_key(&page)?.unwrap_or(0);
+    let ids: Option<Vec<String>> = p
+        .ids
+        .map(|l| l.into_inner().into_iter().map(|i| i.into_inner()).collect());
+    let closed_since = p.closed_since;
+    let answer = read(w, move |c| {
+        let ask = outline::Ask {
+            project: named_project(c, &project)?,
+            closed_since: closed_since.unwrap_or_else(|| now() - outline::RECENT_S),
+            all,
+            after,
+            limit: page.limit,
+            ids,
+        };
+        Ok(outline::answer(c, ask, &page, &scope, now())?)
+    })
+    .await??;
+    Ok(json!(answer))
 }
 
 /// `tasks/find`.

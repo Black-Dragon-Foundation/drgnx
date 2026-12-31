@@ -22,6 +22,7 @@ ratatoskr it usages_steps_at_50k_chunks release
 ratatoskr it tier1_of_a_checkout_and_one_saved_file release
 ratatoskr it worktree_search_p95 release
 norn lib judge_one_answer_over_5000_tied_records release
+norn lib timing_of_the_outline release
 holl lib write_tree_before_cost
 holl lib git_scope_lists_at_a_checkouts_size release
 holl lib regroup_ten_thousand_time release

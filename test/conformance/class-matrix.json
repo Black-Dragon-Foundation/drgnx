@@ -450,6 +450,7 @@
   "streams/undo": ["user"],
   "subscribe": ["user"],
   "tasks/find": ["user"],
+  "tasks/outline": ["user"],
   "tasks/ready": ["user"],
   "tasks/write": ["user"],
   "tasks/approve": ["user"],

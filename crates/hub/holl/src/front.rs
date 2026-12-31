@@ -1837,6 +1837,7 @@ impl Front {
             | Params::CardsSettle(_)
             | Params::TasksReady(_)
             | Params::TasksFind(_)
+            | Params::TasksOutline(_)
             | Params::TasksWrite(_)
             | Params::TasksApprove(_)) => {
                 // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered

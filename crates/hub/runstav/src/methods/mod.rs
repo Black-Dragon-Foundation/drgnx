@@ -207,6 +207,7 @@ params! {
     SettingsExplained(settings::ExplainedParams),
     TasksReady(tasks::ReadyParams),
     TasksFind(tasks::FindParams),
+    TasksOutline(tasks::OutlineParams),
     TasksWrite(tasks::WriteParams),
     TasksApprove(tasks::ApproveParams),
     McpSession(mcp::SessionParams),

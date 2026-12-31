@@ -4,6 +4,7 @@
 //!
 //! - `tasks/ready`: the ready tasks, by priority then age.
 //! - `tasks/find`: tasks by words (full text), status, assignee and labels, 50 at a time.
+//! - `tasks/outline`: the tree of a project's specs, plans and tasks with their sums, whole or for names of the bus.
 //! - `tasks/write`: one tracker operation (`op` and its fields).
 
 use super::method;
@@ -79,6 +80,129 @@ pub struct TaskList {
     /// How many tasks follow this page of `tasks/find`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
+}
+
+/// The most rows one answer of `tasks/outline` holds (a page also stops at the reply budget).
+pub const OUTLINE_PAGE: u32 = 2000;
+/// The most names of the bus that `ids` of `tasks/outline` takes.
+pub const OUTLINE_IDS: usize = 256;
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineParams {
+    pub project: ProjectName,
+    /// Only the rows that a change of these names touches: the names as the bus gives them (`task:`, `plan:`,
+    /// `spec:`, `merge:`, `row:link:N`; another kind gives nothing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Bounded<Vec<EntityId>, 256>>,
+    /// Done tasks are in the outline when they were done at this time or later (seconds; default: 7 days ago).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_since: Option<f64>,
+    /// Every task, closed ones too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub all: Option<bool>,
+    /// The `next` of the page before; the same params must come with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum OutlineKind {
+    Spec,
+    Plan,
+    Task,
+}
+
+/// Who holds a task: a live lease's holder, else the assignee.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Holder {
+    /// `user`, `agent` or `outside-agent`; a reader draws a kind it does not know with its name.
+    pub kind: String,
+    pub id: String,
+    pub name: String,
+}
+
+/// The tasks below a row that have no part themselves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BelowSum {
+    pub done: u64,
+    /// Without the dropped, superseded and parked ones.
+    pub all: u64,
+    /// The parked ones.
+    pub aside: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepSum {
+    pub done: u64,
+    pub all: u64,
+}
+
+/// A spec, a plan or a task of the outline: no text and no acceptance.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineRow {
+    pub id: String,
+    pub kind: OutlineKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    pub title: String,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub word: Option<String>,
+    pub state: String,
+    /// Whether a `claim` takes it now.
+    pub can_claim: bool,
+    /// How many direct parts it has.
+    pub parts: u64,
+    /// The blockers that still hold it back.
+    #[serde(default)]
+    pub waits_for: Capped<String, 64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub labels: Capped<String, 32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<Holder>,
+    pub ver: i64,
+    pub below: BelowSum,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps: Option<StepSum>,
+    /// It comes from a file, so the tracker does not change it.
+    pub from_file: bool,
+}
+
+/// A type of the project and how many tasks have it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TypeCount {
+    #[serde(rename = "type")]
+    pub word: String,
+    pub tasks: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OutlineAnswer {
+    /// The version of the store that was read.
+    pub version: u64,
+    #[serde(default)]
+    pub rows: Capped<OutlineRow, 2000>,
+    /// With `ids`: what was touched and is not in the outline (any more).
+    #[serde(default)]
+    pub gone: Capped<String, 2000>,
+    /// The project's types, the most used first; none when `ids` touched nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<Capped<TypeCount, 200>>,
+    /// The `cursor` of the next page; missing at the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// `ids` touched more than one answer holds: read the outline whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 /// A tracker operation.
@@ -330,6 +454,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Paged { default: PAGE, max: FIND_MAX_LIMIT },
             classes: [User], writes: false,
             doc: "tasks by words (full text), status, assignee, labels, type and project, 50 a page (limit, cursor; next and remaining in the answer)",
+        ),
+        method!(
+            "tasks/outline", TasksOutline(OutlineParams) -> OutlineAnswer,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the tree of a project's specs, plans and tasks with their sums: open tasks, their parents and what was done in the last 7 days (all: every task), or with ids only what a change of those names touched; pages of 2000 rows",
         ),
         method!(
             "tasks/write", TasksWrite(WriteParams) -> WriteAnswer,
