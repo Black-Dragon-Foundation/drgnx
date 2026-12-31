@@ -264,6 +264,28 @@ fn an_agent_that_is_here_without_its_bridge_says_which_program_is_missing(b) {
     t
 }
 
+// Proves: an agent that cannot sign in says why before Start, neither the button nor the key asks the hub for a start,
+// and the link opens the guide's page.
+fn an_agent_that_cannot_sign_in_says_why_before_start(b) {
+    let mut t = Bench::start(b, WIDE, &[]);
+    let here = root(&t);
+    let mut answer = profiles(&here, true);
+    answer["profiles"][0]["no_sign_in"] = json!(true);
+    t.stub.answer("agents/profiles", answer);
+    t.says("No agent is running");
+    form(&mut t, 1);
+    t.says("Claude cannot sign in: drgnx does not open your keyring to agents, so your Google sign-in does not work here for now. Choose another agent, or read what Claude needs.");
+    let shown = words(&t.app, 1);
+    assert!(shown.iter().any(|w| w == "default \u{b7} cannot sign in"), "{shown:?}");
+    typed(&mut t, 1, "repair it");
+    t.key(go());
+    t.turn();
+    assert_eq!(got(&mut t, "agents/start"), 0);
+    t.click(1, "What you can do");
+    t.until("the guide's page", |app| window_says(app, "Guide: Claude Code"));
+    t
+}
+
 // Proves: two presses, two windows and a connection that ends make one start with one number; at its end the text is gone
 // from the field and the conversation of the new agent has the keys.
 fn a_repeated_start_makes_one_agent(b) {

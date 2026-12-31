@@ -142,7 +142,14 @@ pub struct Hooks {
     /// A file that is not [`Privacy::Normal`] leaves no text in the hub. An error: there is nobody to ask, so the
     /// journal stays as it is.
     pub private: Arc<PrivateFn>,
+    /// [`Hooks::private`] as the change tool asks it, with the worktree that it works in (the hub's
+    /// [`crate::host::Shown::privacy_below`]). None: [`Hooks::private`] answers it too.
+    pub private_below: Option<Arc<PrivateBelowFn>>,
 }
+
+/// How the change tool asks what a file is ([`Hooks::private_below`]).
+pub type PrivateBelowFn =
+    dyn Fn(PathBuf, Vec<PathBuf>) -> villa::Result<Vec<Privacy>> + Send + Sync;
 
 /// How intake asks what the deny list keeps out ([`Hooks::refusals`]).
 pub type RefusalsFn = dyn Fn(Vec<PathBuf>) -> villa::Result<crate::host::Refusals> + Send + Sync;
@@ -158,6 +165,7 @@ impl Default for Hooks {
             quarantined: Arc::new(|_| {}),
             refusals: Arc::new(|paths: Vec<PathBuf>| Ok(vec![None; paths.len()])),
             private: Arc::new(|paths: Vec<PathBuf>| Ok(vec![Privacy::Normal; paths.len()])),
+            private_below: None,
         }
     }
 }
@@ -615,6 +623,7 @@ pub fn wire<H: crate::host::Host + 'static>(
     );
     let (lists, asks) = (rt.clone(), Arc::downgrade(front));
     let (words, whose) = (rt.clone(), Arc::downgrade(front));
+    let (below, of) = (rt.clone(), Arc::downgrade(front));
     // one owner for every note written, so none is queued behind the work.db writer's stop
     let notes = crate::clock::Shots::new(tree, "streams:note");
     svc.set_hooks(Hooks {
@@ -628,6 +637,12 @@ pub fn wire<H: crate::host::Host + 'static>(
             Some(front) => words.block_on(front.private(paths)),
             None => Err(villa::Error::cancelled("the hub is ending")),
         }),
+        private_below: Some(Arc::new(
+            move |root: PathBuf, paths: Vec<PathBuf>| match of.upgrade() {
+                Some(front) => below.block_on(front.privacy_below(root, paths)),
+                None => Err(villa::Error::cancelled("the hub is ending")),
+            },
+        )),
         declared: Arc::new(move |t| rt.block_on(declared_files(&db, t))),
         note: Arc::new(move |v| {
             notes.spawn("streams:note", note_violation(writer.clone(), v.clone()));

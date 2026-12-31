@@ -199,7 +199,7 @@ fn may_keep(words: &Words, path: &str) -> villa::Result<()> {
     let why = match words.get(path).copied().unwrap_or(Privacy::NotKnown) {
         Privacy::Normal => return Ok(()),
         Privacy::NotKnown => {
-            "the hub cannot ask now whether this file is private, so it keeps no draft of it. Try again"
+            "nobody can say now whether this file is private (the deny list or git gave no answer, or the worktree's folder is gone), so the hub keeps no draft of it. Try again"
         }
         _ => {
             "a secret or ignored file. The hub keeps no copy of its text, so the change tool does not work on it: \
@@ -905,7 +905,12 @@ impl Service {
         let paths: Vec<String> = paths.into_iter().collect();
         let at: Vec<PathBuf> = paths.iter().map(|p| root.join(p)).collect();
         let hooks = self.hooks();
-        let words = crate::clock::blocking(move |_| (hooks.private)(at)).await?;
+        let root = root.to_path_buf();
+        let words = crate::clock::blocking(move |_| match &hooks.private_below {
+            Some(below) => below(root, at),
+            None => (hooks.private)(at),
+        })
+        .await?;
         Ok(paths.into_iter().zip(words.unwrap_or_default()).collect())
     }
 

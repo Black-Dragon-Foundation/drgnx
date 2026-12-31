@@ -44,7 +44,7 @@ hermod = { path = "../hermod", version = "0.1.0" }  # the ACP client of every se
 spor = { path = "../spor", version = "0.1.0" }  # an edit's cause in the stream
 similar = { workspace = true }
 sha2.workspace = true  # a pair write's content hash (pair::disk)
-rustix = { workspace = true, features = ["pipe"] }  # the keychain bus's ready pipe (net::SecretsBus)
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

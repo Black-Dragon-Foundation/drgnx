@@ -448,6 +448,7 @@ fn a_feature_maps_when_allowed_and_is_refused_otherwise() {
         (Feature::Udmabuf, "--device=/dev/udmabuf"),
         (Feature::Render, "--device=/dev/dri/renderD128"),
         (Feature::Kvm, "--device=/dev/kvm"),
+        (Feature::Fuse, "--device=/dev/fuse"),
     ] {
         let a = with_feature(f, &[f]).unwrap();
         assert!(a.iter().any(|s| s == arg), "{f:?}: {a:?}");
@@ -499,6 +500,31 @@ fn the_sandbox_feature_gives_a_namespace_sandbox_what_it_needs() {
     for arg in ["--security-opt=unmask=ALL", "--security-opt=label=disable"] {
         assert!(!plain.iter().any(|s| s == arg), "{arg}: {plain:?}");
     }
+}
+
+/// [D] pure: `fuse` adds its one device and no other argument; a job without it gets no such device; a `*` row does
+/// not give it; the refusal says how the user turns it on.
+#[test]
+fn the_fuse_feature_adds_only_its_device() {
+    let with = with_feature(Feature::Fuse, &[Feature::Fuse]).unwrap();
+    let plain = with_feature_none();
+    assert!(!plain.iter().any(|s| s.contains("/dev/fuse")), "{plain:?}");
+    let without: Vec<&String> = with.iter().filter(|s| *s != "--device=/dev/fuse").collect();
+    assert_eq!(without, plain.iter().collect::<Vec<_>>());
+    assert_eq!(with.len(), plain.len() + 1);
+    let every = [("*".to_string(), Feature::Fuse)];
+    assert_eq!(allowed_for("a", &every, &[], false, false), []);
+    let own = [("a".to_string(), Feature::Fuse)];
+    assert_eq!(allowed_for("a", &own, &[], false, false), [Feature::Fuse]);
+    assert_eq!(allowed_for("b", &own, &[], false, false), []);
+    let refused = with_feature(Feature::Fuse, &[]).unwrap_err();
+    assert!(
+        refused
+            .message
+            .contains("drgnx runner feature RUNNER fuse on --project PROJECT"),
+        "{refused:?}"
+    );
+    assert_eq!(Feature::parse("fuse"), Some(Feature::Fuse));
 }
 
 fn with_feature_none() -> Vec<String> {

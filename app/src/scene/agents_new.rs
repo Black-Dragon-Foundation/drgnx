@@ -28,6 +28,8 @@ pub(super) fn rows(scene: &str) -> Option<villa::Result<Vec<AgentRow>>> {
             | "newmissing"
             | "newfailed"
             | "newpick"
+            | "newnosign"
+            | "newnosignthin"
             | "earlier"
             | "earliermenu"
             | "earlierone"
@@ -73,6 +75,11 @@ fn profiles(scene: &str) -> villa::Result<Profiles> {
         all.swap(0, 1);
     } else if scene != "newpick" {
         all.pop();
+    }
+    if scene.starts_with("newnosign") {
+        all[0]["default"] = json!(false);
+        all[2]["default"] = json!(true);
+        all[2]["no_sign_in"] = json!(true);
     }
     let tree = scene == "newmissing";
     from_value(json!({ "profiles": all, "folders": [

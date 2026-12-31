@@ -747,6 +747,8 @@ pub struct Launched {
     mcp_servers: Vec<String>,
     /// The writing style the agent runs with, and how it reached it.
     style: Option<runstav::methods::agents::SessionStyle>,
+    /// The chat's row on what was left out of the project's Claude settings.
+    project_note: Option<String>,
 }
 
 impl Launched {

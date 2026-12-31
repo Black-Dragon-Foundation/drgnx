@@ -498,7 +498,11 @@ project's identity is its root commits: a copy whose first commit differs (other
 history, even under the same name. `drgnx jobs project remove ID` forgets one. Only you register or remove
 projects; an agent's connection is refused.
 
-Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `build-net`, `ptrace`, `nested-containers`; `ptrace`,
+**`fuse`** gives a job the device `/dev/fuse` and no other right, for tests that mount a file system of their own (with
+`sandbox`, which lets the job make the namespace for the mount). It is off until you turn it on for one project on one
+`mine` runner: `drgnx runner feature NAME fuse on --project P`. The risk: the job reaches the kernel's FUSE code.
+
+Feature opt-ins (`sandbox`, `udmabuf`, `render`, `kvm`, `fuse`, `build-net`, `ptrace`, `nested-containers`; `ptrace`,
 `nested-containers` and the others are only for a `mine` runner) and allow-lists (`drgnx jobs allow PROJECT image|tool|host|net|build-net VALUE`: what a project's jobs may pull
 or run; an image digest not on the list makes its job wait and say the command that allows it) name a project by its
 id. Budgets, caches and fairness do too. This machine is the runner `local`, a program of its own (`sleipnir serve`) that the hub's jobs service keeps: if it stops, the service starts it again, and

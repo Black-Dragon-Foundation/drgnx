@@ -586,6 +586,16 @@ impl Session {
         self.steer_in(out);
     }
 
+    /// NOTE, on what was left out of the project's Claude settings, as a row of the chat: not said when the chat's
+    /// last such row says the same.
+    pub(super) fn say_left_out(self: &Arc<Self>, note: Option<String>) {
+        let Some(note) = note else { return };
+        let said = lock(&self.state).say_left_out(&note);
+        if said {
+            self.changed();
+        }
+    }
+
     /// Notes from the hooks, shown in the transcript under the step.
     pub(super) fn note_all(self: &Arc<Self>, notes: &[String]) {
         if notes.is_empty() {

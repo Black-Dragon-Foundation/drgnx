@@ -1755,16 +1755,6 @@ pub fn session_spec(
         ),
         ("TMPDIR".into(), tmp.to_string_lossy().into_owned()),
     ];
-    // the keychain bus (`net::SecretsBus`, served before the spawn): the CLI's login is in the Secret Service, and this
-    // bus reaches that service alone. macOS has no session bus: its keychain is the system's
-    if plan.secrets_bus && target != gleipnir::Target::Macos {
-        let bus = run.join(paths::SESSION_SECRETS_SOCKET);
-        vars.push((
-            "DBUS_SESSION_BUS_ADDRESS".into(),
-            format!("unix:path={}", bus.display()),
-        ));
-        sockets.push(bus);
-    }
     // the browser's web relay port, once its relays are made
     let mut browser: Option<(u16, &BrowserShape)> = None;
     let net = match shape.net {
@@ -1850,13 +1840,10 @@ pub fn session_spec(
             }
         }
     };
-    // a keychain bus session's bus address is its own bus's; a gateway session's base URL is its relay's, whatever else
-    // set one; a browser session's endpoint is the hub's
+    // a gateway session's base URL is its relay's, whatever else set one; a browser session's endpoint is the hub's
     // alone, and it gets no display and no runtime dir of the user's
     let hubs_own = |k: &str| {
-        (plan.secrets_bus && k == "DBUS_SESSION_BUS_ADDRESS")
-            || (plan.gateway
-                && (k == "ANTHROPIC_BASE_URL" || plan.gateway_url_env.iter().any(|g| g == k)))
+        (plan.gateway && (k == "ANTHROPIC_BASE_URL" || plan.gateway_url_env.iter().any(|g| g == k)))
             || (browser.is_some()
                 && (kanna::ENDPOINT_ENV.contains(&k) || NO_DISPLAY_ENV.contains(&k)))
     };

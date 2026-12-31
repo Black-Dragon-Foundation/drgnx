@@ -25,7 +25,7 @@
 //! | `ask:write PATH TEXT` | an edit tool call that asks first, as Claude's Write does; when allowed the agent itself writes TEXT (`\n` a line break) to PATH in the cwd, and the call ends; says `permission: OPTION` |
 //! | `ask:permission KIND` | `session/request_permission` for a tool call of KIND (read, edit, execute, ...); says `permission: OPTION` |
 //! | `ask:tool JSON` | `session/request_permission` for the tool call JSON (`kind`, `title`, `rawInput`, `locations`, `_meta` …; its id is added); says `permission: OPTION` |
-//! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls); says `burst: A/N allowed` |
+//! | `ask:burst N JSON` | N `session/request_permission` requests for the tool call JSON, all sent before the first answer is read (Claude's parallel tool calls; a JSON array: the calls in turn); says `burst: A/N allowed` |
 //! | `ask:announced JSON` | as `ask:tool`, after a pending `tool_call` of that shape (the request keeps its `kind`: Claude) |
 //! | `ask:folded JSON` | as `ask:tool`, after a pending `tool_call` of that shape, and the request itself has no `kind` (Kimi Code, DeepSeek Harness) |
 //! | `call:TOOL op=OP args=JSON`, `call:TOOL args=JSON`, `call:TOOL` | calls the hub's MCP tool TOOL in the text an agent sees (`runstav::call`'s grammar, the surface's own): a tool of ops gets `{op, args}`, a tool without an op gets JSON as its arguments. It goes through the first stdio server of `mcpServers`, after `tools op=load` for a rare tool; says `call: TEXT`, and shows as a tool step of `mcp__drgnx__TOOL` with `rawInput` as sent, so the hub can stamp the step. The mock has no table: the hub's surface resolves or refuses |
@@ -619,7 +619,9 @@ impl Agent {
             "session/close" => flag(&self.argv, "--gate-close"),
             _ => None,
         };
-        if let Some(path) = gate {
+        if let Some(path) = gate
+            && !eitri::fs::present(b, std::path::Path::new(&path))
+        {
             self.log("gated", json!({"method": method}));
             while !eitri::fs::present(b, std::path::Path::new(&path)) {
                 self.sleep(b, "", Duration::from_millis(50));
@@ -685,7 +687,7 @@ impl Agent {
             "initialize" => {
                 self.gateway_offered = self.kind == Kind::Codex && codex::gateway_asked(&params);
                 let mut answer = json!({"protocolVersion": 1, "authMethods": [],
-                    "agentInfo": {"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"},
+                    "agentInfo": self.who(),
                     "agentCapabilities": {"loadSession": matches!(self.kind, Kind::Kimi | Kind::Agy),
                         "promptCapabilities": {"image": false, "audio": false, "embeddedContext": true},
                         "mcpCapabilities": {"http": false, "sse": false},
@@ -867,6 +869,19 @@ impl Agent {
                 }
             }
             _ => rpc_error(&id, -32601, &format!("method not found: {method}")),
+        }
+    }
+
+    /// Who the agent says it is at `initialize`: the Claude one answers as the adapter it stands for, because a
+    /// Claude session starts with no other.
+    fn who(&self) -> Value {
+        match self.kind {
+            Kind::Claude => {
+                json!({"name": "@agentclientprotocol/claude-agent-acp", "version": "0.93.0"})
+            }
+            _ => {
+                json!({"name": format!("ratatoskr-mock-{}", self.kind_name()), "version": "0.1.0"})
+            }
         }
     }
 
@@ -1773,7 +1788,11 @@ impl Agent {
         for _ in 0..n {
             let tid = format!("tc-{turn}-{}", self.next_out_id);
             self.next_out_id += 1;
-            let mut c = call.clone();
+            // an array of calls: the requests take them in turn
+            let mut c = match call.as_array().filter(|a| !a.is_empty()) {
+                Some(calls) => calls[pending.len() % calls.len()].clone(),
+                None => call.clone(),
+            };
             c["toolCallId"] = json!(tid);
             pending.push(self.request(
                 "session/request_permission",

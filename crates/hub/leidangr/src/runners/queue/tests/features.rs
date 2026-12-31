@@ -120,6 +120,29 @@ fn an_opt_in_for_one_project_refuses_another() {
     .unwrap();
 }
 
+// [D] pure: `fuse` is offered only with the device and the user's opt-in for the job's project, and on a `mine` runner
+#[test]
+fn fuse_needs_the_device_the_opt_in_and_a_mine_runner() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let (_d, q) = feature_queue(b, &["podman", "fuse"], &["fuse"], "drgnx");
+            assert_eq!(placed(&q, 100), None, "no opt-in");
+            enable(&q, &[(Feature::Fuse, "other")]);
+            assert_eq!(placed(&q, 101), None, "another project's");
+            enable(&q, &[(Feature::Fuse, "drgnx")]);
+            assert_eq!(placed(&q, 102).as_deref(), Some("r1"));
+            let (_d, q) = feature_queue(b, &["podman"], &["fuse"], "drgnx");
+            enable(&q, &[(Feature::Fuse, "drgnx")]);
+            assert_eq!(placed(&q, 100), None, "no device");
+            let (_d, q) = feature_queue(b, &["podman", "fuse"], &["fuse"], "drgnx");
+            q.set_runner_on_owner("r1", RunnerTrust::MyCloud, Accept::All);
+            enable(&q, &[(Feature::Fuse, "drgnx")]);
+            assert_eq!(placed(&q, 100), None, "not the user's own machine");
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: `kvm` on a `my-cloud` runner (a `shared` one takes no private job at all) needs the hub's opt-in and the runner's own, both naming the job's project
 #[test]
 fn kvm_on_a_shared_runner_needs_both_opt_ins() {
