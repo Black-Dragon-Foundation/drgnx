@@ -26,7 +26,7 @@ fn run_at(
     let mut out = None;
     saman::entry(|b| {
         let set: Arc<ParserSet> = Arc::new(muninn::parse_worker::test_set(b));
-        out = Some(plan(b, &set, &view, &moving, &[], at));
+        out = Some(plan(b, &set, &view, &moving, &[], at, None));
     })
     .unwrap();
     let (changes, done) = out.unwrap()?;

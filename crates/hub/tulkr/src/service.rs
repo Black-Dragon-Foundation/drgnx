@@ -3,7 +3,7 @@
 
 use crate::answers::{self, Columns, Over};
 use crate::client::{Client, Limits, Owner, section};
-use crate::host::Host;
+use crate::host::{Host, Texts};
 use crate::notices::Notice;
 use crate::ready::Rule;
 use crate::server::actor::{Boxed, Running, World};
@@ -93,6 +93,9 @@ pub struct Ask {
     pub caller: Caller,
     pub kind: Kind,
     pub what: What,
+    /// The texts that lie over the disk for this caller, when the hub does not hold them for its connection: an
+    /// agent's overlay.
+    pub over: Option<Arc<BTreeMap<PathBuf, String>>>,
 }
 
 /// The entry of a server in the store [`STORE`].
@@ -758,6 +761,19 @@ impl<H: Host> Service<H> {
     }
 
     /// The owner of KEY; its changes of state go to the bus.
+    /// Why no server can run for the file PATH of ROOT here: it is off, not installed, no pack names one, or the
+    /// folder is not trusted. None: one can, and a question to it that gets no answer is an error. A broken deny list is
+    /// such an error, not a reason here.
+    pub async fn cannot_run(&self, root: &Path, path: &Path) -> Option<String> {
+        let Ok(key) = self.key_of(root, path) else {
+            return Some("no pack names a language server for this file".to_owned());
+        };
+        match self.live.refused(&key).await {
+            Some(Refusal::DenyListBroken { .. } | Refusal::Failed { .. }) | None => None,
+            Some(refusal) => Some(refusal.words()),
+        }
+    }
+
     fn owner(&self, key: &ServerAt) -> Handle {
         let known = self.table.all().iter().any(|(k, _)| k == key);
         let handle = self.table.owner(key);
@@ -815,7 +831,9 @@ impl<H: Host> Service<H> {
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
         // a list of completions comes while the user types: it starts a server and does not wait for it
-        let listed = matches!(ask.what, What::Completion(_));
+        // and `tx check` waits for none that loads
+        let listed = matches!(ask.what, What::Completion(_))
+            || (ask.caller == Caller::Agent && matches!(ask.what, What::Diagnostics));
         let start = if listed { Duration::ZERO } else { wait };
         let ready = tokio::select! {
             ready = handle.ready(start) => ready,
@@ -879,7 +897,13 @@ impl<H: Host> Service<H> {
         stop: &tokio::sync::Notify,
     ) -> villa::Result<Option<Value>> {
         let failed = |e: crate::client::Failure| villa::Error::unavailable(e.to_string());
-        let lies = self.live.host.texts(&ask.root, ask.conn, ask.kind).await?;
+        let lies = match &ask.over {
+            Some(over) => Texts {
+                texts: (**over).clone(),
+                unknown: Vec::new(),
+            },
+            None => self.live.host.texts(&ask.root, ask.conn, ask.kind).await?,
+        };
         let (want, unknown) = (lies.texts, lies.unknown);
         if unknown.contains(&ask.path) {
             return Err(villa::Error::unavailable(
@@ -1081,7 +1105,7 @@ impl<H: Host> Service<H> {
         })
         .await??;
         if matches!(ask.what, What::Rename { name: Some(_), .. }) {
-            self.check_writable(&ask.root, &answer).await?;
+            self.check_writable(&ask.root, ask.caller, &answer).await?;
         }
         // a file can be denied after the server's start: nothing of it leaves
         self.drop_denied(&mut answer).await?;
@@ -1094,7 +1118,12 @@ impl<H: Host> Service<H> {
     }
 
     /// Fails a change of files of ROOT whole, naming the first file that it may not write.
-    async fn check_writable(&self, root: &Path, answer: &Value) -> villa::Result<()> {
+    async fn check_writable(
+        &self,
+        root: &Path,
+        caller: Caller,
+        answer: &Value,
+    ) -> villa::Result<()> {
         let mut paths = BTreeSet::new();
         each_path(&answer["edits"], &mut |p| {
             paths.insert(p.to_path_buf());
@@ -1103,6 +1132,10 @@ impl<H: Host> Service<H> {
         let private = self.live.host.refusals(paths.clone()).await?;
         let other = self.live.host.unwritable(root, paths.clone()).await?;
         for ((path, private), other) in paths.iter().zip(private).zip(other) {
+            // an agent does not learn the name of a file that the user keeps out
+            if caller == Caller::Agent && private.is_some() {
+                return Err(no_rename("it changes a file that is kept out"));
+            }
             let why = private.map(|_| "the file is kept out".to_owned()).or(other);
             if let Some(why) = why {
                 let shown = path.strip_prefix(root).unwrap_or(path).display();

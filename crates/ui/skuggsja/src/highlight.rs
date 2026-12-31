@@ -21,7 +21,10 @@
 //! again, the document closed) cancels it.
 //!
 //! Spans are tokens, not colours: another theme gives the same spans other colours, with no new parse.
+//!
+//! A CSV or TSV text has no grammar and no parse: its columns are read from the text as it is when a part is asked for.
 
+use crate::columns;
 use crate::layout::Highlights;
 use mot::Token;
 use skald::registry::{Grammars, Loaded};
@@ -272,6 +275,8 @@ pub struct Highlighter {
     owed: Cell<bool>,
     /// The spans given for a range of chars, of the installed tree and the text of `seen`.
     kept: RefCell<HashMap<(usize, usize), Spans>>,
+    /// A text that is coloured by its columns: how they are read, and the text of `seen`.
+    table: Option<(columns::Dialect, Rope)>,
 }
 
 /// What its owner wants to have dropped when the first parse of a text ended, or was refused: a parse that ends the process
@@ -335,7 +340,13 @@ impl Highlighter {
             frame: Cell::new(0),
             owed: Cell::new(false),
             kept: RefCell::default(),
+            table: None,
         };
+        if let Some(dialect) = columns::dialect(language) {
+            h.table = Some((dialect, buf.rope().clone()));
+            h.sync(buf);
+            return h;
+        }
         let Ok(grammar) = grammars.get(grammar_of(language)) else {
             h.off = Some(HighlightOff::NoGrammar {
                 language: language.to_string(),
@@ -369,6 +380,9 @@ impl Highlighter {
     /// Whether GRAMMARS has for this language the same libraries that this colours with, and none where it has none:
     /// then the colours stay as they are under GRAMMARS.
     pub fn same_grammars(&self, grammars: &Grammars) -> bool {
+        if self.table.is_some() {
+            return true;
+        }
         let hash = |g: &Arc<Loaded>| g.sha256().to_owned();
         let second = inline_of(&self.language).and_then(|(name, _)| grammars.get(name).ok());
         self.grammar.as_ref().map(hash)
@@ -393,6 +407,11 @@ impl Highlighter {
             .live
             .as_ref()
             .and_then(|l| buf.edits_since(l.version).ok());
+        if let Some((_, rope)) = &mut self.table {
+            *rope = buf.rope().clone();
+            self.off = HighlightOff::above_limit(buf.len_bytes() as u64, self.limit);
+            return;
+        }
         if self.grammar.is_none() || self.broken {
             return;
         }
@@ -562,9 +581,11 @@ impl Highlighter {
 
     /// Whether the installed tree is of BUF's version.
     pub fn ready(&self, buf: &Buffer) -> bool {
-        self.live
-            .as_ref()
-            .is_some_and(|l| l.parsed && l.version == buf.local_version())
+        self.table.is_some()
+            || self
+                .live
+                .as_ref()
+                .is_some_and(|l| l.parsed && l.version == buf.local_version())
     }
 
     /// Whether a parse runs, or its tree waits for the next [`Highlighter::sync`].
@@ -962,6 +983,19 @@ impl Highlights for Highlighter {
     /// While the text after an edit is parsed, the tree before it colours it: a span goes with its text, and what is typed
     /// at the end of a span belongs to it.
     fn spans(&self, chars: Range<usize>) -> Vec<(Range<usize>, Token)> {
+        if let Some((dialect, rope)) = &self.table {
+            if self.off.is_some() {
+                return Vec::new();
+            }
+            let mut kept = self.kept.borrow_mut();
+            if kept.len() >= KEPT_MOST {
+                kept.clear();
+            }
+            return kept
+                .entry((chars.start, chars.end))
+                .or_insert_with(|| columns::spans(rope, *dialect, chars))
+                .clone();
+        }
         let (Some(live), Some(compiled), Some(edits)) = (&self.live, &self.compiled, &self.since)
         else {
             return Vec::new();

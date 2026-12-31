@@ -172,6 +172,27 @@ fn parsed(g: &Grammars, pack: &str, text: &str) -> tree_sitter::Tree {
     p.parse(text, None).expect("a tree")
 }
 
+/// A CSV text has the colours of its columns with no grammar of its own, and an edit changes them with no wait.
+#[test]
+fn the_columns_of_a_csv_text_follow_an_edit_at_once() {
+    saman::entry(|tok| {
+        let g = grammars(tok);
+        let mut b = Buffer::from_bytes(b"aa,bb,cc\n");
+        let pool = saman::Executor::new(1).unwrap();
+        let mut h = Highlighter::start(&b, "csv", &g, &pool.handle(), LIMIT);
+        assert!(h.ready(&b) && !h.waits() && h.off().is_none());
+        assert_eq!(colour(&h, &b, "cc"), Some(Token::Str));
+        edit(&mut b, 1, 1, ",");
+        h.sync(&b);
+        assert_eq!(colour(&h, &b, "cc"), Some(Token::Ty));
+        // above the limit it is plain, as every other text
+        let h = Highlighter::start(&b, "tsv", &g, &pool.handle(), 3);
+        assert!(h.off().is_some());
+        assert_eq!(h.spans(0..b.len_chars()), []);
+    })
+    .unwrap();
+}
+
 #[test]
 fn jsonl_has_no_error_node() {
     saman::entry(|b| {

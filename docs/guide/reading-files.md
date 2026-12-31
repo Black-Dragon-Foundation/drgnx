@@ -63,6 +63,11 @@ restart. In Markdown, a paragraph longer than 2 KiB shows no bold, links or code
 text that is badly broken, such as thousands of open brackets, or too large to colour at once show without colours.
 A YAML file with more than about 250 levels of blocks can have wrong colours below that depth.
 After an update of drgnx that brings a newer grammar, the strip asks to install that language again.
+A CSV or TSV file shows each column in its own colour, with no grammar: the first column has the colour of plain text,
+and the others take the theme's syntax colours in turn. In a CSV file, a field in quotes can hold commas, line ends and
+doubled quotes; a quote that is not closed within 4 KiB is read as text. A line that is longer than 64 KiB has no colour
+past that.
+
 When you open a file whose pack is not installed, a strip over the text asks "Install Markdown support?" (or the name of
 another language). Nothing is downloaded before you answer.
 

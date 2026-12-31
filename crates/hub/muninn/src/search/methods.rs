@@ -2176,9 +2176,9 @@ impl Hub {
         overlay::line_texts(&p, &of, asides, &mut all).await?;
         let fresh = self.fresh(&p, &of, &live, None).await?;
         let include = a.include.as_deref().unwrap_or_default();
-        let found = groups
-            .iter()
-            .any(|g| !(g.defined.is_empty() && g.usages.is_empty()));
+        // `include` keeps usages, not definitions: a definition elsewhere says nothing of the files that it names, and
+        // "no usages" of a path with no file would read as a proof
+        let found = groups.iter().any(|g| !g.usages.is_empty());
         let unmatched = left_out::of_names(&p, &of, (include, "include"), &live, found).await?;
         if one {
             let g = groups.pop().expect("one name");

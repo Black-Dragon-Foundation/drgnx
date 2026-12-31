@@ -2,11 +2,12 @@
 //! `tulkr`'s; it is made at the first call, and it starts no server by itself.
 
 use crate::front::Front;
+use laekr::host::{ServerAsk, ServerPlace, ServerSaid, ServerWhat};
 use runstav::methods::lsp::{FileParams, PlaceParams};
 use runstav::methods::{Empty, Params};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use tulkr::service::{Ask, At, Service, What};
 use tulkr::turn::Caller;
@@ -33,6 +34,110 @@ impl Held {
 
 /// An answer: the method's value, or the error; the params back when they are not of these methods.
 pub type Asked = Result<Result<Value, Error>, Box<Params>>;
+
+/// The one service of the hub, made at the first call; none while the hub starts.
+fn service(f: &Front) -> villa::Result<Arc<Service<Front>>> {
+    let me = f
+        .tool_hub
+        .front()
+        .ok_or_else(|| villa::Error::unavailable("the hub is starting"))?;
+    let made = f.language_servers.service.get_or_init(|| Service::new(me));
+    Ok(made.clone())
+}
+
+/// The language server of PATH in ROOT for an agent's change: its id, or why none can run here.
+pub(crate) async fn here(f: &Front, root: &Path, path: &Path) -> Result<String, String> {
+    let server = tulkr::service::language_of(path)
+        .and_then(tulkr::service::server_for)
+        .ok_or_else(|| "no pack names a language server for this file".to_owned())?;
+    let service = service(f).map_err(|e| e.message().to_owned())?;
+    match service.cannot_run(root, path).await {
+        Some(why) => Err(why),
+        None => Ok(server.id.clone()),
+    }
+}
+
+/// An agent's question, over the texts of its session. An answer that is not whole is an error: a cut list, or a file
+/// that the server does not see as the session has it.
+pub(crate) async fn for_agent(f: &Front, asked: ServerAsk) -> villa::Result<ServerSaid> {
+    let at = At {
+        line: u64::from(asked.line),
+        column: u64::from(asked.column),
+    };
+    let what = match asked.what {
+        ServerWhat::Rename(name) => What::Rename {
+            at,
+            name: Some(name),
+        },
+        ServerWhat::Definition => What::Definition(at),
+        ServerWhat::References => What::References {
+            at,
+            declaration: true,
+        },
+        ServerWhat::Hover => What::Hover(at),
+        ServerWhat::Problems => What::Diagnostics,
+    };
+    let answer = service(f)?
+        .ask(Ask {
+            root: asked.root,
+            path: asked.path,
+            conn: 0,
+            caller: Caller::Agent,
+            kind: Kind::Changes,
+            what,
+            over: Some(asked.texts),
+        })
+        .await?;
+    said(&answer)
+}
+
+/// The answer of the service as the change tools take it.
+fn said(answer: &Value) -> villa::Result<ServerSaid> {
+    let list = |key: &str| answer[key].as_array().cloned().unwrap_or_default();
+    if answer["cut"].as_bool() == Some(true) {
+        return Err(villa::Error::unavailable(
+            "the language server's list is too long to be whole",
+        ));
+    }
+    if let Some(unseen) = list("not_seen").first().and_then(Value::as_str) {
+        return Err(villa::Error::unavailable(format!(
+            "the language server does not see {unseen} as your session has it"
+        )));
+    }
+    let number = |v: &Value| v.as_u64().and_then(|n| u32::try_from(n).ok());
+    let place = |v: &Value| {
+        Some(ServerPlace {
+            path: PathBuf::from(v["path"].as_str()?),
+            line: number(&v["line"])?,
+            column: number(&v["column"])?,
+            end_line: number(&v["end_line"])?,
+            end_column: number(&v["end_column"])?,
+            text: match v["message"].as_str() {
+                Some(message) => {
+                    format!("{}: {message}", v["severity"].as_str().unwrap_or("error"))
+                }
+                None => v["text"].as_str().unwrap_or_default().to_owned(),
+            },
+        })
+    };
+    let items = ["edits", "places", "problems"].iter().flat_map(|k| list(k));
+    let places = items
+        .map(|v| place(&v))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| villa::Error::unavailable("the language server's answer has no place"))?;
+    let marks = list("versions")
+        .iter()
+        .filter_map(|v| {
+            let path = PathBuf::from(v["path"].as_str()?);
+            Some((path, v["mark"].as_str()?.to_owned()))
+        })
+        .collect();
+    Ok(ServerSaid {
+        places,
+        marks,
+        text: answer["text"].as_str().map(str::to_owned),
+    })
+}
 
 fn path(p: &runstav::types::AbsPath) -> PathBuf {
     PathBuf::from(p.as_str())
@@ -62,6 +167,7 @@ fn question(params: Params, conn: u64) -> Result<Ask, Box<Params>> {
         caller: Caller::Person,
         kind: Kind::Reads,
         what,
+        over: None,
     };
     let place =
         |p: PlaceParams, what: fn(At) -> What| ask(&p.root, &p.path, what(at(p.line, p.column)));
@@ -150,4 +256,26 @@ pub async fn serve(
             service.ask_until(ask, &replaced).await.map_err(refused)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Proves: an answer of a server that is not whole is no answer for an agent's change.
+    #[test]
+    fn a_cut_list_and_a_file_that_the_server_does_not_see_are_no_answer() {
+        let edit = json!({"path": "/p/a.py", "line": 0, "column": 0, "end_line": 0, "end_column": 1, "text": "b"});
+        let whole = json!({"edits": [edit], "cut": false, "not_seen": []});
+        assert_eq!(said(&whole).unwrap().places.len(), 1);
+        for (key, value, why) in [
+            ("cut", json!(true), "too long"),
+            ("not_seen", json!(["/p/c.py"]), "does not see /p/c.py"),
+        ] {
+            let mut part = whole.clone();
+            part[key] = value;
+            let err = said(&part).unwrap_err();
+            assert!(err.message().contains(why), "{err}");
+        }
+    }
 }
