@@ -58,6 +58,23 @@ run!(
 );
 
 run!(
+    replace_all_is_one_undo,
+    "a1 b2\na3\n",
+    |b, rt, app, file| {
+        keys(&mut app, b, &["ctrl+f", "alt+r"]);
+        common::type_keys(&mut app, b, 1, r"a(\d)");
+        keys(&mut app, b, &["ctrl+h"]);
+        common::turn(&mut app, b, 1);
+        common::type_keys(&mut app, b, 1, "<$1>");
+        keys(&mut app, b, &["ctrl+alt+enter"]);
+        common::turn(&mut app, b, 1);
+        assert_eq!(app.window_rows(1), ["<1> b2", "<3>"]);
+        keys(&mut app, b, &["escape", "ctrl+z"]);
+        assert_eq!(app.window_rows(1), ["a1 b2", "a3"]);
+    }
+);
+
+run!(
     find_with_the_emacs_keys_and_a_cursor_at_each_match,
     "ab ab\nab\n",
     |b, rt, app, file| {

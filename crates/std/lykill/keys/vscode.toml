@@ -719,3 +719,38 @@ when = "find"
 command = "find.select-all"
 keys = "alt+enter"
 when = "find"
+
+[[bind]]
+command = "find.case"
+keys = "alt+c"
+when = "find"
+
+[[bind]]
+command = "find.word"
+keys = "alt+w"
+when = "find"
+
+[[bind]]
+command = "find.regex"
+keys = "alt+r"
+when = "find"
+
+[[bind]]
+command = "find.replace"
+keys = "ctrl+h"
+when = "fileText"
+
+[[bind]]
+command = "find.replace"
+keys = "ctrl+h"
+when = "find"
+
+[[bind]]
+command = "find.replace-one"
+keys = "enter"
+when = "findReplace"
+
+[[bind]]
+command = "find.replace-all"
+keys = "ctrl+alt+enter"
+when = "findReplace"

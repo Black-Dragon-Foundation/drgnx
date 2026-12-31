@@ -7417,6 +7417,7 @@ dependencies = [
  "memchr",
  "memmap2",
  "rayon",
+ "regex",
  "saman",
  "villa",
 ]

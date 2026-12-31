@@ -959,3 +959,38 @@ when = "find"
 command = "find.select-all"
 keys = "M-RET"
 when = "find"
+
+[[bind]]
+command = "find.case"
+keys = "M-s c"
+when = "find"
+
+[[bind]]
+command = "find.word"
+keys = "M-s w"
+when = "find"
+
+[[bind]]
+command = "find.regex"
+keys = "M-s r"
+when = "find"
+
+[[bind]]
+command = "find.replace"
+keys = "M-%"
+when = "fileText"
+
+[[bind]]
+command = "find.replace"
+keys = "M-%"
+when = "find"
+
+[[bind]]
+command = "find.replace-one"
+keys = "RET"
+when = "findReplace"
+
+[[bind]]
+command = "find.replace-all"
+keys = "C-M-RET"
+when = "findReplace"

@@ -83,6 +83,7 @@ tafl::model! {
         pub of: Keep<Of>,
         /// The card of Find in file (`crate::find`): whether it is open and what it counts.
         pub find: bool,
+        pub replace: bool,
         pub count: String,
     }
 }
@@ -742,7 +743,7 @@ fn install(
     tab: u64,
     model: Obj<Source>,
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
-    (rows, words): (tafl::List<CompareRow>, tafl::State<String>),
+    (rows, words): (tafl::List<CompareRow>, FindWords),
 ) {
     docs.register(&source_name(tab), move |ui, _| {
         let view = view.clone();
@@ -787,7 +788,7 @@ fn place(
     status: u64,
     model: Obj<Source>,
     view: Option<Obj<ViewModel>>,
-    (rows, words): (tafl::List<CompareRow>, tafl::State<String>),
+    (rows, words): (tafl::List<CompareRow>, FindWords),
 ) {
     match (status, view) {
         (READY, Some(v)) => {
@@ -850,8 +851,11 @@ fn place(
 /// How wide the find card is (the design of 2026-12-30, section 3).
 const FIND_WIDE: f32 = 424.0;
 
-/// The card of Find in file: a field, the count, previous, next and close.
-fn find_card(ui: &mut mynd::Ui, model: Obj<Source>, words: tafl::State<String>) {
+/// The texts of the card's two fields: what is looked for, and what takes its place.
+type FindWords = (tafl::State<String>, tafl::State<String>);
+
+/// The card of Find in file: a field, the count, previous, next and close; with Replace a second row.
+fn find_card(ui: &mut mynd::Ui, model: Obj<Source>, (words, with): FindWords) {
     use mynd::{Icon, Level, Pad, Size};
     ui.row(move |ui| {
         ui.spacer();
@@ -876,6 +880,29 @@ fn find_card(ui: &mut mynd::Ui, model: Obj<Source>, words: tafl::State<String>) 
             .centre()
             .pad(Pad::xy(mynd::kit::size::S1, 4.0))
             .width(Size::Fill(1.0));
+            ui.when(
+                move |r| model.replace(r),
+                move |ui| {
+                    ui.row(move |ui| {
+                        ui.field_box(move |ui| {
+                            ui.input(with)
+                                .label("Replace with")
+                                .hint("Replace")
+                                .group(crate::find::WITH)
+                                .tag(crate::find::WITH)
+                                .plain()
+                                .width(Size::Fill(1.0));
+                        })
+                        .width(Size::Fill(1.0));
+                        ui.button("find.replace-one", model);
+                        ui.button("find.replace-all", model);
+                    })
+                    .gap(Lp(mynd::kit::size::S1))
+                    .centre()
+                    .pad(Pad::xy(mynd::kit::size::S1, 4.0))
+                    .width(Size::Fill(1.0));
+                },
+            );
         })
         .width(Size::Fixed(Lp(FIND_WIDE)));
     })
@@ -1921,6 +1948,7 @@ impl App {
                                 sentence: String::new(),
                                 of: Keep(Of::default()),
                                 find: false,
+                                replace: false,
                                 count: String::new(),
                             })
                         });
@@ -1928,7 +1956,10 @@ impl App {
                     }
                 };
                 let view = Rc::new(Cell::new(None));
-                let words = self.finds.words(&mut self.engine, id);
+                let words = (
+                    self.finds.words(&mut self.engine, id),
+                    self.finds.with(&mut self.engine, id),
+                );
                 install(
                     self.docs.documents(),
                     id,

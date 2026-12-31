@@ -4,6 +4,7 @@
 //! writer of what a card shows and of what its view marks.
 
 use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
@@ -11,12 +12,14 @@ use std::sync::mpsc;
 use mynd::view::ViewModel;
 use mynd::{FindScan, Found, Obj, PLACES_MOST, thousands};
 use tafl::{Engine, Origin, State};
+use vefr::{Ended, Matcher, Query};
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
 
-/// The group and the tag of a card's field.
+/// The group and the tag of a card's field, and of its replace field.
 pub(crate) const FIELD: &str = "find";
+pub(crate) const WITH: &str = "replace";
 
 /// A text of at most this many bytes is looked through at once.
 const AT_ONCE: usize = 256 << 10;
@@ -25,7 +28,7 @@ const AT_ONCE: usize = 256 << 10;
 struct Running {
     number: u64,
     stop: Arc<AtomicBool>,
-    got: mpsc::Receiver<Option<Vec<usize>>>,
+    got: mpsc::Receiver<Result<Vec<Range<usize>>, Ended>>,
 }
 
 impl Drop for Running {
@@ -38,12 +41,19 @@ impl Drop for Running {
 struct Card {
     os: u64,
     view: Obj<ViewModel>,
-    /// What the places are of: the text looked for, and the version of the file's text.
-    needle: String,
-    version: u64,
+    /// The text looked for, and its options.
+    query: Query,
+    /// The query compiled; none with no text, or with one that is no pattern.
+    matcher: Option<Matcher>,
+    /// The version of the file's text that the places are of; none: to be looked through again.
+    looked: Option<u64>,
+    /// Why there is no list.
+    wrong: Option<String>,
+    /// The replace field shows.
+    replace: bool,
     /// Where the user was when the card opened (chars).
     origin: usize,
-    places: Vec<usize>,
+    places: Vec<Range<usize>>,
     /// The place that is gone to, in `places`.
     current: Option<usize>,
     running: Option<Running>,
@@ -57,6 +67,7 @@ pub(crate) struct Finds {
     cards: HashMap<u64, Card>,
     /// The field of each tab that had a card: its text stays for the next one.
     words: HashMap<u64, State<String>>,
+    with: HashMap<u64, State<String>>,
     slab: Option<tafl::SlabId>,
     last: u64,
 }
@@ -64,27 +75,41 @@ pub(crate) struct Finds {
 impl Finds {
     /// The text of the field of tab TAB's card: made once, when the tab's place is made.
     pub(crate) fn words(&mut self, e: &mut Engine, tab: u64) -> State<String> {
-        let slab = *self.slab.get_or_insert_with(|| {
-            e.slab(tafl::InstanceKey {
-                doc: FIELD.into(),
-                path: Arc::from(&[][..]),
-            })
-        });
+        let slab = self.slab(e);
         *self
             .words
             .entry(tab)
             .or_insert_with(|| e.state(slab, String::new()))
     }
 
+    /// The text of tab TAB's replace field.
+    pub(crate) fn with(&mut self, e: &mut Engine, tab: u64) -> State<String> {
+        let slab = self.slab(e);
+        *self
+            .with
+            .entry(tab)
+            .or_insert_with(|| e.state(slab, String::new()))
+    }
+
+    fn slab(&mut self, e: &mut Engine) -> tafl::SlabId {
+        *self.slab.get_or_insert_with(|| {
+            e.slab(tafl::InstanceKey {
+                doc: FIELD.into(),
+                path: Arc::from(&[][..]),
+            })
+        })
+    }
+
     /// Tab TAB is gone.
     pub(crate) fn drop_tab(&mut self, tab: u64) {
         self.cards.remove(&tab);
         self.words.remove(&tab);
+        self.with.remove(&tab);
     }
 }
 
 /// What a card says of the place CURRENT among PLACES.
-fn count(places: &[usize], current: Option<usize>, running: bool, empty: bool) -> String {
+fn count(places: &[Range<usize>], current: Option<usize>, running: bool, empty: bool) -> String {
     if empty {
         return String::new();
     }
@@ -103,18 +128,42 @@ fn count(places: &[usize], current: Option<usize>, running: bool, empty: bool) -
 }
 
 /// The place of PLACES that is at or after AT, else the first one.
-fn at_or_after(places: &[usize], at: usize) -> Option<usize> {
+fn at_or_after(places: &[Range<usize>], at: usize) -> Option<usize> {
     if places.is_empty() {
         return None;
     }
-    Some(places.partition_point(|p| *p < at) % places.len())
+    Some(places.partition_point(|p| p.start < at) % places.len())
+}
+
+/// The options of QUERY that are not the usual ones, after the count.
+fn options(query: &Query) -> String {
+    let mut said = String::new();
+    for (on, word) in [
+        (query.case == Some(true), "Aa"),
+        (query.case == Some(false), "aa"),
+        (query.word, "word"),
+        (query.regex, ".*"),
+    ] {
+        if on {
+            said.push_str(" \u{00B7} ");
+            said.push_str(word);
+        }
+    }
+    said
 }
 
 impl App {
     /// Run the find command ID in window OS.
-    pub(crate) fn find_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
-        if id == "find.open" {
-            return self.find_open(os);
+    pub(crate) fn find_command(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        id: &str,
+    ) -> villa::Result<Changed> {
+        match id {
+            "find.open" => return self.find_open(os),
+            "find.replace" => return self.find_replace_row(os),
+            _ => {}
         }
         let tab = self
             .shown_view(os)
@@ -133,6 +182,9 @@ impl App {
             "find.close" => self.find_close(tab, true),
             "find.back" => self.find_close(tab, false),
             "find.select-all" => return Ok(self.find_all(tab)),
+            "find.case" | "find.word" | "find.regex" => self.find_option(tab, id),
+            "find.replace-one" => return self.find_replace(b, os, tab, false),
+            "find.replace-all" => return self.find_replace(b, os, tab, true),
             _ => return Err(villa::Error::unavailable("The editor cannot do this yet.")),
         }
         Ok(self.all_dirty())
@@ -173,8 +225,11 @@ impl App {
             Card {
                 os,
                 view,
-                needle: String::new(),
-                version: 0,
+                query: Query::default(),
+                matcher: None,
+                looked: None,
+                wrong: None,
+                replace: false,
                 origin,
                 places: Vec::new(),
                 current: None,
@@ -190,7 +245,97 @@ impl App {
     pub(crate) fn find_field_has_keys(&self, os: u64) -> bool {
         let docs = self.docs.docs();
         self.keys_field(os)
-            .is_some_and(|b| docs.tag(b) == Some(FIELD))
+            .is_some_and(|b| matches!(docs.tag(b), Some(FIELD | WITH)))
+    }
+
+    /// Whether the replace field of a card has the keys of window OS.
+    pub(crate) fn find_with_has_keys(&self, os: u64) -> bool {
+        let docs = self.docs.docs();
+        self.keys_field(os)
+            .is_some_and(|b| docs.tag(b) == Some(WITH))
+    }
+
+    /// The card with its replace field, which gets the keys.
+    fn find_replace_row(&mut self, os: u64) -> villa::Result<Changed> {
+        let tab = self.shown_view(os).map(|(tab, _)| tab.0);
+        let Some(tab) = tab else {
+            return Err(villa::Error::invalid("No file is open."));
+        };
+        if !self.finds.cards.contains_key(&tab) {
+            self.find_open(os)?;
+        }
+        if let Some(card) = self.finds.cards.get_mut(&tab) {
+            card.replace = true;
+        }
+        if let Some(model) = self.find_model(tab) {
+            self.engine
+                .write(Origin::Model, |w| model.update(w, |s| s.replace = true));
+        }
+        self.docs.documents().focus_field(os, WITH);
+        Ok(self.all_dirty())
+    }
+
+    /// An option of the card of tab TAB goes on or off, and the file is looked through again.
+    fn find_option(&mut self, tab: u64, id: &str) {
+        let Some(card) = self.finds.cards.get_mut(&tab) else {
+            return;
+        };
+        match id {
+            "find.case" => card.query.case = Some(!card.query.exact_case()),
+            "find.word" => card.query.word = !card.query.word,
+            _ => card.query.regex = !card.query.regex,
+        }
+        card.looked = None;
+        self.sync_card_of(tab);
+    }
+
+    /// Replace the current place of tab TAB's card, or with ALL every place, by the text of the replace field.
+    fn find_replace(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        tab: u64,
+        all: bool,
+    ) -> villa::Result<Changed> {
+        let with = self.finds.with(&mut self.engine, tab);
+        let with = self.engine.peek(with);
+        let Some(card) = self.finds.cards.get(&tab) else {
+            return Ok(Changed::Nothing);
+        };
+        let view = card.view;
+        if let Some(said) = self.refuse_edit(view) {
+            return Ok(said);
+        }
+        // a list of another version of the text, or a part of it, changes nothing
+        let version = self.docs.documents().find_at(view).map(|a| a.version);
+        let Some(card) = self.finds.cards.get(&tab) else {
+            return Ok(Changed::Nothing);
+        };
+        let whole = card.running.is_none() && (!all || card.places.len() < PLACES_MOST);
+        let Some(matcher) = card.matcher.clone() else {
+            return Ok(Changed::Nothing);
+        };
+        if !whole || card.looked != version {
+            return Ok(Changed::Nothing);
+        }
+        let places = if all {
+            card.places.clone()
+        } else {
+            let current = card.current.map(|i| card.places[i].clone());
+            current.into_iter().collect()
+        };
+        if places.is_empty() {
+            return Ok(Changed::Nothing);
+        }
+        let docs = self.docs.documents();
+        let end = docs.replace_places(b, &mut self.engine, view, &matcher, &places, &with)?;
+        if let Some(card) = self.finds.cards.get_mut(&tab) {
+            // the next place is behind the new text
+            card.origin = end;
+            card.current = None;
+        }
+        self.sync_card_of(tab);
+        Ok(self.edited(os, view))
     }
 
     /// Go to the next place of the card of tab TAB, or with FORWARD not set to the one before.
@@ -216,15 +361,20 @@ impl App {
         let Some(card) = self.finds.cards.get(&tab) else {
             return;
         };
-        let at = card.current.map(|i| card.places[i]);
+        let at = card.current.map(|i| card.places[i].start);
         let running = card.running.is_some();
-        let said = count(&card.places, card.current, running, card.needle.is_empty());
-        let (view, needle, origin) = (card.view, card.needle.clone(), card.origin);
+        let empty = card.query.text.is_empty();
+        let mut said = match &card.wrong {
+            Some(why) => why.clone(),
+            None => count(&card.places, card.current, running, empty),
+        };
+        said.push_str(&options(&card.query));
+        let (view, matcher, origin) = (card.view, card.matcher.clone(), card.origin);
         let docs = self.docs.documents();
         docs.set_found(
             view,
-            Some(Found {
-                needle,
+            matcher.map(|matcher| Found {
+                matcher,
                 current: at,
             }),
         );
@@ -244,10 +394,9 @@ impl App {
         };
         let docs = self.docs.documents();
         docs.set_found(card.view, None);
-        match card.current.map(|i| card.places[i]) {
-            Some(at) if stay => {
-                let end = at + card.needle.chars().count();
-                docs.select_place(&mut self.engine, card.view, at..end);
+        match card.current.map(|i| card.places[i].clone()) {
+            Some(place) if stay => {
+                docs.select_place(&mut self.engine, card.view, place);
             }
             _ if !stay => docs.show_place(card.view, card.origin),
             _ => {}
@@ -285,13 +434,12 @@ impl App {
         if card.places.is_empty() {
             return Changed::Nothing;
         }
-        let n = card.needle.chars().count();
         let first = card.current.unwrap_or(0);
         // the current place is the main cursor
         let places: Vec<_> = card.places[first..]
             .iter()
             .chain(&card.places[..first])
-            .map(|at| *at..*at + n)
+            .cloned()
             .collect();
         let view = card.view;
         if let Err(asked) = self
@@ -339,34 +487,49 @@ impl App {
                 docs.field_select_all(&self.engine, field);
             }
         }
-        if card.needle == needle && card.version == at.version && card.view == view {
+        let same = card.query.text == needle;
+        if same && card.looked == Some(at.version) && card.view == view {
             return false;
         }
         // after an edit the place that was current stays the current one; a new text starts where the user was
-        let from = if card.needle == needle {
-            card.current.map_or(card.origin, |i| card.places[i])
-        } else {
-            card.origin
+        let from = match card.current {
+            Some(i) if same => card.places[i].start,
+            _ => card.origin,
         };
         card.view = view;
-        card.needle.clone_from(&needle);
-        card.version = at.version;
+        card.query.text.clone_from(&needle);
+        card.looked = Some(at.version);
         card.places.clear();
         card.current = None;
         card.running = None;
-        if !needle.is_empty()
-            && let Some(scan) = self.docs.documents().find_scan(view, needle)
-        {
-            self.find_look(tab, scan, from);
+        card.matcher = None;
+        card.wrong = None;
+        if !needle.is_empty() {
+            match Matcher::new(&card.query) {
+                Ok(matcher) => card.matcher = Some(matcher),
+                Err(wrong) => {
+                    card.wrong = Some(match wrong.at {
+                        Some(at) => format!("{} (character {at})", wrong.why),
+                        None => wrong.why,
+                    });
+                }
+            }
+        }
+        if let Some(matcher) = card.matcher.clone() {
+            let pattern = card.query.regex;
+            if let Some(scan) = self.docs.documents().find_scan(view, matcher) {
+                self.find_look(tab, scan, from, pattern);
+            }
         }
         self.find_show(tab);
         true
     }
 
     /// SCAN for the card of tab TAB: at once, or on a thread of its own. FROM is where its first place is looked for.
-    fn find_look(&mut self, tab: u64, scan: FindScan, from: usize) {
-        if scan.bytes() <= AT_ONCE {
-            let found = scan.run(&AtomicBool::new(false)).unwrap_or_default();
+    fn find_look(&mut self, tab: u64, scan: FindScan, from: usize, pattern: bool) {
+        // a pattern of the user never runs on the window's thread
+        if !pattern && scan.bytes() <= AT_ONCE {
+            let found = scan.run(&AtomicBool::new(false));
             self.find_took(tab, found, from);
             return;
         }
@@ -393,11 +556,20 @@ impl App {
         }
     }
 
-    fn find_took(&mut self, tab: u64, places: Vec<usize>, from: usize) {
-        if let Some(card) = self.finds.cards.get_mut(&tab) {
-            card.current = at_or_after(&places, from);
-            card.places = places;
-            card.running = None;
+    fn find_took(&mut self, tab: u64, found: Result<Vec<Range<usize>>, Ended>, from: usize) {
+        let Some(card) = self.finds.cards.get_mut(&tab) else {
+            return;
+        };
+        card.running = None;
+        match found {
+            Ok(places) => {
+                card.current = at_or_after(&places, from);
+                card.places = places;
+            }
+            Err(Ended::LongLine(line)) => {
+                card.wrong = Some(format!("Line {line} is too long for a pattern"));
+            }
+            Err(Ended::Stopped) => {}
         }
     }
 
@@ -405,12 +577,12 @@ impl App {
     pub(crate) fn find_came(&mut self, number: u64) -> Changed {
         let of = self.finds.cards.iter().find_map(|(tab, c)| {
             let r = c.running.as_ref().filter(|r| r.number == number)?;
-            Some((*tab, r.got.try_recv().ok().flatten()?, c.origin))
+            Some((*tab, r.got.try_recv().ok()?, c.origin))
         });
-        let Some((tab, places, from)) = of else {
+        let Some((tab, found, from)) = of else {
             return Changed::Nothing;
         };
-        self.find_took(tab, places, from);
+        self.find_took(tab, found, from);
         self.find_show(tab);
         self.all_dirty()
     }
@@ -462,6 +634,36 @@ find_command!(
     "Close the card and show the place where you were."
 );
 find_command!(
+    "find.case",
+    "Find: match case",
+    "Count capital and small letters as different, or not."
+);
+find_command!(
+    "find.word",
+    "Find: whole words",
+    "Look for whole words only, or also for parts of words."
+);
+find_command!(
+    "find.regex",
+    "Find: pattern",
+    "Read the text of the field as a pattern, or as it stands."
+);
+find_command!(
+    "find.replace",
+    "Replace in the file",
+    "Show the replace field of the card."
+);
+find_command!(
+    "find.replace-one",
+    "Replace this match",
+    "Replace the current match and go to the next one."
+);
+find_command!(
+    "find.replace-all",
+    "Replace every match",
+    "Replace every match in the file, as one step."
+);
+find_command!(
     "find.select-all",
     "Put a cursor at each match",
     "Close the card with a cursor at each place that it found."
@@ -474,7 +676,7 @@ mod tests {
 
     #[test]
     fn the_count_names_the_current_place_and_the_cap() {
-        assert_eq!(count(&[1, 5, 9], Some(1), false, false), "2 of 3");
+        assert_eq!(count(&[1..2, 5..6, 9..10], Some(1), false, false), "2 of 3");
         assert_eq!(count(&[], None, false, false), "No match");
         assert_eq!(count(&[], None, true, false), "Looking\u{2026}");
         assert_eq!(count(&[], None, false, true), "");
@@ -482,9 +684,10 @@ mod tests {
 
     #[test]
     fn the_first_place_is_the_one_at_or_after_the_user_and_else_the_first() {
-        assert_eq!(at_or_after(&[2, 8], 3), Some(1));
-        assert_eq!(at_or_after(&[2, 8], 8), Some(1));
-        assert_eq!(at_or_after(&[2, 8], 9), Some(0));
+        let places = [2..3, 8..9];
+        assert_eq!(at_or_after(&places, 3), Some(1));
+        assert_eq!(at_or_after(&places, 8), Some(1));
+        assert_eq!(at_or_after(&places, 9), Some(0));
         assert_eq!(at_or_after(&[], 0), None);
     }
 }

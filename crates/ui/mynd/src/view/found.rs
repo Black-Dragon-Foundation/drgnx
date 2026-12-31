@@ -3,12 +3,14 @@
 //! made by a [`FindScan`], which runs on a thread of its own and can be stopped.
 
 use std::ops::Range;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 
 use skjal::{CURSORS_MOST, Sel};
+use skra::Made;
 use tafl::{Engine, Obj};
-use vefr::Buffer;
+use vefr::{Buffer, Edit, Ended, Matcher};
 
+use super::lines::{Moved, step};
 use super::motion::COPY_MAX;
 use super::{Start, TooMany, ViewModel};
 use crate::host::Documents;
@@ -16,13 +18,10 @@ use crate::host::Documents;
 /// The most places that a look keeps.
 pub const PLACES_MOST: usize = 1_000_000;
 
-/// How many chars a look reads before it asks whether it is to stop.
-const CHUNK: usize = 256 << 10;
-
 /// What a view marks.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Debug)]
 pub struct Found {
-    pub needle: String,
+    pub matcher: Matcher,
     /// Where the place that is gone to starts (chars).
     pub current: Option<usize>,
 }
@@ -39,37 +38,16 @@ pub struct FindAt {
     pub selection: Option<String>,
 }
 
-/// A look through a whole text for NEEDLE. It holds the text as it was when it was made.
+/// A look through a whole text. It holds the text as it was when it was made.
 pub struct FindScan {
     buf: Buffer,
-    needle: String,
+    matcher: Matcher,
 }
 
 impl FindScan {
-    /// Where each place starts (chars), in the order of the text; two never share a char. Nothing when STOP was set.
-    pub fn run(self, stop: &AtomicBool) -> Option<Vec<usize>> {
-        let n = self.needle.chars().count();
-        let len = self.buf.len_chars();
-        let mut places: Vec<usize> = Vec::new();
-        let mut free = 0;
-        for start in (0..len).step_by(CHUNK) {
-            if stop.load(Ordering::Relaxed) {
-                return None;
-            }
-            // a place may start in this part and end in the next one
-            let to = (start + CHUNK + n.saturating_sub(1)).min(len);
-            for r in self.buf.find(&self.needle, start.max(free)..to) {
-                if r.start >= start + CHUNK {
-                    break;
-                }
-                free = r.end;
-                places.push(r.start);
-                if places.len() == PLACES_MOST {
-                    return Some(places);
-                }
-            }
-        }
-        Some(places)
+    /// Each place (chars), in the order of the text.
+    pub fn run(self, stop: &AtomicBool) -> Result<Vec<Range<usize>>, Ended> {
+        self.matcher.all(&self.buf, PLACES_MOST, stop)
     }
 
     /// The bytes of the text.
@@ -82,7 +60,7 @@ impl Documents {
     /// View V marks what FOUND says from the next frame on; none ends the marks.
     pub fn set_found(&mut self, v: Obj<ViewModel>, found: Option<Found>) {
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
-            p.found = found.filter(|f| !f.needle.is_empty());
+            p.found = found;
         }
     }
 
@@ -104,12 +82,44 @@ impl Documents {
         })
     }
 
-    /// A look through view V's text for NEEDLE.
-    pub fn find_scan(&mut self, v: Obj<ViewModel>, needle: String) -> Option<FindScan> {
+    /// A look through view V's text with MATCHER.
+    pub fn find_scan(&mut self, v: Obj<ViewModel>, matcher: Matcher) -> Option<FindScan> {
         self.on_text(v, |t| FindScan {
             buf: t.buf.view(),
-            needle,
+            matcher,
         })
+    }
+
+    /// WITH, as MATCHER reads it, in each of PLACES of view V, which are from the top: one step.
+    pub fn replace_places(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        matcher: &Matcher,
+        places: &[Range<usize>],
+        with: &str,
+    ) -> villa::Result<usize> {
+        self.editable(v)?;
+        // where the first of the new texts ends
+        let mut end = 0;
+        self.step_view(b, e, v, |d, sels| {
+            let buf = d.buffer();
+            let edits: Vec<Edit> = places
+                .iter()
+                .map(|r| Edit {
+                    at: r.start,
+                    del: r.len(),
+                    ins: matcher.replacement(buf, r, with),
+                })
+                .collect();
+            end = edits.first().map_or(0, |x| x.at + x.ins.chars().count());
+            let moved = Moved::by(&edits);
+            let after = sels.iter().map(|s| moved.sel(s)).collect();
+            let typed = step(edits, after)?;
+            Some(typed.made_as(Made::Command("find.replace".to_owned())))
+        })?;
+        Ok(end)
     }
 
     /// The next frame of view V shows the line of the char AT, in the middle when it did not show; the cursors stay.

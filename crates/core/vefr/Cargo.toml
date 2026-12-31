@@ -13,6 +13,7 @@ eitri.workspace = true
 saman.workspace = true  # the blocking token that the original file's reads take
 rayon.workspace = true
 memchr.workspace = true
+regex.workspace = true  # Find: a pattern of the user, with a limit on its size
 memmap2.workspace = true
 libc.workspace = true
 

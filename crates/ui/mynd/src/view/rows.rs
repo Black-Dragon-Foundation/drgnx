@@ -915,9 +915,10 @@ impl Emit<'_> {
         }
         // the places that the find card looks for, those that show: a long text has no list of them here
         if let Some(found) = &p.found {
-            let n = found.needle.chars().count();
-            let around = in_view.start.saturating_sub(n)..(in_view.end + n).min(buf.len_chars());
-            for place in buf.find(&found.needle, around).take(MARKS_MOST) {
+            let line = |at: usize| buf.line_of_char(at.min(buf.len_chars()));
+            let places = (line(in_view.start)..=line(in_view.end))
+                .flat_map(|l| found.matcher.in_line(buf, l).unwrap_or_default());
+            for place in places.take(MARKS_MOST) {
                 let current = found.current == Some(place.start);
                 backs.push(Back {
                     deco: Deco::Match,
