@@ -126,6 +126,7 @@ pub enum Menu {
     Selection,
     View,
     Go,
+    Run,
     Agents,
     Window,
     Help,
@@ -133,12 +134,13 @@ pub enum Menu {
 
 impl Menu {
     /// Every menu, in the order that the user sees.
-    pub const ALL: [Menu; 8] = [
+    pub const ALL: [Menu; 9] = [
         Menu::File,
         Menu::Edit,
         Menu::Selection,
         Menu::View,
         Menu::Go,
+        Menu::Run,
         Menu::Agents,
         Menu::Window,
         Menu::Help,
@@ -151,6 +153,7 @@ impl Menu {
             Menu::Selection => "Selection",
             Menu::View => "View",
             Menu::Go => "Go",
+            Menu::Run => "Run",
             Menu::Agents => "Agents",
             Menu::Window => "Window",
             Menu::Help => "Help",

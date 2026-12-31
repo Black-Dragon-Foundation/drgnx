@@ -220,12 +220,14 @@ cursor_command!(
 cursor_command!(
     "select.line",
     "Select the line",
-    "Select the whole line; again, the next one too."
+    "Select the whole line; again, the next one too.",
+    bod::Group::at(bod::Menu::Selection, 1, 2)
 );
 cursor_command!(
     "select.paragraph",
     "Select the paragraph",
-    "Select the paragraph; again, the next one too."
+    "Select the paragraph; again, the next one too.",
+    bod::Group::at(bod::Menu::Selection, 1, 3)
 );
 cursor_command!(
     "cursor.up",

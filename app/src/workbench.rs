@@ -261,7 +261,7 @@ bod::command! {
     doc: "Show the left panel with the view it had, or hide it.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
-    group: bod::Group::at(bod::Menu::View, 1, 2),
+    group: bod::Group::at(bod::Menu::View, 1, 10),
     handler: |_cx, _args| Ok(json!({ "panel": "toggle" })),
 }
 

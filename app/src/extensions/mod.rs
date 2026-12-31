@@ -627,13 +627,14 @@ impl App {
 }
 
 macro_rules! extensions_command {
-    ($id:literal, $title:literal, $doc:literal, $exposure:ident) => {
+    ($id:literal, $title:literal, $doc:literal, $exposure:ident $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::$exposure,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "extensions": true })),
         }
     };
@@ -727,7 +728,8 @@ extensions_command!(
     "extensions.open",
     "Extensions",
     "Show the languages that are installed and those that can be.",
-    Palette
+    Palette,
+    bod::Group::at(bod::Menu::File, 3, 10)
 );
 extensions_command!(
     "extensions.installed",

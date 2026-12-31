@@ -35,6 +35,8 @@ pub(super) enum Page {
     Menu(Menu),
     /// The zoom commands, a page of the group View.
     Zoom,
+    /// The Git commands, a page of the group File.
+    Git,
     All,
 }
 
@@ -45,6 +47,7 @@ impl Page {
             Page::Here => "Here",
             Page::Menu(menu) => menu.title(),
             Page::Zoom => "Zoom",
+            Page::Git => "Git",
             Page::All => "All",
         }
     }
@@ -53,7 +56,17 @@ impl Page {
     pub(super) fn group(self) -> Page {
         match self {
             Page::Zoom => Page::Menu(Menu::View),
+            Page::Git => Page::Menu(Menu::File),
             page => page,
+        }
+    }
+
+    /// The page of the group MENU that holds the command ID: the group shows one row for it.
+    fn holding(menu: Menu, id: &str) -> Option<Page> {
+        match menu {
+            Menu::View if id.starts_with("zoom.") => Some(Page::Zoom),
+            Menu::File if id.starts_with("scm.") => Some(Page::Git),
+            _ => None,
         }
     }
 }
@@ -98,7 +111,9 @@ struct Now {
 impl Now {
     /// Why the command ID cannot run now.
     fn off(&self, id: &str) -> Option<&'static str> {
-        let of_file = ["edit.", "cursor.", "select.", "view.", "fold."];
+        let of_file = [
+            "edit.", "cursor.", "select.", "view.", "fold.", "code.", "find.",
+        ];
         match id {
             // a text field takes it too
             "edit.paste-older" => return None,
@@ -139,8 +154,11 @@ impl Now {
 fn of_family(id: &str) -> &'static str {
     let menu = match id.split('.').next().unwrap_or_default() {
         "file" | "history" => Menu::File,
-        "edit" => Menu::Edit,
+        "edit" | "completion" | "find" => Menu::Edit,
         "cursor" | "select" => Menu::Selection,
+        "code" => Menu::Go,
+        "term" => Menu::Run,
+        "tile" => Menu::Window,
         "view" | "fold" | "explorer" | "clipboard" => Menu::View,
         "agent" => Menu::Agents,
         "index" | "pack" => Menu::Help,
@@ -342,7 +360,7 @@ impl App {
                 let rows = all.iter().map(|c| self.card_command(now, c)).collect();
                 headed(Page::All.title(), rows)
             }
-            page @ (Page::Menu(_) | Page::Zoom) => self.card_group(now, page),
+            page @ (Page::Menu(_) | Page::Zoom | Page::Git) => self.card_group(now, page),
         }
     }
 
@@ -478,26 +496,27 @@ impl App {
         let Page::Menu(menu) = page.group() else {
             return Vec::new();
         };
-        let zoom = |id: &str| id.starts_with("zoom.");
         let mut rows: Vec<(Row, Does)> = Vec::new();
         let mut before = None;
         for c in self.registry.menu(menu) {
             let Some(group) = c.group else { continue };
             let id = c.id.0.as_str();
-            if c.exposure == bod::Exposure::Agent || (page == Page::Zoom && !zoom(id)) {
+            let own = Page::holding(menu, id);
+            let of_page = page != Page::Menu(menu);
+            if c.exposure == bod::Exposure::Agent || (of_page && own != Some(page)) {
                 continue;
             }
-            let (mut row, does) = if page != Page::Zoom && zoom(id) {
-                let zoom = Does::Page(Page::Zoom);
-                if rows.iter().any(|(_, does)| *does == zoom) {
+            let (mut row, does) = if let Some(own) = own.filter(|_| !of_page) {
+                let open = Does::Page(own);
+                if rows.iter().any(|(_, does)| *does == open) {
                     continue;
                 }
                 let row = Row {
-                    words: Page::Zoom.title().to_owned(),
+                    words: own.title().to_owned(),
                     more: true,
                     ..Row::default()
                 };
-                (row, zoom)
+                (row, open)
             } else {
                 let cmd = Cmd {
                     id: id.to_owned(),

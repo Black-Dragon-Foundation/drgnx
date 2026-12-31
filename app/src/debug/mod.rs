@@ -1240,13 +1240,14 @@ fn set_points(data: &mut Data, path: &str, points: Vec<Point>) {
 }
 
 macro_rules! debug_command {
-    ($id:literal, $title:literal, $doc:literal) => {
+    ($id:literal, $title:literal, $doc:literal $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::Palette,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({})),
         }
     };
@@ -1305,49 +1306,68 @@ debug_command!(key "debug.code-again", "Read again", "Read the shown place again
 debug_command!(
     "debug.focus",
     "Run and Debug",
-    "Show Run and Debug in the left dock."
+    "Show Run and Debug in the left dock.",
+    bod::Group::at(bod::Menu::View, 1, 3)
 );
 debug_command!(
     "debug.start",
     "Debug: start",
-    "Start the project's first run configuration."
+    "Start the project's first run configuration.",
+    bod::Group::at(bod::Menu::Run, 1, 1).short("Start")
 );
 debug_command!(
     "debug.continue",
     "Debug: continue",
-    "Let the stopped program run."
+    "Let the stopped program run.",
+    bod::Group::at(bod::Menu::Run, 1, 2).short("Continue")
 );
 debug_command!(
     "debug.pause",
     "Debug: pause",
-    "Stop the running program where it is."
+    "Stop the running program where it is.",
+    bod::Group::at(bod::Menu::Run, 1, 3).short("Pause")
 );
-debug_command!("debug.step-over", "Debug: step over", "Run the next line.");
+debug_command!(
+    "debug.step-over",
+    "Debug: step over",
+    "Run the next line.",
+    bod::Group::at(bod::Menu::Run, 2, 1).short("Step over")
+);
 debug_command!(
     "debug.step-in",
     "Debug: step into",
-    "Step into the call on this line."
+    "Step into the call on this line.",
+    bod::Group::at(bod::Menu::Run, 2, 2).short("Step into")
 );
 debug_command!(
     "debug.step-out",
     "Debug: step out",
-    "Run until this function returns."
+    "Run until this function returns.",
+    bod::Group::at(bod::Menu::Run, 2, 3).short("Step out")
 );
-debug_command!("debug.stop", "Debug: stop", "End the debug session.");
+debug_command!(
+    "debug.stop",
+    "Debug: stop",
+    "End the debug session.",
+    bod::Group::at(bod::Menu::Run, 1, 4).short("Stop")
+);
 debug_command!(
     "debug.restart",
     "Debug: restart",
-    "Start the session again."
+    "Start the session again.",
+    bod::Group::at(bod::Menu::Run, 1, 5).short("Restart")
 );
 debug_command!(
     "debug.toggle-breakpoint",
     "Debug: toggle breakpoint",
-    "Set or remove a breakpoint on the caret's line."
+    "Set or remove a breakpoint on the caret's line.",
+    bod::Group::at(bod::Menu::Run, 3, 1).short("Set or remove a breakpoint")
 );
 debug_command!(
     "debug.run-to-cursor",
     "Debug: run to cursor",
-    "Run until the caret's line."
+    "Run until the caret's line.",
+    bod::Group::at(bod::Menu::Run, 2, 4).short("Run to the cursor")
 );
 debug_command!(key "debug.watch-add", "Debug: add watch", "Add the typed expression to the watches.");
 debug_command!(key "debug.evaluate", "Debug: evaluate", "Evaluate the typed expression.");

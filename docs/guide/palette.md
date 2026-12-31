@@ -1,7 +1,7 @@
 # The search field: files, commands and the menus
 
 The search icon in the title row, beside the project's name, opens one card for files and commands. The card has the
-search field, and all commands in groups: File, Edit, Selection, View, Go, Agents, Window and Help. Type a
+search field, and all commands in groups: File, Edit, Selection, View, Go, Run, Agents, Window and Help. Type a
 part of a name to find a file or a command.
 
 | Key | What it does |
@@ -27,7 +27,8 @@ A click outside the card closes it too, and does nothing else. When it closes, t
 - **Here** has the commands of the thing that had the keys, under its name. With more than one tile it says which tile that
   is. Below them are the last commands that you ran from the card.
 - **The groups** have the commands by what they are for. A click on a group shows its commands; the pointer over it does
-  not. The zoom commands are one row of View, which opens their page.
+  not. The zoom commands are one row of View, which opens their page; the Git commands are one row of File, Git. Run
+  has the debugger's commands and the commands for terminals.
 - **All** has every command by name.
 
 A command that cannot run now is grey, with the reason after its name: "Nothing to redo". In a window narrower than 440
