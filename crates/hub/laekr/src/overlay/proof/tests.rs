@@ -29,7 +29,7 @@ impl Prover for Fake {
         Box::pin(async move { server })
     }
     fn said<'a>(&'a self, ask: ServerAsk) -> Boxed<'a, villa::Result<ServerSaid>> {
-        self.got.lock().unwrap().extend(ask.texts.keys().cloned());
+        saman::lock(&self.got).extend(ask.texts.keys().cloned());
         let said = (self.answer)(&ask);
         Box::pin(async move { said })
     }
@@ -311,7 +311,7 @@ fn a_file_that_is_kept_from_the_session_goes_to_no_server() {
         rename(&f, &svc, &seat, &asked("size"), &only, &[])
             .await
             .unwrap_err();
-        assert_eq!(*f.got.lock().unwrap(), [seat.root.join("a.py")]);
+        assert_eq!(*saman::lock(&f.got), [seat.root.join("a.py")]);
     });
 }
 

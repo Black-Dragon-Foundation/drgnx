@@ -84,7 +84,7 @@ async fn view<P: Prover + ?Sized>(
     alike.insert(ext(def), true);
     for path in files.iter().chain(overlay.iter().map(|c| &c.path)) {
         let kind = ext(path);
-        if !alike.contains_key(&kind) {
+        if let std::collections::btree_map::Entry::Vacant(entry) = alike.entry(kind) {
             let same = match server {
                 Some(server) => {
                     let abs = seat.root.join(path);
@@ -92,7 +92,7 @@ async fn view<P: Prover + ?Sized>(
                 }
                 None => false,
             };
-            alike.insert(kind, same);
+            entry.insert(same);
         }
     }
     let same = |p: &str| alike.get(&ext(p)) == Some(&true);
@@ -130,7 +130,7 @@ async fn view<P: Prover + ?Sized>(
     let disk = crate::clock::blocking(move |b| {
         read.into_iter()
             .filter_map(|p| {
-                let text = eitri::read_string(b, root.join(&p), super::FILE_MAX).ok()?;
+                let text = eitri::read_string(b, &root.join(&p), super::FILE_MAX).ok()?;
                 Some((p, text))
             })
             .collect::<Vec<_>>()
