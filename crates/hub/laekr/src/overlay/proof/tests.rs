@@ -24,8 +24,12 @@ struct Fake {
 }
 
 impl Prover for Fake {
-    fn here<'a>(&'a self, _root: &'a Path, _path: &'a Path) -> Boxed<'a, Result<String, String>> {
-        let server = self.server.map(str::to_owned).map_err(str::to_owned);
+    fn here<'a>(&'a self, _root: &'a Path, path: &'a Path) -> Boxed<'a, Result<String, String>> {
+        // a document has no server
+        let server = match path.extension().is_some_and(|e| e == "md") {
+            true => Err(String::new()),
+            false => self.server.map(str::to_owned).map_err(str::to_owned),
+        };
         Box::pin(async move { server })
     }
     fn said<'a>(&'a self, ask: ServerAsk) -> Boxed<'a, villa::Result<ServerSaid>> {

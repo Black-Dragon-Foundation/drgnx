@@ -2,7 +2,7 @@
 //! The lists are the ones that the grammar names (`hrafn::chunk::parts`); a use that is no call and no import is left to
 //! the agent.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use hefill::ledger::Sent;
 use hrafn::chunk::parts::{Looked, Part, Want, of_file};

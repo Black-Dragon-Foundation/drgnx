@@ -36,7 +36,9 @@ fn names(line: &str) -> Vec<(usize, String)> {
     for part in line.split_inclusive(|c| !word(c)) {
         let name = part.trim_end_matches(|c| !word(c));
         let first = name.chars().next();
-        if first.is_some_and(|c| !c.is_numeric()) && !keywords.contains(&name) {
+        // a member of another value: this server does not speak of it
+        let member = line[..at].ends_with('.');
+        if first.is_some_and(|c| !c.is_numeric()) && !keywords.contains(&name) && !member {
             out.push((at, name.to_owned()));
         }
         at += part.len();
