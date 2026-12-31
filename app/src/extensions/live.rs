@@ -107,7 +107,9 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         ShelfState::Withdrawn => Stands::Withdrawn,
     };
     let size = size_words(row.size);
-    let about = if row.needs_compiler {
+    let about = if row.newer {
+        "A newer one comes with the download. Yours stays.".to_owned()
+    } else if row.needs_compiler {
         format!("Needs a C compiler to install. {size}")
     } else if stands == Stands::Available && !size.is_empty() {
         format!("A download of {size}.")
@@ -392,6 +394,7 @@ mod tests {
             address: None,
             asks_more: None,
             got: None,
+            newer: false,
         }
     }
 

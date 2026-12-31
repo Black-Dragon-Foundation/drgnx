@@ -8,7 +8,7 @@
 # --key       signs the list (ssh-keygen); a test gives a key that no release takes. Without it, not signed.
 # --number    the number of the new list, larger than the last one (else: the last one plus 1).
 # --withdrawn an extension of the last list that is not in packs/ any more.
-# The same packs/ on the same DIR make the same commits.
+# A commit has the time of its run.
 set -euo pipefail
 
 fail() {
@@ -40,7 +40,6 @@ done
 git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME=drgnx GIT_AUTHOR_EMAIL=drgnx@localhost GIT_COMMITTER_NAME=drgnx GIT_COMMITTER_EMAIL=drgnx@localhost
-first='2000-01-01T00:00:00Z'
 
 # The strings of KEY in the part TABLE of a TOML file ("": before the first part), one for each line. An array may
 # take several lines.
@@ -71,13 +70,9 @@ block() { # LIST ID
   ' "$1"
 }
 
-# Commits all files of the repository DIR on top of what it has, one second after its parent.
+# Commits all files of the repository DIR on top of what it has.
 commit() { # DIR MESSAGE
-  local when=$first
-  if git -C "$1" rev-parse -q --verify HEAD >/dev/null; then
-    when="@$(($(git -C "$1" log -1 --format=%ct) + 1)) +0000"
-  fi
-  GIT_AUTHOR_DATE=$when GIT_COMMITTER_DATE=$when git -C "$1" -c core.autocrlf=false commit -q -m "$2"
+  git -C "$1" -c core.autocrlf=false commit -q -m "$2"
 }
 
 # The value of the first string KEY of a row (stdin).

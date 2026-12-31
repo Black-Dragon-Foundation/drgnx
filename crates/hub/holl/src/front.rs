@@ -1773,8 +1773,9 @@ impl Front {
                     .await
                     .unwrap_or_else(|_| unserved(method))
             ),
-            // the Jupyter notebooks (`notebook/*`)
-            p @ (Params::NotebookOpen(_)
+            // the Jupyter notebooks (`notebook/*`): no view uses them and a save loses outputs, so drgnx offers none.
+            // They come as an extension (docs/develop/notebooks.md)
+            Params::NotebookOpen(_)
             | Params::NotebookSync(_)
             | Params::NotebookExecute(_)
             | Params::NotebookSave(_)
@@ -1788,11 +1789,7 @@ impl Front {
             | Params::NotebookOutput(_)
             | Params::NotebookLog(_)
             | Params::NotebookClear(_)
-            | Params::NotebookClose(_)) => arm!(
-                crate::notebook::rpc::serve(self, &caller, p)
-                    .await
-                    .unwrap_or_else(|_| unserved(method))
-            ),
+            | Params::NotebookClose(_) => arm!(Err(Error::new(ErrorCode::NoMethod, NO_NOTEBOOK))),
             // the streams (`streams/*`): the agent core's `serve` has their arms
             p @ (Params::StreamsOpen(_)
             | Params::StreamsFork(_)
@@ -1927,6 +1924,10 @@ impl Front {
         }
     }
 }
+
+/// What each `notebook/*` method answers.
+const NO_NOTEBOOK: &str =
+    "drgnx has no notebook: it comes as an extension. A .ipynb file opens as text.";
 
 /// The answer for METHOD when the part it is routed to handed its params back: a routing mistake, never the
 /// caller's.

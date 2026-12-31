@@ -71,6 +71,10 @@ pub struct ShelfRow {
     /// While it is `working`: the bytes on the disk of `size`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub got: Option<u64>,
+    /// The download brings a newer text of this language, and the one that is held stays (the user changed it, or its
+    /// parser is not there yet).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub newer: bool,
 }
 
 /// One line of what an extension reaches.
