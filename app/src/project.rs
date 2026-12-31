@@ -86,27 +86,71 @@ impl Project {
     }
 }
 
-/// The projects that the editor holds, by their root, and the root that the windows show (docs/develop/ui.md, "The
-/// project of a part"). [`OpenProjects::show`] is the one writer of the root that a window shows.
+/// The projects that the editor holds, by their root, and the root that each window shows (docs/develop/ui.md, "The
+/// project of a part"). [`OpenProjects::show_in`] is the one writer of the root that a window shows. A project is held
+/// while a window shows it, and while it is the one that was asked for last.
 #[derive(Default)]
 pub(crate) struct OpenProjects {
     held: BTreeMap<PathBuf, Project>,
-    /// The root that every window shows. Each window gets its own with the windows' projects (task:bl-89p7a, step S7).
-    shown: Option<PathBuf>,
+    /// The root of each window, by its id; none: the window shows the start page.
+    at: BTreeMap<u64, Option<PathBuf>>,
+    /// The root that was asked for last.
+    last: Option<PathBuf>,
 }
 
 impl OpenProjects {
-    /// Every window shows PROJECT from now on. The one that they showed before is not held any more.
-    pub(crate) fn show(&mut self, project: Project) {
-        self.held.clear();
-        self.shown = Some(project.root.clone());
-        self.held.insert(project.root.clone(), project);
+    /// The windows WINDOWS show PROJECT from now on; every other window keeps what it shows.
+    pub(crate) fn show_in(&mut self, windows: &[u64], project: Project) {
+        let root = project.root.clone();
+        for &os in windows {
+            self.at.insert(os, Some(root.clone()));
+        }
+        self.held.insert(root.clone(), project);
+        self.last = Some(root);
+        self.drop_unshown();
     }
 
-    /// The project that the windows show, for a part that still holds one state for one project. A part that knows its
-    /// window or its thing asks [`crate::frame::App::project_at`] or [`OpenProjects::holding`].
+    /// Every window shows PROJECT: a made scene's.
+    pub(crate) fn show(&mut self, project: Project) {
+        let all: Vec<u64> = self.at.keys().copied().collect();
+        self.show_in(&all, project);
+    }
+
+    /// Window OS is new: it shows the project that was asked for last, and none with none.
+    pub(crate) fn join(&mut self, os: u64) {
+        let last = self.last.clone();
+        self.at.entry(os).or_insert(last);
+    }
+
+    /// Window OS is closed.
+    pub(crate) fn leave(&mut self, os: u64) {
+        self.at.remove(&os);
+        let shown = self.at.values().any(|r| *r == self.last);
+        if !self.at.is_empty() && !shown {
+            self.last = self.at.values().flatten().next().cloned();
+        }
+        self.drop_unshown();
+    }
+
+    fn drop_unshown(&mut self) {
+        let (at, last) = (&self.at, &self.last);
+        self.held.retain(|root, _| {
+            let shown = at.values().flatten().any(|r| r == root);
+            shown || last.as_ref() == Some(root)
+        });
+    }
+
+    /// The project of window OS. A window that is not known has the one that was asked for last.
+    pub(crate) fn at(&self, os: u64) -> Option<&Project> {
+        let root = self.at.get(&os).unwrap_or(&self.last);
+        self.held.get(root.as_deref()?)
+    }
+
+    /// The project that was asked for last: what a part shows that still holds one state for one project
+    /// (task:bl-89p7a; each use of this call is one that is left). A part that knows its window or its thing asks
+    /// [`crate::frame::App::project_at`] or [`OpenProjects::holding`].
     pub(crate) fn shown(&self) -> Option<&Project> {
-        self.held.get(self.shown.as_deref()?)
+        self.held.get(self.last.as_deref()?)
     }
 
     /// The folders of the held projects.
