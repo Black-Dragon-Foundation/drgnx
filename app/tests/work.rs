@@ -276,6 +276,90 @@ fn a_note_of_a_closed_window_comes_to_the_next_work_view_of_its_project() {
     .unwrap();
 }
 
+/// The editor starts again, its drafts kept: what was typed in the Work view before is in them.
+fn starts_again(mut t: Bench<'_>) -> Bench<'_> {
+    t.until("the draft", |app| {
+        app.work_draft_text(1).is_some_and(|d| d.contains("why"))
+    });
+    t.app.keep_unsaved(t.b).unwrap();
+    let mut t = restarts(t, false);
+    t.app.keep_unsaved(t.b).unwrap();
+    t
+}
+
+/// A bench whose editor keeps drafts and the places of its window, with a note typed in a Work tab.
+fn keeps_and_types(b: &saman::Blocking) -> Bench<'_> {
+    let mut t = restarts(Bench::start(b, WIDE, &[]), true);
+    t.app.keep_unsaved(b).unwrap();
+    t.stub.hold("tasks/write");
+    note_typed(&mut t);
+    t
+}
+
+// Proves: a refused note, its words, its task and the reason are there after the editor ends and starts again.
+#[test]
+fn a_refused_note_is_there_after_the_editor_starts_again() {
+    saman::entry(|b| {
+        let mut t = keeps_and_types(b);
+        t.key(named(Named::Enter));
+        let sent = t.asked_later("tasks/write");
+        t.stub
+            .push(&json!({ "id": sent["id"], "result": { "conflict": {} } }));
+        t.until("the reason", |app| {
+            app.window_text(1).contains("Somebody changed it since")
+        });
+        let mut t = starts_again(t);
+        t.until("the field", |app| {
+            let text = app.window_text(1);
+            text.contains("Somebody changed it since") && text.contains("why")
+        });
+        t.press(1, "work.input-ok");
+        let again = t.asked_later("tasks/write");
+        assert_eq!(again["params"]["id"], "task:a");
+        assert_eq!(again["params"]["note"], "why");
+        // the hub refused the first one, so this is another write
+        assert_ne!(again["params"]["req"], sent["params"]["req"]);
+    })
+    .unwrap();
+}
+
+// Proves: the editor ends before a write is answered: Enter after the start sends the same write with the same `req`, so
+// the hub applies it once.
+#[test]
+fn a_note_on_its_way_at_the_end_is_sent_again_with_its_key() {
+    saman::entry(|b| {
+        let mut t = keeps_and_types(b);
+        t.key(named(Named::Enter));
+        let first = t.asked_later("tasks/write");
+        let mut t = starts_again(t);
+        t.until("the field", |app| {
+            app.window_text(1)
+                .contains("The editor ended before the hub answered")
+        });
+        t.press(1, "work.input-ok");
+        let again = t.asked_later("tasks/write");
+        assert_eq!(again["params"], first["params"]);
+    })
+    .unwrap();
+}
+
+// Proves: words that are typed and not sent are there after the editor starts again.
+#[test]
+fn words_that_are_not_sent_are_there_after_the_editor_starts_again() {
+    saman::entry(|b| {
+        let t = keeps_and_types(b);
+        let mut t = starts_again(t);
+        t.until("the field", |app| {
+            let text = app.window_text(1);
+            text.contains("why") && text.contains("Cancel")
+        });
+        t.press(1, "work.input-ok");
+        let sent = t.asked_later("tasks/write");
+        assert_eq!(sent["params"]["note"], "why");
+    })
+    .unwrap();
+}
+
 fn outline(title: &str) -> serde_json::Value {
     let answer = OutlineAnswer {
         version: 1,

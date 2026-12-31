@@ -25,6 +25,7 @@ use crate::frame::{App, Changed};
 use crate::keys::typed;
 use crate::link::Msg;
 use crate::scm::MESSAGE_DRAFT;
+use crate::work::WORK_DRAFT;
 
 /// A message on its way.
 #[derive(Clone, Debug, PartialEq)]
@@ -189,7 +190,8 @@ fn not_kept(e: &villa::Error) -> Notice {
 
 /// Whether the draft SESSION is a message to one agent.
 fn of_an_agent(session: &str) -> bool {
-    !session.starts_with(NEW) && !session.starts_with(MESSAGE_DRAFT)
+    let other = [NEW, MESSAGE_DRAFT, WORK_DRAFT];
+    !other.iter().any(|of| session.starts_with(of))
 }
 
 /// Whether the agent ROW takes a message at all.
@@ -761,12 +763,13 @@ impl App {
             if let Some(doc) = draft.doc.take() {
                 closed.push(Box::new(self.docs.documents().close_text(doc)));
             }
-            if session.starts_with(MESSAGE_DRAFT) {
+            if !of_an_agent(session) {
                 messages.push(session.clone());
             }
         }
         for session in messages {
             self.drop_scm_message(&session);
+            self.drop_work_draft(&session);
         }
         // a lost message goes too, with its notice
         let lost = self.team.drafts.lost.keys();

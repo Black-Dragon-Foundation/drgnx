@@ -36,6 +36,10 @@ takes a line. A label that the task has shows as "Take off"; new words make a ne
 
 The board or the list, the open branches and the chosen task come back after a restart, in a tab and in the left panel.
 
+Words in a field are kept until the hub takes them: after a refusal, when the window shows another project for a time,
+and when the editor ends and starts again. A change that the hub did not answer goes again with the same key when you
+press Enter, so it is made only once. "Delete a text" also finds these words.
+
 ## The board
 
 A card is a task with no open part. The columns are true states: needs you, review, running, ready and done. The tasks

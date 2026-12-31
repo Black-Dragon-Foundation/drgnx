@@ -4,6 +4,7 @@
 //! selection, its filter and the field that asks. An act shows only when the hub wrote it.
 
 mod feed;
+mod keep;
 mod page;
 mod state;
 #[cfg(test)]
@@ -25,6 +26,7 @@ use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
 use crate::side::SideView;
 use feed::{Ask, Feed, Taken};
+pub(crate) use keep::WORK_DRAFT;
 use page::{Card, Core, DetailData, HeadData, Line};
 use state::{COLUMNS, State, Tree};
 
@@ -240,14 +242,19 @@ struct Written {
     refused: String,
 }
 
-/// A field whose write the hub did not take, kept for its project while no surface shows it there.
+/// A field with words that the hub did not take, kept for its project while no surface shows it there.
 struct Left {
-    /// The surface that had it: it gets it back while it is there, else any surface of the project.
+    /// The surface that had it: it gets it back while it is there, else any surface of the project. One of the run
+    /// before has no surface.
     key: u64,
+    /// It was in a left panel.
+    panel: bool,
     root: PathBuf,
+    asking: Asking,
     /// What the field said when it was left.
     typed: String,
-    written: Written,
+    /// What of it went to the hub.
+    written: Option<Written>,
 }
 
 /// A `req` that no other write has had: of this run of the editor, the time and the field's number.
@@ -366,8 +373,10 @@ pub(crate) struct Work {
     watch: Option<saman::Task<()>>,
     last: u64,
     surfaces: BTreeMap<u64, Surface>,
-    /// The fields that went from their surfaces with a write that was not taken.
+    /// The fields that went from their surfaces with words that the hub did not take.
     left: Vec<Left>,
+    /// The draft that keeps the fields of each project (see [`keep`]), once it was read.
+    kept: BTreeMap<PathBuf, skra::DocId>,
     spare: Vec<Core>,
     spare_lines: Vec<Obj<Line>>,
     slab: Option<tafl::SlabId>,
@@ -552,23 +561,26 @@ impl App {
         }
     }
 
-    /// The field of surface KEY is about to go (its window shows another project, or the surface closes): a write that
-    /// the hub did not take is kept with its words for the project.
+    /// The field of surface KEY is about to go (its window shows another project, or the surface closes): words that
+    /// the hub did not take are kept for the project.
     fn keep_field(&mut self, key: u64) {
         let Some(s) = self.work.surfaces.get_mut(&key) else {
             return;
         };
-        let (Some(root), Some(_)) = (s.of.clone(), &s.asking) else {
+        let (Some(root), Some(asking)) = (s.of.clone(), s.asking.clone()) else {
             return;
         };
-        let Some(written) = s.written.take() else {
-            return;
-        };
-        (s.asking, s.sent) = (None, None);
         let typed = self.engine.peek(s.core.entry);
+        if s.written.is_none() && typed.trim().is_empty() {
+            return;
+        }
+        let written = s.written.take();
+        (s.asking, s.sent) = (None, None);
         self.work.left.push(Left {
             key,
+            panel: is_panel(key),
             root,
+            asking,
             typed,
             written,
         });
@@ -590,8 +602,14 @@ impl App {
             let to = match self.work.surfaces.get(&left.key) {
                 // its own surface is there: it waits until that one shows the project again
                 Some(s) => free(s).then_some(left.key),
-                None => (shown.iter().copied())
-                    .find(|key| self.work.surfaces.get(key).is_some_and(free)),
+                // one that was in a panel goes to a panel too, which a window shows beside what it has
+                None => {
+                    let panels = self.work.surfaces.keys().copied();
+                    let panels = panels.filter(|key| left.panel && is_panel(*key));
+                    (shown.iter().copied())
+                        .chain(panels)
+                        .find(|key| self.work.surfaces.get(key).is_some_and(free))
+                }
             };
             let Some(s) = to.and_then(|key| self.work.surfaces.get_mut(&key)) else {
                 at += 1;
@@ -599,10 +617,13 @@ impl App {
             };
             let left = self.work.left.remove(at);
             let written = left.written;
-            s.asking = Some(written.asking.clone());
-            s.sent = written.refused.is_empty().then_some(written.field);
-            s.refused.clone_from(&written.refused);
-            s.written = Some(written);
+            s.asking = Some(left.asking);
+            let unanswered = written.as_ref().filter(|w| w.refused.is_empty());
+            s.sent = unanswered.map(|w| w.field);
+            if let Some(w) = &written {
+                s.refused.clone_from(&w.refused);
+            }
+            s.written = written;
             s.version += 1;
             let (entry, typed) = (s.core.entry, left.typed);
             self.engine.write(tafl::Origin::Model, |w| {
@@ -854,13 +875,14 @@ impl App {
                 };
                 // the answer goes where the field is now: in a surface, or kept for its project
                 let of_field = |w: &Written| Some(w.field) == *field;
-                let left = self.work.left.iter().position(|l| of_field(&l.written));
-                if let Some(at) = left {
+                let kept = |l: &Left| l.written.as_ref().is_some_and(of_field);
+                if let Some(at) = self.work.left.iter().position(kept) {
                     match refused {
                         None => drop(self.work.left.remove(at)),
                         Some(why) => {
-                            let written = &mut self.work.left[at].written;
-                            (written.lost, written.refused) = (answer.is_err(), why);
+                            if let Some(w) = &mut self.work.left[at].written {
+                                (w.lost, w.refused) = (answer.is_err(), why);
+                            }
                         }
                     }
                     return self.sync_work();
