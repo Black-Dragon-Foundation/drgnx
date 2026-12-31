@@ -447,6 +447,7 @@ params! {
     DebugControl(debug::DebugControl),
     DebugSelect(debug::DebugSelect),
     DebugState(debug::DebugStateOf),
+    DebugProcesses(debug::DebugProcessesOf),
     DebugStack(debug::DebugStack),
     DebugChildren(debug::DebugChildren),
     DebugEvaluate(debug::DebugEvaluate),

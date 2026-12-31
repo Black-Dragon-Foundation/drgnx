@@ -234,6 +234,8 @@ pub struct App {
     pub(crate) scm: Option<Box<crate::scm::Scm>>,
     /// The open project's Run and Debug ([`crate::debug`]).
     pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
+    /// The memory and machine code page of a debug session.
+    pub(crate) debug_code: crate::debug::code::Pages,
     pub(crate) extensions: crate::extensions::Extensions,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
@@ -580,6 +582,7 @@ impl App {
             explorer: None,
             scm: None,
             debugger: None,
+            debug_code: Default::default(),
             extensions: Default::default(),
             _explorer_watch: None,
             file_intents: Vec::new(),

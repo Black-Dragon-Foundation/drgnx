@@ -5,8 +5,15 @@ Run and Debug is a view of the left dock. Press `Ctrl+Shift+D` to show it.
 ## Start a session
 
 The view lists the run configurations of the project: those of `launch.json`, your own (the setting
-`debug.configurations`) and the defaults for the language of the file. Press one to start it. A configuration that
-needs the trust of the folder or an input does not start yet; trust the folder with `drgnx trust`.
+`debug.configurations`) and the defaults for the language of the file. Press one to start it.
+
+A start can ask first. The view shows the question:
+
+- Trust: a configuration runs programs of the folder. Press `Trust the folder` to allow this and to start.
+- An input of the configuration: type the answer and press Enter, or press one of the choices.
+- A process to attach to: press it in the list.
+
+The editor has no hidden field yet, so it does not ask for a password.
 
 ## In a stop
 
@@ -17,10 +24,17 @@ The file opens at the stopped line. The view shows:
 | Variables | each scope with its variables | opens or closes the variable |
 | Watch | your expressions and their values | |
 | Call Stack | the frames of the stopped thread | selects the frame and opens its line |
-| Breakpoints | each breakpoint of the project | opens its file and line |
+| Breakpoints | the exception filters of a running session, the function breakpoints and each breakpoint of the project | turns a filter on or off; opens a breakpoint's file and line |
 | Console | the output of the program and your evaluations | |
 
-Type an expression in "Add a watch expression" or in "Evaluate" and press Enter.
+Type an expression in "Add a watch expression" or in "Evaluate" and press Enter. Type a function's name in "Break on a
+function" to stop where it is called.
+
+The pencil of a breakpoint sets its condition, its hit count and its log message. A log message makes it print and
+not stop.
+
+Where the adapter gives them, a variable has a button that reads its memory, and a frame has a button that shows its
+machine code. Both open a tab with one screen of lines; its arrows show the screen before and after.
 
 ## Keys
 

@@ -215,6 +215,34 @@ fn stop_ends_a_session_whose_evaluate_never_answers() {
     })
 }
 
+/// Catches: a scope with a very large list that comes whole into the stop and each copy of it.
+#[test]
+fn a_scope_with_very_many_variables_gives_one_page() {
+    saman::block_on_paused(async move {
+        let mut steps = launch_steps(json!({"supportsTerminateRequest": true}));
+        let many: Vec<Value> = (0..10_000)
+            .map(|n| json!({"name": n.to_string(), "value": "0", "variablesReference": 0}))
+            .collect();
+        let mut fetch = stop_fetch(1);
+        fetch.pop();
+        steps.extend(fetch);
+        steps.push(json!({"expect": "variables",
+            "args": {"variablesReference": 7, "start": 0, "count": session::VARIABLES_PAGE},
+            "ok": {"variables": many}}));
+        steps.extend(polite_end());
+        let mut r = run(start_of(Request::Launch, json!({})), steps, Exit::Itself);
+        let s = r.stopped().await;
+        let page = s.scopes[0].variables.as_ref().unwrap();
+        assert_eq!(page.len(), session::VARIABLES_PAGE);
+        r.h.op(Op::Stop {
+            kill_debuggee: None,
+        })
+        .await
+        .unwrap();
+        r.finish().await;
+    })
+}
+
 #[test]
 fn the_launch_sequence_sends_breakpoints_and_configuration_done_before_the_launch_answer() {
     saman::block_on_paused(async move {

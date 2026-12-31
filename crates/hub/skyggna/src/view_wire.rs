@@ -31,6 +31,7 @@ fn child(v: &Value) -> w::DebugChild {
         value: text(v, "value"),
         ty: Some(text(v, "type")).filter(|t| !t.is_empty()),
         reference: Some(number(v, "variablesReference")).filter(|r| *r > 0),
+        memory: v["memoryReference"].as_str().map(str::to_owned),
     }
 }
 
@@ -39,6 +40,9 @@ fn point(v: &Value) -> w::DebugPoint {
         id: v["id"].as_u64().unwrap_or(0),
         line: u32::try_from(number(v, "line")).unwrap_or(0),
         enabled: v["enabled"].as_bool().unwrap_or(true),
+        condition: v["condition"].as_str().map(str::to_owned),
+        log: v["log"].as_str().map(str::to_owned),
+        hit: v["hit"].as_str().map(str::to_owned),
     }
 }
 
@@ -48,6 +52,7 @@ fn frame(v: &Value) -> w::DebugStackFrame {
         name: text(v, "name"),
         path: v["source"]["path"].as_str().map(str::to_owned),
         line: u32::try_from(number(v, "line")).unwrap_or(0),
+        instruction: v["instructionPointerReference"].as_str().map(str::to_owned),
     }
 }
 
@@ -110,9 +115,44 @@ fn stopped(front: &dyn Host, id: &str, epoch: Option<u64>) -> Result<Stop, Error
 async fn state(front: &dyn Host, p: w::DebugStateOf) -> Result<w::DebugStateList, Error> {
     let d = front.debug().debug().map_err(error)?;
     d.loaded().await;
-    let sessions = d.snapshot(&p.root).into_iter().take(64);
+    let sessions: Vec<_> = d.snapshot(&p.root).into_iter().take(64).collect();
+    // the exception filters each running adapter offers, once per adapter type
+    let mut filters: Vec<w::DebugExceptionFilter> = vec![];
+    for s in &sessions {
+        let Some(offered) = s.caps["exceptionBreakpointFilters"].as_array() else {
+            continue;
+        };
+        if filters.iter().any(|f| f.adapter == s.adapter) {
+            continue;
+        }
+        let on = d
+            .filters_on(&p.root, &s.adapter, &s.caps)
+            .map_err(|e| error(e.into()))?;
+        for f in offered.iter().take(32) {
+            let filter = text(f, "filter");
+            filters.push(w::DebugExceptionFilter {
+                adapter: s.adapter.clone(),
+                label: Some(text(f, "label"))
+                    .filter(|l| !l.is_empty())
+                    .unwrap_or_else(|| filter.clone()),
+                on: on.contains(&filter),
+                filter,
+            });
+        }
+    }
+    let (functions, files) = d.bp_lists(&p.root).map_err(|e| error(e.into()))?;
     Ok(w::DebugStateList {
+        functions: functions
+            .iter()
+            .take(256)
+            .map(|f| w::DebugFunctionPoint {
+                name: text(f, "name"),
+                condition: f["condition"].as_str().map(str::to_owned),
+            })
+            .collect(),
+        filters,
         sessions: sessions
+            .into_iter()
             .map(|s| w::DebugSession {
                 id: s.id,
                 name: s.name,
@@ -122,15 +162,40 @@ async fn state(front: &dyn Host, p: w::DebugStateOf) -> Result<w::DebugStateList
             })
             .collect(),
         watches: d.watches(&p.root).map_err(|e| error(e.into()))?,
-        breakpoints: d
-            .bp_lists(&p.root)
-            .map_err(|e| error(e.into()))?
-            .1
+        breakpoints: files
             .into_iter()
             .take(256)
             .map(|(path, list)| w::DebugFilePoints {
                 path,
                 points: list.iter().take(256).map(point).collect(),
+            })
+            .collect(),
+    })
+}
+
+/// This user's processes, newest first: what the process picker offers.
+async fn processes(p: w::DebugProcessesOf) -> Result<w::DebugProcessList, Error> {
+    let query = p.query.unwrap_or_default().to_lowercase();
+    let all = crate::clock::blocking(stofn::peer::own_processes)
+        .await
+        .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
+    let mut found: Vec<_> = all
+        .into_iter()
+        .filter(|p| {
+            query.is_empty()
+                || p.name.to_lowercase().contains(&query)
+                || p.command.to_lowercase().contains(&query)
+        })
+        .collect();
+    found.sort_by_key(|p| std::cmp::Reverse(p.pid));
+    Ok(w::DebugProcessList {
+        processes: found
+            .into_iter()
+            .take(256)
+            .map(|p| w::DebugProcess {
+                pid: p.pid,
+                name: p.name,
+                command: p.command.chars().take(TEXT).collect(),
             })
             .collect(),
     })
@@ -244,6 +309,7 @@ pub async fn serve(front: &dyn Host, params: Params) -> Result<Result<Value, Err
     Ok(match params {
         Params::DebugState(p) => answer(state(front, p).await),
         Params::DebugStack(p) => answer(stack(front, p).await),
+        Params::DebugProcesses(p) => answer(processes(p).await),
         Params::DebugChildren(p) => answer(children(front, p).await),
         Params::DebugEvaluate(p) => answer(evaluate(front, p).await),
         Params::DebugConsole(p) => answer(console(front, p)),

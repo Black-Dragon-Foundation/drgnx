@@ -49,10 +49,11 @@ impl mynd::Present for Row {
         ui.switch(
             move |r| {
                 let row = row.get(r);
-                (row.kind.clone(), row.depth, row.current, row.more)
+                let memory = !row.memory.is_empty();
+                (row.kind.clone(), row.depth, row.current, row.more, memory)
             },
-            move |ui, (kind, depth, current, more)| {
-                let (depth, current, more) = (*depth, *current, *more);
+            move |ui, (kind, depth, current, more, memory)| {
+                let (depth, current, more, memory) = (*depth, *current, *more, *memory);
                 let kind = kind.clone();
                 ui.tree_row(move |ui| match kind.as_str() {
                     "section" => {
@@ -70,6 +71,10 @@ impl mynd::Present for Row {
                         ui.text(move |r| row.get(r).value)
                             .style(mynd::Style::Muted)
                             .cut();
+                        if memory {
+                            ui.spacer();
+                            action(ui, "layers", "Read its memory", "debug.memory-row", row);
+                        }
                     }
                     "config" => {
                         ui.icon(|_| mynd::Icon("play")).colour(T::Ok);
@@ -86,6 +91,31 @@ impl mynd::Present for Row {
                         }
                         ui.spacer();
                         ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        if memory {
+                            action(ui, "braces", "Machine code", "debug.code-row", row);
+                        }
+                    }
+                    "filter" => {
+                        ui.icon(move |_| mynd::Icon(if current { "circle-dot" } else { "circle" }))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Error);
+                        ui.text(move |r| row.get(r).name).cut();
+                    }
+                    "fn" => {
+                        ui.icon(|_| mynd::Icon("square-function"))
+                            .width(Lp(size::CHEVRON))
+                            .colour(T::Error);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.spacer();
+                        action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
+                    }
+                    "choice" | "process" => {
+                        ui.tree_lead(|_| 1, |_| 0);
+                        ui.text(move |r| row.get(r).name).cut();
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Muted)
+                            .cut();
                     }
                     "watch" => {
                         ui.tree_lead(|_| 1, |_| 0);
@@ -103,6 +133,13 @@ impl mynd::Present for Row {
                         ui.text(move |r| row.get(r).name).cut();
                         ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
                         ui.spacer();
+                        action(
+                            ui,
+                            "pencil",
+                            "Condition or log message",
+                            "debug.edit-row",
+                            row,
+                        );
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
                     }
                     "line" => {
@@ -121,7 +158,11 @@ impl mynd::Present for Row {
     }
 
     fn commands(c: &mut mynd::Commands<Self>) {
-        c.default("debug.open-row").add("debug.remove-row");
+        c.default("debug.open-row")
+            .add("debug.memory-row")
+            .add("debug.code-row")
+            .add("debug.edit-row")
+            .add("debug.remove-row");
     }
 }
 
@@ -184,17 +225,94 @@ fn field(ui: &mut mynd::Ui, text: State<String>, label: &'static str, tag: &'sta
     .pad(Pad::xy(size::S2, size::S1));
 }
 
-pub(super) fn install(
-    docs: &mut mynd::Documents,
-    h: Obj<Head>,
-    list: List<Row>,
-    watch: State<String>,
-    eval: State<String>,
-) {
+/// The typed fields of the view.
+#[derive(Clone, Copy)]
+pub(super) struct Fields {
+    pub watch: State<String>,
+    pub eval: State<String>,
+    pub condition: State<String>,
+    pub log: State<String>,
+    pub hit: State<String>,
+    pub function: State<String>,
+    pub answer: State<String>,
+}
+
+/// What a start asks before it runs: the words over the choices, a field, or the button that trusts the folder.
+fn asking(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
+    ui.column(move |ui| {
+        ui.text(move |r| h.get(r).ask_title)
+            .style(mynd::Style::Label);
+    })
+    .pad(Pad::xy(size::S2, size::S1));
+    ui.when(
+        move |r| h.get(r).ask == "text",
+        move |ui| field(ui, fields.answer, "Your answer", "debug-answer"),
+    );
+    ui.switch(
+        move |r| h.get(r).ask,
+        |ui, ask| {
+            let ask = ask.clone();
+            ui.row(move |ui| {
+                match ask.as_str() {
+                    "trust" => {
+                        ui.command_button("debug.trust").primary().small();
+                    }
+                    "text" => {
+                        ui.command_button("debug.ask-ok").primary().small();
+                    }
+                    _ => {}
+                }
+                ui.command_button("debug.ask-cancel").quiet().small();
+            })
+            .gap(Lp(size::S1))
+            .pad(Pad::xy(size::S2, size::S1));
+        },
+    );
+}
+
+/// The condition and the log message of one breakpoint.
+fn editing(ui: &mut mynd::Ui, h: Obj<Head>, fields: Fields) {
+    ui.column(move |ui| {
+        ui.text(move |r| h.get(r).editing)
+            .style(mynd::Style::Small)
+            .cut();
+    })
+    .pad(Pad::xy(size::S2, size::S1));
+    field(
+        ui,
+        fields.condition,
+        "Condition: stop only when this is true",
+        "debug-condition",
+    );
+    field(
+        ui,
+        fields.hit,
+        "Hit count: stop only after, as the adapter reads it (> 5)",
+        "debug-hit",
+    );
+    field(
+        ui,
+        fields.log,
+        "Log message: print this and do not stop",
+        "debug-log",
+    );
+    ui.row(|ui| {
+        ui.command_button("debug.bp-save").primary().small();
+        ui.command_button("debug.bp-cancel").quiet().small();
+    })
+    .gap(Lp(size::S1))
+    .pad(Pad::xy(size::S2, size::S1));
+}
+
+pub(super) fn install(docs: &mut mynd::Documents, h: Obj<Head>, list: List<Row>, fields: Fields) {
     docs.present::<Row>();
     docs.register(DOC, move |ui, _| {
         ui.column(move |ui| {
             head(ui, h);
+            ui.when(
+                move |r| !h.get(r).ask.is_empty(),
+                move |ui| asking(ui, h, fields),
+            );
             ui.column(move |ui| {
                 ui.list(list, |ui, row| {
                     ui.show(row);
@@ -209,10 +327,20 @@ pub(super) fn install(
                 right: size::TREE_PAD,
                 bottom: size::S1,
             });
-            field(ui, watch, "Add a watch expression", "debug-watch");
+            ui.when(
+                move |r| !h.get(r).editing.is_empty(),
+                move |ui| editing(ui, h, fields),
+            );
+            field(
+                ui,
+                fields.function,
+                "Break on a function: type its name",
+                "debug-function",
+            );
+            field(ui, fields.watch, "Add a watch expression", "debug-watch");
             ui.when(
                 move |r| h.get(r).state == "stopped",
-                move |ui| field(ui, eval, "Evaluate", "debug-eval"),
+                move |ui| field(ui, fields.eval, "Evaluate", "debug-eval"),
             );
         })
         .tag(DOC)

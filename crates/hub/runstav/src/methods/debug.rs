@@ -586,6 +586,14 @@ pub struct DebugStateList {
     /// The breakpoints of each file of the project.
     #[schemars(length(max = 256))]
     pub breakpoints: Vec<DebugFilePoints>,
+    /// The function breakpoints of the project.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub functions: Vec<DebugFunctionPoint>,
+    /// The exception filters of the adapters that run now.
+    #[serde(default)]
+    #[schemars(length(max = 256))]
+    pub filters: Vec<DebugExceptionFilter>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -601,6 +609,56 @@ pub struct DebugPoint {
     pub id: u64,
     pub line: u32,
     pub enabled: bool,
+    /// Stops only where this is true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+    /// A logpoint: it prints this and does not stop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log: Option<String>,
+    /// Stops only after this many passes, as the adapter reads it (`> 5`, `% 3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hit: Option<String>,
+}
+
+/// A function the program stops at.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugFunctionPoint {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition: Option<String>,
+}
+
+/// An exception filter that a running session's adapter offers: FILTER of adapters of type ADAPTER, with its LABEL,
+/// and whether it is ON in this project.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugExceptionFilter {
+    pub adapter: String,
+    pub filter: String,
+    pub label: String,
+    pub on: bool,
+}
+
+/// `debug/processes`: the processes of this user that a session can attach to.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugProcessesOf {
+    /// Only those whose name or command line holds this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugProcess {
+    pub pid: u32,
+    pub name: String,
+    pub command: String,
+}
+
+/// `debug/processes`' answer: the newest first.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct DebugProcessList {
+    #[schemars(length(max = 256))]
+    pub processes: Vec<DebugProcess>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -649,6 +707,9 @@ pub struct DebugStackFrame {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
     pub line: u32,
+    /// Where the frame stands in the machine code (`debug/disassemble`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instruction: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -771,6 +832,9 @@ pub struct DebugChild {
     pub ty: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference: Option<i64>,
+    /// Where the value is in the program's memory (`debug/read-memory`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<String>,
 }
 
 /// A file's breakpoints (`debug/breakpoints`' answer, and the event `debug-breakpoints`): PATH's VERSION and its
@@ -1077,6 +1141,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false,
             doc: "the debug sessions of a project with their stops, and its watch expressions: what a view that opens during a session shows",
+        ),
+        method!(
+            "debug/processes", DebugProcesses(DebugProcessesOf) -> DebugProcessList,
+            size: Small,
+            classes: [User], writes: false,
+            doc: "the processes of this user that a session can attach to, newest first, at most 256",
         ),
         method!(
             "debug/stack", DebugStack(DebugStack) -> DebugStackPage,

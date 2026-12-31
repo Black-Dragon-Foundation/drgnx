@@ -11,8 +11,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use runstav::methods::debug::{
-    DebugChildList, DebugConfigList, DebugConsoleLines, DebugEvaluated, DebugStarted,
-    DebugStateList, DebugWatchList,
+    DebugChildList, DebugConfigList, DebugConsoleLines, DebugEvaluated, DebugProcessList,
+    DebugStarted, DebugStateList, DebugWatchList,
 };
 use runstav::path_text;
 use serde_json::{Value, json};
@@ -21,7 +21,7 @@ use tafl::{List, Obj, Origin, State};
 use crate::frame::{App, Changed};
 use crate::link::Msg;
 
-use rows::{Data, Point, Row};
+use rows::{Ask, Data, Need, Point, Row};
 
 pub(crate) const DOC: &str = "run-debug";
 
@@ -54,6 +54,9 @@ macro_rules! ask {
     };
 }
 
+// after `ask!`, which it uses
+pub(crate) mod code;
+
 /// What the hub answered, and its events.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DebugMsg {
@@ -74,6 +77,15 @@ pub enum DebugMsg {
         got: Result<DebugEvaluated, Why>,
     },
     Console(Result<DebugConsoleLines, Why>),
+    /// What the process picker offers.
+    Processes(Result<DebugProcessList, Why>),
+    /// The folder is trusted now.
+    Trusted(Result<Value, Why>),
+    /// The lines of the memory or machine code page.
+    Code {
+        place: code::Place,
+        got: Result<Vec<String>, Why>,
+    },
     /// An event of the hub whose name starts with `debug-`.
     Event {
         event: String,
@@ -88,6 +100,11 @@ tafl::model! {
         /// Of the session that shows: `starting`, `running`, `stopped`, `ending`; empty: there is none.
         pub state: String,
         pub error: String,
+        /// The breakpoint whose condition and message are typed (`file, line N`); empty: none.
+        pub editing: String,
+        /// What a start asks now: `trust`, `text`, `pick`, `process` or `secret`; empty: nothing.
+        pub ask: String,
+        pub ask_title: String,
     }
 }
 
@@ -101,6 +118,15 @@ pub(crate) struct Debugger {
     head: Obj<Head>,
     watch: State<String>,
     eval: State<String>,
+    condition: State<String>,
+    log: State<String>,
+    hit: State<String>,
+    function: State<String>,
+    answer: State<String>,
+    /// The start that was sent last: what its answers are added to.
+    pending: Option<Value>,
+    /// The breakpoint that is edited: its id and its words.
+    editing: Option<(i64, String)>,
     list: List<Row>,
     shown: Vec<(u64, Obj<Row>)>,
 }
@@ -112,13 +138,41 @@ impl Debugger {
     }
 
     fn head_now(&self) -> Head {
+        let (ask, ask_title) = match self.data.asking.as_ref().and_then(Ask::now) {
+            Some(Need::Trust) => (
+                "trust",
+                "Trust this folder? Its run configurations start programs of this folder with your rights."
+                    .to_owned(),
+            ),
+            Some(Need::Input {
+                password: true,
+                title,
+                ..
+            }) => (
+                "secret",
+                format!("{title}: drgnx has no hidden field yet, so it does not ask for a password."),
+            ),
+            Some(Need::Input { options, title, .. }) if !options.is_empty() => {
+                ("pick", title.clone())
+            }
+            Some(Need::Input { title, .. }) => ("text", title.clone()),
+            Some(Need::Process) => ("process", "Pick the process to attach to.".to_owned()),
+            None => ("", String::new()),
+        };
         Head {
+            ask: ask.to_owned(),
+            ask_title,
             state: self
                 .data
                 .session()
                 .map(|s| s.state.clone())
                 .unwrap_or_default(),
             error: self.error.clone(),
+            editing: self
+                .editing
+                .as_ref()
+                .map(|(_, words)| words.clone())
+                .unwrap_or_default(),
         }
     }
 }
@@ -131,6 +185,9 @@ fn points(list: &Value) -> Vec<Point> {
                 id: b["id"].as_u64()?,
                 line: u32::try_from(b["line"].as_u64()?).ok()?,
                 enabled: b["enabled"].as_bool().unwrap_or(true),
+                condition: b["condition"].as_str().unwrap_or_default().to_owned(),
+                log: b["log"].as_str().unwrap_or_default().to_owned(),
+                hit: b["hit"].as_str().unwrap_or_default().to_owned(),
             })
         })
         .collect()
@@ -154,6 +211,11 @@ impl App {
         });
         let watch = e.durable(slab, String::new());
         let eval = e.durable(slab, String::new());
+        let condition = e.durable(slab, String::new());
+        let log = e.durable(slab, String::new());
+        let hit = e.durable(slab, String::new());
+        let function = e.durable(slab, String::new());
+        let answer = e.durable(slab, String::new());
         let list = e.list::<Row>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
         self.debugger = Some(Box::new(Debugger {
@@ -164,6 +226,13 @@ impl App {
             head,
             watch,
             eval,
+            condition,
+            log,
+            hit,
+            function,
+            answer,
+            pending: None,
+            editing: None,
             list,
             shown: Vec::new(),
         }));
@@ -175,7 +244,16 @@ impl App {
     /// The view's document, presentations and commands are in the documents.
     pub(crate) fn install_debugger(&mut self) {
         if let Some(d) = &self.debugger {
-            page::install(self.docs.documents(), d.head, d.list, d.watch, d.eval);
+            let fields = page::Fields {
+                watch: d.watch,
+                eval: d.eval,
+                condition: d.condition,
+                log: d.log,
+                hit: d.hit,
+                function: d.function,
+                answer: d.answer,
+            };
+            page::install(self.docs.documents(), d.head, d.list, fields);
         }
     }
 
@@ -239,14 +317,25 @@ impl App {
 
     /// What the hub told. True when the view changed.
     pub(crate) fn debug_told(&mut self, told: &DebugMsg) -> bool {
+        if let DebugMsg::Code { place, got } = told {
+            return self.code_told(place, got);
+        }
         let Some(d) = self.debugger.as_mut() else {
             return false;
         };
+        // a change that has no file: the lists of the project are read again
+        let mut reread = false;
+        // trust is the only thing a start waited for: it goes again
+        let mut again = false;
+        // a start asks for something
+        let mut asks = false;
         match told {
             DebugMsg::Configs(Ok(list)) => d.data.configs.clone_from(&list.configs),
             DebugMsg::State(Ok(state)) => {
                 d.data.sessions.clone_from(&state.sessions);
                 d.data.watches.clone_from(&state.watches);
+                d.data.functions.clone_from(&state.functions);
+                d.data.filters.clone_from(&state.filters);
                 d.data.breakpoints = state
                     .breakpoints
                     .iter()
@@ -255,6 +344,9 @@ impl App {
                             id: p.id,
                             line: p.line,
                             enabled: p.enabled,
+                            condition: p.condition.clone().unwrap_or_default(),
+                            log: p.log.clone().unwrap_or_default(),
+                            hit: p.hit.clone().unwrap_or_default(),
                         });
                         (f.path.clone(), points.collect())
                     })
@@ -300,19 +392,29 @@ impl App {
                 }
             }
             DebugMsg::Started(Ok(started)) => {
-                if started.needs.is_some() {
-                    // trust, inputs and the process picker have no page yet
-                    d.error = "This configuration asks for trust or an input first. \
-                               Trust the folder with `drgnx trust`."
-                        .to_owned();
+                let needs = started.needs.as_ref().map(rows::needs).unwrap_or_default();
+                asks = !needs.is_empty();
+                d.data.asking = asks.then(|| Ask {
+                    needs,
+                    ..Ask::default()
+                });
+            }
+            DebugMsg::Processes(Ok(list)) => {
+                if let Some(ask) = d.data.asking.as_mut() {
+                    ask.processes.clone_from(&list.processes);
                 }
             }
+            DebugMsg::Trusted(Ok(_)) => again = true,
             DebugMsg::Done(Ok(answer)) => {
                 // a change of a breakpoint answers the file's list
-                if let Some(path) = answer["path"].as_str() {
-                    set_points(&mut d.data, path, points(&answer["breakpoints"]));
+                match answer["path"].as_str() {
+                    Some(path) => {
+                        set_points(&mut d.data, path, points(&answer["breakpoints"]));
+                    }
+                    None => reread = answer.get("breakpoints").is_some(),
                 }
             }
+            DebugMsg::Code { .. } => {}
             DebugMsg::Event { event, data } => return self.debug_event(event, data),
             DebugMsg::Configs(Err(e))
             | DebugMsg::State(Err(e))
@@ -320,7 +422,18 @@ impl App {
             | DebugMsg::Done(Err(e))
             | DebugMsg::Watches(Err(e))
             | DebugMsg::Children { got: Err(e), .. }
+            | DebugMsg::Processes(Err(e))
+            | DebugMsg::Trusted(Err(e))
             | DebugMsg::Console(Err(e)) => d.error.clone_from(&e.1),
+        }
+        if asks {
+            self.debug_asks();
+        }
+        if again {
+            self.debug_send_start();
+        }
+        if reread {
+            self.debug_state();
         }
         self.sync_debugger();
         true
@@ -420,6 +533,9 @@ impl App {
         let block = docs.focused(os)?;
         let id = match docs.tag(block)? {
             "debug-watch" => "debug.watch-add",
+            "debug-function" => "debug.function-add",
+            "debug-answer" => "debug.ask-ok",
+            "debug-condition" | "debug-hit" | "debug-log" => "debug.bp-save",
             "debug-eval" => "debug.evaluate",
             _ => return None,
         };
@@ -485,10 +601,35 @@ impl App {
             .ok_or_else(|| villa::Error::invalid("This project has no configuration to run."))?;
         d.error = String::new();
         d.data.console.clear();
+        d.data.asking = None;
         let mut params = d.params(json!({ "config": id }));
         if let Some((file, line)) = caret {
             params["file"] = json!(file);
             params["line"] = json!(line);
+        }
+        d.pending = Some(params);
+        self.debug_send_start();
+        Ok(())
+    }
+
+    /// The start that waits goes to the hub, with the answers it has.
+    fn debug_send_start(&mut self) {
+        let Some(d) = self.debugger.as_mut() else {
+            return;
+        };
+        let Some(mut params) = d.pending.clone() else {
+            return;
+        };
+        if let Some(ask) = d.data.asking.take() {
+            // the answers of an earlier round stay: the hub asks only for what it lacks
+            let mut inputs = params["inputs"].as_array().cloned().unwrap_or_default();
+            inputs.extend(
+                ask.answers
+                    .iter()
+                    .map(|(id, value)| json!({ "id": id, "value": value })),
+            );
+            params["inputs"] = Value::Array(inputs);
+            d.pending = Some(params.clone());
         }
         ask!(
             self,
@@ -498,7 +639,43 @@ impl App {
             START,
             DebugMsg::Started
         );
-        Ok(())
+    }
+
+    /// The need that is asked now is prepared: its field is filled, the processes are read.
+    fn debug_asks(&mut self) {
+        let Some(d) = self.debugger.as_ref() else {
+            return;
+        };
+        match d.data.asking.as_ref().and_then(Ask::now) {
+            Some(Need::Process) => {
+                let params = json!({});
+                ask!(
+                    self,
+                    DebugProcessList,
+                    "debug/processes",
+                    params,
+                    DEADLINE,
+                    DebugMsg::Processes
+                );
+            }
+            Some(Need::Input { default, .. }) => {
+                let (field, words) = (d.answer, default.clone());
+                self.engine.write(Origin::Model, |w| field.set(w, words));
+            }
+            Some(Need::Trust) | None => {}
+        }
+    }
+
+    /// VALUE answers the need that is asked now.
+    fn debug_answer(&mut self, value: String) {
+        let Some(ask) = self.debugger.as_mut().and_then(|d| d.data.asking.as_mut()) else {
+            return;
+        };
+        if ask.answer(value) {
+            self.debug_send_start();
+        } else {
+            self.debug_asks();
+        }
     }
 
     /// A command of the view with no row: from the palette, a key or the head's buttons.
@@ -546,6 +723,74 @@ impl App {
                     DebugMsg::Done
                 );
             }
+            "debug.bp-save" => {
+                let Some(d) = self.debugger.as_mut() else {
+                    return Ok(Changed::Nothing);
+                };
+                let Some((id, _)) = d.editing.take() else {
+                    return Ok(Changed::Nothing);
+                };
+                let (condition, hit, log) = (d.condition, d.hit, d.log);
+                let op = json!({
+                    "op": "edit",
+                    "id": id,
+                    "condition": self.engine.peek(condition),
+                    "hit": self.engine.peek(hit),
+                    "log": self.engine.peek(log),
+                });
+                self.debug_breakpoint(op);
+                // the list comes back with the new words
+                self.debug_state();
+            }
+            "debug.bp-cancel" => {
+                if let Some(d) = self.debugger.as_mut() {
+                    d.editing = None;
+                }
+            }
+            "debug.function-add" => {
+                let Some(d) = self.debugger.as_ref() else {
+                    return Ok(Changed::Nothing);
+                };
+                let (field, name) = (d.function, self.engine.peek(d.function));
+                if name.trim().is_empty() {
+                    return Err(villa::Error::invalid("Type a function's name first."));
+                }
+                self.engine
+                    .write(Origin::Model, |w| field.set(w, String::new()));
+                self.debug_breakpoint(json!({ "op": "add-function", "name": name.trim() }));
+            }
+            "debug.trust" => {
+                let Some(d) = self.debugger.as_ref() else {
+                    return Ok(Changed::Nothing);
+                };
+                let params = json!({ "path": path_text::encode(&d.root), "trusted": true });
+                ask!(
+                    self,
+                    Value,
+                    "agents/trust-folder",
+                    params,
+                    DEADLINE,
+                    DebugMsg::Trusted
+                );
+            }
+            "debug.ask-ok" => {
+                let Some(d) = self.debugger.as_ref() else {
+                    return Ok(Changed::Nothing);
+                };
+                let (field, words) = (d.answer, self.engine.peek(d.answer));
+                self.engine
+                    .write(Origin::Model, |w| field.set(w, String::new()));
+                self.debug_answer(words);
+            }
+            "debug.ask-cancel" => {
+                if let Some(d) = self.debugger.as_mut() {
+                    d.data.asking = None;
+                    d.pending = None;
+                }
+            }
+            "debug.code-earlier" => self.move_code(-1),
+            "debug.code-later" => self.move_code(1),
+            "debug.code-again" => self.move_code(0),
             "debug.watch-add" => {
                 let Some(d) = self.debugger.as_ref() else {
                     return Ok(Changed::Nothing);
@@ -608,9 +853,51 @@ impl App {
         let done = match (id, row) {
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
             ("debug.remove-row", Some(row)) => self.debug_remove_row(row),
+            ("debug.edit-row", Some(row)) => self.debug_edit_row(row),
+            ("debug.memory-row", Some(row)) => self.debug_code_row(os, row, true),
+            ("debug.code-row", Some(row)) => self.debug_code_row(os, row, false),
             _ => self.debug_command(os, id),
         };
         done.unwrap_or_else(|e| self.command_failed_in(os, id, &e))
+    }
+
+    /// The memory (MEMORY) or the machine code that ROW stands at, in the page.
+    fn debug_code_row(&mut self, os: u64, row: Row, memory: bool) -> villa::Result<Changed> {
+        let session = self.debug_session()?;
+        let place = code::Place {
+            memory,
+            session,
+            reference: row.memory,
+            of: row.name,
+            offset: 0,
+        };
+        self.open_code(os, place)?;
+        Ok(self.all_dirty())
+    }
+
+    /// The fields of ROW's breakpoint stand under the list, filled with what it has.
+    fn debug_edit_row(&mut self, row: Row) -> villa::Result<Changed> {
+        let Some(d) = self.debugger.as_mut() else {
+            return Ok(Changed::Nothing);
+        };
+        let held = d.data.breakpoints.get(&row.path).and_then(|list| {
+            let id = u64::try_from(row.num).ok()?;
+            list.iter().find(|p| p.id == id)
+        });
+        let Some(point) = held else {
+            return Ok(Changed::Nothing);
+        };
+        let (condition, log) = (point.condition.clone(), point.log.clone());
+        let hit = point.hit.clone();
+        d.editing = Some((row.num, format!("{}, line {}", row.name, row.line)));
+        let (held_condition, held_log, held_hit) = (d.condition, d.log, d.hit);
+        self.engine.write(Origin::Model, |w| {
+            held_hit.set(w, hit);
+            held_condition.set(w, condition);
+            held_log.set(w, log);
+        });
+        self.sync_debugger();
+        Ok(self.all_dirty())
     }
 
     fn debug_remove_row(&mut self, row: Row) -> villa::Result<Changed> {
@@ -629,6 +916,9 @@ impl App {
                 }
             }
             "bp" => self.debug_breakpoint(json!({ "op": "remove", "id": row.num })),
+            "fn" => {
+                self.debug_breakpoint(json!({ "op": "remove-function", "name": row.name }));
+            }
             _ => {}
         }
         Ok(Changed::Nothing)
@@ -687,6 +977,24 @@ impl App {
                     self.debug_go(os, file.as_ref(), row.line)?;
                 }
             }
+            "filter" => {
+                let op = usize::try_from(row.num)
+                    .ok()
+                    .and_then(|i| d.data.filters.get(i))
+                    .map(|f| {
+                        json!({
+                            "op": "filter",
+                            "adapter": f.adapter,
+                            "name": f.filter,
+                            "enabled": !f.on,
+                        })
+                    });
+                if let Some(op) = op {
+                    // the answer names no file: the lists are read again when it comes
+                    self.debug_breakpoint(op);
+                }
+            }
+            "choice" | "process" => self.debug_answer(row.path),
             "bp" => {
                 let file = path_text::decode(&row.path);
                 self.debug_go(os, file.as_ref(), row.line)?;
@@ -729,6 +1037,43 @@ macro_rules! debug_command {
     };
 }
 
+debug_command!(
+    key
+    "debug.edit-row",
+    "Edit the breakpoint",
+    "Type the condition or the log message of the breakpoint of the row."
+);
+debug_command!(
+    key
+    "debug.bp-save",
+    "Set",
+    "Take the typed condition and log message."
+);
+debug_command!(
+    key
+    "debug.bp-cancel",
+    "Cancel",
+    "Leave the breakpoint as it was."
+);
+debug_command!(
+    key
+    "debug.function-add",
+    "Debug: break on a function",
+    "Stop where the typed function is called."
+);
+debug_command!(
+    key
+    "debug.trust",
+    "Trust the folder",
+    "Let the run configurations of this folder start its programs."
+);
+debug_command!(key "debug.ask-ok", "Start", "Take the typed answer.");
+debug_command!(key "debug.ask-cancel", "Cancel", "Do not start.");
+debug_command!(key "debug.memory-row", "Debug: memory", "Read the memory where the variable is.");
+debug_command!(key "debug.code-row", "Debug: machine code", "Read the machine code where the frame stands.");
+debug_command!(key "debug.code-earlier", "Earlier", "Show the screen before.");
+debug_command!(key "debug.code-later", "Later", "Show the screen after.");
+debug_command!(key "debug.code-again", "Read again", "Read the shown place again.");
 debug_command!(
     "debug.focus",
     "Run and Debug",

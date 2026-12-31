@@ -1,7 +1,10 @@
 //! The rows of the Run and Debug view, from what the hub answered. No state and no drawing: the same data gives the
 //! same rows, and the work is one pass over the data.
 
-use runstav::methods::debug::{DebugChild, DebugConfig, DebugSession};
+use runstav::methods::debug::{
+    DebugChild, DebugConfig, DebugExceptionFilter, DebugFunctionPoint, DebugProcess, DebugSession,
+};
+use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
@@ -11,7 +14,8 @@ pub const CONSOLE_LINES: usize = 200;
 const DEPTH: u32 = 12;
 
 tafl::model! {
-    /// One row of the view. KIND: `section`, `config`, `frame`, `scope`, `var`, `watch`, `bp`, `line`, `none`.
+    /// One row of the view. KIND: `section`, `config`, `frame`, `scope`, `var`, `watch`, `filter`, `fn`, `bp`, `line`,
+    /// `choice`, `process`, `none`.
     pub struct Row {
         pub id: u64,
         pub kind: String,
@@ -29,6 +33,8 @@ tafl::model! {
         pub current: bool,
         /// A variable or a scope that has children.
         pub more: bool,
+        /// A variable's place in the program's memory, a frame's place in its machine code; empty: none.
+        pub memory: String,
     }
 }
 
@@ -38,6 +44,88 @@ pub struct Point {
     pub id: u64,
     pub line: u32,
     pub enabled: bool,
+    /// Empty: none.
+    pub condition: String,
+    pub log: String,
+    pub hit: String,
+}
+
+/// Something a start asks before it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Need {
+    /// The folder is not trusted: its configurations run programs.
+    Trust,
+    /// `${input:ID}`: typed, or one of OPTIONS.
+    Input {
+        id: String,
+        title: String,
+        default: String,
+        options: Vec<String>,
+        password: bool,
+    },
+    /// The process to attach to.
+    Process,
+}
+
+/// The needs of `debug/start`'s answer; a form this drgnx does not know is left out.
+pub fn needs(told: &Value) -> Vec<Need> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+    if told == "trust" {
+        return vec![Need::Trust];
+    }
+    told.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|n| {
+            if n == "pickProcess" {
+                return Some(Need::Process);
+            }
+            let i = n.get("input")?;
+            let id = text(&i["id"]);
+            let title = Some(text(&i["description"])).filter(|d| !d.is_empty());
+            Some(Need::Input {
+                title: title.unwrap_or_else(|| id.clone()),
+                default: text(&i["default"]),
+                options: i["options"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(text)
+                    .collect(),
+                password: i["password"] == true,
+                id,
+            })
+        })
+        .collect()
+}
+
+/// A start that waits for the user's answers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Ask {
+    pub needs: Vec<Need>,
+    /// The need that is asked now.
+    pub at: usize,
+    /// The answers so far: the input's id and its value.
+    pub answers: Vec<(String, String)>,
+    /// What the process picker offers.
+    pub processes: Vec<DebugProcess>,
+}
+
+impl Ask {
+    pub fn now(&self) -> Option<&Need> {
+        self.needs.get(self.at)
+    }
+
+    /// VALUE answers the need that is asked now. True when nothing is left to ask.
+    pub fn answer(&mut self, value: String) -> bool {
+        match self.now() {
+            Some(Need::Input { id, .. }) => self.answers.push((id.clone(), value)),
+            Some(Need::Process) => self.answers.push(("pickProcess".to_owned(), value)),
+            Some(Need::Trust) | None => {}
+        }
+        self.at += 1;
+        self.at >= self.needs.len()
+    }
 }
 
 /// What the rows are made of.
@@ -54,6 +142,10 @@ pub struct Data {
     pub breakpoints: BTreeMap<String, Vec<Point>>,
     pub console: Vec<String>,
     pub folded: BTreeSet<String>,
+    pub functions: Vec<DebugFunctionPoint>,
+    pub filters: Vec<DebugExceptionFilter>,
+    /// A start that waits for an answer: the rows are its choices.
+    pub asking: Option<Ask>,
 }
 
 impl Data {
@@ -86,6 +178,7 @@ fn row(kind: &str, key: impl Hash, name: &str) -> Row {
         open: false,
         current: false,
         more: false,
+        memory: String::new(),
     }
 }
 
@@ -105,6 +198,7 @@ fn variables(data: &Data, out: &mut Vec<Row>, under: u64, list: &[DebugChild], d
         r.value = child.value.clone();
         r.depth = depth;
         r.num = child.reference.unwrap_or(0);
+        r.memory = child.memory.clone().unwrap_or_default();
         r.more = r.num > 0 && depth < DEPTH;
         r.open = r.more && data.open.contains(&r.num);
         let (id, open, num) = (r.id, r.open, r.num);
@@ -119,7 +213,49 @@ fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, n)| n)
 }
 
+/// The words of a breakpoint's row: its line, and what makes it stop or print.
+fn said(p: &Point) -> String {
+    let mut words = format!("line {}", p.line);
+    for (before, text) in [("if ", &p.condition), ("hits ", &p.hit), ("log: ", &p.log)] {
+        if !text.is_empty() {
+            words.push_str(" \u{b7} ");
+            words.push_str(before);
+            words.push_str(text);
+        }
+    }
+    words
+}
+
+/// The choices of the need that is asked now.
+fn choices(ask: &Ask) -> Vec<Row> {
+    match ask.now() {
+        Some(Need::Input { options, .. }) => options
+            .iter()
+            .enumerate()
+            .map(|(i, option)| {
+                let mut r = row("choice", (ask.at, i), option);
+                r.path = option.clone();
+                r
+            })
+            .collect(),
+        Some(Need::Process) => ask
+            .processes
+            .iter()
+            .map(|p| {
+                let mut r = row("process", p.pid, &p.name);
+                r.path = p.pid.to_string();
+                r.value = format!("{} \u{b7} {}", p.pid, p.command);
+                r
+            })
+            .collect(),
+        Some(Need::Trust) | None => Vec::new(),
+    }
+}
+
 pub fn plan(data: &Data) -> Vec<Row> {
+    if let Some(ask) = &data.asking {
+        return choices(ask);
+    }
     let mut out = Vec::new();
     let session = data.session();
     if session.is_none() && section(data, &mut out, "configs", "Configurations") {
@@ -177,17 +313,30 @@ pub fn plan(data: &Data) -> Vec<Row> {
             r.line = f.line;
             r.value = format!("{}:{}", file_name(&r.path), f.line);
             r.current = f.id == stop.frame;
+            r.memory = f.instruction.clone().unwrap_or_default();
             out.push(r);
         }
     }
     if section(data, &mut out, "breakpoints", "Breakpoints") {
+        for (i, f) in data.filters.iter().enumerate() {
+            let mut r = row("filter", (&f.adapter, &f.filter), &f.label);
+            r.num = i64::try_from(i).unwrap_or(0);
+            r.current = f.on;
+            out.push(r);
+        }
+        for (i, f) in data.functions.iter().enumerate() {
+            let mut r = row("fn", &f.name, &f.name);
+            r.num = i64::try_from(i).unwrap_or(0);
+            r.value = f.condition.clone().unwrap_or_default();
+            out.push(r);
+        }
         for (path, points) in &data.breakpoints {
             for p in points {
                 let mut r = row("bp", p.id, file_name(path));
                 r.num = i64::try_from(p.id).unwrap_or(0);
                 r.path = path.clone();
                 r.line = p.line;
-                r.value = format!("line {}", p.line);
+                r.value = said(p);
                 r.current = p.enabled;
                 out.push(r);
             }
@@ -212,6 +361,7 @@ mod tests {
             value: "1".to_owned(),
             ty: None,
             reference,
+            memory: None,
         }
     }
 
@@ -225,6 +375,7 @@ mod tests {
                 name: "main".to_owned(),
                 path: Some("/p/a.py".to_owned()),
                 line: 3,
+                instruction: None,
             }],
             scopes: vec![DebugScope {
                 name: "Locals".to_owned(),
@@ -245,6 +396,53 @@ mod tests {
 
     fn names(data: &Data) -> Vec<String> {
         plan(data).into_iter().map(|r| r.name).collect()
+    }
+
+    /// Catches: a conditional breakpoint or a logpoint that looks like a plain one.
+    #[test]
+    fn a_breakpoint_says_its_condition_and_message() {
+        let point = |condition: &str, log: &str| Point {
+            id: 1,
+            line: 4,
+            enabled: true,
+            condition: condition.to_owned(),
+            log: log.to_owned(),
+            hit: String::new(),
+        };
+        assert_eq!(said(&point("", "")), "line 4");
+        assert_eq!(said(&point("x > 1", "")), "line 4 \u{b7} if x > 1");
+        assert_eq!(said(&point("", "at {x}")), "line 4 \u{b7} log: at {x}");
+    }
+
+    /// Catches: a start that runs before each question has its answer, or that sends an answer under another id.
+    #[test]
+    fn each_need_is_asked_once_and_answered_under_its_id() {
+        let told = serde_json::json!([
+            {"input": {"id": "port", "description": "", "options": ["1", "2"], "password": false}},
+            "pickProcess",
+        ]);
+        let mut ask = Ask {
+            needs: needs(&told),
+            ..Ask::default()
+        };
+        assert_eq!(ask.needs.len(), 2);
+        assert_eq!(
+            choices(&ask)
+                .into_iter()
+                .map(|r| r.path)
+                .collect::<Vec<_>>(),
+            ["1", "2"]
+        );
+        assert!(!ask.answer("2".into()));
+        assert!(ask.answer("42".into()));
+        assert_eq!(
+            ask.answers,
+            [
+                ("port".into(), "2".into()),
+                ("pickProcess".into(), "42".into())
+            ]
+        );
+        assert_eq!(needs(&serde_json::json!("trust")), [Need::Trust]);
     }
 
     /// Catches: a stop that does not show its frame, or a variable that does not open.

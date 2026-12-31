@@ -21,6 +21,7 @@ mod menus;
 mod restore;
 mod review;
 mod tiles;
+mod views;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -71,7 +72,7 @@ use std::sync::{Arc, mpsc};
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
 /// An `extensions` scene is the Extensions view with a made list, or one of its questions.
-pub static SCENES: [(&str, &str); 608] = [
+pub static SCENES: [(&str, &str); 614] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -315,6 +316,12 @@ pub static SCENES: [(&str, &str); 608] = [
     ("file-pack-narrow-light", "light"),
     ("file-pack-narrow-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
+    ("scm-changes-dark", "dark"),
+    ("scm-conflict-dark", "dark"),
+    ("scm-empty-dark", "dark"),
+    ("scm-narrow-dark", "dark"),
+    ("rundebug-stop-dark", "dark"),
+    ("terminal-tile-dark", "dark"),
     ("extensions-list-dark", "dark"),
     ("extensions-available-dark", "dark"),
     ("extensions-updates-dark", "dark"),
@@ -927,6 +934,9 @@ pub fn render(
         "review",
         "kit",
         "extensions",
+        "scm",
+        "rundebug",
+        "terminal",
     ]
     .iter()
     .any(|p| name.starts_with(p));
@@ -996,6 +1006,14 @@ pub fn render(
         made::state(b, &mut app, "file")?;
         colour(b, &mut app, &theme)?;
         tiles::draw(b, &mut app, &theme, name)?;
+    }
+    let of_views = ["scm", "rundebug", "terminal"]
+        .iter()
+        .any(|p| name.starts_with(p));
+    if of_views {
+        made::state(b, &mut app, "file")?;
+        colour(b, &mut app, &theme)?;
+        views::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {

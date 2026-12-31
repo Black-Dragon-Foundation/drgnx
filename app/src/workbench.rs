@@ -130,6 +130,16 @@ pub fn declarations() -> Vec<Decl> {
             keeps: Keeps::Nothing("It shows what the hub holds, and reads it again."),
         },
         Decl::PageKind {
+            kind: crate::debug::code::PAGE.into(),
+            keyed: false,
+            title: "Memory and machine code".into(),
+            icon: "braces".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It reads a running program, which ends with its session."),
+        },
+        Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
             keyed: false,
             title: "History".into(),

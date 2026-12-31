@@ -174,6 +174,55 @@ fn a_stopped_command_leaves_no_lock() {
     .unwrap();
 }
 
+/// Catches: the login shell started again for each click, so that a slow startup file is paid each time.
+#[test]
+fn commands_close_in_time_read_the_login_shell_once() {
+    saman::block_on_current(async move {
+        let tmp = tempfile::tempdir().unwrap();
+        let (r, _) = made(tmp.path(), "printf 'x\\n' >> a.txt").await;
+        let dir = tmp.path().to_owned();
+        let (shell, log) = crate::clock::blocking(move |b| {
+            let (at, log) = (dir.join("counted-shell"), dir.join("reads"));
+            let script = format!(
+                "#!/bin/sh\necho x >> '{}'\nexec /bin/sh \"$@\"\n",
+                log.display()
+            );
+            let mut f = eitri::create_exclusive(b, &at, 0o755).unwrap();
+            std::io::Write::write_all(&mut f, script.as_bytes()).unwrap();
+            let shell = ShellEnv::default();
+            let name = at.to_string_lossy().into_owned();
+            shell.replace(vec![("SHELL".to_owned(), name)]);
+            (shell, log)
+        })
+        .await
+        .unwrap();
+        let p = json!({"root": r, "paths": ["a.txt"]});
+        stage(&shell, params(p.clone())).await.unwrap();
+        unstage(&shell, params(p)).await.unwrap();
+        let reads = eitri::fs::read_to_string_async(&log).await.unwrap();
+        assert_eq!(reads.lines().count(), 1, "{reads}");
+    })
+}
+
+/// Catches: a hunk staged by its first line only, after the text moved.
+#[test]
+fn a_hunk_that_changed_since_it_was_shown_is_refused() {
+    saman::entry(|b| {
+        let tmp = tempfile::tempdir().unwrap();
+        let r = repo(b, tmp.path(), "app");
+        sh(
+            b,
+            &r,
+            "printf 'a\\nb\\n' > t && git add t && git commit -q -m t",
+        );
+        let before = said(b, &r, &["ls-files", "-s", "t"]);
+        let got = checkout_of(&r).stage_hunk(b, "t", "a\nC\n", 2, ("b\n", "B\n"));
+        assert!(got.is_err(), "{got:?}");
+        assert_eq!(said(b, &r, &["ls-files", "-s", "t"]), before);
+    })
+    .unwrap();
+}
+
 /// Catches: "commit all" that a hook refuses and that leaves everything staged.
 #[test]
 fn a_refused_commit_of_all_keeps_what_was_staged() {

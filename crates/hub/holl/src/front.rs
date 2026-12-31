@@ -1761,6 +1761,7 @@ impl Front {
             ),
             // what the debugger's view asks (crate::debug::view_wire)
             p @ (Params::DebugState(_)
+            | Params::DebugProcesses(_)
             | Params::DebugStack(_)
             | Params::DebugChildren(_)
             | Params::DebugEvaluate(_)
