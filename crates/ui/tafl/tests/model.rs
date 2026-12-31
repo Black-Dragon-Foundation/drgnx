@@ -13,6 +13,36 @@ tafl::model! {
     pub struct File { pub name: Arc<str>, pub dir: Arc<str>, pub size: u64 }
 }
 
+mod one {
+    tafl::model! { pub struct Twin { pub size: u64 } }
+}
+
+mod two {
+    tafl::model! { pub struct Twin { pub name: std::sync::Arc<str> } }
+}
+
+/// Two types of one name stay two types: an object or a list of one is never given back as the other.
+#[test]
+fn a_downcast_compares_the_type_and_not_its_name() {
+    let (_sb, mut e) = common::engine();
+    let (a, b) = e.write(Origin::Model, |w| {
+        (
+            w.insert(one::Twin { size: 1 }),
+            w.insert(two::Twin { name: "b".into() }),
+        )
+    });
+    assert_eq!(a.erase().ty(), b.erase().ty());
+    assert!(a.erase().downcast::<two::Twin>().is_none());
+    assert!(b.erase().downcast::<one::Twin>().is_none());
+    // an object that comes back from its name and key keeps its own type
+    let back = e.object(b.erase().key(), "Twin").expect("alive");
+    assert!(back.downcast::<one::Twin>().is_none());
+    assert!(back.downcast::<two::Twin>().is_some());
+    let list = e.list::<one::Twin>().erase();
+    assert!(list.downcast::<two::Twin>().is_none());
+    assert!(list.downcast::<one::Twin>().is_some());
+}
+
 /// A `name` patch re-runs no `dir` reader, and a `dir` patch re-runs no `name` reader.
 #[test]
 fn a_patch_dirties_only_readers_of_the_changed_field() {

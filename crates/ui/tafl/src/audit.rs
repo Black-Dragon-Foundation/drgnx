@@ -46,7 +46,8 @@ impl Engine {
             return None;
         }
         let schema = g.node[u].as_ref()?.schema()?;
-        (schema.name == ty).then(|| AnyObj::new(ModelRef { cell: c, aux: 0 }, schema.name))
+        (schema.name == ty)
+            .then(|| AnyObj::new(ModelRef { cell: c, aux: 0 }, schema.name, (schema.of)()))
     }
 
     /// The sources cell C read the last time it ran, in the order it read them (none for a state, or a formula that

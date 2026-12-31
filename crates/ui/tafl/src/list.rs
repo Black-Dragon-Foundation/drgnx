@@ -53,11 +53,12 @@ impl<T> std::fmt::Debug for List<T> {
     }
 }
 
-/// A collection whose item type is known by name only; [`AnyList::downcast`] gives the typed handle back.
+/// A collection whose Rust item type the holder does not know; [`AnyList::downcast`] gives the typed handle back.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AnyList {
     r: ModelRef,
     ty: &'static str,
+    of: std::any::TypeId,
 }
 
 impl AnyList {
@@ -68,7 +69,7 @@ impl AnyList {
 
     /// The typed handle, when the items are Ts.
     pub fn downcast<T: Model>(self) -> Option<List<T>> {
-        (self.ty == T::TYPE).then(|| List::new(self.r))
+        (self.of == std::any::TypeId::of::<T>()).then(|| List::new(self.r))
     }
 
     /// The collection's length, read inside a formula (a reader by name: Luau's `#list`).
@@ -87,7 +88,7 @@ impl AnyList {
         let items: Vec<AnyObj> = if start < end {
             l.items[start - l.from..end - l.from]
                 .iter()
-                .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty))
+                .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty, self.of))
                 .collect()
         } else {
             Vec::new()
@@ -122,7 +123,7 @@ impl AnyList {
         let i = row.checked_sub(l.from)?;
         l.items
             .get(i)
-            .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty))
+            .map(|c| AnyObj::new(ModelRef { cell: *c, aux: 0 }, self.ty, self.of))
     }
 
     /// The collection's version now, read outside a formula.
@@ -378,6 +379,7 @@ impl<T: Model> List<T> {
         AnyList {
             r: self.0,
             ty: T::TYPE,
+            of: std::any::TypeId::of::<T>(),
         }
     }
     /// Whether a new result is being computed on the pool (the old one is shown meanwhile).

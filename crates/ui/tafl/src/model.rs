@@ -107,6 +107,8 @@ impl<T: Model> IntoDyn for crate::list::List<T> {
 #[derive(Debug)]
 pub struct Schema {
     pub name: &'static str,
+    /// The type itself: two model types can have one name.
+    pub of: fn() -> std::any::TypeId,
     pub fields: &'static [FieldDef],
 }
 
@@ -185,26 +187,29 @@ impl<T: Model> Obj<T> {
         w.patch::<T>(self.model_ref().cell, f);
     }
 
-    /// The object with its type as a name: what a document's arguments, a presentation table or a drag carry.
+    /// The object with its type as a value: what a document's arguments, a presentation table or a drag carry.
     pub fn erase(self) -> AnyObj {
         AnyObj {
             r: self.model_ref(),
             ty: T::TYPE,
+            of: std::any::TypeId::of::<T>(),
         }
     }
 }
 
-/// A model object whose type is known by name only. [`AnyObj::downcast`] gives the typed handle back for the type it was
-/// made from, and nothing for another.
+/// A model object whose Rust type the holder does not know. [`AnyObj::downcast`] gives the typed handle back for the type
+/// it was made from, and nothing for another, also one with the same name. The name is for readers that have no Rust type
+/// (Luau, the agent API).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct AnyObj {
     r: ModelRef,
     ty: &'static str,
+    of: std::any::TypeId,
 }
 
 impl AnyObj {
-    pub(crate) fn new(r: ModelRef, ty: &'static str) -> AnyObj {
-        AnyObj { r, ty }
+    pub(crate) fn new(r: ModelRef, ty: &'static str, of: std::any::TypeId) -> AnyObj {
+        AnyObj { r, ty, of }
     }
 
     /// The object's type name (`"File"`).
@@ -223,7 +228,7 @@ impl AnyObj {
 
     /// The typed handle, when the object is a T.
     pub fn downcast<T: Model>(self) -> Option<Obj<T>> {
-        (self.ty == T::TYPE).then(|| Obj::from_ref(self.r))
+        (self.of == std::any::TypeId::of::<T>()).then(|| Obj::from_ref(self.r))
     }
 }
 
@@ -252,7 +257,7 @@ macro_rules! model {
             enum Bit { $( $field ),* }
             const FIELDS: &[$crate::FieldDef] = &[ $( $crate::FieldDef { name: stringify!($field), ty: stringify!($ty) } ),* ];
             const _: () = assert!(FIELDS.len() <= 64, "a model type has at most 64 fields");
-            static SCHEMA: $crate::Schema = $crate::Schema { name: stringify!($name), fields: FIELDS };
+            static SCHEMA: $crate::Schema = $crate::Schema { name: stringify!($name), of: ::core::any::TypeId::of::<$name>, fields: FIELDS };
 
             /// The field readers of the model type.
             #[derive(Clone, Copy)]
