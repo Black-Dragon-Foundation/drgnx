@@ -26,6 +26,8 @@ fn words(app: &mut App) -> String {
         ids.into_iter().filter_map(|i| docs.root(i)).collect()
     };
     let mut all = app.window_rows(WINDOW).join("\n");
+    all.push('\n');
+    all.push_str(&app.term_grid_words());
     for root in roots {
         all.push('\n');
         all.push_str(&app.docs.docs().text(&mut app.engine, root));
