@@ -157,6 +157,21 @@ pub fn open(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
     Ok(open)
 }
 
+/// The landed merges that a watcher of the refs still looks at, latest first: a target that moved back is told of
+/// these, not of the whole history.
+const LANDED: &str = "select id, updated_tx, n from entity
+    where kind = 'merge' and retired_tx is null and status = 'landed'
+    order by updated_tx desc, n desc limit 256";
+
+/// The open merges in position order, then the latest landed ones.
+pub fn watched(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
+    let mut merges = open(conn)?;
+    let mut st = conn.prepare(LANDED)?;
+    let ids = st.query_map([], key)?.collect::<Result<_, _>>()?;
+    merges.extend(read(conn, ids)?.into_iter().map(|(_, m)| m));
+    Ok(merges)
+}
+
 /// A page of at most MAX merges of the queue: the open ones first in position order, then the landed and refused ones,
 /// latest first; with AFTER, the closed ones after that cursor only. A cursor that is not one is the first page.
 pub fn page(conn: &Connection, after: Option<&str>, max: usize) -> Result<Page, urdr::SqliteError> {

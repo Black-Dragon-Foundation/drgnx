@@ -68,7 +68,6 @@ fn frozen_k(tree: &Path) -> crate::runners::sync::Frozen {
         visibility: crate::runners::sync::Visibility::default(),
         shared_overlay: false,
         tree_bytes: 0,
-        optimized: false,
         pack_overlay: vec![],
         fetched: vec![],
     }

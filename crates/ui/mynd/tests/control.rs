@@ -549,6 +549,8 @@ fn a_number_is_given_at_enter_and_when_the_focus_leaves() {
         assert_eq!(c.given(), [mynd::Chosen::Number(8.0)]);
         c.named(b, Named::Tab);
         assert!(c.given().is_empty(), "the same number went twice");
+        // one bench at a time: its sandbox is the process's
+        drop(c);
 
         let mut c = controls(b, (600.0, 400.0), 0.0);
         c.type_number(b, "2");

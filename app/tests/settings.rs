@@ -19,7 +19,7 @@ macro_rules! open_page {
     ($b:ident, $rt:ident, $stub:ident, $dir:ident) => {{
         let mut app = app_at($b, &$rt, $dir.path(), $stub.socket());
         assert_eq!($rt.block_on($stub.next())["method"], "bus/subscribe");
-        app.command($b, W, "settings.open").unwrap();
+        app.settings_row_press(W, "settings.open", "");
         crate::common::turn(&mut app, $b, W);
         $rt.block_on(until($b, &mut app, |a| {
             a.settings_rows(W)
@@ -170,7 +170,7 @@ fn the_page_shows_the_hubs_row_and_the_new_value_only_when_the_hub_wrote_it(b) {
     stub.hold("settings/set");
     let mut app = app_at(b, &rt, dir.path(), stub.socket());
     assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
-    app.command(b, W, "settings.open").unwrap();
+    app.settings_row_press(W, "settings.open", "");
     crate::common::turn(&mut app, b, W);
     rt.block_on(until(b, &mut app, |a| {
         a.settings_rows(W).is_some_and(|(_, _, rows)| !rows.is_empty())
@@ -295,7 +295,7 @@ fn a_change_shows_in_the_other_window(b) {
     stub.answer("settings/list", listed_switch());
     let mut app = open_page!(b, rt, stub, dir);
     app.add_window(2, (1024, 768), 120);
-    app.command(b, 2, "settings.open").unwrap();
+    app.settings_row_press(2, "settings.open", "");
     crate::common::turn(&mut app, b, 2);
     let shows = |a: &App, os: u64, value: &str| {
         a.settings_rows(os)
@@ -478,8 +478,9 @@ fn a_zoom_change_goes_through_settings_set(b) {
     // the hub wrote it and announced it: the zoom shows
     eitri::fs::write(b, dir.path().join("settings.toml"), format!("ui.zoom = {asked}\n")).unwrap();
     stub.push(&change(1));
-    rt.block_on(settings_told(b, &mut app));
-    assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
+    // the answer of the write tells of the settings too: wait for the zoom itself
+    let zoomed = |a: &App| f64::from(a.displays().scale(W).unwrap().app) == asked;
+    rt.block_on(until(b, &mut app, zoomed));
     (stub, app, rt)
 }
 

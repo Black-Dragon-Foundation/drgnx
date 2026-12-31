@@ -2042,7 +2042,6 @@ fn frozen(key: &str, size: u64) -> Frozen {
         visibility: sync::Visibility::Private,
         shared_overlay: false,
         tree_bytes: 0,
-        optimized: false,
         fetched: vec![],
     }
 }

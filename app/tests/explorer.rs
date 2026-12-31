@@ -1283,10 +1283,10 @@ fn the_title_of_the_panel_opens_the_list_of_the_views(b) {
     app.run_id(b, 1, "panel.views", Value::Null);
     common::turn(&mut app, b, 1);
     common::draw(&mut app, b, 1);
+    let rows = app.menu_rows(1);
     assert!(
-        app.window_text(1).contains("Hide this panel"),
-        "{}",
-        app.window_text(1)
+        rows.iter().any(|r| r.0 == "Hide this panel"),
+        "{rows:?}"
     );
     (stub, app, rt)
 }

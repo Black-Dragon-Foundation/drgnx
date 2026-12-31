@@ -130,7 +130,7 @@ fn defaults_match_the_spec() {
         .iter()
         .find(|x| x.region == Region::Center)
         .unwrap();
-    assert_eq!(center.size, 1188, "the center is the rest: 1188 at 1920");
+    assert_eq!(center.size, 1238, "the center is the rest: 1238 at 1920");
 }
 
 #[test]

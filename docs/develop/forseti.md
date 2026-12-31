@@ -577,9 +577,7 @@ build's need 22 GiB) is ignored by the estimate, by the expected-memory p95 and 
 
 - **`history_key(spec)`**: the kind, then the suite (a check's stage), the dialect and the class of the rows selected
   (`dialect::class_of`: `all`, `prefix`, `alt`, `other`; two dialects never share a key) and the tree's
-  size bucket (`Derived::tree_bucket`, `floor(log2(MiB))` of the frozen tree, set by the hub at submit). A tree whose
-  `Cargo.toml` sets an `opt-level` above 0 in `[profile.dev]` or `[profile.test]` (`Derived::optimized`) has a class of
-  its own: such a build takes far more memory, and its runs must not raise what a normal build asks for. Or else the
+  size bucket (`Derived::tree_bucket`, `floor(log2(MiB))` of the frozen tree, set by the hub at submit); or else the
   command with paths normalised (the job's tree and any `.claude/worktrees/<name>` path become `{tree}`, a
   `.claude/tmp` path `{tmp}`), so one command run from two worktrees has one history. Both end with the job's project:
   two projects' stages of one name are two histories, so one's fast runs never size another's time box
