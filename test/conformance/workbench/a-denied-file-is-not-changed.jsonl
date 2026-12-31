@@ -22,9 +22,9 @@
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 32, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}], "isError": true}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 33, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"path": "src/private.txt", "old": "guess", "new": "theirs"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 33, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}], "isError": true}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "move", "args": {"def": "src/private.txt:1@2c8b08~0123456789ab", "to": "src/b.rs"}}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 34, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "move", "args": {"def": "src/private.txt:1@fcbc80", "to": "src/b.rs"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 34, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}]}}, "within_ms": 20000}
-{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "move", "args": {"def": "src/a.rs:1@2c8b08~0123456789ab", "to": "src/private.txt"}}}}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 35, "method": "tools/call", "params": {"name": "change", "arguments": {"op": "move", "args": {"def": "src/a.rs:1@2c8b08", "to": "src/private.txt"}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 35, "result": {"content": [{"type": "text", "text": {"$text": ["src/private.txt", "deny-list"]}}]}}, "within_ms": 20000}
 {"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4,"method": "tools/call", "params": {"name": "change", "arguments": {"op": "edit", "args": {"changes": [{"handle": "H:src/a.rs:3-3@f69369121844", "new": "THREE\n"}]}}}}}
 {"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"content": [{"type": "text", "text": {"$text": ["1. in "]}}]}}, "within_ms": 20000}

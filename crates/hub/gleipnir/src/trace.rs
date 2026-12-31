@@ -8,8 +8,9 @@
 //! - The hand-off, over a Unix socket a supervisor outside the sandbox listens on: the traced side [`offer`]s a
 //!   [`Hello`] (its command) and parks; the supervisor [`accept`]s it and answers `skip` or `trace`. Only on `trace`
 //!   does the traced side install the listener, and then it sends the fd (`SCM_RIGHTS`), or says `busy` when a
-//!   listener is already above it (one per thread, `EBUSY`). No supervisor, no answer within [`HANDOFF_DEADLINE`], or
-//!   EOF: the command runs untraced. The hand-off never refuses a command and never waits past the deadline.
+//!   listener is already above it (one per thread, `EBUSY`). No supervisor, no answer in time or EOF: the command runs
+//!   untraced. A side that ends gives EOF at once, so the limits guard only against one that hangs: a shell step waits
+//!   [`HANDOFF_SHORT`] for the answer (the agent's command is held), every other wait is [`HANDOFF_WAIT`].
 //! - [`listen`]: njosn's answering threads (docs/develop/njosn.md) with an adapter that turns the opens among their
 //!   events into [`Open`]s. The listener is njosn's alone: it reads a path with `process_vm_readv` per call, never
 //!   from a cached `/proc/<pid>/mem` (F1), keeps tasks by `TaskId` (F2) and reports i386 and x32 calls (F3). It ends
@@ -39,8 +40,20 @@ pub const WRAPPER_NAME: &str = "gleipnir-trace";
 pub const VERSION: u32 = 1;
 /// The longest command offered; a longer one runs untraced.
 pub const HELLO_MAX: usize = 256 * 1024;
-/// How long either side waits for the other during the hand-off.
-pub const HANDOFF_DEADLINE: Duration = Duration::from_secs(2);
+/// How long a shell step's wrapper waits for the hub's answer: a hub that hangs must not hold the agent's command.
+pub const HANDOFF_SHORT: Duration = Duration::from_secs(2);
+/// Every other wait of the hand-off: it holds a thread of the supervisor's own, or the start of an agent (whose limit
+/// for the sandbox's status line counts it). Long, so that a machine that stands still loses no listener.
+pub const HANDOFF_WAIT: Duration = Duration::from_secs(30);
+
+/// How long the traced side of SCOPE waits for the answer.
+#[cfg(target_os = "linux")]
+fn answer_wait(scope: Scope) -> Duration {
+    match scope {
+        Scope::Step => HANDOFF_SHORT,
+        Scope::Tree => HANDOFF_WAIT,
+    }
+}
 
 /// What is traced: one shell step (the wrapper), or a process's whole tree (the inner helper).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,7 +277,7 @@ pub struct Offer {
     stream: UnixStream,
 }
 
-/// Read the hello on a connection the supervisor accepted (waiting at most [`HANDOFF_DEADLINE`]).
+/// Read the hello on a connection the supervisor accepted (waiting at most [`HANDOFF_WAIT`], as for the listener).
 pub fn accept(stream: UnixStream) -> io::Result<Offer> {
     #[cfg(target_os = "linux")]
     {
@@ -450,9 +463,9 @@ mod linux {
         }
     }
 
-    fn deadlines(s: &UnixStream) -> io::Result<()> {
-        s.set_read_timeout(Some(HANDOFF_DEADLINE))?;
-        s.set_write_timeout(Some(HANDOFF_DEADLINE))
+    fn deadlines(s: &UnixStream, wait: Duration) -> io::Result<()> {
+        s.set_read_timeout(Some(wait))?;
+        s.set_write_timeout(Some(wait))
     }
 
     pub(super) fn offer(b: &saman::Blocking, sock: &Path, scope: Scope, command: &str) -> Offered {
@@ -465,7 +478,7 @@ mod linux {
                 return Offered::Untraced(format!("no supervisor at {}: {e}", sock.display()));
             }
         };
-        if let Err(e) = deadlines(&s) {
+        if let Err(e) = deadlines(&s, answer_wait(scope)) {
             return Offered::Untraced(format!("the hand-off socket: {e}"));
         }
         let hello = Hello {
@@ -483,6 +496,10 @@ mod linux {
             Ok("skip") => return Offered::Skipped,
             Ok(other) => return Offered::Untraced(format!("the supervisor answered {other:?}")),
             Err(e) => return Offered::Untraced(format!("no answer: {e}")),
+        }
+        // a listener that is installed must reach the supervisor: no short limit from here on
+        if let Err(e) = s.set_write_timeout(Some(HANDOFF_WAIT)) {
+            return Offered::Untraced(format!("the hand-off socket: {e}"));
         }
         match install() {
             Ok(fd) => match send_fd(&s, fd.as_fd(), b"fd\n") {
@@ -602,7 +619,7 @@ mod linux {
     }
 
     pub(super) fn accept(stream: UnixStream) -> io::Result<Offer> {
-        deadlines(&stream)?;
+        deadlines(&stream, HANDOFF_WAIT)?;
         let line = read_line(&stream, HELLO_MAX + 4096)?;
         let hello: Hello = serde_json::from_str(&line)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("the hello: {e}")))?;
@@ -656,6 +673,22 @@ mod tests {
             !o("c", Some("/w"), 0o2000000 | 0o400000).writes(),
             "O_CLOEXEC | O_NOFOLLOW read"
         );
+    }
+
+    // Fault: a machine that stands still for a moment loses the listener (the supervisor gives up after the short wait),
+    // or a hub that hangs holds an agent's shell step for the long one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_supervisor_waits_long_and_a_step_waits_short_for_its_answer() {
+        use std::io::Write;
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs
+            .write_all(b"{\"v\":1,\"scope\":\"tree\",\"command\":\"x\"}\n")
+            .unwrap();
+        let offer = accept(ours).unwrap();
+        assert_eq!(offer.stream.read_timeout().unwrap(), Some(HANDOFF_WAIT));
+        assert_eq!(answer_wait(Scope::Tree), HANDOFF_WAIT);
+        assert_eq!(answer_wait(Scope::Step), HANDOFF_SHORT);
     }
 
     /// The hello's wire form.

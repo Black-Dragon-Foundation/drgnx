@@ -1651,13 +1651,13 @@ pub(super) async fn launch_steps(
         // host is layered and ready.
         if let Some(fd) = prep.status {
             let stderr = conn.stderr();
+            // a helper that traces its whole tree asks the hub first, and waits for the answer before its status line
+            let mut within = Duration::from_secs(20);
+            if prep.plan.trace == Some(gleipnir::trace::Scope::Tree) {
+                within += gleipnir::trace::HANDOFF_WAIT;
+            }
             let read = crate::clock::blocking(move |_b| {
-                gleipnir::inner::read_status_for(
-                    fd,
-                    &|d| stderr.ended(d),
-                    Duration::from_secs(20),
-                    with_browser,
-                )
+                gleipnir::inner::read_status_for(fd, &|d| stderr.ended(d), within, with_browser)
             })
             .await;
             match read {

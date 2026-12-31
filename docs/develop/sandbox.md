@@ -41,9 +41,11 @@ the deny-list to it as it would untraced.
   3. only on `trace` the traced side installs the filter and sends the listener fd by `SCM_RIGHTS` with `fd`, or
      `busy` (`EBUSY`: a listener is already above it), or `failed: …`.
 
-  The listener is installed only after the answer, so a skipped command pays nothing. Either side waits at most 2 s
-  (`HANDOFF_DEADLINE`). No supervisor, no answer or an EOF runs the command untraced; the hand-off never refuses a
-  command. The one exception: a filter installed whose fd then did not reach the supervisor would fail every later
+  The listener is installed only after the answer, so a skipped command pays nothing. A side that ends gives an end
+  of the stream at once, so the limits guard only against one that hangs: the wrapper of a shell step waits 2 s
+  (`HANDOFF_SHORT`) for the answer, because it holds the agent's command; the supervisor and the inner helper of a
+  whole tree wait 30 s (`HANDOFF_WAIT`), and the hub adds that to its limit for the helper's status line. No
+  supervisor, no answer or an EOF runs the command untraced; the hand-off never refuses a command. The one exception: a filter installed whose fd then did not reach the supervisor would fail every later
   open (`ENOSYS`), so the wrapper exits 125 and the inner helper fails its setup. The supervisor reads the traced
   side's pid with `SO_PEERCRED`, in its own pid namespace. The filter's flags are a recorder's
   (`njosn::InstallOptions::recorder`): on a kernel of 5.19 or later an open that the supervisor received waits for its
