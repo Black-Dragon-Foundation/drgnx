@@ -179,6 +179,8 @@ fn renders_at_s1_and_s2(n: usize) {
                 } else if ["explorer", "file", "goto-line"]
                     .iter()
                     .any(|p| name.starts_with(p))
+                    // the closed Explorer: the file and the panel
+                    && !name.starts_with("explorer-closed")
                 {
                     3
                 } else if [
@@ -188,6 +190,7 @@ fn renders_at_s1_and_s2(n: usize) {
                     "clipboard-smallfield",
                     // the file and the panel
                     "agents",
+                    "explorer-closed",
                     // Source Control and Run and Debug: the left view and the file, with the right dock hidden
                     "scm",
                     "rundebug",
