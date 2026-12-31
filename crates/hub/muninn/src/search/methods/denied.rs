@@ -212,21 +212,58 @@ pub fn deny_status(deny: &SharedDeny) -> Option<w::DenyListStatus> {
     wire_state(&deny.state()).filter(|s| s.state != w::DenyListState::InForce)
 }
 
-/// An error that names the deny-list when DENY keeps PATH out: the file is not read for anybody. FIELD is the parameter that
-/// named it. Else what the answer about the file says of a bypass.
-pub async fn refuse_denied(
+/// What is said to an agent of a file with the name of a secret: no size, no line count, and the same words for a file
+/// that is there and one that is not.
+const PRIVATE: &str = "a private file: its text is not given to an agent";
+
+/// Why PATH is not for an agent; none when it is. LISTED is the deny-list's word on it. A file with the name of a secret,
+/// by its own name or by what a link leads to, is private too (`norn::deny::why_private`).
+fn for_agent(b: &saman::Blocking, path: &Path, listed: Option<String>) -> Option<String> {
+    let by_list = listed.clone();
+    let why = norn::deny::why_private(b, path, listed)?;
+    Some(match by_list {
+        Some(words) if words == why => words,
+        _ => PRIVATE.to_owned(),
+    })
+}
+
+/// The one question of every door that gives an agent a file, a part of it or a fact about it: what is said of each of
+/// PATHS, in their order, that keeps it from an agent (none: it may have it). An error while nobody knows what the user
+/// keeps out: then it has none of them. The user's own doors ask [`refusals`], the deny-list alone.
+pub async fn agent_refusals(
+    deny: &SharedDeny,
+    paths: Vec<PathBuf>,
+) -> Result<Vec<Option<String>>, Error> {
+    let listed = refusals(deny, paths.clone()).await?;
+    crate::clock::blocking(move |b| {
+        paths
+            .iter()
+            .zip(listed)
+            .map(|(path, listed)| for_agent(b, path, listed))
+            .collect()
+    })
+    .await
+    .map_err(super::internal)
+}
+
+/// [`agent_refusals`] of the one file that a call names: an error when it is kept from an agent. FIELD is the parameter
+/// that named it. Else what the answer about the file says of a bypass.
+pub async fn refuse_private(
     deny: &SharedDeny,
     path: PathBuf,
     field: &str,
 ) -> Result<Option<String>, Error> {
     let list = deny.look().await.search().map_err(|why| no_list(&why))?;
     let notice = notice(&list);
-    let why = crate::clock::blocking(move |b| list.refusal(b, &path))
-        .await
-        .map_err(super::internal)?;
+    let why = crate::clock::blocking(move |b| {
+        let listed = list.refusal(b, &path).map(|why| not_shown(&why));
+        for_agent(b, &path, listed)
+    })
+    .await
+    .map_err(super::internal)?;
     match why {
         None => Ok(notice),
-        Some(why) => Err(error(ErrorCode::NotAllowed, not_shown(&why), Some(field))),
+        Some(why) => Err(error(ErrorCode::NotAllowed, why, Some(field))),
     }
 }
 
@@ -582,6 +619,11 @@ pub(super) async fn touched(o: &Open, now: &DenyList) -> bool {
     }
     let judged = o.project.judged();
     roots.iter().any(|r: &PathBuf| now.moved_under(&judged, r))
+}
+
+/// Whether an agent may have the file PATH by LIST and by its name.
+pub(super) fn may_give(list: &DenyList, b: &saman::Blocking, path: &Path) -> bool {
+    for_agent(b, path, list.refusal(b, path)).is_none()
 }
 
 /// Whether REL under ROOT, canonical, may be named in an answer. Asks the disk only for a path that an entry of LIST is

@@ -193,14 +193,14 @@ impl Search {
         self.doors.get().map(|d| d.deny.words())
     }
 
-    /// An error when the deny-list keeps PATH, which the parameter FIELD named, from everybody. Else what the answer about the
-    /// file says of a bypass.
-    pub(crate) async fn refuse_denied(
+    /// An error when PATH, which the parameter FIELD named, is not for an agent. Else what the answer about the file says of a
+    /// bypass.
+    pub(crate) async fn refuse_private(
         &self,
         path: PathBuf,
         field: &str,
     ) -> Result<Option<String>, Error> {
-        methods::refuse_denied(&self.doors()?.deny, path, field).await
+        methods::refuse_private(&self.doors()?.deny, path, field).await
     }
 
     /// The deny-list in force, by a look. An error while there is no list.
@@ -218,6 +218,14 @@ impl Search {
             .search()
             .map_err(|why| Error::new(runstav::wire::ErrorCode::NotAllowed, why.to_string()))?;
         Ok(list.reaches(root))
+    }
+
+    /// Why each of PATHS is not for an agent ([`methods::agent_refusals`]).
+    pub(crate) async fn agent_refusals(
+        &self,
+        paths: Vec<PathBuf>,
+    ) -> Result<Vec<Option<String>>, Error> {
+        methods::agent_refusals(&self.doors()?.deny, paths).await
     }
 
     /// Why the deny-list keeps each of PATHS out ([`methods::refusals`]).

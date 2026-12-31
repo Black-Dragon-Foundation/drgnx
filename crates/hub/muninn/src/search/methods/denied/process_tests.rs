@@ -6,7 +6,7 @@
 use super::super::engine::tests::repo;
 use super::super::kit_tests::{FakeHost, env_of, rig, rig_under};
 use super::super::{Hub, w};
-use super::{deny_status, refuse_denied};
+use super::{deny_status, refuse_private};
 use crate::host::ProjectMove;
 use crate::index::{EmbedAsk, EmbedTexts, Here, Index as _, LocalModel, LocalModels, judged_at};
 use crate::search::caches::Caches;
@@ -348,10 +348,10 @@ fn a_save_of_the_deny_file_is_in_force_at_the_next_question() {
 
         save(&denies(&at));
         assert_eq!(hits(&search, &root, word).await.unwrap(), [""; 0]);
-        let e = refuse_denied(&deny, at.clone(), "path").await.unwrap_err();
+        let e = refuse_private(&deny, at.clone(), "path").await.unwrap_err();
         assert_eq!(e.code, ErrorCode::NotAllowed, "{e:?}");
         save(&denies(&root.join("other.txt")));
-        assert_eq!(refuse_denied(&deny, at.clone(), "path").await, Ok(None));
+        assert_eq!(refuse_private(&deny, at.clone(), "path").await, Ok(None));
         assert_eq!(hits(&search, &root, word).await.unwrap(), ["a.txt"]);
 
         let provider = Counts::new();

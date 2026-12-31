@@ -57,7 +57,7 @@ use super::{DocEmbedder, Search, download, parts, power, prefer, reads, saved, s
 use crate::clock;
 use crate::embed::ProviderEmbedder;
 use crate::host::{Host, ProjectMove, Reopen};
-pub use denied::{bypass_deny, deny_status, refusals, refuse_denied};
+pub use denied::{agent_refusals, bypass_deny, deny_status, refusals, refuse_private};
 use embedder::{device_of, text_of};
 pub use embedder::{embedder_of, embedder_of_plan};
 use hrafn::{Lag, Query, Scope};
@@ -761,10 +761,10 @@ impl Hub {
         }
     }
 
-    /// `search/symbol-at`. The name of a definition is text of its file, so a file on the deny-list is refused.
+    /// `search/symbol-at`. The name of a definition is text of its file, so a private file is refused.
     async fn symbol_at(&self, a: w::SymbolAtParams) -> Result<w::SymbolAt, Error> {
         let at = Path::new(a.root.as_str()).join(&a.file);
-        refuse_denied(&self.dirs()?.deny, at, "file").await?;
+        refuse_private(&self.dirs()?.deny, at, "file").await?;
         symbol_at(&self.parsers().current(), a).await
     }
 
@@ -2773,7 +2773,7 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
                 .into_iter()
                 .map(|r| r.path)
                 // a link to a denied file is near no entry by its own name
-                .filter(|name| deny.refusal(b, &real.join(name)).is_none())
+                .filter(|name| denied::may_give(&deny, b, &real.join(name)))
                 .collect(),
             notice: None,
         })

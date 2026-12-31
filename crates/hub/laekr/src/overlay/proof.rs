@@ -31,7 +31,7 @@ mod tests;
 pub(super) trait Prover: Sync {
     fn here<'a>(&'a self, root: &'a Path, path: &'a Path) -> Boxed<'a, Result<String, String>>;
     fn said<'a>(&'a self, ask: ServerAsk) -> Boxed<'a, villa::Result<ServerSaid>>;
-    /// Why the deny list keeps each of PATHS out, in their order.
+    /// Why each of PATHS is kept from an agent, in their order.
     fn kept_out<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>>;
     fn parsers(&self) -> Arc<ParserSet>;
     /// The door of the hub's writes for each of PATHS, relative to ROOT.
@@ -46,7 +46,7 @@ impl<'h> Prover for dyn Host + 'h {
         self.server_ask(ask)
     }
     fn kept_out<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>> {
-        self.refusals(paths)
+        self.agent_refusals(paths)
     }
     fn parsers(&self) -> Arc<ParserSet> {
         self.parser_set()

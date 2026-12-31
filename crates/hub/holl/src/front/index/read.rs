@@ -33,8 +33,8 @@ pub(crate) enum At {
     Known(Option<Checkout>),
 }
 
-/// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told. A file on the
-/// deny-list is refused, for every caller.
+/// `search/read`: lines, a symbol or a handle, as the agent's seen ledger says they are to be told. A private file (the
+/// deny-list, or the name of a secret) is refused, for every caller.
 pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer, Error> {
     let root = PathBuf::from(p.root.as_str());
     let fresh = p.fresh.unwrap_or(false);
@@ -43,7 +43,7 @@ pub(crate) async fn read(f: &Front, p: ReadParams, at: At) -> Result<ReadAnswer,
     let file = text_of(f, p.session.as_deref(), &root, &target.path).await?;
     // after the read, so the list that decides is the one in force when the text is there
     let path = root.join(&target.path);
-    let notice = f.search.refuse_denied(path, "path").await?;
+    let notice = f.search.refuse_private(path, "path").await?;
     let file = file?;
     let max_calls = f.settings.workbench_seen_max_calls();
     // a checkout that git cannot name: the lines are read all the same, with no handle
