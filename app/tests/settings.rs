@@ -4,7 +4,6 @@
 
 use drgnx::frame::{App, Changed};
 use drgnx::link::Msg;
-use drgnx::settings::Files;
 use erindi::stub::Stub;
 use serde_json::json;
 use skipan::Level;
@@ -85,9 +84,8 @@ fn app_at(
     dir: &std::path::Path,
     socket: std::path::PathBuf,
 ) -> App {
-    let pool = rt.handle();
-    let hub = erindi::Hub::open_at(socket, erindi::Opts::default(), &pool);
-    let mut app = App::open(b, &Files::in_dir(dir), hub, pool).unwrap();
+    // as the program starts it: the chrome has the panes that the page of a tab shows in
+    let mut app = crate::explorer::app_without_window(b, rt, dir, socket);
     app.add_window(W, (1024, 768), 120);
     app
 }
@@ -393,8 +391,25 @@ mod page {
     use serde_json::json;
 
     use crate::cursor::{in_file, keys};
-    use crate::explorer::pool;
+    use crate::explorer::{app_at, pool};
     use crate::typing::run;
+
+    /// A test on an editor whose hub is not there: nothing listens on its socket.
+    macro_rules! with_no_hub {
+        ($name:ident, |$b:ident, $app:ident| $body:block) => {
+            #[test]
+            fn $name() {
+                saman::entry(|$b| {
+                    let rt = pool();
+                    let dir = tempfile::tempdir().unwrap();
+                    let mut $app = app_at($b, &rt, dir.path(), dir.path().join("no-hub.sock"));
+                    $body
+                    drop(($app, rt));
+                })
+                .unwrap();
+            }
+        };
+    }
 
     fn value_of(rows: &[(String, String)], id: &str) -> Option<String> {
         rows.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
@@ -412,10 +427,9 @@ mod page {
         }
     );
 
-    run!(
+    with_no_hub!(
         with_no_hub_the_page_says_that_changes_are_not_kept,
-        "one",
-        |b, rt, app, file| {
+        |b, app| {
             keys(&mut app, b, &["ctrl+,"]);
             let (place, strip, rows) = app.settings_rows(1).expect("the page");
             assert_eq!(place, 0);
@@ -424,21 +438,17 @@ mod page {
         }
     );
 
-    run!(
-        a_change_of_a_value_shows_on_the_open_page,
-        "one",
-        |b, rt, app, file| {
-            keys(&mut app, b, &["ctrl+,"]);
-            app.settings()
-                .set_override(b, "editor.tab-size", json!(8), None, "test")
-                .unwrap();
-            app.poll_settings().unwrap();
-            app.settings_changed_for_test();
-            keys(&mut app, b, &["down"]);
-            let (_, _, rows) = app.settings_rows(1).expect("the page");
-            assert_eq!(value_of(&rows, "editor.tab-size").as_deref(), Some("8"));
-        }
-    );
+    with_no_hub!(a_change_of_a_value_shows_on_the_open_page, |b, app| {
+        keys(&mut app, b, &["ctrl+,"]);
+        app.settings()
+            .set_override(b, "editor.tab-size", json!(8), None, "test")
+            .unwrap();
+        app.poll_settings().unwrap();
+        app.settings_changed_for_test();
+        keys(&mut app, b, &["down"]);
+        let (_, _, rows) = app.settings_rows(1).expect("the page");
+        assert_eq!(value_of(&rows, "editor.tab-size").as_deref(), Some("8"));
+    });
 }
 
 /// Every file of DIR with its bytes.

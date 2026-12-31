@@ -1476,12 +1476,14 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   register records `Trashed` before the rename, so a crash leaves a trash the next start (`restart`) empties. Before
   each removal the pace (a control loop: `forseti::disk::pace::step`, pure, with a typed reason) decides on the IO full
   share of `serve`'s one look (`look`: the last closed window of the controller's PSI windows; the guard reads no
-  pressure file itself). Below `clean_below` there is no pace: the removal goes at once.
+  pressure file itself). Below `clean_below` there is no pace, and none while the register keeps more than `total`: jobs write as
+  long as they run, and a disk over its limit is the slower one. The removal then goes at once.
   While the share is at or above `pace_io_pct` (20 %) it waits for the next closed window
   (`DiskState::looks`, a channel that `control_link::looked` feeds), with one re-read for each window when no window
   closes (a pressure that falls sends no event), at most `pace_max_s` (60 s). It then re-checks the item and records
   a refusal, never skips it silently: one not in the register, an `unknown` one, one `live` says is in use (a running
-  job, the hub's pins), a slot or build dir whose update or target lock a job holds, one whose path runs through a
+  job, the hub's pins), one that a job used since the plan (a removal of steps 2 to 6 of an item whose last use is
+  younger than its kind's `min-age`: the job took it and ended again, and no lock says so), a slot or build dir whose update or target lock a job holds, one whose path runs through a
   link. Every path is opened component by component under the root with `O_NOFOLLOW` (`eitri` has no tree removal;
   the guard's own walk does it with `rustix`), and below it nothing is followed: a link is removed as a link. A slot
   goes with its checkout, git dir and build dir. An image goes with `podman image rm`, never forced; one the register

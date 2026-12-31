@@ -227,6 +227,8 @@ pub(crate) enum Kind {
         label: String,
         draw: Formula<Vec<ShapeSpec>>,
     },
+    /// A decoded picture, as wide as its place at most (`crate::picture`).
+    Picture(Val<crate::picture::Shown>),
     /// `view` and `excerpts`: a document's rows (or several documents' excerpts), its decorations and cursors.
     View(crate::view::ViewKind),
     /// `minimap`: view VIEW's lines as bars and its viewport, at its stack's right edge, on a layer of its own.
@@ -244,6 +246,7 @@ impl Kind {
             Kind::Text { heading: true, .. } => "heading",
             Kind::Text { .. } => "text",
             Kind::Icon(_) => "icon",
+            Kind::Picture(_) => "picture",
             Kind::Button { .. } => "button",
             Kind::Input { .. } => "input",
             Kind::Track(Axis::Row) => "row",

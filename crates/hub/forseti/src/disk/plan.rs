@@ -173,7 +173,7 @@ pub struct Evict {
 }
 
 /// What a pass reads of the machine: the free space now, the bytes in trash not yet emptied (they count as free), whether
-/// the machine is idle (no job started within `idle-delay`, so steps 4 to 6 may run) and the time.
+/// the machine is idle (no job started within `idle-delay`, so steps 4 and 6 may run) and the time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pass {
     pub df: Df,
@@ -274,7 +274,10 @@ pub fn plan_noted(
     }
     if pass.idle {
         run.step4(&cands, items, pins);
-        run.step5(&cands, items, pins);
+    }
+    // the limit the user set holds also while jobs run: the disk fills as long as they write
+    run.step5(&cands, items, pins);
+    if pass.idle {
         run.step6(&cands);
     }
     (run.out, run.short)

@@ -122,6 +122,10 @@ pub(crate) struct Layout {
     pub places: HashMap<BlockId, (f32, f32)>,
     /// Each canvas's shapes in the last frame, for its items and its hit test.
     pub shapes: HashMap<BlockId, Vec<crate::spatial::ShapeSpec>>,
+    /// What each picture block shows in this frame.
+    pub pictured: HashMap<BlockId, crate::picture::Shown>,
+    /// The pictures that the last frame of each window drew.
+    pub drawn: HashMap<u64, Vec<crate::picture::Drawn>>,
 }
 
 impl Layout {

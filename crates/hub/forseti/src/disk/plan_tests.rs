@@ -1032,7 +1032,46 @@ fn min_age_protects_except_at_step_1() {
     );
 }
 
-/// [D] pure (spec §5.3): steps 4 to 6 wait for an idle machine; the free-space step does not.
+/// [D] pure (2026-12-31: the disk stood 36 GB over its limit for hours while jobs ran) Over `total` a busy machine plans
+/// down to the limit and no lower, and at the limit nothing. What is in use, queued, pinned or used in the last minutes
+/// stays; a limit that the rest cannot meet takes no live item and is said.
+#[test]
+fn over_total_a_busy_machine_plans_down_to_the_limit() {
+    let mut p = pol();
+    (p.total, p.reserve) = (20 * GB, 0);
+    let items = [
+        e("jobs/run.1", ItemKind::JobFolder, 5_000, OLD, 1.0),
+        e("jobs/queued.1", ItemKind::JobFolder, 5_000, OLD, 1.0),
+        e("jobs/pinned.1", ItemKind::JobFolder, 5_000, OLD, 1.0),
+        e("jobs/young.1", ItemKind::JobFolder, 5_000, NOW - 10, 1.0),
+        e("jobs/old.1", ItemKind::JobFolder, 5_000, OLD, 1.0),
+        e("jobs/old.2", ItemKind::JobFolder, 5_000, OLD, 1.0),
+        e("jobs/old.3", ItemKind::JobFolder, 5_000, OLD, 1.0),
+    ];
+    let pn = pins(&["jobs/run.1"], &["jobs/queued.1"], &["jobs/pinned.1"]);
+    // 35 GB kept: three removals of 5 GB reach 20 GB, and there are three that may go
+    let got = run(&pass(90, false), &items, &pn, &p);
+    let mut went = ids(&got);
+    went.sort_unstable();
+    assert_eq!(went, ["jobs/old.1", "jobs/old.2", "jobs/old.3"]);
+    p.total = 30 * GB;
+    assert_eq!(
+        run(&pass(90, false), &items, &pn, &p).len(),
+        1,
+        "not lower than the limit"
+    );
+    p.total = 35 * GB;
+    assert!(
+        run(&pass(90, false), &items, &pn, &p).is_empty(),
+        "at the limit"
+    );
+    p.total = 5 * GB;
+    let (got, short) = plan_noted(&pass(90, false), &items, &pn, &p);
+    assert!(got.is_empty(), "nothing is dead: {:?}", ids(&got));
+    assert!(!short.is_empty(), "what holds the rest is said");
+}
+
+/// [D] pure (spec §5.3): steps 4 and 6 wait for an idle machine; the free-space step and the limit of `total` do not.
 #[test]
 fn non_urgent_steps_wait_for_idle() {
     let mut p = pol();

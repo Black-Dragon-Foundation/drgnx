@@ -179,6 +179,11 @@ fn content_of(e: &mut Engine, kind: &Kind) -> Option<String> {
     match kind {
         Kind::Text { v, .. } => Some(v.pull(e)),
         Kind::Icon(v) => Some(v.pull(e).0.to_string()),
+        Kind::Picture(v) => {
+            let s = v.pull(e);
+            let serial = s.pixels.as_ref().map(|p| p.serial);
+            Some(format!("{}:{:?}:{serial:?}", s.key, s.natural))
+        }
         Kind::Button { label, .. } => Some(label.clone()),
         Kind::Input { state } => Some(e.peek(*state)),
         _ => None,
@@ -474,6 +479,7 @@ impl<'a> Pass<'a> {
         let out = match &n.kind {
             Kind::Text { .. }
             | Kind::Icon(_)
+            | Kind::Picture(_)
             | Kind::Button { .. }
             | Kind::Input { .. }
             | Kind::Canvas { .. }
@@ -594,6 +600,7 @@ impl<'a> Pass<'a> {
                 }
             }
             Kind::Icon(_) => Out::leaf((c.w.unwrap_or(ICON), c.h.unwrap_or(ICON))),
+            Kind::Picture(v) => Out::leaf(v.pull(self.e).sized(c.w)),
             Kind::Button { icon: Some(_), .. } => {
                 Out::leaf((c.w.unwrap_or(ICON + PAD), c.h.unwrap_or(ICON + PAD)))
             }
