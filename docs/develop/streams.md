@@ -46,7 +46,8 @@ A `Segment` is one file of framed records, opened by `eitri::open_append` (a lin
 returns the record's offset at once. The frame goes to the process's one syncer thread (`skra-syncer`), which writes
 and `fdatasync`s when `BATCH` (256) records are waiting or `BATCH_WAIT` (4 ms) after the first. It blocks on its queue
 when idle: no idle wakeups. A crash loses at most the last batch. `Segment::open` cuts a torn tail. `sync` waits until
-everything queued is on disk (shutdown, a save, tests; the editing path never calls it).
+everything queued is on disk (shutdown, a save, tests; the editing path never calls it). A restore of a journal waits in
+the same way (`skra::flush_queued`), so a document that was closed a moment ago is read with all that was typed.
 
 The `Journal` is the editor's per-document journal: `<root>/<doc as 16 hex digits>/NNNN.seg`. **The editor is its one
 writer**: it appends, rotates (at 8 MiB) and removes. The hub only reads it (`Journal::read_from`) and keeps the

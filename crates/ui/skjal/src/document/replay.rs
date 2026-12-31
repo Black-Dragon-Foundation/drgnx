@@ -422,6 +422,8 @@ fn restored(
 ) -> villa::Result<Document> {
     let loaded = now.as_ref().map(|(_, hash)| *hash);
     let file = now.as_ref().map(|(buffer, _)| buffer.rope().clone());
+    // a document of this journal that was closed a moment ago queued its last letters: they are read, not missed
+    skra::flush_queued(b)?;
     let mut unsaved = Journal::read_unsaved(b, root, id, &|hash| {
         Ok(binding.is_some() && Some(*hash) == loaded)
     })?;
