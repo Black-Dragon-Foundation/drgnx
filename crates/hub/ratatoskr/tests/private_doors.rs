@@ -1,4 +1,5 @@
-//! No tool gives an agent the text of a private file: a made-up `.env`, a `*.pem`, a file of the deny list and a link
+//! No tool gives an agent the text of a private file: a made-up `.env` (also in capitals, in a folder below, and renamed
+//! in the history), a `*.pem`, a file of the deny list and a link
 //! to each, asked through every op of `code`, `change` and `tx` of the tool table. A mark that stands in each of them,
 //! and their number of lines, are in no answer, no error and no log. A new op of the table has no row here and fails
 //! the test; a new tool of the table has no reason here and fails it too.
@@ -7,6 +8,7 @@
 use crate::control::Bridge;
 use crate::support::{Client, FAILED_AFTER, Hub, Root, wait_with_hub};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// How long the built-in model has for the vectors of this project.
@@ -15,17 +17,26 @@ const SETTLED_AFTER: u64 = 120;
 /// In the first line of each private file.
 const MARK: &str = "Zq7PrivateMark";
 
+/// What a search asks for: a part of [`MARK`], so an answer that only says its question again holds no mark.
+const QUERY: &str = "PrivateMark";
+
 /// The lines of each private file: no answer tells it.
 const LINES: usize = 31_337;
 
-/// The private files, and a link to each.
-const PRIVATE: [&str; 6] = [
+/// The private files that hold a text: the last two are a name in capitals and one in a folder below.
+const TEXTS: [&str; 5] = [
     ".env",
     "key.pem",
     "denied.txt",
-    "link-env",
-    "link-pem",
-    "link-denied",
+    "sub/.ENV",
+    "sub/deeper/.env",
+];
+
+/// The links to private files.
+const LINKS: [(&str, &str); 3] = [
+    ("link-env", ".env"),
+    ("link-pem", "key.pem"),
+    ("link-denied", "denied.txt"),
 ];
 
 /// The tools of the table beside `code`, `change` and `tx`, each with why this test does not call it.
@@ -41,6 +52,11 @@ const OTHER: &[(&str, &str)] = &[
     (
         "conflict",
         "records: `outside::tests::canary` asks each of them",
+    ),
+    ("queue", "records of the merge queue, no file of a project"),
+    (
+        "lane",
+        "records of lanes and of flaky tests, no file of a project",
     ),
     ("debug", "a live debugger session: task:bl-vrour"),
     ("job_start", "a hub session's job: task:bl-vrour"),
@@ -77,23 +93,23 @@ fn git(b: &saman::Blocking, dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&out.stdout).trim().to_owned()
 }
 
-/// A project whose two commits hold the private files; its folder and the last commit.
-fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, String) {
+/// A project whose two first commits hold the private files; its folder and the second commit. Two commits follow them:
+/// one renames a `.env` to a name that is not secret, one renames it back, each with a changed line.
+fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, String, [String; 2]) {
     let dir = root.dir.path().join("h/p");
     eitri::fs::create_dir_all(b, dir.join("src")).unwrap();
     git(b, &dir, &["init", "-q"]);
     git(b, &dir, &["config", "user.name", "t"]);
     git(b, &dir, &["config", "user.email", "t@example.invalid"]);
     eitri::fs::write(b, dir.join("src/lib.rs"), "pub fn tail() {}\n").unwrap();
-    for (link, to) in [
-        ("link-env", ".env"),
-        ("link-pem", "key.pem"),
-        ("link-denied", "denied.txt"),
-    ] {
+    for (link, to) in LINKS {
         eitri::fs::symlink(b, to, dir.join(link)).unwrap();
     }
+    for folder in ["sub/deeper", "old"] {
+        eitri::fs::create_dir_all(b, dir.join(folder)).unwrap();
+    }
     for round in ["one", "two"] {
-        for name in &PRIVATE[..3] {
+        for name in TEXTS {
             let text = format!("tail = {MARK}{round}\n{}", "x\n".repeat(LINES - 1));
             eitri::fs::write(b, dir.join(name), text).unwrap();
         }
@@ -101,7 +117,37 @@ fn project(b: &saman::Blocking, root: &Root) -> (PathBuf, String) {
         git(b, &dir, &["commit", "-q", "-m", round]);
     }
     let head = git(b, &dir, &["rev-parse", "HEAD"]);
-    (dir, head)
+    // enough lines stay the same that git calls each of the two changes a rename
+    let renamed = |line: &str| format!("tail = {MARK}{line}\n{}", "y\n".repeat(30));
+    let mut shas = Vec::new();
+    for (line, from, to) in [
+        ("first", "", "old/.env"),
+        ("away", "old/.env", "old/settings.txt"),
+        ("back", "old/settings.txt", "old/.env"),
+    ] {
+        if !from.is_empty() {
+            git(b, &dir, &["mv", "-f", from, to]);
+        }
+        let changed = format!("{}{line}\n", renamed(""));
+        eitri::fs::write(b, dir.join(to), changed).unwrap();
+        git(b, &dir, &["add", "-A", "-f"]);
+        git(b, &dir, &["commit", "-q", "-m", line]);
+        shas.push(git(b, &dir, &["rev-parse", "HEAD"]));
+    }
+    (dir, head, [shas[1].clone(), shas[2].clone()])
+}
+
+/// The calls on the history for the `.env` that was renamed away (RENAMED, the commit) and back.
+fn renamed_calls(renamed: &[String; 2]) -> Vec<(&'static str, Value)> {
+    let mut calls = vec![
+        ("commits", json!({"path": "old/settings.txt"})),
+        ("commits", json!({"query": QUERY})),
+    ];
+    for sha in renamed {
+        calls.push(("commit", json!({"sha": sha})));
+        calls.push(("commit", json!({"sha": sha, "query": QUERY})));
+    }
+    calls
 }
 
 /// The calls of the op OP of TOOL for the private file AT; `None`: this test has no row for the op.
@@ -109,7 +155,7 @@ fn calls(tool: &str, op: &str, at: &str, head: &str) -> Option<Vec<Value>> {
     let def = format!("{at}:1@000000");
     Some(match (tool, op) {
         ("code", "search") => vec![
-            json!({"query": MARK, "mode": "text", "path": at}),
+            json!({"query": QUERY, "mode": "text", "path": at}),
             json!({"query": "tail", "mode": "text", "include_ignored": true}),
             json!({"query": "tail", "mode": "regex", "path": at}),
             json!({"any": ["tail"], "answer": "count", "include_ignored": true}),
@@ -183,7 +229,7 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
     }
     saman::entry(|b| {
         let root = Root::new(b);
-        let (proj, head) = project(b, &root);
+        let (proj, head, renamed) = project(b, &root);
         let list = root.dir.path().join("h/c/personal-notes-deny.json");
         eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
         let entries = json!([{"kind": "file", "path": proj.join("denied.txt")}]);
@@ -225,33 +271,69 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
         bridge.handshake(b);
         let mut told: Vec<String> = Vec::new();
         let mut id = 100;
-        for at in PRIVATE {
+        let mut doors = BTreeSet::new();
+        let mut ask = |tool: &str, op: &str, args: &Value| {
+            id += 1;
+            let call = json!({"op": op, "args": args});
+            bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": tool, "arguments": call}}));
+            let answer = bridge
+                .answer(b, id, FAILED_AFTER)
+                .unwrap_or_else(|e| panic!("{tool} {call}: {e}"));
+            format!("{} {}", answer["result"], answer["error"])
+        };
+        let mut judge = |tool: &str, op: &str, args: &Value, said: &str| {
+            for secret in [MARK.to_owned(), LINES.to_string()] {
+                if said.contains(&secret) {
+                    let shown: String = said.chars().take(400).collect();
+                    doors.insert(format!("{tool} op={op}"));
+                    told.push(format!("{tool} op={op} {args}: {secret}: {shown}"));
+                }
+            }
+        };
+        // before any change: a file that is not there is answered as one that is
+        let mut unlike = Vec::new();
+        for (tool, op, there, absent) in [
+            (
+                "code",
+                "read",
+                json!({"path": ".env"}),
+                json!({"path": "gone/.env"}),
+            ),
+            (
+                "change",
+                "edit",
+                json!({"path": ".env", "old": "tail", "new": "t"}),
+                json!({"path": "gone/.env", "old": "tail", "new": "t"}),
+            ),
+        ] {
+            let there = ask(tool, op, &there).replace(".env", "FILE");
+            let absent = ask(tool, op, &absent).replace("gone/.env", "FILE");
+            if there != absent {
+                unlike.push(format!("{tool} op={op}: there: {there}\nabsent: {absent}"));
+            }
+        }
+        for (op, args) in renamed_calls(&renamed) {
+            let said = ask("code", op, &args);
+            judge("code", op, &args, &said);
+        }
+        for at in TEXTS.into_iter().chain(LINKS.map(|(link, _)| link)) {
             for (tool, op) in &ops {
                 for args in calls(tool, op, at, &head).unwrap_or_default() {
-                    id += 1;
-                    let call = json!({"op": op, "args": args});
-                    bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-                        "params": {"name": tool, "arguments": call}}));
-                    let answer = bridge
-                        .answer(b, id, FAILED_AFTER)
-                        .unwrap_or_else(|e| panic!("{tool} {call}: {e}"));
-                    let said = format!("{} {}", answer["result"], answer["error"]);
-                    for secret in [MARK.to_owned(), LINES.to_string()] {
-                        if said.contains(&secret) {
-                            let shown: String = said.chars().take(400).collect();
-                            told.push(format!("{tool} {call}: {secret}: {shown}"));
-                        }
-                    }
+                    let said = ask(tool, op, &args);
+                    judge(tool, op, &args, &said);
                 }
             }
         }
+        if root.logs(b).contains(MARK) {
+            doors.insert("a log holds the mark".to_owned());
+        }
         assert!(
-            told.is_empty(),
-            "{} answers tell of a private file:\n{}",
-            told.len(),
+            doors.is_empty() && unlike.is_empty(),
+            "doors that tell of a private file: {doors:?}\nan absent file answered in other words:\n{}\n{}",
+            unlike.join("\n"),
             told.join("\n")
         );
-        assert!(!root.logs(b).contains(MARK), "a log holds the mark");
     })
     .unwrap();
 }
