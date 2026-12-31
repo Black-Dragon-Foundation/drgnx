@@ -224,6 +224,8 @@ pub enum UsualFrom {
     Half,
     /// Those of another key of the stage only: another tree size or selection.
     Other,
+    /// No run of the key or of its stage: those of other stages of its preset and toolchain in the project.
+    Alike,
 }
 
 /// The usual need of a key that has too few runs of its own for one ([`KeyEstimate::mem_usual_mib`]), and what it was

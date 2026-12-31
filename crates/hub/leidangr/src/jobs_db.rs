@@ -215,6 +215,13 @@ alter table job add column stage_digest text;";
 const DISTURBED_COLUMN: &str =
     "alter table rq_history add column disturbed integer not null default 0;";
 
+/// 19 to 20 (2026-12-31, the first estimate of a new key): `rq_history.work`, what work the run did
+/// (`forseti::history::work_of`). Every row that exists says nothing.
+const STEP_20: &str = WORK_COLUMN;
+
+/// The `work` column: a fresh file has it from its start, an older one from [`STEP_20`].
+const WORK_COLUMN: &str = "alter table rq_history add column work text not null default '';";
+
 /// The rewrite of [`step_8`]: the JSON columns that can hold a verdict, a requeue, a frozen reason or a wait reason.
 pub(crate) mod renamed {
     use serde_json::{Value, json};
@@ -387,7 +394,7 @@ create table runner_allow(project text not null, class text not null, body text 
 /// The whole of jobs.db: the tables above, then the general outbox, version counters and kept commands.
 fn create() -> String {
     format!(
-        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}\n{RECORD_COLUMNS}\n{DISK_RUNS}",
+        "{TABLES}\n{}\n{}\n{}\n{MEM_BASIS_COLUMN}\n{PEAK_PAR_COLUMN}\n{TOKENS_COLUMN}\n{DISTURBED_COLUMN}\n{EMPTY_COLUMN}\n{JOB_BLOB}\n{RECORDED}\n{RECORD_COLUMNS}\n{DISK_RUNS}\n{WORK_COLUMN}",
         urdr::outbox::SCHEMA,
         urdr::version::SCHEMA,
         urdr::req::SCHEMA
@@ -490,6 +497,11 @@ pub static SCHEMA: urdr::Schema = urdr::Schema {
         urdr::schema::Step {
             to: 19,
             up: urdr::schema::Up::Sql(STEP_19),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 20,
+            up: urdr::schema::Up::Sql(STEP_20),
             foreign_keys_off: false,
         },
     ],
@@ -862,6 +874,7 @@ mod tests {
         for (number, dump) in [
             (17, include_str!("../schema/jobs.db/17.sql")),
             (18, include_str!("../schema/jobs.db/18.sql")),
+            (19, include_str!("../schema/jobs.db/19.sql")),
         ] {
             urdr::schema::testing::with_token(|b| {
                 let dir = tempfile::tempdir().unwrap();

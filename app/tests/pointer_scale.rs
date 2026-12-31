@@ -127,6 +127,13 @@ fn feed(app: &mut App, id: u64, ev: ScrollEv) {
         .expect("the scroll");
 }
 
+/// The height of a row of code in the window's logical px for CASE: a row is a whole number of device px (21 logical px
+/// of the setting), so a way of the fingers passes more or fewer rows by the scale.
+fn row_lp((scale120, steps): (u32, u32)) -> f64 {
+    let eff = f64::from(scale120) / 120.0 * (1.0 + 0.1 * f64::from(steps));
+    (21.0 * eff).round() / eff
+}
+
 /// The lines that one notch moves, by the setting.
 fn notch_lines(app: &App) -> usize {
     let lines: i64 = app.settings().get("ui.scroll.wheel-lines").unwrap();
@@ -220,7 +227,7 @@ fn a_touchpad_scroll_moves_the_text_by_the_way_of_the_fingers() {
             },
         );
         // 1.0 of the setting is what other programs do: two and a half times the way of the fingers
-        let by = (5.5 * 2.5 * touchpad_speed(app)) as usize;
+        let by = (21.0 * 5.5 * 2.5 * touchpad_speed(app) / row_lp(case)) as usize;
         assert_eq!(top(app, 1), by, "{case:?}");
     });
 }
@@ -264,8 +271,9 @@ fn the_touchpad_speed_moves_a_file_by_the_factor() {
             ..ScrollEv::default()
         };
         scroll(app, b, 1, ev);
-        // 5.5 lines of the fingers, times 3 of the setting and 2.5
-        assert_eq!(top(app, 1), 41, "{case:?}");
+        // 5.5 lines of 21 px of the fingers, times 3 of the setting and 2.5
+        let by = (21.0 * 5.5 * 3.0 * 2.5 / row_lp(case)) as usize;
+        assert_eq!(top(app, 1), by, "{case:?}");
     });
 }
 
@@ -298,7 +306,7 @@ fn all_records_between_two_frames_move_the_text() {
             source: NHSHELL_SCROLL_FINGER,
             ..ScrollEv::default()
         };
-        let way = 31.0 * 7.0 * 2.5 * touchpad_speed(app) / 21.0;
+        let way = 31.0 * 7.0 * 2.5 * touchpad_speed(app) / row_lp(case);
         for _ in 0..31 {
             feed(app, 1, finger);
         }
