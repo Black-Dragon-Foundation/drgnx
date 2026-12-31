@@ -83,7 +83,9 @@ impl mynd::Present for Row {
                     "run" => {
                         chevron(ui, row, true);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         ui.spacer();
                         let pin = if current {
                             "Let it be removed"
@@ -96,13 +98,17 @@ impl mynd::Present for Row {
                         ui.tree_lead(|_| 2, |_| 0);
                         ui.text(move |r| row.get(r).name).cut();
                         ui.spacer();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                     }
                     "config" => {
                         ui.icon(|_| mynd::Icon("play")).colour(T::Ok);
                         ui.text(move |r| row.get(r).name).cut();
                         ui.spacer();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         if memory {
                             action(
                                 ui,
@@ -137,7 +143,9 @@ impl mynd::Present for Row {
                             .width(Lp(size::CHEVRON))
                             .colour(T::Error);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         ui.spacer();
                         action(ui, "x", "Remove the breakpoint", "debug.remove-row", row);
                     }
@@ -162,8 +170,12 @@ impl mynd::Present for Row {
                             .width(Lp(size::CHEVRON))
                             .colour(T::Error);
                         ui.text(move |r| row.get(r).name).cut();
-                        ui.text(move |r| row.get(r).value).style(mynd::Style::Small);
+                        ui.text(move |r| row.get(r).value)
+                            .style(mynd::Style::Small)
+                            .cut();
                         ui.spacer();
+                        ui.text(move |r| row.get(r).line.to_string())
+                            .style(mynd::Style::Small);
                         action(
                             ui,
                             "pencil",

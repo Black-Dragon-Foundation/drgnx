@@ -8,6 +8,13 @@ use crate::common;
 use crate::explorer::{Wire, app_at, pool};
 use crate::pane::until_app;
 
+const SAID: &str = "log: a message that is far too long for the row of a breakpoint";
+
+fn width_of(app: &mut App, text: &str) -> f32 {
+    let boxes = app.window_boxes(1);
+    boxes.iter().find(|x| x.text == text).expect(text).rect.w.0
+}
+
 /// The head of the view (its left and right edges) and the buttons of the toolbar under it.
 fn toolbar(app: &mut App) -> ((f32, f32), Vec<(f32, f32)>) {
     let boxes = app.window_boxes(1);
@@ -53,7 +60,11 @@ fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {
                         "threads": [{ "id": 1, "name": "main" }], "frames": [], "scopes": [],
                     },
                 }],
-                "watches": [], "breakpoints": [], "functions": [], "filters": [],
+                "watches": [], "functions": [], "filters": [],
+                "breakpoints": [{ "path": "/proj/src/solver.rs", "points": [
+                    { "id": 1, "line": 517, "enabled": true,
+                      "log": "a message that is far too long for the row of a breakpoint" },
+                ]}],
             }),
         );
         let root = dir.path().join("proj");
@@ -69,6 +80,9 @@ fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {
             app.window_boxes(1).iter().any(|x| x.text == "redo-dot")
         });
         let (left, right) = all_inside(&mut app);
+        let file = width_of(&mut app, "solver.rs");
+        let line = width_of(&mut app, "517");
+        let said = width_of(&mut app, SAID);
         // the dock's edge dragged in, to the smallest width that it has
         common::drag(&mut app, b, 1, (right + 3.0, 400.0), (200.0, 400.0));
         common::turn(&mut app, b, 1);
@@ -78,6 +92,10 @@ fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {
             narrow.1 - narrow.0 < right - left,
             "the panel is not narrower"
         );
+        // the log message gives up its room, the file and the line keep theirs
+        assert_eq!(width_of(&mut app, "solver.rs"), file);
+        assert_eq!(width_of(&mut app, "517"), line);
+        assert!(width_of(&mut app, SAID) < said);
         drop((stub, app, rt));
     })
     .unwrap();
