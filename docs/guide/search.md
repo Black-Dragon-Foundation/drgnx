@@ -77,12 +77,17 @@ sight and takes no place from the code. A `path`, `include` or `git_scope` cuts 
 
 `search` takes `include` and `exclude`, lists of up to 20 globs. A glob without a `/` matches at any depth (`*.rs`), one
 with a trailing `/` is everything below that folder (`src/`), `*` stays in one folder level and `**` crosses them, and
-one string may hold several globs, comma-separated. A file stays when it matches an `include` (any file, when there is
+one string may hold several globs, comma-separated. `{a,b}` stands for each of its alternatives, as in a shell
+(`{crates,docs}/**`, `src/*.{rs,toml}`). A file stays when it matches an `include` (any file, when there is
 none) and no `exclude`. `code op=usages` takes the same two lists for the files that use a name.
 
 For one place, give `path` instead of `include`: a file, a folder (everything below it) or a glob, relative to the
 project (`path: "crates/hub"`, `path: "src/main.rs"`, `path: "**/*.toml"`). `symbols` takes `path` the same way: a plain
 folder name means the folder, not only a file of that name. `path` and `include` together are refused.
+
+An answer never reads as "the text is not there" when `path` or `include` matches no file of the index: `search` says
+`no file of the index matches the path: nothing was searched`, and `symbols` and `usages` refuse the call with the same
+reason. For `commits`, `path` is one file: a path that no commit touched is refused.
 
 `code op=status` and `code op=why` take `worktree` like the other ops: the answer is for that worktree's project, and
 `why` reads the file as that worktree has it.

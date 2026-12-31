@@ -7,9 +7,35 @@ use std::path::Path;
 
 use hrafn::files::{Looked, PathGlobs};
 use runstav::methods::search as w;
+use runstav::wire::{Error, ErrorCode};
 
 use super::{Hub, ViewOf};
 use crate::search::project::Project;
+
+/// The globs of a question (`include` and `exclude`): at most 20 each, 1 to 200 characters, no NUL.
+pub(super) fn path_globs(
+    include: Option<&[String]>,
+    exclude: Option<&[String]>,
+) -> Result<PathGlobs, Error> {
+    for (name, list) in [("include", include), ("exclude", exclude)] {
+        let list = list.unwrap_or_default();
+        if list.len() > 20
+            || list
+                .iter()
+                .any(|g| g.trim().is_empty() || g.chars().count() > 200 || g.contains('\0'))
+        {
+            return Err(super::error(
+                ErrorCode::InvalidParams,
+                "at most 20 globs of 1 to 200 characters",
+                Some(name),
+            ));
+        }
+    }
+    Ok(PathGlobs::new(
+        include.unwrap_or_default(),
+        exclude.unwrap_or_default(),
+    ))
+}
 
 /// The files that `include` writes out, with no wildcard and no trailing `/`, that no hit of OUT is of.
 fn named_without_a_hit(q: &w::QueryParams, out: &w::QueryAnswer) -> Vec<String> {
@@ -26,12 +52,41 @@ fn named_without_a_hit(q: &w::QueryParams, out: &w::QueryAnswer) -> Vec<String> 
     q.include
         .iter()
         .flatten()
-        .flat_map(|s| s.split(','))
-        .map(str::trim)
-        .filter(|g| !g.is_empty() && !g.ends_with('/') && !g.contains(['*', '?', '[', '{']))
+        .flat_map(|s| hrafn::files::globs_of(s))
+        .filter(|g| !g.ends_with('/') && !g.contains(['*', '?', '[', '{']))
         .filter(|g| !hit_below(g))
-        .map(str::to_owned)
         .collect()
+}
+
+/// Whether INCLUDE names files and no file of OF's view of P matches it, nor one of MORE (the paths of texts that are
+/// not on disk). An answer with nothing in it then says so: the text was not looked for.
+pub(super) async fn matches_no_file<'a>(
+    p: &Project,
+    of: &ViewOf,
+    include: Option<&[String]>,
+    mut more: impl Iterator<Item = &'a str>,
+) -> Result<bool, hrafn::StoreError> {
+    let Some(include) = include.filter(|i| !i.is_empty()) else {
+        return Ok(false);
+    };
+    let paths = PathGlobs::new(include, &[]);
+    if more.any(|path| paths.allows(path)) {
+        return Ok(false);
+    }
+    Ok(!hrafn::held::any_kept(p.store(), of.view, paths).await?)
+}
+
+/// The error of a question about names whose globs match no file: an empty list would read as "not used, not defined".
+pub(super) fn no_file(include: &[String], key: &str) -> Error {
+    super::error(
+        ErrorCode::InvalidParams,
+        format!(
+            "no file of the index matches `{}`: nothing was searched (`why` on a path names the rule that leaves a \
+             file out)",
+            include.join(", ")
+        ),
+        Some(key),
+    )
 }
 
 impl Hub {
@@ -42,10 +97,27 @@ impl Hub {
         &self,
         (p, of, touched): (&Project, &ViewOf, bool),
         q: &w::QueryParams,
-        narrow: &std::sync::Arc<PathGlobs>,
+        (asides, narrow): (&hrafn::aside::Asides, &std::sync::Arc<PathGlobs>),
         out: &mut w::QueryAnswer,
     ) {
         let nothing = out.hits.is_empty() && out.exact.is_empty();
+        // with `include_ignored` files outside the index are searched too: nothing is claimed of them
+        let no_file = nothing
+            && q.include_ignored != Some(true)
+            && matches_no_file(
+                p,
+                of,
+                q.include.as_deref(),
+                asides.iter().map(|a| a.path.as_str()),
+            )
+            .await
+            .unwrap_or_else(|e| {
+                tracing::warn!("search: whether a file matches the path is not known: {e}");
+                false
+            });
+        if no_file {
+            out.left_out = vec![w::LeftOut::NoFile];
+        }
         let named = named_without_a_hit(q, out);
         if !nothing && named.is_empty() {
             return;
@@ -72,13 +144,14 @@ impl Hub {
         .await;
         match looked {
             Ok(Ok(left)) => {
-                out.left_out = [
-                    (left.rules, w::LeftOut::Rules),
-                    (left.ignored, w::LeftOut::Ignored),
-                ]
-                .into_iter()
-                .filter_map(|(is, kind)| is.then_some(kind))
-                .collect();
+                out.left_out.extend(
+                    [
+                        (left.rules, w::LeftOut::Rules),
+                        (left.ignored, w::LeftOut::Ignored),
+                    ]
+                    .into_iter()
+                    .filter_map(|(is, kind)| is.then_some(kind)),
+                );
             }
             Ok(Err(e)) => tracing::warn!("search: what was left out is not known: {e}"),
             Err(e) => tracing::warn!("search: what was left out is not known: {e}"),

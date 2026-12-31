@@ -390,6 +390,9 @@ pub struct QueryAnswer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum LeftOut {
+    /// No file of the index matches the question's `include` (or `path`) globs: the text was not looked for.
+    #[serde(rename = "no-file")]
+    NoFile,
     /// Files that the rules keep out of the index (`search/why` names the rule of a path).
     Rules,
     /// Dot paths and files that git ignores (`include_ignored` searches them).

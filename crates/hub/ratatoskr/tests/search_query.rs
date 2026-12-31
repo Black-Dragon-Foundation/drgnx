@@ -335,7 +335,12 @@ fn mcp_text_search_prints_no_vectors_line_and_takes_a_path() {
                 .await
                 .unwrap();
             assert_ne!(r.is_error, Some(true), "{}", text_of(&r));
-            assert!(text_of(&r).starts_with("no results"), "{}", text_of(&r));
+            // the project has no such folder: the answer says that, not "no results"
+            assert!(
+                text_of(&r).starts_with("no file of the index matches"),
+                "{}",
+                text_of(&r)
+            );
             let r = client
                 .call_tool(ask(
                     json!({"query": "drgnx-hub-call", "mode": "text", "path": "core"}),
@@ -1461,11 +1466,17 @@ fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
             const IGNORED: &str =
                 "not searched: dot paths and gitignored files (`include_ignored: true` searches them)\n";
 
+            const NO_FILE: &str = "no file of the index matches the path: nothing was searched\n";
+
             // only private files hold the word: the answer says nothing of them
-            for ask in [exact("wgpu-hal"), at("wgpu-hal", "private.lock"), at("wgpu-hal", ".env")] {
+            for (ask, want) in [
+                (exact("wgpu-hal"), "no results\n"),
+                (at("wgpu-hal", "private.lock"), NO_FILE),
+                (at("wgpu-hal", ".env"), NO_FILE),
+            ] {
                 let (failed, got) = tool!(client, "search", ask.clone());
                 assert!(!failed, "{got}");
-                assert_eq!(got, "no results\n", "{ask}");
+                assert_eq!(got, want, "{ask}");
             }
             let (_, hit_before) = tool!(client, "search", exact("hold-wait"));
 
@@ -1475,14 +1486,33 @@ fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
             // the pass for this write has ended: the hub answers with no lag, which before that it cannot (its gate
             // proves that the watcher told of every write before the question)
             base_built(&mut c, &dir, "hold-wait");
-            for ask in [exact("wgpu-hal"), at("wgpu-hal", "Cargo.lock")] {
+            for (ask, first) in [
+                (exact("wgpu-hal"), "no results\n"),
+                (at("wgpu-hal", "Cargo.lock"), NO_FILE),
+            ] {
                 let (failed, got) = tool!(client, "search", ask.clone());
                 assert!(!failed, "{got}");
-                assert_eq!(got, format!("no results\n{RULES}"), "{ask}");
+                assert_eq!(got, format!("{first}{RULES}"), "{ask}");
             }
             for path in ["build/out.txt", "build"] {
                 let (_, got) = tool!(client, "search", at("wgpu-hal", path));
-                assert_eq!(got, format!("no results\n{IGNORED}"), "{path}");
+                assert_eq!(got, format!("{NO_FILE}{IGNORED}"), "{path}");
+            }
+            // braces are alternatives, with `**` and without; one that does not exist takes nothing from the others
+            for path in ["{core,noise}/**", "{core,nothing,noise}/**", "{core,nothing}"] {
+                let (failed, got) = tool!(client, "search", at("hold-wait", path));
+                assert!(!failed, "{got}");
+                assert!(got.contains("(defun hold-wait"), "{path}: {got}");
+            }
+            // a path that matches no file is said, never "no results"
+            let (failed, got) = tool!(client, "search", at("hold-wait", "{nothing,other}/**"));
+            assert!(!failed, "{got}");
+            assert_eq!(got, NO_FILE);
+            for tool in ["symbols", "find_usages"] {
+                let ask = json!({"name": "hold-wait", "path": "{nothing,other}/**"});
+                let (failed, got) = tool!(client, tool, ask);
+                assert!(failed, "{tool}: {got}");
+                assert!(got.contains("no file of the index matches"), "{tool}: {got}");
             }
             // a normal answer costs no more than before
             let (_, hit_after) = tool!(client, "search", exact("hold-wait"));

@@ -3,6 +3,7 @@
 //! It answers "can the index speak about these files" before a question is asked. A path is a file or a folder of the view,
 //! relative to its root; no path at all is the whole view.
 
+use crate::files::PathGlobs;
 use crate::store::{CodeStore, StoreError};
 use crate::tree::View;
 use rusqlite::{Connection, params};
@@ -46,6 +47,36 @@ pub async fn held(store: &CodeStore, view: View, paths: Vec<String>) -> Result<H
                 }
             }
             Ok(out)
+        })
+        .await?)
+}
+
+/// Whether PATHS keep a file of VIEW, or one that waits for a pass. Also true for a view that has no file yet: of an
+/// index that is being built nothing is known. It reads the file rows until the first one that stays.
+pub async fn any_kept(store: &CodeStore, view: View, paths: PathGlobs) -> Result<bool, StoreError> {
+    Ok(store
+        .handle()
+        .read(move |c| {
+            let mut st = c.prepare(
+                "select f.path from file f where f.tree in (0, ?1) and f.blob is not null
+                   and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)",
+            )?;
+            let mut rows = st.query(params![view.tree()])?;
+            let mut any = false;
+            while let Some(r) = rows.next()? {
+                any = true;
+                if paths.allows(&r.get::<_, String>(0)?) {
+                    return Ok(true);
+                }
+            }
+            let mut st = c.prepare("select path from dirty")?;
+            let waiting = st.query_map([], |r| r.get::<_, String>(0))?;
+            for path in waiting {
+                if paths.allows(&path?) {
+                    return Ok(true);
+                }
+            }
+            Ok(!any)
         })
         .await?)
 }

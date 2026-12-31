@@ -1333,7 +1333,7 @@ impl Hub {
             };
             let mut out = wire_answer(&a, wire_view(&of, &a));
             put_exact(&mut out, ex, &of, &asides);
-            self.say_left_out((&p, &of, touched), q, &narrow, &mut out)
+            self.say_left_out((&p, &of, touched), q, (&asides, &narrow), &mut out)
                 .await;
             return Ok(out);
         }
@@ -1356,7 +1356,7 @@ impl Hub {
                 .await?;
             put_exact(&mut out, ex, &of, &asides);
         }
-        self.say_left_out((&p, &of, touched), q, &narrow, &mut out)
+        self.say_left_out((&p, &of, touched), q, (&asides, &narrow), &mut out)
             .await;
         out.lag_line.push_str(&overlay::lag_line(&unranked));
         Ok(out)
@@ -1874,7 +1874,7 @@ impl Hub {
             name: String::new(),
             mode,
             kinds: a.kind.unwrap_or_default(),
-            glob: a.path,
+            glob: a.path.clone(),
             scope: a.scope.map_or(Scope::All, |s| scope_of(Some(s))),
             k: a.k.unwrap_or(20) as usize,
         };
@@ -1898,6 +1898,19 @@ impl Hub {
             });
         }
         let fresh = self.fresh(&p, &of, &live, None).await?;
+        let include = a.path.as_slice();
+        if groups.iter().all(|g| g.symbols.is_empty())
+            && left_out::matches_no_file(
+                &p,
+                &of,
+                Some(include),
+                live.files.iter().map(|f| f.path.as_str()),
+            )
+            .await
+            .map_err(internal)?
+        {
+            return Err(left_out::no_file(include, "path"));
+        }
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::SymbolsAnswer {
@@ -2101,7 +2114,7 @@ impl Hub {
             }
         };
         let page = shared.limit;
-        let globs = path_globs(a.include.as_deref(), a.exclude.as_deref())?;
+        let globs = left_out::path_globs(a.include.as_deref(), a.exclude.as_deref())?;
         // a glob cuts the list after it is read: the places are read in full (the most the index answers), then paged
         let read = if globs.is_empty() {
             from + page + 1
@@ -2167,6 +2180,21 @@ impl Hub {
             .collect();
         overlay::line_texts(&p, &of, asides, &mut all).await?;
         let fresh = self.fresh(&p, &of, &live, None).await?;
+        let include = a.include.as_deref().unwrap_or_default();
+        if groups
+            .iter()
+            .all(|g| g.defined.is_empty() && g.usages.is_empty())
+            && left_out::matches_no_file(
+                &p,
+                &of,
+                Some(include),
+                live.files.iter().map(|f| f.path.as_str()),
+            )
+            .await
+            .map_err(internal)?
+        {
+            return Err(left_out::no_file(include, "include"));
+        }
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::UsagesAnswer {
@@ -2767,35 +2795,10 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
 /// How many places `search/usages` reads of a name when a glob cuts the list.
 const USAGES_READ_ALL: usize = 5_000;
 
-/// The globs of a question (`include` and `exclude`): at most 20 each, 1 to 200 characters, no NUL.
-fn path_globs(
-    include: Option<&[String]>,
-    exclude: Option<&[String]>,
-) -> Result<hrafn::files::PathGlobs, Error> {
-    for (name, list) in [("include", include), ("exclude", exclude)] {
-        let list = list.unwrap_or_default();
-        if list.len() > 20
-            || list
-                .iter()
-                .any(|g| g.trim().is_empty() || g.chars().count() > 200 || g.contains('\0'))
-        {
-            return Err(error(
-                ErrorCode::InvalidParams,
-                "at most 20 globs of 1 to 200 characters",
-                Some(name),
-            ));
-        }
-    }
-    Ok(hrafn::files::PathGlobs::new(
-        include.unwrap_or_default(),
-        exclude.unwrap_or_default(),
-    ))
-}
-
 /// What narrows a query's files: its globs, and the files of its git scope (relative to the root). The exact group
 /// reads only the files that stay (`ExactQuery::paths`), and the ranked hits are cut to them.
 async fn narrow_of(q: &w::QueryParams) -> Result<hrafn::files::PathGlobs, Error> {
-    let globs = path_globs(q.include.as_deref(), q.exclude.as_deref())?;
+    let globs = left_out::path_globs(q.include.as_deref(), q.exclude.as_deref())?;
     if q.git_base.is_some() && q.git_scope != Some(w::GitScopeKind::Branch) {
         return Err(error(
             ErrorCode::InvalidParams,

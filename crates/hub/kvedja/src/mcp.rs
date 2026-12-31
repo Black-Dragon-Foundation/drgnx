@@ -267,7 +267,8 @@ struct Args {
 /// The globs a `path` argument stands for: a glob, or a name with a trailing `/`, as it is; any other name is the file or
 /// the folder of that name (the folder is a second glob, with the trailing `/` that means everything below it).
 fn path_globs(p: &str) -> Vec<String> {
-    if p.ends_with('/') || p.contains(['*', '?', '[', '{']) {
+    // braces alone are names, each a file or a folder: `{crates,docs}`
+    if p.ends_with('/') || p.contains(['*', '?', '[']) {
         vec![p.to_owned()]
     } else {
         vec![p.to_owned(), format!("{p}/")]
@@ -515,7 +516,7 @@ fn render_marked(
     named: Option<&str>,
 ) -> String {
     let mut out = if a.hits.is_empty() && a.exact.is_empty() {
-        nothing(&a.view, "no results")
+        short::empty_line(a, "no results")
     } else {
         caution(&a.view)
     };
@@ -541,7 +542,7 @@ fn render_marked(
             a.moved.join(", ")
         ));
     }
-    out.push_str(&left_out_lines(&a.left_out));
+    out.push_str(&short::left_out_lines(&a.left_out));
     if !a.exact.is_empty() && !a.hits.is_empty() {
         out.push('\n');
     }
@@ -811,19 +812,6 @@ impl Tool<SearchCtx> for Search {
             }
         })
     }
-}
-
-/// The lines that say what a search did not read ([`w::QueryAnswer::left_out`]): none for an answer that says nothing.
-fn left_out_lines(left_out: &[w::LeftOut]) -> String {
-    left_out
-        .iter()
-        .map(|l| match l {
-            w::LeftOut::Rules => "not searched: files that rules leave out (`why` on a path names the rule)\n",
-            w::LeftOut::Ignored => {
-                "not searched: dot paths and gitignored files (`include_ignored: true` searches them)\n"
-            }
-        })
-        .collect()
 }
 
 /// The line of an answer that found nothing: PLAIN, or that it is not known and why (a language with no grammar here, an

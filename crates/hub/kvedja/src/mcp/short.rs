@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use runstav::methods::search as w;
 
-use super::{Marks, caution, handle_tail, left_out_lines, nothing, notice_line, source_mark};
+use super::{Marks, caution, handle_tail, nothing, notice_line, source_mark};
 
 /// The most characters of a definition's doc line in a row.
 pub(super) const DOC_SHOWN: usize = 80;
@@ -401,7 +401,7 @@ pub fn render_words(
                 out.push_str(&format!("{word}: "));
             }
             if lines.is_empty() {
-                out.push_str(&nothing(&a.view, "0 lines in 0 files"));
+                out.push_str(&empty_line(a, "0 lines in 0 files"));
             } else {
                 let marks: BTreeSet<&str> =
                     files.iter().flat_map(|f| f.2.iter().copied()).collect();
@@ -417,7 +417,7 @@ pub fn render_words(
                 out.push_str(&format!("== {word}\n"));
             }
             if lines.is_empty() {
-                out.push_str(&nothing(&a.view, "no results"));
+                out.push_str(&empty_line(a, "no results"));
             } else if wanted == Wanted::Files {
                 for (path, n, marks) in &files {
                     let marks: String = marks.iter().copied().collect();
@@ -486,6 +486,33 @@ pub fn render_words(
         }
     }
     out + &footers
+}
+
+/// The line of a search's answer with nothing in it: [`nothing`] with PLAIN, or that the path matches no file, which is
+/// not the same as a text that is not there.
+pub(super) fn empty_line(a: &w::QueryAnswer, plain: &str) -> String {
+    if a.left_out.contains(&w::LeftOut::NoFile) {
+        "no file of the index matches the path: nothing was searched\n".to_owned()
+    } else {
+        nothing(&a.view, plain)
+    }
+}
+
+/// The lines that say what a search did not read ([`w::QueryAnswer::left_out`]): none for an answer that says nothing.
+pub(super) fn left_out_lines(left_out: &[w::LeftOut]) -> String {
+    left_out
+        .iter()
+        .map(|l| match l {
+            // the first line of the answer says it ([`empty_line`])
+            w::LeftOut::NoFile => "",
+            w::LeftOut::Rules => {
+                "not searched: files that rules leave out (`why` on a path names the rule)\n"
+            }
+            w::LeftOut::Ignored => {
+                "not searched: dot paths and gitignored files (`include_ignored: true` searches them)\n"
+            }
+        })
+        .collect()
 }
 
 /// Adds LINE to OUT when OUT does not hold it.

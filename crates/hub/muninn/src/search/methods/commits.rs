@@ -136,6 +136,36 @@ impl Hub {
             .commit_links(hits.iter().map(|c| c.sha.clone()).collect())
             .await;
         let st = p.history_status().await.map_err(project_error)?;
+        // `path` is one file here: one that no commit touched (a folder, a glob, a wrong name) is said, never "no commits"
+        if let Some(path) = a
+            .path
+            .as_ref()
+            .filter(|_| hits.is_empty() && st.commits > 0)
+        {
+            let alone = crate::search::history::CommitsQuery {
+                query: None,
+                path: Some(path.clone()),
+                symbol: None,
+                author: None,
+                since: None,
+                until: None,
+                only: None,
+                k: 1,
+            };
+            let touched = h
+                .commits(&alone, None)
+                .await
+                .map_err(|e| internal(format!("search: {e}")))?;
+            if touched.is_empty() {
+                return Err(error(
+                    ErrorCode::InvalidParams,
+                    format!(
+                        "no commit of the history touched `{path}`: `path` is one file here, not a folder or a glob"
+                    ),
+                    Some("path"),
+                ));
+            }
+        }
         Ok(w::CommitsAnswer {
             commits: hits
                 .into_iter()

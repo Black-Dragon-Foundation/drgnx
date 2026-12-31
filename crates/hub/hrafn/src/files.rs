@@ -600,8 +600,77 @@ impl Glob {
     }
 }
 
+/// The most globs that one string of a glob list stands for.
+const ALTERNATIVES_MAX: usize = 256;
+
+/// The globs that LIST, one string of a glob list, stands for. It may hold several, comma-separated, and `{a,b}` stands
+/// for each of its alternatives, as a shell reads it: a comma inside braces separates no globs. A brace with no comma of
+/// its own is itself. A string with more than [`ALTERNATIVES_MAX`] alternatives is kept as it is written.
+pub fn globs_of(list: &str) -> Vec<String> {
+    let mut todo = Vec::new();
+    let (mut depth, mut from) = (0usize, 0);
+    for (i, c) in list.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                todo.push(list[from..i].to_owned());
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    todo.push(list[from..].to_owned());
+    todo.reverse();
+    let mut out = Vec::new();
+    while let Some(glob) = todo.pop() {
+        match alternatives(&glob) {
+            Some(all) if todo.len() + out.len() + all.len() <= ALTERNATIVES_MAX => {
+                todo.extend(all.into_iter().rev());
+            }
+            Some(_) => return vec![list.trim().to_owned()],
+            None => {
+                let glob = glob.trim();
+                if !glob.is_empty() {
+                    out.push(glob.to_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// GLOB with its first braces that hold alternatives written out, one glob each. None when it has no such braces.
+fn alternatives(glob: &str) -> Option<Vec<String>> {
+    for (open, _) in glob.match_indices('{') {
+        let (mut depth, mut from) = (0usize, open + 1);
+        let mut parts = Vec::new();
+        for (i, c) in glob[open + 1..].char_indices() {
+            let i = open + 1 + i;
+            match c {
+                '{' => depth += 1,
+                '}' if depth > 0 => depth -= 1,
+                ',' if depth == 0 => {
+                    parts.push(&glob[from..i]);
+                    from = i + 1;
+                }
+                '}' => {
+                    if parts.is_empty() {
+                        break;
+                    }
+                    parts.push(&glob[from..i]);
+                    let (head, tail) = (&glob[..open], &glob[i + 1..]);
+                    return Some(parts.iter().map(|p| format!("{head}{p}{tail}")).collect());
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
 /// The globs a query narrows its files with: a path stays when it matches one of INCLUDE (any path when there is none)
-/// and none of EXCLUDE. Each string may hold several globs, comma-separated; a glob has the configuration's depth
+/// and none of EXCLUDE. Each string may hold several globs ([`globs_of`]); a glob has the configuration's depth
 /// rules (no `/`: any depth; a trailing `/`: everything below). With [`PathGlobs::only`] a path must also be one of a
 /// fixed set of files (a git scope's).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -615,10 +684,8 @@ impl PathGlobs {
     pub fn new(include: &[String], exclude: &[String]) -> PathGlobs {
         let globs = |list: &[String]| -> Vec<Glob> {
             list.iter()
-                .flat_map(|s| s.split(','))
-                .map(str::trim)
-                .filter(|g| !g.is_empty())
-                .map(Glob::config)
+                .flat_map(|s| globs_of(s))
+                .map(|g| Glob::config(&g))
                 .collect()
         };
         PathGlobs {
