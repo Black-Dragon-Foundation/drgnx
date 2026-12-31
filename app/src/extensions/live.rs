@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use runstav::methods::shelf::{Missing, Shelf, ShelfRow, ShelfState};
+use runstav::methods::shelf::{Missing, Shelf, ShelfOther, ShelfRow, ShelfState};
 use runstav::path_text;
 use serde_json::{Value, json};
 
@@ -159,6 +159,20 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .map(|s| step_words(s).to_owned())
             .unwrap_or_default(),
         reason: row.reason.clone().unwrap_or_default(),
+        ..Language::default()
+    }
+}
+
+/// The language of the view for an extension that the list only announces: not installed, and not checked.
+pub(super) fn announced(other: &ShelfOther) -> Language {
+    Language {
+        id: other.id.clone(),
+        name: other.name.clone(),
+        about: other.summary.clone(),
+        address: other.address.clone(),
+        announced: true,
+        gives: super::rows::gives(&other.kinds),
+        stands: Stands::Available,
         ..Language::default()
     }
 }
@@ -432,6 +446,15 @@ impl App {
 
     /// Read the page of ID: its card and versions.
     pub(super) fn read_page(&mut self, id: String) {
+        // an announced one: nothing of it is here, and nothing is read before the user's press
+        if self
+            .extensions
+            .all
+            .iter()
+            .any(|l| l.id == id && l.announced)
+        {
+            return;
+        }
         let params = json!({ "id": id });
         ask!(self, Value, "extensions/page", params, move |got| {
             ExtMsg::Page(id, got)

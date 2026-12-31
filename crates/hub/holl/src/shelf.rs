@@ -4,8 +4,8 @@
 //! that are not in place yet. Each change is one change of the bus store `packs`.
 
 use runstav::methods::shelf::{
-    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInspect, ShelfInstall, ShelfRow,
-    ShelfState, ShelfUpdate,
+    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInspect, ShelfInstall, ShelfOther,
+    ShelfRow, ShelfState, ShelfUpdate,
 };
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -23,9 +23,6 @@ const NOT_HERE: &str = "The list has no ready parser for this computer yet.";
 
 /// The installs that run at the same time: each can fetch and build.
 const AT_ONCE: usize = 4;
-
-/// The folder of the newest list that was taken, under `<data>/extensions`.
-const TAKEN: &str = ".list";
 
 /// How often the hub looks at the size of a download, for the one event of each step of the shown bar.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_millis(500);
@@ -66,7 +63,7 @@ struct Dirs {
 
 impl Dirs {
     fn taken(&self) -> PathBuf {
-        self.data.join("extensions").join(TAKEN)
+        self.data.join("extensions").join(store::TAKEN)
     }
 
     fn staging(&self, op: u64) -> PathBuf {
@@ -335,7 +332,28 @@ impl Shelf {
                 }
             })
             .collect();
+        // an announced one that is installed shows as the installed one, one time
+        let other = current
+            .iter()
+            .flat_map(|(list, _)| &list.others)
+            .filter(|o| {
+                !record
+                    .extensions
+                    .iter()
+                    .any(|e| e.id == o.id || skald::others::same_address(&e.address, &o.address))
+            })
+            .map(|o| ShelfOther {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                summary: o.summary.clone(),
+                address: o.address.clone(),
+                kinds: o.kinds.clone(),
+            })
+            .collect();
         Ok(Rows {
+            other,
+            // a newer list was taken and no list of its number is here: the older one of the download stays refused
+            gone: current.is_none() && record.seen.number > 0,
             list: current.map(|(list, from_release)| ListFacts {
                 number: list.number,
                 date: list.date,

@@ -50,6 +50,11 @@ pub(crate) struct Language {
     pub not_here: bool,
     /// It is installed without its parser: an install brings it.
     pub no_parser: bool,
+    /// The list only announces it: an extension of another person, not installed and not checked. A press of
+    /// "Add" fetches its card.
+    pub announced: bool,
+    /// What an announced one says that it gives.
+    pub gives: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -161,6 +166,7 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         format!("{} \u{2192} {}", l.version, l.next)
     };
     let button = match l.stands {
+        _ if l.announced => "Add\u{2026}",
         Stands::Available | Stands::Failed if l.not_here => "",
         Stands::Available => "Install",
         Stands::Update if l.asks == Some(false) => "Update",
@@ -179,7 +185,12 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         mark: mark_of(&l.name),
         version,
         // a row is narrow: the short word, and the page says it in full
-        about: l.about.replace("the search for definitions", "definitions"),
+        // an announced one shows where it comes from: its words are its author's, and stand on its page
+        about: if l.announced {
+            l.address.trim_start_matches("https://").to_owned()
+        } else {
+            l.about.replace("the search for definitions", "definitions")
+        },
         signed: l.signed,
         chip: match l.stands {
             Stands::AsksMore => "asks for more".to_owned(),
@@ -218,15 +229,17 @@ pub(crate) fn list(
         .iter()
         .filter(|l| tab.holds(l) && matches(l, &query))
         .collect();
-    let sections: [(&str, Takes); 2] = match tab {
-        Tab::Installed => [("Needs you", needs_you), ("Languages", |l| !needs_you(l))],
-        Tab::Updates => [
+    let sections: Vec<(&str, Takes)> = match tab {
+        Tab::Installed => vec![("Needs you", needs_you), ("Languages", |l| !needs_you(l))],
+        Tab::Updates => vec![
             ("Needs you", |l| l.stands == Stands::AsksMore),
             ("Ready", |l| l.stands == Stands::Update),
         ],
-        Tab::Available => [
+        Tab::Available => vec![
             ("For this project", |l| l.files > 0),
-            ("Languages", |l| l.files == 0),
+            ("Languages", |l| l.files == 0 && !l.announced),
+            // under ours
+            ("Not checked by drgnx", |l| l.announced),
         ],
     };
     let mut out = Vec::new();
@@ -316,6 +329,32 @@ mod tests {
         let folded = BTreeSet::from(["Languages".to_owned()]);
         let got = list(&all, Tab::Installed, "", "", &folded);
         assert_eq!(keys(&got), ["Needs you", "k8s", "Languages"]);
+    }
+
+    /// Catches: an announced extension among ours, with a button that installs it, or with no address.
+    #[test]
+    fn an_announced_one_stands_under_ours_with_its_address() {
+        let their = Language {
+            address: "https://example.org/their".to_owned(),
+            announced: true,
+            ..language("their", Stands::Available, 0)
+        };
+        let all = [their, language("zig", Stands::Available, 0)];
+        let none = BTreeSet::new();
+        let got = list(&all, Tab::Available, "", "", &none);
+        assert_eq!(
+            keys(&got),
+            ["Languages", "zig", "Not checked by drgnx", "their"]
+        );
+        let row = &got[3];
+        assert_eq!(
+            (row.button.as_str(), row.about.as_str(), row.signed),
+            ("Add\u{2026}", "example.org/their", false)
+        );
+        let got = list(&all, Tab::Available, "thei", "", &none);
+        assert_eq!(keys(&got), ["Not checked by drgnx", "their"]);
+        let got = list(&all, Tab::Installed, "", "", &none);
+        assert_eq!(got[0].kind, "none");
     }
 
     /// Catches: a row for each language more than once, or ids that two rows share in a long list.

@@ -87,6 +87,21 @@ pub struct ShelfRow {
     pub newer: bool,
 }
 
+/// An extension of another person that our list only announces. drgnx checked nothing of it: it is added by its
+/// address (`extensions/inspect`, then `extensions/add`), never installed by its id.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct ShelfOther {
+    pub id: String,
+    pub name: String,
+    /// One line of its author.
+    pub summary: String,
+    pub address: String,
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub kinds: Vec<String>,
+}
+
 /// One line of what an extension reaches.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -229,6 +244,12 @@ pub struct Shelf {
     pub list: Option<ListFacts>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub rows: Vec<ShelfRow>,
+    /// A newer list was taken, and it is not on this computer any more: `extensions/refresh` gets it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
+    /// The announced ones that are not installed.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub other: Vec<ShelfOther>,
 }
 
 /// `extensions/missing`'s params: a folder of the project that is asked about.

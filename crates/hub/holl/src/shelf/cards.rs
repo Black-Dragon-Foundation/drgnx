@@ -14,7 +14,6 @@ use skald::store::Entry;
 
 /// The most bytes of the files of an extension: they are texts.
 const MAX_TREE: u64 = 16 << 20;
-const MAX_ADDRESS: usize = 300;
 
 /// What was read of an extension at its source.
 struct Read {
@@ -62,16 +61,9 @@ fn lines(lines: Vec<card::Reach>) -> Vec<Reach> {
         .collect()
 }
 
-/// An address that the user gave, in the one form that is fetched and shown. Letters that look like others are
-/// refused: only plain ASCII.
+/// An address that the user gave, in the one form that is fetched and shown.
 fn checked_address(address: &str) -> Result<(), Error> {
-    if address.len() > MAX_ADDRESS || !address.bytes().all(|c| c.is_ascii_graphic()) {
-        return Err(invalid(
-            "the address holds a character that an address cannot hold, or it is too long",
-        ));
-    }
-    skald::fetch::https_host(address).map_err(|e| invalid(e.message()))?;
-    Ok(())
+    skald::others::address(address).map_err(|e| invalid(e.message()))
 }
 
 fn checked_commit(commit: &str) -> Result<(), Error> {

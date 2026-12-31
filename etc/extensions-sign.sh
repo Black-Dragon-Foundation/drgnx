@@ -18,6 +18,17 @@ keys=$(dirname "$list")/keys.pub
 [ -f "$list" ] || fail "no list: $list"
 [ -f "$keys" ] || fail "no public keys: $keys"
 rm -f "$list.sig"
+# Every table is one of the forms below, so that nothing is signed that is not shown here as it is read.
+awk '
+  /"""/ || /\047\047\047/ { exit 1 }
+  /^[[:space:]]*\[/ { if ($0 !~ /^\[\[(extension|other|extension\.ready\.[a-z0-9-]+)\]\]$/) exit 1; table = 1; next }
+  !table && !/^(schema|number|date) = / && !/^[[:space:]]*(#|$)/ { exit 1 }
+' "$list" || fail "$list holds a line that this script does not know: it is not signed"
+if grep -qxF '[[other]]' "$list"; then
+  echo "extensions-sign: the list also announces these extensions of other people, which drgnx did not check:"
+  # a character that is not plain ASCII shows as ?, so that none can hide or turn a line
+  awk '/^\[/ { on = ($0 == "[[other]]") } on && NF' "$list" | LC_ALL=C sed 's/[^ -~]/?/g; s/^/  /'
+fi
 ssh-keygen -q -Y sign -n drgnx-extensions -f "$key" "$list"
 allowed=$(mktemp)
 trap 'rm -f "$allowed"' EXIT
