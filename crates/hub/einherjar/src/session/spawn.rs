@@ -702,12 +702,7 @@ pub(crate) async fn prepare(
         }
         let id = of.id.clone();
         let home = crate::clock::blocking(move |b| {
-            let env = runstav::paths::Env::process();
-            let homes = runstav::paths::data_dir(&env).join(plock::AGENT_HOMES);
-            let home = homes.join(id);
-            runstav::paths::private_dir(b, &homes)
-                .and_then(|()| runstav::paths::private_dir(b, &home))
-                .map(|()| home)
+            launch::agent_home(b, &runstav::paths::Env::process(), &id)
         })
         .await
         .map_err(|e| internal(format!("the agent's folder: {e}")))?

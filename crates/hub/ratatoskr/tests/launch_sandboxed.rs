@@ -6,7 +6,7 @@
 #![cfg(target_os = "linux")]
 
 use gleipnir::{Sandbox, Tier};
-use holl::agents::launch::{NetCell, chat_launch, launch_on, scratch_dir, with_stdin};
+use holl::agents::launch::{NetCell, agent_home, chat_launch, launch_on, scratch_dir, with_stdin};
 use holl::agents::lock::{Enforced, LaunchPlan};
 use holl::sandbox::{SessionShape, helper_at};
 use runstav::paths::{self, Env};
@@ -273,6 +273,100 @@ fn a_chat_searches_the_whole_project_and_gets_no_private_text() {
             eitri::fs::rename(b, fx.p("wt/.env.saving"), fx.p("wt/.env")).unwrap();
         });
         assert_eq!(code, 0, "see the script for the check that this code is");
+        drop(mounted);
+    })
+    .unwrap();
+}
+
+/// The start of the agent program of an extension, as a session of it gets it: it writes in its own folder, reads the
+/// project without its private files, reaches the host of its card through the hub's proxy and nothing else, and sees
+/// neither the user's home, the hub's data nor another agent's folder.
+#[test]
+#[ignore = "needs the real sandbox (bwrap with user namespaces) and /dev/fuse: the sandbox lane"]
+fn an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other() {
+    saman::entry(|b| {
+        use holl::agents::net::SessionNet;
+        let fx = Fx::new(b);
+        let env = fx.env();
+        let put = |at: PathBuf, text: &str| eitri::fs::write(b, at, text).unwrap();
+        let project = fx.p("proj");
+        eitri::fs::create_dir_all(b, &project).unwrap();
+        put(project.join("README"), "readme\n");
+        put(project.join(".env"), "MADE_UP=1\n");
+        let home = agent_home(b, &env, "made.agent").unwrap();
+        let other = agent_home(b, &env, "other.agent").unwrap();
+        put(other.join("kept"), "MADE_UP=2\n");
+        let data = paths::data_dir(&env);
+        put(data.join("made-up"), "MADE_UP=3\n");
+        let (mut llm, port, log) = mock_llm(b, &fx);
+        let at = fx.p("run/view");
+        eitri::fs::create_dir_all(b, &at).unwrap();
+        // not the test's own thread: it waits for the program whose reads the pool answers
+        let pool = saman::Executor::new(2).unwrap();
+        let view = pool
+            .drive(gleipnir::view::View::new(project.clone(), Names))
+            .unwrap();
+        let mounted = gleipnir::view::serve::mount(view, &at, pool.handle()).expect("the view");
+        let script = format!(
+            "[ \"$HOME\" = {home} ] || exit 11
+            echo n > \"$HOME/note\" || exit 12
+            grep -q readme README || exit 13
+            grep -rq MADE_UP . 2>/dev/null && exit 14
+            cat {user}/secret.txt 2>/dev/null && exit 15
+            cat {other}/kept 2>/dev/null && exit 16
+            cat {data}/made-up 2>/dev/null && exit 17
+            echo x 2>/dev/null > {other}/planted && exit 18
+            out=$(curl -sS --proxytunnel -x \"$HTTPS_PROXY\" -H 'content-type: application/json' \
+            -d '{BODY}' http://llm.test:{port}/v1/messages) || exit 19
+            echo \"$out\" | grep -q msg-1 || exit 20
+            curl -fsS --proxytunnel -x \"$HTTPS_PROXY\" http://other.test:{port}/ >/dev/null 2>&1 && exit 21
+            curl -sS -m 5 --noproxy '*' http://127.0.0.1:{port}/ >/dev/null 2>&1 && exit 22
+            exit 0",
+            home = home.display(),
+            user = fx.p("home").display(),
+            other = other.display(),
+            data = data.display(),
+        );
+        let (mut plan, mut shape) =
+            chat_launch(b, &env, &fx.plan(&script), "A1", &project).unwrap();
+        plan.own_home = Some(home.clone());
+        plan.login_dir = None;
+        shape.view = Some(at.clone());
+        let launch = launch_on(b, &env, &sandbox(b, Tier::Full), &plan, &shape)
+            .unwrap_or_else(|r| panic!("refused: {r}"));
+        let dir = paths::session_dir(&env, &paths::socket_path(b, &env), &shape.sid).unwrap();
+        let (code, tail) = saman::block_on_current(async {
+            let allow =
+                vec![gleipnir::net::host::parse_target(&format!("llm.test:{port}")).unwrap()];
+            // both names lead to the mock: only the list of the session tells them apart
+            let pinned = ["llm.test", "other.test"]
+                .map(|name| (name.to_string(), std::net::Ipv4Addr::LOCALHOST.into()))
+                .to_vec();
+            let net = SessionNet::start(&dir, &shape.sid, allow, pinned, None)
+                .await
+                .expect("the proxy");
+            let mut child = draugr::spawn_pinned(launch.spec).await.expect("spawn");
+            if let Some(fd) = launch.status {
+                gleipnir::read_status(fd, &|d| child.stderr().ended(d), Duration::from_secs(20))
+                    .unwrap_or_else(|r| panic!("the sandbox did not start: {r}"));
+            }
+            let status = child.wait().await.expect("wait").expect("status");
+            let tail = child.stderr_tail();
+            net.end().await;
+            (status.code().unwrap_or(-1), tail)
+        });
+        annall::done(llm.kill(), "launch_sandboxed");
+        annall::done(llm.wait(), "launch_sandboxed");
+        assert_eq!(
+            code, 0,
+            "see the script for the check that this code is: {tail}"
+        );
+        assert!(eitri::fs::present(b, home.join("note")));
+        assert!(!eitri::fs::present(b, other.join("planted")));
+        assert!(
+            eitri::fs::read_to_string(b, &log).is_ok_and(|t| t.contains("\"request\"")),
+            "the mock saw no request"
+        );
         drop(mounted);
     })
     .unwrap();

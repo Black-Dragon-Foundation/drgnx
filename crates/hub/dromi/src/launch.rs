@@ -205,6 +205,16 @@ pub fn chat_launch(
     Ok((plan, shape))
 }
 
+/// The home of the agent program of the extension ID, a shelf id, made private: `<data>/agent-homes/ID`. The one place
+/// that a session of it may write besides its scratch folder.
+pub fn agent_home(b: &saman::Blocking, env: &Env, id: &str) -> std::io::Result<PathBuf> {
+    let homes = paths::data_dir(env).join(las::AGENT_HOMES);
+    let home = homes.join(id);
+    paths::private_dir(b, &homes)?;
+    paths::private_dir(b, &home)?;
+    Ok(home)
+}
+
 /// The git folders PROJECT's git needs that lie outside it, as true names (`sandbox::git_dirs`): a linked worktree's
 /// or a submodule's `.git` is a file naming its own folder, and that folder's `commondir` the common one (the objects,
 /// refs and config).  The common folder is given, and the own one when it is not inside it.  A plain checkout (`.git`
