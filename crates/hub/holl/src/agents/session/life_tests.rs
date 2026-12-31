@@ -116,6 +116,24 @@ fn an_agent_crash_waits_for_the_user_and_a_send_resumes_it() {
     })
 }
 
+/// The removal of an extension ends the sessions that run its agent program, and no other.
+#[test]
+fn the_end_of_an_agent_ends_its_sessions_and_no_other() {
+    saman::block_on_current(async move {
+        let fx = Fx::open().await;
+        let sid = start(&fx).await;
+        let agents = &fx.front.core.agents;
+        assert!(!agents.end_agent("another").await);
+        assert!(
+            agents.find_process(&sid).is_ok(),
+            "an agent of another name"
+        );
+        assert!(!agents.end_agent("mock-claude").await, "one stays");
+        assert!(agents.find_process(&sid).is_err(), "its session ended");
+        fx.front.end_now().await;
+    })
+}
+
 /// F2: a kill leaves the row as a tombstone and no live session for the sid.
 #[test]
 fn a_kill_leaves_a_tombstone_and_no_live_session() {

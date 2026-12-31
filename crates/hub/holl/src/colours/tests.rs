@@ -181,6 +181,25 @@ fn two_failures_of_one_file_give_off_with_a_reason() {
     .unwrap();
 }
 
+// Fault: the process of a removed extension stays, or another language's goes with it.
+#[test]
+fn a_removed_extension_ends_the_processes_of_its_files_and_no_other() {
+    saman::entry(|b| {
+        let holder = Holder::default();
+        let ended = Arc::new(AtomicUsize::new(0));
+        let start = make(At::Answers, &ended);
+        holder.open(b, &start, 1, &open(1));
+        let mut near = open(2);
+        near.language = "near".to_owned();
+        holder.open(b, &start, 1, &near);
+        holder.forget(b, "far");
+        assert_eq!(ended.load(Ordering::SeqCst), 1);
+        assert!(holder.rows(b, 1, rows(1)).text_again);
+        assert!(!holder.rows(b, 1, rows(2)).text_again);
+    })
+    .unwrap();
+}
+
 // Fault: a process stays after its file was closed or its connection ended, or another connection's goes with it.
 #[test]
 fn a_closed_file_and_a_gone_connection_end_their_processes() {

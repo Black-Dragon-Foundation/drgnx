@@ -318,6 +318,14 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
             judge("code", op, &args, &said);
         }
         for at in TEXTS.into_iter().chain(LINKS.map(|(link, _)| link)) {
+            // a change tells nothing of the text: a text that is in the file is answered as one that is not
+            let there = json!({"path": at, "old": "tail", "new": "tail2"});
+            let not = json!({"path": at, "old": "not there", "new": "tail2"});
+            let there = ask("change", "edit", &there);
+            let not = ask("change", "edit", &not);
+            if there != not {
+                unlike.push(format!("change op=edit {at}: there: {there}\nnot there: {not}"));
+            }
             for (tool, op) in &ops {
                 for args in calls(tool, op, at, &head).unwrap_or_default() {
                     let said = ask(tool, op, &args);
@@ -328,6 +336,8 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
         if root.logs(b).contains(MARK) {
             doors.insert("a log holds the mark".to_owned());
         }
+        // before the verdict: a hub that is dropped while the test fails has its own panic
+        hub.end(b);
         assert!(
             doors.is_empty() && unlike.is_empty(),
             "doors that tell of a private file: {doors:?}\nan absent file answered in other words:\n{}\n{}",

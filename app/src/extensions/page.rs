@@ -138,6 +138,27 @@ impl mynd::Present for ExtensionRow {
                     .press("extensions.fold", Some(row.erase()));
                 }
                 "language" => language(ui, row, *picked),
+                "get" => {
+                    ui.column(move |ui| {
+                        ui.switch(
+                            move |r| row.get(r).button,
+                            |ui, words| {
+                                ui.command_button("extensions.refresh").words(words).small();
+                            },
+                        );
+                        ui.when(
+                            move |r| !row.get(r).about.is_empty(),
+                            move |ui| {
+                                ui.text(move |r| row.get(r).about)
+                                    .style(Style::Small)
+                                    .colour(T::Warn)
+                                    .wrap();
+                            },
+                        );
+                    })
+                    .gap(Lp(size::S1))
+                    .pad(Pad::xy(size::S2, size::S1));
+                }
                 _ => {
                     ui.tree_row(move |ui| {
                         ui.text(move |r| row.get(r).name).style(Style::Muted).cut();
@@ -227,12 +248,17 @@ impl mynd::Present for ExtensionLine {
                 }
                 let kept = kind == "kept";
                 ui.row(move |ui| {
+                    // the user says yes to these words: none is ever cut
                     ui.row(move |ui| {
-                        ui.text(move |r| line.get(r).name).cut();
+                        ui.text(move |r| line.get(r).name)
+                            .wrap()
+                            .width(Size::Fill(1.0));
                     })
                     .width(Lp(NAMES));
                     ui.column(move |ui| {
-                        ui.text(move |r| line.get(r).words).style(Style::Muted);
+                        ui.text(move |r| line.get(r).words)
+                            .style(Style::Muted)
+                            .wrap();
                     })
                     .width(Size::Fill(1.0));
                     ui.switch(
@@ -525,7 +551,7 @@ fn pages(ui: &mut Ui, core: Core) {
                     if picked {
                         page_side(ui, core, !both);
                     } else if both {
-                        ui.centred_state("blocks", |_| "Pick a language.".to_owned())
+                        ui.centred_state("blocks", |_| "Pick an extension.".to_owned())
                             .width(Size::Fill(1.0))
                             .height(Size::Fill(1.0));
                     }

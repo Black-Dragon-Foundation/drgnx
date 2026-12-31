@@ -69,6 +69,8 @@ struct Slot {
     /// One question of the file at a time: its holder takes [`Slot::file`] out, waits for the process, and puts it back.
     turn: saman::Serial,
     file: Mutex<File>,
+    /// The language of its last open: known also while the file is out at work.
+    language: Mutex<String>,
     /// The number of its last question.
     used: AtomicU64,
     /// It has a process.
@@ -131,6 +133,7 @@ impl Holder {
             .entry((conn, p.file))
             .or_default()
             .clone();
+        saman::lock(&slot.language).clone_from(&p.language);
         let _turn = slot.turn.enter(b);
         let mut file = std::mem::take(&mut *saman::lock(&slot.file));
         if file.language != p.language || file.hash != p.hash {
@@ -269,6 +272,25 @@ impl Holder {
     pub(crate) fn close(&self, conn: u64, file: u64) {
         let slot = saman::lock(&self.slots).remove(&(conn, file));
         drop(slot);
+    }
+
+    /// The extension of LANGUAGE goes: the processes of its files have ended when this returns, also one that is at work
+    /// now (its question is waited for).
+    pub(crate) fn forget(&self, b: &saman::Blocking, language: &str) {
+        let of: Vec<Arc<Slot>> = {
+            let mut slots = saman::lock(&self.slots);
+            let keys: Vec<(u64, u64)> = slots
+                .iter()
+                .filter(|(_, s)| *saman::lock(&s.language) == language)
+                .map(|(k, _)| *k)
+                .collect();
+            keys.iter().filter_map(|k| slots.remove(k)).collect()
+        };
+        for slot in of {
+            let _turn = slot.turn.enter(b);
+            let worker = saman::lock(&slot.file).worker.take();
+            drop(worker);
+        }
     }
 
     /// The connection CONN ended: its files, to be dropped where a process may be waited for.

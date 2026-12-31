@@ -3,6 +3,7 @@
 //! once, not once per file (docs/develop/testing.md, "One test program per crate"; `test_targets.rs` keeps the rule
 //! for every package).
 
+mod agent_doors;
 mod build_profile;
 mod command_name;
 mod conformance_script;
