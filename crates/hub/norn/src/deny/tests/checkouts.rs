@@ -135,6 +135,7 @@ fn an_entry_holds_when_the_git_of_a_worktree_is_gone_or_replaced() {
         for entry in [
             json!([{"kind": "file", "path": "~/p/secret.txt"}]),
             json!([{"kind": "folder", "path": "~/p"}]),
+            json!([{"kind": "glob", "path": "~/p/*.txt"}]),
         ] {
             for change in ["deleted", "a repository of its own", "another repository"] {
                 let h = Home::new(b);
@@ -156,6 +157,8 @@ fn an_entry_holds_when_the_git_of_a_worktree_is_gone_or_replaced() {
                 let at = h.path("$HOME/w/one/secret.txt");
                 assert!(list.refusal(b, &at).is_some(), "{entry}: {change}");
                 assert!(list.reaches(b, &h.path("$HOME/w/one")), "{entry}: {change}");
+                // a folder above the worktree: its names are asked one by one
+                assert!(list.reaches(b, &h.path("$HOME/w")), "{entry}: {change}");
             }
         }
     })

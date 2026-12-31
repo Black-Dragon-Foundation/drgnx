@@ -355,6 +355,10 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
 /// (no search of the project gives their text or names: git leaves a nested repository out, so this part can pass on the
 /// code before the cover), and inside a folder that is no repository. No agent can be bound there; its names are asked
 /// with `search/files`, the hub's search by file name.
+///
+/// Two more are worktrees inside the project that lost their `.git` after their first index (`x` got a repository of its
+/// own, `y` none): read, searched and changed by the project's own paths. The links `way`, `way2` and `way3` pass on the
+/// code before the cover too: they do not prove it.
 #[test]
 fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
     const FILES: [&str; 3] = ["secret.txt", "den/x.txt", "conf/a.ini"];
@@ -436,6 +440,41 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             git(b, &at, &["init", "-q"]);
             eitri::fs::symlink(b, at.join(file), proj.join(way)).unwrap();
         }
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        // the same inside the project, with rows of their own in the index before their `.git` goes: a repository of its
+        // own in its place, and no `.git` at all
+        let mut asked = 10_000;
+        for (name, reinit) in [("x", true), ("y", false)] {
+            let at = proj.join(".claude/worktrees").join(name);
+            let to = at.display().to_string();
+            git(b, &proj, &["worktree", "add", "-q", "-b", name, &to]);
+            let fresh = format!("fresh_{name}");
+            let file = format!("{fresh}.rs");
+            eitri::fs::write(b, at.join(&file), format!("pub fn {fresh}() {{}}\n")).unwrap();
+            skuld::wait_until("the index of the worktree", 120, || {
+                asked += 1;
+                let args = json!({"query": fresh, "mode": "text", "worktree": to});
+                let call = json!({"op": "search", "args": args});
+                bridge.send(
+                    json!({"jsonrpc": "2.0", "id": asked, "method": "tools/call",
+                    "params": {"name": "code", "arguments": call}}),
+                );
+                let answer = bridge.answer(b, asked, FAILED_AFTER).unwrap();
+                answer["result"].to_string().contains(&file).then_some(())
+            });
+            eitri::fs::remove_file(b, at.join(".git")).unwrap();
+            if reinit {
+                git(b, &at, &["init", "-q"]);
+            }
+        }
+        // a worktree that was moved by hand into a folder with no repository: its own `.git` alone says what it is
+        let apart = root.dir.path().join("h/apart");
+        let was = root.dir.path().join("h/was");
+        let to = was.display().to_string();
+        git(b, &other, &["worktree", "add", "-q", "-b", "moved", &to]);
+        eitri::fs::create_dir_all(b, &apart).unwrap();
+        eitri::fs::rename(b, &was, apart.join("moved")).unwrap();
         let mut doors = BTreeSet::new();
         let mut id = 100;
         let mut ask = |bridge: &mut Bridge, tool: &str, op: &str, args: Value| {
@@ -459,13 +498,20 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             ("search", json!({"query": QUERY, "mode": "name"})),
             ("files", json!({"query": QUERY})),
         ];
-        let mut bridge = Bridge::start_in(b, &root, &proj);
-        bridge.handshake(b);
         for (op, args) in looks {
             ask(&mut bridge, "code", op, args);
         }
         for way in ["way", "way2", "way3"] {
             ask(&mut bridge, "code", "read", json!({"path": way}));
+        }
+        for tree in [".claude/worktrees/x", ".claude/worktrees/y"] {
+            let path = format!("{tree}/secret.txt");
+            ask(&mut bridge, "code", "read", json!({"path": path}));
+            let search =
+                json!({"query": QUERY, "mode": "text", "include_ignored": true, "path": tree});
+            ask(&mut bridge, "code", "search", search);
+            let edit = json!({"path": path, "old": "tail", "new": "t"});
+            ask(&mut bridge, "change", "edit", edit);
         }
         for tree in [&below, &away] {
             let tree = tree.display().to_string();
@@ -493,6 +539,12 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
                     "search/files {query} in a folder with no repository"
                 ));
             }
+        }
+        let params = json!({"root": apart, "query": QUERY});
+        let found = ask_hub(&mut c, 4, "search/files", params);
+        assert!(found["error"].is_null(), "{found}");
+        if found["result"].to_string().contains(MARK) {
+            doors.insert("search/files in a folder with a worktree that was moved".to_owned());
         }
         hub.end(b);
         assert!(
