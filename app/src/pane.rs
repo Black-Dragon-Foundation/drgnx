@@ -1514,6 +1514,14 @@ impl App {
         })
     }
 
+    /// Each tab that shows a file, with its path and its view.
+    pub(crate) fn tab_views(&self) -> impl Iterator<Item = (PathBuf, Obj<ViewModel>)> {
+        self.panes.tabs.keys().filter_map(|id| {
+            let tab = TabId(*id);
+            Some((self.path_of_tab(tab)?, self.view_of_tab(tab)?))
+        })
+    }
+
     /// The view of tab TAB, once its file is ready.
     pub(crate) fn view_of_tab(&self, tab: TabId) -> Option<Obj<ViewModel>> {
         self.panes.tabs.get(&tab.0)?.view.get()
