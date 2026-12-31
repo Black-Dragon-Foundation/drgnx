@@ -933,7 +933,7 @@ fn a_language_added_by_address_has_its_definitions_found_until_it_is_removed() {
         );
         let shelf = holl::shelf::Shelf::new(&[testkey::key()], None, Box::new(|_| {}));
         shelf.open(b, env.clone());
-        let folder = runstav::types::AbsPath::new(&s(&copy)).unwrap();
+        let folder = runstav::types::AbsPath::new(s(&copy)).unwrap();
         let address = "https://example.org/made".to_owned();
         let card = shelf
             .inspect(
