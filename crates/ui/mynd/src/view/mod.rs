@@ -54,7 +54,7 @@ pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
 pub use found::{FindAt, FindScan, Found, PLACES_MOST};
 pub use ghost::Ghost;
-pub use lines::{Indent, LineOp, indent_of};
+pub use lines::{Indent, LineOp, indent_of, tab_unit};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
 pub use marks::{Dot as MarkDot, Marks, Stop as MarkStop};
 pub(crate) use motion::class;

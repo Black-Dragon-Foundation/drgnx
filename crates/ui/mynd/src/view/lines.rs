@@ -72,6 +72,12 @@ impl Unit {
     }
 }
 
+/// The indent that Tab puts in D and the width of its tab: what its lines use, else spaces to the tab width.
+pub fn tab_unit(d: &Document) -> (Indent, usize) {
+    let unit = Unit::of(d);
+    (unit.indent, unit.tab)
+}
+
 /// How the lines of BUF are indented: with tabs when more lines start with one than with spaces, else with the step that
 /// most lines are in or out from the line before (2 to 8 spaces), so that a few aligned lines do not count. A text whose
 /// lines are all as deep has the smallest depth. None when no line of the first [`LOOK`] is indented.

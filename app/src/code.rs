@@ -139,6 +139,8 @@ enum Act {
     Go(Place),
     Apply(Vec<TextEdit>),
     Rename(Vec<TextEdit>, Vec<FileVersion>),
+    /// A fix that is not to be applied, and why.
+    Refused(String),
     None,
 }
 
@@ -321,7 +323,7 @@ impl App {
             Want::References => {
                 json!({"line": spot.line, "column": spot.column, "declaration": true})
             }
-            Want::Format => json!({"tab_size": 4, "spaces": true}),
+            Want::Format => self.format_params(tab),
             Want::Fix => json!({
                 "line": spot.line, "column": spot.column,
                 "end_line": spot.line, "end_column": spot.column,
@@ -345,6 +347,20 @@ impl App {
         };
         self.code.asking = Some(question);
         Ok(self.all_dirty())
+    }
+
+    /// What a server is asked to format the text of TAB with: the indent that Tab puts in there, so that a format keeps
+    /// the file's own.
+    fn format_params(&mut self, tab: TabId) -> serde_json::Value {
+        let unit = self.doc_of_tab(tab).and_then(|doc| {
+            let docs = self.docs.documents();
+            docs.text_doc(doc, mynd::tab_unit).ok()
+        });
+        let width = self.fixed.tab_size as usize;
+        match unit.unwrap_or((mynd::Indent::Spaces(width), width)) {
+            (mynd::Indent::Tabs, width) => json!({"tab_size": width, "spaces": false}),
+            (mynd::Indent::Spaces(n), _) => json!({"tab_size": n, "spaces": true}),
+        }
     }
 
     fn ask_server(
@@ -496,7 +512,7 @@ impl App {
                     words: short(&a.title),
                     key: String::new(),
                     act: match a.refused {
-                        Some(_) => Act::None,
+                        Some(why) => Act::Refused(why),
                         None => Act::Apply(a.edits),
                     },
                 };
@@ -582,7 +598,13 @@ impl App {
     }
 
     fn pick_open(&mut self, b: &saman::Blocking, q: &Question, lines: Vec<Line>) {
-        let mark = lines.iter().position(|l| !matches!(l.act, Act::None));
+        // the first row that does something, else the first that says why it does not
+        let does = |l: &Line| !matches!(l.act, Act::None | Act::Refused(_));
+        let says = |l: &Line| matches!(l.act, Act::Refused(_));
+        let mark = lines
+            .iter()
+            .position(does)
+            .or_else(|| lines.iter().position(says));
         self.code.pick = Some(Pick {
             os: q.os,
             view: q.view,
@@ -671,6 +693,7 @@ impl App {
                         self.code_apply(b, os, p.view, p.version, &path, &edits);
                     }
                     Some(Act::Rename(edits, versions)) => self.rename_start(os, &edits, &versions),
+                    Some(Act::Refused(why)) => self.code_say(os, why),
                     Some(Act::None) | None => {}
                 }
                 Some(self.all_dirty())
