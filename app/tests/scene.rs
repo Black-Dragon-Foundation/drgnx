@@ -124,6 +124,7 @@ fn renders_at_s1_and_s2(n: usize) {
                     .iter()
                     .any(|s| name.contains(&format!("-{s}-narrow")))
                     || name.starts_with("settings-page-narrow")
+                    || name.starts_with("extensions-narrow")
                     || name.starts_with("work-tree-narrow");
                 // the question about a forgotten text has a small window in its picture
                 let (wide, high) = if narrow {

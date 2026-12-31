@@ -244,6 +244,8 @@ impl mynd::Present for Item {
             .width(Lp(NUMBER));
         })
         .gap(Lp(size::S2))
+        // the state's column takes the room that is left: without this it has none
+        .width(Size::Fill(1.0))
         .centre();
     }
 }

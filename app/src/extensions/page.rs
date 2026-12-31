@@ -58,7 +58,9 @@ tafl::model! {
 
 fn mark(ui: &mut Ui, side: f32, words: impl Fn(&tafl::Rd) -> String + 'static) {
     ui.row(move |ui| {
+        ui.spacer();
         ui.text(words).style(Style::Strong).colour(T::Muted);
+        ui.spacer();
     })
     .width(Lp(side))
     .height(Lp(side))
@@ -128,7 +130,8 @@ fn language(ui: &mut Ui, row: Obj<Row>, picked: bool) {
                 .style(Style::Small)
                 .colour(T::Subtle);
             })
-            .gap(Lp(size::S1));
+            .gap(Lp(size::S1))
+            .centre();
             ui.text(move |r| row.get(r).about).style(Style::Small).cut();
         })
         .width(Size::Fill(1.0));
@@ -294,7 +297,8 @@ fn list_side(ui: &mut Ui, core: Core, beside: bool) {
                 "Get the list again",
                 "extensions.refresh",
             );
-        });
+        })
+        .centre();
     })
     .gap(Lp(size::S1))
     .pad(Pad::xy(size::S2, size::S1))
@@ -375,7 +379,8 @@ fn page_side(ui: &mut Ui, core: Core, back: bool) {
                     ui.text(move |r| h.get(r).name).style(Style::Strong);
                     ui.text(move |r| h.get(r).version).style(Style::Small);
                 })
-                .gap(Lp(size::S2));
+                .gap(Lp(size::S2))
+                .centre();
                 ui.text(move |r| h.get(r).about);
                 ui.text(move |r| h.get(r).meta).style(Style::Small);
                 ui.text(move |r| h.get(r).address)
