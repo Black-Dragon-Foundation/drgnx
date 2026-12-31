@@ -611,7 +611,7 @@ impl App {
 
     /// The size and the shape of window OS, as a later run makes it. While the desktop resizes it, and before the desktop
     /// said its size, it is what is remembered.
-    fn frame_now(&self, no: WindowNo, win: &Win) -> Frame {
+    fn frame_now(&self, os: u64, no: WindowNo, win: &Win) -> Frame {
         if !win.configured || win.states & NHSHELL_STATE_RESIZING != 0 {
             let known = |w: &Whole| w.window(no).map(|w| w.frame.clone());
             if let Some(frame) = self.restore.writer.read(known) {
@@ -626,7 +626,9 @@ impl App {
             },
             shape: shape_of(win.states),
             display: None,
-            zoom: None,
+            // only a zoom that is not the normal one is kept
+            zoom: (self.displays.scale(os).map(|s| s.window))
+                .filter(|z| (z - 1.0).abs() > f32::EPSILON),
         }
     }
 
@@ -662,7 +664,7 @@ impl App {
         let win = self.windows.get(&os)?;
         Some(Window {
             no,
-            frame: self.frame_now(no, win),
+            frame: self.frame_now(os, no, win),
             inside,
         })
     }

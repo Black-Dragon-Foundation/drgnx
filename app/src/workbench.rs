@@ -283,6 +283,10 @@ impl App {
         let again = self.take_next_window(id);
         let last = self.last_id_kept();
         self.bind_agents(id);
+        if let Some(zoom) = again.as_ref().and_then(|a| a.frame.zoom) {
+            // the window has no picture yet: nothing has to be drawn again for it
+            self.displays.set_window_zoom(id, zoom);
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let snap = self.workbench.snapshot(&mut self.engine);
         let (win, changes) = smidja::transact(&snap, |d| {

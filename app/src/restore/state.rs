@@ -394,6 +394,22 @@ mod tests {
     }
 
     #[test]
+    fn the_other_windows_of_the_project_come_back_with_it() {
+        let mut was = whole(vec![
+            window(1, Some("/a"), &[2]),
+            window(3, Some("/a"), &[4]),
+            window(5, Some("/b"), &[6]),
+        ]);
+        was.front = Some(WindowNo(1));
+        let begun = begin(&was, &How::AsLeft, 0);
+        assert_eq!(begun.window.no, WindowNo(1));
+        assert_eq!(
+            begun.more.iter().map(|w| w.no).collect::<Vec<_>>(),
+            [WindowNo(3)]
+        );
+    }
+
+    #[test]
     fn a_folder_of_another_project_comes_back_as_it_was() {
         let was = whole(vec![window(1, Some("/a"), &[2])]);
         let (w, b) = start(&was, &How::Folder("/b".into()));

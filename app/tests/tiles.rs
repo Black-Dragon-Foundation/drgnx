@@ -38,6 +38,20 @@ fn a_split_is_of_its_own_window() {
     .unwrap();
 }
 
+/// Proves: "New window for this project" makes one more window, with one tile of its own.
+#[test]
+fn a_new_window_for_the_project_is_made() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        press(&mut app, b, A, "window.new-for-project", None);
+        assert_eq!(app.window_ids().len(), 3);
+        assert_eq!(app.group_ids(100).len(), 1);
+    })
+    .unwrap();
+}
+
 /// Proves: in resize mode an arrow moves a border, and Escape ends the mode.
 #[test]
 fn an_arrow_in_resize_mode_moves_the_border() {

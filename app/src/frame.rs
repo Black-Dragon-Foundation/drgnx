@@ -1148,6 +1148,7 @@ impl App {
             return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
+        self.mark_places(false);
         Ok(self.scaled(&changes))
     }
 
