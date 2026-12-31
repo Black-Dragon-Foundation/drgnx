@@ -169,6 +169,25 @@ fn the_files_that_are_not_saved_come_back_to_the_window_of_their_project() {
     .unwrap();
 }
 
+#[test]
+fn the_extensions_page_says_what_the_project_of_its_window_turns_off() {
+    two_projects(|b, _, app, alpha, beta| {
+        app.extensions_page_for_test(1).unwrap();
+        app.extensions_page_for_test(2).unwrap();
+        for os in [1, 2] {
+            common::draw(app, b, os);
+        }
+        // no turn from here on: a hub that is not there answers that it has no such setting
+        app.off_came_for_test(alpha, &["rust"]);
+        app.off_came_for_test(beta, &[]);
+        let (on, off) = ("Turn on in this project", "Turn off in this project");
+        let one = text(app, b, 1);
+        assert!(one.contains(on) && !one.contains(off), "{one}");
+        let two = text(app, b, 2);
+        assert!(two.contains(off) && !two.contains(on), "{two}");
+    });
+}
+
 fn problem(file: &Path, severity: &str) -> Problem {
     Problem {
         place: Span {

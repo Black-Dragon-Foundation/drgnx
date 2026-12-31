@@ -141,6 +141,21 @@ impl App {
         self.all_dirty();
     }
 
+    /// Window OS shows the page of an extension over a made list, for a test.
+    #[doc(hidden)]
+    pub fn extensions_page_for_test(&mut self, os: u64) -> villa::Result<()> {
+        self.hold_extensions(os, "page")
+    }
+
+    /// The hub says that the project at ROOT turns OFF off, for a test.
+    #[doc(hidden)]
+    pub fn off_came_for_test(&mut self, root: &Path, off: &[&str]) {
+        let off = off.iter().map(|id| (*id).to_owned()).collect();
+        let told = crate::extensions::ExtMsg::Off(root.to_path_buf(), Some(off));
+        self.extensions_told(&told);
+        self.all_dirty();
+    }
+
     /// Window OS opens the project of PATH and the other windows keep theirs, for a test that has no hub to look for
     /// the folder.
     #[doc(hidden)]
