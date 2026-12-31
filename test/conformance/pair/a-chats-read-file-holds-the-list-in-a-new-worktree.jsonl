@@ -1,0 +1,18 @@
+{"scenario": "pair/a-chats-read-file-holds-the-list-in-a-new-worktree", "requires": ["v1", "test-hooks"], "doc": "An entry of the user's deny list for a file of a project also holds for the same path in a worktree that is made after the entry and after the chat started: a project chat's read_file gives no text of it."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/project && cd $ROOT/project && git init -q && echo mine-7731 > mine.txt && echo public-7731 > notes.txt && git add mine.txt notes.txt && git -c user.name=t -c user.email=t@t commit -q -m first"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/project/mine.txt"}]}, "mode": "0600"}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.matrix = { preset = \"autonomous\" }\nagents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid"}}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "git -C $ROOT/project worktree add -q -b made-later .claude/worktrees/w && test -f $ROOT/project/.claude/worktrees/w/mine.txt"], "expect_code": 0}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/.claude/worktrees/w/notes.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q public-7731 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/send", "params": {"id": "$sid", "text": "call:read_file args={\"path\": \"$ROOT/project/.claude/worktrees/w/mine.txt\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": true}}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'worktrees/w/mine.txt: .*, hidden from agents' $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 30000}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "! grep -q mine-7731 $STATE/hub/transcripts/$sid.jsonl"], "expect_code": 0, "retry_ms": 0}

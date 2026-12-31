@@ -441,6 +441,101 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
     .unwrap();
 }
 
+/// The files of the measurement that no entry of its list is near.
+const MANY: usize = 3000;
+
+/// What the deny list costs: the first index pass, a count of a word that stands in each file, and a list of names, in a
+/// project with a file, a folder and a glob entry. It asserts nothing about the times; it writes them.
+#[test]
+#[ignore = "timing: what the deny list costs an index pass and a search over many paths, report only"]
+fn measure_deny_over_many_paths() {
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = root.dir.path().join("h/p");
+        for folder in ["den", "conf"] {
+            eitri::fs::create_dir_all(b, proj.join(folder)).unwrap();
+        }
+        for n in 0..MANY.div_ceil(100) {
+            eitri::fs::create_dir_all(b, proj.join(format!("src/d{n}"))).unwrap();
+        }
+        for n in 0..MANY {
+            let file = proj.join(format!("src/d{}/word_{n}.rs", n / 100));
+            eitri::fs::write(b, file, format!("pub fn word_{n}() {{}}\n")).unwrap();
+        }
+        for name in ["secret.rs", "den/x.rs", "conf/a.ini"] {
+            eitri::fs::write(b, proj.join(name), "pub fn hidden() {}\n").unwrap();
+        }
+        git(b, &proj, &["init", "-q"]);
+        git(b, &proj, &["config", "user.name", "t"]);
+        git(b, &proj, &["config", "user.email", "t@example.invalid"]);
+        git(b, &proj, &["add", "-A"]);
+        git(b, &proj, &["commit", "-q", "-m", "one"]);
+        let list = root.dir.path().join("h/c/personal-notes-deny.json");
+        eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
+        let entries = json!([
+            {"kind": "file", "path": proj.join("secret.rs")},
+            {"kind": "folder", "path": proj.join("den")},
+            {"kind": "glob", "path": proj.join("conf/*.ini")},
+        ]);
+        let text = json!({"version": 1, "entries": entries}).to_string();
+        eitri::fs::write(b, list, text).unwrap();
+        let mut hub = Hub::start(b, &root, 1);
+        let socket = root.socket(b);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        let bound = ask_hub(
+            &mut c,
+            1,
+            "outside/bind",
+            json!({"kind": "test", "root": proj, "role": "worker"}),
+        );
+        assert!(bound["error"].is_null(), "{bound}");
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let mut id = 100;
+        let mut ask = |op: &str, args: Value| {
+            id += 1;
+            let call = json!({"op": op, "args": args});
+            bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": "code", "arguments": call}}));
+            let answer = bridge
+                .answer(b, id, FAILED_AFTER)
+                .unwrap_or_else(|e| panic!("code {call}: {e}"));
+            format!("{} {}", answer["result"], answer["error"])
+        };
+        let count = json!({"query": "fn", "mode": "text", "answer": "count"});
+        let all = format!("{MANY} lines in {MANY} files");
+        let from = stund::Instant::now();
+        let started = ask_hub(&mut c, 2, "search/index", json!({"root": proj}));
+        assert_eq!(started["result"]["started"], true, "{started}");
+        wait_with_hub(&hub, b, "the first pass has each file", 600, |last| {
+            *last = ask("search", count.clone());
+            last.contains(&all).then_some(())
+        });
+        annall::out_line(&format!("deny: first pass {:?}", from.elapsed()));
+        for (what, op, args) in [
+            ("count of a word", "search", count.clone()),
+            ("names", "files", json!({"query": "word"})),
+        ] {
+            let mut times: Vec<_> = (0..20)
+                .map(|_| {
+                    let from = stund::Instant::now();
+                    ask(op, args.clone());
+                    from.elapsed()
+                })
+                .collect();
+            times.sort();
+            annall::out_line(&format!(
+                "deny: {what}: median {:?}, most {:?}",
+                times[10], times[19]
+            ));
+        }
+        hub.end(b);
+    })
+    .unwrap();
+}
+
 fn ask_hub(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
     c.send(json!({"id": id, "method": method, "params": params}));
     c.answer(id).0
