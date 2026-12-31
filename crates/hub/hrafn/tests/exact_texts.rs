@@ -4,7 +4,7 @@
 //! test-pattern: pure (D): texts in, hits out; nothing waits.
 
 use hrafn::aside::{Asides, Body};
-use hrafn::exact::{ExactQuery, scan_texts};
+use hrafn::exact::{ExactQuery, LINE_WINDOW, scan_texts};
 use hrafn::files::Caller;
 use std::sync::Arc;
 
@@ -87,6 +87,37 @@ fn a_structural_pattern_is_found_in_the_overlay_text() {
         assert_eq!(hits[0].captures, [Some("only_here(1)".to_owned())]);
     })
     .unwrap();
+}
+
+/// A hit of a long line keeps a window of it around the match, cut between characters; a short line is whole.
+#[test]
+fn a_long_line_gives_a_window_around_each_match() {
+    let long = format!(
+        "needle {} needle {}needle",
+        "é".repeat(16_000),
+        "€".repeat(11_000)
+    );
+    let text = format!("{long}\nshort needle\n");
+    let held = texts(&[("a.txt", Some(text.as_str()))]);
+    let hits = scan_texts(&query("needle"), &held).unwrap();
+    assert_eq!(hits.len(), 4);
+    for h in &hits {
+        assert!(h.text.len() <= LINE_WINDOW, "{}", h.text.len());
+        assert!(
+            h.text[h.col as usize..].starts_with("needle"),
+            "{:?}",
+            h.text
+        );
+        assert!(
+            !h.text.contains('\u{fffd}'),
+            "cut inside a character: {:?}",
+            h.text
+        );
+        assert_eq!(&text[h.range.clone()], "needle");
+    }
+    let cut: Vec<bool> = hits.iter().map(|h| h.cut).collect();
+    assert_eq!(cut, [true, true, true, false]);
+    assert_eq!(hits[3].text, "short needle");
 }
 
 /// The limit of the query cuts the hits of the overlay as it cuts a scan's.

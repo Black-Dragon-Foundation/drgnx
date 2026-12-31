@@ -12,6 +12,8 @@
 //!   `grep-searcher`: line by line, or across lines when the pattern asks; CRLF lines, a UTF-8 BOM and bytes that are
 //!   not UTF-8 are searched as they are. A NUL in the first 8 KiB makes the file binary: it is skipped, and said.
 //! - **Complete** is true only when every visible file was searched to its end and no limit cut the hits.
+//! - **Size.** A hit keeps at most [`LINE_WINDOW`] bytes of its line, around the match, and all hits of one answer at
+//!   most [`TEXTS_MOST`] bytes of texts and captures: a file of one long line costs no more than any other.
 //!
 //! The edit set (§3a.6) is built here too: each hit as `(path, blob, range, captures, new text)`, and [`check`] lists
 //! the hits a newer snapshot no longer holds. The writer that applies it lands with B2a.
@@ -87,6 +89,12 @@ impl Default for ExactQuery {
     }
 }
 
+/// At most this many bytes of a hit's line are kept: a longer line is cut around the match.
+pub const LINE_WINDOW: usize = 400;
+
+/// At most this many bytes of texts and captures in all the hits of one answer.
+pub const TEXTS_MOST: usize = 8 << 20;
+
 /// One match.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExactHit {
@@ -97,12 +105,40 @@ pub struct ExactHit {
     pub line: u32,
     /// The match's bytes in the file.
     pub range: Range<usize>,
-    /// The match's first line's text (lossy where it is not UTF-8), without its line end.
+    /// The match's first line's text (lossy where it is not UTF-8), without its line end; of a line longer than
+    /// [`LINE_WINDOW`], that much of it around the match.
     pub text: String,
     /// The byte of `text` where the match starts.
     pub col: u32,
-    /// The regular expression's groups, by number (0 is the whole match); `None` for a group that took no part.
+    /// `text` is not the whole line.
+    pub cut: bool,
+    /// The regular expression's groups, by number (0 is the whole match); `None` for a group that took no part. They
+    /// are never cut: a replace is built from them.
     pub captures: Vec<Option<String>>,
+}
+
+impl ExactHit {
+    /// The bytes of this hit that count against [`TEXTS_MOST`].
+    pub fn weight(&self) -> usize {
+        let captures: usize = self.captures.iter().flatten().map(String::len).sum();
+        self.text.len() + captures
+    }
+}
+
+/// HITS cut to at most LIMIT of them and to [`TEXTS_MOST`] bytes, in their order. Whether any went.
+pub fn cut_to(hits: &mut Vec<ExactHit>, limit: usize) -> bool {
+    let mut bytes = 0;
+    let keep = hits
+        .iter()
+        .take(limit)
+        .take_while(|h| {
+            bytes += h.weight();
+            bytes <= TEXTS_MOST
+        })
+        .count();
+    let cut = keep < hits.len();
+    hits.truncate(keep);
+    cut
 }
 
 /// Why a visible file was not searched.
@@ -264,6 +300,7 @@ pub fn scan_with(
                 blob,
                 room,
                 hits: Vec::new(),
+                bytes: 0,
             };
             searcher
                 .search_slice(&m, bytes, &mut sink)
@@ -313,11 +350,15 @@ pub fn scan_texts(q: &ExactQuery, asides: &Asides) -> Result<Vec<ExactHit>, Exac
             blob: &blob,
             room,
             hits: Vec::new(),
+            bytes: out.iter().map(ExactHit::weight).sum(),
         };
         searcher
             .search_slice(&m, bytes, &mut sink)
             .map_err(ExactError::Io)?;
         out.extend(sink.hits);
+        if out.iter().map(ExactHit::weight).sum::<usize>() > TEXTS_MOST {
+            break;
+        }
     }
     Ok(out)
 }
@@ -350,17 +391,47 @@ pub fn scan_pattern_texts(
             continue;
         };
         let room = q.limit - out.len();
-        out.extend(found.into_iter().take(room).map(|m| ExactHit {
-            path: path.clone(),
-            blob: blob.clone(),
+        let held = out.iter().map(ExactHit::weight).sum();
+        out.extend(structural_hits(path, &blob, bytes, &found, room, held));
+        if out.iter().map(ExactHit::weight).sum::<usize>() > TEXTS_MOST {
+            break;
+        }
+    }
+    out
+}
+
+/// The hits of FOUND in BYTES, at most ROOM of them, stopped by the first one that takes the texts, with the HELD bytes
+/// of the hits before them, past [`TEXTS_MOST`].
+fn structural_hits(
+    path: &str,
+    blob: &str,
+    bytes: &[u8],
+    found: &[crate::structural::Match],
+    room: usize,
+    mut held: usize,
+) -> Vec<ExactHit> {
+    let mut out = Vec::new();
+    let mut last = None;
+    for m in found.iter().take(room) {
+        if held > TEXTS_MOST {
+            break;
+        }
+        let (start, line) = line_of(&mut last, bytes, m.start);
+        let (text, col, cut) = window(line, m.start - start);
+        let hit = ExactHit {
+            path: path.to_string(),
+            blob: blob.to_string(),
             line: m.line,
-            text: first_line(bytes, m.start),
-            col: column(bytes, m.start),
+            text,
+            col,
+            cut,
             captures: vec![Some(
                 String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
             )],
             range: m.start..m.end,
-        }));
+        };
+        held += hit.weight();
+        out.push(hit);
     }
     out
 }
@@ -383,47 +454,54 @@ pub fn scan_pattern(
             Err(crate::structural::Skip::Slow) => return Ok(Err(Skip::Slow)),
             Err(_) => return Ok(Err(Skip::NotParsed)),
         };
-        Ok(Ok(found
-            .into_iter()
-            .take(room)
-            .map(|m| ExactHit {
-                path: path.to_string(),
-                blob: blob.to_string(),
-                line: m.line,
-                text: first_line(bytes, m.start),
-                col: column(bytes, m.start),
-                captures: vec![Some(
-                    String::from_utf8_lossy(&bytes[m.start..m.end]).into_owned(),
-                )],
-                range: m.start..m.end,
-            })
-            .collect()))
+        Ok(Ok(structural_hits(path, blob, bytes, &found, room, 0)))
     });
     pattern.rest();
     answer
 }
 
-/// The byte of its line at which byte AT of BYTES stands.
-fn column(bytes: &[u8], at: usize) -> u32 {
-    let start = bytes[..at]
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |i| i + 1);
-    (at - start) as u32
+/// The line of BYTES holding byte AT: where it starts, and its bytes without the line end. LAST is the line found
+/// before (its start and its `\n`): a long line with many places is looked for once.
+fn line_of<'a>(last: &mut Option<(usize, usize)>, bytes: &'a [u8], at: usize) -> (usize, &'a [u8]) {
+    let (start, end) = match *last {
+        Some((s, e)) if s <= at && at <= e => (s, e),
+        _ => {
+            let start = bytes[..at]
+                .iter()
+                .rposition(|b| *b == b'\n')
+                .map_or(0, |i| i + 1);
+            let end = bytes[at..]
+                .iter()
+                .position(|b| *b == b'\n')
+                .map_or(bytes.len(), |i| at + i);
+            *last = Some((start, end));
+            (start, end)
+        }
+    };
+    let line = &bytes[start..end];
+    (start, line.strip_suffix(b"\r").unwrap_or(line))
 }
 
-/// The text of the line of BYTES holding byte AT, without its line end (lossy where it is not UTF-8).
-fn first_line(bytes: &[u8], at: usize) -> String {
-    let start = bytes[..at]
-        .iter()
-        .rposition(|b| *b == b'\n')
-        .map_or(0, |i| i + 1);
-    let end = bytes[at..]
-        .iter()
-        .position(|b| *b == b'\n')
-        .map_or(bytes.len(), |i| at + i);
-    let line = &bytes[start..end];
-    String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned()
+/// The text of LINE (lossy where it is not UTF-8) around its byte AT, the byte of that text where AT stands, and whether
+/// the text is not the whole line: at most [`LINE_WINDOW`] bytes, cut between characters, a quarter of them before AT.
+fn window(line: &[u8], at: usize) -> (String, u32, bool) {
+    if line.len() <= LINE_WINDOW {
+        return (String::from_utf8_lossy(line).into_owned(), at as u32, false);
+    }
+    let at = at.min(line.len());
+    let inside = |i: usize| line.get(i).is_some_and(|b| b & 0xc0 == 0x80);
+    let mut start = at
+        .saturating_sub(LINE_WINDOW / 4)
+        .min(line.len() - LINE_WINDOW);
+    while start < at && inside(start) {
+        start += 1;
+    }
+    let mut end = (start + LINE_WINDOW).min(line.len());
+    while end > start && inside(end) {
+        end -= 1;
+    }
+    let text = String::from_utf8_lossy(&line[start..end]).into_owned();
+    (text, (at - start) as u32, true)
 }
 
 /// What a search of one file gave: its hits, or why it could not be searched.
@@ -500,13 +578,15 @@ fn over(
         items.sort_by(|a, b| a.path.cmp(b.path));
     }
     let room = q.limit + 1;
-    let (next, stop, found) = (
+    let (next, stop, found, held) = (
         AtomicUsize::new(0),
         AtomicBool::new(false),
         AtomicUsize::new(0),
+        AtomicUsize::new(0),
     );
     // each worker takes runs of RUN consecutive files from one cursor, and finishes the run it took: the runs taken are a
-    // prefix of the files, so once more than the limit of hits is found the first `limit` of them are the answer's
+    // prefix of the files, so once more than the limit of hits is found (or of their bytes) the first of them are the
+    // answer's. A run that is past a limit by itself leaves its later files: none of their hits could be in the answer
     let work = |b: &saman::Blocking| -> Vec<(usize, Filed)> {
         let mut mine = Vec::new();
         loop {
@@ -514,14 +594,23 @@ fn over(
             if from >= items.len() || stop.load(Ordering::SeqCst) {
                 break;
             }
+            let (mut own, mut own_bytes) = (0, 0);
             for (i, item) in items.iter().enumerate().skip(from).take(RUN) {
                 let f = read_one(b, &root_fd, item, search, room);
-                if let Done::Searched(Ok(h)) = &f.done
-                    && found.fetch_add(h.len(), Ordering::SeqCst) + h.len() > q.limit
-                {
-                    stop.store(true, Ordering::SeqCst);
+                if let Done::Searched(Ok(h)) = &f.done {
+                    let bytes: usize = h.iter().map(ExactHit::weight).sum();
+                    own += h.len();
+                    own_bytes += bytes;
+                    if found.fetch_add(h.len(), Ordering::SeqCst) + h.len() > q.limit
+                        || held.fetch_add(bytes, Ordering::SeqCst) + bytes > TEXTS_MOST
+                    {
+                        stop.store(true, Ordering::SeqCst);
+                    }
                 }
                 mine.push((i, f));
+                if own > q.limit || own_bytes > TEXTS_MOST {
+                    break;
+                }
             }
         }
         mine
@@ -613,8 +702,7 @@ fn over(
         }
     }
     out.hits = by_file.into_values().flatten().collect();
-    if out.hits.len() > q.limit {
-        out.hits.truncate(q.limit);
+    if cut_to(&mut out.hits, q.limit) {
         out.complete = false;
     }
     out.moved.sort();
@@ -716,6 +804,8 @@ struct Hits<'a> {
     /// Hits this file may still add: the search of it stops there.
     room: usize,
     hits: Vec<ExactHit>,
+    /// The weights of the hits, with those of the files before: past [`TEXTS_MOST`] the search stops.
+    bytes: usize,
 }
 
 impl Sink for Hits<'_> {
@@ -733,54 +823,56 @@ impl Sink for Hits<'_> {
         let base = mat.absolute_byte_offset() as usize;
         let first = mat.line_number().unwrap_or(1);
         let mut caps = self.m.new_captures().map_err(std::io::Error::other)?;
-        let mut found: Vec<(Range<usize>, Vec<Option<String>>)> = Vec::new();
-        self.m
-            .captures_iter(hay, &mut caps, |c| {
-                let Some(whole) = c.get(0) else {
-                    return true;
-                };
-                // past the last line end of a block stands the next line, which is not in this block
-                if whole.start() == lines.len() && (lines.is_empty() || lines.ends_with(b"\n")) {
-                    return true;
-                }
-                let groups = (0..c.len())
-                    .map(|i| {
-                        c.get(i).map(|g| {
-                            String::from_utf8_lossy(&lines[g.start()..g.end()]).into_owned()
-                        })
-                    })
-                    .collect();
-                found.push((whole.start()..whole.end(), groups));
-                true
-            })
-            .map_err(std::io::Error::other)?;
-        for (r, captures) in found {
-            if self.hits.len() >= self.room {
-                return Ok(false);
+        // the matches come in rising order: the line and the line ends before it are counted on, not from the start
+        let mut last = None;
+        let (mut counted, mut before) = (0, 0u64);
+        let mut full = false;
+        let m = self.m;
+        m.captures_iter(hay, &mut caps, |c| {
+            let Some(whole) = c.get(0) else {
+                return true;
+            };
+            // past the last line end of a block stands the next line, which is not in this block
+            if whole.start() == lines.len() && (lines.is_empty() || lines.ends_with(b"\n")) {
+                return true;
             }
+            if self.hits.len() >= self.room || self.bytes > TEXTS_MOST {
+                full = true;
+                return false;
+            }
+            let r = whole.start()..whole.end();
             // the hit's first line: from the line start before the match to its end, without `\r\n`
-            let start = lines[..r.start]
-                .iter()
-                .rposition(|b| *b == b'\n')
-                .map_or(0, |i| i + 1);
-            let end = lines[r.start..]
-                .iter()
-                .position(|b| *b == b'\n')
-                .map_or(lines.len(), |i| r.start + i);
-            let line = &lines[start..end];
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            let before = lines[..r.start].iter().filter(|b| **b == b'\n').count() as u64;
-            self.hits.push(ExactHit {
+            let (start, line) = line_of(&mut last, lines, r.start);
+            if start > counted {
+                before += lines[counted..start]
+                    .iter()
+                    .filter(|b| **b == b'\n')
+                    .count() as u64;
+                counted = start;
+            }
+            let (text, col, cut) = window(line, r.start - start);
+            let captures = (0..c.len())
+                .map(|i| {
+                    c.get(i)
+                        .map(|g| String::from_utf8_lossy(&lines[g.start()..g.end()]).into_owned())
+                })
+                .collect();
+            let hit = ExactHit {
                 path: self.path.to_string(),
                 blob: self.blob.to_string(),
                 line: (first + before) as u32,
                 range: base + r.start..base + r.end,
-                text: String::from_utf8_lossy(line).into_owned(),
-                col: (r.start - start) as u32,
+                text,
+                col,
+                cut,
                 captures,
-            });
-        }
-        Ok(true)
+            };
+            self.bytes += hit.weight();
+            self.hits.push(hit);
+            true
+        })
+        .map_err(std::io::Error::other)?;
+        Ok(!full)
     }
 }
 

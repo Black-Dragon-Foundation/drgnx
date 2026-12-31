@@ -366,6 +366,7 @@ fn put_exact(
             end: h.range.end as u64,
             text: h.text,
             col: h.col,
+            cut: h.cut,
         })
         .collect();
     out.moved = ex.moved;
