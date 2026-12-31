@@ -1,4 +1,5 @@
-//! The scenes of Source Control (`scm-*`), Run and Debug at a stop (`rundebug-stop`) and a terminal in a tile
+//! The scenes of Source Control (`scm-*`), Run and Debug at a stop (`rundebug-stop`, `rundebug-exception`) and a
+//! terminal in a tile
 //! (`terminal-tile`): the hub's answers are made here and told to the views as the link would tell them.
 
 use std::path::{Path, PathBuf};
@@ -31,7 +32,7 @@ pub(super) fn draw(
     if name.starts_with("scm") {
         source_control(app, name)?;
     } else if name.starts_with("rundebug") {
-        run_and_debug(app)?;
+        run_and_debug(app, name)?;
     } else {
         terminal(b, app, theme)?;
     }
@@ -143,14 +144,14 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
     Ok(())
 }
 
-fn run_and_debug(app: &mut App) -> villa::Result<()> {
+fn run_and_debug(app: &mut App, name: &str) -> villa::Result<()> {
     left_only(app)?;
     app.open_debugger(Some(PathBuf::from(ROOT)));
     app.go_to_view(WINDOW, crate::debug::DOC, false)?;
     // the file that shows, so that the picture has the column of breakpoints and the stopped line
     let file = format!("{ROOT}/src/main.rs");
     let frame = |id: i64, name: &str, line: u32| json!({"id": id, "name": name, "path": file, "line": line, "instruction": "0x55d0"});
-    let got = serde_json::from_value(json!({
+    let mut state = json!({
         "sessions": [{
             "id": "s1", "name": "Solve", "state": "stopped", "adapter": "lldb",
             "stop": {
@@ -171,8 +172,25 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
         ]}],
         "functions": [{"name": "orbit::reset"}],
         "filters": [{"adapter": "lldb", "filter": "rust_panic", "label": "Rust: on panic", "on": true}],
-    }))
-    .map_err(bad)?;
+    });
+    // a raised exception, a second thread, library frames and a stack that goes on
+    if name.starts_with("rundebug-exception") {
+        let stop = &mut state["sessions"][0]["stop"];
+        stop["reason"] = json!("exception");
+        stop["exception"] =
+            json!({"type": "KeyError", "message": "'nut-m6' is not in the price list"});
+        stop["threads"] = json!([{"id": 1, "name": "main"}, {"id": 2, "name": "worker-2"}]);
+        let library = |id: i64| json!({"id": id, "name": "std::rt::lang_start", "path": "/rustc/x/rt.rs", "line": 1});
+        let frames = [
+            frame(1, "orbit::solve", 5),
+            frame(2, "main", 9),
+            library(3),
+            library(4),
+        ];
+        stop["frames"] = json!(frames);
+        stop["total_frames"] = json!(40);
+    }
+    let got = serde_json::from_value(state).map_err(bad)?;
     app.debug_told(Path::new(ROOT), &DebugMsg::State(Ok(got)));
     let got = serde_json::from_value(json!({"result": "5.97e24"})).map_err(bad)?;
     let told = DebugMsg::Evaluated {
@@ -183,6 +201,7 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
     app.debug_told(Path::new(ROOT), &told);
     // a turn of the run loop does this; a picture has none
     app.sync_marks();
+    app.sync_exception_line();
     Ok(())
 }
 

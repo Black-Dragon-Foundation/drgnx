@@ -2,7 +2,8 @@
 //! same rows, and the work is one pass over the data.
 
 use runstav::methods::debug::{
-    DebugChild, DebugConfig, DebugExceptionFilter, DebugFunctionPoint, DebugProcess, DebugSession,
+    DebugChild, DebugConfig, DebugExceptionFilter, DebugFunctionPoint, DebugProcess, DebugScope,
+    DebugSession,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,6 +138,10 @@ pub struct Data {
     pub watches: Vec<String>,
     /// Each watch's value at this stop.
     pub watched: BTreeMap<String, String>,
+    /// The children's reference of each watch whose value has fields.
+    pub watch_refs: BTreeMap<String, i64>,
+    /// The lists whose last page came.
+    pub complete: BTreeSet<i64>,
     /// The variables that are open, by their reference, and the children read so far.
     pub open: BTreeSet<i64>,
     pub children: BTreeMap<i64, Vec<DebugChild>>,
@@ -154,6 +159,23 @@ pub struct Data {
 }
 
 impl Data {
+    fn scope(&self, reference: i64) -> Option<&DebugScope> {
+        let stop = self.session()?.stop.as_ref()?;
+        stop.scopes.iter().find(|s| s.reference == reference)
+    }
+
+    /// How many children of the list REFERENCE are held.
+    pub fn held(&self, reference: i64) -> usize {
+        let first = self.scope(reference).filter(|s| !s.expensive);
+        let after = self.children.get(&reference).map_or(0, Vec::len);
+        first.map_or(0, |s| s.variables.len()) + after
+    }
+
+    /// Whether the state itself carries the first page of the list REFERENCE.
+    pub fn in_state(&self, reference: i64) -> bool {
+        self.scope(reference).is_some_and(|s| !s.expensive)
+    }
+
     /// The session the view shows: the first stopped one, else the first.
     pub fn session(&self) -> Option<&DebugSession> {
         let stopped = self.sessions.iter().find(|s| s.stop.is_some());
@@ -167,7 +189,7 @@ impl Data {
     }
 }
 
-fn row(kind: &str, key: impl Hash, name: &str) -> DebugRow {
+pub(super) fn row(kind: &str, key: impl Hash, name: &str) -> DebugRow {
     let mut hash = DefaultHasher::new();
     kind.hash(&mut hash);
     key.hash(&mut hash);
@@ -197,10 +219,25 @@ fn section(data: &Data, out: &mut Vec<DebugRow>, key: &str, title: &str) -> bool
     open
 }
 
+/// The children of one page of `debug/children`.
+pub(super) const PAGE: usize = 100;
+
+/// The row that asks for more of the list REFERENCE, when the SHOWN ones fill their pages.
+fn more(data: &Data, out: &mut Vec<DebugRow>, reference: i64, shown: usize, depth: u32) {
+    if shown > 0 && shown.is_multiple_of(PAGE) && !data.complete.contains(&reference) {
+        let mut r = row("more", reference, "Show more");
+        r.num = reference;
+        r.depth = depth;
+        out.push(r);
+    }
+}
+
 fn variables(data: &Data, out: &mut Vec<DebugRow>, under: u64, list: &[DebugChild], depth: u32) {
     for child in list {
         let mut r = row("var", (under, &child.name), &child.name);
         r.value = child.value.clone();
+        // how the adapter says it, for a copy and a watch
+        r.path = child.expr.clone().unwrap_or_else(|| child.name.clone());
         r.depth = depth;
         r.num = child.reference.unwrap_or(0);
         r.memory = child.memory.clone().unwrap_or_default();
@@ -210,6 +247,7 @@ fn variables(data: &Data, out: &mut Vec<DebugRow>, under: u64, list: &[DebugChil
         out.push(r);
         if open && let Some(inner) = data.children.get(&num) {
             variables(data, out, id, inner, depth + 1);
+            more(data, out, num, inner.len(), depth + 1);
         }
     }
 }
@@ -314,6 +352,7 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             out.push(row("none", "configs", "No configuration for this project."));
         }
     }
+    super::stop::exception(data, &mut out);
     if let Some(stop) = session.and_then(|s| s.stop.as_ref())
         && section(data, &mut out, "variables", "Variables")
     {
@@ -331,12 +370,17 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             let (id, open) = (r.id, r.open);
             out.push(r);
             if open {
-                let list = if scope.expensive {
-                    data.children.get(&scope.reference)
-                } else {
-                    Some(&scope.variables)
+                // a scope that was not expensive came with its first page; what was asked on top is in `children`
+                let first = match scope.expensive {
+                    true => &[][..],
+                    false => &scope.variables[..],
                 };
-                variables(data, &mut out, id, list.map_or(&[][..], Vec::as_slice), 1);
+                let after = data.children.get(&scope.reference);
+                let after = after.map_or(&[][..], Vec::as_slice);
+                variables(data, &mut out, id, first, 1);
+                variables(data, &mut out, id, after, 1);
+                let shown = first.len() + after.len();
+                more(data, &mut out, scope.reference, shown, 1);
             }
         }
     }
@@ -345,12 +389,25 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             let mut r = row("watch", (i, expr), expr);
             r.num = i64::try_from(i).unwrap_or(0);
             r.value = data.watched.get(expr).cloned().unwrap_or_default();
+            let Some(&reference) = data.watch_refs.get(expr) else {
+                out.push(r);
+                continue;
+            };
+            r.path = reference.to_string();
+            r.more = true;
+            r.open = data.open.contains(&reference);
+            let (id, open) = (r.id, r.open);
             out.push(r);
+            if open && let Some(inner) = data.children.get(&reference) {
+                variables(data, &mut out, id, inner, 1);
+                more(data, &mut out, reference, inner.len(), 1);
+            }
         }
     }
     if let Some(stop) = session.and_then(|s| s.stop.as_ref())
         && section(data, &mut out, "stack", "Call Stack")
     {
+        let mut frames = Vec::new();
         for f in &stop.frames {
             let mut r = row("frame", f.id, &f.name);
             r.num = f.id;
@@ -359,8 +416,9 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
             r.value = format!("{}:{}", file_name(&r.path), f.line);
             r.current = f.id == stop.frame;
             r.memory = f.instruction.clone().unwrap_or_default();
-            out.push(r);
+            frames.push(r);
         }
+        out.extend(super::stop::stack(stop, frames, &data.folded));
     }
     if section(data, &mut out, "breakpoints", "Breakpoints") {
         for (i, f) in data.filters.iter().enumerate() {
@@ -401,7 +459,7 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use runstav::methods::debug::{DebugScope, DebugStackFrame, DebugStop};
+    use runstav::methods::debug::{DebugStackFrame, DebugStop};
 
     fn child(name: &str, reference: Option<i64>) -> DebugChild {
         DebugChild {
@@ -410,6 +468,7 @@ mod tests {
             ty: None,
             reference,
             memory: None,
+            expr: None,
         }
     }
 
@@ -424,6 +483,7 @@ mod tests {
                 path: Some("/p/a.py".to_owned()),
                 line: 3,
                 instruction: None,
+                source: None,
             }],
             scopes: vec![DebugScope {
                 name: "Locals".to_owned(),

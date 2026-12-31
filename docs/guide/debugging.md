@@ -53,7 +53,7 @@ The view shows:
 |---|---|---|
 | Variables | each scope with its variables | opens or closes the variable |
 | Watch | your expressions and their values | |
-| Call Stack | the frames of the stopped thread | selects the frame and opens its line |
+| Call Stack | the frames of the stopped thread; with more than one thread, each thread, and the frames under the shown one | selects the frame and opens its line; on a thread, shows its frames and variables, and the steps then move that thread |
 | Breakpoints | the exception filters of a running session, the function breakpoints and each breakpoint of the project | turns a filter on or off; opens a breakpoint's file and line |
 | Console | the output of the program and your evaluations | |
 
@@ -89,7 +89,14 @@ caret.
 | red diamond | a logpoint: it prints and does not stop |
 | amber arrow and band | the program is stopped on this line |
 | green outline and band | the line of the caller that you picked |
-| red arrow and band | the program stopped on an exception |
+| red arrow and band | the program stopped on an exception; the line says its type and message at its end, and Run and Debug says them over the variables |
+
+**Values.** The menu of a variable's row changes its value, copies it or its expression, watches it, and writes bytes
+where it is in memory. The menu of a watch changes it and moves it up or down; a watched value with fields opens. A
+value that the stop before had differently is in the warn colour. A long list says **Show more**, a deep stack **Show
+more frames**, and two or more library frames in a row are one row that opens them. **Debug: show the value at the
+cursor** puts the value of the selection or the name there in a card; **Debug: evaluate the selection** and **Debug:
+watch the selection** take the selected text. A frame whose code is no file opens its source in a page.
 
 ## Keys
 

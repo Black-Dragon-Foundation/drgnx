@@ -691,6 +691,17 @@ pub struct DebugStop {
     pub frame: i64,
     #[schemars(length(max = 32))]
     pub scopes: Vec<DebugScope>,
+    /// The exception that the shown thread stopped on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exception: Option<DebugException>,
+}
+
+/// What raised an exception stop: its type, when the adapter says, and its message.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+pub struct DebugException {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub ty: Option<String>,
+    pub message: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -710,6 +721,9 @@ pub struct DebugStackFrame {
     /// Where the frame stands in the machine code (`debug/disassemble`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
+    /// The adapter's number for a source that is no file (`debug/source`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<i64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
@@ -836,6 +850,9 @@ pub struct DebugChild {
     /// Where the value is in the program's memory (`debug/read-memory`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<String>,
+    /// The expression that gives this value again, when the adapter says one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expr: Option<String>,
 }
 
 /// A file's breakpoints (`debug/breakpoints`' answer, and the event `debug-breakpoints`): PATH's VERSION and its

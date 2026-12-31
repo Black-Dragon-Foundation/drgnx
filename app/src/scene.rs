@@ -335,6 +335,8 @@ pub static SCENES: [(&str, &str); 695] = [
     ("scm-narrow-dark", "dark"),
     ("rundebug-stop-dark", "dark"),
     ("rundebug-stop-light", "light"),
+    ("rundebug-exception-dark", "dark"),
+    ("rundebug-exception-light", "light"),
     ("terminal-tile-dark", "dark"),
     ("extensions-list-dark", "dark"),
     ("extensions-available-dark", "dark"),
