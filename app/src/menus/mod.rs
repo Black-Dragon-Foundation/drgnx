@@ -596,6 +596,7 @@ mod tests {
             key: None,
             to: None,
             sign: None,
+            icon: String::new(),
         }
     }
 
