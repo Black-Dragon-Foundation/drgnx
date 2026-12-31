@@ -46,6 +46,8 @@ const GROUPS: [&str; 9] = [
 ];
 /// The start of the key of a setting of a kind of text.
 const TEXT: &str = "font.";
+/// The setting whose row also has the model of the AI text.
+const AI: &str = "completion.ai";
 /// The start of the id of the head of a kind of text.
 const KIND: &str = "kind:";
 /// The rows of one call of the list.
@@ -597,6 +599,9 @@ impl App {
                 Ok((rows, problems)) => {
                     v.listed.clone_from(rows);
                     v.problems.clone_from(problems);
+                    if rows.iter().any(|r| r.key == AI) {
+                        self.ai_model_ask();
+                    }
                 }
                 Err(e) => {
                     let os = v.os;
@@ -798,6 +803,12 @@ impl App {
                 self.engine
                     .write(tafl::Origin::User, |w| words.set(w, String::new()));
             }
+            "settings.ai-download" => {
+                if let Some(r) = at_row.filter(|r| r.id == AI) {
+                    self.ai_model_download();
+                    self.set_value(tab, &r.id, json!(true));
+                }
+            }
             "settings.flip" => {
                 if let Some(r) = at_row {
                     self.set_value(tab, &r.id, json!(!r.on));
@@ -876,6 +887,13 @@ impl App {
             v.front |= moves;
             let words = self.engine.peek(v.core.words);
             let (head, mut rows, groups) = v.show(&words);
+            if let Some(row) = rows.iter_mut().find(|r| r.id == AI) {
+                let block = self.ai_block();
+                (row.ai_info, row.ai_words, row.ai_button) =
+                    (block.info, block.words, block.button);
+                row.ai_comes = block.done.is_some();
+                row.ai_done = block.done.unwrap_or_default().into();
+            }
             self.keep_typed(os, tab, &v.rows, &mut rows);
             if head != v.head {
                 v.head = head.clone();
@@ -1041,6 +1059,11 @@ bod::command! {
     handler: |_cx, _args| Ok(json!({ "settings": "open" })),
 }
 
+settings_command!(
+    "settings.ai-download",
+    "Download the model of the AI text",
+    "Download what the row of the AI text names, then turn it on."
+);
 settings_command!(
     "settings.group",
     "Show a group of settings",

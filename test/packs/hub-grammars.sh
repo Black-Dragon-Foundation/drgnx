@@ -139,9 +139,9 @@ if [ ! -f "$dir/drgnx.lock.toml" ]; then
   from=()
   [ -z "$sources" ] || from=(--sources "$sources")
   if [ -n "${RATATOSKR:-}" ]; then
-    "$RATATOSKR" packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs >&2
+    "$RATATOSKR" packs sync --builtin "$tmp" --packs "$here/packs" ${from[@]+"${from[@]}"} $packs >&2
   else
-    (cd "$here" && cargo run --locked -q -p ratatoskr --bin drgnx -- packs sync --builtin "$tmp" ${from[@]+"${from[@]}"} $packs) >&2
+    (cd "$here" && cargo run --locked -q -p ratatoskr --bin drgnx -- packs sync --builtin "$tmp" --packs "$here/packs" ${from[@]+"${from[@]}"} $packs) >&2
   fi
   fixtures "$tmp/fixtures"
   # a run that built the same key at the same time wins; ours is dropped

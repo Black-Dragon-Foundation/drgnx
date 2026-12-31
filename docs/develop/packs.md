@@ -189,7 +189,7 @@ The test fixture is the vendored tree-sitter-json grammar (MIT) in a throwaway g
 ## `drgnx packs sync`, `load-check` and `pin`
 
 ```
-drgnx packs sync --builtin OUT [--sources DIR] [PACK…]
+drgnx packs sync --builtin OUT [--packs DIR] [--sources DIR] [PACK…]
 drgnx packs load-check LIB NAME MIN_ABI [FILE=PATH]…
 drgnx packs build NAME TREE SRC OUT
 drgnx packs fetch REPO COMMIT DEST
@@ -198,8 +198,9 @@ drgnx packs pin REPO COMMIT [--src DIR]
 
 - `sync --builtin` is the job above for the built-in packs PACK (the hub's twelve when none is named): the libraries go
   to `OUT/grammars/NAME/COMMIT/` and their lock to `OUT/drgnx.lock.toml`. With `--sources DIR` each grammar's checkout
-  is read from `DIR/NAME/COMMIT/` and not fetched. The tests of every crate that parses code use this
-  (`test/packs/hub-grammars.sh`).
+  is read from `DIR/NAME/COMMIT/` and not fetched. With `--packs DIR` the language folders are read from DIR (a source
+  tree's `packs/`) and not from the installed ones: the program has no language compiled in, so a build from a tree
+  names it. The tests of every crate that parses code use this (`test/packs/hub-grammars.sh`).
 - **Loading a grammar runs its code, so it never happens in the process that matters.** `sync` runs the load check, the
   ABI check and the query compile for each library in a child of the same binary (`load-check`, one answer line, a
   60 s deadline). A grammar that crashes or loops there fails the job with the signal or the deadline in the answer;

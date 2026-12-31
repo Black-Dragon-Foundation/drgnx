@@ -511,6 +511,7 @@ params! {
     SearchModelDownload(search::DownloadParams),
     SearchModelImport(search::ModelImportParams),
     SearchTextEngine(search::TextEngineParams),
+    SearchTextModel(search::TextModelParams),
     SearchTyping(Empty),
     GitStage(scm::Paths),
     GitUnstage(scm::Paths),

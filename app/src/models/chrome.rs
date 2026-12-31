@@ -49,6 +49,8 @@ tafl::model! {
         pub cards: u64,
         /// `Languages 4 of 9` while they are installed, `7 languages wait` after a failure; empty: none goes on.
         pub languages: String,
+        /// The word of the AI text: on, off and why, or how far the download is; empty: there is none.
+        pub ai: String,
         pub hub: String,
         /// `ok`, `warn`, `error` or `muted`: the hub segment's tone.
         pub hub_tone: String,
