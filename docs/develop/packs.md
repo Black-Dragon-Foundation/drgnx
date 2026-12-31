@@ -313,6 +313,17 @@ same.
 The methods are `extensions/*` (`runstav/src/methods/shelf.rs`). Install, update and remove are never for a program
 of an agent. Nothing is fetched before the yes.
 
+| Method | Answer |
+|---|---|
+| `extensions/shelf` | the list's number and date, and one row for each extension with its state |
+| `extensions/refresh` | fetches the list and takes it |
+| `extensions/missing` | the languages of a project that no installed extension has |
+| `extensions/install`, `update`, `remove` | at most four installs run at the same time; one that fails stops no other |
+| `extensions/stop` | ends what runs |
+
+The changes of the rows are events of the bus store `packs`. No program installs a language server yet:
+`extensions/missing` names none, and `install` refuses them.
+
 ## The editor
 
 The editor reads the grammars itself, from the lock and the folder of libraries, on a thread of its own

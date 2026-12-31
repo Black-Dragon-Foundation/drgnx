@@ -1688,7 +1688,14 @@ impl Front {
             | Params::PacksAdd(_)
             | Params::PacksInstall(_)
             | Params::PacksRemove(_)
-            | Params::PacksMissing(_)) => arm!(
+            | Params::PacksMissing(_)
+            | Params::ExtensionsShelf(_)
+            | Params::ExtensionsRefresh(_)
+            | Params::ExtensionsMissing(_)
+            | Params::ExtensionsInstall(_)
+            | Params::ExtensionsUpdate(_)
+            | Params::ExtensionsRemove(_)
+            | Params::ExtensionsStop(_)) => arm!(
                 crate::packs::serve(self, p)
                     .await
                     .unwrap_or_else(|_| unserved(method))
