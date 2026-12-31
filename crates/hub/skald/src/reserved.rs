@@ -136,7 +136,6 @@ pub const GRAMMARS: &[&str] = &[
     "markdown",
     "markdown-inline",
     "php",
-    "phpdoc",
     "elixir",
     "heex",
     "haskell",

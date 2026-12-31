@@ -133,7 +133,10 @@ the sandbox: fetched, or read from `--sources DIR` as `sync` reads it. The pack'
 first grammar (`highlights-inline.scm` against `NAME-inline`). Then each grammar parses the rows of
 `skald::job::STRESS_ROWS`: a broken text, its cuts, and 200 KB of each mark that is opened and never closed. Each row
 has a child of its own with the load check's deadline, so a grammar that crashes or loops fails the check with its row;
-a parse that only takes long is cancelled, as the editor cancels it. A grammar that cannot be fetched or built is a
+a parse that only takes long is cancelled, as the editor cancels it. Some grammars give the progress callback no
+chance, or need time that grows fast with the text: when the deadline ends a row of 200 KB, the same marks in 25 KB run
+in a new child and must end by themselves, in at most 10,000 calls of the callback. A crash, a failed allocation or an
+end that is not the deadline's is a failure at either size. A grammar that cannot be fetched or built is a
 failure, never a skipped test. Nothing is installed. The same check holds for the built-in folders and for an
 extension of another person.
 
