@@ -125,6 +125,7 @@ pub mod explorer;
 pub mod extensions;
 pub mod forecast;
 pub mod front;
+pub mod gate;
 pub mod language_servers;
 pub use hlid::gateway;
 pub use kvedja::graph_cli;

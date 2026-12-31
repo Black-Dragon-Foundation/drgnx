@@ -115,14 +115,14 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "folds/save", FoldsSave(FoldsSave) -> bool,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "Emacs-era, re-decide at B1: a file's folds and pinned regions now (sent on kill, save and an idle 30 s after a fold changes): kept as Urdr anchor records per worktree and path, replacing the file's last ones; true when they changed",
             check: check_save,
         ),
         method!(
             "folds/load", FoldsLoad(FoldsLoad) -> FoldsLoaded,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "Emacs-era, re-decide at B1: the folds and pinned regions kept for a file (asked when it opens): the editor matches each to its text by kind and first-line hash within 50 lines",
             check: |p: &FoldsLoad| check_file(&p.worktree, &p.path),
         ),

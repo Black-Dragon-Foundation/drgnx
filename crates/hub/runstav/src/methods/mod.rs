@@ -91,13 +91,16 @@ macro_rules! method {
     (
         $name:literal, $variant:ident($params:ty) -> $result:ty,
         size: $size:ident $({ $($sf:ident: $sv:expr),+ $(,)? })?,
-        classes: [$($class:ident),+], writes: $writes:expr, $(served_by: $served:ident,)? doc: $doc:literal
+        classes: [$($class:ident),+], writes: $writes:expr, $(program: $program:ident $(at $place:literal)?,)?
+        $(served_by: $served:ident,)? doc: $doc:literal
         $(, check: $check:expr)? $(,)?
     ) => {
         $crate::registry::Method {
             name: $name,
             classes: &[$($crate::registry::Class::$class),+],
             writes: $writes,
+            from_program: $crate::methods::from_program!($($program)?),
+            place: $crate::methods::place!($($($place)?)?),
             served_by: $crate::methods::served_by!($($served)?),
             size: $crate::methods::size_of!($size $({ $($sf: $sv),+ })?),
             variant: stringify!($variant),
@@ -114,6 +117,28 @@ macro_rules! method {
     };
 }
 pub(crate) use method;
+
+/// A method's `program:`: the row's word, else none.
+macro_rules! from_program {
+    () => {
+        None
+    };
+    ($word:ident) => {
+        Some($crate::registry::FromProgram::$word)
+    };
+}
+pub(crate) use from_program;
+
+/// A method's place in the editor: the row's, else none.
+macro_rules! place {
+    () => {
+        None
+    };
+    ($place:literal) => {
+        Some($place)
+    };
+}
+pub(crate) use place;
 
 /// A method's `served_by`: the service the row names, else none.
 macro_rules! served_by {

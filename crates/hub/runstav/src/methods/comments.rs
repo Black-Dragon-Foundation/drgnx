@@ -135,25 +135,25 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "comments/add", CommentsAdd(AddParams) -> Added,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: AsAgent,
             doc: "a comment on a paragraph of a spec, plan, decision or task: a new thread, steered to the agent writing the record (never cancelling its turn); with none, it waits",
         ),
         method!(
             "comments/reply", CommentsReply(ReplyParams) -> Comment,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: AsAgent,
             doc: "the user's reply in a comment's thread, steered to the agent it was sent to",
         ),
         method!(
             "comments/list", CommentsList(ListParams) -> Threads,
             size: Paged { default: LIST_DEFAULT_LIMIT, max: LIST_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "a record's comment threads, a page at a time (limit, cursor; next and remaining in the answer): each one's anchor (here, moved or removed), replies, and the agent it went to",
         ),
         method!(
             "comments/resolve", CommentsResolve(ResolveParams) -> bool,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: AsAgent,
             doc: "a comment's thread marked resolved",
         ),
     ]

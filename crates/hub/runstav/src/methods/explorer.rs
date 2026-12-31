@@ -110,7 +110,7 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "explorer/list", ExplorerList(ListParams) -> ListAnswer,
         size: Small,
-        classes: [User], writes: false,
+        classes: [User], writes: false, program: Free,
         doc: "list a folder for the Explorer: a window of its entries (folders first, natural order, the excluded names left out) with the total and, with a repository, each entry's git mark and the branch; with watch the hub publishes a change of the bus store explorer when the folder changes",
         check: check_list,
     )]

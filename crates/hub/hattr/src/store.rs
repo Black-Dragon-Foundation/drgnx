@@ -1021,6 +1021,11 @@ impl Settings {
         self.values_for(None).work_loop_records_need_manager
     }
 
+    /// Whether `agents.programs` is `refuse`: the user's own value, read from the settings in memory at each call.
+    pub fn refuses_programs(&self) -> bool {
+        self.values_for(None).agents_programs == "refuse"
+    }
+
     /// Whether a bound outside manager starts hub-run workers (`agents.outside-manager`): the user's own value, read from
     /// the settings in memory at each call.
     pub fn outside_manager(&self) -> bool {

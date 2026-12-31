@@ -89,13 +89,13 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "queue/list", QueueList(super::Empty) -> Queue,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the merge queue: the open merges in order with their tasks and waits, then the landed and refused ones",
         ),
         method!(
             "queue/write", QueueWrite(QueueWrite) -> QueueWritten,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Never,
             doc: "the merge queue changed: add a merge, order, gating, ready (refused without a green run on the merge's head) or refuse",
         ),
     ]

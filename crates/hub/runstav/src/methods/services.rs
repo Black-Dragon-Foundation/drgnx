@@ -62,13 +62,13 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "services/list", ServicesList(Empty) -> ServicesList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the processes the hub runs for itself, each with its state",
         ),
         method!(
             "services/restart", ServicesRestart(RestartParams) -> bool,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Asks,
             doc: "start a service's process again, from any state; its count of ends starts new",
         ),
     ]

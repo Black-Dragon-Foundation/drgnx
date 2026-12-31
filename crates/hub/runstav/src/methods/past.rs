@@ -176,31 +176,31 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "agents/history/search", PastSearch(PastSearch) -> PastHits,
             size: Paged { default: PAST_DEFAULT_LIMIT, max: PAST_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "past sessions whose title or transcript holds every word of the query, best first, with a snippet, a page at a time (limit, cursor; next and remaining in the answer)",
         ),
         method!(
             "agents/history/open", PastOpen(PastRef) -> PastOpened,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "a past session's transcript as a read-only view, and how it resumes",
         ),
         method!(
             "agents/history/resume", PastResume(PastResume) -> PastResumed,
             size: Small,
-            classes: [User], writes: true,
+            classes: [User], writes: true, program: Asks,
             doc: "a past session continued as a drgnx agent through its provider's ACP adapter: on a copy, or writing that one original file",
         ),
         method!(
             "agents/history/rescan", PastRescan(super::Empty) -> PastScanned,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the CLIs' folders read again for past sessions (read-only)",
         ),
         method!(
             "agents/history/status", PastStatus(super::Empty) -> PastStatus,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "whether past sessions are on, how many are indexed, and the CLIs whose files read with many unknown lines (format drift)",
         ),
     ]

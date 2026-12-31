@@ -1247,9 +1247,8 @@ holes with a type, and there is no `*`.
   (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
   that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`. A program of an agent
   that connects as the user gets `not-allowed` for `add`, `list`, `remove` and `restore`, as for `tasks/approve`:
-  `workbench::is_the_users_own` names these methods, and the origin of the connection says whether the caller is
-  a program of an agent ([hub.md](hub.md#the-origin-of-a-connection)). It does not catch a program that hides its
-  parent.
+  The hub's gate refuses them by the origin of the connection
+  ([hub.md](hub.md#what-a-program-of-an-agent-may-do)). It does not catch a program that hides its parent.
 
 ## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
 
