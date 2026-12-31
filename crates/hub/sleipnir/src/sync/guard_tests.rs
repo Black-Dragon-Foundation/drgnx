@@ -1667,6 +1667,120 @@ fn a_disk_under_its_clean_limit_never_waits_for_a_quiet_one() {
     .unwrap();
 }
 
+// [D] tmpfs root, a scripted look (2026-12-31) Over `total` no removal waits for a quiet disk, also with free space over
+// the clean limit and IO full at 85 %
+#[test]
+fn over_total_a_removal_waits_for_no_quiet_disk() {
+    saman::entry(|b| {
+        let items = [
+            item("jobs/a.1", ItemKind::JobFolder, 9 * DAY),
+            item("jobs/b.1", ItemKind::JobFolder, 9 * DAY),
+        ];
+        let (t, mut reg) = folder(b, &items);
+        let looks = Cell::new(0);
+        let mut look = |_: Option<Duration>| {
+            looks.set(looks.get() + 1);
+            Some(85.0)
+        };
+        // 2 GB kept: both removals start over a limit of half a GB
+        let mut policy = pol();
+        policy.total = GB / 2;
+        let done = carry_out(
+            b,
+            &mut reg,
+            &[evict("jobs/a.1", 5), evict("jobs/b.1", 5)],
+            &|_| false,
+            &mut Means {
+                rates: &Rates::default(),
+                b,
+                df: &mut || Ok(between()),
+                look: &mut look,
+                policy: &policy,
+                log: &mut |_| {},
+            },
+        );
+        assert_eq!(done.iter().filter(|e| e.refused.is_none()).count(), 2);
+        assert_eq!(looks.get(), 0);
+        assert!(!eitri::fs::present(b, t.path().join("jobs/jobs_b.1")));
+    })
+    .unwrap();
+}
+
+/// The removal of `jobs/a.1`, last used at USED, carried out with the pins PINS that the hub has at that moment and LIVE
+/// for what a job holds; whether its folder is still there.
+fn kept_at_removal(used: Option<u64>, live: bool, pins: PlanPins) -> bool {
+    let mut kept = false;
+    saman::entry(|b| {
+        let mut it = item("jobs/a.1", ItemKind::JobFolder, 9 * DAY);
+        it.last_used = used.unwrap_or(it.last_used);
+        let (t, mut reg) = folder(b, &[it]);
+        let done = carry_out_told(
+            b,
+            &mut reg,
+            &[evict("jobs/a.1", 5)],
+            &mut Told {
+                live: &|_| live,
+                pins: &|| pins.clone(),
+                evicting: &mut |_| {},
+            },
+            &mut Means {
+                rates: &Rates::default(),
+                b,
+                df: &mut || Ok(low()),
+                look: &mut |_| None,
+                policy: &pol(),
+                log: &mut |_| {},
+            },
+        );
+        kept = done.iter().all(|e| e.refused.is_some())
+            && eitri::fs::present(b, t.path().join("jobs/jobs_a.1"));
+    })
+    .unwrap();
+    kept
+}
+
+// [D] tmpfs root: the control of the four below, with nothing that holds the item
+#[test]
+fn an_item_that_nothing_holds_at_its_removal_goes() {
+    assert!(!kept_at_removal(None, false, PlanPins::default()));
+}
+
+// [D] tmpfs root: a job that took the item after the plan was made keeps it
+#[test]
+fn an_item_that_a_job_holds_since_the_plan_stays() {
+    assert!(kept_at_removal(None, true, PlanPins::default()));
+}
+
+// [D] tmpfs root: a job that was queued after the plan and needs the item keeps it
+#[test]
+fn an_item_that_a_queued_job_needs_since_the_plan_stays() {
+    assert!(kept_at_removal(
+        None,
+        false,
+        plan_pins(&[], &["jobs/a.1"], &[])
+    ));
+}
+
+// [D] tmpfs root: a pin that the user set after the plan keeps the item
+#[test]
+fn an_item_that_the_user_pinned_since_the_plan_stays() {
+    assert!(kept_at_removal(
+        None,
+        false,
+        plan_pins(&[], &[], &["jobs/a.1"])
+    ));
+}
+
+// [D] tmpfs root: a job that used the item after the plan and ended again leaves no lock and no pin, only the use
+#[test]
+fn an_item_that_was_used_since_the_plan_stays() {
+    assert!(kept_at_removal(
+        Some(crate::sync::register::epoch_s()),
+        false,
+        PlanPins::default()
+    ));
+}
+
 // [D] tmpfs root, a scripted look: a machine with no IO pressure (the look gives none) never waits
 #[test]
 fn a_look_with_no_pressure_never_holds_a_removal() {

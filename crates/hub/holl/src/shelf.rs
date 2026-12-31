@@ -111,6 +111,7 @@ impl Shelf {
                 Ok(_) => {}
                 Err(e) => tracing::warn!("extensions: the older install: {}", e.message()),
             }
+            skald::builtin::open(b, &dirs.data, &dirs.config, Some(release));
         }
         skald::operate::discard(
             b,

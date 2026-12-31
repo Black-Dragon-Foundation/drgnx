@@ -583,9 +583,13 @@ fn the_head_of_the_explorer_keeps_its_buttons_in_the_card() {
         ] {
             let all = boxes(b, name);
             let (x, _, w, _) = card(b, name, 0);
-            let head = row_of(&all, text(&all, "Explorer"));
+            // the view's name is a row of its own (the button of the list of views) in the head's row
+            let title = row_of(&all, text(&all, "Explorer"));
+            let head = row_of(&all, all[title].parent.expect("a head"));
             let under = |i: usize| {
-                std::iter::successors(Some(i), |&j| all[j].parent).any(|j| j == head && j != i)
+                i != title
+                    && std::iter::successors(Some(i), |&j| all[j].parent)
+                        .any(|j| j == head && j != i)
             };
             let of = |kind: &str| -> Vec<&Bx> {
                 let all = all.iter().enumerate();

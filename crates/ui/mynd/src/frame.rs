@@ -234,6 +234,9 @@ impl Documents {
                     Some(Kind::Canvas { draw, .. }) => {
                         self.lay.shapes.insert(b, e.pull(*draw));
                     }
+                    Some(Kind::Picture(v)) => {
+                        self.lay.pictured.insert(b, v.pull(e));
+                    }
                     Some(Kind::View(v)) => {
                         let focused = focus == Some(b);
                         if e.peek(v.focus) != focused {
@@ -272,10 +275,11 @@ impl Documents {
             lay: &mut self.lay,
             fonts,
             cache,
-            atlases,
+            atlases: &mut *atlases,
             theme,
             scale: &scale,
             out: Vec::new(),
+            drawn: Vec::new(),
             floats: Vec::new(),
             stands: Vec::new(),
             into: None,
@@ -311,7 +315,12 @@ impl Documents {
             };
             emit.place(b2, r.block, r.rect.x.0, r.rect.y.0, px)?;
         }
+        let drawn = std::mem::take(&mut emit.drawn);
         let (base, floats, stands, caret) = (emit.out, emit.floats, emit.stands, emit.caret);
+        self.lay.drawn.insert(window, drawn);
+        if self.lay.drawn.values().all(Vec::is_empty) {
+            atlases.bgra.release_pictures();
+        }
         match caret {
             Some(c) => self.lay.carets.insert(window, c),
             None => self.lay.carets.remove(&window),
@@ -325,6 +334,12 @@ impl Documents {
         Ok(commits)
     }
 
+    /// The pictures that the last frames of WINDOWS drew; what a window that is not among them drew is forgotten.
+    pub fn pictures_drawn(&mut self, windows: &[u64]) -> Vec<crate::picture::Drawn> {
+        self.lay.drawn.retain(|w, _| windows.contains(w));
+        self.lay.drawn.values().flatten().copied().collect()
+    }
+
     /// Window WINDOW's next frame is drawn whole: what its layers drew last is forgotten (a frame that was never shown).
     pub fn repaint(&mut self, window: u64) {
         self.lay.layers.forget(window);
@@ -336,6 +351,7 @@ impl Documents {
         let live = |b: &BlockId| tree.get(*b).is_some();
         self.lay.cache.retain(|b, _| live(b));
         self.lay.runs.retain(|b, _| live(b));
+        self.lay.pictured.retain(|b, _| live(b));
         self.lay.heights.retain(|b, _| live(b));
         self.lay.anchors.retain(|b, _| live(b));
         self.lay.tops.retain(|b, _| live(b));

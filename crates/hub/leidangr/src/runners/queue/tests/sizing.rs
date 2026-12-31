@@ -226,8 +226,11 @@ fn a_new_stage_starts_from_the_stages_of_its_preset_and_toolchain() {
             ] {
                 assert!(lines.contains(&line.to_string()), "{lines:?}");
             }
-            super::hand::block(q.flush());
-            let kept = super::hand::block(kept(&q, None));
+            // the flush waits with a deadline, which needs a runtime
+            let kept = saman::block_on_current(async {
+                q.flush().await;
+                kept(&q, None).await
+            });
             let work = forseti::history::work_of(&new);
             assert_eq!(
                 kept.history.iter().filter(|r| r.sz.work == work).count(),

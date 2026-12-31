@@ -85,14 +85,160 @@ fn each_of_30_languages_keeps_its_server_and_adapter() {
     .unwrap();
 }
 
+/// The trial of an update, with a made-up install of 30 languages: after it the user changes one and removes one. The
+/// next comparison leaves the 28 others as they were, keeps the change and does not bring the removed one back.
 #[test]
-fn a_fresh_install_takes_nothing() {
+fn an_update_keeps_what_the_user_changed_and_removed() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (from, config, data) = places(root.path());
         release(b, &from);
+        let rows: String = HAD
+            .iter()
+            .map(|n| format!("[[packs]]\nname = \"{n}\"\nwanted = true\n"))
+            .collect();
+        old_lock(b, &config, &rows);
+        compare(b, &data, &config, &from).unwrap();
+        let mut record = store::read(b, &config).unwrap();
+        assert_eq!(record.extensions.len(), HAD.len());
+        let mut changed = record.get("rust").unwrap().clone();
+        changed.endings = vec!["rsx".to_owned()];
+        record.put(changed.clone());
+        record.remove("lua");
+        store::write(b, &config, &record).unwrap();
+        // the older release writes its lock again, so the next start of the newer one compares
+        let more = "[[grammars]]\nname = \"c\"\ncommit = \"0\"\nlib_sha256 = \"0\"\n";
+        old_lock(b, &config, &format!("{rows}{more}"));
+        compare(b, &data, &config, &from).unwrap();
+        let after = store::read(b, &config).unwrap();
+        assert_eq!(after.get("rust"), Some(&changed));
+        assert_eq!(after.get("lua"), None);
+        assert_eq!(after.extensions.len(), HAD.len() - 1);
+        for id in HAD.iter().filter(|id| !matches!(**id, "rust" | "lua")) {
+            assert_eq!(after.get(id), record.get(id), "{id}");
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_fresh_install_takes_the_languages_of_the_download() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        assert_eq!(compare(b, &data, &config, &from).unwrap().len(), HAD.len());
+        let record = store::read(b, &config).unwrap();
+        assert_eq!(record.extensions.len(), HAD.len());
+        assert!(record.extensions.iter().all(|e| e.parsers.is_empty()));
+        // a removal stays at the next start
+        let mut record = record;
+        record.remove("lua");
+        store::write(b, &config, &record).unwrap();
         assert!(compare(b, &data, &config, &from).unwrap().is_empty());
-        assert!(store::read(b, &config).unwrap().extensions.is_empty());
+        assert!(store::read(b, &config).unwrap().get("lua").is_none());
+    })
+    .unwrap();
+}
+
+/// An install of the 30 gets the other languages of the download too: in the record, with no parser, "available" by
+/// its lock, which stays as it was.
+#[test]
+fn the_new_languages_of_an_update_are_only_available() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        for (name, folder) in crate::builtin::FOLDERS {
+            for (file, text) in *folder {
+                let path = from.join(TEXTS).join(name).join(file);
+                eitri::fs::create_dir_all(b, path.parent().unwrap()).unwrap();
+                eitri::fs::write(b, path, text).unwrap();
+            }
+        }
+        let rows: String = HAD
+            .iter()
+            .map(|n| format!("[[packs]]\nname = \"{n}\"\nwanted = true\n"))
+            .collect();
+        old_lock(b, &config, &rows);
+        let before = eitri::fs::read_to_string(b, config.join(lock::FILE)).unwrap();
+        compare(b, &data, &config, &from).unwrap();
+        let record = store::read(b, &config).unwrap();
+        let now = eitri::fs::read_to_string(b, config.join(lock::FILE)).unwrap();
+        assert_eq!(now, before);
+        assert!(!eitri::fs::exists(b, data.join("grammars")).unwrap());
+        let held = lock::read(now.as_bytes()).unwrap();
+        let new: Vec<&str> = crate::builtin::FOLDERS
+            .iter()
+            .map(|f| f.0)
+            .filter(|n| !HAD.contains(n))
+            .collect();
+        assert!(!new.is_empty());
+        for id in new {
+            assert!(record.get(id).unwrap().parsers.is_empty(), "{id}");
+            let state = crate::operate::shipped_state(&held, id);
+            assert!(matches!(state, crate::state::State::Absent), "{id}");
+        }
+    })
+    .unwrap();
+}
+
+/// What a release build reads its languages from: the download's texts before the first comparison, then the record.
+#[test]
+fn the_languages_come_from_the_download_then_from_the_record() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let read = || crate::builtin::read_set(b, &data, &config, Some(&from)).manifests;
+        let names = |m: Vec<crate::manifest::Manifest>| -> Vec<String> {
+            m.into_iter().map(|m| m.pack).collect()
+        };
+        assert_eq!(names(read()), HAD);
+        old_lock(b, &config, "removed_packs = [\"lua\"]\n");
+        assert_eq!(read().len(), HAD.len() - 1);
+        compare(b, &data, &config, &from).unwrap();
+        let mut record = store::read(b, &config).unwrap();
+        record.remove("go");
+        store::write(b, &config, &record).unwrap();
+        let now = names(read());
+        assert_eq!(now.len(), HAD.len() - 2);
+        assert!(!now.iter().any(|n| n == "lua" || n == "go"));
+        assert!(
+            crate::builtin::read_set(b, &data, &config, None)
+                .manifests
+                .is_empty()
+        );
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_newer_text_reaches_only_a_language_the_user_did_not_change() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        compare(b, &data, &config, &from).unwrap();
+        let first = store::read(b, &config).unwrap();
+        let query = |dir: &Path| dir.join("queries").join("highlights.scm");
+        let own = query(&store::folder(&data, "go", &first.get("go").unwrap().hash));
+        eitri::fs::write(b, &own, "; the user's").unwrap();
+        for id in ["go", "rust"] {
+            let at = query(&from.join(TEXTS).join(id));
+            eitri::fs::write(b, &at, "; newer").unwrap();
+        }
+        let changed = compare(b, &data, &config, &from).unwrap();
+        assert_eq!(changed, BTreeSet::from(["rust".to_owned()]));
+        let now = store::read(b, &config).unwrap();
+        assert_eq!(now.get("go"), first.get("go"));
+        assert_eq!(eitri::fs::read_to_string(b, &own).unwrap(), "; the user's");
+        let rust = now.get("rust").unwrap();
+        let text = query(&store::folder(&data, "rust", &rust.hash));
+        assert_eq!(eitri::fs::read_to_string(b, text).unwrap(), "; newer");
+        assert_eq!(
+            rust.previous.as_ref().map(|p| &p.hash),
+            first.get("rust").map(|e| &e.hash)
+        );
     })
     .unwrap();
 }

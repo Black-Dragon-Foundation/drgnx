@@ -15,13 +15,6 @@ src = "php/src"
 required = true
 
 [[grammars]]
-name = "phpdoc"
-repo = "https://github.com/claytonrcarter/tree-sitter-phpdoc"
-commit = "03bb10330704b0b371b044e937d5cc7cd40b4999"
-tree_sha256 = "a2a58241aff962f136678cc574bacc87b0bee40be21bb00b8d41bdf456e30b57"
-src = "src"
-
-[[grammars]]
 name = "html"
 from_pack = "html"
 required = true

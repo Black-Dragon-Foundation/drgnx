@@ -114,12 +114,23 @@ if [ -n "$install" ]; then
   "$here/$target/release/drgnx" version --stamp "$here/$target/release/drgnx" --out "$out_dir/bin/drgnx" \
     --commit "$commit" --build-id "$(date +%s)" --checkout "${DRGNX_CHECKOUT:-}"
   for a in "${built[@]}"; do cp -R "$target/bundle/$a" "$install/bundle/$a"; done
-  # For an install of a release that had its languages in the binary: the texts of those 30, and no other folder
-  # (docs/develop/packs.md). The signed list goes beside them when the build has one (DRGNX_LIST: its folder).
+  # A release has no language in its binary: until the list of extensions is public, the texts of every folder of packs/
+  # come with the download (docs/develop/packs.md, "Where the languages come from"). The signed list goes beside them
+  # when the build has one (DRGNX_LIST: its folder).
   mkdir -p "$install/share/extensions/adopt"
-  for id in c cpp csharp css dart dockerfile elisp elixir go haskell html java javascript json kotlin lua markdown \
-    php python ruby rust shell sql swift terraform toml tsx typescript yaml zig; do
+  for dir in packs/*/; do
+    id=$(basename "$dir")
     cp -R "packs/$id" "$install/share/extensions/adopt/$id"
+  done
+  # no program of the release holds a text of a language: the longest line of a manifest and of two queries, each of
+  # another language, is searched for in each program. An empty line would be found everywhere and stops the build too
+  for text in packs/rust/pack.toml packs/python/queries/highlights.scm packs/typescript/queries/tags.scm; do
+    marker=$(awk 'length > length(m) { m = $0 } END { print m }' "$text")
+    for p in "$out_dir/bin/drgnx" ${editor:+"$target/release/drgnx-editor"}; do
+      if grep -qaF -- "$marker" "$p"; then
+        echo "runner-bundle: $p holds the text of a language ($text)" >&2; exit 1
+      fi
+    done
   done
   if [ -n "${DRGNX_LIST:-}" ]; then
     cp "$DRGNX_LIST/list.toml" "$DRGNX_LIST/list.toml.sig" "$install/share/extensions/"

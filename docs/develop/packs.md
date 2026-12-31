@@ -133,7 +133,10 @@ the sandbox: fetched, or read from `--sources DIR` as `sync` reads it. The pack'
 first grammar (`highlights-inline.scm` against `NAME-inline`). Then each grammar parses the rows of
 `skald::job::STRESS_ROWS`: a broken text, its cuts, and 200 KB of each mark that is opened and never closed. Each row
 has a child of its own with the load check's deadline, so a grammar that crashes or loops fails the check with its row;
-a parse that only takes long is cancelled, as the editor cancels it. A grammar that cannot be fetched or built is a
+a parse that only takes long is cancelled, as the editor cancels it. Some grammars give the progress callback no
+chance, or need time that grows fast with the text: when the deadline ends a row of 200 KB, the same marks in 25 KB run
+in a new child and must end by themselves, in at most 10,000 calls of the callback. A crash, a failed allocation or an
+end that is not the deadline's is a failure at either size. A grammar that cannot be fetched or built is a
 failure, never a skipped test. Nothing is installed. The same check holds for the built-in folders and for an
 extension of another person.
 
@@ -360,18 +363,28 @@ The setting `packs.off` names the extensions that are turned off; in a project's
 project. While an extension is at work, its row has `got`, the bytes on the disk, and the store changes at each step
 of 1 % of its size.
 
+### Where the languages come from
+
+A release has no language in its binary. Each program reads them at its start (`skald::builtin::open`); the hub reads
+them again after the comparison below. Until the list of extensions is public they come with the download, in
+`share/extensions/adopt/` (`xtask/runner-bundle.sh`). `skald::builtin::download_texts` is the one place that names
+this folder. Without a record the program reads that folder; with a record it reads the folders that the record names,
+so a removed language stays away and a changed text is read as the user left it. Which parser commits may run outside
+a sandbox comes from the texts of the download only. A test build (feature `test-grammars`) has `packs/` compiled in
+and reads no folder.
+
 ### The move of an existing install
 
-An install of a release that had the languages in the binary has `<config>/drgnx.lock.toml` and no record of
-extensions. A release brings `share/extensions/adopt/` with the texts of the 30 packs that were in the binary,
-and no other (`xtask/runner-bundle.sh`). At each start the hub compares the lock with the copy that the record keeps
+At each start the hub compares the texts of the download and the lock of an older release with the record
 (`skald/src/adopt.rs`):
 
-- no lock: a fresh install, which takes nothing;
-- the lock equals the copy: nothing to do;
-- else each pack that is missing and was not removed goes in, with each parser that the lock names at the commit of
-  its text and whose library has the hash of the row; a language that the older release removed goes, and one that
-  it added comes back. A parser that the record has is never replaced.
+- each language that the record does not have and that was not removed goes in, on a fresh install too;
+- each parser that the lock names at the commit of its text, and whose library has the hash of the row, goes in;
+- a language that the older release removed goes, and one that it added comes back (the record keeps a copy of the
+  lock, to see what changed);
+- a text that came with a download and that the user did not change (its folder has the hash that was taken then)
+  takes the newer text of the release. Where its parser pin moved, the old text and parser stay until the lock has a
+  library at the new commit. A text that the user changed stays.
 
 The record is written last, in one step. Nothing is downloaded. The old lock and its libraries are not changed, so
 the older release still works.

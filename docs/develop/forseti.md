@@ -161,7 +161,7 @@ thread: every size is bytes, every time epoch seconds, and a test gives both.
   do; the policy then carries the notice `disk.quota` ("unknown"), so the guard never hides it), 3 below `F_low` up to
   `F_high` (classes over their share first, then the same cost order as step 2 and below `S`, never under the reserve),
   4 a kind over its `max`, 5 `total` over (classes over their share first, never under the reserve), 6 what is due by
-  `max-age` or `keep`. Steps 4 to 6 wait for an idle machine; `aged` gives the due items of one kind on a busy one too (the
+  `max-age` or `keep`. Steps 4 and 6 wait for an idle machine; step 5, the limit of `total`, runs on a busy one too, so what drgnx keeps does not stay over the limit while jobs write; `aged` gives the due items of one kind on a busy one too (the
   runner asks it for the job folders at a job's end). Steps 2 to 6 skip an item used within its `min-age`.
   Items of the kind `unknown` and active items are never named. The newest `keep-newest` items per name go last in step
   3 and never in steps 4 to 6. A project that sets its own `keep-newest` for a kind holds the newest of its own items of

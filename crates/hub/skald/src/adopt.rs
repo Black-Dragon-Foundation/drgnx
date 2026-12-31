@@ -1,8 +1,8 @@
-//! The comparison at each start of the hub (docs/develop/packs.md, "The move of an existing install"): an install
-//! of a release that had the languages in the binary has a pack lock and no record of extensions. The release brings
-//! the texts of each pack in its folder `adopt/`; they go into the record with the parsers that the old lock names.
-//! The record keeps a copy of the lock as it was compared, so a language that the older release adds or removes later
-//! comes over too. Nothing is downloaded, and the old lock and its libraries are not changed.
+//! The comparison at each start of the hub (docs/develop/packs.md, "The move of an existing install"): the download
+//! brings the texts of each language in its folder `adopt/`, until the list of extensions is public. They go into the
+//! record, on a fresh install too, with the parsers that the lock of an older install names. The record keeps a copy of
+//! the lock as it was compared, so a language that the older release adds or removes later comes over too. A text that
+//! the user did not change follows the release. Nothing is downloaded, and the old lock and its libraries stay.
 
 use crate::store::{self, Entry, Parser, Store};
 use crate::{dir, job, lock, registry};
@@ -38,22 +38,26 @@ pub fn compare(
     release: &Path,
 ) -> villa::Result<BTreeSet<String>> {
     let mut changed = BTreeSet::new();
+    // no texts: a build that is not a release
+    let texts = crate::builtin::download_texts(release);
+    if !eitri::fs::is_dir(b, &texts) {
+        return Ok(changed);
+    }
     let at = config.join(lock::FILE);
-    // no lock: a fresh install, which takes nothing from the release. No texts: a build that is not a release
-    if !eitri::fs::exists(b, &at).map_err(said)? || !eitri::fs::is_dir(b, release.join(TEXTS)) {
-        return Ok(changed);
-    }
-    let bytes = eitri::fs::read_capped(b, &at, MAX_LOCK).map_err(said)?;
-    let text = String::from_utf8(bytes).map_err(said)?;
-    let mut record = store::read(b, config)?;
-    if record.old_lock.as_deref() == Some(text.as_str()) {
-        return Ok(changed);
-    }
-    let old = lock::read(text.as_bytes())?;
-    let before = match &record.old_lock {
-        Some(t) => lock::read(t.as_bytes())?,
-        None => lock::Lock::default(),
+    let text = if eitri::fs::exists(b, &at).map_err(said)? {
+        let bytes = eitri::fs::read_capped(b, &at, MAX_LOCK).map_err(said)?;
+        Some(String::from_utf8(bytes).map_err(said)?)
+    } else {
+        None
     };
+    let mut record = store::read(b, config)?;
+    let parsed = |t: Option<&String>| match t {
+        Some(t) => lock::read(t.as_bytes()),
+        None => Ok(lock::Lock::default()),
+    };
+    let old = parsed(text.as_ref())?;
+    // with no lock now, nothing was added or removed by an older release
+    let before = parsed(record.old_lock.as_ref().filter(|_| text.is_some()))?;
     let (had, has) = (rows(&before), rows(&old));
     let newly_removed = old
         .removed_packs
@@ -67,7 +71,6 @@ pub fn compare(
         }
     }
     let added: BTreeSet<&str> = has.difference(&had).copied().collect();
-    let texts = release.join(TEXTS);
     for entry in eitri::fs::read_dir(b, &texts).map_err(said)? {
         let from = entry.map_err(said)?.path();
         let Some(id) = from.file_name().and_then(|n| n.to_str()) else {
@@ -79,19 +82,98 @@ pub fn compare(
         if removed {
             continue;
         }
-        if record.get(id).is_none() {
-            let entry = put_in(b, data, id, &from)?;
-            record.put(entry);
-            changed.insert(id.to_owned());
+        match record.get(id) {
+            None => {
+                let entry = put_in(b, data, id, &from)?;
+                record.put(entry);
+                changed.insert(id.to_owned());
+            }
+            Some(entry) => {
+                if let Some(newer) = newer(b, data, entry, &from, &old)? {
+                    record.replace(newer);
+                    changed.insert(id.to_owned());
+                }
+            }
         }
         if parsers(b, data, &mut record, &old, id)? {
             changed.insert(id.to_owned());
         }
     }
-    record.old_lock = Some(text);
-    store::write(b, config, &record)?;
-    store::clear(b, data, &record);
+    if !changed.is_empty() || (text.is_some() && record.old_lock != text) {
+        record.old_lock = text.or(record.old_lock);
+        store::write(b, config, &record)?;
+        store::clear(b, data, &record);
+    }
     Ok(changed)
+}
+
+/// The entry that takes the place of ENTRY when the release's text FROM is another one: only for a text that came with
+/// a download and that the user did not change, by the hash that was taken then. A language whose parser pin moved
+/// keeps its old text and parser until OLD has a library at the new pin, so no file loses its colours in between.
+fn newer(
+    b: &saman::Blocking,
+    data: &Path,
+    entry: &Entry,
+    from: &Path,
+    old: &lock::Lock,
+) -> villa::Result<Option<Entry>> {
+    if !entry.address.is_empty() || !entry.commit.is_empty() {
+        return Ok(None);
+    }
+    let release = job::tree_hash(b, from).map_err(said)?;
+    // a user who went back from this text stays there
+    let left = entry.previous.as_ref().is_some_and(|p| p.hash == release);
+    if release == entry.hash || left {
+        return Ok(None);
+    }
+    let there = job::tree_hash(b, &store::folder(data, &entry.id, &entry.hash));
+    if there.ok().as_ref() != Some(&entry.hash) {
+        return Ok(None);
+    }
+    let manifest = dir::manifest_of(b, from).map_err(|e| said(e.message))?;
+    let mut kept = Vec::new();
+    for grammar in &manifest.grammars {
+        let (Some(commit), None) = (grammar.commit.as_deref(), &grammar.from_pack) else {
+            continue;
+        };
+        let Some(parser) = entry.parsers.iter().find(|p| p.name == grammar.name) else {
+            continue;
+        };
+        if parser.commit == commit {
+            kept.push(parser.clone());
+        } else {
+            let Some(built) = library(b, data, old, &grammar.name, commit) else {
+                return Ok(None);
+            };
+            kept.push(built);
+        }
+    }
+    let mut newer = put_in(b, data, &entry.id, from)?;
+    newer.parsers = kept;
+    newer.endings.clone_from(&entry.endings);
+    Ok(Some(newer))
+}
+
+/// The parser NAME at COMMIT that OLD has a row for, when the library on the disk has the hash of the row.
+fn library(
+    b: &saman::Blocking,
+    data: &Path,
+    old: &lock::Lock,
+    name: &str,
+    commit: &str,
+) -> Option<Parser> {
+    let row = old
+        .grammars
+        .iter()
+        .find(|r| r.name == name && r.commit == commit)?;
+    let lib = registry::lib_path(&data.join("grammars"), &row.name, &row.commit);
+    eitri::fs::read_capped(b, &lib, MAX_LIBRARY)
+        .is_ok_and(|bytes| job::sha256(&bytes) == row.lib_sha256)
+        .then(|| Parser {
+            name: row.name.clone(),
+            commit: row.commit.clone(),
+            lib_sha256: row.lib_sha256.clone(),
+        })
 }
 
 /// The texts of the pack ID from the folder FROM into their place under DATA.
@@ -142,20 +224,8 @@ fn parsers(
         if entry.parsers.iter().any(|p| p.name == grammar.name) {
             continue;
         }
-        let row = old
-            .grammars
-            .iter()
-            .find(|r| r.name == grammar.name && r.commit == commit);
-        let Some(row) = row else { continue };
-        let lib = registry::lib_path(&data.join("grammars"), &row.name, &row.commit);
-        let good = eitri::fs::read_capped(b, &lib, MAX_LIBRARY)
-            .is_ok_and(|bytes| job::sha256(&bytes) == row.lib_sha256);
-        if good {
-            entry.parsers.push(Parser {
-                name: row.name.clone(),
-                commit: row.commit.clone(),
-                lib_sha256: row.lib_sha256.clone(),
-            });
+        if let Some(parser) = library(b, data, old, &grammar.name, commit) {
+            entry.parsers.push(parser);
             took = true;
         }
     }

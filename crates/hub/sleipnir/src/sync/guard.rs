@@ -213,13 +213,24 @@ pub fn carry_out(
                 // below the clean limit the disk is what every job waits for: a removal does not wait for a quiet one
                 last = last.take().or_else(|| (m.df)().ok());
                 let low = last.is_some_and(|d| d.avail < policy.clean_below);
-                let paced = (2..=6).contains(&e.step) && !low;
+                // over the limit of `total` neither: jobs write as long as they run, and a full disk is the slower one
+                let over = ours(&m.rates.items(reg.items())) > policy.total;
+                let paced = (2..=6).contains(&e.step) && !low && !over;
                 if paced {
                     pace(m.look, policy);
                 }
+                // a job that started after the plan may have used the item and be gone again: no lock and no pin says so
+                let used = (2..=6).contains(&e.step)
+                    && !matches!(e.why, fplan::Why::Ordered(_))
+                    && epoch_s()
+                        .checked_sub(item.last_used)
+                        .is_some_and(|age| age < policy.kind(item.kind).min_age_s);
                 let refused = if live(&e.id) {
                     refuse(b3, reg, &e.id, e, "in use");
                     Some("in use".to_string())
+                } else if used {
+                    refuse(b3, reg, &e.id, e, "used since the plan");
+                    Some("used since the plan".to_string())
                 } else if forget_if_gone(b2, reg, &e.id) {
                     // its folder is not there (removed by hand, or by another run): it is removed, with 0 bytes freed, and
                     // no ratio learns from it
@@ -335,7 +346,7 @@ pub struct Told<'a> {
 }
 
 /// [`carry_out`] with M, and the hub is told (TOLD): the plan's artifact items go out in one `evicting` before any
-/// removal, and an item that a pin added since the plan names `active` or `queued` is refused at its removal.
+/// removal, and an item that a pin added since the plan names `active`, `queued` or `user` is refused at its removal.
 pub fn carry_out_told(
     b: &saman::Blocking,
     reg: &mut Register,
@@ -356,7 +367,7 @@ pub fn carry_out_told(
     let now_live = |id: &str| {
         live(id) || {
             let p = pins();
-            names(&p.active, id) || names(&p.queued, id)
+            names(&p.active, id) || names(&p.queued, id) || names(&p.user, id)
         }
     };
     let mut done = carry_out(b, reg, plan, &now_live, m);
