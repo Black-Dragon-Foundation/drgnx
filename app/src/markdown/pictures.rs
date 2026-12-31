@@ -443,13 +443,17 @@ impl App {
 
     /// The hub's link changed: a picture that waited for it is asked for again when it is drawn. A read that runs was
     /// asked over the link as it was, and its answer may come after this word of the link, so it is read once more too.
-    pub(crate) fn pictures_hub(&mut self) {
+    /// Whether a row changed: only a row that shows the picture's place again is drawn, and only a drawn one is read.
+    pub(crate) fn pictures_hub(&mut self) -> bool {
+        let mut waited = false;
         for held in self.pictures.held.values_mut() {
             held.again |= held.asked.is_some();
             if held.pic.why == AWAY {
                 held.pic.why = "";
+                waited = true;
             }
         }
+        waited && self.write_pictures()
     }
 
     /// Each picture's row shows what is held of it; whether a row was written.
