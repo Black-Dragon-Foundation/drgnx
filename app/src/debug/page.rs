@@ -56,10 +56,20 @@ impl mynd::Present for DebugRow {
             move |r| {
                 let row = row.get(r);
                 let memory = !row.memory.is_empty();
-                (row.kind.clone(), row.depth, row.current, row.more, memory)
+                // the head of the breakpoints has its own buttons
+                let points = row.kind == "section" && row.path == "breakpoints";
+                (
+                    row.kind.clone(),
+                    row.depth,
+                    row.current,
+                    row.more,
+                    memory,
+                    points,
+                )
             },
-            move |ui, (kind, depth, current, more, memory)| {
+            move |ui, (kind, depth, current, more, memory, points)| {
                 let (depth, current, more, memory) = (*depth, *current, *more, *memory);
+                let points = *points;
                 let kind = kind.clone();
                 ui.tree_row(move |ui| match kind.as_str() {
                     "section" => {
@@ -67,6 +77,23 @@ impl mynd::Present for DebugRow {
                         ui.text(move |r| row.get(r).name)
                             .style(mynd::Style::Section)
                             .cut();
+                        if points {
+                            ui.spacer();
+                            action(
+                                ui,
+                                "circle",
+                                "Turn all breakpoints off or on",
+                                "debug.breakpoints-toggle-all",
+                                row,
+                            );
+                            action(
+                                ui,
+                                "trash-2",
+                                "Remove all breakpoints",
+                                "debug.breakpoints-remove-all",
+                                row,
+                            );
+                        }
                     }
                     "scope" | "var" => {
                         if depth > 0 {
@@ -172,10 +199,25 @@ impl mynd::Present for DebugRow {
                         action(ui, "x", "Remove the watch", "debug.remove-row", row);
                     }
                     "bp" => {
-                        ui.icon(move |_| mynd::Icon(if current { "circle-dot" } else { "circle" }))
-                            .width(Lp(size::CHEVRON))
-                            .colour(T::Error);
-                        ui.text(move |r| row.get(r).name).cut();
+                        let (dot, turn) = if current {
+                            ("circle-dot", "Disable the breakpoint")
+                        } else {
+                            ("circle", "Enable the breakpoint")
+                        };
+                        ui.row(move |ui| {
+                            ui.icon(move |_| mynd::Icon(dot))
+                                .width(Lp(size::CHEVRON))
+                                .colour(T::Error);
+                        })
+                        .centre()
+                        .round(T::RBtn)
+                        .label(turn)
+                        .press("debug.enable-row", Some(row.erase()));
+                        let mut name = ui.text(move |r| row.get(r).name);
+                        name.cut();
+                        if !current {
+                            name.colour(T::Muted);
+                        }
                         ui.text(move |r| row.get(r).value)
                             .style(mynd::Style::Small)
                             .cut();
@@ -214,6 +256,9 @@ impl mynd::Present for DebugRow {
             .add("debug.memory-row")
             .add("debug.code-row")
             .add("debug.edit-row")
+            .add("debug.enable-row")
+            .add("debug.breakpoints-toggle-all")
+            .add("debug.breakpoints-remove-all")
             .add("debug.remove-row");
     }
 }
@@ -283,6 +328,7 @@ fn field(ui: &mut mynd::Ui, text: State<String>, label: &'static str, tag: &'sta
                 .hint(label)
                 .label(label)
                 .tag(tag)
+                .group(tag)
                 .plain()
                 .width(mynd::Size::Fill(1.0));
         });

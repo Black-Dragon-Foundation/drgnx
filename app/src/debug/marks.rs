@@ -1,7 +1,7 @@
 //! What the debugger puts in the gutter of each open file (docs/develop/debugging.md, "Marks in the gutter"). It is made
 //! from what the view holds, each turn, so no mark of an earlier time stays.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use mynd::view::ViewModel;
@@ -15,17 +15,36 @@ use vefr::Anchor;
 use super::rows::{Data, Point};
 use crate::frame::App;
 
-/// What the last list of a file's breakpoints said of each: the ids that no program has taken.
-pub(super) fn note_bound(unbound: &mut HashSet<u64>, list: &Value) {
+/// What the last list of a file's breakpoints said of each: the ids that no program has taken, and in words (SAID) why,
+/// or the line where the adapter put one that it could not put where it was asked.
+pub(super) fn note_bound(
+    unbound: &mut HashSet<u64>,
+    said: &mut BTreeMap<u64, String>,
+    list: &Value,
+) {
     for point in list.as_array().into_iter().flatten() {
         let Some(id) = point["id"].as_u64() else {
             continue;
         };
-        if point["verified"] == false {
+        let at = point["bound_line"]
+            .as_u64()
+            .filter(|at| Some(*at) != point["line"].as_u64());
+        let why = if point["verified"] == false {
             unbound.insert(id);
+            Some(
+                point["message"]
+                    .as_str()
+                    .unwrap_or("not bound yet")
+                    .to_owned(),
+            )
         } else {
             unbound.remove(&id);
-        }
+            at.map(|at| format!("bound at line {at}"))
+        };
+        match why {
+            Some(why) => said.insert(id, why),
+            None => said.remove(&id),
+        };
     }
 }
 
@@ -187,6 +206,18 @@ impl App {
         let held = d.data.breakpoints.get(&path_text::encode(&path));
         let held = held.is_some_and(|list| list.iter().any(|p| p.line == line));
         Some((path, line, held))
+    }
+
+    /// Whether the breakpoint on LINE of FILE is on; none: no breakpoint is there.
+    pub(crate) fn breakpoint_is_on(&self, file: &Path, line: u32) -> Option<bool> {
+        let root = self.debug_root_of(file, None)?;
+        let list = self
+            .debugger
+            .get(&root)?
+            .data
+            .breakpoints
+            .get(&path_text::encode(file))?;
+        list.iter().find(|p| p.line == line).map(|p| p.enabled)
     }
 
     /// A press on the column of marks at LINE of FILE in window OS: its breakpoint goes, or one comes.

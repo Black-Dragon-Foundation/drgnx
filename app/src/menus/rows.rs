@@ -279,6 +279,24 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
+        place: Place::Line,
+        ids: &[
+            "debug.breakpoint-condition",
+            "debug.breakpoint-hit-count",
+            "debug.breakpoint-log",
+            "debug.breakpoint-enable",
+            "debug.run-to-cursor",
+        ],
+        run: |app, _, os, id, on| {
+            let Target::Line(view, _, at) = on else {
+                return Err(gone());
+            };
+            let (path, line, _) = app.line_breakpoint(*view, at).ok_or_else(gone)?;
+            app.breakpoint_at(os, &path, line, id)?;
+            Ok(app.all_dirty())
+        },
+    },
+    Act {
         place: Place::Tab,
         ids: &["tab.close", "view.keep", COPY, "history.open"],
         run: |app, _, os, id, on| {
@@ -640,14 +658,45 @@ impl App {
                     row("fold.none", "Unfold all"),
                 ];
                 // the row is there also while the column is hidden: the first breakpoint needs no key
-                if let Some((_, _, held)) = self.line_breakpoint(*view, at) {
+                if let Some((path, line, held)) = self.line_breakpoint(*view, at) {
+                    let of_line: &[(&str, &str)] = match self.breakpoint_is_on(&path, line) {
+                        Some(on) => &[
+                            ("debug.breakpoint-condition", "Edit condition\u{2026}"),
+                            ("debug.breakpoint-hit-count", "Edit hit count\u{2026}"),
+                            ("debug.breakpoint-log", "Edit log message\u{2026}"),
+                            (
+                                "debug.breakpoint-enable",
+                                if on {
+                                    "Disable the breakpoint"
+                                } else {
+                                    "Enable the breakpoint"
+                                },
+                            ),
+                        ],
+                        None => &[
+                            (
+                                "debug.breakpoint-condition",
+                                "Add a conditional breakpoint\u{2026}",
+                            ),
+                            ("debug.breakpoint-log", "Add a logpoint\u{2026}"),
+                        ],
+                    };
                     let words = if held {
                         "Remove the breakpoint here"
                     } else {
                         "Set a breakpoint here"
                     };
                     rows[0] = rows.remove(0).part();
+                    for (at, (id, words)) in of_line.iter().enumerate() {
+                        rows.insert(at, row(id, words).key(""));
+                    }
                     rows.insert(0, row("debug.toggle-breakpoint", words).key(""));
+                    if self.debugging(os) {
+                        rows.insert(
+                            of_line.len() + 1,
+                            row("debug.run-to-cursor", "Run to this line"),
+                        );
+                    }
                 }
                 rows
             }

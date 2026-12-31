@@ -765,6 +765,22 @@ command = "debug.toggle-breakpoint"
 keys = "C-x C-a C-b"
 
 [[bind]]
+command = "debug.breakpoint-condition"
+keys = "C-x C-a C-c"
+
+[[bind]]
+command = "debug.breakpoint-log"
+keys = "C-x C-a C-l"
+
+[[bind]]
+command = "debug.breakpoint-enable"
+keys = "C-x C-a C-e"
+
+[[bind]]
+command = "debug.breakpoints-remove-all"
+keys = "C-x C-a C-k"
+
+[[bind]]
 command = "debug.step-over"
 keys = "C-x C-a C-n"
 

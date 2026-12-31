@@ -3,6 +3,7 @@
 //! writer ([`App::debug_told`]), and makes the rows of it. It asks again when the hub's event says that a session or
 //! a file's breakpoints changed.
 
+mod breakpoints;
 mod follow;
 mod inline;
 mod marks;
@@ -156,6 +157,8 @@ pub(crate) struct Debugger {
     unbound: std::collections::HashSet<u64>,
     /// The breakpoints of the open texts, by the file's path: where each stands now (`follow.rs`).
     followed: std::collections::HashMap<String, follow::File>,
+    /// Where the breakpoint that is typed goes, when it is not set yet (`breakpoints.rs`).
+    new_at: Option<(String, u32)>,
     configs: Configs,
 }
 
@@ -278,6 +281,7 @@ impl App {
             shown: Vec::new(),
             unbound: std::collections::HashSet::new(),
             followed: std::collections::HashMap::new(),
+            new_at: None,
             configs: Configs::Unread,
         });
         self.debugger.insert(root.clone(), debugger);
@@ -567,7 +571,7 @@ impl App {
                 // a change of a breakpoint answers the file's list
                 match answer["path"].as_str() {
                     Some(path) => {
-                        marks::note_bound(&mut d.unbound, &answer["breakpoints"]);
+                        marks::note_bound(&mut d.unbound, &mut d.data.said, &answer["breakpoints"]);
                         set_points(&mut d.data, path, points(&answer["breakpoints"]));
                     }
                     None => reread = answer.get("breakpoints").is_some(),
@@ -705,7 +709,7 @@ impl App {
                     if file.starts_with(&root)
                         && let Some(d) = self.debugger.get_mut(&root)
                     {
-                        marks::note_bound(&mut d.unbound, &data["breakpoints"]);
+                        marks::note_bound(&mut d.unbound, &mut d.data.said, &data["breakpoints"]);
                         set_points(&mut d.data, path, points(&data["breakpoints"]));
                         self.sync_debugger(&root);
                     }
@@ -987,6 +991,11 @@ impl App {
                 "No project is open: there is nothing to debug.",
             ));
         };
+        if let Some(done) = self.breakpoint_command(os, &root, id) {
+            done?;
+            self.sync_debugger(&root);
+            return Ok(self.all_dirty());
+        }
         match id {
             "debug.focus" => {
                 self.go_to_view(os, DOC, true)?;
@@ -1150,6 +1159,7 @@ impl App {
             ("debug.open-row", Some(row)) => self.debug_open_row(os, row),
             ("debug.remove-row", Some(row)) => self.debug_remove_row(os, row),
             ("debug.edit-row", Some(row)) => self.debug_edit_row(os, row),
+            ("debug.enable-row", Some(row)) => self.debug_enable_row(os, row),
             ("debug.heap-row", Some(row)) => self.debug_graph_row(os, row),
             ("debug.pin-row", Some(row)) => self.debug_pin(os, row),
             ("debug.install-row", Some(row)) => self.debug_install(os, row),
@@ -1416,6 +1426,37 @@ macro_rules! debug_command {
     };
 }
 
+debug_command!(key "debug.enable-row", "Debug: turn the breakpoint", "Turn the breakpoint of the row off or on.");
+debug_command!(
+    "debug.breakpoint-enable",
+    "Debug: turn breakpoint off or on",
+    "Turn the breakpoint of the caret's line off or on."
+);
+debug_command!(
+    "debug.breakpoint-condition",
+    "Debug: conditional breakpoint",
+    "Stop on the caret's line only when a condition is true."
+);
+debug_command!(
+    "debug.breakpoint-hit-count",
+    "Debug: breakpoint hit count",
+    "Stop on the caret's line only after a number of hits."
+);
+debug_command!(
+    "debug.breakpoint-log",
+    "Debug: logpoint",
+    "Print a message on the caret's line and do not stop."
+);
+debug_command!(
+    "debug.breakpoints-toggle-all",
+    "Debug: turn all breakpoints off or on",
+    "Turn each breakpoint of the project off, or each one on when all are off."
+);
+debug_command!(
+    "debug.breakpoints-remove-all",
+    "Debug: remove all breakpoints",
+    "Remove each breakpoint of the project."
+);
 debug_command!(
     key
     "debug.edit-row",

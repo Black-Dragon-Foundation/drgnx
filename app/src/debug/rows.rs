@@ -145,6 +145,8 @@ pub struct Data {
     pub folded: BTreeSet<String>,
     pub functions: Vec<DebugFunctionPoint>,
     pub filters: Vec<DebugExceptionFilter>,
+    /// What the adapter of a running session said of a breakpoint, by its id.
+    pub said: BTreeMap<u64, String>,
     /// The recorded runs of the project, newest first, as `debug/runs/list` gave them.
     pub runs: Vec<Value>,
     /// The run whose stops show, and the stops.
@@ -382,6 +384,15 @@ pub fn plan(data: &Data) -> Vec<DebugRow> {
                 r.path = path.clone();
                 r.line = p.line;
                 r.value = said(p);
+                if session.is_some()
+                    && let Some(why) = data.said.get(&p.id)
+                {
+                    r.value = [r.value.as_str(), why]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" \u{b7} ");
+                }
                 r.current = p.enabled;
                 out.push(r);
             }
