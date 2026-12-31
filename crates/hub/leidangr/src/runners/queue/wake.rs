@@ -138,6 +138,10 @@ pub(super) enum Deadline {
     Retention,
 }
 
+/// The steps in which a runner's free memory and free disk ask for a placement while a job waits ([`Core::wake_key`]).
+const MEM_STEP_MIB: i64 = 256;
+const DISK_STEP_MIB: u64 = 1024;
+
 /// The wall maximum is looked at on this grid (seconds): an attempt that is heard from moves its deadline at each frame,
 /// and the deadline moves the owner's published value only when it crosses a step.
 const WALL_GRID_S: u64 = 5;
@@ -158,6 +162,10 @@ impl Core {
     /// moved), each runner's state, link, room, slots, images, battery and holds. The same value before and after a
     /// message says that the message changed none of it. The figures only a view or the ladder reads (the memory a
     /// `ready` says, the time it was sampled) and a newer room with the same content are not in it.
+    ///
+    /// The free memory and disk of a runner move with every look that it takes while a job runs. They are read for a job
+    /// that waits only, so with none that waits they are not in the value, and with one they are in it in steps of
+    /// [`MEM_STEP_MIB`] and [`DISK_STEP_MIB`].
     pub(super) fn wake_key(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.store.version().hash(&mut h);
@@ -165,6 +173,7 @@ impl Core {
         self.local_enabled.hash(&mut h);
         self.paused.hash(&mut h);
         self.prefs.len().hash(&mut h);
+        let waits = self.store.live_arcs().iter().any(|j| j.phase.queued());
         for (name, r) in &self.runners {
             name.hash(&mut h);
             format!("{:?}", self.state_of(name)).hash(&mut h);
@@ -177,15 +186,35 @@ impl Core {
             r.features.len().hash(&mut h);
             r.linger.hash(&mut h);
             // the pull that stands is what a placement gives a job to
-            r.pull.hash(&mut h);
+            r.pull
+                .filter(|_| waits)
+                .map(|free| free.div_euclid(MEM_STEP_MIB))
+                .hash(&mut h);
             match &r.ready {
                 Some(rd) => {
-                    // what a waiting job's words say of the runner (its state with its reason, its free memory) and what
-                    // a hold of the runner's is lifted by (its disk)
                     let state = &rd.state;
-                    let waits = (&state.state, state.free_for_jobs_mib, &rd.disk);
-                    // what a job that is passed there waits for, both parts: the figure and whether it is settled
-                    format!("{:?}", (waits, state.when_empty)).hash(&mut h);
+                    std::mem::discriminant(&state.state).hash(&mut h);
+                    if waits {
+                        // what a waiting job's words say of the runner (its state with its reason, its free memory),
+                        // what a job that is passed there waits for, and what a hold of the runner's is lifted by
+                        state
+                            .state
+                            .holds()
+                            .map(|why| std::mem::discriminant(&why))
+                            .hash(&mut h);
+                        state
+                            .free_for_jobs_mib
+                            .div_euclid(MEM_STEP_MIB)
+                            .hash(&mut h);
+                        state
+                            .when_empty
+                            .map(|w| (w.free_mib.div_euclid(MEM_STEP_MIB), w.settled))
+                            .hash(&mut h);
+                        rd.disk
+                            .map(|d| (d.free_mib / DISK_STEP_MIB, d.stop_mib))
+                            .hash(&mut h);
+                        format!("{:?}", state.above).hash(&mut h);
+                    }
                     rd.slots.hash(&mut h);
                     rd.images.hash(&mut h);
                     rd.on_battery.hash(&mut h);

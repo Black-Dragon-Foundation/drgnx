@@ -46,6 +46,47 @@ fn ready_with(
     });
 }
 
+// [D] pure: while jobs run, a runner's free memory and its pull move with each look. With no job waiting, ten such states
+// ask for no plan; with one waiting, a move inside one step asks for none, and a move past it asks for one
+#[test]
+fn free_memory_that_moves_while_jobs_run_is_no_plan() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let dir = tempfile::tempdir().unwrap();
+            let q = settled(b, dir.path(), true);
+            q.submit_on_owner(job("runs", Priority::P3, 64), 101);
+            q.tick(101);
+            assert_eq!(
+                q.row_on_owner("runs").unwrap().machine.as_deref(),
+                Some("r1")
+            );
+            let say =
+                |free: i64, now: u64| say_state(&q, "r1", now, false, None, |s| s.free_mib = free);
+            say(5000, 102);
+            q.batch_end(102);
+            let plans = (0..10)
+                .filter(|i| {
+                    say(5000 - i * 90, 103);
+                    q.batch_end(103).is_some()
+                })
+                .count();
+            assert_eq!(plans, 0, "nothing waits for the memory");
+            q.submit_on_owner(job("waits", Priority::P3, 90_000), 104);
+            q.tick(104);
+            say(5100, 105);
+            q.batch_end(105);
+            say(5000, 106);
+            assert!(q.batch_end(106).is_none(), "the same step of memory");
+            say(4000, 107);
+            assert!(
+                q.batch_end(107).is_some(),
+                "less memory for the waiting job"
+            );
+        })
+    })
+    .unwrap();
+}
+
 // [D] pure: a `ready` that changes only what a view reads (the memory figure, the time of its sample) asks for no pass; one
 // that changes a slot, an image or the battery asks for one
 #[test]
