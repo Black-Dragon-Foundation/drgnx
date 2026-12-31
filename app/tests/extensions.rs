@@ -34,6 +34,35 @@ fn press(app: &mut App, b: &saman::Blocking, words: &str) {
     common::click(app, b, 1, (at.x.0 + at.w.0 / 2.0, at.y.0 + at.h.0 / 2.0));
 }
 
+/// Catches: a page that only says to get the list again, with no button that does it.
+#[test]
+fn get_the_list_is_a_button_under_the_message_and_says_that_it_runs() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, _) = started(b, &rt, dir.path(), ("a.txt", b"text\n", false));
+        stub.answer(
+            "extensions/shelf",
+            json!({"list": null, "rows": [], "other": [], "gone": true}),
+        );
+        stub.hold("extensions/refresh");
+        command(&mut app, b, "extensions.open");
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("No list here")
+        });
+        press(&mut app, b, "Get the list");
+        rt.drive(until(&mut stub, "extensions/refresh"));
+        common::draw(&mut app, b, 1);
+        assert!(
+            app.window_text(1).contains("Getting\u{2026}"),
+            "{}",
+            app.window_text(1)
+        );
+        drop((app, stub));
+    })
+    .unwrap();
+}
+
 /// Catches: an announced extension that is fetched before the press, installed by its id, or added before the yes to
 /// its card.
 #[test]

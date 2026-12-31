@@ -375,10 +375,10 @@ fn read_keyed(
     keys: &[crate::signature::PublicKey],
 ) -> Languages {
     let list_folder = release;
-    let Some(texts) = release.map(download_texts) else {
-        return Languages::default();
-    };
-    let mut ids: Vec<(String, PathBuf)> = eitri::fs::read_dir(b, &texts)
+    // with no release folder there is no download, and what the record names is read all the same
+    let texts = release.map(download_texts).unwrap_or_default();
+    let mut ids: Vec<(String, PathBuf)> = release
+        .and_then(|_| eitri::fs::read_dir(b, &texts).ok())
         .into_iter()
         .flatten()
         .filter_map(|e| {

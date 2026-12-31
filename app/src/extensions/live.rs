@@ -160,6 +160,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         signed: row.ours,
         stands,
         size: row.size,
+        agent: row.kinds == ["agent"],
         doing: row
             .step
             .as_deref()
@@ -183,6 +184,7 @@ pub(super) fn announced(other: &ShelfOther) -> Language {
         address: other.address.clone(),
         announced: true,
         gives: super::rows::gives(&other.kinds),
+        agent: other.kinds == ["agent"],
         stands: Stands::Available,
         ..Language::default()
     }

@@ -2,6 +2,7 @@
 
 use super::{delete_home, home_holds, profile_of};
 use norn::matrix::Effective;
+use runstav::methods::matrix::{Preset, Role};
 
 /// A data folder with the homes of `gem` and `other`, each with a file.
 fn homes(b: &saman::Blocking) -> tempfile::TempDir {
@@ -85,13 +86,19 @@ fn a_foreign_agent_is_chat_only() {
     .ok();
     let profile = profile_of(&manifest).unwrap();
     assert_eq!(profile.provider(), None);
-    let plan = las::plan(
-        &profile,
-        runstav::methods::matrix::Role::Chat,
-        &Effective::default(),
-    );
-    assert!(matches!(plan.enforced, las::Enforced::No(_)));
-    assert_eq!(plan.login_dir, None);
+    // under each preset of the matrix as under none
+    let who = norn::matrix::Who {
+        role: Some(Role::Chat),
+        agent: Some(profile.name.clone()),
+        ..norn::matrix::Who::default()
+    };
+    let presets = [Preset::Cautious, Preset::Balanced, Preset::Autonomous]
+        .map(|p| norn::matrix::effective(&[&norn::matrix::preset(p)], &who));
+    for cells in presets.iter().chain([&Effective::default()]) {
+        let plan = las::plan(&profile, Role::Chat, cells);
+        assert!(matches!(plan.enforced, las::Enforced::No(_)));
+        assert_eq!(plan.login_dir, None);
+    }
     let refused = stjorn::runner::review::profile_refusal(&profile.name, Some(&profile));
     assert!(refused.is_some_and(|why| why.contains("can only chat")));
 }

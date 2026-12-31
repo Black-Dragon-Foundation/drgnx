@@ -208,6 +208,13 @@ impl Shelf {
             })
             .cloned()
             .collect();
+        // with its only part refused there is nothing to say yes to
+        let refused = refused.or_else(|| {
+            let why = m.agent_refused.as_ref()?;
+            card::parts(m)
+                .is_empty()
+                .then(|| format!("This extension cannot be added: {why}"))
+        });
         let mut card = Card {
             id: if skald::list::plain_id(&m.pack) {
                 m.pack.clone()

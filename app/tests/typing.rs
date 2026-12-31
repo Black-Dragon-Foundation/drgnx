@@ -597,8 +597,12 @@ fn the_problems_stay_while_the_server_has_none_of_the_new_text() {
             &["lsp/diagnostics"],
         );
         read_done(b, &rt, &mut app, &file);
-        // the question goes at a turn of the app, so the app turns until it is out
-        until_app(b, &rt, &mut app, |app| app.problems_asked_for_test() > 0);
+        // the question goes at a turn of the app, as the run loop makes one after each wake
+        let asked_now = |app: &mut App| {
+            common::turn(app, b, 1);
+            app.problems_asked_for_test() > 0
+        };
+        until_app(b, &rt, &mut app, asked_now);
         let asked = rt.drive(crate::code::requested(&mut stub, "lsp/diagnostics"));
         let problem = json!({"path": file, "line": 0, "column": 0, "end_line": 0, "end_column": 1,
             "severity": "error", "message": "made", "source": null});
@@ -609,7 +613,7 @@ fn the_problems_stay_while_the_server_has_none_of_the_new_text() {
         });
         common::type_keys(&mut app, b, 1, "x");
         save(b, &rt, &mut app);
-        until_app(b, &rt, &mut app, |app| app.problems_asked_for_test() > 0);
+        until_app(b, &rt, &mut app, asked_now);
         let asked = rt.drive(crate::code::requested(&mut stub, "lsp/diagnostics"));
         stub.push(&json!({"id": asked["id"], "result":
             {"server": "s", "view": 2, "problems": [], "pending": true}}));

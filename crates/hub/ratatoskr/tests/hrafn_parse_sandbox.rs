@@ -915,7 +915,7 @@ fn a_language_added_by_address_has_its_definitions_found_until_it_is_removed() {
         );
         write(
             at.join("queries/chunks.scm"),
-            "(object) @container\n(pair key: (string) @name) @definition.constant\n",
+            "(object) @transparent\n(pair key: (string) @name) @definition.constant\n",
         );
         let list = format!(
             "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"own\"\nversion = \"1\"\n\

@@ -9,31 +9,7 @@ fn a_language_of_a_newer_list_is_ours_after_a_restart() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let at = root.path();
-        nine(b, &at.join("release"));
-        let text = at.join("folder").join("made-up");
-        eitri::fs::create_dir_all(b, &text).unwrap();
-        let write = |name: &str, what: &str| eitri::fs::write(b, text.join(name), what).unwrap();
-        write(
-            "extension.toml",
-            "schema = 1\nid = \"made-up\"\nname = \"Made up\"\nversion = \"1\"\nlicense = \"MIT\"\n\
-             [parts]\nlanguage = \"pack.toml\"\n",
-        );
-        write(
-            "pack.toml",
-            "schema = 1\nsummary = \"made up\"\n[files]\nextensions = [\"mu\"]\n",
-        );
-        let hash = skald::job::tree_hash(b, &text).unwrap();
-        let list = format!(
-            "schema = 1\nnumber = 2\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
-             address = \"https://example.org/made-up\"\ncommit = \"{PARSER}\"\nhash = \"{hash}\"\nsize = 1\n\
-             endings = [\"mu\"]\n"
-        );
-        // what Refresh keeps in the data folder
-        let taken = at.join("data").join("extensions").join(store::TAKEN);
-        eitri::fs::create_dir_all(b, &taken).unwrap();
-        eitri::fs::write(b, taken.join(store::LIST), &list).unwrap();
-        let signature = testkey::sign(list.as_bytes());
-        eitri::fs::write(b, taken.join(store::SIGNATURE), signature).unwrap();
+        newer(b, at);
         install(b, &reopened(b, at), at);
         let shelf = reopened(b, at);
         shelf.remove(b, "made-up").unwrap();
@@ -51,6 +27,35 @@ fn a_language_of_a_newer_list_is_ours_after_a_restart() {
     .unwrap();
 }
 
+/// Under AT a release whose list has not `made-up`, and the newer list that Refresh keeps, which has it, with its text.
+fn newer(b: &saman::Blocking, at: &Path) {
+    nine(b, &at.join("release"));
+    let text = at.join("folder").join("made-up");
+    eitri::fs::create_dir_all(b, &text).unwrap();
+    let write = |name: &str, what: &str| eitri::fs::write(b, text.join(name), what).unwrap();
+    write(
+        "extension.toml",
+        "schema = 1\nid = \"made-up\"\nname = \"Made up\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             [parts]\nlanguage = \"pack.toml\"\n",
+    );
+    write(
+        "pack.toml",
+        "schema = 1\nsummary = \"made up\"\n[files]\nextensions = [\"mu\"]\n",
+    );
+    let hash = skald::job::tree_hash(b, &text).unwrap();
+    let list = format!(
+        "schema = 1\nnumber = 2\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
+             address = \"https://example.org/made-up\"\ncommit = \"{PARSER}\"\nhash = \"{hash}\"\nsize = 1\n\
+             endings = [\"mu\"]\n"
+    );
+    // what Refresh keeps in the data folder
+    let taken = at.join("data").join("extensions").join(store::TAKEN);
+    eitri::fs::create_dir_all(b, &taken).unwrap();
+    eitri::fs::write(b, taken.join(store::LIST), &list).unwrap();
+    let signature = testkey::sign(list.as_bytes());
+    eitri::fs::write(b, taken.join(store::SIGNATURE), signature).unwrap();
+}
+
 /// A removal of an extension whose agent program has a folder with something in it asks for the yes: without it the
 /// hub refuses and changes nothing.
 #[test]
@@ -58,7 +63,7 @@ fn a_removal_of_an_agent_with_a_folder_needs_the_yes() {
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let at = root.path();
-        nine(b, &at.join("release"));
+        newer(b, at);
         install(b, &reopened(b, at), at);
         let shelf = reopened(b, at);
         shelf.may_remove(b, "made-up", false).unwrap();
