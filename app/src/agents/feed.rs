@@ -58,8 +58,6 @@ pub(super) enum Taken {
 /// The agents of the project at ROOT.
 pub(crate) struct Feed {
     root: PathBuf,
-    /// Follows the bus store `agents`; it ends with the feed.
-    pub(super) watch: Option<saman::Task<()>>,
     /// The life of the hub that the rows are of, and their version in it.
     instance: String,
     version: u64,
@@ -83,7 +81,6 @@ impl Feed {
     pub(super) fn new(root: PathBuf, connection: u64) -> Feed {
         Feed {
             root,
-            watch: None,
             instance: String::new(),
             version: 0,
             rows: BTreeMap::new(),

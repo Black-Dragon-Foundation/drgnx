@@ -466,7 +466,7 @@ impl App {
         let connected = self.link.as_ref().is_some_and(|l| l.connection().is_some());
         if self.cards.watch.is_none()
             && connected
-            && self.agents_project().is_some()
+            && self.agents_any_project()
             && let Some(link) = &self.link
         {
             self.cards.watch = Some(follow(link));

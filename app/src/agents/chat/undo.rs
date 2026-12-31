@@ -179,7 +179,7 @@ fn tell_of(telling: &Telling, name: &str, open: bool) -> Option<Tell> {
 impl App {
     /// The agent of SESSION, when it is one of the open project.
     pub(crate) fn agent_row(&self, session: &str) -> Option<&AgentRow> {
-        self.team.feed.as_ref()?.row(session)
+        self.team.row(session)
     }
 
     /// Whether the key that runs now is held, and what the reviews showed when it was pressed; none: no key runs.
@@ -194,9 +194,10 @@ impl App {
 
     /// What the conversations show of the undos is wanted from the hub; whether the project has an agent.
     pub(crate) fn want_of_chats(&mut self) -> bool {
-        let feed = self.team.feed.as_ref();
+        let feeds = &self.team.feeds;
         for c in self.team.chats.all.values() {
-            let Some(row) = c.now().and_then(|s| feed?.row(s)) else {
+            let row = c.now().and_then(|s| feeds.values().find_map(|f| f.row(s)));
+            let Some(row) = row else {
                 continue;
             };
             if row.outside {
@@ -209,7 +210,7 @@ impl App {
                 self.reviews.feed.want(&Want::Told(row.id.clone()));
             }
         }
-        feed.is_some_and(|f| f.rows().next().is_some())
+        feeds.values().any(|f| f.rows().next().is_some())
     }
 
     /// What the page of C says of the changes of ROW.

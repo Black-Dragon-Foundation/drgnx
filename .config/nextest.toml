@@ -50,6 +50,12 @@ slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
 filter = "package(ghostty-vt-sys) & test(=builds_offline)"
 slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
 
+# The third: a compile-fail test builds glitnir inside itself, so its time is that of the compiler's cache and the disk
+# and not of our program: 11 to 56 s in most full runs, 272 s in one, and past 300 s as the last test of two.
+[[profile.default.overrides]]
+filter = "binary_id(kvardi::ui) & test(=glitnir_rejects_lp)"
+slow-timeout = { period = "60s", terminate-after = 15, grace-period = "10s" }
+
 [[profile.default.overrides]]
 filter = "(package(logi) & binary(gpu)) | (binary_id(drgnx::it) & test(/^first_frame::/))"
 test-group = "lavapipe"

@@ -1020,7 +1020,7 @@ impl App {
             return Err(villa::Error::unavailable(NO_HUB));
         }
         let session = kept.saved.session();
-        let feed = self.team.feed.as_ref();
+        let feed = self.feed_at(os);
         if feed.is_some_and(|f| f.row(&session).is_some()) {
             if let Some(v) = self.team.views.get_mut(&os) {
                 v.turn_to(Side::List);
@@ -1048,7 +1048,7 @@ impl App {
             Some(session) => (Saved::Own(session), String::new(), true),
             None => {
                 let kept = self.saved_of(os, arg)?;
-                let feed = self.team.feed.as_ref();
+                let feed = self.feed_at(os);
                 let folder = kept.folder.clone().unwrap_or_default();
                 let here = match &kept.saved {
                     Saved::Own(_) => {
@@ -1156,7 +1156,7 @@ impl App {
 
     /// The user is asked before all conversations of drgnx are deleted, with their number: as soon as that is known.
     pub(super) fn ask_before_all(&mut self, os: u64, late: bool) {
-        let project = self.team.feed.as_ref().and_then(|f| f.project());
+        let project = self.feed_at(os).and_then(|f| f.project());
         let project = project.map(str::to_owned);
         let Some(s) = self.team.shelves.all.get_mut(&os) else {
             return;
@@ -1181,7 +1181,7 @@ impl App {
 
     /// Yes to the question in window OS: WHAT is deleted.
     pub(super) fn delete(&mut self, os: u64, what: Delete) -> villa::Result<()> {
-        let root = self.team.feed.as_ref();
+        let root = self.feed_at(os);
         let root = root.map(|f| f.root().to_string_lossy().into_owned());
         let params = match &what {
             Delete::One(session) => json!({ "sessions": [session], "count": 1 }),
@@ -1231,7 +1231,7 @@ impl App {
                     && !matches!(what, Delete::One(_))
                     && count > 0
                 {
-                    let project = self.team.feed.as_ref().and_then(|f| f.project());
+                    let project = self.feed_at(os).and_then(|f| f.project());
                     let project = project.map(str::to_owned);
                     let s = self.team.shelves.all.get(&os);
                     let (all, here) = s.map_or((0, 0), |s| s.counts(project.as_deref()));
