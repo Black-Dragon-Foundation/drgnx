@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tree_sitter::{Node, Parser};
 
-use crate::chunk::{ParserSet, bounds};
+use crate::chunk::{ParserSet, bounds, on_parse_stack};
 use crate::files::Lang;
 
 mod reach;
@@ -97,16 +97,42 @@ struct Parsed {
     tree: tree_sitter::Tree,
 }
 
-impl Parsed {
-    fn of(set: &ParserSet, text: &str) -> Option<Parsed> {
-        let lang = crate::structural::language(set, Lang::RUST)?;
+/// TEXT's tree by LANGUAGE, parsed on a thread of its own; none when no tree came in time. The caller asked a parse
+/// worker first ([`ParserSet::probe`]).
+fn tree_of(
+    b: &saman::Blocking,
+    language: tree_sitter::Language,
+    text: &str,
+) -> Option<tree_sitter::Tree> {
+    let text = text.to_owned();
+    on_parse_stack(b, move || {
         let mut parser = Parser::new();
-        parser.set_language(&lang).ok()?;
-        let tree = bounds::parse_deep(&mut parser, text, bounds::Until::start()).ok()?;
-        Some(Parsed {
+        parser.set_language(&language).ok()?;
+        bounds::parse_deep(&mut parser, &text, bounds::Until::start()).ok()
+    })?
+}
+
+impl Parsed {
+    /// TEXT, the file PATH, parsed; none with no Rust grammar. `Err`: the grammar's worker did not read the file, so
+    /// this process does not (task bl-x2trc), and the operation is refused.
+    fn of(
+        b: &saman::Blocking,
+        set: &ParserSet,
+        path: &str,
+        text: &str,
+    ) -> villa::Result<Option<Parsed>> {
+        let Some(lang) = crate::structural::language(set, Lang::RUST) else {
+            return Ok(None);
+        };
+        set.probe(b, Lang::RUST, text, false).map_err(|why| {
+            villa::Error::invalid(format!(
+                "{path}: it cannot be read: {why}. Nothing is changed"
+            ))
+        })?;
+        Ok(tree_of(b, lang, text).map(|tree| Parsed {
             text: text.to_owned(),
             tree,
-        })
+        }))
     }
 
     fn src(&self, n: Node<'_>) -> &str {
@@ -416,11 +442,16 @@ fn unresolvable(item: Node<'_>) -> Option<&'static str> {
 }
 
 /// The parse of TEXT, the file PATH, when its definitions can be resolved; else why not.
-fn rust(set: &ParserSet, path: &str, text: &str) -> Result<Parsed, &'static str> {
+fn rust(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+) -> villa::Result<Result<Parsed, &'static str>> {
     if crate::files::classify(path, text.as_bytes()).0 != Lang::RUST {
-        return Err("only a Rust definition can be resolved");
+        return Ok(Err("only a Rust definition can be resolved"));
     }
-    Parsed::of(set, text).ok_or("no Rust grammar is installed")
+    Ok(Parsed::of(b, set, path, text)?.ok_or("no Rust grammar is installed"))
 }
 
 /// One definition that [`def_at`] takes.
@@ -438,14 +469,14 @@ pub struct Defined {
 /// The definitions whose name is on one of the lines START to END of TEXT, the file PATH; a file that is not Rust, or
 /// with no grammar, is refused for the reason that [`def_at`] gives.
 pub fn defs_in(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
     start: u32,
     end: u32,
 ) -> villa::Result<Vec<Defined>> {
-    let p = rust(set, path, text).map_err(|why| {
+    let p = rust(b, set, path, text)?.map_err(|why| {
         let to = if end == start {
             String::new()
         } else {
@@ -473,22 +504,29 @@ pub fn defs_in(
 
 /// Whether the lines START to END of TEXT are those of an `impl` or `extern` block. [`def_at`] takes no such block, and
 /// the definitions in it are not what its lines name.
-pub fn is_block(set: &ParserSet, text: &str, start: u32, end: u32) -> bool {
+pub fn is_block(
+    b: &saman::Blocking,
+    set: &ParserSet,
+    path: &str,
+    text: &str,
+    start: u32,
+    end: u32,
+) -> villa::Result<bool> {
     let mut found = false;
-    if let Some(p) = Parsed::of(set, text) {
+    if let Some(p) = Parsed::of(b, set, path, text)? {
         walk(p.tree.root_node(), &mut |n| {
             found |= matches!(n.kind(), "impl_item" | "foreign_mod_item")
                 && spot(n).0 == start
                 && n.end_position().row as u32 + 1 == end;
         });
     }
-    found
+    Ok(found)
 }
 
 /// The definition whose name begins on LINE of TEXT, the file PATH, and the column of the name; NAME and END (its last
 /// line) say which one of several on the line, else the outer one.
 pub fn def_at(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
@@ -497,7 +535,7 @@ pub fn def_at(
     end: Option<u32>,
 ) -> villa::Result<(DefRef, u32)> {
     let refuse = |why: &str| Err(villa::Error::invalid(format!("{path}:{line}: {why}")));
-    let p = match rust(set, path, text) {
+    let p = match rust(b, set, path, text)? {
         Ok(p) => p,
         Err(why) => return refuse(why),
     };
@@ -654,7 +692,7 @@ fn remaining(
 
 /// The uses of DEF in the files of VIEW, parsed with SET, in path and line order.
 pub fn uses_of(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     def: &DefRef,
@@ -664,7 +702,7 @@ pub fn uses_of(
     files.sort();
     // the definition's paths: its own and its re-exports'; a method's are those of its type
     let item = def.definer.as_deref().unwrap_or(&def.name);
-    let mut targets = reach::paths_of(set, view, &files, &def.path, item)?;
+    let mut targets = reach::paths_of(b, set, view, &files, &def.path, item)?;
     if def.definer.is_some() {
         for t in &mut targets {
             t.push(def.name.clone());
@@ -686,7 +724,7 @@ pub fn uses_of(
         }
         let (lang, _) = crate::files::classify(path, text.as_bytes());
         if lang == Lang::RUST {
-            if let Some(p) = Parsed::of(set, &text) {
+            if let Some(p) = Parsed::of(b, set, path, &text)? {
                 parsed.push((path.clone(), p));
             }
         } else {
@@ -1036,17 +1074,22 @@ fn faults_of(root: Node<'_>) -> Vec<ParseFault> {
     }
 }
 
-/// The faults of the tree of TEXT, a file of LANG: none when LANG has no grammar in SET.
+/// The faults of the tree of TEXT, a file of LANG: none when LANG has no grammar in SET. `Err`: the grammar's worker
+/// did not read the text, so this process does not.
 pub fn parse_faults(
     b: &saman::Blocking,
     set: &ParserSet,
     lang: Lang,
     text: &str,
-) -> Option<Faults> {
-    let language = crate::structural::language(set, lang)?;
-    let mut parser = Parser::new();
-    parser.set_language(&language).ok()?;
-    let tree = bounds::parse_deep(&mut parser, text, bounds::Until::start()).ok()?;
+) -> villa::Result<Option<Faults>> {
+    let Some(language) = crate::structural::language(set, lang) else {
+        return Ok(None);
+    };
+    set.probe(b, lang, text, false)
+        .map_err(|why| villa::Error::invalid(format!("it cannot be read: {why}")))?;
+    let Some(tree) = tree_of(b, language, text) else {
+        return Ok(None);
+    };
     let root = tree.root_node();
     let mut unconfirmed = None;
     let mut accepted = false;
@@ -1067,12 +1110,12 @@ pub fn parse_faults(
             }
         }
     }
-    Some(Faults {
+    Ok(Some(Faults {
         list: faults_of(root),
         accepted,
         unbalanced: bracket,
         unconfirmed,
-    })
+    }))
 }
 
 /// Whether TEXT holds NAME as a whole word.
@@ -1088,7 +1131,7 @@ fn contains_word(text: &str, name: &str) -> bool {
 /// The names that TEXT (the file PATH of VIEW) calls with no definition in sight: not defined in the file, not imported, not
 /// brought by a glob import, and not defined in any file of the view. A pair is the line and the name.
 pub fn unresolved(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     path: &str,
@@ -1098,7 +1141,7 @@ pub fn unresolved(
     if lang != Lang::RUST {
         return Ok(Vec::new());
     }
-    let Some(p) = Parsed::of(set, text) else {
+    let Some(p) = Parsed::of(b, set, path, text)? else {
         return Ok(Vec::new());
     };
     let imps = imports(&p);

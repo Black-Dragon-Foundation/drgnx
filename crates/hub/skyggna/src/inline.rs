@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use tree_sitter::{Parser, Tree};
+use tree_sitter::Tree;
 
 /// Values a line shows at most.
 pub const PER_LINE: usize = 3;
@@ -112,15 +112,9 @@ impl Inline {
         self.parses.load(Ordering::Relaxed)
     }
 
-    /// TEXT's tree in LANG (its grammar LANGUAGE of the set SET), from the cache when its digest (of the text, the
+    /// TEXT's tree in LANG (by the grammar of the set SET), from the cache when its digest (of the text, the
     /// language and the set's version: a new set misses) is there.
-    fn tree(
-        &self,
-        set: &Arc<ParserSet>,
-        text: &str,
-        lang: hrafn::Lang,
-        language: tree_sitter::Language,
-    ) -> Option<Tree> {
+    fn tree(&self, set: &Arc<ParserSet>, text: &str, lang: hrafn::Lang) -> Option<Tree> {
         let mut h = xxhash_rust::xxh3::Xxh3::new();
         h.update(text.as_bytes());
         h.update(format!("{lang:?}").as_bytes());
@@ -135,9 +129,7 @@ impl Inline {
                 return Some(tree);
             }
         }
-        let mut p = Parser::new();
-        p.set_language(&language).ok()?;
-        let tree = p.parse(text, None)?;
+        let tree = set.tree_without_workers(lang, text)?;
         self.parses.fetch_add(1, Ordering::Relaxed);
         let mut trees = lock(&self.trees);
         trees.push_front((digest, tree.clone(), set.clone()));
@@ -173,10 +165,8 @@ impl Inline {
                 Err(_) => return vec![],
             }
         } else {
-            let Some(language) = hrafn::structural::language(set, lang) else {
-                return vec![];
-            };
-            let Some(tree) = self.tree(set, text, lang, language) else {
+            // a set with no workers (a tool, a test)
+            let Some(tree) = self.tree(set, text, lang) else {
                 return vec![];
             };
             scan(&tree, text, row, lists())

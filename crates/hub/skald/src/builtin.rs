@@ -26,7 +26,7 @@ pub const FOLDERS: &[(&str, Folder)] = &[
     pack!("csharp": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("css": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("csv": "extension.toml", "pack.toml", "queries/highlights.scm"),
-    pack!("dart": "extension.toml", "pack.toml", "queries/highlights.scm"),
+    pack!("dart": "extension.toml", "pack.toml", "queries/chunks.scm", "queries/folds.scm", "queries/highlights.scm", "queries/tags.scm"),
     pack!("diff": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("dockerfile": "extension.toml", "pack.toml", "queries/highlights.scm"),
     pack!("dotenv": "extension.toml", "pack.toml", "queries/highlights.scm"),

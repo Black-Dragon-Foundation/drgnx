@@ -30,6 +30,7 @@ mod merges;
 mod ngram;
 mod notebook;
 mod notices;
+mod one_parser;
 mod overlay;
 mod parse_key;
 mod plan;

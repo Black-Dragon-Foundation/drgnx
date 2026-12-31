@@ -30,13 +30,13 @@ pub struct Unused {
     pub proven: bool,
 }
 
-fn parsed(set: &ParserSet, path: &str, text: &str) -> villa::Result<Parsed> {
+fn parsed(b: &saman::Blocking, set: &ParserSet, path: &str, text: &str) -> villa::Result<Parsed> {
     if crate::files::classify(path, text.as_bytes()).0 != crate::files::Lang::RUST {
         return Err(villa::Error::invalid(format!(
             "{path}: only the imports of a Rust file can be changed"
         )));
     }
-    Parsed::of(set, text)
+    Parsed::of(b, set, path, text)?
         .ok_or_else(|| villa::Error::invalid(format!("{path}: no Rust grammar is installed")))
 }
 
@@ -223,13 +223,13 @@ fn joined(p: &Parsed, parent: &[String], name: &str) -> Option<String> {
 /// TEXT, the file PATH, with ITEM imported; none when it is so already. A name that the file has for another thing is
 /// refused.
 pub fn add_use(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
     item: &str,
 ) -> villa::Result<Option<String>> {
-    let p = parsed(set, path, text)?;
+    let p = parsed(b, set, path, text)?;
     let (full, local) = item_of(item)?;
     let Some((last, parent)) = full.split_last() else {
         return Ok(None);
@@ -369,13 +369,13 @@ fn without(p: &Parsed, node: Node<'_>) -> String {
 /// TEXT, the file PATH, without the import ITEM (a full path, or the name it has in the file); none when no top-level
 /// declaration brings it.
 pub fn remove_use(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     path: &str,
     text: &str,
     item: &str,
 ) -> villa::Result<Option<String>> {
-    let p = parsed(set, path, text)?;
+    let p = parsed(b, set, path, text)?;
     let (full, local) = item_of(item)?;
     let by_name = full.len() == 1;
     let mut found = declarations(&p)
@@ -438,6 +438,7 @@ fn used_below(view: &impl ResolveView, path: &str, name: &str) -> villa::Result<
 
 /// The kinds of item that the files of VIEW declare with the name NAME.
 fn declared_as(
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     name: &str,
@@ -453,7 +454,7 @@ fn declared_as(
         if !contains_word(&text, name) {
             continue;
         }
-        let Some(p) = Parsed::of(set, &text) else {
+        let Some(p) = Parsed::of(b, set, &path, &text)? else {
             continue;
         };
         walk(p.tree.root_node(), &mut |n| {
@@ -470,6 +471,7 @@ fn declared_as(
 /// Whether an unused import of LOCAL from FULL is surely no trait: the convention gives a module, a function, a macro or a
 /// constant, or the view declares the name in this workspace as a type or a value.
 fn no_trait(
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     full: &[String],
@@ -485,20 +487,20 @@ fn no_trait(
     ) {
         return Ok(false);
     }
-    let kinds = declared_as(set, view, name)?;
+    let kinds = declared_as(b, set, view, name)?;
     Ok(!kinds.is_empty() && !kinds.contains("trait_item"))
 }
 
 /// The imports of the file PATH of VIEW, with the text TEXT, that nothing uses. A `pub use`, a glob, `as _` and a
 /// declaration with an attribute are never listed.
 pub fn unused_uses(
-    _b: &saman::Blocking,
+    b: &saman::Blocking,
     set: &ParserSet,
     view: &impl ResolveView,
     path: &str,
     text: &str,
 ) -> villa::Result<Vec<Unused>> {
-    let p = parsed(set, path, text)?;
+    let p = parsed(b, set, path, text)?;
     let used = used_text(&p);
     let mut out = Vec::new();
     for declaration in declarations(&p) {
@@ -514,7 +516,7 @@ pub fn unused_uses(
                 continue;
             }
             out.push(Unused {
-                proven: no_trait(set, view, &leaf.path, &leaf.local)?,
+                proven: no_trait(b, set, view, &leaf.path, &leaf.local)?,
                 item: leaf.path.join("::"),
                 name: leaf.local,
                 line: leaf.node.start_position().row as u32 + 1,

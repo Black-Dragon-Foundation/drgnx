@@ -389,6 +389,10 @@ async fn hostile_text_in_yaml_is_coloured_with_bounded_work(tok) {
     hostile(&grammars(tok), "yaml").await;
 }
 
+async fn hostile_text_in_dart_is_coloured_with_bounded_work(tok) {
+    hostile(&grammars(tok), "dart").await;
+}
+
 // The scanner keeps one entry for each open block; more than 253 of them do not fit the runtime's buffer.
 async fn deeply_nested_yaml_does_not_stop_the_parser(tok) {
     let g = grammars(tok);

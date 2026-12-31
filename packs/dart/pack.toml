@@ -5,8 +5,17 @@ summary = "Dart language support"
 [files]
 extensions = ["dart"]
 
+[[grammars]]
+name = "dart"
+repo = "https://github.com/UserNobody14/tree-sitter-dart"
+commit = "0038280b774b65c1b89ba7fec50624d8baed9fe1"
+tree_sha256 = "853fdde4f899288f0c18c07ffdd93228803d0459102009a97c384d2b548138d6"
+src = "src"
+required = true
+
 [mode]
 classic = "dart-mode"
+generic = true
 
 [format]
 formatter = "dart"
@@ -18,6 +27,12 @@ id = "flutter"
 name = "Dart, Flutter"
 types = ["dart", "flutter"]
 not_built_in = true
+
+[hrafn]
+lang = "dart"
+chunks = "queries/chunks.scm"
+docs = { line = "//" }
+tests = ["_test.dart"]
 
 # the signs of a comment (the command that comments lines)
 [comments]
