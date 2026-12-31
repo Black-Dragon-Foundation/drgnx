@@ -179,7 +179,21 @@ fn the_list_names_the_kinds_that_the_card_names() {
                     tree.join("etc/extensions-repos.sh").into(),
                     made.clone().into(),
                 ],
-                env: draugr::env::build(&["PATH", "TMPDIR"], &[], &[]),
+                // a made-up author of the commits, whatever this computer's settings say
+                env: draugr::env::build(
+                    &["PATH", "TMPDIR"],
+                    &[],
+                    &[
+                        ("GIT_CONFIG_COUNT", std::ffi::OsStr::new("2")),
+                        ("GIT_CONFIG_KEY_0", std::ffi::OsStr::new("user.name")),
+                        ("GIT_CONFIG_VALUE_0", std::ffi::OsStr::new("Made Up")),
+                        ("GIT_CONFIG_KEY_1", std::ffi::OsStr::new("user.email")),
+                        (
+                            "GIT_CONFIG_VALUE_1",
+                            std::ffi::OsStr::new("made-up@example.org"),
+                        ),
+                    ],
+                ),
                 cwd: None,
                 stdin_null: true,
                 pass_fds: Vec::new(),
