@@ -654,12 +654,11 @@ struct TaskReadArgs {
     assignee: Option<String>,
     /// find, ready: tasks with all these labels
     labels: Option<Vec<String>>,
-    /// find: only this type
     #[serde(rename = "type")]
     word: Option<String>,
     /// ready: at most this many (up to 50)
     limit: Option<i64>,
-    /// find, ready, mine: the `next_cursor` of the page before
+    /// the `next_cursor` before
     cursor: Option<String>,
     /// find: task (default), plan, spec, decision, run
     kind: Option<String>,
@@ -1080,16 +1079,14 @@ struct TaskWriteArgs {
     priority: Option<i64>,
     /// create, update: when it is done
     acceptance: Option<String>,
-    /// update: open, running, needs-input, in-review, blocked, done, dropped, accepted, superseded (needs a `supersedes` link) or parked (user only)
+    /// update: open, running, needs-input, in-review, blocked, done, dropped, accepted, superseded or parked (user only)
     status: Option<String>,
     /// create; label uses add, remove
     labels: Option<Vec<String>>,
-    /// create: the parent task; move: the new parent (empty: the top)
+    /// create, move: the parent
     parent: Option<String>,
-    /// create, update: the task's type, a short word (empty: none)
     #[serde(rename = "type")]
     word: Option<String>,
-    /// move: the tasks to move (1 to 500)
     ids: Option<Vec<String>>,
     /// handoff, reassign: an agent's id, or user
     to: Option<String>,
@@ -1105,7 +1102,7 @@ struct TaskWriteArgs {
     kind: Option<String>,
     /// link, unlink: the target
     dst: Option<String>,
-    /// link blocks: wait for a status (in-review, done…) or landed (a merge carrying src)
+    /// link blocks: wait for a status or landed
     wait: Option<String>,
     /// label: to add
     add: Option<Vec<String>>,

@@ -251,6 +251,7 @@ gets an error that names the op and its tier.
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_link` |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_unlink` |
 | `task_write` | core | bound, not chat | a task change is graph.change: op `task_label` |
+| `task_write` | core | bound, not chat | a task change is graph.change: op `task_move` |
 | `claim_task` | core | bound, not chat | graph.change, and the claim overlap check |
 | `update_task` | core | bound, not chat | graph.change |
 | `complete_task` | core | bound, not chat | task.done is an ask at most: a card |

@@ -339,8 +339,9 @@ pub fn type_of(e: &Ent) -> Option<&str> {
 fn clean_type(text: &str) -> Result<Option<String>, WriteError> {
     no_secret("type", text)?;
     let t = runstav::text::one_line(text, usize::MAX, false)
-        .trim()
-        .to_owned();
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     if t.chars().count() > TYPE_MAX {
         return Err(refused(format!(
             "a type has at most {TYPE_MAX} characters: one word or a short name"

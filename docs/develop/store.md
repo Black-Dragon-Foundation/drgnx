@@ -1097,10 +1097,11 @@ tool the method's name); another class is `not-allowed` at the registry, and `gr
   backup's age (above 48 h) and check, the opt-in file's warnings and count, and the pre-migration copies. It does not
   open the live file: the full-text and integrity checks run on each copy before it is kept.
 - **Tasks for the editor:** `tasks/ready {labels?, limit?, project?}` and `tasks/find {query?, status?, assignee?,
-  labels?, project?, limit?, cursor?}` → `{tasks: [{id, title, status, priority, assignee, labels, project, ver, lease}],
+  labels?, type?, project?, limit?, cursor?}` → `{tasks: [{id, title, status, priority, assignee, labels, project, ver, lease}],
   next?, remaining?}` (50 at a time, `limit` up to 200; `next` is the `cursor` of the next page); `tasks/write {op, …}` runs one tracker op as the user (`create` needs `project` or
-  `cwd`; `tools {id, tracker?}` sets a task's tracker tools) and answers `{id, title, ver, lease?, parts?}` or the
-  op's `{conflict}`, `{lease_lost}` or `{proposed}`.
+  `cwd`; `tools {id, tracker?}` sets a task's tracker tools; `create` and `update` take `type`; `move {moves}` and
+  `set {items}` act on 1 to 500 tasks) and answers `{id, title, ver, lease?, parts?, tx}`, `{moved, tx}`,
+  `{set, tx}` or the op's `{conflict}`, `{set_conflict}`, `{lease_lost}` or `{proposed, tx}`.
 
 **Cards the store settles** (`cards/settle`): an `access` card's choices are `session`, `project`, `profile` (a read
 grant of the target project for the requesting session, its project or its profile, made in the settle's tx; a

@@ -10,6 +10,8 @@ use urdr::Connection;
 use urdr::graph::entity::{self, Changes, Ent, EntityNew, Lease, Origin};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
+mod many;
+
 use super::*;
 use crate::grants::{self, Access, What, Who};
 use crate::scope::Caller;
