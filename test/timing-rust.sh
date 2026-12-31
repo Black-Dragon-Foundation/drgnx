@@ -42,7 +42,8 @@ sed 's/#.*//' "$rows" | awk 'NF' | while read -r crate target test mode; do
   if cargo "${args[@]}" -- --ignored --test-threads 1 "$test" >"$out" 2>&1 && grep -q '^test result: ok. 1 passed' "$out"; then
     echo "$crate::$test pass"
   else
-    echo "$crate::$test red ($(grep -m1 -E 'panicked|error' "$out" | cut -c1-120))"
+    # the panic and the line after it, or the compiler's error: a crate's name can hold either word
+    echo "$crate::$test red ($(grep -m1 -A1 -E 'panicked at|^error' "$out" | tr '\n' ' ' | cut -c1-240))"
   fi
 done | emit
 rm -f "$out"
