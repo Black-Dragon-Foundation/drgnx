@@ -285,7 +285,8 @@ mod tests {
             drop(pool.embed_docs(&["a".to_string()], &gate).await);
             let reranker = pool.reranker().expect("the reranker's file is there");
             drop(reranker.gated(gate).score("a", &["b".to_string()]).await);
-            assert!(search.text_port(&settings).await.is_err());
+            let why = search.text_port(&settings).await;
+            let why = why.expect_err("the stand-in ends at once");
             let read = starts.clone();
             let lines = crate::clock::blocking(move |b| {
                 eitri::fs::read_to_string(b, &read).unwrap_or_default()
@@ -297,7 +298,7 @@ mod tests {
             let program = exe.display().to_string();
             for flag in ["--embedding", "--reranking", "--cache-ram 0"] {
                 let line = lines.lines().find(|l| l.contains(flag));
-                let line = line.unwrap_or_else(|| panic!("{flag} in {lines}"));
+                let line = line.unwrap_or_else(|| panic!("{flag} in {lines}; the text: {why}"));
                 assert!(line.starts_with(&program), "{line}");
                 assert!(line.contains("--device Vulkan0"), "{line}");
             }
