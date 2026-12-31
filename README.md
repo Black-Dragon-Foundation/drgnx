@@ -412,7 +412,8 @@ the hub.
 </a>
 
 **[Open the interactive map](https://black-dragon-foundation.github.io/drgnx/architecture/map.html)**: click a box to
-go inside it, from the whole system down to the crates. A dashed border means that the part is still in development.
+go inside it, from the whole system down to the crates. A box with a dashed border is still in
+development. The large frame around a group is always dashed: it only shows what belongs together.
 
 - **The hub** (`drgnx hub`) is one service for each user. It serves the hub protocol, and it serves the same tools to
   agents through an MCP server.
