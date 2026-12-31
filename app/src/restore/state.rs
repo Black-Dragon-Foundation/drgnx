@@ -86,6 +86,8 @@ pub(crate) enum How {
 #[derive(Clone, Debug)]
 pub(crate) struct Begin {
     pub window: Window,
+    /// The other windows of the same project, which the start makes after the first one.
+    pub more: Vec<Window>,
     pub changes: Vec<Change>,
     /// No file is read before the user opens it.
     pub held: bool,
@@ -216,9 +218,15 @@ pub(crate) fn begin(whole: &Whole, how: &How, now_ms: u64) -> Begin {
         more.iter().for_each(|c| now.apply(c));
         changes.extend(more);
     };
-    // this version opens one window: the others wait with their projects
+    // one project is open at a time: the other windows of the front one's project come back, the rest wait with theirs
+    let again = matches!(how, How::AsLeft | How::File(_));
+    let mut more: Vec<Window> = Vec::new();
     let mut others: BTreeMap<PathBuf, Vec<Window>> = BTreeMap::new();
     for w in whole.windows.iter().filter(|w| w.no != window.no) {
+        if again && w.inside.root.is_some() && w.inside.root == window.inside.root {
+            more.push(w.clone());
+            continue;
+        }
         if let Some(root) = &w.inside.root {
             others.entry(root.clone()).or_default().push(w.clone());
         }
@@ -248,9 +256,16 @@ pub(crate) fn begin(whole: &Whole, how: &How, now_ms: u64) -> Begin {
         let inside = Box::new(window.inside.clone());
         let window = window.no;
         put(&mut now, vec![Change::Inside { window, inside }]);
+        for other in &mut more {
+            each_tab(&mut other.inside, |t| t.held = true);
+            let inside = Box::new(other.inside.clone());
+            let window = other.no;
+            put(&mut now, vec![Change::Inside { window, inside }]);
+        }
     }
     Begin {
         window,
+        more,
         changes,
         held,
     }

@@ -45,7 +45,7 @@ pub use model::{
     Tab, TabId, TempLayout, Version, WinId, WinSize, WindowEdge,
 };
 pub use multi::TearOut;
-pub use preset::{CenterSpec, Preset, SideSpec};
+pub use preset::{CenterSpec, Preset, Shape, SideSpec};
 pub use query::{QueryItem, Role, Snapshot};
 pub use read::{Change, Parts, Rest, WorkbenchRead, transact};
 pub use realise::{GroupReal, Realisation, RegionReal};

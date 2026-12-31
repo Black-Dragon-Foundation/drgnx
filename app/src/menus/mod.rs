@@ -229,6 +229,9 @@ impl App {
     /// The one way to put WHAT over window OS: the menu ends, and so does another layer that was there.
     pub(crate) fn lay_over(&mut self, os: u64, what: LayerKind) {
         self.close_menu_of(os, Why::Replaced);
+        if what != LayerKind::Letters {
+            self.end_tiles();
+        }
         if what != LayerKind::Palette {
             self.palette_close(os);
         }

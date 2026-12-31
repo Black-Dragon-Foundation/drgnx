@@ -96,6 +96,8 @@ pub(crate) enum LayerKind {
     Drawer,
     /// The list of projects.
     Projects,
+    /// The letters on the tiles.
+    Letters,
 }
 
 /// The layer over a window: which one it is, its document, and where a small list was put.
@@ -805,6 +807,27 @@ impl ChromeDocs {
         self.layer_root(w, LayerKind::Drawer)
     }
 
+    /// The letters of the tiles, document DOC, open over all of window W (SIZE: its logical px).
+    pub(crate) fn open_letters(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        size: (f32, f32),
+    ) -> villa::Result<()> {
+        self.open_layer(e, w, (LayerKind::Letters, doc), whole(size), true)
+    }
+
+    /// The letters' document of window W, while they show.
+    pub(crate) fn letters_root(&self, w: u64) -> Option<InstanceId> {
+        self.layer_root(w, LayerKind::Letters)
+    }
+
+    /// The letters over window W close, and the keys go back to where they were.
+    pub(crate) fn close_letters(&mut self, e: &mut Engine, w: u64) {
+        self.close_layer(e, w, LayerKind::Letters);
+    }
+
     /// The list of projects opens over window W (SIZE: the window's, logical px). A list that is open stays.
     pub(crate) fn open_projects(
         &mut self,
@@ -843,6 +866,7 @@ impl ChromeDocs {
                 LayerKind::Small => inside(l.rect, size),
                 LayerKind::Drawer => drawer_rect(size),
                 LayerKind::Projects => projects_rect(size),
+                LayerKind::Letters => whole(size),
             };
             places.push((l.root, rect));
         }

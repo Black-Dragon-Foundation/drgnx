@@ -612,3 +612,96 @@ when = "agentAgain"
 command = "agent.again-project"
 keys = "down"
 when = "agentAgain"
+
+# The tiles of a window (docs/guide/tiles.md).
+[[bind]]
+command = "tile.split-right"
+keys = "ctrl+\\"
+
+[[bind]]
+command = "tile.split-down"
+keys = "ctrl+k ctrl+\\"
+
+[[bind]]
+command = "tile.unstack"
+keys = "ctrl+k g"
+
+[[bind]]
+command = "tile.full-size"
+keys = "ctrl+k ctrl+m"
+
+[[bind]]
+command = "tile.resize"
+keys = "ctrl+k r"
+
+[[bind]]
+command = "tile.restore-layout"
+keys = "ctrl+k ctrl+z"
+
+[[bind]]
+command = "tile.switcher"
+keys = "ctrl+escape"
+
+[[bind]]
+command = "tile.focus-left"
+keys = "ctrl+k ctrl+left"
+
+[[bind]]
+command = "tile.move-left"
+keys = "ctrl+k left"
+
+[[bind]]
+command = "tile.swap-left"
+keys = "ctrl+k shift+left"
+
+[[bind]]
+command = "tile.stack-left"
+keys = "ctrl+k alt+left"
+
+[[bind]]
+command = "tile.focus-right"
+keys = "ctrl+k ctrl+right"
+
+[[bind]]
+command = "tile.move-right"
+keys = "ctrl+k right"
+
+[[bind]]
+command = "tile.swap-right"
+keys = "ctrl+k shift+right"
+
+[[bind]]
+command = "tile.stack-right"
+keys = "ctrl+k alt+right"
+
+[[bind]]
+command = "tile.focus-up"
+keys = "ctrl+k ctrl+up"
+
+[[bind]]
+command = "tile.move-up"
+keys = "ctrl+k up"
+
+[[bind]]
+command = "tile.swap-up"
+keys = "ctrl+k shift+up"
+
+[[bind]]
+command = "tile.stack-up"
+keys = "ctrl+k alt+up"
+
+[[bind]]
+command = "tile.focus-down"
+keys = "ctrl+k ctrl+down"
+
+[[bind]]
+command = "tile.move-down"
+keys = "ctrl+k down"
+
+[[bind]]
+command = "tile.swap-down"
+keys = "ctrl+k shift+down"
+
+[[bind]]
+command = "tile.stack-down"
+keys = "ctrl+k alt+down"

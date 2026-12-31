@@ -320,6 +320,8 @@ pub struct App {
     pub(crate) calls: crate::single::Calls,
     /// How the editor opens as it was left (`app::restore`).
     pub(crate) restore: crate::restore::Restore,
+    /// The modes of the tiles (`app::tiles`).
+    pub(crate) tiles: crate::tiles::Tiles,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -350,6 +352,8 @@ pub enum WindowAct {
     Uncopy,
     /// The window comes to the front, with the token that the desktop gave another program for it.
     Activate(Option<String>),
+    /// A second window on the same project.
+    NewWindow,
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -630,6 +634,7 @@ impl App {
             guides: Default::default(),
             calls: Default::default(),
             restore: Default::default(),
+            tiles: Default::default(),
         };
         app.check_recent();
         app.take_key_setting()?;
@@ -1407,6 +1412,12 @@ impl App {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends the resize mode and the letters; one on the letters does nothing else
+                    let letters = self.docs.layer(ev.window).map(|(k, _)| k)
+                        == Some(crate::chrome::LayerKind::Letters);
+                    if self.end_tiles() && letters {
+                        return Ok(self.all_dirty());
+                    }
                     // a press ends what the status bar said of the last key
                     let scaled = if self.hush(ev.window) {
                         self.dirty(ev.window)

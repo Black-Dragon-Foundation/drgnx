@@ -21,6 +21,12 @@ local function centre(ui, s, axis, v, welcome)
     local opts = { level = "raised", fill = fill, width = size.width, height = size.height }
     ui.card(opts, function(ui)
       ui.show(group)
+      -- resize mode, or full size (`app/src/tiles.rs`)
+      ui.when(function() return s.mark ~= "" end, function(ui)
+        ui.row({ width = "fill", pad = { x = 8, y = 2 }, role = "status" }, function(ui)
+          ui.text(function() return s.mark end, { style = "subtle", colour = "accent" })
+        end)
+      end)
       -- what happened to the file of a text that is not saved
       local strip = ui.field(s, "strip")
       if strip ~= nil then ui.show(strip) end

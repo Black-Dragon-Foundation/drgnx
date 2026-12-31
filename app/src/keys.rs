@@ -468,7 +468,9 @@ impl App {
     /// One key press in window OS.
     pub fn key(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
         let said = self.hush(os);
-        match self.key_in(b, os, ev) {
+        let escape = !ev.ctrl && !ev.alt && !ev.sup && ev.key == KeyCode::Named(Named::Escape);
+        let got = self.key_in(b, os, ev);
+        match self.tile_escape(os, escape, got) {
             did if said && !did.redraws() => self.all_dirty(),
             did => did,
         }
@@ -478,6 +480,10 @@ impl App {
         let ev = self.cancel_key(os, ev);
         // an open menu takes every key
         if let Some(did) = self.menu_key(b, os, ev) {
+            return did;
+        }
+        // the letters on the tiles, and their resize mode
+        if let Some(did) = self.tile_key(os, ev) {
             return did;
         }
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
@@ -673,8 +679,11 @@ impl App {
             self.hush(os);
             return self.field_command(os, field, id);
         }
-        // a new command ends the pick that waited for a file
+        // a new command ends the pick that waited for a file, and the modes of the tiles
         self.end_pick();
+        if !crate::tiles::is_tile(id) {
+            self.end_tiles();
+        }
         self.small_for(os, id);
         self.projects_for(os, id);
         let said = self.hush(os);
@@ -737,6 +746,7 @@ impl App {
             "palette.file-menu" => Ok(self.palette_file_menu(os)),
             "menu.open" => self.menu_by_keys(b, os),
             "project.list" => Ok(self.project_list(os)),
+            i if crate::tiles::is_tile(i) => self.tile_command(b, os, i),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
             "open.cancel" => Ok(self.cancel_open(os)),

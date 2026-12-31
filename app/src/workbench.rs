@@ -339,7 +339,17 @@ impl App {
         self.docs.close_window(&mut self.engine, id);
         self.views.close(&mut self.engine, id);
         self.chrome.close(id);
-        self.wins.remove(&id);
+        // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
+        // editor ends
+        if let Some(w) = self.wins.remove(&id)
+            && !self.wins.is_empty()
+        {
+            let snap = self.workbench.snapshot(&mut self.engine);
+            match smidja::transact(&snap, |d| d.window_close(w, Origin::User)) {
+                Ok((_, changes)) => self.workbench.write(&mut self.engine, &snap, &changes),
+                Err(r) => tracing::warn!("window {id} stays in the layout: {r}"),
+            }
+        }
     }
 
     /// OS window ID is SIZE (logical px) now: its workbench window is that size, so the docks fold and unfold by the one
@@ -633,6 +643,13 @@ impl App {
                 } else {
                     crate::agents::list::panel(os)
                 };
+                let full = draft
+                    .window(w)
+                    .is_some_and(|x| x.center.full_size.is_some());
+                let mark = self.tile_mark(os, full, draft.groups(w).len());
+                if !mark.is_empty() {
+                    spec.tree.mark_focused(&mark, full);
+                }
                 let over = spec.right && spec.right_folded && spec.right_over;
                 drawers.push((os, over && !spec.welcome));
                 self.views

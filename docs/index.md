@@ -64,6 +64,7 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (start an age
 [the search field](guide/palette.md) (files, commands, the groups File, Edit and View, the keys of the start page);
 [the menus](guide/menus.md) (a right click, `Shift+F10`: what each place has);
 [remembered places](guide/remembered-places.md) (what comes back after a restart, `start.show`, `tab.open-closed`, `places.forget`);
+[tiles](guide/tiles.md) (split, move, swap, resize, full size, the letters, a second window);
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);

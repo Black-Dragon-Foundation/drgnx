@@ -1512,6 +1512,19 @@ default = "as-left"
 doc = "When drgnx starts: as-left (open the window, files and places of the last time), or start-page (only the start page)."
 
 [[setting]]
+name = "tiles.layouts"
+kind = "list"
+default = []
+doc = "The saved layouts of the tiles, each as `Name=shape`: `t` is a tile, `r(..)` puts parts side by side, `c(..)` one under the other, each part as `share:shape` with the share in thousandths."
+
+[[setting]]
+name = "tiles.resize-step"
+kind = "int"
+default = 8
+min = 1
+doc = "How far a border between two tiles moves at one press of an arrow in resize mode, in logical pixels."
+
+[[setting]]
 name = "view.highlight-above"
 kind = "int"
 default = 52428800

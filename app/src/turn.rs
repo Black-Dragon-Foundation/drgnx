@@ -28,6 +28,12 @@ pub trait Desktop {
     fn text_surrounding(&mut self, window: u64, text: &str, cause: skel::ime::Cause);
     /// Where that field's caret is, RECT (x, y, width, height) in the window's surface pixels.
     fn text_cursor(&mut self, window: u64, rect: [i32; 4]);
+    /// Make a window SIZE logical px with TITLE: its id and its scale in 120ths.
+    fn new_window(&mut self, _size: (i32, i32), _title: &str) -> villa::Result<(u64, u32)> {
+        Err(villa::Error::unavailable(
+            "This desktop makes no second window.",
+        ))
+    }
 }
 
 impl App {
@@ -54,6 +60,22 @@ impl App {
                 }
                 if act == WindowAct::Close && self.stays_open(window) {
                     did.push(self.all_dirty());
+                    continue;
+                }
+                if act == WindowAct::NewWindow {
+                    let size = self.next_window_size().unwrap_or_else(|| {
+                        self.window(window)
+                            .map_or(crate::run::DEFAULT_SIZE, |w| w.size)
+                    });
+                    let title = self.title();
+                    did.push(match desk.new_window(size, &title) {
+                        Ok((id, scale)) => {
+                            self.add_window(id, size, scale);
+                            self.window_came(window, id);
+                            self.all_dirty()
+                        }
+                        Err(e) => self.command_failed("window.new-for-project", &e),
+                    });
                     continue;
                 }
                 let done = desk.act(window, &act);

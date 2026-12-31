@@ -65,6 +65,7 @@ mod small;
 mod start;
 mod strip;
 mod thumb;
+mod tiles;
 mod typing;
 mod ui_scene_file;
 mod window_frame;

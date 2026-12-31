@@ -8,6 +8,7 @@
 - [drgnx's folders](guide/folders.md)
 - [Projects and files](guide/projects.md)
 - [Remembered places](guide/remembered-places.md)
+- [Tiles](guide/tiles.md)
 - [The Explorer](guide/explorer.md)
 - [Read a file](guide/reading-files.md)
 - [Type in a file](guide/typing.md)
