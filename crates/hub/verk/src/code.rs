@@ -14,30 +14,31 @@ use super::{Ctx, Identity, help};
 
 /// The ops of `code`, in the order the schema lists them. `kvedja::mcp::CODE_OPS` names the search tool of each (a test in
 /// `ratatoskr` keeps the two lists equal).
-pub const OPS: [&str; 15] = [
+pub const OPS: [&str; 16] = [
     "search", "files", "symbols", "outline", "read", "map", "usages", "commits", "commit", "index",
-    "status", "why", "at", "bases", "searches",
+    "status", "why", "at", "bases", "searches", "type",
 ];
 
 /// What the tool says about itself (a deferred-tool search matches it, and an agent reads it first): each op with its main
 /// arguments, then the rules of use.
-const DESCRIPTION: &str = "Search this project's code, docs and plans from its index, instead of grep, find or reading whole files. {op, args}:
+const DESCRIPTION: &str = "Search this project's code, docs and plans by its index, not grep, find or whole-file reads. {op, args}:
 - search: text (every hit) or query, mode (regex, name, pattern), scope, path, limit; several words: any, answer (files, count)
 - files: query (a file name's words)
 - symbols: name or names, match, kind, path: where it is defined
 - outline: path: a file's definitions or headings, with lines; members, within
-- read: path \"src/x.rs:1-20\" (paths: several), symbol, or handle; large ranges are folded unless full
+- read: path \"src/x.rs:1-20\" (paths: several), symbol or handle; large ranges fold unless full
 - map: the project's main definitions
 - usages: name: every use
 - commits: history by symbol, path or text
 - commit: one commit
 - index: every project's index state
 - status: this project's
-- why: path: why a file is or is not indexed
+- why: path: why a file is (not) indexed
 - at: file, line: the definition there
 - bases: branches for git_scope
 - searches: your saved searches
-Pass `worktree` (its folder name) in args for a worktree. Rows carry handles only with handles. Use any + answer for grep -l and -c. Read only the range outline or symbols gives. Grep stays right for docs and git-ignored files.";
+- type: path, line, name: its type, by the language server
+In a worktree pass `worktree` (folder name) in args. Rows carry handles only with handles. any + answer does grep -l and -c. Read only the range outline or symbols gives. Grep is right for docs and git-ignored files.";
 
 /// The `code` tool.
 struct Code;
@@ -75,7 +76,7 @@ impl Tool<Ctx> for Code {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": super::change::with_help(&OPS)},
-                "args": {"type": "object", "description": "the op's arguments (the list gives the main ones); every op takes `worktree` (folder name or absolute path); `path` names a file, folder or glob"}
+                "args": {"type": "object", "description": "the op's arguments (main ones above); every op takes `worktree` (folder name or absolute path); `path` names a file, folder or glob"}
             },
             "required": ["op"],
             "additionalProperties": false

@@ -208,6 +208,9 @@ impl Verdict {
             if !self.not_checked.is_empty() || !self.unconfirmed.is_empty() {
                 out.push_str("not every file was checked\n");
             }
+            if !self.no_types.is_empty() {
+                out.push_str("no language server check of some files\n");
+            }
         } else {
             by_reason(&mut out, "not checked", &self.not_checked, counted);
             let what = "not confirmed by the Rust parser";

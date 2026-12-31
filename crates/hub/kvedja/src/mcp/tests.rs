@@ -410,7 +410,7 @@ fn files_keeps_to_the_pinned_root_and_its_worktrees() {
 fn the_code_ops_are_the_guides_search_list() {
     let guide = include_str!("../../../../../docs/guide/search.md");
     let all = code_tools();
-    assert_eq!(all.len(), 15);
+    assert_eq!(all.len(), 16);
     assert_eq!(super::CODE_OPS.len(), all.len());
     for (op, tool) in super::CODE_OPS {
         assert!(

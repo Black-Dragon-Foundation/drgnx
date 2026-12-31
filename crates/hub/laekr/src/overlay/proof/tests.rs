@@ -335,6 +335,121 @@ fn a_file_that_is_kept_from_the_session_goes_to_no_server() {
 }
 
 #[test]
+fn a_place_that_the_server_gives_to_this_definition_and_did_not_rename_stops_the_rename() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("b.py", USE)]).await;
+        let here = |ask: &ServerAsk| ServerSaid {
+            places: vec![place(&ask.root, "a.py", 0, 4, "")],
+            ..ServerSaid::default()
+        };
+        let f = fake(Ok("pyright"), rename_answer(here)).await;
+        let err = rename(&f, &svc, &seat, &asked("size"), &all(), &[])
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("did not rename it"), "{err}");
+        assert_eq!(text_of(&svc, &seat, "a.py").await, None);
+    });
+}
+
+#[test]
+fn a_server_is_asked_about_200_places_at_most() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let many = "area\n".repeat(ASKED_MAX + 5);
+        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("c.py", &many)]).await;
+        let count = Arc::new(Mutex::new(0));
+        let counted = count.clone();
+        let f = fake(Ok("pyright"), move |ask| {
+            Ok(match ask.what {
+                ServerWhat::Rename(_) => ServerSaid {
+                    places: vec![place(&ask.root, "a.py", 0, 4, "size")],
+                    ..ServerSaid::default()
+                },
+                _ => {
+                    *saman::lock(&counted) += 1;
+                    elsewhere(ask)
+                }
+            })
+        })
+        .await;
+        let files = ["a.py".to_owned(), "c.py".to_owned()];
+        let err = rename(&f, &svc, &seat, &asked("size"), &files, &[])
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("too many places"), "{err}");
+        assert_eq!(*saman::lock(&count), ASKED_MAX);
+    });
+}
+
+#[test]
+fn a_text_that_changed_before_the_write_stops_it() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF)]).await;
+        let held = BTreeMap::from([("a.py".to_owned(), "def old():\n".to_owned())]);
+        let change = hefill::apply::Change {
+            at: hefill::apply::Target::Range {
+                path: "a.py".to_owned(),
+                start: 1,
+                end: 1,
+            },
+            new: "def size(r):\n".to_owned(),
+        };
+        let err = svc
+            .overlay_proven(&seat, held, vec![change])
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("changed while"), "{err}");
+        assert_eq!(text_of(&svc, &seat, "a.py").await, None);
+    });
+}
+
+#[test]
+fn a_deleted_file_of_the_servers_language_is_named() {
+    let file = |path: &str, after: Option<&str>| Changed {
+        path: path.to_owned(),
+        before: None,
+        after: after.map(str::to_owned),
+    };
+    let overlay = [
+        file("notes.md", None),
+        file("b.py", Some("x")),
+        file("c.py", None),
+    ];
+    let python = |p: &str| p.ends_with(".py");
+    assert_eq!(deleted(&overlay, &python), Some("c.py"));
+    assert_eq!(deleted(&overlay[..2], &python), None);
+}
+
+#[test]
+fn a_check_says_which_server_does_not_run_and_what_turns_it_on() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", "a = 1\n")]).await;
+        let change = hefill::apply::Change {
+            at: hefill::apply::Target::Range {
+                path: "a.py".to_owned(),
+                start: 1,
+                end: 1,
+            },
+            new: "a = x\n".to_owned(),
+        };
+        svc.overlay_edit(&seat, vec![change]).await.unwrap();
+        let why = "the language server pyright does not run: `drgnx servers allow`";
+        for (server, lines) in [(Err(why), 1), (Err(""), 0)] {
+            let f = fake(server, |_| panic!("no server is asked")).await;
+            let mut verdict = Verdict {
+                files: vec!["a.py".to_owned()],
+                ..Verdict::default()
+            };
+            problems(&f, &svc, &seat, &mut verdict).await.unwrap();
+            assert_eq!(verdict.no_types.len(), lines, "{server:?}");
+        }
+    });
+}
+
+#[test]
 fn a_problem_of_a_server_is_listed_on_a_changed_line_and_stops_no_commit() {
     let d = tempfile::tempdir().unwrap();
     run(async {

@@ -30,8 +30,10 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod by_types;
 mod short;
 mod worktree;
+use by_types::Types;
 pub use short::{
     OutlineView, Wanted, fresh_line, render_outline, render_outline_view, render_words,
 };
@@ -85,6 +87,18 @@ pub trait Backend: Send + Sync {
         method: &'static str,
         params: Value,
     ) -> BoxFuture<'a, Result<Value, Fail>>;
+
+    /// The type of NAME on line LINE of the file PATH of ROOT, as its language server says it over the texts of SESSION.
+    fn type_of<'a>(
+        &'a self,
+        _root: &'a Path,
+        _session: Option<&'a str>,
+        _path: &'a str,
+        _line: u32,
+        _name: &'a str,
+    ) -> BoxFuture<'a, Result<String, Fail>> {
+        Box::pin(async { Err(by_types::no_server()) })
+    }
 
     /// Whether the hub indexes the project whose main checkout is MAIN, for a backend that can say it without reading
     /// the stores; None: the question is `search/list`'s.
@@ -1257,15 +1271,21 @@ fn map_text(a: &w::MapAnswer, full: bool) -> String {
 /// per using file: `path:line  in <definition>  ×n  [lines …]`. With `names`, that for each name in turn (NAME is
 /// then unused).
 pub fn render_usages(name: &str, a: &w::UsagesAnswer) -> String {
-    usages_text(name, a, None, true)
+    usages_text(name, a, None, true, &Types::default())
 }
 
 /// [`render_usages`] as an agent gets it: short, with each using file's line ending in the handle of that line.
 pub fn render_usages_at(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>) -> String {
-    usages_text(name, a, marks, false)
+    usages_text(name, a, marks, false, &Types::default())
 }
 
-fn usages_text(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>, full: bool) -> String {
+fn usages_text(
+    name: &str,
+    a: &w::UsagesAnswer,
+    marks: Marks<'_>,
+    full: bool,
+    types: &Types,
+) -> String {
     let mut groups = a.by_name.iter().flatten();
     let found = !(a.defined.is_empty() && a.usages.is_empty())
         || groups.any(|g| !(g.defined.is_empty() && g.usages.is_empty()));
@@ -1277,10 +1297,14 @@ fn usages_text(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>, full: bool) ->
     match &a.by_name {
         Some(groups) => {
             for g in groups {
-                usage_lines(&mut out, &g.name, &g.defined, &g.usages, &a.fresh, marks);
+                let of = (&g.defined[..], &g.usages[..]);
+                short::usage_lines(&mut out, &g.name, of, &a.fresh, marks, types);
             }
         }
-        None => usage_lines(&mut out, name, &a.defined, &a.usages, &a.fresh, marks),
+        None => {
+            let of = (&a.defined[..], &a.usages[..]);
+            short::usage_lines(&mut out, name, of, &a.fresh, marks, types);
+        }
     }
     if let Some(next) = &a.next {
         out.push_str(&format!("more: cursor {}\n", next.as_str()));
@@ -1288,48 +1312,6 @@ fn usages_text(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>, full: bool) ->
     out.push_str(&short::unmatched_line(&a.unmatched));
     short::end_structural(&mut out, &a.fresh, a.notice.as_deref(), full);
     out
-}
-
-/// One name's head line and its using files.
-fn usage_lines(
-    out: &mut String,
-    name: &str,
-    defined: &[w::SymbolHit],
-    usages: &[w::Usage],
-    fresh: &w::Fresh,
-    marks: Marks<'_>,
-) {
-    let defined = if defined.is_empty() {
-        "no definition in the index".to_string()
-    } else {
-        let places: Vec<String> = defined
-            .iter()
-            .map(|d| format!("{}:{}-{}", d.path, d.line_start, d.line_end))
-            .collect();
-        format!("defined at {}", places.join(", "))
-    };
-    out.push_str(&format!("{name}: {defined}; usages by name only\n"));
-    if usages.is_empty() {
-        out.push_str(&nothing(&fresh.view, "no usages"));
-    }
-    let mut last = "";
-    for u in usages {
-        if marks.is_none() && !u.text.is_empty() && u.text.len() == u.lines.len() {
-            short::usage_rows(out, &mut last, u, name);
-            continue;
-        }
-        let lines: Vec<String> = u.lines.iter().map(u32::to_string).collect();
-        out.push_str(&format!(
-            "{}:{}  in {}  ×{}  [lines {}]{}{}\n",
-            u.path,
-            u.line,
-            u.enclosing.as_deref().unwrap_or("(top level)"),
-            u.n,
-            lines.join(", "),
-            source_mark(u.source),
-            handle_tail(marks, &u.path, None, u.line, u.line)
-        ));
-    }
 }
 
 #[derive(Deserialize)]
@@ -1561,8 +1543,11 @@ impl Tool<SearchCtx> for FindUsages {
                 }
             }
             match ctx.backend.call("search/usages", params).await {
-                Ok(v) => match serde_json::from_value::<w::UsagesAnswer>(v.clone()) {
-                    Ok(answer) => {
+                Ok(mut v) => match (
+                    Types::take(&mut v),
+                    serde_json::from_value::<w::UsagesAnswer>(v.clone()),
+                ) {
+                    (types, Ok(answer)) => {
                         let ranges = answer
                             .usages
                             .iter()
@@ -1573,18 +1558,20 @@ impl Tool<SearchCtx> for FindUsages {
                         let hashes =
                             hashes_for(ctx, handles, &answer.fresh.view, &root, ranges).await;
                         ToolResult::Ok {
-                            text: render_usages_at(
+                            text: usages_text(
                                 a.name.as_deref().unwrap_or(""),
                                 &answer,
                                 ctx.handles
                                     .as_ref()
                                     .filter(|_| handles)
                                     .map(|at| (at, &hashes)),
+                                false,
+                                &types,
                             ),
                             structured: Some(v),
                         }
                     }
-                    Err(e) => ToolResult::Err(Fail::failed(e.to_string())),
+                    (_, Err(e)) => ToolResult::Err(Fail::failed(e.to_string())),
                 },
                 Err(e) => ToolResult::Err(e),
             }
@@ -2852,12 +2839,13 @@ async fn read_one(ctx: &SearchCtx, params: Value) -> ToolResult {
 pub fn code_tools() -> Arc<[Box<dyn Tool<SearchCtx>>]> {
     let mut list = search_tools();
     list.push(Box::new(Read));
+    list.push(Box::new(by_types::TypeOf));
     list.into()
 }
 
 /// The search tool each op of the hub's `code` tool runs (`verk::code::OPS` lists the ops; a test in `ratatoskr` keeps
 /// the two lists equal).
-pub const CODE_OPS: [(&str, &str); 15] = [
+pub const CODE_OPS: [(&str, &str); 16] = [
     ("search", "search"),
     ("files", "files"),
     ("symbols", "symbols"),
@@ -2873,6 +2861,7 @@ pub const CODE_OPS: [(&str, &str); 15] = [
     ("at", "symbol_at"),
     ("bases", "scope_bases"),
     ("searches", "searches"),
+    ("type", "type_of"),
 ];
 
 /// The project root and the worktree a question about DIR is asked with: the main worktree that `git worktree list` names
