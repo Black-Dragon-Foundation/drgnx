@@ -29,6 +29,7 @@ pub(crate) mod kept;
 pub mod keys;
 pub mod link;
 pub(crate) mod looks;
+pub(crate) mod markdown;
 pub mod markup;
 pub(crate) mod matches;
 pub(crate) mod menus;

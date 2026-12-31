@@ -913,6 +913,50 @@ impl App {
         changed
     }
 
+    /// The pages show what a hub would say: CHANGED is set at its level, and WORDS is the search. AWAY: there is no hub.
+    pub(crate) fn scene_settings(
+        &mut self,
+        away: bool,
+        changed: &[(&str, Value, &str)],
+        words: &str,
+    ) {
+        for v in self.setpages.open.values_mut() {
+            v.away = away;
+            for (key, value, level) in changed {
+                if let Some(r) = v.listed.iter_mut().find(|r| r.key == *key) {
+                    r.value = value.clone();
+                    let layer = ListedLayer {
+                        level: (*level).to_owned(),
+                        value: value.clone(),
+                        file: None,
+                        line: None,
+                    };
+                    r.layers.insert(0, layer);
+                }
+            }
+            let field = v.core.words;
+            let words = words.to_owned();
+            self.engine
+                .write(tafl::Origin::User, |w| field.set(w, words));
+        }
+        self.sync_settings();
+    }
+
+    /// The command ID of the page of window OS on the row of KEY, as a click on the row's button runs it, for a test.
+    #[doc(hidden)]
+    pub fn settings_row_press(&mut self, os: u64, id: &str, key: &str) -> Changed {
+        let arg = self
+            .setpages
+            .open
+            .values()
+            .find(|v| v.os == os)
+            .and_then(|v| {
+                let at = v.rows.iter().position(|r| r.id == key)?;
+                v.own.get(at).map(|(_, o)| o.erase())
+            });
+        self.settings_press(os, id, arg)
+    }
+
     /// What the page of window OS shows, for a test and a picture: the chosen place, the strip and each row's id and
     /// value.
     #[doc(hidden)]

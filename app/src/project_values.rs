@@ -63,6 +63,18 @@ impl App {
         self.retab()
     }
 
+    /// [`App::project_tab_came`] for a test, as the hub's answer comes.
+    #[doc(hidden)]
+    pub fn project_tab_for_test(&mut self, root: &Path, tab: u32) -> bool {
+        self.project_tab_came(root, &json!(tab))
+    }
+
+    /// The tab width of the open text of FILE, for a test.
+    #[doc(hidden)]
+    pub fn tab_width(&mut self, file: &Path) -> Option<u32> {
+        self.docs.documents().tab_of(file)
+    }
+
     /// Each open text has the tab size of the project that its file is in, else the user's; whether one changed.
     pub(crate) fn retab(&mut self) -> bool {
         let roots = self.roots_shown();

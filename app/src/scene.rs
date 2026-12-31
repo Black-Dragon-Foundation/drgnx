@@ -19,6 +19,7 @@ mod many;
 mod menus;
 mod restore;
 mod review;
+mod settings;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -663,6 +664,16 @@ pub static SCENES: [(&str, &str); 594] = [
     ("explorer-drawer-narrow-dark", "dark"),
     ("explorer-drawer-narrow-light", "light"),
     ("explorer-drawer-narrow-hc", "high-contrast"),
+    ("settings-page-dark", "dark"),
+    ("settings-page-light", "light"),
+    ("settings-page-hc", "high-contrast"),
+    ("settings-page-narrow-dark", "dark"),
+    ("settings-page-narrow-light", "light"),
+    ("settings-modified-dark", "dark"),
+    ("settings-modified-light", "light"),
+    ("settings-none-dark", "dark"),
+    ("settings-nohub-dark", "dark"),
+    ("settings-nohub-light", "light"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -909,6 +920,7 @@ pub fn render(
         "restore",
         "review",
         "kit",
+        "settings",
     ]
     .iter()
     .any(|p| name.starts_with(p));
@@ -955,6 +967,9 @@ pub fn render(
     }
     if name.starts_with("history") {
         history::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("settings") {
+        settings::draw(b, &mut app, &theme, name)?;
     }
     if name.starts_with("forget") {
         forget::draw(b, &mut app, &theme, name)?;

@@ -68,6 +68,32 @@ fn root_name(app: &App) -> String {
 }
 
 #[test]
+fn a_text_has_the_tab_width_of_its_project_and_an_outside_file_the_users() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_project(b, &rt, dir.path(), &["one"], &[]);
+        let root = dir.path().join("one");
+        let inside = root.join("a.rs");
+        let outside = dir.path().join("b.rs");
+        for file in [&inside, &outside] {
+            eitri::fs::write(b, file, "\tx\n").unwrap();
+            app.open_now(b, file).unwrap();
+        }
+        common::settle(&mut app, b);
+        assert_eq!(app.tab_width(&inside), Some(4));
+        // an answer for a folder that no window shows changes nothing
+        assert!(!app.project_tab_for_test(&dir.path().join("gone"), 8));
+        assert_eq!(app.tab_width(&inside), Some(4));
+        assert!(app.project_tab_for_test(&root, 2));
+        assert_eq!(app.tab_width(&inside), Some(2));
+        assert_eq!(app.tab_width(&outside), Some(4));
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_name_opens_the_list_and_enter_opens_the_row() {
     saman::entry(|b| {
         let rt = saman::Executor::new(1).unwrap();

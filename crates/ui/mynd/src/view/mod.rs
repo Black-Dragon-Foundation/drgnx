@@ -351,6 +351,14 @@ impl Documents {
         changed
     }
 
+    /// The tab width of the open text of FILE, for a test.
+    #[doc(hidden)]
+    pub fn tab_of(&self, file: &std::path::Path) -> Option<u32> {
+        let mut docs = self.text.store.get().docs.iter();
+        docs.find(|d| d.binding.as_deref() == Some(file))
+            .map(skjal::Document::tab)
+    }
+
     /// Which texts wrap their lines from now on; whether that changed.
     pub fn set_wrap_rule(&mut self, rule: WrapRule) -> bool {
         let changed = self.text.wrap != rule;

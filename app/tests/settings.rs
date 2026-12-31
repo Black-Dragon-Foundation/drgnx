@@ -123,6 +123,79 @@ fn change(version: u64) -> serde_json::Value {
         "delta": {"kind": "settings", "keys": ["effective"]}}})
 }
 
+/// One row of `settings/list`, a switch that is on, with no file.
+fn listed_switch() -> serde_json::Value {
+    json!({"settings": [{
+            "key": "editor.line-numbers", "title": "Line numbers", "group": "Editor", "words": "",
+            "unit": "", "choices": [], "reach": "app", "kind": "bool", "doc": "Show them.",
+            "value": true, "layers": [{"level": "default", "value": true}], "cannot": []}],
+        "problems": [], "next": null, "remaining": 0})
+}
+
+/// Handles what the hub link says until DONE holds, for 10 s at most.
+async fn until(b: &saman::Blocking, app: &mut App, done: impl Fn(&App) -> bool) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        while !done(app) {
+            woken(app).await;
+            app.poll_hub_told(b).unwrap();
+            crate::common::turn(app, b, W);
+        }
+    })
+    .await
+    .expect("the page did not come to what the hub said");
+}
+
+tests! {
+fn the_page_shows_the_hubs_row_and_the_new_value_only_when_the_hub_wrote_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    stub.hold("settings/set");
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    app.command(b, W, "settings.open").unwrap();
+    crate::common::turn(&mut app, b, W);
+    rt.block_on(until(b, &mut app, |a| {
+        a.settings_rows(W).is_some_and(|(_, _, rows)| !rows.is_empty())
+    }));
+    let shows = |a: &App| a.settings_rows(W).unwrap().2[0].1.clone();
+    assert_eq!(shows(&app), "on");
+    app.settings_row_press(W, "settings.flip", "editor.line-numbers");
+    let set = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/set" {
+            break request;
+        }
+    };
+    assert_eq!(set["params"]["key"], "editor.line-numbers");
+    assert_eq!(set["params"]["value"], false);
+    assert_eq!(set["params"]["level"], "user");
+    assert_eq!(shows(&app), "on", "not written yet");
+    let mut off = listed_switch();
+    off["settings"][0]["value"] = json!(false);
+    off["settings"][0]["layers"] = json!([{"level": "user", "value": false}]);
+    stub.answer("settings/list", off);
+    stub.hold("settings/unset");
+    stub.push(&json!({"id": set["id"],
+        "result": {"key": "editor.line-numbers", "level": "user", "file": "/x"}}));
+    rt.block_on(until(b, &mut app, |a| {
+        a.settings_rows(W).is_some_and(|(_, _, rows)| rows.iter().any(|r| r.1 == "off"))
+    }));
+    // Reset asks for the entry of the chosen place only
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    let unset = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/unset" {
+            break request;
+        }
+    };
+    assert_eq!(unset["params"]["key"], "editor.line-numbers");
+    assert_eq!(unset["params"]["level"], "user");
+    (stub, app, rt)
+}
+}
+
 mod page {
     //! The settings page (docs/guide/settings.md, "The page"), with no hub: the editor's own settings, from the
     //! registry.
