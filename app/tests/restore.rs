@@ -965,6 +965,8 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
         "work" => {
             command(app, b, "work.open");
             until(b, rt, app, |app| there(app, kind));
+            // the tab has the keys from the frame after the one that shows it
+            common::turn(app, b, 1);
             command(app, b, "work.board");
         }
         "history" => {

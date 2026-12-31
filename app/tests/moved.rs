@@ -581,6 +581,8 @@ fn a_scroll_moves_one_pane_of_one_window() {
         app.split_file_tab(1, &file).unwrap();
         common::draw(&mut app, b, 1);
         second_window(&mut app, b, &file);
+        // the wheel's settings draw every window: before the first picture, not in the first scroll
+        common::jumping_wheel(&app, b);
         let mut p = Painter::over(&mut app, b, &[1, 2]);
         for (id, scale, nth) in [(1, 1.0, 0), (2, 2.0, 0), (1, 1.0, 1)] {
             let pane = views_of(&mut app, id)[nth];
