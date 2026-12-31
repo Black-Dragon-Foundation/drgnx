@@ -80,8 +80,8 @@ pub struct Paths {
     pub paths: Vec<String>,
 }
 
-/// `git/commit`: commit what is staged in ROOT with MESSAGE; ALL stages every change first; AMEND rewrites the last
-/// commit.
+/// `git/commit`: commit what is staged in ROOT with MESSAGE; ALL stages every change first, and is refused when
+/// something is staged already; AMEND rewrites the last commit.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Commit {
@@ -323,10 +323,17 @@ pub struct Changes {
     pub changes: Vec<ChangeRow>,
     /// How many files changed; the pages end at the first 10000.
     pub total: u64,
+    /// How many of the first 10000 changed files have a staged side, on every page.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub staged: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next: Option<Cursor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remaining: Option<u64>,
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// `git/log`: the commits of HEAD of the repository at ROOT, newest first, a page at a time.

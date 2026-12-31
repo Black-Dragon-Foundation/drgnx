@@ -228,11 +228,28 @@ fn a_hunk_that_changed_since_it_was_shown_is_refused() {
 fn a_refused_commit_of_all_keeps_what_was_staged() {
     saman::block_on_current(async move {
         let tmp = tempfile::tempdir().unwrap();
-        let script = "printf 'x\\n' >> a.txt && printf 'x\\n' >> b.txt && git add b.txt && printf 'n\\n' > new \
+        let script = "printf 'x\\n' >> a.txt && printf 'x\\n' >> b.txt && printf 'n\\n' > new \
                       && printf '#!/bin/sh\\nexit 1\\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit";
         let (r, shell) = made(tmp.path(), script).await;
         let p = json!({"root": r, "message": "m", "all": true});
         assert!(commit(&shell, params(p)).await.is_err());
+        assert_eq!(ask(&r, &["diff", "--cached", "--name-only"]).await, "");
+        assert_eq!(ask(&r, &["ls-files", "new"]).await, "");
+    })
+}
+
+/// Catches: "commit all" from a list that did not show what is staged, which takes every change and each new file.
+#[test]
+fn a_commit_of_all_is_refused_while_something_is_staged() {
+    saman::block_on_current(async move {
+        let tmp = tempfile::tempdir().unwrap();
+        let script = "printf 'x\\n' >> a.txt && printf 'x\\n' >> b.txt && git add b.txt && printf 'n\\n' > new";
+        let (r, shell) = made(tmp.path(), script).await;
+        let head = ask(&r, &["rev-parse", "HEAD"]).await;
+        let p = json!({"root": r, "message": "m", "all": true});
+        let e = commit(&shell, params(p)).await.unwrap_err();
+        assert!(e.message.contains("staged now"), "{}", e.message);
+        assert_eq!(ask(&r, &["rev-parse", "HEAD"]).await, head);
         assert_eq!(ask(&r, &["diff", "--cached", "--name-only"]).await, "b.txt");
         assert_eq!(ask(&r, &["ls-files", "new"]).await, "");
     })

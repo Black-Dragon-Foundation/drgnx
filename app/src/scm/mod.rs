@@ -13,6 +13,7 @@ use std::time::Duration;
 use runstav::methods::scm::{Branches, Changes, Log};
 use runstav::path_text;
 use serde_json::{Value, json};
+use skra::DocId;
 use tafl::{List, Obj, Origin, State};
 
 use crate::frame::{App, Changed};
@@ -118,6 +119,13 @@ tafl::model! {
     }
 }
 
+/// The name of a commit message among the drafts has this before the folder of its project.
+pub(crate) const MESSAGE_DRAFT: &str = "scm/";
+
+fn message_draft(root: &Path) -> String {
+    format!("{MESSAGE_DRAFT}{}", root.display())
+}
+
 /// The Source Control of one project.
 pub(crate) struct Scm {
     root: PathBuf,
@@ -142,6 +150,8 @@ pub(crate) struct Scm {
     remote: Option<(u64, String)>,
     head: Obj<Head>,
     message: State<String>,
+    /// The draft that keeps the message, once its text was here.
+    kept: Option<DocId>,
     list: List<ScmRow>,
     /// What the list holds.
     shown: Vec<(u64, Obj<ScmRow>)>,
@@ -164,8 +174,7 @@ impl Scm {
             (true, 0) => "",
             (true, _) => "Sync Changes",
         };
-        let staged = self.data.changes.iter().filter(|c| c.staged.is_some());
-        let staged = staged.count();
+        let staged = self.staged();
         let conflicts = self.data.changes.iter().any(|c| c.conflict);
         let commit = match staged {
             0 if self.data.total > 0 => format!("Commit all {}", self.data.total),
@@ -192,6 +201,13 @@ impl Scm {
                 "Reading the repository\u{2026}".to_owned()
             },
         }
+    }
+
+    /// How many files have a staged side: the hub's count over all of them, or the loaded rows' when it says less. The
+    /// commit button says it, and the commit that it starts takes what it says.
+    fn staged(&self) -> u64 {
+        let loaded = self.data.changes.iter().filter(|c| c.staged.is_some());
+        self.data.staged.max(loaded.count() as u64)
     }
 
     /// The root as the methods take it.
@@ -270,6 +286,7 @@ impl App {
             remote: None,
             head,
             message,
+            kept: None,
             list,
             shown: Vec::new(),
         });
@@ -277,6 +294,56 @@ impl App {
         self.install_scm();
         self.scm_refresh(&root);
         self.sync_scm(&root);
+    }
+
+    /// The commit message of each project is kept as the messages to agents are: in a draft, with a journal, which
+    /// "Delete a text" looks into. The field holds what the user sees, and the draft follows it. Whether a field got
+    /// its text of before now.
+    pub(crate) fn keep_scm_messages(&mut self, b: &saman::Blocking) -> bool {
+        let roots: Vec<PathBuf> = self.scm.values().map(|s| s.root.clone()).collect();
+        let mut came = false;
+        for root in roots {
+            let Some(doc) = self.draft_doc(&message_draft(&root)) else {
+                continue;
+            };
+            let Some(s) = self.scm.get_mut(&root) else {
+                continue;
+            };
+            let (field, first) = (s.message, s.kept != Some(doc));
+            s.kept = Some(doc);
+            let typed = self.engine.peek(field);
+            let held = self.draft_text(doc);
+            if first && !held.is_empty() && !typed.starts_with(&held) {
+                // what was typed before the text of before was read is under it
+                let text = if typed.is_empty() {
+                    held
+                } else {
+                    format!("{held}\n{typed}")
+                };
+                self.engine
+                    .write(Origin::Model, |w| field.set(w, text.clone()));
+                self.put_draft(b, doc, &text);
+                came = true;
+            } else if typed != held {
+                self.put_draft(b, doc, &typed);
+            }
+        }
+        came
+    }
+
+    /// The draft SESSION is deleted: a commit message of that name leaves its field, or the field would write it again.
+    pub(crate) fn drop_scm_message(&mut self, session: &str) {
+        let Some(s) = self
+            .scm
+            .values_mut()
+            .find(|s| message_draft(&s.root) == session)
+        else {
+            return;
+        };
+        s.kept = None;
+        let field = s.message;
+        self.engine
+            .write(Origin::Model, |w| field.set(w, String::new()));
     }
 
     /// The view's documents are in the documents (after they were made again too): the bare one for the first window,
@@ -410,6 +477,7 @@ impl App {
                             s.data.changes.clone_from(&c.changes);
                         }
                         s.data.total = c.total;
+                        s.data.staged = c.staged;
                         s.data.more_changes = c.next.is_some();
                         s.next_changes = c.next.as_ref().map(|c| c.as_str().to_owned());
                         let name = c.branch.clone().unwrap_or_default();
@@ -788,7 +856,8 @@ impl App {
                 if message.trim().is_empty() {
                     return Err(villa::Error::invalid("Type a commit message first."));
                 }
-                let all = !s.data.changes.iter().any(|c| c.staged.is_some());
+                // as the button says; the hub asks git again and refuses "all" when something is staged
+                let all = s.staged() == 0;
                 let params = s.params(json!({ "message": message, "all": all }));
                 self.scm_write(os, "scm.commit", "git/commit", params, Some(message))?;
             }

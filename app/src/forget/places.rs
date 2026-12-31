@@ -406,7 +406,7 @@ impl Stores {
         docs.sort();
         docs.dedup();
         let message = |place| {
-            let name = "A message to an agent that is not sent";
+            let name = "A message that is not sent or committed";
             Found::new(place, "bot", name, "the whole message goes".to_owned())
         };
         let mut found: Vec<Found> = docs.into_iter().map(|d| message(Place::Draft(d))).collect();
@@ -418,7 +418,7 @@ impl Stores {
         );
         for path in places.unread {
             let words = "drgnx could not look there".into();
-            let name = "A message to an agent that is not sent";
+            let name = "A message that is not sent or committed";
             found.push(Found::new(Place::Unread(path), "bot", name, words));
         }
         found
