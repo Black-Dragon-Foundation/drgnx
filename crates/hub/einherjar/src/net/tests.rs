@@ -36,6 +36,23 @@ fn hosts() -> NetHosts {
     ]
 }
 
+/// A program of an extension reaches the hosts of its card only: no host of a CLI of its name, none of the user's
+/// tier, and never the host's own network.
+#[test]
+fn an_extension_agent_reaches_the_hosts_of_its_card_only() {
+    let mut p = profile("claude", None);
+    p.extension = Some(crate::settings::profiles::ExtensionAgent {
+        id: "gem".into(),
+        hosts: vec!["api.gem.example.com:443".into()],
+    });
+    for cell in [NetCell::ProviderOnly, NetCell::Open] {
+        assert_eq!(
+            provider_hosts(&p, &[], &hosts(), cell),
+            [t("api.gem.example.com:443")]
+        );
+    }
+}
+
 /// OD2's union: the providers' base hosts, the CLI's own hosts and the cell's tier, each once; `Open` gets none.
 #[test]
 fn provider_hosts_union() {
