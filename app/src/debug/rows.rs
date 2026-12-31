@@ -218,17 +218,14 @@ fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, n)| n)
 }
 
-/// The words of a breakpoint's row: its line, and what makes it stop or print.
+/// What makes a breakpoint stop or print, in words; none for a plain one. Its line stands at the row's end.
 fn said(p: &Point) -> String {
-    let mut words = format!("line {}", p.line);
-    for (before, text) in [("if ", &p.condition), ("hits ", &p.hit), ("log: ", &p.log)] {
-        if !text.is_empty() {
-            words.push_str(" \u{b7} ");
-            words.push_str(before);
-            words.push_str(text);
-        }
-    }
-    words
+    let parts = [("if ", &p.condition), ("hits ", &p.hit), ("log: ", &p.log)];
+    let parts = parts.into_iter().filter(|(_, text)| !text.is_empty());
+    let words: Vec<String> = parts
+        .map(|(before, text)| format!("{before}{text}"))
+        .collect();
+    words.join(" \u{b7} ")
 }
 
 /// The choices of the need that is asked now.
@@ -460,9 +457,10 @@ mod tests {
             log: log.to_owned(),
             hit: String::new(),
         };
-        assert_eq!(said(&point("", "")), "line 4");
-        assert_eq!(said(&point("x > 1", "")), "line 4 \u{b7} if x > 1");
-        assert_eq!(said(&point("", "at {x}")), "line 4 \u{b7} log: at {x}");
+        assert_eq!(said(&point("", "")), "");
+        assert_eq!(said(&point("x > 1", "")), "if x > 1");
+        assert_eq!(said(&point("", "at {x}")), "log: at {x}");
+        assert_eq!(said(&point("x", "y")), "if x \u{b7} log: y");
     }
 
     /// Catches: a start that runs before each question has its answer, or that sends an answer under another id.
