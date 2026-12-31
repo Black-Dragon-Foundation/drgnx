@@ -574,6 +574,65 @@ fn a_signature_changes_the_calls_that_the_server_lists() {
     });
 }
 
+/// The refusal of a signature change of `area`, whose definition is at the line and column DEF of `a.py` with the text
+/// TEXT, with the call at CALL and the new parameter DECL.
+fn signature_refused(
+    text: &'static str,
+    (def, call): ((u32, u32), (u32, u32)),
+    decl: &str,
+) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let head = text.split_inclusive('\n').nth(def.0 as usize).unwrap();
+    let at = format!("a.py:{}@{}", def.0 + 1, line_hash(head));
+    let edits = serde_json::json!([{"add": {"at": 1, "decl": decl, "value": "2"}}]);
+    let args = serde_json::json!({"def": at, "edits": edits});
+    let change = super::super::signature::from_args(&args).unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", text)]).await;
+        let f = fake(Ok("pyright"), move |ask| {
+            let places = [def, call].map(|(l, c)| place(&ask.root, "a.py", l, c, ""));
+            Ok(match ask.what {
+                ServerWhat::References => ServerSaid {
+                    places: places.to_vec(),
+                    ..ServerSaid::default()
+                },
+                _ => ServerSaid::default(),
+            })
+        })
+        .await;
+        let files = ["a.py".to_owned()];
+        let err = signature(&f, &svc, &seat, &change, &files, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(text_of(&svc, &seat, "a.py").await, None, "{err}");
+        err.message().to_owned()
+    })
+}
+
+#[test]
+fn a_method_called_with_fewer_arguments_keeps_its_signature() {
+    let text = "class S:\n    def area(self, r):\n        return r\n\n\ns = S()\ns.area(1)\n";
+    let err = signature_refused(text, ((1, 8), (6, 2)), "u=None");
+    assert!(err.contains("the value that it is called on"), "{err}");
+}
+
+#[test]
+fn a_list_with_a_comment_or_with_no_comma_keeps_its_signature() {
+    let text = "def area(r):\n    return r\n\n\narea(1,  # one\n)\n";
+    let err = signature_refused(text, ((0, 4), (4, 0)), "u=None");
+    assert!(err.contains("has a comment"), "{err}");
+    let text = "def area(r):\n    return r\n\n\narea(1 2)\n";
+    let err = signature_refused(text, ((0, 4), (4, 0)), "u=None");
+    assert!(err.contains("commas"), "{err}");
+}
+
+#[test]
+fn a_signature_that_would_not_parse_is_not_written() {
+    let text = "def area(r):\n    return r\n\n\narea(1)\n";
+    let err = signature_refused(text, ((0, 4), (4, 0)), "u=(");
+    assert!(err.contains("does not parse"), "{err}");
+}
+
 #[test]
 fn a_signature_with_no_server_says_how_to_get_one() {
     let d = tempfile::tempdir().unwrap();

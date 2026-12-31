@@ -48,6 +48,15 @@ fn type_with_no_server_gives_the_reason() {
     });
 }
 
+// Proves: no type is asked of a file that the user keeps out, also when no server could run.
+#[test]
+fn type_of_a_file_that_is_kept_out_is_refused() {
+    run(async |f, root| {
+        let err = type_of(f, &root, None, ".env", 1, "x").await.unwrap_err();
+        assert!(err.to_string().contains("kept out"), "{err}");
+    });
+}
+
 // Proves: the change tools learn over the real port that a server cannot run, which one, and get no answer of it.
 #[test]
 fn the_port_says_which_server_cannot_run_and_answers_nothing() {
