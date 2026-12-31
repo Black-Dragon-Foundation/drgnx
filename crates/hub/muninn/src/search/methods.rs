@@ -1418,7 +1418,7 @@ impl Hub {
         let found = crate::clock::blocking(move |b| {
             let door = hrafn::door::door(hrafn::DoorKind::for_tree(touched));
             // the deny-list holds for the ignored files too (one-engine design §3a rule 2)
-            let allow = |b: &saman::Blocking, rel: &str| project.allowed_under(b, &root, rel);
+            let allow = &*project.allow_under(&root);
             match &pattern {
                 Some(pat) => hrafn::exact::scan_pattern(
                     b,
@@ -2766,8 +2766,10 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
         let mut list = hrafn::rank::names_entering(b, &root, false, caller, &[], &mut enter)
             .map_err(internal)?;
         // out before the ranking, so a name that is kept out takes no place of another one
-        let crosses = deny.crosses(b, &real);
-        list.retain(|name| !out.has(b, name) && denied::may_name(&deny, b, &real, name, crosses));
+        let (crosses, sieve) = (deny.crosses(b, &real), norn::deny::Sieve::default());
+        list.retain(|name| {
+            !out.has(b, name) && denied::may_name(&deny, &sieve, b, &real, name, crosses)
+        });
         let list = hrafn::rank::NameList::new(list);
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let top = if by_name {
@@ -2781,7 +2783,7 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
                 .into_iter()
                 .map(|r| r.path)
                 // a link to a denied file is near no entry by its own name
-                .filter(|name| denied::may_give(&deny, b, &real.join(name)))
+                .filter(|name| denied::may_give(&deny, &sieve, b, &real.join(name)))
                 .collect(),
             notice: None,
         })

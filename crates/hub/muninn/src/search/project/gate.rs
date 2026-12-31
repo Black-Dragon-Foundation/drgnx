@@ -258,9 +258,10 @@ impl Inner {
     ) -> Result<Vec<String>, ProjectError> {
         let (me, root) = (self.clone(), root.to_path_buf());
         Ok(clock::blocking(move |b| {
+            let sieve = norn::deny::Sieve::default();
             files
                 .into_iter()
-                .filter(|f| me.allowed_at(b, &root, f))
+                .filter(|f| me.allowed_at(b, &root, f, &sieve))
                 .collect()
         })
         .await

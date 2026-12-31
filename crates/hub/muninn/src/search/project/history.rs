@@ -19,8 +19,10 @@ impl Project {
             return Ok(SyncReport::default());
         }
         let inner = self.inner.clone();
-        let allow: Arc<hrafn::rules::Allow<'static>> =
-            Arc::new(move |b: &saman::Blocking, p: &str| inner.allowed(b, p));
+        let allow: Arc<hrafn::rules::Allow<'static>> = {
+            let sieve = norn::deny::Sieve::default();
+            Arc::new(move |b: &saman::Blocking, p: &str| inner.allowed(b, p, &sieve))
+        };
         let (base, user) = (self.inner.base.clone(), self.inner.config.user.clone());
         let filter = clock::blocking(move |b| Filter::read(b, &base, &user, allow))
             .await

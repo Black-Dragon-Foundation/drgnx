@@ -116,6 +116,18 @@ fn listed(b: &saman::Blocking, common: &Path) -> Vec<PathBuf> {
     tops
 }
 
+/// The checkouts that the repositories of the folder entries of USER list: [`covers`] takes a path below one of them.
+pub(super) fn listed_of_folders(b: &saman::Blocking, user: &[UserEntry]) -> Vec<PathBuf> {
+    user.iter()
+        .filter(|e| e.kind == EntryKind::Folder)
+        .filter_map(|e| match checkout(b, &e.path) {
+            Checkout::Of(common) => Some(listed(b, &common)),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
 /// Whether TOP is a checkout of the repository with the common dir COMMON, by either side; none: it cannot be known.
 /// The list is asked also when TOP's `.git` says another one: it can be replaced, and the repository still names the
 /// folder.

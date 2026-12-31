@@ -22,7 +22,9 @@ use super::{Hub, Open, error, internal};
 use crate::host::{Host, Reopen};
 use crate::search::project::project_id;
 use crate::search::reads;
-use norn::deny::{Broken, DenyList, DenyState, Holds, Looked, NoList, RootVerdict, SharedDeny};
+use norn::deny::{
+    Broken, DenyList, DenyState, Holds, Looked, NoList, RootVerdict, SharedDeny, Sieve,
+};
 use runstav::methods::search as w;
 use runstav::paths;
 use runstav::service::{Service, ServiceState};
@@ -626,21 +628,30 @@ pub(super) async fn touched(o: &Open, now: &Arc<DenyList>) -> bool {
 }
 
 /// Whether an agent may have the file PATH by LIST and by its name.
-pub(super) fn may_give(list: &DenyList, b: &saman::Blocking, path: &Path) -> bool {
-    for_agent(b, path, list.refusal(b, path)).is_none()
+pub(super) fn may_give(
+    list: &Arc<DenyList>,
+    sieve: &Sieve,
+    b: &saman::Blocking,
+    path: &Path,
+) -> bool {
+    let listed = (!sieve.clears(b, list, path))
+        .then(|| list.refusal(b, path))
+        .flatten();
+    for_agent(b, path, listed).is_none()
 }
 
 /// Whether REL under ROOT, canonical, may be named in an answer. Asks the disk only for a path that an entry of LIST is
-/// near, so a list of every file of a project can be asked.
+/// near, so a list of every file of a project can be asked, with one SIEVE for the question.
 pub(super) fn may_name(
-    list: &DenyList,
+    list: &Arc<DenyList>,
+    sieve: &Sieve,
     b: &saman::Blocking,
     root: &Path,
     rel: &str,
     crosses: bool,
 ) -> bool {
     let at = root.join(rel);
-    !(crosses || list.may_hold(&at)) || list.refusal(b, &at).is_none()
+    sieve.clears(b, list, &at) || !(crosses || list.may_hold(&at)) || list.refusal(b, &at).is_none()
 }
 
 #[cfg(test)]

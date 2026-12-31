@@ -72,7 +72,7 @@ use hrafn::{
     CodeStore, Config, Found, Git, GitCli, Lag, Refresh, StoreError, VectorCache, WatchEvent,
 };
 use hrafn_embed::fingerprint::Identity;
-use norn::deny::{After, DenyList, RootVerdict, SharedDeny, Verdict};
+use norn::deny::{After, DenyList, RootVerdict, SharedDeny, Sieve, Verdict};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io;
 use std::os::fd::AsFd;
@@ -989,12 +989,6 @@ impl Project {
             .collect()
     }
 
-    /// Whether the deny-list lets REL under ROOT (the base or one of its worktrees) in: the `allow` every listing and
-    /// exact scan of this project takes.
-    pub fn allowed_under(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
-        self.inner.allowed_at(b, root, rel)
-    }
-
     pub fn status(&self) -> watch::Receiver<Status> {
         self.inner.status.subscribe()
     }
@@ -1792,15 +1786,16 @@ struct Seen {
 }
 
 impl Inner {
-    fn allowed(&self, b: &saman::Blocking, rel: &str) -> bool {
-        self.allowed_at(b, &self.base, rel)
+    fn allowed(&self, b: &saman::Blocking, rel: &str, sieve: &Sieve) -> bool {
+        self.allowed_at(b, &self.base, rel, sieve)
     }
 
     /// Whether the deny-list in force lets REL under ROOT in. A pass that still runs when the user's file gets a problem, or
     /// when the link to the hub ends, holds to the last list that had none, until the project ends: with no list it would
     /// take every row out of the index.
-    fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str) -> bool {
-        self.deny.last_whole().check(b, &root.join(rel)) == Verdict::Allowed
+    fn allowed_at(&self, b: &saman::Blocking, root: &Path, rel: &str, sieve: &Sieve) -> bool {
+        let (list, at) = (self.deny.last_whole(), root.join(rel));
+        sieve.clears(b, &list, &at) || list.check(b, &at) == Verdict::Allowed
     }
 
     /// Whether the user bypasses a problem of the deny-list. Nothing gets a vector then: a text that the right list denies
@@ -1812,12 +1807,13 @@ impl Inner {
     /// The file list (blocking: git and a read of every file).
     fn list(&self, b: &saman::Blocking) -> io::Result<Found> {
         let set = self.store.parsers().current();
+        let sieve = Sieve::default();
         self.listing.list(
             b,
             &self.base,
             &GitCli,
             &self.config,
-            &|b: &saman::Blocking, p: &str| self.allowed(b, p),
+            &|b: &saman::Blocking, p: &str| self.allowed(b, p, &sieve),
             set.kinds(),
         )
     }

@@ -22,6 +22,7 @@ use crate::hidden;
 mod crossing;
 mod look;
 mod private;
+mod sieve;
 mod worktrees;
 
 use look::Origin;
@@ -29,6 +30,7 @@ use look::Origin;
 pub use look::Step;
 pub use look::{After, AskHub, HubAnswer, LOOK_WITHIN, Looked, Moved};
 pub use private::{names, top_of, why_private};
+pub use sieve::Sieve;
 
 /// The owner of the list in force and of the stamps of the files that it was loaded from: the one of the hub, which every
 /// door of the hub asks. It gives no list by itself. A door makes a look for each question ([`SharedDeny::look`], where the

@@ -246,7 +246,10 @@ impl Inner {
                 git: Arc::new(GitCli),
                 door: Arc::new(GitCli),
                 config: &self.config,
-                allow: Arc::new(move |b: &saman::Blocking, p: &str| me.allowed(b, p)),
+                allow: {
+                    let sieve = norn::deny::Sieve::default();
+                    Arc::new(move |b: &saman::Blocking, p: &str| me.allowed(b, p, &sieve))
+                },
                 now_ms: now,
             };
             let out = hrafn::save::saved(&self.store, &ctx, &saves).await?;

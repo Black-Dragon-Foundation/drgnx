@@ -562,8 +562,8 @@ const CANDIDATES: usize = 200;
 /// The linked worktrees of the measured project, and how many of them lie inside it.
 const LINKED: usize = 40;
 const INSIDE: usize = 5;
-/// The files with one line that has the counted word: the plain ones, the candidates, and the 16 that a list names.
-const FILES: usize = MANY + CANDIDATES + 16;
+/// The files that a list of the measurement can name, each with one line that has the counted word too.
+const LISTED: usize = 16;
 
 /// What the deny list costs: the first index pass, a count of a word that stands in each file, and a list of names, over
 /// the same files with an empty list, with three entries, and with twenty. It asserts nothing about the times; it writes
@@ -572,26 +572,34 @@ const FILES: usize = MANY + CANDIDATES + 16;
 #[ignore = "timing: what the deny list costs an index pass and a search over many paths, report only"]
 fn measure_deny_over_many_paths() {
     saman::entry(|b| {
-        measure(b, "empty list", FILES, |_| Vec::new());
-        measure(b, "3 entries", FILES - 3, few_entries);
-        measure(b, "20 entries", FILES - 16, |proj| {
-            let mut entries = few_entries(proj);
-            for glob in [".env*", ".private*", "dump*.sql", "cache*"] {
-                entries.push(json!({"kind": "glob", "path": proj.join(glob)}));
-            }
-            for n in 0..11 {
-                let path = proj.join(format!("keys/k{n}.rs"));
-                entries.push(json!({"kind": "file", "path": path}));
-            }
-            for n in 0..2 {
-                let path = proj.join(format!("private{n}"));
-                entries.push(json!({"kind": "folder", "path": path}));
-            }
-            assert_eq!(entries.len(), 20);
-            entries
-        });
+        for many in [MANY, 19_800] {
+            measure_size(b, many);
+        }
     })
     .unwrap();
+}
+
+/// The three lists over a project with MANY files that no entry is near.
+fn measure_size(b: &saman::Blocking, many: usize) {
+    let files = many + CANDIDATES + LISTED;
+    measure(b, many, "empty list", files, |_| Vec::new());
+    measure(b, many, "3 entries", files - 3, few_entries);
+    measure(b, many, "20 entries", files - LISTED, |proj| {
+        let mut entries = few_entries(proj);
+        for glob in [".env*", ".private*", "dump*.sql", "cache*"] {
+            entries.push(json!({"kind": "glob", "path": proj.join(glob)}));
+        }
+        for n in 0..11 {
+            let path = proj.join(format!("keys/k{n}.rs"));
+            entries.push(json!({"kind": "file", "path": path}));
+        }
+        for n in 0..2 {
+            let path = proj.join(format!("private{n}"));
+            entries.push(json!({"kind": "folder", "path": path}));
+        }
+        assert_eq!(entries.len(), 20);
+        entries
+    });
 }
 
 /// A file, a folder and a glob entry of the project.
@@ -604,14 +612,14 @@ fn few_entries(proj: &Path) -> Vec<Value> {
 }
 
 /// The project of the measurement in ROOT, with its worktrees.
-fn measured_project(b: &saman::Blocking, root: &Root) -> std::path::PathBuf {
+fn measured_project(b: &saman::Blocking, root: &Root, many: usize) -> std::path::PathBuf {
     let proj = root.dir.path().join("h/p");
     let write = |name: String, text: String| {
         let file = proj.join(name);
         eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
         eitri::fs::write(b, file, text).unwrap();
     };
-    for n in 0..MANY {
+    for n in 0..many {
         let name = format!("src/d{}/word_{n}.rs", n / 100);
         write(name, format!("pub fn word_{n}() {{}}\n"));
     }
@@ -652,12 +660,14 @@ fn measured_project(b: &saman::Blocking, root: &Root) -> std::path::PathBuf {
 /// One case of the measurement: the project anew, the list ENTRIES, and SEEN files that an agent counts.
 fn measure(
     b: &saman::Blocking,
+    many: usize,
     case: &str,
     seen: usize,
     entries: impl FnOnce(&Path) -> Vec<Value>,
 ) {
     let root = Root::new(b);
-    let proj = measured_project(b, &root);
+    let proj = measured_project(b, &root, many);
+    let case = format!("{} files: {case}", many + CANDIDATES + LISTED);
     let list = root.dir.path().join("h/c/personal-notes-deny.json");
     eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
     let text = json!({"version": 1, "entries": entries(&proj)}).to_string();

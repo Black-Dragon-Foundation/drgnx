@@ -402,8 +402,9 @@ impl Inner {
         let root = PathBuf::from(&row.root);
         // owned: the overlay's git work runs on a blocking class
         let door: Arc<dyn hrafn::TreeGit + Send + Sync> = Arc::from(hrafn::door(row.door));
-        let (me, under) = (self.clone(), root.clone());
-        let allow = Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &under, p));
+        let (me, under, sieve) = (self.clone(), root.clone(), norn::deny::Sieve::default());
+        let allow =
+            Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &under, p, &sieve));
         // the repo's rules are read for every run, so an edit of `.drgnx/search.toml` takes effect at once
         let base = self.base.clone();
         let repo = crate::clock::blocking(move |b| hrafn::files::read_repo(b, &base))
@@ -596,7 +597,8 @@ impl Project {
     /// The check of [`Project::allowed_under`] for ROOT, as the value that `hrafn` takes.
     pub fn allow_under(&self, root: &Path) -> Arc<hrafn::rules::Allow<'static>> {
         let (me, root) = (self.inner.clone(), root.to_path_buf());
-        Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &root, p))
+        let sieve = norn::deny::Sieve::default();
+        Arc::new(move |b: &saman::Blocking, p: &str| me.allowed_at(b, &root, p, &sieve))
     }
 
     /// Every worktree overlay of the project.

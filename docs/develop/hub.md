@@ -2572,6 +2572,10 @@ checkout read-only for it.
   other session) asks `norn::deny::why_private`: a file with the name of a secret, or of the user's deny list, is
   refused, also through a link. It is the rule of `files/private`, without git. While the deny list cannot be read,
   nothing is read.
+- **Many names of one question** (a list of files, an index pass, a scan) ask `norn::deny::Sieve` first. It reads a
+  folder once for the question and says only "the check allows this path", for a plain file whose name no entry of the
+  list means; for all else the reader asks the check. A file that becomes a link after the folder was read is still
+  named, and its text is not read: each read of the search follows no link.
 - **A write** goes to the editor as `pair-apply` with a relative `ttl_ms` (2000) the editor counts from its arrival.
   `edit_file` travels as it is (the editor needs one match at apply time); `write_file` of an existing file needs a
   read the editor served to that session (`read_file`, `fs/read_text_file`), and is diffed into line hunks against it

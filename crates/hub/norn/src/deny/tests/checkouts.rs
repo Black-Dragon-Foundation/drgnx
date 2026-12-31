@@ -70,6 +70,120 @@ fn an_entry_covers_its_path_in_every_worktree() {
     .unwrap();
 }
 
+/// The sieve of a question clears only paths that the check allows, and it clears the ordinary ones: in checkouts and
+/// worktrees, through links of a file and of a folder, for names that entries know, in either case, with a deleted `.git`.
+#[test]
+fn the_sieve_clears_only_what_the_check_allows() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        repository(b, &h, "p");
+        worktree(b, &h, "p/.git", "p/.claude/worktrees/below");
+        worktree(b, &h, "p/.git", "out/elsewhere");
+        worktree(b, &h, "p/.git", "out/gone");
+        worktree(b, &h, "p/.git", "out/broken");
+        worktree(b, &h, "p/.git", "out/filed");
+        h.dir(b, "plain");
+        // a worktree that the repository still names, with a plain file in its place
+        eitri::fs::remove_dir_all(b, h.path("$HOME/out/filed")).unwrap();
+        h.file(b, "out/filed");
+        let tops = [
+            "p",
+            "p/.claude/worktrees/below",
+            "out/elsewhere",
+            "out/gone",
+            "out/broken",
+            "plain",
+        ];
+        let rels = [
+            "secret.txt",
+            "SECRET.TXT",
+            "den/x",
+            "sub/den/x",
+            "conf/a.ini",
+            "conf/a.txt",
+            "src/open.rs",
+            "src/secret.txt",
+            ".open.rs.mirror-swap",
+        ];
+        for top in tops {
+            for rel in rels {
+                h.file(b, &format!("{top}/{rel}"));
+            }
+        }
+        h.link(b, "p/src/way.rs", "$HOME/p/secret.txt");
+        h.link(b, "p/way", "$HOME/p/den");
+        eitri::fs::remove_file(b, h.path("$HOME/out/gone/.git")).unwrap();
+        eitri::replace_file(b, &h.path("$HOME/out/broken/.git"), b"gitdir: /nowhere\n").unwrap();
+        let more = ["src/way.rs", "way/x", "src/not-there.rs", "src"];
+        let asked: Vec<_> = tops
+            .iter()
+            .flat_map(|top| {
+                rels.iter()
+                    .chain(&more)
+                    .map(move |rel| format!("$HOME/{top}/{rel}"))
+            })
+            .chain(["$HOME/out/filed".to_owned()])
+            .collect();
+        // one sieve over every list: a list that changes counts at once
+        let sieve = Sieve::default();
+        for entries in [
+            json!([
+                {"kind": "file", "path": "~/p/secret.txt"},
+                {"kind": "folder", "path": "~/p/den"},
+                {"kind": "glob", "path": "~/p/conf/*.ini"},
+            ]),
+            json!([{"kind": "folder", "path": "~/p"}]),
+            json!([{"kind": "glob", "path": "~/p/d*"}]),
+        ] {
+            h.deny(b, entries.clone());
+            let list = std::sync::Arc::new(h.load(b));
+            for at in &asked {
+                let at = h.path(at);
+                if sieve.clears(b, &list, &at) {
+                    assert_eq!(list.check(b, &at), Verdict::Allowed, "{entries}: {at:?}");
+                }
+            }
+            let open = sieve.clears(b, &list, &h.path("$HOME/plain/src/open.rs"));
+            assert!(open, "{entries}: an ordinary file is asked of the check");
+        }
+    })
+    .unwrap();
+}
+
+/// A sieve reads a folder once, so a file that becomes a link after it is still cleared by its name. No text goes out
+/// that way: the read of a file follows no link, in its last part and in a folder of its path.
+#[test]
+fn a_file_swapped_for_a_link_after_the_look_is_not_read() {
+    saman::entry(|b| {
+        let h = Home::new(b);
+        repository(b, &h, "p");
+        h.file(b, "p/den/open.rs");
+        h.file(b, "p/src/open.rs");
+        h.file(b, "p/lib/open.rs");
+        h.deny(b, json!([{"kind": "folder", "path": "~/p/den"}]));
+        let list = std::sync::Arc::new(h.load(b));
+        let sieve = Sieve::default();
+        let (file, below) = (h.path("$HOME/p/src/open.rs"), h.path("$HOME/p/lib/open.rs"));
+        assert!(sieve.clears(b, &list, &file));
+        assert!(sieve.clears(b, &list, &below));
+
+        eitri::fs::remove_file(b, &file).unwrap();
+        h.link(b, "p/src/open.rs", "$HOME/p/den/open.rs");
+        eitri::fs::remove_dir_all(b, h.path("$HOME/p/lib")).unwrap();
+        h.link(b, "p/lib", "$HOME/p/den");
+        let root = eitri::open_path(b, &h.path("$HOME/p"), eitri::Kind::Dir).unwrap();
+        for rel in ["src/open.rs", "lib/open.rs"] {
+            let at = h.path("$HOME/p").join(rel);
+            assert!(sieve.clears(b, &list, &at), "{rel}: the look was before");
+            let fd = std::os::fd::AsFd::as_fd(&root.fd);
+            let read = eitri::read_regular(b, fd, Path::new(rel), 1 << 20);
+            assert!(read.is_err(), "{rel}: a link was followed");
+            assert!(!Sieve::default().clears(b, &list, &at), "{rel}");
+        }
+    })
+    .unwrap();
+}
+
 /// An entry in a worktree, an entry on a whole checkout or a folder above, and a bare repository; a checkout whose
 /// `.git` file says nothing that its repository knows is denied where a path could be listed.
 #[test]
