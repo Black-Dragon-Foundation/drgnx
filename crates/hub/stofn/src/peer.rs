@@ -318,6 +318,21 @@ pub fn cwd_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
     os::cwd(b, pid)
 }
 
+/// The file of the program that PID runs (`/proc/PID/exe`); `Unsupported` where the system is not Linux.
+pub fn exe_of(b: &saman::Blocking, pid: i32) -> io::Result<std::path::PathBuf> {
+    if pid <= 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a process id",
+        ));
+    }
+    if cfg!(any(target_os = "linux", target_os = "android")) {
+        eitri::fs::read_link(b, format!("/proc/{pid}/exe"))
+    } else {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "android"))]
 mod os {
     use std::io;

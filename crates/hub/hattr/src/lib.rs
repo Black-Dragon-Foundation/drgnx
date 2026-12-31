@@ -196,6 +196,11 @@ pub const RUNTIME: &[RuntimeSetting] = &[
         "How many relaunches after-exit relaunch makes in ten minutes.",
     ),
     setting(
+        "agents.programs",
+        S,
+        "What the hub does with an act that only you do when a program of an agent asks for it and the editor has a place for it: count or refuse.",
+    ),
+    setting(
         "agents.outside-manager",
         S,
         "Whether an outside agent bound as a manager starts and steers hub-run workers with the manager tools; off: those tools refuse it.",
@@ -763,6 +768,8 @@ pub struct RuntimeValues {
     /// `wait`, `end` or `relaunch`.
     pub agents_after_exit: String,
     pub agents_relaunch_limit: u32,
+    /// `agents.programs`: `count` or `refuse` (the gate of the hub).
+    pub agents_programs: String,
     /// `agents.outside-manager`: whether a bound outside manager starts hub-run workers (on by default).
     pub agents_outside_manager: bool,
     /// `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least`: the gateway's rule for old tool results.

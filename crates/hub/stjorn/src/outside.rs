@@ -95,6 +95,9 @@ type Told = Arc<std::sync::OnceLock<Box<dyn Fn(&str) + Send + Sync>>>;
 pub struct Bound {
     live: Table,
     told: Told,
+    /// The process of each agent that ever attached, with its start time, and its kind. A process stays here after its
+    /// bridge has gone: what runs below it is still the agent's.
+    processes: Mutex<HashMap<(i32, u64), String>>,
 }
 
 /// One bridge's place in [`Bound`]: its drop detaches it.
@@ -175,15 +178,18 @@ impl Bound {
             .map(|(_, a)| a.clone())
     }
 
-    /// Whether PID is the process of an agent with an attached bridge (`ext:KIND:PID[-HASH]`).
-    pub fn is_agent_process(&self, pid: u32) -> bool {
-        let pid = pid.to_string();
-        saman::lock(&self.live).by_id.keys().any(|id| {
-            id.splitn(3, ':')
-                .nth(2)
-                .and_then(|rest| rest.split('-').next())
-                == Some(pid.as_str())
-        })
+    /// The process PID, started at START, is an agent of KIND.
+    pub fn note_process(&self, pid: i32, start: f64, kind: &str) {
+        if pid > 1 {
+            saman::lock(&self.processes).insert((pid, start.to_bits()), kind.to_owned());
+        }
+    }
+
+    /// The kind of the agent whose process is PID, started at START.
+    pub fn agent_at(&self, pid: i32, start: f64) -> Option<String> {
+        saman::lock(&self.processes)
+            .get(&(pid, start.to_bits()))
+            .cloned()
     }
 
     /// The attached bridge of an agent of KIND whose process is the first of PIDS that has one (`ext:KIND:PID[-HASH]`).
@@ -271,6 +277,12 @@ pub async fn attach(f: &dyn Host, who: Identity, peer: i32) -> Attached {
     let (Some(id), Some(kind), Some(home)) = (who.id(), who.outside_kind(), who.home()) else {
         return Attached::of(who, None);
     };
+    // the agent is the bridge's parent: known from now on, also in a folder that is no project
+    if let Ok(parent) = stofn::peer::parent_of(peer)
+        && let (Ok(pid), Some(start)) = (i32::try_from(parent.pid), parent.start)
+    {
+        f.outside().note_process(pid, start, kind);
+    }
     let in_folder = match folder_check_async(peer, home).await {
         Ok(()) => true,
         Err(why) => {

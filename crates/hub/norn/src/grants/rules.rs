@@ -139,6 +139,17 @@ pub fn restore_rule(tx: &mut Tx<'_>, id: &str, now: f64) -> Result<bool, WriteEr
     Ok(true)
 }
 
+/// The id and the holder of the live grant N, as a move's answer names it.
+pub(crate) fn who_of(
+    conn: &Connection,
+    n: i64,
+) -> Result<Option<(String, String)>, urdr::SqliteError> {
+    Ok(super::live(conn)?
+        .into_iter()
+        .find(|g| g.n == n)
+        .map(|g| (g.id, g.who.to_string())))
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;

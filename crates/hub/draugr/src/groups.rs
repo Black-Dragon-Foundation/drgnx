@@ -105,6 +105,15 @@ pub fn register(b: &saman::Blocking, pid: i32, owner: Owner) {
     }
 }
 
+/// Whether PID leads the group of a child this process started and that still runs (the same start time).
+pub fn is_leader(b: &saman::Blocking, pid: i32) -> bool {
+    TABLE.iter().any(|slot| {
+        slot.pid.load(Ordering::Acquire) == pid
+            && crate::starttime::start_time(b, pid)
+                .is_ok_and(|start| start == slot.start.load(Ordering::Acquire))
+    })
+}
+
 /// The child PID ended and was waited for.
 pub fn forget(pid: i32) {
     for slot in &TABLE {

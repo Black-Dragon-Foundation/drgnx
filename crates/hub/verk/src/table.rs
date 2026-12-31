@@ -396,7 +396,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "task_find",
         "find",
         &[
-            "kind", "query", "status", "assignee", "labels", "cursor", "detail", "links",
+            "kind", "query", "status", "assignee", "labels", "type", "cursor", "detail", "links",
         ],
         "the tracker's tasks",
     ),
@@ -548,6 +548,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
             "labels",
             "acceptance",
             "parent",
+            "type",
             "req",
             "links",
         ],
@@ -565,6 +566,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
             "priority",
             "acceptance",
             "status",
+            "type",
             "req",
             "links",
         ],
@@ -638,6 +640,13 @@ pub const TOOL_TABLE: &[ToolRow] = &[
         "task_label",
         "label",
         &["id*", "add", "remove", "req", "links"],
+        "a task change is graph.change",
+    ),
+    write_verb(
+        "task_write",
+        "task_move",
+        "move",
+        &["ids*", "parent", "req", "links"],
         "a task change is graph.change",
     ),
     op(

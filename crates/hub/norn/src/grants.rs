@@ -35,6 +35,7 @@ use crate::project::base36;
 use crate::scope::Caller;
 
 mod rules;
+pub(crate) use rules::who_of;
 pub use rules::{create_rule, restore_rule, revoke_rule, revoked_rule, rule_of, rules_of};
 
 /// The refusal of a grant write by any class but the user's.
@@ -1128,14 +1129,14 @@ fn covers(
     }
 }
 
-/// Whether TASK or one of its `parent_of` ancestors (up to 64 levels) satisfies WANT.
+/// Whether TASK or one of its `parent_of` ancestors (the oldest link of each counts) satisfies WANT.
 fn ancestor(
     conn: &Connection,
     task: i64,
     want: impl Fn(&entity::Ent) -> bool,
 ) -> Result<bool, urdr::SqliteError> {
-    let mut at = task;
-    for _ in 0..64 {
+    let (mut at, mut seen) = (task, std::collections::HashSet::new());
+    while seen.insert(at) {
         let Some(e) = entity::by_n(conn, at)? else {
             return Ok(false);
         };
@@ -1143,7 +1144,7 @@ fn ancestor(
             return Ok(true);
         }
         let parent: Option<i64> = crate::tracker::opt(conn.query_row(
-            "select src from link where dst = ?1 and kind = 'parent_of' and tx_to = ?2 order by src limit 1",
+            "select src from link where dst = ?1 and kind = 'parent_of' and tx_to = ?2 order by id limit 1",
             (at, urdr::graph::schema::SENTINEL),
             |r| r.get(0),
         ))?;

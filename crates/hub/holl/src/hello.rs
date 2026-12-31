@@ -37,6 +37,8 @@ pub struct Session {
     pub hello_done: bool,
     /// The peer's pid (`SO_PEERCRED`), when the system gives it.
     pub peer_pid: Option<i32>,
+    /// What the hub read of the peer's process and its parents when it connected ([`crate::origin`]).
+    pub peer: crate::origin::Peer,
     /// The folder the hello said the client started in (`cwd`): an outside agent's home for `mcp/attach`.
     pub cwd: Option<PathBuf>,
     /// Set by `mcp/attach` once answered: the connection carries MCP from its next byte, as this identity, holding
@@ -64,6 +66,7 @@ impl Session {
             proto: 0,
             hello_done: false,
             peer_pid: None,
+            peer: crate::origin::Peer::default(),
             cwd: None,
             attach: None,
         }

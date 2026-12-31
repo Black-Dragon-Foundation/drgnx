@@ -61,6 +61,7 @@ The hub skips such a key with one notice and tells you which. Set it in your own
 | `agents.away-after`, `agents.wait-refusals`, `agents.close-idle-after`, `agents.checkpoint-cap`, `agents.silent-after` | yes | pacing of the project's own agents |
 | `agents.after-exit` | no | a spend guard: relaunch starts agents unasked |
 | `agents.relaunch-limit` | no | a spend guard: a repository may not raise it |
+| `agents.programs` | no | decides what a program of an agent may do |
 | `agents.outside-manager` | no | decides whether an outside manager starts hub-run workers |
 | `agents.clear-trigger`, `agents.clear-keep`, `agents.clear-at-least` | no | decide what the gateway cuts from an agent's context |
 | `agents.ended-days` | yes | how long ended sessions are kept |
@@ -160,6 +161,11 @@ Without `--project` only your levels (user, machine, default) count. A key a rep
 `project`: the hub skips it.
 
 ## Settings worth knowing
+
+- **`agents.programs`** (default `count`): what the hub does when a program of an agent asks for an act that only you
+  do, and the editor has a place for that act. `count` lets it through and counts it (`drgnx agents hook stats`);
+  `refuse` refuses it. A card is never answered by a program of an agent, and it approves no task, with either word
+  (see [outside agents](outside-agents.md#commands-with--in-claude-code)). It is yours only.
 
 - **`agents.outside-manager`** (default `true`): when it is on, an outside agent that you bound as a `manager` starts and
   steers hub-run workers with the manager tools (`agent_start` and the others; see [outside agents](outside-agents.md)).

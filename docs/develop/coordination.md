@@ -255,10 +255,29 @@ commits, and the caller answers with the kept answer.
 - **A tracker task** is an entity of kind `task`, origin `recorded`, id `task:<pp>-<10 base36>` (`pp`: the first two
   letters of its project's first alias; a record made before 0.1.0's ten digits keeps its five, and no code reads
   the length), in its creator's project (a caller without a project makes none, the user
-  included: `tasks/write` passes the project), with `data {labels?, acceptance?, tracker_tools?, lease_end?}`. The
+  included: `tasks/write` passes the project), with `data {labels?, acceptance?, type?, tracker_tools?, lease_end?}`.
+  `data.type` (can be shared) is a free word of 1 to 32 characters, with the secret check: the project's spelling of it
+  wins, an empty one takes it away, and no gate reads it (the kind of work is `data.kind`). The
   ops: `create` (optionally under a `parent`), `update` (title, body, priority, acceptance, status), `claim`,
-  `heartbeat`, `release`, `handoff`, `reassign`, `split`, `complete`, `link`, `unlink`, `label` and, user only,
-  `tools` (`data.tracker_tools`, on job tasks too).
+  `heartbeat`, `release`, `handoff`, `reassign`, `split`, `complete`, `link`, `unlink`, `label`, `move` and, user
+  only, `set` and `tools` (`data.tracker_tools`, on job tasks too). `create` and `update` also take `type`.
+- **One parent.** A task has no parent or one. A `parent_of` link to a task that has another parent is refused with
+  that parent's id, and one that would close a circle with the path. No walk has a limit of depth; a circle or a second
+  parent that a store holds already ends each walk, and the oldest link counts, for grants too.
+- **`move {moves: [{id, parent?, from?}]}`** (agents: `work op=task_move {ids, parent}`) puts 1 to 500 tasks, each
+  with all below it, under another parent or at the top, all or nothing. Refused: a circle, a closed parent, another
+  project, a plan as the new parent or a direct part of a plan (`work op=plan_write` changes a plan), and `from` that is not
+  the parent now (the refusal names who moved it). The answer names the parent each task had and, after a move of the
+  user's, the grants that reach more tasks now.
+- **`set {items: [{id, ver, type?, priority?, add?, remove?, title?, body?, acceptance?, status?}]}`** writes fields of
+  1 to 500 tasks, all or nothing. A field is a conflict only when this field changed since `ver` (a heartbeat changes
+  none); `status` also when who has the task changed. The answer `set_conflict` names each field, its value and who.
+- **Open parts.** An agent (inside or outside) does not close, complete, drop or replace a task with an open part, by
+  no door; the refusal names the parts.
+- **An agent sees where its task is:** `work op=task_get` gives `above` (the parents, the top first, at most 20 and the
+  number of the others, those it may not read counted too), `below` (done and all of the parts with no part of their
+  own) and each `type`; titles and types stand in the frame for untrusted text with their own authors. The brief of a
+  session names the parents of each of its tasks.
 - **What an agent may change:** a tracker task of its own project. A task out of its scope, missing or retired is
   "no such task" (never "forbidden"); one a read grant shows is refused as another project's. A parsed entity (a
   plan's or a board's task, origin `parsed`) is the file's: "this comes from FILE; add a note or a task that relates
@@ -1228,10 +1247,8 @@ holes with a type, and there is no `*`.
   (they store nothing); `agents/rules/add` stores the rules that the hub derives from the command, never a rule
   that a caller sends; `agents/rules/list`, `agents/rules/remove` and `agents/rules/restore`. A program of an agent
   that connects as the user gets `not-allowed` for `add`, `list`, `remove` and `restore`, as for `tasks/approve`:
-  `workbench::is_the_users_own` names these methods and `workbench::from_an_agent` walks the parents of the
-  caller's process. It knows a program below an agent whose bridge is attached in a project (a git repository):
-  `stjorn::outside::attach` registers no other agent. It does not catch a program that hides its parent, or one
-  of an agent that works in no repository.
+  The hub's gate refuses them by the origin of the connection
+  ([hub.md](hub.md#what-a-program-of-an-agent-may-do)). It does not catch a program that hides its parent.
 
 ## The hub's own tools at the permission seam (`einherjar/src/session/hub_call.rs`)
 
