@@ -398,7 +398,9 @@ them again after the comparison below. Until the list of extensions is public th
 `share/extensions/adopt/` (`xtask/runner-bundle.sh`). `skald::builtin::download_texts` is the one place that names
 this folder. Without a record the program reads that folder; with a record it reads the folders that the record names,
 so a removed language stays away and a changed text is read as the user left it. Which parser commits may run outside
-a sandbox comes from the texts of the download only. A test build (feature `test-grammars`) has `packs/` compiled in
+a sandbox comes from the texts of the download. One other way in: a parser that an install put in place has the
+signed list beside its library (`skald::registry::keep_list`), and it also loads when that list has a good signature
+and names the bytes for this computer, so a later list can bring a new pin. A test build (feature `test-grammars`) has `packs/` compiled in
 and reads no folder.
 
 ### The move of an existing install
@@ -408,6 +410,12 @@ At each start the hub compares the texts of the download and the lock of an olde
 
 - each language that the record does not have and that was not removed goes in, on a fresh install too;
 - each parser that the lock names at the commit of its text, and whose library has the hash of the row, goes in;
+- for a language of the lock whose parser pin moved, the parser of `share/extensions/parsers/NAME/COMMIT/` goes in
+  when the download has one (`etc/parsers-c78` has the pins of the release before; no release build fills the folder
+  yet);
+
+A row of `extensions/shelf` says `parser_missing` for an installed extension with a grammar that has no parser on this
+computer, `extensions/missing` offers it again, and `extensions/install` brings the parser.
 - a language that the older release removed goes, and one that it added comes back (the record keeps a copy of the
   lock, to see what changed);
 - a text that came with a download and that the user did not change (its folder has the hash that was taken then)

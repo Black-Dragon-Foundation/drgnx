@@ -95,7 +95,13 @@ fn built_rust(b: &saman::Blocking) -> (String, Vec<u8>) {
 /// A release with the text of `made-up`, whose parser is the built rust grammar, and the signed list with that parser
 /// ready; `ROOT/folder` answers for the repository. Nothing is on this computer.
 fn offered(b: &saman::Blocking, root: &Path) -> Arc<Shelf> {
-    let (commit, library) = built_rust(b);
+    let commit = built_rust(b).0;
+    offered_at(b, root, &commit)
+}
+
+/// [`offered`] with the text and the parser at COMMIT.
+fn offered_at(b: &saman::Blocking, root: &Path, commit: &str) -> Arc<Shelf> {
+    let library = built_rust(b).1;
     let sha256 = skald::job::sha256(&library);
     let ready = root.join("folder").join("ready");
     eitri::fs::create_dir_all(b, &ready).unwrap();
@@ -146,7 +152,8 @@ fn reopened(b: &saman::Blocking, root: &Path) -> Arc<Shelf> {
 fn loaded(b: &saman::Blocking, root: &Path) -> Option<String> {
     let lock = root.join("config").join(skald::lock::FILE);
     let grammars = root.join("data").join("grammars");
-    let set = skald::registry::Grammars::load_lock(b, &lock, &grammars).unwrap();
+    let keys = [testkey::key()];
+    let set = skald::registry::Grammars::load_signed(b, &lock, &grammars, &keys).unwrap();
     set.get("rust").ok().map(|g| g.sha256().to_owned())
 }
 
@@ -221,6 +228,35 @@ fn a_moved_pin_of_an_older_install_is_said_and_can_be_installed() {
         assert_eq!(offers(b, &shelf), 1);
         install(b, &shelf, root.path());
         assert!(loaded(b, root.path()).is_some());
+    })
+    .unwrap();
+}
+
+/// Catches: a parser at a pin that a later signed list brought and that nothing loads, or a library that the list does
+/// not name that is loaded.
+#[test]
+fn a_new_pin_of_a_signed_list_loads_and_other_bytes_do_not() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let pin = "2".repeat(40);
+        let shelf = offered_at(b, root.path(), &pin);
+        let library = built_rust(b).1;
+        let ready = root.path().join("folder").join("ready");
+        let served = ready.join(skald::job::sha256(&library));
+        eitri::fs::write(b, &served, b"other bytes").unwrap();
+        let mut started = shelf.start(b, &["made-up".to_owned()], None).unwrap();
+        let (row, op) = started.remove(0);
+        let folder = Some(root.path().join("folder"));
+        assert!(shelf.place(b, &row, op, folder).is_err());
+        assert_eq!(loaded(b, root.path()), None);
+        eitri::fs::write(b, &served, &library).unwrap();
+        shelf.stop(b).unwrap();
+        install(b, &shelf, root.path());
+        assert_eq!(loaded(b, root.path()), Some(skald::job::sha256(&library)));
+        let grammars = root.path().join("data").join("grammars");
+        let lib = skald::registry::lib_path(&grammars, "rust", &pin);
+        eitri::fs::write(b, lib, b"other bytes").unwrap();
+        assert_eq!(loaded(b, root.path()), None);
     })
     .unwrap();
 }

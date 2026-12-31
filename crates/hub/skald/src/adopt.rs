@@ -12,6 +12,10 @@ use std::path::Path;
 /// The folder of the release with the texts, one folder for each pack.
 pub const TEXTS: &str = "adopt";
 
+/// The folder of the release's folder of extensions for each parser whose pin moved since an older release, as
+/// [`registry::lib_path`] names it: with one there, an update downloads nothing and the language keeps its colours.
+pub const PARSERS: &str = "parsers";
+
 /// A library of a parser is at most this long.
 const MAX_LIBRARY: u64 = 64 << 20;
 const MAX_LOCK: u64 = 1 << 20;
@@ -89,13 +93,13 @@ pub fn compare(
                 changed.insert(id.to_owned());
             }
             Some(entry) => {
-                if let Some(newer) = newer(b, data, entry, &from, &old)? {
+                if let Some(newer) = newer(b, data, release, entry, &from, &old)? {
                     record.replace(newer);
                     changed.insert(id.to_owned());
                 }
             }
         }
-        if parsers(b, data, &mut record, &old, id)? {
+        if parsers(b, data, release, &mut record, &old, id)? {
             changed.insert(id.to_owned());
         }
     }
@@ -126,6 +130,7 @@ pub fn newer_held(b: &saman::Blocking, release: &Path, record: &Store) -> BTreeS
 fn newer(
     b: &saman::Blocking,
     data: &Path,
+    release_dir: &Path,
     entry: &Entry,
     from: &Path,
     old: &lock::Lock,
@@ -155,7 +160,11 @@ fn newer(
         if parser.commit == commit {
             kept.push(parser.clone());
         } else {
-            let Some(built) = library(b, data, old, &grammar.name, commit) else {
+            let built = match library(b, data, old, &grammar.name, commit) {
+                Some(built) => Some(built),
+                None => carried(b, data, release_dir, &grammar.name, commit)?,
+            };
+            let Some(built) = built else {
                 return Ok(None);
             };
             kept.push(built);
@@ -189,6 +198,32 @@ fn library(
         })
 }
 
+/// The parser NAME at COMMIT that the download carries in RELEASE, put in place under DATA.
+fn carried(
+    b: &saman::Blocking,
+    data: &Path,
+    release: &Path,
+    name: &str,
+    commit: &str,
+) -> villa::Result<Option<Parser>> {
+    let from = registry::lib_path(&release.join(PARSERS), name, commit);
+    let Ok(bytes) = eitri::fs::read_capped(b, &from, MAX_LIBRARY) else {
+        return Ok(None);
+    };
+    let lib = registry::lib_path(&data.join("grammars"), name, commit);
+    let beside = lib.with_extension("new");
+    if let Some(parent) = lib.parent() {
+        eitri::fs::create_dir_all(b, parent).map_err(said)?;
+    }
+    eitri::fs::write(b, &beside, &bytes).map_err(said)?;
+    eitri::fs::rename(b, &beside, &lib).map_err(said)?;
+    Ok(Some(Parser {
+        name: name.to_owned(),
+        commit: commit.to_owned(),
+        lib_sha256: job::sha256(&bytes),
+    }))
+}
+
 /// The texts of the pack ID from the folder FROM into their place under DATA.
 fn put_in(b: &saman::Blocking, data: &Path, id: &str, from: &Path) -> villa::Result<Entry> {
     let hash = job::tree_hash(b, from).map_err(said)?;
@@ -216,6 +251,7 @@ fn put_in(b: &saman::Blocking, data: &Path, id: &str, from: &Path) -> villa::Res
 fn parsers(
     b: &saman::Blocking,
     data: &Path,
+    release: &Path,
     record: &mut Store,
     old: &lock::Lock,
     id: &str,
@@ -243,7 +279,12 @@ fn parsers(
         if entry.parsers.iter().any(|p| p.name == grammar.name) {
             continue;
         }
-        if let Some(parser) = library(b, data, old, &grammar.name, commit) {
+        let mut built = library(b, data, old, &grammar.name, commit);
+        // a language of the older release whose pin moved: the download carries its parser
+        if built.is_none() && old.grammars.iter().any(|r| r.name == grammar.name) {
+            built = carried(b, data, release, &grammar.name, commit)?;
+        }
+        if let Some(parser) = built {
             entry.parsers.push(parser);
             took = true;
         }

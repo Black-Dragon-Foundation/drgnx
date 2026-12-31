@@ -121,6 +121,65 @@ fn an_update_keeps_what_the_user_changed_and_removed() {
     .unwrap();
 }
 
+/// The parsers of the installed release: (grammar, commit).
+fn c78() -> Vec<(&'static str, &'static str)> {
+    include_str!("../../../../../etc/parsers-c78")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| l.split_once(' '))
+        .collect()
+}
+
+/// Catches: an update from the installed release that leaves one of its languages with no parser, with no network.
+#[test]
+fn an_update_from_c78_keeps_a_parser_for_each_of_the_30_languages() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let put = |at: &Path, name: &str, commit: &str| {
+            let lib = registry::lib_path(at, name, commit);
+            eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+            eitri::fs::write(b, lib, name.as_bytes()).unwrap();
+        };
+        // the store as that release leaves it: its lock and its libraries
+        let mut rows = String::new();
+        for (name, commit) in c78() {
+            put(&data.join("grammars"), name, commit);
+            let sha256 = job::sha256(name.as_bytes());
+            rows.push_str(&format!(
+                "[[grammars]]\nname = \"{name}\"\ncommit = \"{commit}\"\nlib_sha256 = \"{sha256}\"\n"
+            ));
+        }
+        old_lock(b, &config, &rows);
+        // the pins of today, and the download's parsers for the ones that moved
+        let now: Vec<(String, String)> = crate::builtin::manifests()
+            .iter()
+            .filter(|m| HAD.contains(&m.pack.as_str()))
+            .flat_map(|m| &m.grammars)
+            .filter(|g| g.from_pack.is_none())
+            .filter_map(|g| Some((g.name.clone(), g.commit.clone()?)))
+            .filter(|(name, _)| c78().iter().any(|(old, _)| old == name))
+            .collect();
+        for (name, commit) in &now {
+            if !c78().contains(&(name.as_str(), commit.as_str())) {
+                put(&from.join(PARSERS), name, commit);
+            }
+        }
+        compare(b, &data, &config, &from).unwrap();
+        let record = store::read(b, &config).unwrap();
+        for (name, commit) in &now {
+            let has = record
+                .extensions
+                .iter()
+                .flat_map(|e| &e.parsers)
+                .any(|p| p.name == *name && p.commit == *commit);
+            assert!(has, "{name} at {commit} has no parser");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_fresh_install_takes_the_languages_of_the_download() {
     saman::entry(|b| {
