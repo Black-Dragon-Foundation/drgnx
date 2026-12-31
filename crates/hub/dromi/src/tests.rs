@@ -474,6 +474,7 @@ fn lock_files_are_written_bound_or_refused() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let mut plan = browser_plan(vec![]);
         let etc = PathBuf::from("/etc/codex/requirements.toml");
@@ -552,6 +553,7 @@ fn a_claude_session_starts_apart_from_its_project() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
         let claude = hattr::profiles::AgentProfile {
@@ -613,6 +615,7 @@ fn an_antigravity_session_never_gets_the_users_session_bus() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let scratch = crate::scratch_dir(b, &env, "S3").unwrap();
         let agy = hattr::profiles::AgentProfile {
@@ -729,6 +732,7 @@ fn a_keyed_jobs_key_socket_is_allowed_by_its_path_alone() {
             sockets: vec![key.clone()],
             browser: None,
             resume: None,
+            view: None,
         };
         let plan = browser_plan(vec![]);
         let scratch = crate::scratch_dir(b, &env, "S4").unwrap();
@@ -877,6 +881,7 @@ fn the_locks_config_toml_in_a_hub_home_stays_read_only_inside_the_session() {
             sockets: vec![],
             browser: None,
             resume: None,
+            view: None,
         };
         let scratch = crate::scratch_dir(b2, &env, "S5").unwrap();
         let built = session_spec(
@@ -953,6 +958,7 @@ fn browser_spec_shape() {
             sockets: vec![],
             browser: Some(b),
             resume: None,
+            view: None,
         };
         // an editor's endpoint and a display are dropped
         let plan = browser_plan(vec![
@@ -1276,6 +1282,7 @@ fn past_fixture(
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
     eitri::fs::create_dir_all(b, &scratch).unwrap();
@@ -1568,6 +1575,7 @@ fn hub_home_fixture(
         sockets: vec![],
         browser: None,
         resume: None,
+        view: None,
     };
     let scratch = fx.p(&format!("t/{sid}"));
     eitri::fs::create_dir_all(b, &scratch).unwrap();

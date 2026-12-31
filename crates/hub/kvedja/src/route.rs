@@ -73,6 +73,7 @@ pub const COMMANDS: &[&str] = &[
     "embed-worker",
     "hrafn-parse",
     "agy-guard",
+    "private-view",
     "service",
     "recording",
     "store",

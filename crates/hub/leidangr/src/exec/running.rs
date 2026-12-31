@@ -447,6 +447,7 @@ impl Inner {
                         .collect(),
                     browser: None,
                     resume: None,
+                    view: None,
                 };
                 let l = launch::launch(&self.hooks.shell_env.paths_env(), &plan, &shape).await?;
                 (l.spec, l.status)

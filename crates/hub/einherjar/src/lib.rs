@@ -69,8 +69,7 @@ pub mod rewind;
 pub mod rules;
 pub mod session;
 pub mod transcript_clean;
-#[cfg(target_os = "linux")]
-pub mod view_rule;
+pub mod view_server;
 pub mod wake;
 pub mod web;
 pub mod wheel;

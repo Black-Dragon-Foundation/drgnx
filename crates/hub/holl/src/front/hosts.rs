@@ -211,6 +211,9 @@ impl Front {
 }
 
 impl einherjar::host::Host for Front {
+    fn deny_shared(&self) -> Option<norn::deny::SharedDeny> {
+        self.search.deny_shared()
+    }
     fn private_list<'a>(&'a self) -> Boxed<'a, Result<einherjar::rules::Listed, Error>> {
         Box::pin(async move {
             let list = self.search.deny_list().await?;

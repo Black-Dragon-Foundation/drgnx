@@ -46,6 +46,8 @@ pub(crate) struct Prepared {
     pub(super) project_note: Option<String>,
     /// The text of a `CLAUDE.local.md` that git does not track, which the hub gives the agent itself.
     pub(super) local_memory: Option<String>,
+    /// The private view that a chat in a project reads it through, which goes to the session's network.
+    pub(super) view: Option<crate::view_server::ViewServer>,
 }
 
 /// What a session's browser came to at its launch: the hub's side of it (the session has one), or why it has none
@@ -153,6 +155,7 @@ pub(super) async fn spawn_spec(
     sid: &str,
     _: Role,
     (cell, _): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
+    _: Option<PathBuf>,
 ) -> Result<Spawn, Error> {
     let shell = &front.shell_env();
     let (prog, args) = plan
@@ -307,6 +310,7 @@ pub(super) async fn spawn_spec(
     sid: &str,
     role: Role,
     (cell, sb): (norn::matrix::Verdict, Option<&gleipnir::Sandbox>),
+    view: Option<PathBuf>,
 ) -> Result<Spawn, Error> {
     let sb = sb.ok_or_else(|| internal("a sandboxed launch was given no sandbox"))?;
     let env = front.shell_env().paths_env();
@@ -315,7 +319,9 @@ pub(super) async fn spawn_spec(
     let resume = front.agent_hub().grant(sid);
     let launched = match launch::kind(role, cwd, scratch) {
         launch::Kind::Plain => launch::spawn_plain(sb, &env, plan, sid, shape, resume).await,
-        launch::Kind::Chat => launch::spawn_chat(sb, &env, plan, sid, cwd, shape, resume).await,
+        launch::Kind::Chat => {
+            launch::spawn_chat(sb, &env, plan, sid, (cwd, view), shape, resume).await
+        }
         launch::Kind::Worktree => {
             launch::spawn(
                 sb,
@@ -719,6 +725,15 @@ pub(crate) async fn prepare(
     }
     // the `browser` cell decides whether the session gets the browser (Allow or Ask: at first use, the broker asks)
     let cell = eff.cell(Action::Browser).verdict;
+    // a chat in a project reads it through a view that keeps private files back; with no view it does not start
+    let view = if SANDBOXED_LAUNCH
+        && cfg!(target_os = "linux")
+        && launch::kind(role, cwd, &scratch) == launch::Kind::Chat
+    {
+        Some(start_view(front, cwd, sid, sandbox).await?)
+    } else {
+        None
+    };
     let (spec, status, unsandboxed, browser) = spawn_spec(
         front,
         profile,
@@ -728,6 +743,7 @@ pub(crate) async fn prepare(
         sid,
         role,
         (cell, sandbox),
+        view.as_ref().map(|v| v.at().to_path_buf()),
     )
     .await?;
     // the wrapper of shell steps again in the tier above the settings files, whose `env` would else replace it
@@ -748,7 +764,43 @@ pub(crate) async fn prepare(
         browser,
         hooked,
         style: style_applied,
+        view,
     })
+}
+
+/// The private view of the project CWD for session SID, serving. Only the full sandbox can bind it in the project's
+/// place.
+async fn start_view(
+    front: &dyn Host,
+    cwd: &Path,
+    sid: &str,
+    sandbox: Option<&gleipnir::Sandbox>,
+) -> Result<crate::view_server::ViewServer, Error> {
+    if sandbox.map(gleipnir::Sandbox::kind) != Some(gleipnir::BackendKind::Bwrap) {
+        return Err(refuse(
+            "A chat in a project needs bubblewrap's full sandbox, which keeps private files from it: install the package \
+             bubblewrap and allow user namespaces (`drgnx sandbox check` says what is missing).",
+        ));
+    }
+    let deny = front
+        .deny_shared()
+        .ok_or_else(|| refuse("the deny list is not ready yet: start the chat again"))?;
+    let hub = std::env::current_exe().map_err(|e| internal(e.to_string()))?;
+    let path = front.shell_env().var_os("PATH");
+    let (at, made_for) = (cwd.to_path_buf(), sid.to_string());
+    let (root, mount) = crate::clock::blocking(move |b| {
+        let env = runstav::paths::Env::process();
+        let socket = runstav::paths::socket_path(b, &env);
+        let sockets = socket.parent().unwrap_or(Path::new("/"));
+        let mount = crate::view_server::views_in(sockets).join(made_for);
+        eitri::fs::canonicalize(b, &at).map(|root| (root, mount))
+    })
+    .await
+    .map_err(|e| internal(e.to_string()))?
+    .map_err(|e| refuse(&format!("{}: {e}", cwd.display())))?;
+    crate::view_server::ViewServer::start(hub, root, mount, deny, path)
+        .await
+        .map_err(|e| refuse(&e.to_string()))
 }
 
 /// The wrapper of shell steps as the agent's process is given it (`spawn_spec`).
@@ -1538,10 +1590,33 @@ pub(super) async fn launch_steps(
             gateway_auth: signin.is_some(),
             ..ConnOpts::default()
         };
+        // the project's view goes with the session's network from here
+        let view_ended = match prep.view {
+            Some(view) => {
+                let n = net
+                    .as_mut()
+                    .ok_or_else(|| internal("a chat in a project needs its network"))?;
+                let ended = view.ended();
+                n.set_view(view);
+                Some(ended)
+            }
+            None => None,
+        };
         let (conn, rx) = Conn::spawn(spec, opts)
             .await
             .map_err(|e| internal(e.to_string()))?;
         stages.at("the agent spawned");
+        if let Some(mut ended) = view_ended {
+            // with no view every read of the project fails, so the agent does not go on: the user can resume it
+            let pid = conn.pid();
+            saman::spawn("private-view:watch", async move {
+                if ended.wait_for(|over| *over).await.is_ok() {
+                    tracing::warn!("the private view of a session ended: its agent is ended");
+                    draugr::kill_group(pid, Duration::ZERO, &draugr::RealSignaller).await;
+                }
+            })
+            .detach("ends with the view");
+        }
         let kill = || draugr::kill_group(conn.pid(), Duration::ZERO, &draugr::RealSignaller);
         if let Some(guard) = net.as_mut().and_then(super::super::net::SessionNet::guard)
             && let Err(e) = guard.starter(conn.pid()).await

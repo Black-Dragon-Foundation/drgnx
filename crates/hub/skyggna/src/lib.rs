@@ -57,6 +57,8 @@ pub mod marks;
 mod onrunner;
 pub mod origin;
 pub mod origin_wire;
+#[cfg(target_os = "linux")]
+pub mod private_view;
 pub use stofn::ports;
 pub mod probes;
 pub mod record;

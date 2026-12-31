@@ -733,6 +733,21 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
             disks.clone(),
         );
     }
+    // no session runs yet, so a private view that is still mounted is of a hub that ended without its sessions
+    {
+        let env = env.clone();
+        annall::done(
+            crate::clock::blocking(move |b| {
+                let socket = paths::socket_path(b, &env);
+                if let Some(sockets) = socket.parent() {
+                    let views = einherjar::view_server::views_in(sockets);
+                    einherjar::view_server::clear(b, &views, stig::var_os("PATH"));
+                }
+            })
+            .await,
+            "the private views of an earlier hub",
+        );
+    }
     front.debug.bind(front.clone());
     front
         .core

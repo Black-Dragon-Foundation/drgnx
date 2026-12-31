@@ -944,6 +944,9 @@ pub struct SessionShape {
     pub browser: Option<BrowserShape>,
     /// What its jail gets of the past session it resumes (`agents::past`), when it resumes one.
     pub resume: Option<Grant>,
+    /// The private view of `cwd` (`gleipnir::view`, a chat in a project): the folder it is mounted on. It is then seen
+    /// at the path of `cwd`, and `cwd` itself is not read.
+    pub view: Option<PathBuf>,
 }
 
 /// The web relay's port inside a browser session: the browser's proxy, to `web.sock`.
@@ -1696,6 +1699,25 @@ pub fn session_spec(
     paths::private_dir(b3, &tmp).map_err(|e| malformed(format!("{}: {e}", tmp.display())))?;
     let mut write = shape.write.clone();
     let mut read = shape.read.clone();
+    // the view stands in the project's place; its `.git` folder is bound as it is, for the rule cannot see into git's
+    // objects, and git stays fast
+    let mut view_binds = Vec::new();
+    if let Some(view) = &shape.view {
+        read.retain(|p| p != &shape.cwd);
+        view_binds.push(Bind {
+            mode: Mode::Ro,
+            source: view.clone(),
+            dest: shape.cwd.clone(),
+        });
+        let git = shape.cwd.join(".git");
+        if eitri::fs::is_dir(b3, &git) {
+            view_binds.push(Bind {
+                mode: Mode::Ro,
+                source: git.clone(),
+                dest: git,
+            });
+        }
+    }
     // What the CLI uses of its own login dir, for it alone (`login_grants`); never the dir itself, never the home.
     let mut login_binds = Vec::new();
     if let Some(dir) = plan
@@ -1740,6 +1762,8 @@ pub fn session_spec(
             dest: p.clone(),
         })
         .collect();
+    // first: what else is bound lies over the project's view
+    binds.splice(0..0, view_binds);
     // one bind per path: a lock's file in a hub-owned home replaces that entry's shared bind
     let locks = lock_files(b2, plan, &run, scratch, target)?;
     login_binds.retain(|b| !locks.iter().any(|l| l.dest == b.dest));

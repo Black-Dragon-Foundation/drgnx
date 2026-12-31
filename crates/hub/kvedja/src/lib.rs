@@ -33,6 +33,7 @@ pub mod mcp;
 pub mod outside_cli;
 pub mod packs_cli;
 pub mod plugins_cli;
+pub mod private_view_cli;
 pub mod recording_cli;
 pub mod route;
 pub mod run;
