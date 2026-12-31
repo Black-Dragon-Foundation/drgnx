@@ -50,6 +50,7 @@ fn tab_of(t: &SnapTab, root: Option<&Path>) -> Option<Tab> {
         Ref::Page { page_kind, .. } if page_kind == crate::rules::PAGE => return None,
         Ref::Page { page_kind, .. } if page_kind == crate::settings::view::PAGE => return None,
         Ref::Page { page_kind, .. } if page_kind == crate::work::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::cards::PAGE => return None,
         // what it showed is of the moment when it opened
         Ref::Page { page_kind, .. } if page_kind == crate::review::CARD => return None,
         Ref::Page { page_kind, key } => Shows::Page {

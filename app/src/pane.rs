@@ -281,7 +281,7 @@ fn set_of(grammars: &Grammars) -> Vec<(String, String)> {
 }
 
 /// The document of tab TAB's place.
-fn source_name(tab: u64) -> String {
+pub(crate) fn source_name(tab: u64) -> String {
     format!("source:{tab}")
 }
 
@@ -1492,6 +1492,12 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.cards_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_cards(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for id in self.work_tabs() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.unbind_work(id);
@@ -1542,6 +1548,9 @@ impl App {
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::work::PAGE => {
                     self.bind_work(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::cards::PAGE => {
+                    self.bind_cards(id, os, &source_name(id));
                 }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
@@ -1639,6 +1648,7 @@ impl App {
         self.rules_again(source_name);
         self.settings_again(source_name);
         self.work_again(source_name);
+        self.cards_again(source_name);
         self.readings_again(source_name);
         self.reviews_again(source_name);
         self.pasts_again(source_name);

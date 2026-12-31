@@ -4,7 +4,8 @@
 use drgnx::frame::App;
 use serde_json::{Value, json};
 
-use crate::cursor::keys;
+use crate::cursor::{in_file, keys};
+use crate::explorer::pool;
 use crate::typing::{run, titled};
 
 /// Every key with the value that the editor had before it was a setting, and a value outside its bounds.

@@ -4,6 +4,7 @@ pub mod agent;
 pub mod agents;
 pub mod args;
 pub mod background;
+mod cards;
 pub mod chooser;
 pub mod chrome;
 pub mod clipboard;

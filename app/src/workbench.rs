@@ -67,6 +67,16 @@ pub fn declarations() -> Vec<Decl> {
             kept::WORK,
         ),
         Decl::PageKind {
+            kind: crate::cards::PAGE.into(),
+            keyed: false,
+            title: "Cards".into(),
+            icon: "shield".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It reads the open cards again."),
+        },
+        Decl::PageKind {
             kind: crate::work::PAGE.into(),
             keyed: false,
             title: "Work".into(),
@@ -1296,6 +1306,7 @@ impl App {
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),
             i if i.starts_with("settings.") => self.settings_press(os, i, arg),
             i if i.starts_with("work.") && i != "work.focus" => self.work_press(os, i, arg),
+            i if i.starts_with("cards.") => self.cards_press(os, i, arg),
             "view.page-beside" => match self.page_beside(os) {
                 Ok(()) => self.all_dirty(),
                 Err(e) => self.command_failed_in(os, id, &e),

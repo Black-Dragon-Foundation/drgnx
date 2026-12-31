@@ -804,6 +804,7 @@ impl App {
             i if i.starts_with("agent.") => self.agents_command(os, i, None),
             i if crate::review::is_act(i) => self.review_act(os, i, None),
             i if i.starts_with("work.") && i != "work.focus" => Ok(self.work_press(os, i, None)),
+            i if i.starts_with("cards.") => Ok(self.cards_press(os, i, None)),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

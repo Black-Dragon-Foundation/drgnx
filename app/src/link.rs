@@ -18,6 +18,8 @@ pub enum Msg {
     SettingsPage(Box<crate::settings::view::Told>),
     /// What a call of the Work view told.
     Work(Box<crate::work::Told>),
+    /// What a call of the cards' page told.
+    Cards(Box<crate::cards::Told>),
     /// The render plan's cost model was read or calibrated (`App::start_render_model`): the run loop gives it to the plan.
     Model(Box<glitnir::plan::CostModel>),
     /// A thread read a file or the grammars, or a parse ended (`app::pane`): the UI thread takes it and draws again.
