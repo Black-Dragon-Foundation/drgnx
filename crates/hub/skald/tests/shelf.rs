@@ -42,15 +42,17 @@ fn publish(b: &saman::Blocking, root: &Path, repo: &Path, version: &str, library
     write(b, &plain, &files);
     write(b, repo, &files);
     let commit = committed(b, repo);
-    // the ready parser: a commit of its own with this one file, on a ref
+    // the ready parser: a commit of its own with this one file, under a light tag and on no branch
     let ready = root.join(format!("ready-{version}"));
     write(b, &ready, &[("libtree-sitter-made-up.so", library)]);
     git(b, &ready, &["init", "-q"]);
     committed(b, &ready);
-    let named = format!("refs/heads/ready/{version}");
+    let named = format!("refs/tags/ready/{version}");
     let from = ready.display().to_string();
     git(b, repo, &["fetch", "-q", &from, &format!("HEAD:{named}")]);
     let parser = git(b, repo, &["rev-parse", &named]);
+    let branches = git(b, repo, &["for-each-ref", "--format=x", "refs/heads"]);
+    assert_eq!(branches, "x", "only the branch of the files");
     let platform = store::platform().unwrap();
     format!(
         "[[extension]]\nid = \"made-up\"\nversion = \"{version}\"\naddress = \"{}\"\ncommit = \"{commit}\"\n\

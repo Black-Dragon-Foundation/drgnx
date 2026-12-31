@@ -839,6 +839,20 @@ impl App {
         }
     }
 
+    /// The letters in the grids of the terminal pages, one line for each row. The cells are painted, so the text of no
+    /// block holds them (a test reads them).
+    #[cfg(test)]
+    pub(crate) fn term_grid_words(&mut self) -> String {
+        let mut out = String::new();
+        for v in self.terms.open.values() {
+            for row in &self.engine.peek(v.core.grid).rows {
+                out.extend(row.iter().map(|c| c.text.as_str()));
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     /// The page of V shows its terminal. KEYS: the keys are the terminal's.
     fn sync_term_view(&mut self, v: &mut View, keys: bool) -> bool {
         let query = self.engine.peek(v.core.find).clone();

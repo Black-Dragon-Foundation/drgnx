@@ -15,13 +15,14 @@ fn width_of(app: &mut App, text: &str) -> f32 {
     boxes.iter().find(|x| x.text == text).expect(text).rect.w.0
 }
 
-/// The head of the view (its left and right edges) and the buttons of the toolbar under it.
+/// The head of the view (its left and right edges) and the buttons of the toolbar under it. The box of an icon button
+/// holds its label.
 fn toolbar(app: &mut App) -> ((f32, f32), Vec<(f32, f32)>) {
     let boxes = app.window_boxes(1);
     let by = |id| boxes.iter().find(|x| Some(x.id) == id).expect("a block");
     let named = |text: &str| boxes.iter().find(|x| x.text == text).expect(text);
     let head = by(by(named("Run and Debug").parent).parent);
-    let bar = by(by(named("redo-dot").parent).parent);
+    let bar = by(named("Step over").parent);
     let buttons = boxes
         .iter()
         .filter(|x| x.parent == Some(bar.id) && x.kind == "button")
@@ -80,14 +81,16 @@ fn the_buttons_of_a_stopped_program_are_all_inside_the_panel() {
         common::turn(&mut app, b, 1);
         common::draw(&mut app, b, 1);
         until_app(b, &rt, &mut app, |app| {
-            app.window_boxes(1).iter().any(|x| x.text == "redo-dot")
+            app.window_boxes(1).iter().any(|x| x.text == "Step over")
         });
         let (left, right) = all_inside(&mut app);
         let file = width_of(&mut app, "solver.rs");
         let line = width_of(&mut app, "517");
         let said = width_of(&mut app, SAID);
         // the dock's edge dragged in, to the smallest width that it has
-        common::drag(&mut app, b, 1, (right + 3.0, 400.0), (200.0, 400.0));
+        let card = app.cards(1)[0];
+        let edge = card.x.0 + card.w.0 + 3.0;
+        common::drag(&mut app, b, 1, (edge, 400.0), (200.0, 400.0));
         common::turn(&mut app, b, 1);
         common::draw(&mut app, b, 1);
         let narrow = all_inside(&mut app);

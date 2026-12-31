@@ -1,0 +1,857 @@
+schema = 1
+number = 3
+date = "2026-12-31"
+
+[[extension]]
+id = "c"
+kinds = ["colours", "definitions", "server", "debugger"]
+name = "C"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-c"
+commit = "8fec90f3bbcdcb6fadc56b7973a9b4c82c3868e9"
+hash = "75ea588a97c35d0b2b87155c728a40b39a802e9d54544ffa13b0b3fa1e98b4bd"
+size = 43350
+endings = ["c", "h"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "c"
+commit = "515db03e17baef674a5b985bb47aad1d4c1d2082"
+sha256 = "9d459c07bb553937482f103ec53ac24a05443d31cd5941f2c2f4234990095976"
+
+[[extension]]
+id = "cmake"
+kinds = ["colours"]
+name = "CMake"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-cmake"
+commit = "5854405c88df0b0014c94f6032b4d5c19a15989f"
+hash = "a2508c72bf9cbe2c5fff793d647d57fa24f6e160c80ed518b404170536e37e3e"
+size = 48156
+endings = ["cmake"]
+names = ["CMakeLists.txt"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "cmake"
+commit = "0dd1a7fa03dfbd4faf0e6bbcbbbd53a2fe2fa1e9"
+sha256 = "af08e2353d3ec94fca325527420bfd3b041475216e2ae38aeb7dbedeb45b4f50"
+
+[[extension]]
+id = "cpp"
+kinds = ["colours", "definitions", "debugger"]
+name = "C++"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-cpp"
+commit = "c37c62bfc1456452c30575d1c528e763f4a48cd8"
+hash = "caec416b35ad010b1c614ed91f2f4fbd5e8fd0f3443e8f276245a72612615200"
+size = 44291
+endings = ["cc", "cpp", "cxx", "hpp", "hh", "h++"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "cpp"
+commit = "74cda44286d8186d67c0873b725df32cd330d326"
+sha256 = "d29db40c809267f2cb0f7118db59100b845c976688ca822e8f1f07bcefc3b707"
+
+[[extension]]
+id = "csharp"
+kinds = ["colours", "definitions", "formatter", "debugger"]
+name = "C#"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-csharp"
+commit = "08f28763abdddb9cacc22054e27c3525cf8e719e"
+hash = "9f3953d7f96191f7355dcec87649419c32a4efe6660243e0e7484a2d69d30ef9"
+size = 46144
+endings = ["cs"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "c-sharp"
+commit = "a3fb4497bbaaf93c1fce4b05c2a1af48e615b696"
+sha256 = "bb7f5f63f1f1844334402fa22c55894ec4928f728c49467999bb0bb279f3fc2e"
+
+[[extension]]
+id = "css"
+kinds = ["colours"]
+name = "CSS"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-css"
+commit = "9796d770ceb36965ac9f1381330bf03c5f9b1595"
+hash = "b7d0af0bbd56bbe3d3b881685dbcff15989c1e43b530b7c417a3792c9fd8b2d4"
+size = 38942
+endings = ["css"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "css"
+commit = "c1de883fe8bfa7d1a49d3aa596e1f16b16006a54"
+sha256 = "ce3cf97ad88d3b67a84c35a7c3fc5df572824a74e8a7125f19201e468387a6a6"
+
+[[extension]]
+id = "csv"
+kinds = ["colours"]
+name = "CSV"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-csv"
+commit = "ee619b910c2800d084a0c05ccf1645ea934709b4"
+hash = "a6acc16601ab9affdf42c009d74bf3184309c6b82d127b4c5ab72e23839978a5"
+size = 37728
+endings = ["csv"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "csv"
+commit = "396fc49d151007b64a78026959438d141fa766b9"
+sha256 = "6c173a68da13f790e0c5a706ca67e18e3498916080583b5a0a494222d2500c52"
+
+[[extension]]
+id = "dart"
+kinds = ["colours", "definitions", "formatter", "debugger"]
+name = "Dart"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-dart"
+commit = "fc01d3eb4d76e9b7512c0e3d703f905e3b00c9cd"
+hash = "1357341a725d515c5d5c11546fbdd69bad750e3621405d6aea072a76da42a953"
+size = 46159
+endings = ["dart"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "dart"
+commit = "54c9c1c8376065f91299f27f02d5450f3f8a1669"
+sha256 = "3731114ee2f61c37b1405e66bfa35efcec08a44a6de93811fb47b320c23e8cc7"
+
+[[extension]]
+id = "diff"
+kinds = ["colours"]
+name = "Diff and patch"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-diff"
+commit = "0cb66b9fb83140e549c510919d90275173c12d95"
+hash = "aa4a49c37b4d6fcea4d09185a90c59d0b648fbf8c842fb6db82e7f40a9f58f8c"
+size = 38470
+endings = ["diff", "patch"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "diff"
+commit = "63ee1c50e424411a74108dad7a4d28cfb9430d42"
+sha256 = "1667c7090423d9cdeea4f909f57bc8fc3f4ad3a4365b302a42d7302bb09b3342"
+
+[[extension]]
+id = "dockerfile"
+kinds = ["colours"]
+name = "Dockerfile"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-dockerfile"
+commit = "c69b850b8178efa1c15a3884a0c6470db60f709b"
+hash = "a56cbf68d86bb9201eed1d9dcb5d2caa283e496efa555ecad45c6a203a3a8a7c"
+size = 39034
+endings = ["dockerfile", "containerfile"]
+names = ["Dockerfile", "Containerfile"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "containerfile"
+commit = "70922fdce651c038090e43d2b0dea14cd35c90f4"
+sha256 = "dc0793c9b7e5d4d4309a4c687bff00b68dbb39ff1f72b2e9a7e20998a99c630b"
+
+[[extension]]
+id = "dotenv"
+kinds = ["colours"]
+name = "Environment file"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-dotenv"
+commit = "3d36a5ba9d62f342c7d93af78c02377118e2a956"
+hash = "9d48640926816d949846b3c1dce081b5ea7888a4182f571a41ef971a44dcbc82"
+size = 38019
+endings = ["env"]
+names = [".env", ".env.example", ".env.sample", ".env.local", ".env.development", ".env.production", ".env.test"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "dotenv"
+commit = "a25683a45af3da081309d54df105d80781a86ee2"
+sha256 = "ed7c7df7cbab28f5cf56331b3f94e9ec36eafcd8076bf6489b5933e527156f25"
+
+[[extension]]
+id = "elisp"
+kinds = ["colours", "definitions"]
+name = "Emacs Lisp"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-elisp"
+commit = "4b9a73fe212594238875c5700779afccab2bb7c8"
+hash = "fb5b25ff5a19b266e4f0835779d5bfe0caaa84b70b4f85c868fbcd1617828c4e"
+size = 42223
+endings = ["el"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "elisp"
+commit = "dba158324ee40e8eca571c64ac5c4a7be9d76e7f"
+sha256 = "02f686510fca3686bbd9ab62b9a8f4fb3e813b2356b1c114b41b377d572828b9"
+
+[[extension]]
+id = "elixir"
+kinds = ["colours", "server", "formatter"]
+name = "Elixir"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-elixir"
+commit = "8b3320e3085bff7e568048c30d3d2ef1f84babd9"
+hash = "976b42ce03f61b12c32416ba37c40432848cd80e4e2e7bec8bb18e910181f3b2"
+size = 51509
+endings = ["ex", "exs"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "elixir"
+commit = "05261b3c2e74a8e58df20eada82c43e82516e877"
+sha256 = "3bf0eed58512dd314e52d02e39a3966b23ece28d76551d0cd8140b80813db1df"
+[[extension.ready.linux-x64]]
+grammar = "heex"
+commit = "f1465cb12003712cbd490ffdefd2cd188629f6dc"
+sha256 = "386cb1e1d4c4983d9773e52b3291126fd1ac037aff87305b43f94fedb04a1c91"
+
+[[extension]]
+id = "gitattributes"
+kinds = ["colours"]
+name = "Git attributes"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-gitattributes"
+commit = "e36c233584407731098b8e94542a275a9ef40f46"
+hash = "8404281268b80deee7e6afa7c7437970c43de1ba446d4d08453b441a4e735598"
+size = 38437
+endings = []
+names = [".gitattributes"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "gitattributes"
+commit = "86a8609d01ec76b05c4a0454a2b317a5f95c11a2"
+sha256 = "7c1fc965a793cc4d3e864e27df4bca407bdce9384d04836fb542508ab0f7173e"
+
+[[extension]]
+id = "gitcommit"
+kinds = ["colours"]
+name = "Git commit message"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-gitcommit"
+commit = "a31cc1889774133d071d1b9527434186d8f85585"
+hash = "d72700ed9fd3a29bae65318c0672bf87a1e00fc54e4568011baad987caaeaa00"
+size = 38485
+endings = []
+names = ["COMMIT_EDITMSG", "MERGE_MSG", "TAG_EDITMSG", "SQUASH_MSG"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "gitcommit"
+commit = "8d1cc989fde5ccd3c603bc2feea63ee27e0bbf0d"
+sha256 = "d0586b9ca6052966d671fb93754d6fcb51b51eb06b9de55a8dd629bc978c0aeb"
+
+[[extension]]
+id = "gitconfig"
+kinds = ["colours"]
+name = "Git config"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-gitconfig"
+commit = "39062e6437e1411df1ba8258ed870744821b5eba"
+hash = "fd90efd904156cf1c18fea2096e8d7ca5d874629352a7ec8fa991662fb93bd73"
+size = 38294
+endings = ["gitconfig"]
+names = [".gitconfig", ".gitmodules"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "git_config"
+commit = "c57003b24795281e8057625b23065f614f661840"
+sha256 = "5b7342343a0ddadae2904dec8e8cef17dc369043da0d8bb3eb7452de8bbba809"
+
+[[extension]]
+id = "gitrebase"
+kinds = ["colours"]
+name = "Git rebase list"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-gitrebase"
+commit = "92ce8bac4c8e239fd71bf1464e45639a6107b840"
+hash = "2e2ae27dbb0618ed30d04aee79d0b6646adecda628e1942b9daf64d2be0d133e"
+size = 38672
+endings = []
+names = ["git-rebase-todo"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "git_rebase"
+commit = "6398b7662a300cbd0365b58d5933f39161e90e90"
+sha256 = "0e6171df86fed0f8925a4756d3476fec05758b28d04f9ebe9922d9ec18d7e202"
+
+[[extension]]
+id = "go"
+kinds = ["colours", "definitions", "server", "formatter", "debugger"]
+name = "Go"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-go"
+commit = "5bf0c868d4910da828284879590b1c8828e7c36d"
+hash = "3131007d62efec3191b52f2c1767206fbf2b0b8aadaaf7463aa0708a6c7ed629"
+size = 43614
+endings = ["go"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "go"
+commit = "fdd4a39a387b08749bb87ec6fed37b4c7339bba7"
+sha256 = "b64700a829cf01a3dad4156599f9f8e4819693d97dbd659945aed3eb7062b773"
+
+[[extension]]
+id = "graphql"
+kinds = ["colours"]
+name = "GraphQL"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-graphql"
+commit = "17795cf4c4365feda9bd05e0ecd1f9d0dfede2d0"
+hash = "cdee34f2863d0a4be3bfd2eddccacd76b63b3c2164be7a7c695e1e71386eaddc"
+size = 37385
+endings = ["graphql", "gql"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "graphql"
+commit = "74db2a4adb24268e80a52c415e977b21329a19b5"
+sha256 = "3d0c4ebe2f22a150843b67031c4aea4dce1b55208680dae216e422048616df99"
+
+[[extension]]
+id = "haskell"
+kinds = ["colours", "server", "formatter"]
+name = "Haskell"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-haskell"
+commit = "fa2fa286480ecd89deae414d259024ff05bf5288"
+hash = "ce1255e1e9838c1d99125217216a7b348bf9391cca00720ccc1009f5ce424c9b"
+size = 44965
+endings = ["hs"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "haskell"
+commit = "f8ea0e58bb039ddaea584046edee4f16901b46c6"
+sha256 = "e050178e02a40ebc5b4fa56df435e9bc42590a81c7aea1c28ace2706b3884c0f"
+
+[[extension]]
+id = "html"
+kinds = ["colours"]
+name = "HTML"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-html"
+commit = "2b0553c35c195fe94c0cee1ab2252d7a35632bb4"
+hash = "e0f86c547d93fe2826f3ac1225377ba6919517113ab0496d425d7dc59cadf32f"
+size = 38019
+endings = ["html", "htm"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "html"
+commit = "f805d35ecd8a7dfbf91fe17a447e06b4f2b43864"
+sha256 = "729ea0a170694a509c58e70b4636152f9b0c815694bb9e68edabc9cfeacf2b47"
+
+[[extension]]
+id = "ini"
+kinds = ["colours"]
+name = "INI"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-ini"
+commit = "f3f26984805d026a5fb906a4edf7f00361ff93f0"
+hash = "eb999c0c07e8d7d1a6f013bb62d1f5b370740c8a7bc035a714787f6d5d447938"
+size = 48290
+endings = ["ini", "service", "socket", "timer", "mount", "path", "target", "desktop"]
+names = [".editorconfig"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "ini"
+commit = "24c1e3cd381c39cf5e6cbc6d25da217014170ed3"
+sha256 = "79f4acc0915a64999593a166b63aeb2d54595669fc61c20fed66069a9053f03d"
+
+[[extension]]
+id = "java"
+kinds = ["colours", "definitions", "formatter", "debugger"]
+name = "Java"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-java"
+commit = "b49a628d873c0c56140c5319b733becfc736d320"
+hash = "5be5772d026ed42ece71f03c6303cb35bce335fa658545fd71ee56d314355758"
+size = 46455
+endings = ["java"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "java"
+commit = "44400758449e7ef693e3e0c4ae1841b8a06b46c7"
+sha256 = "86af084685113ec9a3dd94580219d614d219aaa39c295268363d5f5ddf711c7f"
+
+[[extension]]
+id = "javascript"
+kinds = ["colours", "definitions", "debugger"]
+name = "JavaScript"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-javascript"
+commit = "2738e0104e1d795f44d19bb7176ecd5159412988"
+hash = "5ee6efb5cf697593f683c07ed4977e58f613d298fd060e97c78bd5517532fcf1"
+size = 54461
+endings = ["js", "mjs", "cjs", "jsx"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "javascript"
+commit = "fc9bb11e35f3b66025845bf4a6067c2fb3a71cd1"
+sha256 = "3c1504cdaa1f961c03392b9ee9f8c2b034a25a342b1814bc94c1fe2a902b5fb1"
+
+[[extension]]
+id = "json"
+kinds = ["colours"]
+name = "JSON"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-json"
+commit = "2737a94c395aff3d6f9d1ccb61e638499f143808"
+hash = "20b413bcfa4c4c64fcbbe10db03be36bf3ec53d92b2aa2a6230ef7f4bfe840d5"
+size = 38055
+endings = ["json", "jsonl", "ndjson", "jsonc", "geojson", "topojson", "webmanifest", "har", "code-workspace"]
+names = [".babelrc", ".swcrc", "composer.lock", "flake.lock", "deno.lock", "bun.lock", "Pipfile.lock"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "json"
+commit = "e8980cecaccecec890e9ebd12b61ee50b8a00795"
+sha256 = "76469ef504d409c0f71e2da77d56ccce9c44ddeb7a94cac496f665c77d526f85"
+
+[[extension]]
+id = "just"
+kinds = ["colours"]
+name = "Just"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-just"
+commit = "01f858a3000d832b5303fe7b7799cf034b535a48"
+hash = "a0872134bbcf381c7b5144c9e02d422d73256e73af6e3f987cffbfb95118fe4d"
+size = 50156
+endings = ["just"]
+names = ["justfile", "Justfile", ".justfile"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "just"
+commit = "e9c442f00a1ae71ddc676daf9b343622ccd98887"
+sha256 = "67da000567e4194014638400cb3d70307466ee0b806bfbf7387c796169c9ce24"
+
+[[extension]]
+id = "kotlin"
+kinds = ["colours", "server", "formatter"]
+name = "Kotlin"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-kotlin"
+commit = "655e8c8bc2301a4e27895a90fa1464d576af59dc"
+hash = "0707c344c58241e9ca5f8d79f46434c5effc7759d01b2d3800a792762c39c304"
+size = 45906
+endings = ["kt", "kts"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "kotlin"
+commit = "782e3a184d7d106d8770a54e049d941c14e8ae13"
+sha256 = "056eeda2a5d19c0719e4378dd1fdf9f1f4eb9c2acff0e102c00c545510e89e8a"
+
+[[extension]]
+id = "lua"
+kinds = ["colours"]
+name = "Lua"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-lua"
+commit = "3045f041342a00664e306eb0ad7100548c4e010d"
+hash = "5600c897cca78930cadd605fc75d8a8155f174dd76640f8c08d6c382877736ed"
+size = 40628
+endings = ["lua"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "lua"
+commit = "165b2bb4f0d6a25f913d6dbaf7171cb6ef5c8d88"
+sha256 = "05205b9f1436d92003f452d1aa26306631338a0a50162ff225c845059488d6e5"
+
+[[extension]]
+id = "luau"
+kinds = ["colours", "definitions"]
+name = "Luau"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-luau"
+commit = "50acae51cf5876ed7b2292aaf600069352cd266f"
+hash = "4c220ace0e30d10f2cb988f710dc1f69e91d30a0f9bea8df115b33ac11c15e9b"
+size = 43140
+endings = ["luau"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "luau"
+commit = "6386c01d513025a4092c6447c73bc22db67128b6"
+sha256 = "b325d8d9001e2c9c624b58c02ac9a840dff9a617f5706574e8586433a3aeef3b"
+
+[[extension]]
+id = "make"
+kinds = ["colours"]
+name = "Make"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-make"
+commit = "039bbdd77cce3b94d85bae1219841e0f9de7776e"
+hash = "c6b9cf4888c11f5068c45d9728533312764c0e45cf00d68225c9d6cd21c09470"
+size = 40346
+endings = ["mk"]
+names = ["Makefile", "makefile", "GNUmakefile"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "make"
+commit = "59a123d15679f8624c72809ec88d4a8f3dc612cc"
+sha256 = "4763498784eda8947e569ab52160799bc0c9d50778e71abba17953f8dbcf674e"
+
+[[extension]]
+id = "markdown"
+kinds = ["colours"]
+name = "Markdown"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-markdown"
+commit = "24c42baffd3573b63c4461a32ef36824278f7ecb"
+hash = "1c0be2932bd74058ecf9463caa07da211024e2e839830a8f280adb6c9c720757"
+size = 40586
+endings = ["md", "markdown", "mdown", "mkd", "mkdn"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "markdown"
+commit = "cd9bda2ffe1662539e5a4368798a14673e255887"
+sha256 = "7e54aa677b00e216179a55c819452e3d110926d39f3ff2e9413a9f3264a0dc01"
+[[extension.ready.linux-x64]]
+grammar = "markdown-inline"
+commit = "5274d6b84e79d3355100e2ee240a7199123fc41a"
+sha256 = "6f9b6c425e2f5714ae326d8c65884d5ee8f71397c9120bcaff8093bf513ac6b1"
+
+[[extension]]
+id = "nix"
+kinds = ["colours"]
+name = "Nix"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-nix"
+commit = "5aedaac1b6cd09a9509d16a6e035449735787e94"
+hash = "e4ccaf80e9f8e96f9f3d3974d95c5602ae154d4c436eec98d26c4797b6a6ea96"
+size = 41856
+endings = ["nix"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "nix"
+commit = "50e2e54104dfd4f789a6a458c71e2ca417f07f6b"
+sha256 = "a51a22e0a44372975ea6e9cbb24dd46061827c2116e4778d70a363ecd73d4d40"
+
+[[extension]]
+id = "php"
+kinds = ["colours", "server", "debugger"]
+name = "PHP"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-php"
+commit = "5e6b5fefd6fb0ca15dd614d51561db9b8c6a5c36"
+hash = "9fa95cda903e7bfec5ca00624a4a67d6ae4808e45918d5e6ebf8e945ba1df3cd"
+size = 42446
+endings = ["php", "phtml"]
+names = []
+uses = ["css", "html", "javascript"]
+[[extension.ready.linux-x64]]
+grammar = "php"
+commit = "46070a23859e942dff26f89977d838ab9b0f5848"
+sha256 = "00fa84c22cb5ed2b9f45df0880aaba19cc4490fa0a1176aa2662f3221ef3d3cc"
+
+[[extension]]
+id = "proto"
+kinds = ["colours"]
+name = "Protocol Buffers"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-proto"
+commit = "e8f7620b16f8b6994df7af3f41a7b82d798c9f88"
+hash = "c0330ef250ef88fefacea3ee7f9aac243c73f230ae4da77fe5a7cc0dcdc6f6fc"
+size = 40497
+endings = ["proto"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "proto"
+commit = "1c034f29c0e166248fd3de645c996e9548199fce"
+sha256 = "4af7226a45767a8a8623450e860b466a5a3846cdb25ae3257a4064f263e465d6"
+
+[[extension]]
+id = "python"
+kinds = ["colours", "definitions", "server", "debugger"]
+name = "Python"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-python"
+commit = "1df4661238339428fbc1b4d1352b8dc7f5011412"
+hash = "0af78be080fc28e7426aa77c5ca14f09bb839160e6ff473e84600ce2b9054cc0"
+size = 58442
+endings = ["py", "pyi", "pyw"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "python"
+commit = "122bc95610d1c554d9e06bfcfea32cf3bc8c6837"
+sha256 = "ad9f015696d4f10d469e63ed5f7a4d19e71066ed6ddf0ccc53ae899274c0d9c1"
+
+[[extension]]
+id = "query"
+kinds = ["colours"]
+name = "Tree-sitter query"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-query"
+commit = "6aedc42e00bd1b77ed5eb284a13c60d994fb5a77"
+hash = "199734894fdd2f06e1eba46bd689b0c371ff2d34ccfcbf6f5e09813d9d3214e9"
+size = 49711
+endings = ["scm"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "query"
+commit = "bb551d4bc12169458e38464a8df828aa73ee3e8a"
+sha256 = "79b60a2a1c584a77bf277ae0555821bc2df4a95c36ad3acbc74c36c883c4b5b8"
+
+[[extension]]
+id = "ruby"
+kinds = ["colours", "debugger"]
+name = "Ruby"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-ruby"
+commit = "a3f45ac0ca9cd158761802881753f6c78fc26655"
+hash = "cc7787b20232ea54c11f8efad5e58e214e242267a6dba4da3b803e95c108c815"
+size = 40204
+endings = ["rb"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "ruby"
+commit = "e7a22e58b42d4cb0b0e34f456822b61eb40b75c3"
+sha256 = "668842e360d7734d8a0805c9ce4e978ad90438a5357303e4f5b8a18ab276d677"
+
+[[extension]]
+id = "rust"
+kinds = ["colours", "definitions", "server", "formatter"]
+name = "Rust"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-rust"
+commit = "30bcabd2ef4e876612def005baed97ac9d586b52"
+hash = "1b3f9e08433b8ca6a6672eb76df3522eefc8e45149b234dd7de6995257841b94"
+size = 49620
+endings = ["rs"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "rust"
+commit = "702a174cd4bf8eb89ba2ed10d0e215175aa275a7"
+sha256 = "8b96bcc79b23330b536da3d67c853bd9edf1a740ebf6508191317bf583cca057"
+
+[[extension]]
+id = "scss"
+kinds = ["colours"]
+name = "SCSS"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-scss"
+commit = "3ec5d1f1d760d9cd605665dc4700af5cd6d16144"
+hash = "51f21c29e49056e1ee1f4e3df12b332dcab69ea598481f363f8eef6e24337a80"
+size = 42963
+endings = ["scss"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "scss"
+commit = "a5ad0eed01b0224a0c80214f8e059f50355f717f"
+sha256 = "544590cf94a35428691aa5f70bfd05cd0bade664a766755d3220f720e6d02d40"
+
+[[extension]]
+id = "shell"
+kinds = ["colours", "definitions", "debugger"]
+name = "Shell"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-shell"
+commit = "d421a54efc5f00c1409021fdd66f82683b543cef"
+hash = "d78066cb0d1f6850c94339ac6e299b7f8278660eb4a738422ddc27aab6d6b51a"
+size = 40010
+endings = ["sh", "bash", "zsh"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "bash"
+commit = "78ac4b07beeb0f8b8c346a5b7c422e536a3df460"
+sha256 = "15a90ddc7a84f5f8e7e1dab5f56cd25b52ded9c5765e6684d37118caef7da132"
+
+[[extension]]
+id = "sql"
+kinds = ["colours", "server"]
+name = "SQL"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-sql"
+commit = "6221bced03d272507ce7d84f95a6abb3160a38f4"
+hash = "aa16a0ae090684180ff54a81ddb763c0eb36f3cedaf56b538ce1f5e523147dbe"
+size = 46891
+endings = ["sql"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "sql"
+commit = "90f2f4ae3aa863a660899daad95b89ec2320476c"
+sha256 = "4fe12bd6008a045595e137ea7bf3d5b7e4b5ce398583c7475fed42ac5eff543f"
+
+[[extension]]
+id = "swift"
+kinds = ["colours", "server", "formatter"]
+name = "Swift"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-swift"
+commit = "776606982630403828254e7eb1234b12bc507feb"
+hash = "820480bb10ecd80ee45e9811f7e3370b61331300c0ee11750b7573fd7a463df7"
+size = 44654
+endings = ["swift"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "swift"
+commit = "649c33c9bf597e2cd23abef51c16ebcbdebc9d40"
+sha256 = "51e69d1af0be6e988ab18fa6b39a94b25a9f83d5c88f6bce14333fd022fe17ad"
+
+[[extension]]
+id = "terraform"
+kinds = ["colours", "formatter"]
+name = "Terraform"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-terraform"
+commit = "c72ffa18c0a53139d00a4ee30f2598da8d510031"
+hash = "3a5571ceb9b8535059ba313daac6d9c1ce7df65350d84aa05f5aa899b6894fb9"
+size = 49582
+endings = ["tf", "tfvars", "hcl"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "terraform"
+commit = "a491c1c0e99cd4d94f7d7fa84775b0e068c1787a"
+sha256 = "91762f37d48c9b6b1671cc9d34a6539e4fbefd70940eb4be42f247a5dc9875fc"
+
+[[extension]]
+id = "toml"
+kinds = ["colours"]
+name = "TOML"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-toml"
+commit = "4e56f1fb0b48151416b18954ac5996e80fd6919d"
+hash = "d80095b068be6b2575b3d307d2279e938de6379bbcd6bfc7f4e4d97ee9e65a87"
+size = 38366
+endings = ["toml"]
+names = ["Cargo.lock", "uv.lock", "poetry.lock", "pdm.lock", "Pipfile"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "toml"
+commit = "2b7d851763f2f8572e0d036e1a370d1a442f4698"
+sha256 = "9a181f8253322d3f2aa7c6bc1168d04c099185c4499e8fce53eb7112f8aa6ded"
+
+[[extension]]
+id = "tsv"
+kinds = []
+name = "TSV"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-tsv"
+commit = "5b300709c86658e2f77497e482d0a93936a330f8"
+hash = "9edc6984d5bd513dd2c4fc592ac2d4d394cf4930547dbfd0b091c3285c68dc05"
+size = 35871
+endings = ["tsv"]
+names = []
+uses = []
+
+[[extension]]
+id = "tsx"
+kinds = ["colours", "definitions"]
+name = "TSX"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-tsx"
+commit = "f4d23a3b76fc3c4a94176355ddae1c4a98c51b60"
+hash = "db589257d05cae31fa1d7d3da751fbc4ad438c7f2d8111e0352c5b8d95aa1dde"
+size = 45110
+endings = ["tsx"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "tsx"
+commit = "87dc649e137701479c780d011fe1c557e7e24b82"
+sha256 = "1c090d45b67e11fad04843a18d4af51c0b412d651f0b4df7e0894a699bae02cc"
+
+[[extension]]
+id = "typescript"
+kinds = ["colours", "definitions", "server"]
+name = "TypeScript"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-typescript"
+commit = "86408b1e04649b6df31d69c5b0743edbae7f44fc"
+hash = "b1c18a20984de4b579a7cbc88ab7141050e93582ab35f46c4317a7e6ee71d2ff"
+size = 45419
+endings = ["ts", "mts", "cts"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "typescript"
+commit = "63b110838131ef1aa2accf9216aa778fee9ee37b"
+sha256 = "72da99e2c0f76f7976d3d501551849c2310b24c875363295ebe0525b8e23ae4d"
+
+[[extension]]
+id = "wit"
+kinds = ["colours"]
+name = "WIT"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-wit"
+commit = "225c792a3731670cf60b6d77001f4c1fe83ac065"
+hash = "2a6a6781e06d5ac553797daa146db43c78f7eb390968b5b88918329087a843cf"
+size = 51254
+endings = ["wit"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "wit"
+commit = "061c583b384cfbc9e516d3a62cf95822ab0963ab"
+sha256 = "343c51cc2c0b27a157fbcd3a69c0cdd82e699290338b3dc5271ab74b245e4315"
+
+[[extension]]
+id = "xml"
+kinds = ["colours"]
+name = "XML and SVG"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-xml"
+commit = "5c3bcedda3ac684e534f4ee21c1d8dc1486dc0fa"
+hash = "d87563c0581e3205dd090d344e4e2f0de943956bd9afb58ade131f3399c7b920"
+size = 40191
+endings = ["xml", "svg", "xsd", "xsl", "xslt", "plist"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "xml"
+commit = "90a5fa891111afe5002dfaab8ec793f354e758f5"
+sha256 = "5501451b991bd5904903f0bdfbfe68f3240ad62591dd3dd5e570be1d694b130f"
+
+[[extension]]
+id = "yaml"
+kinds = ["colours"]
+name = "YAML"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-yaml"
+commit = "514375bfb8bb890f2ca4fdfe2c6a693b4ab0ace2"
+hash = "6deb28b88942067ef2dc5543d529581db8edc60fe5c49aa8c9c8bad683c3e94d"
+size = 38935
+endings = ["yml", "yaml"]
+names = [".clang-format", ".clang-tidy", ".clangd", ".prettierrc", ".eslintrc", "CITATION.cff", "pixi.lock"]
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "yaml"
+commit = "32e1f30787cce1d5aa9c6dfe4f62913fde247a44"
+sha256 = "21e81661279cab9b1b67f0c479245ceeea2f611782d0c309f8077c81f261fb79"
+
+[[extension]]
+id = "zig"
+kinds = ["colours", "server", "formatter"]
+name = "Zig"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-zig"
+commit = "fdfc7cc4c4acbd8bbe777f70180b514a599ead65"
+hash = "59553936c53091cace14b63899beb4e1373221a1a6790ec0b3c0bb8d8fb748f6"
+size = 41887
+endings = ["zig", "zon"]
+names = []
+uses = []
+[[extension.ready.linux-x64]]
+grammar = "zig"
+commit = "521bef2145cbeae4a08b96bb77cf3e818617e612"
+sha256 = "529ef70afdf19cb963cac5f577c867401c7f29cb8fc410c71361b1e1b6b80bc8"

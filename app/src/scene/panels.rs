@@ -231,5 +231,7 @@ fn terminal(b: &saman::Blocking, app: &mut App, theme: &Theme) -> villa::Result<
         event: "view-patch".to_owned(),
         data,
     });
+    // a turn of the run loop draws the rows into the grid; a picture has none
+    app.sync_terms(b);
     Ok(())
 }

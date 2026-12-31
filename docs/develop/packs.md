@@ -316,7 +316,8 @@ repository; nothing is pushed. `--previous DIR` goes on from the last publicatio
 `ready-parsers` (`etc/extensions-ready.sh`): it builds each grammar two times from the pinned source with no network (the pack job
 maps the build folder out of the library, so the bytes do not depend on it) and
 keeps only equal bytes; `--ready linux-x64=DIR` puts each into its repository as a commit with one file on a ref
-`ready/...` and writes the rows. Rows of a platform that a run does not name stay while the grammars are the same, and
+`ready/...` and writes the rows. The parser is held by a light tag, so a repository has one branch, `main`; the
+author of each commit is `user.name` and `user.email` of the git settings of the tree that the script is in. Rows of a platform that a run does not name stay while the grammars are the same, and
 the run stops when they are not. Only `linux-x64` has ready parsers now; on another platform an extension with a grammar
 fails with "The list has no ready parser for this computer yet.", unless its parser is on the computer already.
 

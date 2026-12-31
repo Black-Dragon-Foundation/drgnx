@@ -15,7 +15,8 @@ const VIEWS: [(&str, &str); 8] = [
     ("explorer", "README.md"),
     ("agents-states-dark", "Codex"),
     ("terminal-tile-dark", "running 2 tests"),
-    ("settings-modified-dark", "Tab size"),
+    // the first row: the page opens in the terminal's tile, which is half as high, and builds only what it shows
+    ("settings-modified-dark", "Largest copy"),
 ];
 
 /// Every word that the views of APP show, and the rows of its texts.
@@ -26,6 +27,8 @@ fn words(app: &mut App) -> String {
         ids.into_iter().filter_map(|i| docs.root(i)).collect()
     };
     let mut all = app.window_rows(WINDOW).join("\n");
+    all.push('\n');
+    all.push_str(&app.term_grid_words());
     for root in roots {
         all.push('\n');
         all.push_str(&app.docs.docs().text(&mut app.engine, root));
