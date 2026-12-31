@@ -108,6 +108,8 @@ pub enum ErrorCode {
     TooLarge,
     /// What serves the method cannot answer now; the error's `data` is [`UnavailableData`].
     Unavailable,
+    /// A newer call of the same kind came before this one ended: only the newer one is answered.
+    Replaced,
 }
 
 /// The `data` of an `unavailable` error: what cannot answer.

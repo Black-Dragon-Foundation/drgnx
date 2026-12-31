@@ -4078,6 +4078,20 @@ One folder's entries as plain values, for the Explorer's models in the editor (`
 the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
 row: the editor owns the open folders, the order it shows and its compact folders.
 
+**A listing runs beside the connection's line** (below), in the order of the listings of its folder.
+
+### Calls that run beside the line
+
+A connection's line is read one call after the other. A handler that waits for a disk, a program or a long read runs
+beside it, so that `ping`, a key in a terminal and every other call go on. `holl/src/turns.rs` (`lane`) is the one
+place that says which methods do, and by which key: a terminal, a folder, a notebook, or `write`. All calls that write
+a working tree or its repository (`git/*` writes, `history/revert/*`, `history/take` and `redo`, `review/*` writes,
+`undo/start`) have the one key `write`, because one tree has many names and the line cannot resolve them. Calls of one key run in the order they were read; calls of different keys, and reads that no order
+concerns, run together. Each answer carries the id of its call. At most 32 calls wait for one key and at most 128 of a
+connection are beside its line; a further one is refused at once with `unavailable`, and did not run. Calls that only
+queue, whose order matters, stay on the line, and so does each call that must pass a running one (`git/remote-stop`,
+`undo/stop`, `notebook/interrupt`, `debug/run/stop`).
+
 - `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total, head?}`. `entries` is the window
   from `offset` (default 0), at most `limit` (1 to 20000, default 5000); each is `{name, folder, git?}`. `total` is how
   many entries the folder has, so a window knows what is past it. A folder that cannot be read is `invalid-params` at
@@ -7505,7 +7519,10 @@ tree). The secret files (the one list of names, `stig::secret`, and the settings
 `agents.checkpoint-cap` (summed over the shadow repositories of the folder; one prune runs at a time, and it measures
 again after its claim), the refs of finished
 sessions go oldest first and the repositories are collected (`git gc --prune=now`), one at a time; with nothing finished
-left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). After a collection each
+left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). The stop is no flag
+that stays: each take compares the last measured size with the cap of this time, and it goes on again when the setting is
+raised or a session ends (an ended session counts as finished, and the next measure lists only the folders that changed).
+After a collection each
 `index-*` of the repository goes, as one can name objects that are gone; the next tree makes it again.
 
 A take holds its repository's `indexes.lock` shared until the ref of its tree is written; a collection holds it alone.

@@ -38,6 +38,8 @@ mod serve;
 #[cfg(test)]
 mod settings_tests;
 mod slots;
+#[cfg(test)]
+mod slow_tests;
 mod transfer;
 mod user;
 
@@ -364,10 +366,28 @@ fn put_exact(
             end: h.range.end as u64,
             text: h.text,
             col: h.col,
+            cut: h.cut,
         })
         .collect();
     out.moved = ex.moved;
+    out.lag_line.push_str(&slow_line(&ex.skipped));
 }
+
+/// The line of an answer that names the files whose structural search ran past one file's time: empty with none.
+fn slow_line(skipped: &[(String, hrafn::exact::Skip)]) -> String {
+    let mut slow = skipped
+        .iter()
+        .filter(|(_, why)| *why == hrafn::exact::Skip::Slow);
+    let Some((first, _)) = slow.next() else {
+        return String::new();
+    };
+    let more = match slow.count() {
+        0 => String::new(),
+        n => format!(" (+{n} more)"),
+    };
+    format!("not searched to the end, over one file's time: {first}{more}\n")
+}
+
 /// The answer of `search/why` with `held`: no rule was read, so it names the built-in default.
 fn held_answer(held: Option<bool>) -> w::WhyAnswer {
     use w::{WhyLayer, WhyList, WhyVerdict};
@@ -2520,7 +2540,8 @@ impl Hub {
     async fn packs_reload(&self, host: &dyn Host) -> Result<bool, Error> {
         let dirs = self.dirs()?;
         let env = dirs.env.clone();
-        let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env))
+        let reads = host.reads();
+        let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env, Some(reads)))
             .await
             .map_err(internal)?;
         let replaced = dirs.parsers.replace(next);

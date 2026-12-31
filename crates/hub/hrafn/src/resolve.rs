@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use tree_sitter::{Node, Parser};
 
-use crate::chunk::ParserSet;
+use crate::chunk::{ParserSet, bounds};
 use crate::files::Lang;
 
 mod reach;
@@ -102,7 +102,7 @@ impl Parsed {
         let lang = crate::structural::language(set, Lang::RUST)?;
         let mut parser = Parser::new();
         parser.set_language(&lang).ok()?;
-        let tree = parser.parse(text, None)?;
+        let tree = bounds::parse_deep(&mut parser, text, bounds::Until::start()).ok()?;
         Some(Parsed {
             text: text.to_owned(),
             tree,
@@ -1046,7 +1046,7 @@ pub fn parse_faults(
     let language = crate::structural::language(set, lang)?;
     let mut parser = Parser::new();
     parser.set_language(&language).ok()?;
-    let tree = parser.parse(text, None)?;
+    let tree = bounds::parse_deep(&mut parser, text, bounds::Until::start()).ok()?;
     let root = tree.root_node();
     let mut unconfirmed = None;
     let mut accepted = false;

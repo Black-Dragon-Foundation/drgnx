@@ -187,6 +187,7 @@ fn read(version: Option<Cursor>, files: u64) -> View {
         state: IndexState::Idle,
         files,
         chunks: 0,
+        gaps: String::new(),
         version,
     }
 }

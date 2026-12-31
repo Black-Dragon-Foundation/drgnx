@@ -74,7 +74,7 @@ impl Controls {
         };
         let (reason, detail) = match &v.state {
             IndexState::Paused { why, text } => (why_words(*why).to_owned(), text.clone()),
-            _ => (String::new(), String::new()),
+            _ => (String::new(), v.gaps.clone()),
         };
         Controls {
             state: v.state.name().into(),
@@ -99,6 +99,9 @@ pub struct View {
     pub state: IndexState,
     pub files: u64,
     pub chunks: u64,
+    /// What the index does not hold as it should: the first of the status's `coverage_errors` and how many more
+    /// (empty: nothing).
+    pub gaps: String,
     /// The change of the root's bus store this read answers (or the resync's head); none for the read made at open.
     pub version: Option<Cursor>,
 }
@@ -370,7 +373,13 @@ fn latest(first: Delivery, mut waiting: impl FnMut() -> Option<Delivery>) -> Cur
 }
 
 fn view(root: &str, a: StatusAnswer, version: Option<Cursor>) -> View {
+    let gaps = match a.coverage_errors.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, rest @ ..] => format!("{first} (and {} more)", rest.len()),
+    };
     View {
+        gaps,
         root: root.to_owned(),
         state: a.state,
         files: a.files,

@@ -21,7 +21,6 @@ use runstav::methods::timeline::{
 use runstav::wire::{Error, ErrorCode};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// The most steps one `timeline/get` answers.
@@ -34,12 +33,15 @@ pub struct Target {
     pub seq: i64,
 }
 
-/// The snapshots' shared state: whether they stopped at the cap, the sessions that finished (oldest first), and the
+/// The snapshots' shared state: what the cap last left no room for, the sessions that finished (oldest first), and the
 /// sessions whose snapshots the cap removed (kept as a marker file per session in the checkpoints' folder, so a restart
 /// of the hub still knows).
 #[derive(Default)]
 pub struct SnapState {
-    stopped: AtomicBool,
+    /// The size at the last prune that found no room, and how many sessions had finished then. No kept "stopped": each
+    /// take compares them with the cap and the sessions of now ([`SnapState::full`]).
+    over: Mutex<Option<(u64, usize)>>,
+    sizes: Mutex<snapshot::Sizes>,
     finished: Mutex<Vec<String>>,
     pruned: Mutex<BTreeSet<String>>,
     root: std::sync::OnceLock<PathBuf>,
@@ -65,6 +67,15 @@ impl SnapState {
                 }),
             );
         }
+    }
+
+    /// Whether there is no room under CAP for a copy now: the size of the last prune is over it, and no session has
+    /// finished since, whose copies could go.
+    fn full(&self, cap: u64) -> bool {
+        let over = *saman::lock(&self.over);
+        over.is_some_and(|(size, finished)| {
+            size > cap && saman::lock(&self.finished).len() == finished
+        })
     }
 
     /// The checkpoints' folder, where the markers are (the first one told stays).
@@ -280,7 +291,7 @@ impl Snap {
     /// [`Snap::after_edit`] keeps once that step is written.  Taken before the prompt goes, so nothing the agent does
     /// in the turn is in it.
     pub async fn before_turn(&self, sid: &str, worktree: &Path) -> Option<String> {
-        if self.state.stopped.load(Ordering::Relaxed) {
+        if self.full() {
             return None;
         }
         let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
@@ -291,6 +302,12 @@ impl Snap {
             .ok()
     }
 
+    /// Whether there is no room for a copy, with the cap of now.
+    fn full(&self) -> bool {
+        let cap = self.settings.current().loaded.values.agents_checkpoint_cap;
+        self.state.full(cap)
+    }
+
     /// The folder of the checkpoints.
     pub fn root(&self) -> &Path {
         &self.root
@@ -299,7 +316,7 @@ impl Snap {
     /// The tree of WORKTREE as it is now, held for SID until its refs are pruned, and the folder of the checkpoints it
     /// is in: taken before a call that may write runs. None when snapshots are stopped or git does not answer.
     pub async fn call_tree(&self, sid: &str, worktree: &Path) -> Option<(PathBuf, String)> {
-        if self.state.stopped.load(Ordering::Relaxed) {
+        if self.full() {
             return None;
         }
         let (root, wt, sid_) = (self.root.clone(), worktree.to_path_buf(), sid.to_string());
@@ -316,7 +333,7 @@ impl Snap {
     /// whose checkpoints nobody took yet): one tree for all of them, taken only when one is still open.  A cell the
     /// writer holds is waited for, since the writer takes the tree then.
     pub async fn before_write(&self, sid: &str, worktree: &Path, cells: Vec<EditCell>) {
-        if self.state.stopped.load(Ordering::Relaxed) {
+        if self.full() {
             return;
         }
         let mut tree: Option<String> = None;
@@ -363,7 +380,7 @@ impl Snap {
         (turn, cell): (Option<&str>, Option<&EditCell>),
         editors: &crate::settings::agents::Editors,
     ) -> Option<String> {
-        let stopped = self.state.stopped.load(Ordering::Relaxed);
+        let stopped = self.full();
         let (root, wt, sid_, turn, cell) = (
             self.root.clone(),
             worktree.to_path_buf(),
@@ -407,23 +424,29 @@ impl Snap {
                 .map(|e| e.path())
                 .filter(|p| p.extension().is_some_and(|x| x == "git"))
                 .collect();
-            let pruned = snapshot::prune(b, &repos, cap, &finished);
+            // taken out for the measure and the collection, which wait for the disk and for git: no one waits on the lock
+            let mut sizes = std::mem::take(&mut *saman::lock(&state.sizes));
+            let pruned = snapshot::prune(b, &mut sizes, &repos, cap, &finished);
             if let snapshot::Pruned::Freed(gone) = &pruned {
                 state.pruned(b, gone);
             }
-            pruned
+            let over =
+                (pruned == snapshot::Pruned::Stop).then(|| (sizes.of(b, &repos), finished.len()));
+            *saman::lock(&state.sizes) = sizes;
+            // told once, when the room goes
+            let was = std::mem::replace(&mut *saman::lock(&state.over), over);
+            over.is_some() && was.is_none()
         })
         .await
         .ok()?;
-        if pruned == snapshot::Pruned::Stop {
-            self.state.stopped.store(true, Ordering::Relaxed);
+        if pruned {
             editors.broadcast(
                 "notice",
                 serde_json::json!({
                     "source": "agents", "level": "warning", "key": "agents-checkpoint-cap",
                     "life": "session",
-                    "text": "Step snapshots stopped: the checkpoint cap is reached and no task has finished. \
-                             Raise agents.checkpoint-cap or finish a task.",
+                    "text": "Agents' steps get no copy to go back to: the copies reached agents.checkpoint-cap and \
+                             no session has ended whose copies could go. Raise the setting, or end a session.",
                 }),
             );
         }
@@ -715,6 +738,19 @@ mod tests {
     }
 
     /// Pattern D: the sessions whose snapshots the cap removed are still unrevertible after the hub restarted.
+    /// Over the cap there is no copy, and only as long as it lasts: a higher cap or an ended session ends it.
+    #[test]
+    fn no_room_lasts_only_while_the_cap_is_passed_and_no_session_has_ended() {
+        let t = Timeline::default();
+        assert!(!t.state.full(0), "nothing was measured");
+        *saman::lock(&t.state.over) = Some((2_000, 0));
+        assert!(t.state.full(1_000));
+        assert!(!t.state.full(4_000), "the user raised the cap");
+        assert!(t.state.full(1_000), "and lowered it again");
+        t.session_finished("s1");
+        assert!(!t.state.full(1_000), "its copies can go");
+    }
+
     #[test]
     fn pruned_sessions_stay_pruned_across_a_restart() {
         saman::entry(|b| {

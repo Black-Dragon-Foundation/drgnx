@@ -36,8 +36,8 @@ use kvardi::Lp;
 use skjal::{Document, Excerpts, Sel, Wrap};
 use skra::{DocId, WriterId};
 use skuggsja::DisplayMap;
-use skuggsja::highlight::Highlighter;
 pub use skuggsja::highlight::Wake;
+use skuggsja::highlight::{HighlightOff, Highlighter};
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
@@ -621,6 +621,12 @@ impl Documents {
             Some(doc) => drop(self.text.guards.remove(&doc)),
             None => self.text.guards.clear(),
         }
+    }
+
+    /// Why document DOC shows no colour, when its parse ran past its time.
+    pub fn colour_stopped(&self, doc: DocId) -> Option<HighlightOff> {
+        let off = self.text.highlights.get(&doc)?.off()?;
+        matches!(off, HighlightOff::TooCostly { .. }).then(|| off.clone())
     }
 
     /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they

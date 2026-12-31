@@ -366,6 +366,7 @@ fn an_older_index_read_is_dropped_on_the_ui_thread() {
             state: runstav::methods::search::IndexState::Idle,
             files,
             chunks: 0,
+            gaps: String::new(),
             version: Some(at(v)),
         };
         // two reads posted out of order: the newer one stays

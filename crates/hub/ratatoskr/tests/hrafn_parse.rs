@@ -67,6 +67,81 @@ impl Launch for Plain {
     }
 }
 
+/// Task bl-rymk9: an index with parse workers cuts several files at once, each row still holds its own file's text,
+/// and no worker is left when the pass has ended.
+#[test]
+fn an_index_with_workers_keeps_each_file_in_its_place_and_leaves_no_process() {
+    saman::entry(|b| {
+        const FILES: usize = 24;
+        let mut listed = Vec::new();
+        let mut files = std::collections::HashMap::new();
+        for i in 0..FILES {
+            let path = format!("f{i:02}.rs");
+            // the first of a wave is the longest, so its answers end in another order than the files have
+            let text = format!(
+                "fn name_{i:02}() {{}}\n{}",
+                "fn pad() {}\n".repeat((FILES - i) * 40)
+            );
+            listed.push(hrafn::Listed {
+                path: path.clone(),
+                blob: format!("{i:040x}"),
+                class: hrafn::classify(&path, text.as_bytes()).1,
+                lang: Lang::RUST,
+                generated: false,
+                embed: true,
+                size: text.len() as u64,
+                digest: None,
+                parsed: true,
+            });
+            files.insert(path, text.into_bytes());
+        }
+        let lock = stig::var_os("DRGNX_PACK_LOCK").expect("DRGNX_PACK_LOCK");
+        let grammars = stig::var_os("DRGNX_PACK_GRAMMARS").expect("DRGNX_PACK_GRAMMARS");
+        let pids: Arc<Mutex<Vec<i32>>> = Arc::default();
+        let set = hrafn::chunk::ParserSet::of_grammars(
+            skald::registry::Grammars::load_lock(b, Path::new(&lock), Path::new(&grammars))
+                .unwrap(),
+        )
+        .isolate(Arc::new(Plain { pids: pids.clone() }));
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("a.db");
+        let store =
+            hrafn::CodeStore::open_with(b, &db, Arc::new(hrafn::chunk::Parsers::new(set))).unwrap();
+        let read = hrafn::read_with(move |_, p: &str| {
+            files
+                .get(p)
+                .cloned()
+                .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+        });
+        saman::Executor::new(2)
+            .unwrap()
+            .block_on(hrafn::refresh(&store, &listed, &read, &[]))
+            .unwrap();
+        let pids = saman::lock(&pids).clone();
+        assert!(!pids.is_empty(), "no file was cut in a worker");
+        skuld::wait_until("no worker stays after the pass", 30, || {
+            pids.iter().all(|p| !alive(*p)).then_some(())
+        });
+        let db = urdr::open_readonly(&db).unwrap();
+        let mut q = db
+            .prepare(
+                "select f.path, s.name from file f join symbol s on s.parse = f.parse \
+                 where s.name like 'name\\_%' escape '\\'",
+            )
+            .unwrap();
+        let rows: Vec<(String, String)> = q
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(rows.len(), FILES, "{rows:?}");
+        for (path, name) in rows {
+            assert_eq!(name, format!("name_{}", &path[1..3]), "{path}");
+        }
+    })
+    .unwrap();
+}
+
 fn alive(pid: i32) -> bool {
     // SAFETY: kill(2) with signal 0 only asks whether the process exists.
     unsafe { libc::kill(pid, 0) == 0 }

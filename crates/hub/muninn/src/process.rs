@@ -221,12 +221,13 @@ impl Process {
         self.set(View::new(data).map_err(failed)?);
         let disks = urdr::disk::Disks::default();
         let (env, numbers, on) = (self.env.clone(), self.numbers.clone(), disks.clone());
+        let reads = self.reads.clone();
         let opened = crate::clock::blocking(move |b| {
             let hub = eitri::fs::canonicalize(b, paths::state_dir(&env).join("hub"))
                 .map_err(|e| villa::Error::io(format!("the hub's folder: {e}")))?;
             let stores = Stores::at(paths::data_dir(&env), hub, numbers);
             let opened = kept::spawn_at(b, &stores, &on)?;
-            Ok::<_, villa::Error>((opened, parse_worker::load(b, &env)))
+            Ok::<_, villa::Error>((opened, parse_worker::load(b, &env, Some(reads))))
         });
         let ((store, kept), parsers) = opened.await.map_err(failed)?.map_err(failed)?;
         let queue = kept.clone();

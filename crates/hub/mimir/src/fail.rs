@@ -157,6 +157,7 @@ pub fn of_wire(code: ErrorCode, data: Option<&Value>) -> Code {
             })) => Code::NeedsUser,
             _ => Code::Retry,
         },
+        ErrorCode::Replaced => Code::Retry,
         // a client and a hub that do not speak the same protocol are a fault of the installation
         ErrorCode::Proto | ErrorCode::Internal => Code::Failed,
     }
@@ -187,7 +188,7 @@ mod tests {
         let want = |code| match code {
             ErrorCode::InvalidParams | ErrorCode::TooLarge => Code::InvalidArguments,
             ErrorCode::NoMethod | ErrorCode::NotAllowed => Code::Refused,
-            ErrorCode::Unavailable => Code::Retry,
+            ErrorCode::Unavailable | ErrorCode::Replaced => Code::Retry,
             ErrorCode::Proto | ErrorCode::Internal => Code::Failed,
         };
         for code in [
