@@ -142,15 +142,12 @@ pub(super) fn language(row: &ShelfRow) -> Language {
     }
 }
 
-/// For each line of the question: the language and its servers.
-pub(super) type Offers = Vec<(String, Vec<String>)>;
-
-/// The question of a project that lacks languages, and for each of its lines the language and its servers. None when
-/// nothing is left to ask: REFUSED names the ones that the user said not to ask about.
+/// The question of a project that lacks languages, and the language of each of its lines. None when nothing is left to
+/// ask: REFUSED names the ones that the user said not to ask about.
 pub(super) fn first_question(
     missing: &Missing,
     refused: &BTreeSet<String>,
-) -> Option<(Offer, Offers)> {
+) -> Option<(Offer, Vec<String>)> {
     let asked: Vec<_> = missing
         .languages
         .iter()
@@ -165,35 +162,17 @@ pub(super) fn first_question(
             name: l.name.clone(),
             state: format!("{} files here", l.files),
             size: size_words(l.size),
-            server: l
-                .servers
-                .iter()
-                .map(|s| s.name.clone())
-                .collect::<Vec<_>>()
-                .join(", "),
-            server_size: size_words(l.servers.iter().map(|s| s.size).sum()),
             bytes: l.size,
-            server_bytes: l.servers.iter().map(|s| s.size).sum(),
             on: Some(true),
-            server_on: (!l.servers.is_empty()).then_some(true),
             ..Offered::default()
         })
         .collect();
     let n = asked.len();
     let title = "Install the languages of this project?".to_owned();
     let lead = format!(
-        "One answer for all {n}. A language gives colours, folding and the search for definitions. A language \
-         server adds errors and completion."
+        "One answer for all {n}. A language gives colours, folding and the search for definitions."
     );
-    let ids = asked
-        .iter()
-        .map(|l| {
-            (
-                l.id.clone(),
-                l.servers.iter().map(|s| s.id.clone()).collect(),
-            )
-        })
-        .collect();
+    let ids = asked.iter().map(|l| l.id.clone()).collect();
     let mut offer = Offer {
         kind: "first",
         title,
@@ -247,6 +226,16 @@ pub(super) fn progress(all: &[Language], ids: &[String]) -> Option<Offer> {
                 _ => READY.to_owned(),
             },
             warn: l.stands == Stands::Failed,
+            size: match l.got {
+                Some(got) if l.stands == Stands::Working => {
+                    let got = size_words(got);
+                    let got = got.trim_end_matches(" MB");
+                    format!("{got} of {}", size_words(l.size))
+                }
+                // one that waits has nothing to count yet
+                None if l.stands == Stands::Working => String::new(),
+                _ => size_words(l.size),
+            },
             done: kilobytes(l.got.filter(|_| l.stands == Stands::Working).unwrap_or(0)),
             of: match l.got {
                 Some(_) if l.stands == Stands::Working => kilobytes(l.size),

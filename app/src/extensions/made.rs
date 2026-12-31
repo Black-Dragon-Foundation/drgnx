@@ -114,21 +114,18 @@ fn line(name: &str, state: &str, size: &str) -> Offered {
     }
 }
 
-fn chosen(name: &str, files: &str, size: &str, server: &str, server_size: &str) -> Offered {
+fn chosen(name: &str, files: &str, size: &str) -> Offered {
     Offered {
         on: Some(true),
-        server: server.to_owned(),
-        server_size: server_size.to_owned(),
-        server_on: (!server_size.is_empty()).then_some(true),
         ..line(name, files, size)
     }
 }
 
-fn coming(name: &str, state: &str, size: &str, done: u32, of: u32) -> Offered {
+fn coming(name: &str, size: &str, done: u32, of: u32) -> Offered {
     Offered {
         done,
         of,
-        ..line(name, state, size)
+        ..line(name, "downloading", size)
     }
 }
 
@@ -144,15 +141,15 @@ fn offer(state: &str) -> Option<Offer> {
         "first" => Offer {
             kind: "first",
             title: "Install the languages of this project?".to_owned(),
-            lead: "One answer for all 4. A language gives colours, folding and the search for definitions. A language server adds errors and completion.".to_owned(),
+            lead: "One answer for all 4. A language gives colours, folding and the search for definitions.".to_owned(),
             lines: vec![
-                chosen("Rust", "214 files", "1.1 MB", "rust-analyzer", "on this machine"),
-                chosen("TypeScript", "96 files", "2.9 MB", "vtsls", "24 MB"),
-                chosen("Python", "41 files", "0.5 MB", "pyright", "19 MB"),
-                chosen("Java", "28 files", "0.4 MB", "none", ""),
+                chosen("Rust", "214 files", "1.1 MB"),
+                chosen("TypeScript", "96 files", "2.9 MB"),
+                chosen("Python", "41 files", "0.5 MB"),
+                chosen("Java", "28 files", "0.4 MB"),
             ],
             note: "From github.com, checked with the signature of drgnx. Nothing is downloaded before you press Install.".to_owned(),
-            primary: "Install all \u{b7} 48 MB".to_owned(),
+            primary: "Install all \u{b7} 4.9 MB".to_owned(),
             close: "Not now".to_owned(),
         },
         "progress" => Offer {
@@ -162,8 +159,8 @@ fn offer(state: &str) -> Option<Offer> {
             lines: vec![
                 line("Rust", "ready", "1.1 MB"),
                 line("Python", "ready", "0.5 MB"),
-                coming("TypeScript", "1.8 of 2.9 MB", "", 18, 29),
-                coming("C++", "0.7 of 3.5 MB", "", 7, 35),
+                coming("TypeScript", "1.8 of 2.9 MB", 18, 29),
+                coming("C++", "0.7 of 3.5 MB", 7, 35),
                 line("Java", "waits for its turn", ""),
             ],
             note: "Each file gets its colours when its language is ready.".to_owned(),

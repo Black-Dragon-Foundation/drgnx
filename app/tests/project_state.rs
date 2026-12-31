@@ -4,6 +4,7 @@
 
 use drgnx::frame::App;
 use drgnx::index::View;
+use lykill::{KeyCode, KeyEvent, Named};
 use runstav::methods::lsp::{Problem, Span};
 use runstav::methods::search::IndexState;
 use runstav::methods::shelf::{Missing, MissingLanguage};
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use crate::common;
 use crate::cursor::start_of;
-use crate::explorer::{Wire, app_at, pool};
+use crate::explorer::{Wire, app_at, pool, until};
 use crate::moved::keys;
 use crate::pane::{read_done, until_app};
 use crate::start::{app_with, folder};
@@ -221,6 +222,114 @@ fn a_window_with_no_project_has_the_installed_languages() {
         let page = text(&mut app, b, 1);
         assert!(page.contains("Remove"), "{page}");
         assert!(!page.contains("in this project"), "{page}");
+        drop((app, stub, rt));
+    })
+    .unwrap();
+}
+
+/// The x at the end of the line of the question's TITLE, not the one of a tab.
+fn x_beside(app: &mut App, title: &str) -> (f32, f32) {
+    let boxes = app.window_boxes(1);
+    let line = boxes.iter().find(|x| x.text == title).unwrap().rect.y.0;
+    let x = boxes
+        .iter()
+        .find(|x| x.kind == "icon" && x.text == "x" && (x.rect.y.0 - line).abs() < 20.0)
+        .unwrap()
+        .rect;
+    (x.x.0 + x.w.0 / 2.0, x.y.0 + x.h.0 / 2.0)
+}
+
+/// The lines of the question that runs stand in it: each of their texts and the bar has room, at 28 px a line.
+fn lines_are_drawn(app: &mut App, title: &str) {
+    let boxes = app.window_boxes(1);
+    let at = boxes.iter().find(|x| x.text == title).unwrap().rect;
+    let (left, right) = (at.x.0, at.x.0 + 368.0);
+    let in_it = |words: &str| {
+        let b = boxes
+            .iter()
+            .find(|x| x.text == words && x.rect.x.0 >= left)
+            .unwrap_or_else(|| panic!("the question does not say {words}"));
+        let r = b.rect;
+        assert!(
+            r.w.0 > 20.0 && r.x.0 + r.w.0 <= right + 1.0,
+            "{words}: {r:?}"
+        );
+        r
+    };
+    in_it("waits for its turn");
+    in_it("1.0 of 2.0 MB");
+    let apart = in_it("Othery").y.0 - in_it("Madeup").y.0;
+    assert!((apart - 28.0).abs() < 1.0, "{apart}");
+    let bar = boxes.iter().any(|x| {
+        let r = x.rect;
+        (r.h.0 - mynd::kit::size::PROGRESS).abs() < 0.5 && r.x.0 >= left && r.w.0 > 40.0
+    });
+    assert!(bar, "no bar is drawn");
+}
+
+#[test]
+fn the_x_and_escape_take_the_question_away_and_the_installation_goes_on() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(2).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut stub = Wire::start(&rt);
+        let shelf = |state: &str| {
+            json!({ "rows": [
+                { "id": "mu", "name": "Madeup", "ours": true, "state": state, "step": "fetch",
+                    "size": 2_000_000, "got": 1_000_000, "needs_compiler": false },
+                { "id": "nu", "name": "Othery", "ours": true, "state": state, "step": "wait",
+                    "size": 2_000_000, "needs_compiler": false },
+            ] })
+        };
+        stub.answer("extensions/shelf", shelf("absent"));
+        stub.answer(
+            "extensions/missing",
+            json!({ "languages": [
+                { "id": "mu", "name": "Madeup", "files": 3, "size": 2_000_000, "needs_compiler": false },
+                { "id": "nu", "name": "Othery", "files": 1, "size": 2_000_000, "needs_compiler": false },
+            ] }),
+        );
+        stub.answer("extensions/install", shelf("working"));
+        let root = folder(b, dir.path(), "proj");
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.open_now(b, &root).unwrap();
+        let run = |app: &mut App, id: &str| {
+            app.run_id(b, 1, id, serde_json::Value::Null);
+            common::turn(app, b, 1);
+        };
+        let says = |app: &mut App, words: &str| {
+            until_app(b, &rt, app, |app: &mut App| {
+                common::turn(app, b, 1);
+                app.window_text(1).contains(words)
+            });
+        };
+        run(&mut app, "extensions.open");
+        says(&mut app, "Install the languages of this project?");
+        stub.answer("extensions/shelf", shelf("working"));
+        run(&mut app, "extensions.sheet-go");
+        let title = "Getting the languages";
+        says(&mut app, title);
+        lines_are_drawn(&mut app, title);
+        let gone = |app: &mut App| {
+            let all = text(app, b, 1);
+            assert!(!all.contains(title), "{all}");
+            // the installation shows in the list and in the status bar
+            assert!(all.contains("downloading"), "{all}");
+            assert!(all.contains("Languages 0 of 2"), "{all}");
+        };
+        common::key(&mut app, b, 1, KeyEvent::plain(KeyCode::Named(Named::Escape)));
+        gone(&mut app);
+        let status = common::middle(&mut app, 1, "Languages 0 of 2");
+        common::click(&mut app, b, 1, status);
+        says(&mut app, title);
+        let at = x_beside(&mut app, title);
+        common::click(&mut app, b, 1, at);
+        gone(&mut app);
+        // a stop would have gone to the hub before the list that is asked for now
+        run(&mut app, "extensions.refresh");
+        rt.block_on(until(&mut stub, "extensions/refresh"));
+        assert_eq!(stub.waiting("extensions/stop"), 0);
         drop((app, stub, rt));
     })
     .unwrap();
