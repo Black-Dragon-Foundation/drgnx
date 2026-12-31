@@ -342,6 +342,20 @@ The beginning of a question starts at a multiple of 32 lines, so the server's re
 At a new place the question is short (`first_tokens`); the full one is read behind it for the keys that follow. A
 newer question of the connection, or `complete/cancel`, drops the request, and the server stops.
 
+For a llama.cpp server the full question also holds pieces of other files (`input_extra`): the heads of at most 6
+definitions of names near the cursor, from the index, and at most 4 changed parts of the user's other unsaved files.
+The hub looks for them when the place changes. Each piece passes the same privacy word and look for secrets as the
+file at the cursor; a piece that does not pass is left out. Other server kinds get the file at the cursor only.
+
+The answer is one JSON value with the whole text. There is no stream in this version.
+
+A role that names the `llama` provider with no URL is drgnx's own engine. The hub asks its search for the port
+(`search/text-engine`): the search starts a second `llama-server` of the same build with the text model
+(`hrafn_embed::TEXT_MODEL`), with `--cache-ram 0`, and ends it after its idle time. `search/model-download` of the
+model's id has its own consent and install row; it never starts the vectors engine, and no question downloads.
+The two engines share the GPU. The text engine starts only in the memory that is free; a vectors engine that has not
+the memory for its whole context at a start ends the text engine first (`EngineSpec::make_room`).
+
 ## Language servers
 
 `tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no

@@ -417,6 +417,7 @@
   "search/index": ["user", "never"],
   "search/model-download": ["user", "never"],
   "search/model-import": ["user", "never"],
+  "search/text-engine": ["user", "never"],
   "search/query": ["user", "free"],
   "search/status": ["user", "free"],
   "search/symbol-at": ["user", "free"],

@@ -2880,6 +2880,9 @@ pub(crate) async fn answer(
             arm!(hub.model_download(host, d).await.map(|s| json!(s)))
         }
         Params::SearchModelImport(i) => arm!(hub.model_import(host, i).await.map(|s| json!(s))),
+        Params::SearchTextEngine(t) => {
+            arm!(hub.text_engine_port(host, t).await.map(|s| json!(s)))
+        }
         Params::SearchSymbolAt(a) => ask!(a => hub.symbol_at(a)),
         Params::SearchSymbols(a) => ask!(a => hub.symbols(host, a)),
         Params::SearchOutline(a) => ask!(a => hub.outline(host, a)),

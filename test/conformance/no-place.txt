@@ -131,6 +131,7 @@ search/import
 search/index
 search/model-download
 search/model-import
+search/text-engine
 search/packs-reload
 search/pause
 search/resume

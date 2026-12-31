@@ -510,6 +510,7 @@ params! {
     SearchEmbedRetry(Empty),
     SearchModelDownload(search::DownloadParams),
     SearchModelImport(search::ModelImportParams),
+    SearchTextEngine(search::TextEngineParams),
     SearchTyping(Empty),
     GitStage(scm::Paths),
     GitUnstage(scm::Paths),

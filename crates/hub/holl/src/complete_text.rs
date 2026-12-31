@@ -6,11 +6,15 @@
 //! model's server reads only what is new. At a new place a shorter question goes first and the full one after it,
 //! behind the user's back, for the keys that follow.
 
+mod extra;
+
 use crate::front::Front;
+use extra::Piece;
 use muninn::infill;
 use runstav::methods::Params;
 use runstav::methods::complete::{TextAnswer, TextParams};
 use runstav::methods::gateway::ProviderKind;
+use runstav::methods::search::{TextEngineAnswer, TextEngineParams};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -41,6 +45,8 @@ pub struct Talk {
     place: Option<(PathBuf, usize)>,
     /// The server has read the full question of that place.
     warm: Arc<AtomicBool>,
+    /// The pieces beside the file that the full question of that place holds.
+    extra: Arc<Vec<Piece>>,
 }
 
 pub type Talks = Mutex<HashMap<u64, Talk>>;
@@ -73,6 +79,8 @@ struct Server {
     port: u16,
     path: String,
     model: Option<String>,
+    /// drgnx's own engine: its port is asked of the search, which starts it.
+    ours: bool,
 }
 
 fn server(f: &Front) -> Result<Server, &'static str> {
@@ -92,13 +100,14 @@ fn server(f: &Front) -> Result<Server, &'static str> {
     .find(|p| p.id == step.provider)
     .ok_or("the model's provider is not known")?;
     let kind = entry.kind.ok_or("the model's provider has no kind")?;
-    let url = match (&entry.url, kind) {
-        (Some(url), _) => url,
-        (None, ProviderKind::Llama) => return Err("the local engine is not installed"),
-        (None, _) => return Err("the model's provider has no address"),
+    let ours = entry.url.is_none() && kind == ProviderKind::Llama;
+    let (port, base) = match &entry.url {
+        Some(url) => {
+            infill::on_this_machine(url).ok_or("the model's provider is on another machine")?
+        }
+        None if ours => (0, String::new()),
+        None => return Err("the model's provider has no address"),
     };
-    let (port, base) =
-        infill::on_this_machine(url).ok_or("the model's provider is on another machine")?;
     let call = match kind {
         ProviderKind::Openai => "/completions",
         ProviderKind::Ollama => "/api/generate",
@@ -110,10 +119,44 @@ fn server(f: &Front) -> Result<Server, &'static str> {
         port,
         path: format!("{base}{call}"),
         model: step.model.clone(),
+        ours,
     })
 }
 
+/// The port of drgnx's own engine, or why there is none.
+async fn our_port(f: &Front, stop_on_battery: bool) -> Result<u16, String> {
+    let ask = Params::SearchTextEngine(TextEngineParams { stop_on_battery });
+    let answer = f
+        .search
+        .index()
+        .ask(ask)
+        .await
+        .map_err(|_| "the search does not serve the engine".to_owned())?
+        .map_err(|e| e.message)?;
+    let answer: TextEngineAnswer = serde_json::from_value(answer).map_err(|e| e.to_string())?;
+    answer
+        .port
+        .ok_or_else(|| answer.off.unwrap_or_else(|| "there is no engine".into()))
+}
+
 impl Server {
+    /// The server takes pieces of other files (llama.cpp's `input_extra`).
+    fn takes_pieces(&self) -> bool {
+        matches!(self.kind, ProviderKind::Llama | ProviderKind::Llamacpp)
+    }
+
+    fn body_with(&self, pieces: &[Piece], before: &str, after: &str, tokens: u32) -> Value {
+        let mut body = self.body(before, after, tokens);
+        if self.takes_pieces() && !pieces.is_empty() {
+            let extra: Vec<Value> = pieces
+                .iter()
+                .map(|(name, text)| json!({"filename": name, "text": text}))
+                .collect();
+            body["input_extra"] = json!(extra);
+        }
+        body
+    }
+
     fn body(&self, before: &str, after: &str, tokens: u32) -> Value {
         match self.kind {
             ProviderKind::Llama | ProviderKind::Llamacpp => json!({
@@ -242,10 +285,20 @@ async fn text(f: &Front, conn: u64, p: TextParams) -> Result<TextAnswer, Error> 
     if privacy != [runstav::methods::files::Privacy::Normal] {
         return off("private file");
     }
-    let server = match server(f) {
+    let mut server = match server(f) {
         Ok(server) => server,
         Err(why) => return off(why),
     };
+    if server.ours {
+        let port = tokio::select! {
+            port = our_port(f, p.stop_on_battery) => port,
+            _ = &mut stopped => return off("cancelled"),
+        };
+        match port {
+            Ok(port) => server.port = port,
+            Err(why) => return off(&why),
+        }
+    }
     let Some(file) = shown(f, &root, &path).await? else {
         return off("the editor's text is not known");
     };
@@ -264,19 +317,21 @@ async fn text(f: &Front, conn: u64, p: TextParams) -> Result<TextAnswer, Error> 
     if stig::secret::content(&file.as_bytes()[full_start..at + full_after.len()]) {
         return off("private text");
     }
-    let key = (path, first_start);
-    let (warm, new) = {
+    let key = (path.clone(), first_start);
+    let (warm, new, mut pieces) = {
         let mut talks = saman::lock(&f.language_servers.text);
         let talk = talks.entry(conn).or_default();
         let new = talk.place.as_ref() != Some(&key);
         if new {
             talk.place = Some(key);
             talk.warm = Arc::default();
+            talk.extra = Arc::default();
         }
-        (talk.warm.clone(), new)
+        (talk.warm.clone(), new, talk.extra.clone())
     };
     let same = first_start == full_start;
-    let (start, rest) = if same || (!new && warm.load(Ordering::Acquire)) {
+    let whole = same || (!new && warm.load(Ordering::Acquire));
+    let (start, rest) = if whole {
         (full_start, full_after)
     } else {
         (first_start, first_after)
@@ -286,17 +341,35 @@ async fn text(f: &Front, conn: u64, p: TextParams) -> Result<TextAnswer, Error> 
         .next()
         .is_some_and(|l| l.trim().is_empty());
     let tokens = if empty { SEVERAL } else { ONE_LINE };
-    let body = server.body(&file[start..at], rest, tokens);
-    let answer = tokio::select! {
-        answer = infill::post(server.port, &server.path, &body) => answer.map_err(failed)?,
+    let with: &[Piece] = if whole { &pieces } else { &[] };
+    let body = server.body_with(with, &file[start..at], rest, tokens);
+    // the pieces of a new place are looked for while its first question runs: they are for the full one
+    let looked = async {
+        let wanted = new && server.takes_pieces();
+        match wanted {
+            true => Some(extra::pieces(f, &p.root, &path, &file[..at]).await),
+            false => None,
+        }
+    };
+    let (answer, found) = tokio::select! {
+        both = async { tokio::join!(infill::post(server.port, &server.path, &body), looked) } => both,
         // a newer question, or a cancel
         _ = &mut stopped => return off("cancelled"),
     };
+    let answer = answer.map_err(failed)?;
+    let mut unread = false;
+    if let Some(found) = found {
+        unread = !found.is_empty();
+        pieces = Arc::new(found);
+        if let Some(talk) = saman::lock(&f.language_servers.text).get_mut(&conn) {
+            talk.extra = pieces.clone();
+        }
+    }
     let text = offered(server.text_of(&answer), empty);
     // the server reads the full question now, so that the next key at this place finds it read
-    let reads = matches!(server.kind, ProviderKind::Llama | ProviderKind::Llamacpp);
-    if reads && !warm.load(Ordering::Acquire) && full_start != start {
-        let body = server.body(&file[full_start..at], full_after, 0);
+    let cold = !warm.load(Ordering::Acquire) && full_start != start;
+    if server.takes_pieces() && (cold || unread) {
+        let body = server.body_with(&pieces, &file[full_start..at], full_after, 0);
         crate::clock::spawn("complete:warm", async move {
             tokio::select! {
                 read = infill::post(server.port, &server.path, &body) => {

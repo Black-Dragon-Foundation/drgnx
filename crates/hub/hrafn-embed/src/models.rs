@@ -521,6 +521,17 @@ pub const RERANK_MODEL: Pin = Pin {
     licence: "Apache-2.0",
 };
 
+/// The model of the AI text at the cursor: Qwen2.5-Coder 1.5B in Q8_0, asked through `llama-server`'s `/infill`.
+pub const TEXT_MODEL: Pin = Pin {
+    id: "qwen2.5-coder-1.5b-q8_0",
+    repo: "ggml-org/Qwen2.5-Coder-1.5B-Q8_0-GGUF",
+    revision: "8be1b8a895a84beea772817caaa71eba6b6e0d07",
+    file: "qwen2.5-coder-1.5b-q8_0.gguf",
+    sha256: "29871c94d15727a6e243f79a37113d4ae625a6215b5e800bf41a23af2da32832",
+    bytes: 1_646_573_056,
+    licence: "Apache-2.0",
+};
+
 /// Every GGUF the hub's model download fetches for the engine: the embedder first, then the reranker.
 pub fn engine_pins() -> [Pin; 2] {
     [default_gguf().pin(), RERANK_MODEL]
@@ -538,6 +549,9 @@ mod gguf_tests {
         assert!(r.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
         assert!(r.file.ends_with(".gguf") && r.bytes > 0);
         assert_ne!(r.sha256, default_gguf().sha256);
+        assert_eq!(TEXT_MODEL.revision.len(), 40);
+        assert_eq!(TEXT_MODEL.sha256.len(), 64);
+        assert!(TEXT_MODEL.file.ends_with(".gguf") && TEXT_MODEL.bytes > 0);
         let pins = engine_pins();
         assert_eq!(pins[0], default_gguf().pin());
         assert_eq!(pins[1], r);

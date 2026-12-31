@@ -75,6 +75,14 @@ impl App {
         got.unwrap_or_default()
     }
 
+    fn ai_battery_stop(&self) -> bool {
+        let got = self
+            .settings
+            .skipan()
+            .get::<bool>("completion.ai-battery-stop");
+        got.unwrap_or_default()
+    }
+
     fn ai_tokens(&self, key: &str, otherwise: u32) -> u32 {
         let got = self.settings.skipan().get::<i64>(key);
         got.ok()
@@ -182,6 +190,7 @@ impl App {
             "root": self.project_of(&path), "path": path, "line": at.line, "column": at.bytes, "seq": seq,
             "tokens": self.ai_tokens("completion.ai-tokens", 3000),
             "first_tokens": self.ai_tokens("completion.ai-first-tokens", 1200),
+            "stop_on_battery": self.ai_battery_stop(),
         });
         let asking = self.hub_ask("complete/text", params, Msg::AiText, |v| {
             serde_json::from_value::<TextAnswer>(v).map_err(crate::lsp::unread)
