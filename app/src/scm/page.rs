@@ -209,7 +209,20 @@ impl mynd::Present for ScmRow {
     }
 }
 
-/// The branch row, the message and the commit button.
+/// The field of the commit message.
+fn message_field(ui: &mut mynd::Ui, message: State<String>) {
+    ui.field_box(move |ui| {
+        ui.input(message)
+            .label("Commit message")
+            .hint("Message (needed to commit)")
+            .tag("scm-message")
+            .plain()
+            .width(mynd::Size::Fill(1.0));
+    });
+}
+
+/// The branch row, the message and the commit button. While there is nothing to show of the repository (the hub is
+/// away, say), words that were typed stay in sight.
 fn head(ui: &mut mynd::Ui, h: Obj<Head>, message: State<String>) {
     ui.view_head(move |ui| {
         ui.view_title(|_| "Source Control".to_owned());
@@ -246,14 +259,7 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>, message: State<String>) {
                 .centre()
                 .label("Switch branch")
                 .press("scm.branches", None);
-                ui.field_box(move |ui| {
-                    ui.input(message)
-                        .label("Commit message")
-                        .hint("Message (needed to commit)")
-                        .tag("scm-message")
-                        .plain()
-                        .width(mynd::Size::Fill(1.0));
-                });
+                message_field(ui, message);
                 ui.switch(
                     move |r| {
                         let h = h.get(r);
@@ -271,6 +277,13 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>, message: State<String>) {
             })
             .gap(Lp(size::S1))
             .pad(Pad::xy(size::S2, 0.0));
+        },
+    );
+    ui.when(
+        move |r| !h.get(r).none.is_empty() && !message.get(r).is_empty(),
+        move |ui| {
+            ui.column(move |ui| message_field(ui, message))
+                .pad(Pad::xy(size::S2, 0.0));
         },
     );
     ui.when(
