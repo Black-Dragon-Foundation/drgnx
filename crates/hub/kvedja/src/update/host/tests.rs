@@ -21,7 +21,7 @@ fn sh(b: &saman::Blocking, dir: &Path, script: &str) {
     );
 }
 
-fn status(v: Value) -> HubStatus {
+fn status(v: Value) -> Answer {
     serde_json::from_value(v).unwrap()
 }
 
@@ -309,6 +309,18 @@ fn the_status_of_an_older_hub_says_what_is_busy() {
     for no_answer in [json!({}), json!(null), json!({"pid": 1, "busy": "s1"})] {
         assert!(busy_of(&no_answer).is_err(), "{no_answer}");
     }
+}
+
+/// [D] The hub that an update starts is of a newer build than the program that updates: a field that the program does not
+/// know is passed over, at the top and inside the parts that it reads
+#[test]
+fn the_status_of_a_newer_hub_is_read() {
+    let mut v = old_status();
+    v["a-field-of-a-newer-build"] = json!("x");
+    v["store"]["a-field-of-a-newer-build"] = json!(1);
+    v["runtime"]["a-field-of-a-newer-build"] = json!(1);
+    let seen = hub_from(Some(status(v)), false).expect("the lock is held");
+    assert_eq!(seen.commit, "be854ca4f8b9dab5e50afc6824f0e804f0bac5f7");
 }
 
 /// F with a host whose folders are in a temporary folder, and with the socket of its hub, whose folder is there.

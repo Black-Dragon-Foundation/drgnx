@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use runstav::methods::hub::{HubStatus, StoreOutcome};
+use runstav::methods::hub::StoreOutcome;
 use runstav::paths::{self, Env};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -156,7 +156,7 @@ impl<'a> RealHost<'a> {
 
     /// The hub's `status` now, or why it did not give one (no cap, no socket, no challenge in time, a refused call, a
     /// shape that is not read).
-    fn status(&self, b: &saman::Blocking) -> villa::Result<HubStatus> {
+    fn status(&self, b: &saman::Blocking) -> villa::Result<Answer> {
         let mut c = Client::user(b, self.env, Duration::from_secs(2))?;
         let v = c.call("status", json!({}), CALL)?;
         serde_json::from_value(v)
@@ -165,7 +165,7 @@ impl<'a> RealHost<'a> {
 
     /// The `status` of a hub that was just started: asked again until START has passed, as the hub binds its socket
     /// before it serves, so the first tries can wait on a start that is still running. The error is the last try's.
-    fn status_of_new_hub(&self, b: &saman::Blocking) -> villa::Result<HubStatus> {
+    fn status_of_new_hub(&self, b: &saman::Blocking) -> villa::Result<Answer> {
         let end = eykt::clock::real_now() + START;
         answered_within(
             &mut || self.status(b),
@@ -734,10 +734,34 @@ fn health_end(name: &str, event: &str, data: &Value) -> Option<villa::Result<()>
     })
 }
 
+/// What the update reads of a hub's `status`, and no more: the hub that answers can be of a newer build than the program
+/// that updates it, so a field that this build does not know is passed over.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Answer {
+    /// An answer that names no process is no status.
+    #[serde(rename = "pid")]
+    _pid: u64,
+    runtime: Option<Ran>,
+    store: Option<Opened>,
+    #[serde(default)]
+    busy: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Ran {
+    commit: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Opened {
+    #[serde(default)]
+    stores: Vec<StoreOutcome>,
+}
+
 /// The running hub, from what its `status` said and whether its lock stands free. The lock is the truth about a running
 /// hub: an older hub answers a `status` this build cannot read (another shape, no `runtime`), and that is still a hub
 /// that has to be stopped. Its commit is then unknown (empty) and no session is known to be busy.
-pub fn hub_from(status: Option<HubStatus>, lock_free: bool) -> Option<HubNow> {
+pub fn hub_from(status: Option<Answer>, lock_free: bool) -> Option<HubNow> {
     if lock_free {
         return None;
     }

@@ -653,7 +653,6 @@ impl Front {
         let schema = self.schema.load(Ordering::Relaxed);
         let store = self.store_status(schema, wal_bytes);
         HubStatus {
-            origin: None,
             pid: u64::from(self.pid),
             socket: Some(self.socket.to_string_lossy().into_owned()),
             started: Some(self.started.clone()),
@@ -1050,11 +1049,7 @@ impl Front {
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
             Params::ServicesList(_) => Ok(json!(self.services.list())),
             Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
-            Params::Status(_) => {
-                let mut status = self.status_async().await;
-                status.origin = Some(self.origin(s).words());
-                Ok(json!(status))
-            }
+            Params::Status(_) => Ok(json!(self.status_async().await)),
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
                 self.editors.subscribe(s.conn, out.clone());
