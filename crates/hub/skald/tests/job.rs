@@ -134,6 +134,35 @@ fn the_tree_hash_is_over_modes_paths_and_blob_hashes() {
     .unwrap();
 }
 
+/// etc/extensions-repos.sh: the histories of our repositories go on, and what it refuses (extensions-repos.sh says
+/// each case).
+#[test]
+fn the_repositories_of_our_extensions_keep_their_history() {
+    saman::entry(|b| {
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let out = draugr::run(
+            b,
+            draugr::Spec {
+                program: "bash".into(),
+                args: vec![
+                    here.join("tests/extensions-repos.sh").into(),
+                    here.join("../../..").into(),
+                ],
+                env: draugr::env::build(&["PATH", "TMPDIR"], &[], &[]),
+                cwd: None,
+                stdin_null: true,
+                pass_fds: Vec::new(),
+                new_session: false,
+            },
+            std::time::Duration::from_secs(120),
+        )
+        .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{said}\n{}", out.stderr_text());
+    })
+    .unwrap();
+}
+
 /// The jobs' fetch of parser sources (test/packs/extensions-fetch.sh) makes the same hash, also for an executable file
 /// and a name with a space.
 #[test]
