@@ -244,8 +244,11 @@ impl App {
                     return true;
                 }
                 part.tab = self.current_tab(os);
-                if part.tab.is_some() {
-                    self.code.applying = Some(a);
+                match part.tab {
+                    // a file that is read already is taken now: no event may come to take it later
+                    Some(tab) if self.view_of_tab(tab).is_some() => continue,
+                    Some(_) => self.code.applying = Some(a),
+                    None => {}
                 }
                 return true;
             };
