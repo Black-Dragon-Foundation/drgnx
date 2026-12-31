@@ -59,6 +59,8 @@ pub enum Msg {
     ServerWords(u64),
     /// The same of the question for the signature of a call.
     ServerSignature(u64),
+    /// The hub answered the question for AI text with this number.
+    AiText(u64),
     /// The hub answered the question of this number about the code (`app::code`).
     Code(u64),
     /// A language server reported problems by itself (a bus change of `diagnostics`).

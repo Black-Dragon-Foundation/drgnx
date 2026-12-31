@@ -100,6 +100,7 @@ impl App {
         self.note_targets();
         if self.sync_clipboard(b)
             | self.code_sync(b)
+            | self.offer_sync()
             | self.sync_forgets()
             | self.sync_rules()
             | self.sync_pasts(b)

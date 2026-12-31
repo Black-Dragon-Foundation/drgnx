@@ -133,7 +133,28 @@ impl Documents {
     /// Whether view V shows a paste that is not in the text yet.
     pub fn previews(&self, v: Obj<ViewModel>) -> bool {
         let pane = self.text.panes.get(&v.key());
-        pane.is_some_and(|p| p.preview.is_some())
+        let preview = pane.and_then(|p| p.preview.as_ref());
+        preview.is_some_and(|p| !p.is_offer())
+    }
+
+    /// Whether the text of the line before the cursor is the same at all cursors of view V, and none has a selection.
+    pub fn same_before_cursors(&self, v: Obj<ViewModel>) -> bool {
+        self.before_each(v).unwrap_or_default()
+    }
+
+    fn before_each(&self, v: Obj<ViewModel>) -> Option<bool> {
+        let p = self.text.panes.get(&v.key())?;
+        let st = self.text.store.state();
+        let view = st.view(p.n).ok()?;
+        let buf = st.docs.get(view.doc).ok()?.buffer();
+        let sels = view.cursors.get(st.me, buf).ok()?;
+        let before = |s: &skjal::Sel| {
+            let start = buf.line_chars(buf.line_of_char(s.head))?.start;
+            let from = start.max(s.head.saturating_sub(WORD_MOST));
+            s.is_empty().then(|| buf.slice(from..s.head))
+        };
+        let first = before(sels.first()?)?;
+        Some(sels.iter().all(|s| before(s).as_ref() == Some(&first)))
     }
 
     /// Whether the word before the main cursor of view V stands in a comment or a string, as the colours know it.

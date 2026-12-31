@@ -34,6 +34,29 @@ to the next place and `shift+tab` to the one before, before the list takes anyth
 letters are marked together. `escape`, the last place or a cursor outside the snippet ends it. With several cursors,
 and for a snippet that drgnx cannot read, the row puts in plain text.
 
+## AI text
+
+With the setting `completion.ai` on, a model on this computer offers the text that follows the cursor while you
+type. It is off until you turn it on. The text shows in the weak colour with a dotted line under it, and it is not
+in the file until you take it.
+
+| Key | What it does |
+|---|---|
+| `alt+l` | takes the text |
+| `alt+shift+l` | takes its next word |
+| `tab` | takes it after text in the line; on a line of blanks it removes it and indents |
+| `escape` | removes it |
+
+One undo takes back what you took. Letters that you type out of the offered text keep the rest of it. With the list
+of completions open, only its first line shows. With several cursors it shows only when the line before each cursor
+is the same. A key that you pressed before the text was on the screen takes nothing. The command
+`completion.ai.read` says the text in the status line.
+
+The hub builds the question from the text around the cursor. No question holds a private file or a text with a
+secret, and only a model server on this computer is asked. The role `complete` in `ai.roles` names the model.
+`completion.ai-tokens` is the most tokens of a question (3000), and `completion.ai-first-tokens` the most of the
+first question at a new place (1200).
+
 Words near the cursor come first. Words of another file show when the hub said that the file is not private; the words
 of a private file show only in that file.
 

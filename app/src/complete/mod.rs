@@ -4,6 +4,7 @@
 //! [`Completion`] holds the one list, and only this module writes it. The words are looked for once, when it opens, and
 //! the language server of the file is asked (`server`); each letter then filters both in the frame of its key.
 
+mod offer;
 mod server;
 mod signature;
 mod snippet;
@@ -183,6 +184,9 @@ pub(crate) struct Completion {
     /// The signature over the line (`signature`), and the places of the last snippet (`snippet`).
     signature: Option<signature::Signature>,
     snippet: Option<snippet::Snippet>,
+    /// The AI text (`offer`), and why the hub last gave none.
+    offer: Option<offer::Offer>,
+    off: Option<String>,
 }
 
 /// The column that the word of BEFORE starts at.
@@ -223,6 +227,7 @@ impl App {
             return Err(villa::Error::invalid("No file is open."));
         }
         match id {
+            ai if ai.starts_with("completion.ai.") => self.offer_command(b, os, ai),
             "completion.signature" => {
                 self.signature_ask(os, view);
                 Ok(self.all_dirty())
@@ -278,6 +283,7 @@ impl App {
     ) {
         self.pick_close(os);
         self.signature_typed(os, view, text);
+        self.offer_typed(os, view, text);
         let before = self.docs.docs().before_cursor(view);
         let Some(before) = before.filter(|_| text.chars().count() == 1) else {
             self.complete_close(os);
@@ -306,6 +312,7 @@ impl App {
     /// A letter was erased in VIEW of window OS: the list follows it, or ends.
     pub(crate) fn complete_erased(&mut self, b: &saman::Blocking, os: u64, view: Obj<ViewModel>) {
         self.signature_typed(os, view, "");
+        self.offer_typed(os, view, "");
         let before = self.docs.docs().before_cursor(view);
         let kept = before.is_some_and(|before| {
             !before.word.is_empty() && self.complete_refilter(b, os, view, &before)
@@ -620,6 +627,7 @@ impl App {
         if !self.show_list(b, os, &rows, At::Thing(at), mark, chosen) {
             self.completion.open = None;
         }
+        self.offer_show();
     }
 
     /// The list of window OS ends, and a look for one.
@@ -629,6 +637,7 @@ impl App {
         if self.completion.open.take_if(|s| s.os == os).is_none() {
             return Changed::Nothing;
         }
+        self.offer_show();
         self.hide_list(os)
     }
 
@@ -687,8 +696,12 @@ impl App {
         os: u64,
         ev: KeyEvent,
     ) -> Option<Changed> {
-        if !self.completing(os) || ev.ctrl || ev.alt || ev.sup {
+        if ev.ctrl || ev.alt || ev.sup {
             return None;
+        }
+        if !self.completing(os) {
+            let tab = ev.key == KeyCode::Named(Named::Tab) && !ev.shift;
+            return tab.then(|| self.offer_tab(b, os)).flatten();
         }
         // the keys went elsewhere since it opened
         let view = self.completion.open.as_ref().map(|s| s.view);

@@ -999,6 +999,9 @@ impl App {
                 Msg::ServerWords(number) => {
                     shown |= self.server_rows_came(b, *number) != Changed::Nothing;
                 }
+                Msg::AiText(number) => {
+                    shown |= self.ai_came(*number) != Changed::Nothing;
+                }
                 Msg::ServerSignature(number) => {
                     shown |= self.signature_came(b, *number) != Changed::Nothing;
                 }

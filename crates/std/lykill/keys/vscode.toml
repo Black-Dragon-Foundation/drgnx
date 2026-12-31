@@ -440,6 +440,16 @@ keys = "ctrl+shift+m"
 when = "fileText"
 
 [[bind]]
+command = "completion.ai.take"
+keys = "alt+l"
+when = "fileText"
+
+[[bind]]
+command = "completion.ai.word"
+keys = "alt+shift+l"
+when = "fileText"
+
+[[bind]]
 command = "completion.signature"
 keys = "ctrl+shift+space"
 when = "fileText"

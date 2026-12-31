@@ -179,6 +179,7 @@ impl App {
             held,
             review: self.review_seen(os),
             list: self.completion_seen(os),
+            text: self.offer_seen(os),
         };
         self.keys_in.push((os, Input::Key(ev, press)));
     }
@@ -488,6 +489,15 @@ impl App {
         }
         // the list of places, fixes or problems
         if let Some(did) = self.pick_key(b, os, ev) {
+            return did;
+        }
+        // Esc: the list, then the AI text, then a snippet's places
+        if ev.key == KeyCode::Named(Named::Escape)
+            && !ev.ctrl
+            && !ev.alt
+            && !ev.sup
+            && let Some(did) = self.offer_escape(os)
+        {
             return did;
         }
         // a snippet's places come before the list; a signature goes at keys that leave its line

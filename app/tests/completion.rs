@@ -188,6 +188,76 @@ fn tab_goes_through_the_places_of_a_snippet() {
     });
 }
 
+/// Turns the AI text on and answers the next question with TEXT.
+fn offered(
+    (b, rt): (&saman::Blocking, &saman::Executor),
+    stub: &mut erindi::stub::Stub,
+    app: &mut App,
+    text: &str,
+) -> serde_json::Value {
+    let request = rt.drive(crate::code::requested(stub, "complete/text"));
+    let seq = &request["params"]["seq"];
+    stub.push(&json!({"id": request["id"], "result": {"seq": seq, "text": text}}));
+    until_app(b, rt, app, |app| app.offer_words(1).is_some());
+    request
+}
+
+fn ai_on(app: &mut App, b: &saman::Blocking) {
+    app.settings()
+        .set_override(b, "completion.ai", json!(true), None, "test")
+        .unwrap();
+    app.poll_settings().expect("the change");
+}
+
+fn alt_l(app: &mut App, b: &saman::Blocking) {
+    let key = KeyEvent {
+        alt: true,
+        ..KeyEvent::ch('l')
+    };
+    common::key(app, b, 1, key);
+    common::draw(app, b, 1);
+}
+
+#[test]
+fn ai_text_is_asked_only_when_on_and_one_key_takes_it() {
+    on_a_rust_file(|b, rt, stub, app| {
+        typed(app, b, "=");
+        ai_on(app, b);
+        typed(app, b, " ");
+        let request = offered((b, rt), stub, app, "total + 1;");
+        assert_eq!(
+            request["params"]["column"], 2,
+            "nothing was asked while off"
+        );
+        assert_eq!(app.window_rows(1)[0], "= total + 1;", "it shows");
+        // a letter of it asks nothing and keeps the rest
+        typed(app, b, "t");
+        assert_eq!(app.offer_words(1).as_deref(), Some("otal + 1;"));
+        alt_l(app, b);
+        assert_eq!(app.offer_words(1), None);
+        assert_eq!(app.window_rows(1)[0], "= total + 1;");
+        common::key(app, b, 1, KeyEvent::ctrl('z'));
+        common::draw(app, b, 1);
+        assert_eq!(app.window_rows(1)[0], "= t", "one step of undo");
+    });
+}
+
+#[test]
+fn tab_takes_ai_text_after_text_and_indents_on_a_line_of_blanks() {
+    on_a_rust_file(|b, rt, stub, app| {
+        ai_on(app, b);
+        typed(app, b, "  ");
+        offered((b, rt), stub, app, "done();");
+        press(app, b, Named::Tab);
+        assert_eq!(app.offer_words(1), None);
+        assert!(!app.window_rows(1)[0].contains("done"), "Tab indented");
+        typed(app, b, "=");
+        offered((b, rt), stub, app, "done();");
+        press(app, b, Named::Tab);
+        assert!(app.window_rows(1)[0].ends_with("=done();"));
+    });
+}
+
 fn words(app: &App) -> Vec<String> {
     app.completion_rows(1).into_iter().map(|r| r.0).collect()
 }

@@ -508,6 +508,24 @@ default = "chosen"
 doc = "When Enter takes the marked row of the list of completions: `chosen` only after you moved in the list, `always` at each time."
 
 [[setting]]
+name = "completion.ai"
+kind = "bool"
+default = false
+doc = "AI text at the cursor from a model on this machine, while you type. Off until you turn it on."
+
+[[setting]]
+name = "completion.ai-tokens"
+kind = "int"
+default = 3000
+doc = "The most tokens of a question for AI text."
+
+[[setting]]
+name = "completion.ai-first-tokens"
+kind = "int"
+default = 1200
+doc = "The most tokens of the first question for AI text at a new place: a shorter question answers sooner."
+
+[[setting]]
 name = "completion.prose"
 kind = "bool"
 default = false
