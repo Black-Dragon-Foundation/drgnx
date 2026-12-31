@@ -26,9 +26,11 @@ use std::time::Duration;
 #[cfg(target_os = "linux")]
 pub const TOP: usize = 8;
 
-/// How long the watchdog waits for the thread to run the handler (on the real clock).
+/// How long the watchdog waits for the thread to run the handler (on the real clock). The first walk of the unwinder
+/// searches the tables of the binary, which takes seconds on a loaded machine; a thread that answers ends the wait at
+/// once, and only a run that asked for a stall file gets here.
 #[cfg(target_os = "linux")]
-const WAIT: Duration = Duration::from_millis(200);
+const WAIT: Duration = Duration::from_secs(5);
 
 /// The most raw addresses the handler keeps: the handler's own frames come first and are dropped.
 #[cfg(target_os = "linux")]
