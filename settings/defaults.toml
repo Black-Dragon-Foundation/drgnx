@@ -463,12 +463,20 @@ doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
 name = "format.on-save"
+title = "Format a file on save"
+group = "Editor"
+reach = "app"
+words = "formatter language server"
 kind = "bool"
 default = false
 doc = "Format a file with its language server after each save and save it again. A server that does not answer never holds the save back. A change works at once."
 
 [[setting]]
 name = "format.on-save-languages"
+title = "Languages that format on save"
+group = "Editor"
+reach = "app"
+words = "formatter"
 kind = "list"
 default = []
 doc = "The languages that are formatted on save when `format.on-save` is off, by their pack names."
@@ -507,54 +515,93 @@ doc = "How many lines one notch of the mouse wheel moves a file, a list or anoth
 
 [[setting]]
 name = "ui.scroll.glide"
+title = "Smooth scrolling"
+group = "Workbench"
+reach = "app"
+words = "scroll glide touchpad wheel"
 kind = "bool"
 default = true
 doc = "Scrolling glides: a notch of the wheel goes its way in a short time, and a touchpad runs on after the fingers lift. Off: a notch jumps and the text stops with the fingers. A change works at once."
 
 [[setting]]
 name = "completion.list"
+title = "Open the list of completions"
+group = "Editor"
+reach = "app"
+words = "autocomplete suggest"
+choices = [{ value = "typing", words = "While I type" }, { value = "key", words = "Only at its key" }]
 kind = "str"
 default = "typing"
 doc = "When the list of completions opens: `typing` while you type, `key` only at its key. A change works at once."
 
 [[setting]]
 name = "completion.enter"
+title = "Enter takes the marked completion"
+group = "Editor"
+reach = "app"
+words = "autocomplete accept"
+choices = [{ value = "chosen", words = "After I moved in the list" }, { value = "always", words = "Always" }]
 kind = "str"
 default = "chosen"
 doc = "When Enter takes the marked row of the list of completions: `chosen` only after you moved in the list, `always` at each time."
 
 [[setting]]
 name = "completion.ai"
+title = "AI text at the cursor"
+group = "AI"
+reach = "app"
+words = "ghost text autocomplete model"
 kind = "bool"
 default = false
 doc = "AI text at the cursor from a model on this machine, while you type. Off until you turn it on."
 
 [[setting]]
 name = "completion.ai-battery-stop"
+title = "No AI text on battery"
+group = "AI"
+reach = "app"
+words = "power energy"
 kind = "bool"
 default = false
 doc = "No AI text from drgnx's own engine while the machine runs on battery."
 
 [[setting]]
 name = "completion.ai-tokens"
+title = "Size of a question for AI text"
+group = "AI"
+reach = "app"
+unit = "tokens"
 kind = "int"
 default = 3000
 doc = "The most tokens of a question for AI text."
 
 [[setting]]
 name = "completion.ai-first-tokens"
+title = "Size of the first question for AI text"
+group = "AI"
+reach = "app"
+unit = "tokens"
 kind = "int"
 default = 1200
 doc = "The most tokens of the first question for AI text at a new place: a shorter question answers sooner."
 
 [[setting]]
 name = "completion.prose"
+title = "Completions in Markdown and plain text"
+group = "Editor"
+reach = "app"
+words = "autocomplete prose"
 kind = "bool"
 default = false
 doc = "The list of completions opens while you type also in Markdown and plain text."
 
 [[setting]]
 name = "ui.scroll.glide-time"
+title = "Time of a scroll glide"
+group = "Workbench"
+reach = "app"
+unit = "ms"
+words = "scroll smooth"
 kind = "int"
 default = 150
 min = 0
@@ -695,6 +742,10 @@ doc = "Language packs, by name, that the strip over a text does not ask to insta
 
 [[setting]]
 name = "packs.off"
+title = "Extensions that are turned off"
+group = "Extensions"
+reach = "project"
+words = "disable language pack"
 kind = "list"
 default = []
 doc = "Extensions that are turned off, by id. In a project's own file it counts for that project: Turn off in this project writes it there."
@@ -2135,12 +2186,21 @@ doc = "When drgnx starts: as-left (open the window, files and places of the last
 
 [[setting]]
 name = "tiles.layouts"
+title = "Saved layouts of the tiles"
+group = "Workbench"
+reach = "app"
+words = "windows split"
 kind = "list"
 default = []
 doc = "The saved layouts of the tiles, each as `Name=shape`: `t` is a tile, `r(..)` puts parts side by side, `c(..)` one under the other, each part as `share:shape` with the share in thousandths."
 
 [[setting]]
 name = "terminal.scrollback-lines"
+title = "Rows that a terminal keeps"
+group = "Workbench"
+reach = "app"
+unit = "lines"
+words = "scrollback history"
 kind = "int"
 default = 10000
 min = 0
@@ -2150,24 +2210,41 @@ doc = "How many rows above the screen a terminal keeps."
 
 [[setting]]
 name = "terminal.clipboard-write"
+title = "Programs in a terminal may copy"
+group = "Workbench"
+reach = "app"
+words = "clipboard osc"
 kind = "bool"
 default = true
 doc = "Whether a program in a terminal may put text on the clipboard."
 
 [[setting]]
 name = "terminal.close-on-exit"
+title = "Close a terminal when its program ends"
+group = "Workbench"
+reach = "app"
+words = "exit tab"
 kind = "bool"
 default = true
 doc = "Whether the tab of a terminal closes when its program ends with no error."
 
 [[setting]]
 name = "terminal.editor-keys"
+title = "Keys that stay the editor's in a terminal"
+group = "Keys"
+reach = "app"
+words = "terminal shortcuts"
 kind = "list"
 default = ["palette.", "menu.", "tile.", "window.", "tab.", "focus.", "zoom.", "term."]
 doc = "The commands whose keys stay the editor's while a terminal has the keys, each by the start of its name. Every other key goes to the terminal's program."
 
 [[setting]]
 name = "scm.graph-commits"
+title = "Commits that Source Control lists"
+group = "Workbench"
+reach = "app"
+unit = "commits"
+words = "git graph history"
 kind = "int"
 default = 30
 min = 1
@@ -2175,6 +2252,11 @@ doc = "How many commits Source Control lists at first; each Show more adds as ma
 
 [[setting]]
 name = "tiles.resize-step"
+title = "Step of a tile's size"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "resize border"
 kind = "int"
 default = 8
 min = 1
