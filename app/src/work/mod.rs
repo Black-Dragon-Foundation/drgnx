@@ -1595,7 +1595,7 @@ bod::command! {
     doc: "Show the tasks of the project in the left panel and give them the keys.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
-    group: bod::Group::at(bod::Menu::View, 1, 2).short("Work"),
+    group: bod::Group::at(bod::Menu::View, 1, 5).short("Work"),
     handler: |_cx, _args| Ok(json!({ "work": "focus" })),
 }
 
@@ -1605,6 +1605,7 @@ bod::command! {
     doc: "Open the tasks of the project as a list or a board, with one task beside it.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 1, 6).short("Work in a tab"),
     handler: |_cx, _args| Ok(json!({ "work": "open" })),
 }
 

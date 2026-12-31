@@ -38,6 +38,7 @@ bod::command! {
     doc: "Go to where the thing under the cursor is defined, as the language server says it, or else the index.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Go, 1, 3),
     handler: |_cx, _args| Ok(json!({ "code": "definition" })),
 }
 
@@ -47,6 +48,7 @@ bod::command! {
     doc: "List the places that use the thing under the cursor, as the language server says them, or else the index.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Go, 1, 4),
     handler: |_cx, _args| Ok(json!({ "code": "references" })),
 }
 
@@ -65,6 +67,7 @@ bod::command! {
     doc: "Format the saved file with its language server, as one undo step.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Edit, 3, 10),
     handler: |_cx, _args| Ok(json!({ "code": "format" })),
 }
 
@@ -83,6 +86,7 @@ bod::command! {
     doc: "List the errors and warnings that the language servers report for the files that were open.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Go, 1, 5),
     handler: |_cx, _args| Ok(json!({ "code": "problems" })),
 }
 

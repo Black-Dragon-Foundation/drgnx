@@ -510,6 +510,7 @@ fn build_in_sandbox(
         commit: git(b, &repo, &["rev-parse", "HEAD"]),
         tree_sha256: skald::job::tree_hash(b, &repo).unwrap(),
         src: "src".into(),
+        part_bytes_most: None,
     };
     // read from a sources folder: a fetch takes a public https address only
     let sources = fx.p(&format!("t/sources-{name}"));

@@ -20,7 +20,11 @@ use crate::typing::{on_disk, run, save};
 const RIGHT: u32 = 0x111;
 const TWO: &str = "alpha beta\ngamma";
 /// The menu of a text.
-const OF_TEXT: [&str; 7] = [
+const OF_TEXT: [&str; 11] = [
+    "Go to definition",
+    "Find references",
+    "Rename symbol\u{2026}",
+    "Fix\u{2026}",
     "Cut",
     "Copy",
     "Paste",
@@ -336,12 +340,12 @@ run!(
         for open in ["shift+f10", "menu"] {
             keys(&mut app, b, &[open]);
             assert_eq!(words(&app), OF_TEXT, "{open}");
-            assert_eq!(marked(&app).as_deref(), Some("Cut"));
+            assert_eq!(marked(&app).as_deref(), Some("Go to definition"));
             for (chord, to) in [
                 ("up", "All commands\u{2026}"),
-                ("down", "Cut"),
+                ("down", "Go to definition"),
                 ("end", "All commands\u{2026}"),
-                ("home", "Cut"),
+                ("home", "Go to definition"),
                 ("p", "Paste"),
                 ("p", "Paste an older piece\u{2026}"),
                 ("c", "Cut"),

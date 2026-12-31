@@ -1087,7 +1087,7 @@ history_command!(
     "Open the History of the project",
     "Show the newest changes of all files of the project, also of deleted ones, in a tab of this window. The keys go to its search.",
     Palette,
-    bod::Group::at(bod::Menu::View, 1, 3)
+    bod::Group::at(bod::Menu::View, 1, 9)
 );
 history_command!(
     "history.last-save",

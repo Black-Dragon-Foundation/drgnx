@@ -21,6 +21,8 @@ commit = "a17750cc77a990ed1995a148dc1fc32acc6929eb"
 tree_sha256 = "b74a910747db7bc0c74f3f43c2656618e9147163e7ce1722c7b64a1ddc1efc77"
 src = "tree-sitter-markdown-inline/src"
 required = true
+# marks that stay open cost this grammar more than linear time and deeper recursion with each byte
+part_bytes_most = 16384
 
 # the signs of a comment (the command that comments lines)
 [comments]

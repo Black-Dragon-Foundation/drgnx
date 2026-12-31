@@ -1,6 +1,8 @@
 # The menus
 
 A right click opens a menu for the thing under the pointer. Each row acts on that thing, also when another one is selected.
+The menu of a file's text begins with what the language knows of the name there: Go to definition, Find references,
+Rename symbol… and Fix….
 `Shift+F10` and the Menu key open the menu of the thing that has the keys: the text at its cursor, the selected row, the tab.
 
 All commands, in groups such as File, Edit and View, are in the card of the search field ([the palette](palette.md)).
