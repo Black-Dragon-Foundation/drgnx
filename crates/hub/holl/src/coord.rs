@@ -487,6 +487,14 @@ impl Hub for ToolHub {
         })
     }
 
+    /// The repository's project of HOME (`crate::memory`).
+    fn project_scope(
+        &self,
+        home: Option<std::path::PathBuf>,
+    ) -> BoxFuture<'_, Result<Option<String>, Fail>> {
+        Box::pin(async move { crate::memory::project_scope(home).await.map_err(Fail::from) })
+    }
+
     /// The memory layer's reads that need Hrafn (`crate::memory`).
     fn memory_op(
         &self,

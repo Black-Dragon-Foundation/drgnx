@@ -102,7 +102,7 @@ pub struct ResearchWriteArgs {
     body: String,
     /// The sources: each line is `locator (how it was read)`; line 1 is S1
     sources: Vec<String>,
-    /// org (default) or project:NAME
+    /// The caller's project (default), project:NAME, or org: every project reads it
     scope: Option<String>,
     /// The spec, decision or task it was done for
     for_ids: Option<Vec<String>>,
@@ -125,12 +125,7 @@ impl CoordTool for ResearchWrite {
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
-            let scope = match a.scope.as_deref() {
-                None => Scope::Org,
-                Some(t) => Scope::parse(t).ok_or_else(|| {
-                    Fail::args(format!("scope is `org` or `project:NAME`, not {t:?}"))
-                })?,
-            };
+            let scope = crate::memory::write_scope(coord, who, a.scope.as_deref()).await?;
             let read_how = how_of(a.read_how.as_deref())?;
             let sources: Vec<SourceLine> = a
                 .sources

@@ -30,6 +30,11 @@ An agent's memory is a fact. A rule needs your own words, and only you can forge
 on outside context ("as noted above", "it works") is refused: a memory must make sense alone. A secret in any field is
 refused.
 
+A memory belongs to the project of the agent that wrote it, and only the agents of that project recall it. A write with
+`scope: "org"` is read by the agents of every project of yours, so an agent writes there only when it names it. A
+research follows the same rule. In a folder of no project, the write must name a scope. A memory that was written with
+`org` before this rule stays `org` until you forget it and write it again in its project.
+
 Past sessions (the transcripts of other command-line agents) are for you only. An agent cannot search or read them:
 `recall` with `tier=episodic` refuses it and says so. Notes and memories are the way to hand knowledge to an agent.
 
