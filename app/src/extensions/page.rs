@@ -143,7 +143,10 @@ impl mynd::Present for ExtensionRow {
                         ui.switch(
                             move |r| row.get(r).button,
                             |ui, words| {
-                                ui.command_button("extensions.refresh").words(words).small();
+                                // in a row, so that the button has its own width
+                                ui.row(|ui| {
+                                    ui.command_button("extensions.refresh").words(words).small();
+                                });
                             },
                         );
                         ui.when(

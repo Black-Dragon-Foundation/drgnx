@@ -783,6 +783,36 @@ fn burn_lines(said: &str) -> Vec<(String, String)> {
 
 const WAYS: [&str; 5] = ["fork", "vfork", "clone3", "posix_spawn", "execve"];
 
+/// The worker of SPEC started with no sandbox (its own filter only) and given INIT: its end status and its stderr, for a
+/// failure text. A status of the sandboxed process is not given to the caller.
+fn plainly(b: &saman::Blocking, spec: &WorkerSpec, init: &[u8]) -> String {
+    use holl::proc::{Command, Io};
+    let mut child = Command::new(BIN)
+        .args([
+            "hrafn-parse",
+            "--grammar",
+            &spec.grammar,
+            "--sha256",
+            &spec.sha256,
+            "--lib",
+        ])
+        .arg(&spec.lib)
+        .new_session()
+        .spawn(b, Io::Pipe, Io::Pipe, Io::Pipe)
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let wrote = hrafn::chunk::worker::write_frame(&mut stdin, init);
+    drop(stdin);
+    let (mut out, mut err) = (Vec::new(), String::new());
+    let read = std::io::Read::read_to_end(&mut child.stdout.take().unwrap(), &mut out);
+    let said = std::io::Read::read_to_string(&mut child.stderr.take().unwrap(), &mut err);
+    let status = child.wait();
+    format!(
+        "status {status:?}, write {wrote:?}, read {read:?} and {said:?}, {} bytes of answer, stderr: {err}",
+        out.len()
+    )
+}
+
 /// The control: the same library loaded with no filter (the load check, plainly) starts a process in each way, and its
 /// thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
 #[test]
@@ -835,23 +865,26 @@ fn a_library_in_a_worker_starts_no_process_and_colours_keep_nothing_it_writes() 
         let fx = Fx::new(b);
         let l = launcher(b, &fx);
         let wspec = spec(b, "burn", "burn", "fixture:burn");
-        let said = |mut started: hrafn::chunk::worker::Started| {
+        let said = |what: &str, mut started: hrafn::chunk::worker::Started| {
             let init = serde_json::to_vec(&probe_init()).unwrap();
-            hrafn::chunk::worker::write_frame(&mut started.stdin, &init).unwrap();
-            let first = hrafn::chunk::worker::read_frame(&mut started.stdout, 1 << 20)
-                .unwrap()
-                .expect("the worker is ready");
-            assert!(!first.is_empty());
+            let wrote = hrafn::chunk::worker::write_frame(&mut started.stdin, &init);
+            let first = hrafn::chunk::worker::read_frame(&mut started.stdout, 1 << 20);
             (started.kill)();
-            (started.stderr)()
+            let stderr = (started.stderr)();
+            assert!(
+                wrote.is_ok() && matches!(&first, Ok(Some(f)) if !f.is_empty()),
+                "the worker {what} is not ready: write {wrote:?}, first frame {first:?}\nits stderr: {stderr}\nthe same worker with no sandbox: {}",
+                plainly(b, &wspec, &init)
+            );
+            stderr
         };
-        let search = said(l.start(b, &wspec).unwrap());
+        let search = said("for a search", l.start(b, &wspec).unwrap());
         let lines = burn_lines(&search);
         assert_eq!(lines.len(), WAYS.len(), "{search}");
         for ((what, how), way) in lines.iter().zip(WAYS) {
             assert_eq!((what.as_str(), how.as_str()), (way, "refused"), "{search}");
         }
-        assert_eq!(said(l.start_colours(b, &wspec).unwrap()), "");
+        assert_eq!(said("for colours", l.start_colours(b, &wspec).unwrap()), "");
     })
     .unwrap();
 }

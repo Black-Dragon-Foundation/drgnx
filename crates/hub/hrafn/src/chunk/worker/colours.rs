@@ -496,6 +496,17 @@ mod tests {
         }
     }
 
+    // Fault: an answer of more rows than one request may ask for is taken.
+    #[test]
+    fn an_answer_of_more_than_the_most_rows_is_none() {
+        let most = ROWS_MOST as u32;
+        let rows = |n: u32| (0..n).map(|at| row(at, &[])).collect::<Vec<_>>();
+        let asked = 0..most + 1;
+        let want = std::slice::from_ref(&asked);
+        assert!(checked(rows(most), want).is_ok());
+        assert!(checked(rows(most + 1), want).is_err());
+    }
+
     // Fault: an edit outside the text or within a character, or a part over the most, is taken.
     #[test]
     fn the_worker_refuses_an_edit_that_is_not_within_the_text() {

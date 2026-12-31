@@ -424,8 +424,10 @@ fn a_language_of_an_address_works_without_colours_and_says_why() {
         shelf.add(b, yes).unwrap();
         // the hub reads the set after the yes, and a hub that starts reads the same
         let (data, config) = (root.path().join("data"), root.path().join("config"));
+        // the programs give their release folder; this one has no download
+        let release = root.path().join("release");
         for _ in 0..2 {
-            let read = skald::builtin::read_set(b, &data, &config, None);
+            let read = skald::builtin::read_set(b, &data, &config, Some(&release));
             let far = read.get("far").expect("the language is there");
             assert!(far.servers.iter().any(|s| s.id == "serve"));
             assert!(far.adapters.iter().any(|a| a.id == "dbg"));
