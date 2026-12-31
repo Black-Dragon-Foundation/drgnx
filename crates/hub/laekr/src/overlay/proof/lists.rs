@@ -107,7 +107,7 @@ pub(super) async fn look<P: Prover + ?Sized>(
     let at = File::new(path, text, &seat.checkout).start_of(line as usize) + col as usize - 1;
     let (set, path, text) = (f.parsers(), path.to_owned(), text.to_owned());
     crate::clock::blocking(move |b| {
-        let lang = hrafn::files::classify(&path, text.as_bytes()).0;
+        let lang = set.kinds().classify(&path, text.as_bytes()).0;
         of_file(b, &set, (&path, lang), &text, at, want)
             .ok_or_else(|| bad(format!("{path}: its grammar does not read it now")))
     })
@@ -300,7 +300,7 @@ pub(in super::super) async fn signature<P: Prover + ?Sized>(
         }
         let (set, name, old, new) = (f.parsers(), file.clone(), before.clone(), after.clone());
         let worse = crate::clock::blocking(move |b| -> villa::Result<bool> {
-            let lang = hrafn::files::classify(&name, old.as_bytes()).0;
+            let lang = set.kinds().classify(&name, old.as_bytes()).0;
             let errors = |text: &str| -> villa::Result<usize> {
                 let faults =
                     parse_faults(b, &set, lang, text).map_err(|e| bad(format!("{name}: {e}")))?;
