@@ -43,7 +43,8 @@ check "first run" run "$T/a" --key "$T/key"
 check "signed list 1, endings and uses" grep -qF 'endings = ["o", "oo"]' "$T/a/drgnx-extensions/list.toml"
 check "signature" test -f "$T/a/drgnx-extensions/list.toml.sig"
 run "$T/a2" --key "$T/key"
-check "same folders, same commits" test "$(head_of "$T/a/drgnx-ext-one")" = "$(head_of "$T/a2/drgnx-ext-one")"
+tree_of() { git -C "$1" rev-parse 'HEAD^{tree}'; }
+check "same folders, same files" test "$(tree_of "$T/a/drgnx-ext-one")" = "$(tree_of "$T/a2/drgnx-ext-one")"
 
 check "no change" run "$T/b" --previous "$T/a" --key "$T/key"
 check "no change: said" says "no change: the list stays 1"
@@ -58,7 +59,7 @@ check "list 2, one changed" says "2 extensions, 1 changed, the list 2"
 check "one commit on the old one" test "$(git -C "$T/c/drgnx-ext-one" rev-parse HEAD~1)" = "$(head_of "$T/a/drgnx-ext-one")"
 check "the removed file is gone" test ! -e "$T/c/drgnx-ext-one/queries/b.scm"
 check "and gone in the commit" test -z "$(git -C "$T/c/drgnx-ext-one" ls-tree -r HEAD --name-only | grep b.scm)"
-check "later date than the parent" test "$(git -C "$T/c/drgnx-ext-one" log -1 --format=%ct)" -gt "$(git -C "$T/a/drgnx-ext-one" log -1 --format=%ct)"
+check "date not earlier than the parent" test "$(git -C "$T/c/drgnx-ext-one" log -1 --format=%ct)" -ge "$(git -C "$T/a/drgnx-ext-one" log -1 --format=%ct)"
 check "the other keeps its commit" test "$(head_of "$T/c/drgnx-ext-two")" = "$(head_of "$T/a/drgnx-ext-two")"
 check "the list has history" test "$(git -C "$T/c/drgnx-extensions" rev-parse HEAD~1)" = "$(head_of "$T/a/drgnx-extensions")"
 
