@@ -133,7 +133,76 @@ fn asks_more() -> Value {
     })
 }
 
+/// The card of a made extension that brings an agent program, with ARGS and, when REFUSED, the bad key's reason
+/// in place of the program.
+fn agent_card(args: &str, refused: bool) -> Value {
+    let line = |kind: &str, value: String| json!({ "kind": kind, "name": "echo", "value": value });
+    let reach = if refused {
+        vec![line(
+            "agent-refused",
+            "pack.toml: parts.agent has a key that drgnx does not know: unlock".to_owned(),
+        )]
+    } else {
+        vec![
+            line("agent", format!("echo-agent {args}")),
+            line("environment", "ECHO_MODE=chat".to_owned()),
+            line("host", "api.example.org:443".to_owned()),
+            line("host", "login.example.org:443".to_owned()),
+            line(
+                "install",
+                "Install echo-agent with your package manager, then sign in once.".to_owned(),
+            ),
+        ]
+    };
+    json!({
+        "id": "echo", "name": "Echo Agent", "summary": "A made agent program that you can chat with.",
+        "version": "1.0", "license": "MIT", "address": "example.org/someone/echo-agent", "commit": "4f1c2ab",
+        "hash": "made", "size": 20_000, "ours": false, "reach": reach,
+    })
+}
+
+/// The arguments of the made agent program that do not fit one line.
+const LONG_ARGS: &str = "--protocol stdio --workspace . --no-telemetry --model example-large-2026 \
+    --instructions-file instructions/for-chat-only.md --log-level warn --theme-follows-the-editor";
+
 impl App {
+    /// The scenes of an extension with an agent program: its card, a long card, a refused part, and the question
+    /// before its folder goes.
+    fn made_agent(&mut self, state: &str) {
+        let agent = |state: &str, more: Value| row("echo", "Echo Agent", 20_000, state, more);
+        let kinds = json!({ "kinds": ["agent"], "ours": false });
+        let installed = state == "agentask";
+        let mut more = kinds;
+        if installed {
+            more["version"] = json!("1.0");
+        }
+        let stands = if installed { "installed" } else { "absent" };
+        self.made_rows(&[agent(stands, more)]);
+        self.extensions.tab = if installed {
+            Tab::Installed
+        } else {
+            Tab::Available
+        };
+        "echo".clone_into(&mut self.extensions.picked);
+        if installed {
+            let page = json!({
+                "card": agent_card("--acp", false),
+                "versions": [{ "version": "1.0", "commit": "4f1c2ab", "in_use": true, "kept": true }],
+                "keeps": true,
+            });
+            self.extensions_told(&ExtMsg::Page("echo".to_owned(), Ok(page)));
+            self.extensions.ask = Some(("echo".to_owned(), "Echo Agent".to_owned()));
+        } else {
+            let args = if state == "agentargs" {
+                LONG_ARGS
+            } else {
+                "--acp"
+            };
+            let card = agent_card(args, state == "agentbad");
+            self.extensions_told(&ExtMsg::Card(Ok(card)));
+        }
+    }
+
     fn made_rows(&mut self, rows: &[Value]) {
         let list = json!({ "number": 4, "date": "2026-12-28", "from_release": false });
         let told = ExtMsg::Shelf(shelf_of(json!({ "rows": rows, "list": list })));
@@ -166,6 +235,7 @@ impl App {
             "first" => self.made_first()?,
             "progress" => self.made_progress()?,
             "offline" => self.made_offline()?,
+            "agent" | "agentargs" | "agentbad" | "agentask" => self.made_agent(state),
             _ => self.made_list(os, state)?,
         }
         // the opening drew the page before there was a list

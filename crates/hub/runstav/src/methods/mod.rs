@@ -613,7 +613,7 @@ params! {
     ExtensionsAdd(shelf::ShelfAdd),
     ExtensionsPage(shelf::ShelfId),
     ExtensionsBack(shelf::ShelfId),
-    ExtensionsRemove(shelf::ShelfId),
+    ExtensionsRemove(shelf::ShelfRemove),
     ExtensionsStop(Empty),
     LspDefinition(lsp::PlaceParams),
     LspReferences(lsp::ReferencesParams),

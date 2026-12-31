@@ -53,7 +53,52 @@ tafl::model! {
         pub stands: String,
         /// Why the last action did not go.
         pub error: String,
+        /// The name of the extension whose removal is asked about; empty: no question.
+        pub ask: String,
     }
+}
+
+/// The tag of the question of a removal and of its buttons.
+pub(super) const ASK: &str = "extensions.ask";
+
+/// The question before the folder of an agent program goes: its sign-in and its files come back from nowhere.
+fn ask(ui: &mut Ui, head: Obj<Head>) {
+    ui.switch(
+        move |r| head.get(r).ask,
+        move |ui, name| {
+            ui.dialog(
+                ASK,
+                &format!("Remove {name}?"),
+                size::DIALOG_TOP,
+                |ui| {
+                    ui.row(|ui| {
+                        ui.label(
+                            "Its sign-in and its own files go away, and nothing brings them back. The files of \
+                             your projects stay.",
+                        )
+                        .colour(T::Muted)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                    })
+                    .pad(Pad {
+                        top: size::S2,
+                        ..Pad::default()
+                    })
+                    .width(Size::Fill(1.0));
+                },
+                |ui| {
+                    ui.command_button("extensions.keep")
+                        .words("Keep")
+                        .tag(ASK)
+                        .autofocus();
+                    ui.command_button("extensions.remove-yes")
+                        .words("Remove")
+                        .tag(ASK)
+                        .danger();
+                },
+            );
+        },
+    );
 }
 
 fn mark(ui: &mut Ui, side: f32, words: impl Fn(&tafl::Rd) -> String + 'static) {
@@ -448,6 +493,10 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, core: Core) {
             ui.when(
                 move |r| !core.sheet.get(r).kind.is_empty(),
                 move |ui| sheet::dialog(ui, core.sheet, core.items),
+            );
+            ui.when(
+                move |r| !core.head.get(r).ask.is_empty(),
+                move |ui| ask(ui, core.head),
             );
         })
         .width(Size::Fill(1.0))

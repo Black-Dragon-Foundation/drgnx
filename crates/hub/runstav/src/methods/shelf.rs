@@ -236,6 +236,9 @@ pub struct ShelfPage {
     pub card: Option<Card>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub versions: Vec<ShelfVersion>,
+    /// Its agent program has a folder with something in it, its sign-in and its files: a removal asks first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps: bool,
 }
 
 /// `extensions/shelf`'s answer: every extension of the list and every installed one, by id.
@@ -322,6 +325,17 @@ pub struct ShelfId {
     pub id: String,
 }
 
+/// `extensions/remove`.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ShelfRemove {
+    pub id: String,
+    /// The user's yes to what goes away with it: the folder of its agent program. Without it the hub refuses while
+    /// that folder holds something.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub confirmed: bool,
+}
+
 pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
@@ -379,7 +393,7 @@ pub(crate) fn methods() -> Vec<Method> {
             doc: "go back to the version before the installed one, unless the list withdrew it",
         ),
         method!(
-            "extensions/remove", ExtensionsRemove(ShelfId) -> Shelf,
+            "extensions/remove", ExtensionsRemove(ShelfRemove) -> Shelf,
             size: Small,
             classes: [User], writes: true, program: Never at "the extensions view",
             doc: "remove an extension; its files are text again with no restart",

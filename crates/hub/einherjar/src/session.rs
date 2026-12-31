@@ -546,7 +546,7 @@ pub struct Session {
     pub id: String,
     pub started: f64,
     name: String,
-    profile: String,
+    pub(crate) profile: String,
     cwd: PathBuf,
     task: Option<String>,
     job: Option<String>,

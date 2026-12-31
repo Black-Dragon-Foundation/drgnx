@@ -714,7 +714,23 @@ impl Shelf {
         Ok(())
     }
 
-    /// `extensions/remove`.
+    /// The rule of `extensions/remove`: ID is installed, and CONFIRMED while its agent program has a folder with
+    /// something in it. Nothing is changed.
+    pub fn may_remove(&self, b: &saman::Blocking, id: &str, confirmed: bool) -> Result<(), Error> {
+        let dirs = self.dirs()?;
+        if self.record(b)?.get(id).is_none() {
+            return Err(invalid(format!("{id} is not installed")));
+        }
+        if !confirmed && crate::extension_agents::home_holds(b, &dirs.data, id) {
+            return Err(invalid(format!(
+                "{id} has its own folder, with its sign-in and its files: removing it deletes them and nothing brings \
+                 them back. The files of your projects stay. Say yes to that in the Extensions page."
+            )));
+        }
+        Ok(())
+    }
+
+    /// `extensions/remove`, after [`Shelf::may_remove`].
     pub fn remove(&self, b: &saman::Blocking, id: &str) -> Result<Rows, Error> {
         let dirs = self.dirs()?;
         {
@@ -735,10 +751,7 @@ impl Shelf {
             store::write(b, &dirs.config, &record).map_err(internal)?;
             store::clear(b, &dirs.data, &record);
             // the folder that the extension's agent program had as its home, with what it kept there
-            let home = dirs.data.join(las::AGENT_HOMES).join(id);
-            if let Err(e) = eitri::fs::remove_dir_all(b, &home)
-                && e.kind() != std::io::ErrorKind::NotFound
-            {
+            if let Err(e) = crate::extension_agents::delete_home(b, &dirs.data, id) {
                 tracing::warn!("extensions: the agent folder of {id} was not deleted: {e}");
             }
         }

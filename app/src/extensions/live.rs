@@ -472,7 +472,7 @@ impl App {
         });
     }
 
-    fn hub_runs(&self) -> villa::Result<()> {
+    pub(super) fn hub_runs(&self) -> villa::Result<()> {
         match self.link {
             Some(_) => Ok(()),
             None => Err(villa::Error::refused("The hub is not running.")),
