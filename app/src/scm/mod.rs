@@ -734,13 +734,14 @@ impl App {
 }
 
 macro_rules! scm_command {
-    ($id:literal, $title:literal, $doc:literal, $word:literal) => {
+    ($id:literal, $title:literal, $doc:literal, $word:literal $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::Palette,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "scm": $word })),
         }
     };
@@ -760,64 +761,92 @@ scm_command!(
     "scm.focus",
     "Source Control",
     "Show Source Control in the left dock and move the focus to it.",
-    "focus"
+    "focus",
+    bod::Group::at(bod::Menu::View, 1, 2)
 );
 scm_command!(
     "scm.refresh",
     "Git: refresh",
     "Read the project's repository again.",
-    "refresh"
+    "refresh",
+    bod::Group::at(bod::Menu::File, 2, 21).short("Refresh")
 );
 scm_command!(
     "scm.commit",
     "Git: commit",
     "Commit what is staged with the message of Source Control; with nothing staged, commit every change.",
-    "commit"
+    "commit",
+    bod::Group::at(bod::Menu::File, 2, 10).short("Commit")
 );
 scm_command!(
     "scm.undo-commit",
     "Git: undo the last commit",
     "Take the last commit back and keep its changes staged.",
-    "undo-commit"
+    "undo-commit",
+    bod::Group::at(bod::Menu::File, 2, 11).short("Undo the last commit")
 );
 scm_command!(
     "scm.stage-all",
     "Git: stage all changes",
     "Stage every change of the repository.",
-    "stage-all"
+    "stage-all",
+    bod::Group::at(bod::Menu::File, 2, 12).short("Stage all changes")
 );
 scm_command!(
     "scm.unstage-all",
     "Git: unstage all changes",
     "Take every change out of the index; the files stay.",
-    "unstage-all"
+    "unstage-all",
+    bod::Group::at(bod::Menu::File, 2, 13).short("Unstage all changes")
 );
-scm_command!("scm.fetch", "Git: fetch", "Fetch from the remote.", "fetch");
-scm_command!("scm.pull", "Git: pull", "Pull from the remote.", "pull");
-scm_command!("scm.push", "Git: push", "Push to the remote.", "push");
+scm_command!(
+    "scm.fetch",
+    "Git: fetch",
+    "Fetch from the remote.",
+    "fetch",
+    bod::Group::at(bod::Menu::File, 2, 17).short("Fetch")
+);
+scm_command!(
+    "scm.pull",
+    "Git: pull",
+    "Pull from the remote.",
+    "pull",
+    bod::Group::at(bod::Menu::File, 2, 14).short("Pull")
+);
+scm_command!(
+    "scm.push",
+    "Git: push",
+    "Push to the remote.",
+    "push",
+    bod::Group::at(bod::Menu::File, 2, 15).short("Push")
+);
 scm_command!(
     "scm.sync",
     "Git: sync",
     "Pull, then push; a branch with no upstream is published.",
-    "sync"
+    "sync",
+    bod::Group::at(bod::Menu::File, 2, 16).short("Sync")
 );
 scm_command!(
     "scm.stash",
     "Git: stash",
     "Set every change aside, also the files git does not hold.",
-    "stash"
+    "stash",
+    bod::Group::at(bod::Menu::File, 2, 19).short("Stash")
 );
 scm_command!(
     "scm.stash-pop",
     "Git: pop the stash",
     "Bring back what was set aside last.",
-    "stash-pop"
+    "stash-pop",
+    bod::Group::at(bod::Menu::File, 2, 20).short("Pop the stash")
 );
 scm_command!(
     "scm.branches",
     "Git: switch branch",
     "List the branches in Source Control; a click on one checks it out.",
-    "branches"
+    "branches",
+    bod::Group::at(bod::Menu::File, 2, 18).short("Switch the branch\u{2026}")
 );
 scm_command!(
     row

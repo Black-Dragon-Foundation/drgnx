@@ -881,7 +881,7 @@ clip_command!(
     "Open the Clipboard",
     "Show what you copied, cut and deleted, in a tab of this window. The keys go to its list.",
     Palette,
-    bod::Group::at(bod::Menu::View, 1, 2)
+    bod::Group::at(bod::Menu::View, 1, 8)
 );
 clip_command!(
     "history.pause",

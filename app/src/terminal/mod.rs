@@ -885,13 +885,14 @@ impl App {
 }
 
 macro_rules! term_command {
-    ($id:literal, $title:literal, $doc:literal) => {
+    ($id:literal, $title:literal, $doc:literal $(, $group:expr)?) => {
         bod::command! {
             id: $id,
             title: $title,
             doc: $doc,
             args: bod::ArgSpec::NONE,
             exposure: bod::Exposure::Palette,
+            $(group: $group,)?
             handler: |_cx, _args| Ok(json!({ "term": $id })),
         }
     };
@@ -900,17 +901,20 @@ macro_rules! term_command {
 term_command!(
     "term.new",
     "New terminal",
-    "Start a shell in a new terminal."
+    "Start a shell in a new terminal.",
+    bod::Group::at(bod::Menu::Run, 4, 1)
 );
 term_command!(
     "term.focus",
     "Go to the terminal",
-    "Give the keys to the terminal of this window, and start one when there is none."
+    "Give the keys to the terminal of this window, and start one when there is none.",
+    bod::Group::at(bod::Menu::View, 1, 4).short("Terminal")
 );
 term_command!(
     "term.reattach",
     "Show the terminals that wait",
-    "Show the terminals that run with no tab: of a closed window, or of an editor that closed."
+    "Show the terminals that run with no tab: of a closed window, or of an editor that closed.",
+    bod::Group::at(bod::Menu::Run, 4, 2)
 );
 term_command!(
     "term.paste",

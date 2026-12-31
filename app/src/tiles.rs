@@ -51,6 +51,7 @@ bod::command! {
     doc: "Take the tab that shows out of its stack and give it a tile to the right.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 3, 11).short("Give the tab its own tile"),
     handler: |_cx, _args| Ok(json!({ "tile": "unstack" })),
 }
 
@@ -80,6 +81,7 @@ bod::command! {
     doc: "Put the tiles of this window back as they were before the last change of the arrangement.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 3, 10).short("Bring back the arrangement before"),
     handler: |_cx, _args| Ok(json!({ "tile": "restore-layout" })),
 }
 
@@ -243,6 +245,7 @@ bod::command! {
     doc: "Keep the arrangement of this window's tiles, with no tab in it, as the next of \"Layout 1\", \"Layout 2\", …",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 3, 8).short("Save the layout"),
     handler: |_cx, _args| Ok(json!({ "tile": "layout-save" })),
 }
 
@@ -262,6 +265,7 @@ bod::command! {
     doc: "Forget the saved layout that this window shows. The tiles stay as they are.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 3, 9).short("Delete this saved layout"),
     handler: |_cx, _args| Ok(json!({ "tile": "layout-delete" })),
 }
 
@@ -271,6 +275,7 @@ bod::command! {
     doc: "Move the tab that shows into the next window; with one window, into a new one.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::Window, 2, 3).short("Move the tab to another window"),
     handler: |_cx, _args| Ok(json!({ "tile": "to-window" })),
 }
 

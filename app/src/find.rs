@@ -639,7 +639,8 @@ macro_rules! find_command {
 find_command!(
     "find.open",
     "Find in the file",
-    "Open the card that looks for a text in this file. With the card open, change between its field and the text."
+    "Open the card that looks for a text in this file. With the card open, change between its field and the text.",
+    bod::Group::at(bod::Menu::Edit, 4, 1).short("Find\u{2026}")
 );
 find_command!(
     "find.next",
@@ -684,7 +685,8 @@ find_command!(
 find_command!(
     "find.replace",
     "Replace in the file",
-    "Show the replace field of the card."
+    "Show the replace field of the card.",
+    bod::Group::at(bod::Menu::Edit, 4, 2).short("Replace\u{2026}")
 );
 find_command!(
     "find.replace-one",
