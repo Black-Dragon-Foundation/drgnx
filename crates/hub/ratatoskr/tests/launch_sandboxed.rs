@@ -278,11 +278,18 @@ fn a_chat_searches_the_whole_project_and_gets_no_private_text() {
     .unwrap();
 }
 
-/// The start of the agent program of an extension, as a session of it gets it: it writes in its own folder, reads the
-/// project without its private files, reaches the host of its card through the hub's proxy and nothing else, and sees
-/// neither the user's home, the hub's data nor another agent's folder.
+/// The start of the agent program of an extension, as a session of it gets it: it writes in its own folder, reads its
+/// project, reaches the host of its card through the hub's proxy and nothing else, and sees neither the user's home,
+/// the hub's data nor another agent's folder.
+///
+/// That the agent reads the project through its view, without the private files, is a proof by hand: the image of the
+/// `agent-sandbox` stage has no `fusermount3`, so there the program starts without a view. By hand, on a machine that
+/// may build and has `fusermount3`, bubblewrap and `/dev/fuse`, in a checkout, without `DRGNX_TEST_SANDBOX_LANE`:
+/// `cargo test -p ratatoskr --features ratatoskr/test-hooks --test it -- --ignored --exact
+/// launch_sandboxed::an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other`
+/// It must pass: then the project is mounted as a view and a search of it finds no line of `.env`.
 #[test]
-#[ignore = "needs the real sandbox (bwrap with user namespaces) and /dev/fuse: the sandbox lane"]
+#[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other() {
     saman::entry(|b| {
         use holl::agents::net::SessionNet;
@@ -298,20 +305,29 @@ fn an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other() {
         put(other.join("kept"), "MADE_UP=2\n");
         let data = paths::data_dir(&env);
         put(data.join("made-up"), "MADE_UP=3\n");
-        let (mut llm, port, log) = mock_llm(b, &fx);
         let at = fx.p("run/view");
         eitri::fs::create_dir_all(b, &at).unwrap();
         // not the test's own thread: it waits for the program whose reads the pool answers
         let pool = saman::Executor::new(2).unwrap();
-        let view = pool
-            .drive(gleipnir::view::View::new(project.clone(), Names))
-            .unwrap();
-        let mounted = gleipnir::view::serve::mount(view, &at, pool.handle()).expect("the view");
+        let mounted = stig::var_os(stig::SANDBOX_LANE_VAR).is_none().then(|| {
+            let view = pool
+                .drive(gleipnir::view::View::new(project.clone(), Names))
+                .unwrap();
+            gleipnir::view::serve::mount(view, &at, pool.handle()).expect("the view")
+        });
+        let private = if mounted.is_some() {
+            "grep -rq MADE_UP . 2>/dev/null && exit 14"
+        } else {
+            ":"
+        };
+        let (llm, port, log) = mock_llm(b, &fx);
+        // it ends with the test, however the test ends
+        let llm = Ended(llm);
         let script = format!(
             "[ \"$HOME\" = {home} ] || exit 11
             echo n > \"$HOME/note\" || exit 12
             grep -q readme README || exit 13
-            grep -rq MADE_UP . 2>/dev/null && exit 14
+            {private}
             cat {user}/secret.txt 2>/dev/null && exit 15
             cat {other}/kept 2>/dev/null && exit 16
             cat {data}/made-up 2>/dev/null && exit 17
@@ -331,7 +347,7 @@ fn an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other() {
             chat_launch(b, &env, &fx.plan(&script), "A1", &project).unwrap();
         plan.own_home = Some(home.clone());
         plan.login_dir = None;
-        shape.view = Some(at.clone());
+        shape.view = mounted.as_ref().map(|_| at.clone());
         let launch = launch_on(b, &env, &sandbox(b, Tier::Full), &plan, &shape)
             .unwrap_or_else(|r| panic!("refused: {r}"));
         let dir = paths::session_dir(&env, &paths::socket_path(b, &env), &shape.sid).unwrap();
@@ -355,8 +371,7 @@ fn an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other() {
             net.end().await;
             (status.code().unwrap_or(-1), tail)
         });
-        annall::done(llm.kill(), "launch_sandboxed");
-        annall::done(llm.wait(), "launch_sandboxed");
+        drop(llm);
         assert_eq!(
             code, 0,
             "see the script for the check that this code is: {tail}"
@@ -370,6 +385,16 @@ fn an_agent_of_an_extension_starts_with_its_own_folder_and_sees_no_other() {
         drop(mounted);
     })
     .unwrap();
+}
+
+/// A mock process that ends with the test.
+struct Ended(draugr::StdChild);
+
+impl Drop for Ended {
+    fn drop(&mut self) {
+        annall::done(self.0.kill(), "launch_sandboxed");
+        annall::done(self.0.wait(), "launch_sandboxed");
+    }
 }
 
 /// A Messages API request body the mock LLM's script answers (`msg-1`).

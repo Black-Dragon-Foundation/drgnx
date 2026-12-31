@@ -234,7 +234,8 @@ deny-list (`personal-notes-deny.json`) is never in any answer.
 
 **An entry holds in every worktree.** An entry for a file, a folder or a glob in a repository covers the same path in
 each worktree of that repository, wherever it lies, also one that you make later. An entry for a path in a worktree
-covers the main checkout and the other worktrees too. A separate clone and a submodule are other repositories: list
+covers the main checkout and the other worktrees too. So an entry for a file in one checkout hides it in all checkouts
+of the repository. A separate clone and a submodule are other repositories: list
 their paths too. A worktree that was moved by hand is kept out where an entry could name it, until `git worktree
 repair` says its place again. A worktree stays covered while its repository names it, also when its `.git` file is
 gone, changed or replaced by a repository of its own. Not covered: a copy of a file at a place that no repository

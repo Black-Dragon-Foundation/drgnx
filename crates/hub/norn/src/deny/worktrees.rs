@@ -261,8 +261,8 @@ pub(super) fn forms(b: &saman::Blocking, entry: &UserEntry) -> Vec<PathBuf> {
 }
 
 /// Whether an entry for PATH can be one of another checkout than ROOT's own, so a look at names alone cannot say that the
-/// list does not touch ROOT: one of the two is in a checkout whose `.git` is a file, or ROOT is in a folder that the
-/// repository of a listed checkout names.
+/// list does not touch ROOT: one of the two is in a checkout whose `.git` is a file, or ROOT is in a checkout that the
+/// repository of an entry names, or holds one.
 pub(super) fn crosses(b: &saman::Blocking, root: &Path, user: &[&UserEntry]) -> bool {
     let is_linked = |at: &Path| {
         nearest(b, at).is_some_and(|top| {
@@ -271,12 +271,17 @@ pub(super) fn crosses(b: &saman::Blocking, root: &Path, user: &[&UserEntry]) -> 
     };
     let named_by_a_listed_checkout = || {
         let root = fold(root);
-        user.iter()
-            .filter(|e| e.kind == EntryKind::Folder)
-            .any(|e| {
-                matches!(checkout(b, &e.path), Checkout::Of(common)
-                    if listed(b, &common).iter().any(|at| root.starts_with(&*fold(at))))
-            })
+        // of every entry: the repository of the checkout that is nearest to its folder, a whole one or one below the top
+        user.iter().any(|e| {
+            let Some(top) = nearest(b, e.zone()) else {
+                return false;
+            };
+            matches!(checkout(b, top), Checkout::Of(common)
+            if listed(b, &common).iter().any(|at| {
+                let at = fold(at);
+                root.starts_with(&*at) || at.starts_with(&*root)
+            }))
+        })
     };
     !user.is_empty()
         && (is_linked(root)

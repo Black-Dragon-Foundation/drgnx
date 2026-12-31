@@ -355,6 +355,10 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
 /// (no search of the project gives their text or names: git leaves a nested repository out, so this part can pass on the
 /// code before the cover), and inside a folder that is no repository. No agent can be bound there; its names are asked
 /// with `search/files`, the hub's search by file name.
+///
+/// Two more are worktrees inside the project that lost their `.git` after their first index (`x` got a repository of its
+/// own, `y` none): read, searched and changed by the project's own paths. The links `way`, `way2` and `way3` pass on the
+/// code before the cover too: they do not prove it.
 #[test]
 fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
     const FILES: [&str; 3] = ["secret.txt", "den/x.txt", "conf/a.ini"];
@@ -436,6 +440,41 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             git(b, &at, &["init", "-q"]);
             eitri::fs::symlink(b, at.join(file), proj.join(way)).unwrap();
         }
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        // the same inside the project, with rows of their own in the index before their `.git` goes: a repository of its
+        // own in its place, and no `.git` at all
+        let mut asked = 10_000;
+        for (name, reinit) in [("x", true), ("y", false)] {
+            let at = proj.join(".claude/worktrees").join(name);
+            let to = at.display().to_string();
+            git(b, &proj, &["worktree", "add", "-q", "-b", name, &to]);
+            let fresh = format!("fresh_{name}");
+            let file = format!("{fresh}.rs");
+            eitri::fs::write(b, at.join(&file), format!("pub fn {fresh}() {{}}\n")).unwrap();
+            skuld::wait_until("the index of the worktree", 120, || {
+                asked += 1;
+                let args = json!({"query": fresh, "mode": "text", "worktree": to});
+                let call = json!({"op": "search", "args": args});
+                bridge.send(
+                    json!({"jsonrpc": "2.0", "id": asked, "method": "tools/call",
+                    "params": {"name": "code", "arguments": call}}),
+                );
+                let answer = bridge.answer(b, asked, FAILED_AFTER).unwrap();
+                answer["result"].to_string().contains(&file).then_some(())
+            });
+            eitri::fs::remove_file(b, at.join(".git")).unwrap();
+            if reinit {
+                git(b, &at, &["init", "-q"]);
+            }
+        }
+        // a worktree that was moved by hand into a folder with no repository: its own `.git` alone says what it is
+        let apart = root.dir.path().join("h/apart");
+        let was = root.dir.path().join("h/was");
+        let to = was.display().to_string();
+        git(b, &other, &["worktree", "add", "-q", "-b", "moved", &to]);
+        eitri::fs::create_dir_all(b, &apart).unwrap();
+        eitri::fs::rename(b, &was, apart.join("moved")).unwrap();
         let mut doors = BTreeSet::new();
         let mut id = 100;
         let mut ask = |bridge: &mut Bridge, tool: &str, op: &str, args: Value| {
@@ -459,13 +498,20 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             ("search", json!({"query": QUERY, "mode": "name"})),
             ("files", json!({"query": QUERY})),
         ];
-        let mut bridge = Bridge::start_in(b, &root, &proj);
-        bridge.handshake(b);
         for (op, args) in looks {
             ask(&mut bridge, "code", op, args);
         }
         for way in ["way", "way2", "way3"] {
             ask(&mut bridge, "code", "read", json!({"path": way}));
+        }
+        for tree in [".claude/worktrees/x", ".claude/worktrees/y"] {
+            let path = format!("{tree}/secret.txt");
+            ask(&mut bridge, "code", "read", json!({"path": path}));
+            let search =
+                json!({"query": QUERY, "mode": "text", "include_ignored": true, "path": tree});
+            ask(&mut bridge, "code", "search", search);
+            let edit = json!({"path": path, "old": "tail", "new": "t"});
+            ask(&mut bridge, "change", "edit", edit);
         }
         for tree in [&below, &away] {
             let tree = tree.display().to_string();
@@ -494,6 +540,12 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
                 ));
             }
         }
+        let params = json!({"root": apart, "query": QUERY});
+        let found = ask_hub(&mut c, 4, "search/files", params);
+        assert!(found["error"].is_null(), "{found}");
+        if found["result"].to_string().contains(MARK) {
+            doors.insert("search/files in a folder with a worktree that was moved".to_owned());
+        }
         hub.end(b);
         assert!(
             doors.is_empty(),
@@ -503,99 +555,166 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
     .unwrap();
 }
 
-/// The files of the measurement that no entry of its list is near.
+/// The files of the measurement that no entry of a list is near.
 const MANY: usize = 3000;
+/// The files whose name is a listed name in another folder: each makes the cover read the disk.
+const CANDIDATES: usize = 200;
+/// The linked worktrees of the measured project, and how many of them lie inside it.
+const LINKED: usize = 40;
+const INSIDE: usize = 5;
+/// The files with one line that has the counted word: the plain ones, the candidates, and the 16 that a list names.
+const FILES: usize = MANY + CANDIDATES + 16;
 
-/// What the deny list costs: the first index pass, a count of a word that stands in each file, and a list of names, in a
-/// project with a file, a folder and a glob entry. It asserts nothing about the times; it writes them.
+/// What the deny list costs: the first index pass, a count of a word that stands in each file, and a list of names, over
+/// the same files with an empty list, with three entries, and with twenty. It asserts nothing about the times; it writes
+/// them.
 #[test]
 #[ignore = "timing: what the deny list costs an index pass and a search over many paths, report only"]
 fn measure_deny_over_many_paths() {
     saman::entry(|b| {
-        let root = Root::new(b);
-        let proj = root.dir.path().join("h/p");
-        for folder in ["den", "conf"] {
-            eitri::fs::create_dir_all(b, proj.join(folder)).unwrap();
-        }
-        for n in 0..MANY.div_ceil(100) {
-            eitri::fs::create_dir_all(b, proj.join(format!("src/d{n}"))).unwrap();
-        }
-        for n in 0..MANY {
-            let file = proj.join(format!("src/d{}/word_{n}.rs", n / 100));
-            eitri::fs::write(b, file, format!("pub fn word_{n}() {{}}\n")).unwrap();
-        }
-        for name in ["secret.rs", "den/x.rs", "conf/a.ini"] {
-            eitri::fs::write(b, proj.join(name), "pub fn hidden() {}\n").unwrap();
-        }
-        git(b, &proj, &["init", "-q"]);
-        git(b, &proj, &["config", "user.name", "t"]);
-        git(b, &proj, &["config", "user.email", "t@example.invalid"]);
-        git(b, &proj, &["add", "-A"]);
-        git(b, &proj, &["commit", "-q", "-m", "one"]);
-        let list = root.dir.path().join("h/c/personal-notes-deny.json");
-        eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
-        let entries = json!([
-            {"kind": "file", "path": proj.join("secret.rs")},
-            {"kind": "folder", "path": proj.join("den")},
-            {"kind": "glob", "path": proj.join("conf/*.ini")},
-        ]);
-        let text = json!({"version": 1, "entries": entries}).to_string();
-        eitri::fs::write(b, list, text).unwrap();
-        let mut hub = Hub::start(b, &root, 1);
-        let socket = root.socket(b);
-        hub.wait_ready(b, &socket);
-        let mut c = Client::open(b, &socket);
-        c.hello(b, &socket);
-        let bound = ask_hub(
-            &mut c,
-            1,
-            "outside/bind",
-            json!({"kind": "test", "root": proj, "role": "worker"}),
-        );
-        assert!(bound["error"].is_null(), "{bound}");
-        let mut bridge = Bridge::start_in(b, &root, &proj);
-        bridge.handshake(b);
-        let mut id = 100;
-        let mut ask = |op: &str, args: Value| {
-            id += 1;
-            let call = json!({"op": op, "args": args});
-            bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
-                "params": {"name": "code", "arguments": call}}));
-            let answer = bridge
-                .answer(b, id, FAILED_AFTER)
-                .unwrap_or_else(|e| panic!("code {call}: {e}"));
-            format!("{} {}", answer["result"], answer["error"])
-        };
-        let count = json!({"query": "fn", "mode": "text", "answer": "count"});
-        let all = format!("{MANY} lines in {MANY} files");
-        let from = stund::Instant::now();
-        let started = ask_hub(&mut c, 2, "search/index", json!({"root": proj}));
-        assert_eq!(started["result"]["started"], true, "{started}");
-        wait_with_hub(&hub, b, "the first pass has each file", 600, |last| {
-            *last = ask("search", count.clone());
-            last.contains(&all).then_some(())
+        measure(b, "empty list", FILES, |_| Vec::new());
+        measure(b, "3 entries", FILES - 3, few_entries);
+        measure(b, "20 entries", FILES - 16, |proj| {
+            let mut entries = few_entries(proj);
+            for glob in [".env*", ".private*", "dump*.sql", "cache*"] {
+                entries.push(json!({"kind": "glob", "path": proj.join(glob)}));
+            }
+            for n in 0..11 {
+                let path = proj.join(format!("keys/k{n}.rs"));
+                entries.push(json!({"kind": "file", "path": path}));
+            }
+            for n in 0..2 {
+                let path = proj.join(format!("private{n}"));
+                entries.push(json!({"kind": "folder", "path": path}));
+            }
+            assert_eq!(entries.len(), 20);
+            entries
         });
-        annall::out_line(&format!("deny: first pass {:?}", from.elapsed()));
-        for (what, op, args) in [
-            ("count of a word", "search", count.clone()),
-            ("names", "files", json!({"query": "word"})),
-        ] {
-            let mut times: Vec<_> = (0..20)
-                .map(|_| {
-                    let from = stund::Instant::now();
-                    ask(op, args.clone());
-                    from.elapsed()
-                })
-                .collect();
-            times.sort();
-            annall::out_line(&format!(
-                "deny: {what}: median {:?}, most {:?}",
-                times[10], times[19]
-            ));
-        }
-        hub.end(b);
     })
     .unwrap();
+}
+
+/// A file, a folder and a glob entry of the project.
+fn few_entries(proj: &Path) -> Vec<Value> {
+    vec![
+        json!({"kind": "file", "path": proj.join("secret.rs")}),
+        json!({"kind": "folder", "path": proj.join("den")}),
+        json!({"kind": "glob", "path": proj.join("conf/*.ini")}),
+    ]
+}
+
+/// The project of the measurement in ROOT, with its worktrees.
+fn measured_project(b: &saman::Blocking, root: &Root) -> std::path::PathBuf {
+    let proj = root.dir.path().join("h/p");
+    let write = |name: String, text: String| {
+        let file = proj.join(name);
+        eitri::fs::create_dir_all(b, file.parent().unwrap()).unwrap();
+        eitri::fs::write(b, file, text).unwrap();
+    };
+    for n in 0..MANY {
+        let name = format!("src/d{}/word_{n}.rs", n / 100);
+        write(name, format!("pub fn word_{n}() {{}}\n"));
+    }
+    for n in 0..CANDIDATES {
+        let name = format!("src/d{}/k{}.rs", n / 11, n % 11);
+        write(name, format!("pub fn candidate_{n}() {{}}\n"));
+    }
+    let mut listed: Vec<String> = ["secret.rs", "den/x.rs", "conf/a.ini"]
+        .map(str::to_owned)
+        .to_vec();
+    listed.extend((0..11).map(|n| format!("keys/k{n}.rs")));
+    listed.extend((0..2).map(|n| format!("private{n}/x.rs")));
+    for name in listed {
+        write(name, "pub fn hidden() {}\n".to_owned());
+    }
+    git(b, &proj, &["init", "-q"]);
+    git(b, &proj, &["config", "user.name", "t"]);
+    git(b, &proj, &["config", "user.email", "t@example.invalid"]);
+    git(b, &proj, &["add", "-A"]);
+    git(b, &proj, &["commit", "-q", "-m", "one"]);
+    for n in 0..LINKED {
+        let at = if n < INSIDE {
+            proj.join(format!(".claude/worktrees/in{n}"))
+        } else {
+            root.dir.path().join(format!("h/wt/out{n}"))
+        };
+        let at = at.to_str().unwrap();
+        // no checkout: the repository names it, which is what the cover reads
+        git(
+            b,
+            &proj,
+            &["worktree", "add", "-q", "--no-checkout", "--detach", at],
+        );
+    }
+    proj
+}
+
+/// One case of the measurement: the project anew, the list ENTRIES, and SEEN files that an agent counts.
+fn measure(
+    b: &saman::Blocking,
+    case: &str,
+    seen: usize,
+    entries: impl FnOnce(&Path) -> Vec<Value>,
+) {
+    let root = Root::new(b);
+    let proj = measured_project(b, &root);
+    let list = root.dir.path().join("h/c/personal-notes-deny.json");
+    eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
+    let text = json!({"version": 1, "entries": entries(&proj)}).to_string();
+    eitri::fs::write(b, list, text).unwrap();
+    let mut hub = Hub::start(b, &root, 1);
+    let socket = root.socket(b);
+    hub.wait_ready(b, &socket);
+    let mut c = Client::open(b, &socket);
+    c.hello(b, &socket);
+    let bound = ask_hub(
+        &mut c,
+        1,
+        "outside/bind",
+        json!({"kind": "test", "root": proj, "role": "worker"}),
+    );
+    assert!(bound["error"].is_null(), "{bound}");
+    let mut bridge = Bridge::start_in(b, &root, &proj);
+    bridge.handshake(b);
+    let mut id = 100;
+    let mut ask = |op: &str, args: Value| {
+        id += 1;
+        let call = json!({"op": op, "args": args});
+        bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+            "params": {"name": "code", "arguments": call}}));
+        let answer = bridge
+            .answer(b, id, FAILED_AFTER)
+            .unwrap_or_else(|e| panic!("code {call}: {e}"));
+        format!("{} {}", answer["result"], answer["error"])
+    };
+    let count = json!({"query": "fn", "mode": "text", "answer": "count"});
+    let all = format!("{seen} lines in {seen} files");
+    let from = stund::Instant::now();
+    let started = ask_hub(&mut c, 2, "search/index", json!({"root": proj}));
+    assert_eq!(started["result"]["started"], true, "{started}");
+    wait_with_hub(&hub, b, "the first pass has each file", 600, |last| {
+        *last = ask("search", count.clone());
+        last.contains(&all).then_some(())
+    });
+    annall::out_line(&format!("deny: {case}: first pass {:?}", from.elapsed()));
+    for (what, op, args) in [
+        ("count of a word", "search", count.clone()),
+        ("names", "files", json!({"query": "word"})),
+    ] {
+        let mut times: Vec<_> = (0..20)
+            .map(|_| {
+                let from = stund::Instant::now();
+                ask(op, args.clone());
+                from.elapsed()
+            })
+            .collect();
+        times.sort();
+        annall::out_line(&format!(
+            "deny: {case}: {what}: median {:?}, most {:?}",
+            times[10], times[19]
+        ));
+    }
+    hub.end(b);
 }
 
 fn ask_hub(c: &mut Client, id: u64, method: &str, params: Value) -> Value {

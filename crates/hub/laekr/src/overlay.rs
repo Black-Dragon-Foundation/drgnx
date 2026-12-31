@@ -1001,8 +1001,12 @@ impl Service {
     }
 
     /// The files of SEAT's worktree, the overlay's over them, that a resolver may read for an agent: none that the hub
-    /// never writes for one, and no link that leaves the worktree.
-    pub(crate) async fn overlay_listing(&self, seat: &Seat) -> villa::Result<Vec<String>> {
+    /// never writes for one, and no link that leaves the worktree. Beside them, the files with a secret's name: an op says
+    /// their number.
+    pub(crate) async fn overlay_listing(
+        &self,
+        seat: &Seat,
+    ) -> villa::Result<(Vec<String>, Vec<String>)> {
         let texts = check::texts_of(&self.overlay_files(seat).await?);
         let root = seat.root.clone();
         crate::clock::blocking(move |b| {
@@ -1012,9 +1016,12 @@ impl Service {
                 texts: &texts,
                 read: RefCell::default(),
             };
-            let mut files = view.files()?;
+            let (secret, mut files): (Vec<String>, Vec<String>) = view
+                .files()?
+                .into_iter()
+                .partition(|path| stig::secret::named(path));
             files.retain(|path| door::real_path(b, &root, path).is_ok());
-            villa::Result::Ok(files)
+            villa::Result::Ok((files, secret))
         })
         .await?
     }

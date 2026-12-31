@@ -739,12 +739,12 @@ impl Allowed {
 /// The files of SEAT's worktree that an op may read for the agent, by one look at what is private. An error while nobody
 /// knows what the list keeps out: an op that then went on would leave files out and say nothing.
 async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Allowed> {
-    let listing = svc.overlay_listing(seat).await?;
+    let (listing, secret) = svc.overlay_listing(seat).await?;
     let paths = listing.iter().map(|path| seat.root.join(path)).collect();
     let whys = f.agent_refusals(paths).await?;
     let mut allowed = Allowed {
         files: Vec::with_capacity(listing.len()),
-        kept_out: Vec::new(),
+        kept_out: secret,
     };
     for (path, why) in listing.into_iter().zip(whys) {
         match why {

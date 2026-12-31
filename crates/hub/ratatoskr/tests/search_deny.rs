@@ -283,8 +283,9 @@ fn a_file_denied_while_its_project_is_open_is_in_no_answer() {
     .unwrap();
 }
 
-/// Pattern C. A folder that the list names takes every file under it out of the answers, in the checkout that it is in: the
-/// folder of a worktree goes from the worktree's answers, its own files too, and the main checkout keeps its folder.
+/// Pattern C. A folder that the list names takes every file under it out of the answers, in every checkout of its
+/// repository: the folder of a worktree goes from the worktree's answers, its own files too, and from the main checkout's.
+/// A file beside the folder stays in both.
 #[test]
 fn a_folder_of_a_worktree_denied_while_it_is_open_is_in_no_answer_of_it() {
     saman::entry(|b| {
@@ -302,7 +303,8 @@ fn a_folder_of_a_worktree_denied_while_it_is_open_is_in_no_answer_of_it() {
         assert_eq!(asks.shown_by(&wt, "den/tunnel.rs", "numbat_run"), NONE);
         assert_eq!(asks.shown_by(&wt, "den/burrow.rs", "quokka_dig"), NONE);
         assert_eq!(asks.shown_by(&wt, "src/den_open.rs", "heron_stay"), EVERY);
-        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), EVERY);
+        assert_eq!(asks.shown_by(&proj, "den/burrow.rs", "quokka_dig"), NONE);
+        assert_eq!(asks.shown_by(&proj, "src/den_open.rs", "heron_stay"), EVERY);
         hub.end(b);
     })
     .unwrap();
