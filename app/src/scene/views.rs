@@ -7,6 +7,9 @@ use serde_json::{Value, json};
 use super::{WINDOW, made};
 use crate::frame::App;
 
+#[cfg(test)]
+mod tests;
+
 /// Draw the scene NAME: `work-{tree|board|task|empty}[-narrow]`, `markdown-{side|page|long}` or `cards-{tab|none}`.
 pub(super) fn draw(
     b: &saman::Blocking,
@@ -166,14 +169,17 @@ fn cards(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> vill
         json!([])
     } else {
         let data = |v: Value| v.to_string();
+        let task = |title: &str| data(json!({ "title": title }));
         json!([
             [
                 3,
-                "access",
-                "builder asks to push a branch",
+                "matrix",
+                "builder wants to push the branch task/reply-store to origin",
                 "",
                 "task:3",
-                data(json!({"act": "git.push", "args": "origin task/reply-store"}))
+                data(json!({"command": "git push origin task/reply-store"})),
+                1_767_000_000,
+                task("Keep each request until its reply is sent")
             ],
             [
                 2,
@@ -181,7 +187,9 @@ fn cards(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> vill
                 "builder says that the guide is written",
                 "",
                 "task:5",
-                data(json!({"evidence": "docs/guide.md, 3 new sections"}))
+                data(json!({"evidence": "docs/guide.md, 3 new sections"})),
+                1_767_000_000,
+                task("Write the guide")
             ],
             [
                 1,
@@ -191,7 +199,9 @@ fn cards(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> vill
                 "",
                 data(json!({
                     "command": "cargo build --release --features aurora/store,aurora/metrics --target x86_64-unknown-linux-gnu"
-                }))
+                })),
+                1_767_000_000,
+                null
             ],
         ])
     };

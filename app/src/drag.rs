@@ -478,7 +478,8 @@ impl App {
         }
         let drag = match a.held {
             Held::Workbench(drag) => drag,
-            Held::Thumb { .. } | Held::Select { .. } | Held::Words { .. } => {
+            Held::Words { group, .. } => return Some(self.page_released(os, &group)),
+            Held::Thumb { .. } | Held::Select { .. } => {
                 return Some(Changed::Nothing);
             }
             Held::Title { .. } => return None,

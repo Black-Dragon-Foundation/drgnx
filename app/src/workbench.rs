@@ -600,6 +600,11 @@ impl App {
         if let Some(tab) = tab.filter(|t| self.talk_tabs().contains(&t.0)) {
             return self.keys_to_talk(tab.0);
         }
+        // a page has its own list: the keys never go to the text under it
+        if let Some(name) = tab.and_then(|t| self.page_document(t)).map(str::to_owned) {
+            self.docs.documents().want_list(os, &name);
+            return;
+        }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
             None => self.docs.documents().clear_focus(os),
@@ -1311,7 +1316,20 @@ impl App {
                 Ok(()) => self.all_dirty(),
                 Err(e) => self.command_failed_in(os, id, &e),
             },
-            "view.as-page" => match self.as_page(os) {
+            "view.as-page" => {
+                // the button of a strip names its tab
+                let of = arg
+                    .and_then(|a| a.downcast::<Tab>())
+                    .and_then(|o| self.workbench.snapshot(&mut self.engine).tab_id(o));
+                if let Some(t) = of {
+                    self.work_in_tab(os, TabId(t));
+                }
+                match self.as_page(os) {
+                    Ok(()) => self.all_dirty(),
+                    Err(e) => self.command_failed_in(os, id, &e),
+                }
+            }
+            "view.edit-here" => match self.edit_here(os) {
                 Ok(()) => self.all_dirty(),
                 Err(e) => self.command_failed_in(os, id, &e),
             },

@@ -531,6 +531,9 @@ impl App {
         if !listed && let Some(did) = self.work_key(b, os, ev) {
             return did;
         }
+        if !listed && let Some(did) = self.page_key(os, ev) {
+            return did;
+        }
         if !listed && let Some(did) = self.past_key(b, os, ev) {
             return did;
         }

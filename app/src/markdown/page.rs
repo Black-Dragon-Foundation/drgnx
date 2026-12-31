@@ -18,6 +18,9 @@ use crate::models::Keep;
 /// The kind of a tab that shows its file as a page.
 pub(crate) const KIND: &str = "reading";
 
+/// What the name of a page's tab has after its file's name.
+pub(crate) const MARK: &str = " (page)";
+
 /// The bytes of a text at most that is shown as a page.
 const MOST: usize = 2 << 20;
 
@@ -38,17 +41,30 @@ impl mynd::Present for PageRow {
     }
 }
 
-struct Reading {
+pub(super) struct Reading {
+    /// The name of the page's document, of its list's group and of its tag.
+    pub(super) name: String,
     list: List<PageRow>,
-    own: Vec<(u64, Obj<PageRow>)>,
-    rows: Vec<Row>,
+    pub(super) own: Vec<(u64, Obj<PageRow>)>,
+    pub(super) rows: Vec<Row>,
     seen: u64,
+    /// The first line of the text and the top row of the page as the two were last brought together.
+    text_top: Option<usize>,
+    page_top: Option<usize>,
+    /// The looks that leave the page's own top row alone: it was just sent somewhere and no frame may show it yet.
+    settles: u8,
 }
 
 /// The tabs that show a page.
 #[derive(Default)]
 pub(crate) struct Readings {
-    open: BTreeMap<u64, Reading>,
+    pub(super) open: BTreeMap<u64, Reading>,
+    /// The tabs that go to a page, with the line of the text that is to be at its top.
+    go: BTreeMap<u64, usize>,
+    /// The web address that a second click opens ([`App::page_released`]).
+    pub(super) asked: Option<String>,
+    /// A test's: the web addresses that are kept in place of a program.
+    pub(super) outside: Option<Vec<String>>,
     /// The tabs that were opened already: `markdown.open-as` is for the first time only.
     placed: BTreeSet<u64>,
     spare: Vec<List<PageRow>>,
@@ -68,8 +84,12 @@ fn blank() -> PageRow {
 }
 
 fn install(docs: &mut mynd::Documents, name: &str, list: List<PageRow>) {
+    let own = name.to_owned();
     docs.register(name, move |ui, _| {
         ui.list(list, draw)
+            .reader()
+            .group(&own)
+            .tag(&own)
             .label("Page")
             .width(Size::Fill(1.0))
             .height(Size::Fill(1.0))
@@ -84,17 +104,35 @@ fn draw(ui: &mut Ui, it: Obj<PageRow>) {
         |ui, row| {
             let Keep(row) = row;
             let left = f32::from(row.quote) * size::S3;
-            ui.column(|ui| {
+            let inside = |ui: &mut Ui| {
                 if let Some(note) = row.note {
                     ui.label(note).style(Style::LabelStrong).colour(T::Accent);
                 }
                 block(ui, &row.block);
+            };
+            // a quote has its bar at the left, from row to row with no gap
+            let quoted = row.quote > 0;
+            let edge = if quoted { 0.0 } else { size::S1 };
+            ui.column(|ui| {
+                if quoted {
+                    ui.column(inside)
+                        .pad(Pad {
+                            left,
+                            top: size::S1,
+                            bottom: size::S1,
+                            ..Pad::default()
+                        })
+                        .mark_left(T::BorderSubtle)
+                        .width(Size::Fill(1.0));
+                } else {
+                    inside(ui);
+                }
             })
             .pad(Pad {
-                left: size::S3 + left,
+                left: size::S3,
                 right: size::S3,
-                top: size::S1,
-                bottom: size::S1,
+                top: edge,
+                bottom: edge,
             })
             .width(Size::Fill(1.0))
             .at_most(Lp(720.0));
@@ -113,7 +151,7 @@ fn words(ui: &mut Ui, runs: &[(Ink, String)]) {
 fn lines(ui: &mut Ui, lines: &[String]) {
     ui.column(|ui| {
         for line in lines {
-            ui.label(line).style(Style::ListCode).cut();
+            ui.label(line).style(Style::ListCode).wrap();
         }
     })
     .pad(Pad::all(size::S2))
@@ -171,7 +209,7 @@ fn block(ui: &mut Ui, block: &Block) {
         Block::Table(rows) => {
             ui.column(|ui| {
                 for (i, row) in rows.iter().enumerate() {
-                    ui.row(|ui| {
+                    let mut drawn = ui.row(|ui| {
                         for cell in row {
                             let style = if i == 0 {
                                 Style::LabelStrong
@@ -180,9 +218,11 @@ fn block(ui: &mut Ui, block: &Block) {
                             };
                             ui.label(cell).style(style).width(Size::Fill(1.0)).wrap();
                         }
-                    })
-                    .gap(Lp(size::S3))
-                    .width(Size::Fill(1.0));
+                    });
+                    drawn.gap(Lp(size::S3)).width(Size::Fill(1.0));
+                    if i == 0 {
+                        drawn.rule_below(T::BorderSubtle);
+                    }
                 }
             })
             .gap(Lp(size::S1))
@@ -205,7 +245,7 @@ fn block(ui: &mut Ui, block: &Block) {
 }
 
 /// Whether the file at PATH can show as a page.
-fn is_markdown(path: &str) -> bool {
+pub(crate) fn is_markdown(path: &str) -> bool {
     let end = std::path::Path::new(path).extension();
     end.is_some_and(|e| e.eq_ignore_ascii_case("md") || e.eq_ignore_ascii_case("markdown"))
 }
@@ -219,8 +259,25 @@ impl App {
             ));
         };
         let kind = if reads { "text" } else { KIND };
+        // the same place in the other form
+        let view = self.view_of_tab(tab);
+        if reads {
+            let name = self.readings.open.get(&tab.0).map(|v| v.name.clone());
+            let row = name.map(|name| self.page_top(os, &name));
+            let line = row.and_then(|row| {
+                let v = self.readings.open.get(&tab.0)?;
+                Some(v.rows.get(row)?.from as usize)
+            });
+            if let Some((view, line)) = view.zip(line) {
+                let docs = self.docs.documents();
+                docs.scroll_to_line(view, line);
+            }
+        } else if let Some(line) = view.and_then(|v| self.docs.docs().top_line(v)) {
+            self.readings.go.insert(tab.0, line);
+        }
         self.intent(os, |d, _| d.set_kind(tab, kind, By::User).map(drop))
             .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.keys_to(os, Some(tab));
         Ok(())
     }
 
@@ -243,7 +300,7 @@ impl App {
     }
 
     /// The current tab of window OS when it shows a Markdown file: its tab, its path, and whether it shows the page.
-    fn markdown_tab(&mut self, os: u64) -> Option<(TabId, String, bool)> {
+    pub(super) fn markdown_tab(&mut self, os: u64) -> Option<(TabId, String, bool)> {
         let tab = self.current_tab(os)?;
         let snap = self.workbench.snapshot(&mut self.engine);
         let t = snap.parts().tabs.get(&tab)?;
@@ -297,10 +354,14 @@ impl App {
         };
         install(self.docs.documents(), name, list);
         let reading = Reading {
+            name: name.to_owned(),
             list,
             own: Vec::new(),
             rows: Vec::new(),
             seen: 0,
+            text_top: None,
+            page_top: None,
+            settles: 0,
         };
         self.readings.open.insert(tab, reading);
     }
@@ -329,9 +390,75 @@ impl App {
 
     /// The documents were made again: each page is installed in the new ones.
     pub(crate) fn readings_again(&mut self, name: impl Fn(u64) -> String) {
-        for (tab, v) in &self.readings.open {
-            install(self.docs.documents(), &name(*tab), v.list);
+        for (tab, v) in &mut self.readings.open {
+            v.name = name(*tab);
+            install(self.docs.documents(), &v.name, v.list);
         }
+    }
+
+    /// The name of the page of tab TAB, when it shows one.
+    pub(crate) fn page_document(&self, tab: TabId) -> Option<&str> {
+        self.readings.open.get(&tab.0).map(|v| v.name.as_str())
+    }
+
+    /// The text beside a page and the page move together: the side that moved leads. A page that was just made goes to
+    /// the line that its text had at its top.
+    fn follow_readings(&mut self) -> bool {
+        let mut changed = false;
+        for tab in self.reading_tabs() {
+            let Some((os, _)) = self.file_of_tab(TabId(tab)) else {
+                continue;
+            };
+            let Some(v) = self.readings.open.get(&tab) else {
+                continue;
+            };
+            if v.rows.is_empty() {
+                continue;
+            }
+            let name = v.name.clone();
+            let row_of = |rows: &[Row], line: usize| {
+                let past = rows.partition_point(|r| r.from as usize <= line);
+                past.saturating_sub(1)
+            };
+            if let Some(line) = self.readings.go.remove(&tab) {
+                let row = row_of(&v.rows, line);
+                self.docs.documents().start_list(os, &name, row as f32);
+                changed = true;
+                continue;
+            }
+            let beside = self.text_beside(os, tab);
+            let Some(view) = beside.and_then(|t| self.view_of_tab(TabId(t))) else {
+                continue;
+            };
+            let Some(text) = self.docs.docs().top_line(view) else {
+                continue;
+            };
+            let page = self.page_top(os, &name);
+            let Some(v) = self.readings.open.get_mut(&tab) else {
+                continue;
+            };
+            if v.text_top != Some(text) {
+                let row = row_of(&v.rows, text);
+                (v.text_top, v.page_top, v.settles) = (Some(text), Some(row), 2);
+                if row != page {
+                    self.docs.documents().start_list(os, &name, row as f32);
+                    changed = true;
+                }
+            } else if v.settles > 0 {
+                v.settles -= 1;
+                v.page_top = Some(page);
+            } else if v.page_top != Some(page) {
+                v.page_top = Some(page);
+                let line = v.rows.get(page).map_or(0, |r| r.from as usize);
+                self.docs.documents().scroll_to_line(view, line);
+                let now = self.docs.docs().top_line(view);
+                if let Some(v) = self.readings.open.get_mut(&tab) {
+                    v.text_top = now;
+                }
+                changed = true;
+            }
+        }
+        changed
     }
 
     /// Each page has the rows of its text as it is now; whether one changed.
@@ -381,7 +508,7 @@ impl App {
             v.own = own;
             changed = true;
         }
-        changed
+        changed | self.follow_readings()
     }
 
     /// The source lines of the rows of the page in window OS, for a test.
@@ -400,6 +527,15 @@ bod::command! {
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
     handler: |_cx, _args| Ok(serde_json::json!({ "view": "page-beside" })),
+}
+
+bod::command! {
+    id: "view.edit-here",
+    title: "Edit here",
+    doc: "From the page of a Markdown file to its text at the same line.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "view": "edit-here" })),
 }
 
 bod::command! {

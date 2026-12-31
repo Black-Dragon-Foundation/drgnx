@@ -1271,7 +1271,7 @@ impl App {
     pub(crate) fn mark_file_tabs(&mut self) {
         let unsaved = self.unsaved_paths();
         let snap = self.workbench.snapshot(&mut self.engine);
-        let want: Vec<(TabId, &'static str, Vec<String>, bool)> = snap
+        let want: Vec<(TabId, &'static str, String, Vec<String>, bool)> = snap
             .parts()
             .tabs
             .iter()
@@ -1287,10 +1287,24 @@ impl App {
                     } else {
                         Vec::new()
                     };
-                let icon = crate::explorer::file_icon(&t.title);
+                // the page of a Markdown file has the book and says so in its name
+                use crate::markdown::page::{KIND, MARK, is_markdown};
+                let marked = t.title.strip_suffix(MARK).filter(|b| is_markdown(b));
+                let base = marked.unwrap_or(&t.title);
+                let reads = t.kind == KIND;
+                let title = if reads {
+                    format!("{base}{MARK}")
+                } else {
+                    base.to_owned()
+                };
+                let icon = if reads {
+                    "book-open"
+                } else {
+                    crate::explorer::file_icon(base)
+                };
                 let dirty = unsaved.contains(&path);
-                (t.icon != icon || t.marks != marks || t.dirty != dirty)
-                    .then_some((*id, icon, marks, dirty))
+                (t.icon != icon || t.title != title || t.marks != marks || t.dirty != dirty)
+                    .then_some((*id, icon, title, marks, dirty))
             })
             .collect();
         if want.is_empty() {
@@ -1308,11 +1322,12 @@ impl App {
         };
         let mut saved = want
             .iter()
-            .filter_map(|(id, _, _, dirty)| saved(id, *dirty));
+            .filter_map(|(id, _, _, _, dirty)| saved(id, *dirty));
         let ask = saved.any(|path| !self.private.asks_for(&path));
         let done = smidja::transact(&snap, |d| {
-            for (id, icon, marks, dirty) in want {
+            for (id, icon, title, marks, dirty) in want {
                 let fields = smidja::TabFields {
+                    title: Some(title),
                     icon: Some(icon.to_owned()),
                     marks: Some(marks),
                     dirty: Some(dirty),

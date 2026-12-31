@@ -3,6 +3,7 @@
 //! many rows and only those in view are laid out. Nothing is loaded and nothing is run: a picture and a link are words
 //! and an address. Pure.
 
+mod links;
 pub(crate) mod page;
 
 use mynd::Ink;
@@ -92,6 +93,40 @@ pub(crate) fn cut_runs(runs: Runs) -> Vec<Runs> {
     out
 }
 
+/// TEXT in pieces, each with whether it is a web address that stands bare in it.
+fn pieces(text: &str) -> Vec<(bool, &str)> {
+    let mut out = Vec::new();
+    let (mut rest, mut from) = (text, 0);
+    while let Some(found) = rest[from..].find("http") {
+        let at = from + found;
+        let tail = &rest[at..];
+        let scheme = ["https://", "http://"]
+            .iter()
+            .find(|s| tail.starts_with(*s));
+        let before = rest[..at].chars().next_back();
+        let starts = before.is_none_or(|c| c.is_whitespace() || c == '(');
+        let end = tail
+            .find(|c: char| c.is_whitespace() || c == '<')
+            .unwrap_or(tail.len());
+        let address = tail[..end].trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '\'', '"']);
+        match scheme {
+            Some(s) if starts && address.len() > s.len() => {
+                if at > 0 {
+                    out.push((false, &rest[..at]));
+                }
+                out.push((true, address));
+                rest = &rest[at + address.len()..];
+                from = 0;
+            }
+            _ => from = at + 4,
+        }
+    }
+    if !rest.is_empty() {
+        out.push((false, rest));
+    }
+    out
+}
+
 /// LINE of code as it is drawn.
 pub(crate) fn shown(line: &str) -> String {
     line.trim_end_matches('\r').replace('\t', "    ")
@@ -126,7 +161,7 @@ impl Reads {
     fn ink(&self) -> Ink {
         if self.strong > 0 {
             Ink::Strong
-        } else if !self.link.is_empty() {
+        } else if self.link.last().is_some_and(|t| links::followable(t)) {
             Ink::Link
         } else if self.italic > 0 {
             Ink::Italic
@@ -150,7 +185,7 @@ impl Reads {
         }
         let at = self.at.get_or_insert((from, to));
         at.1 = at.1.max(to);
-        let target = self.link.last().cloned();
+        let target = self.link.last().filter(|t| links::followable(t)).cloned();
         let goes_on = self.links.last().filter(|(n, _)| *n + 1 == self.runs.len());
         let same_target = goes_on.map(|(_, t)| t) == target.as_ref();
         match self.runs.last_mut() {
@@ -307,7 +342,15 @@ impl Reads {
             TagEnd::Emphasis => less(&mut self.italic),
             TagEnd::Strikethrough => less(&mut self.gone),
             TagEnd::Link => {
-                self.link.pop();
+                // a link that drgnx does not follow is words, with the address that it names
+                if let Some(target) = self.link.pop()
+                    && !links::followable(&target)
+                {
+                    let said = self.runs.last().map(|(_, t)| t.as_str());
+                    if said.is_none_or(|t| !t.ends_with(&target)) {
+                        self.say(self.ink(), &format!(" ({target})"), (from, to));
+                    }
+                }
             }
             TagEnd::Image => {
                 if let Some((alt, target, from)) = self.picture.take() {
@@ -379,6 +422,17 @@ pub(crate) fn rows(text: &str) -> Vec<Row> {
                     code.push_str(&t);
                 }
             }
+            Event::Text(t) if r.link.is_empty() => {
+                for (address, piece) in pieces(&t) {
+                    if address {
+                        r.link.push(piece.to_owned());
+                    }
+                    r.say(r.ink(), piece, at);
+                    if address {
+                        r.link.pop();
+                    }
+                }
+            }
             Event::Text(t) => r.say(r.ink(), &t, at),
             Event::Html(t) | Event::InlineHtml(t) => r.say(Ink::Plain, &t, at),
             Event::Code(t) => r.say(Ink::Code, &t, at),
@@ -426,6 +480,25 @@ mod tests {
             target: "https://x.test/b.png".to_owned(),
         };
         assert_eq!(rows[1].block, picture);
+    }
+
+    #[test]
+    fn a_bare_web_address_is_a_link_and_an_address_that_is_not_followed_is_words() {
+        let rows = rows("at https://a.example/x, or [a file](file:///etc/hosts)\n");
+        let Block::Words { runs, links, .. } = &rows[0].block else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(links, &[(1, "https://a.example/x".to_owned())]);
+        assert_eq!(runs[1], (Ink::Link, "https://a.example/x".to_owned()));
+        let said: String = runs.iter().map(|(_, t)| t.as_str()).collect();
+        assert_eq!(
+            said,
+            "at https://a.example/x, or a file (file:///etc/hosts)"
+        );
+        assert!(
+            runs[2..].iter().all(|(ink, _)| *ink == Ink::Plain),
+            "{runs:?}"
+        );
     }
 
     /// [D] pure: HTML, a link to a file of the machine and a picture of the web are words and addresses of the page:
