@@ -20,10 +20,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
+mod facts;
 mod file;
 mod shipped;
 mod theme;
 mod wire;
+pub use facts::{FactKind, Facts, GROUPS, Reach};
 use file::FileSpec;
 pub use file::{inside, parse_toml};
 pub use shipped::define_shipped;
@@ -333,6 +335,8 @@ struct Def {
     merge: Merge,
     on_error: OnError,
     decoder: Option<Decoder>,
+    /// What the key says about itself, for the settings page.
+    facts: Option<Arc<Facts>>,
 }
 
 impl Def {
@@ -773,10 +777,30 @@ impl Settings {
                 merge: options.merge,
                 on_error: options.on_error,
                 decoder: options.decoder,
+                facts: None,
             },
         );
         g.cur = Arc::new(next);
         Ok(())
+    }
+
+    /// What KEY says about itself from now on. A key that is not defined is refused.
+    pub fn set_facts(&self, key: &str, facts: Facts) -> villa::Result<()> {
+        let mut g = self.lock();
+        let mut next = (*g.cur).clone();
+        let Some(def) = next.defs.get_mut(key) else {
+            return Err(villa::Error::not_found(format!(
+                "The setting `{key}` is not defined."
+            )));
+        };
+        def.facts = Some(Arc::new(facts));
+        g.cur = Arc::new(next);
+        Ok(())
+    }
+
+    /// What KEY says about itself (none: a key with no facts, or no such key).
+    pub fn facts(&self, key: &str) -> Option<Arc<Facts>> {
+        self.lock().cur.defs.get(key)?.facts.clone()
     }
 
     /// Where the file of LEVEL is (user or machine). It is read by [`Settings::reload`] and written by `set`. A

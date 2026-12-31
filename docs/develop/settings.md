@@ -64,6 +64,13 @@ The editor's keys (`ui.zoom`, `ui.theme`, `ui.scroll.*`, `editor.wrap`, `editor.
 for a number, and a doc. `skipan::define_shipped` reads them, so the hub and the editor define the same keys from the same
 data. The font rows must equal `stafr::FontSettings::default()` (a test holds them).
 
+**What a key says about itself** (`skipan::Facts`, read with `Settings::facts(key)`), for the settings page. A table
+also needs `title`, `group` (one of `skipan::GROUPS`) and `reach` (`app`: one value for all projects; `project`: a
+project can have its own). `words` (what a search finds too), `unit` and `choices` (`[{value, words}]`, then any other
+value is refused) are optional. A table with a field missing is refused with the key's name. The hub's own keys have
+the same facts in `crates/hub/hattr/src/facts.rs` (one row for each key of `RUNTIME`; `disk.*` in `disk.rs`); a test
+holds the lists together, so a new key without its facts fails.
+
 - **The hub is the one writer.** `settings/set` takes these keys at the user, machine, project and project-local levels,
   as it takes a runtime setting, and checks the value by the definition (the range included). The hub itself reads none of
   them.

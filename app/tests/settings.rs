@@ -31,6 +31,33 @@ macro_rules! tests {
     };
 }
 
+#[test]
+fn every_shipped_key_has_its_facts() {
+    let s = skipan::Settings::new();
+    let keys = skipan::define_shipped(&s, include_str!("../../settings/defaults.toml")).unwrap();
+    assert!(keys.len() >= 146, "{}", keys.len());
+    for key in keys {
+        let f = s.facts(&key).unwrap_or_else(|| panic!("{key}"));
+        assert!(!f.title.is_empty() && !f.doc.is_empty(), "{key}");
+        assert!(skipan::GROUPS.contains(&f.group.as_str()), "{key}");
+        // a number that is a size, a time or a count says its unit
+        let counted = [
+            "size",
+            "line-height",
+            "-days",
+            "days",
+            "limit-mib",
+            "-lines",
+            "-above",
+            "group-after",
+        ];
+        let number = matches!(f.kind, skipan::FactKind::Int | skipan::FactKind::Float);
+        if number && counted.iter().any(|end| key.ends_with(end)) {
+            assert!(!f.unit.is_empty(), "{key} has no unit");
+        }
+    }
+}
+
 /// The pool an app's hub link runs on.
 fn pool() -> saman::Executor {
     saman::Executor::new(1).unwrap()
