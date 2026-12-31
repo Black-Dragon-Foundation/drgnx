@@ -6,6 +6,7 @@ mod aside;
 mod cache;
 mod chunk_cpp;
 mod chunk_csharp;
+mod chunk_dart;
 mod chunk_elisp;
 mod chunk_golden;
 mod chunk_langs;

@@ -169,7 +169,7 @@ fn initialize(entry: &Server, root: &Path, settings: &Value) -> Value {
             "definition": {"linkSupport": true},
             "references": {},
             "hover": {"contentFormat": ["markdown", "plaintext"]},
-            "completion": {"completionItem": {"snippetSupport": false}},
+            "completion": {"completionItem": {"snippetSupport": true}},
             "signatureHelp": {},
             "diagnostic": {},
             "publishDiagnostics": {"versionSupport": true},
@@ -285,11 +285,12 @@ fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> villa::Re
         What::Hover(_) => json!({"text": answers::hover(result)}),
         What::Completion(at) => {
             let typed = typed_before(path, *at, over);
-            let (items, incomplete) = answers::completions(result, path, over, &typed);
+            let indent = over.indent(path, at.line);
+            let (items, incomplete) = answers::completions(result, path, over, &typed, &indent);
             json!({"items": items, "incomplete": incomplete})
         }
         What::Resolve(_) => {
-            let (items, _) = answers::completions(&json!([result]), path, over, "");
+            let (items, _) = answers::completions(&json!([result]), path, over, "", "");
             json!({"items": items})
         }
         What::Signature(_) => answers::signature(result),

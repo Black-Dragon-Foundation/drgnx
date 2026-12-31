@@ -7,7 +7,7 @@ The Dart language extension.
 - `queries/highlights.scm`: adapted from the query of UserNobody14/tree-sitter-dart (MIT;
   `queries/LICENSE-queries`)
 - `queries/tags.scm`: the parser's query (MIT; `queries/LICENSE-queries`)
-- `queries/chunks.scm`: written for drgnx (GPL-3.0-or-later). The span of a function is its signature.
+- `queries/chunks.scm`: written for drgnx (GPL-3.0-or-later)
 - `queries/folds.scm`: written for drgnx (GPL-3.0-or-later)
 - Licence of the other files: GPL-3.0-or-later (`LICENSE`).
 

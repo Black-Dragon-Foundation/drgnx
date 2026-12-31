@@ -233,10 +233,14 @@ pub(super) fn chunk_with(
     let tree = bounds::parse(&mut parser, text, until)?;
     let root = tree.root_node();
     let mut cursor = root.walk();
+    // a body that stands beside its head is one form with it
+    let tails = spec.tails(root, root, text);
+    let joined: std::collections::HashSet<usize> = tails.values().map(|t| t.id()).collect();
     let nodes: Vec<Node> = root
         .children(&mut cursor)
-        .filter(|n| !n.kind().contains("comment"))
+        .filter(|n| !n.kind().contains("comment") && !joined.contains(&n.id()))
         .collect();
+    let end_of = |n: &Node| tails.get(&n.id()).map_or(n.end_byte(), |t| t.end_byte());
     let nws = Nws::new(text);
     let node_at = |start: usize| {
         nodes
@@ -250,20 +254,27 @@ pub(super) fn chunk_with(
         text,
         budget,
         title: None,
-        spans: nodes
-            .iter()
-            .map(|n| (n.start_byte(), n.end_byte()))
-            .collect(),
+        spans: nodes.iter().map(|n| (n.start_byte(), end_of(n))).collect(),
         // past the file's time the walk goes on with plain forms, and its result is not used
         analyse: &|s, e| match node_at(s).filter(|_| !until.passed()) {
-            Some(n) => analyse(spec, root, n, text),
+            Some(n) => Form {
+                end: e,
+                ..analyse(spec, root, n, text)
+            },
             None => Form::plain(s, e),
         },
         heading: &|_, _| None,
         cuts: &|f| {
             node_at(f.start)
                 .filter(|_| !until.passed())
-                .map(|n| cuts(helpers, spec, root, n, text, &nws, budget))
+                .map(|n| match tails.get(&n.id()) {
+                    Some(tail) => {
+                        let mut out = Vec::new();
+                        nested_cuts(*tail, text, &nws, budget, &mut out);
+                        out
+                    }
+                    None => cuts(helpers, spec, root, n, text, &nws, budget),
+                })
                 .unwrap_or_default()
         },
     });

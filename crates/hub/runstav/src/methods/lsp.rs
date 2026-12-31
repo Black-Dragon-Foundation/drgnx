@@ -151,6 +151,18 @@ pub struct Item {
     pub doc: Option<String>,
     /// What `lsp/resolve` takes back.
     pub resolve: serde_json::Value,
+    /// The places of a snippet in `insert`, in the order of Tab: stop 1, 2, ..., 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 257))]
+    pub places: Vec<SnippetPlace>,
+}
+
+/// A place of a snippet: the characters `at..at + len` of the inserted text. Places of one stop get the same letters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct SnippetPlace {
+    pub stop: u32,
+    pub at: u32,
+    pub len: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
@@ -193,6 +205,9 @@ pub struct LspAnswer {
     pub signature: Option<u64>,
     #[serde(default)]
     pub parameter: Option<u64>,
+    /// The words of the active parameter of the active signature.
+    #[serde(default)]
+    pub argument: Option<String>,
     #[serde(default)]
     pub problems: Vec<Problem>,
     #[serde(default)]

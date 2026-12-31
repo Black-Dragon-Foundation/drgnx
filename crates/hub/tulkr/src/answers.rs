@@ -58,6 +58,14 @@ impl Over<'_> {
     }
 
     /// Our place (LINE, COLUMN) of PATH as the server's position. `None`: the view has no such line.
+    pub fn indent(&self, path: &Path, line: u64) -> String {
+        let line = self.line(path, line).unwrap_or_default();
+        line.chars()
+            .take_while(|c| matches!(c, ' ' | '\t'))
+            .collect()
+    }
+
+    /// The protocol's position of the byte COLUMN of LINE; none when the file has no such line.
     pub fn position(&self, path: &Path, line: u64, column: u64) -> Option<Value> {
         let text = self.line(path, line)?;
         let character = from_bytes(self.columns, &text, column);
@@ -132,6 +140,8 @@ pub struct Completion {
     pub doc: Option<String>,
     /// What `lsp/resolve` takes back.
     pub resolve: Value,
+    /// The places of a snippet in `insert`, in the order of Tab.
+    pub places: Vec<crate::snippet::Stop>,
 }
 
 /// The most rows of a completion.
@@ -328,6 +338,7 @@ pub fn completions(
     path: &Path,
     over: &Over,
     typed: &str,
+    indent: &str,
 ) -> (Vec<Completion>, bool) {
     let items = if result.is_array() {
         result
@@ -370,6 +381,15 @@ pub fn completions(
             } else {
                 &edit["insert"]
             };
+            // a snippet that drgnx cannot read puts its plain name in
+            let (insert, places) = if c["insertTextFormat"] == 2 {
+                crate::snippet::read(&insert, indent).unwrap_or_else(|| {
+                    let plain = c["filterText"].as_str().unwrap_or(&label);
+                    (plain.to_string(), Vec::new())
+                })
+            } else {
+                (insert, Vec::new())
+            };
             let doc = &c["documentation"];
             Some(Completion {
                 detail: text(c, "detail"),
@@ -387,6 +407,7 @@ pub fn completions(
                 resolve: c.clone(),
                 label,
                 insert,
+                places,
             })
         })
         .collect();
@@ -394,16 +415,32 @@ pub fn completions(
     (rows, cut || incomplete)
 }
 
-/// The labels of a `SignatureHelp`, and which one and which parameter are active.
+/// The labels of a `SignatureHelp`, which one and which parameter are active, and the words of that parameter.
 pub fn signature(result: &Value) -> Value {
-    let labels: Vec<&str> = list(&result["signatures"])
-        .into_iter()
-        .filter_map(|s| s["label"].as_str())
-        .collect();
+    let all = list(&result["signatures"]);
+    let labels: Vec<&str> = all.iter().filter_map(|s| s["label"].as_str()).collect();
+    let active = result["activeSignature"].as_u64().unwrap_or(0);
+    let one = usize::try_from(active)
+        .ok()
+        .and_then(|i| all.get(i).copied());
+    let parameter = one
+        .and_then(|s| s["activeParameter"].as_u64())
+        .or_else(|| result["activeParameter"].as_u64());
+    let argument = one.zip(parameter).and_then(|(s, p)| {
+        let of = &s["parameters"][usize::try_from(p).ok()?]["label"];
+        if let Some(words) = of.as_str() {
+            return Some(words.to_string());
+        }
+        // two places of the label, in UTF-16
+        let units: Vec<u16> = s["label"].as_str()?.encode_utf16().collect();
+        let at = |i: usize| usize::try_from(of[i].as_u64()?).ok();
+        String::from_utf16(units.get(at(0)?..at(1)?)?).ok()
+    });
     json!({
         "signatures": labels,
-        "signature": result["activeSignature"].as_u64().unwrap_or(0),
-        "parameter": result["activeParameter"].as_u64(),
+        "signature": active,
+        "parameter": parameter,
+        "argument": argument,
     })
 }
 
@@ -467,10 +504,10 @@ mod tests {
             .collect();
         let list = json!({"items": items});
         let path = Path::new("/w/a.rs");
-        let (rows, incomplete) = completions(&list, path, &over, "04000");
+        let (rows, incomplete) = completions(&list, path, &over, "04000", "");
         assert!(rows.iter().any(|r| r.label == "name_04000"));
         assert_eq!((rows[0].kind, incomplete), (Some("function"), false));
-        let (rows, incomplete) = completions(&list, path, &over, "");
+        let (rows, incomplete) = completions(&list, path, &over, "", "");
         assert_eq!((rows.len(), incomplete), (ROWS_MOST, true));
     }
 
