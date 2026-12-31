@@ -86,6 +86,9 @@ pub trait Host: starf::host::Host {
     /// Why no agent may read the file at PATH (none: it may), by the one rule of `files/private` without git
     /// ([`norn::deny::why_private`]). An error while the deny list cannot be asked: then nothing is read.
     fn why_private<'a>(&'a self, path: PathBuf) -> Boxed<'a, villa::Result<Option<String>>>;
+    /// Whether an editor holds text of the file at PATH (resolved) that is not saved, by the editor's journal. True also
+    /// when the hub cannot tell.
+    fn unsaved_in_editor<'a>(&'a self, path: PathBuf) -> Boxed<'a, bool>;
     /// The hub's one deny list, for a process that asks the hub at each look (a chat's private view). None: the hub does
     /// not have it yet.
     fn deny_shared(&self) -> Option<norn::deny::SharedDeny>;
@@ -108,6 +111,9 @@ pub struct SessionUnits {
 impl<H: Host + ?Sized> Host for Arc<H> {
     fn why_private<'a>(&'a self, path: PathBuf) -> Boxed<'a, villa::Result<Option<String>>> {
         (**self).why_private(path)
+    }
+    fn unsaved_in_editor<'a>(&'a self, path: PathBuf) -> Boxed<'a, bool> {
+        (**self).unsaved_in_editor(path)
     }
     fn private_list<'a>(&'a self) -> Boxed<'a, Result<crate::rules::Listed, Error>> {
         (**self).private_list()

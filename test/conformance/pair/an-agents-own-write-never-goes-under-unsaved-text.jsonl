@@ -1,0 +1,27 @@
+{"scenario": "pair/an-agents-own-write-never-goes-under-unsaved-text", "requires": ["v1", "test-hooks"], "doc": "A worker writes with fs/write_text_file, past the pair door. A file that an editor has open with nothing unsaved is written, so a user who only looks does not stop the worker (that the editor then shows the new text: skjal's a_clean_document_reloads_an_outside_change_as_one_edit_by_disk). A file in which the editor holds text that is not saved is not written and the agent is told why, so the text stays on its own ground. What makes it fail: the refusal of a clean file, or the write going to the disk under unsaved text."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p && cd $ROOT/p && git init -q -b main && printf 'one\\n' > a.rs && printf 'one\\n' > c.rs && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "pair/open", "params": {"file": "$ROOT/p/a.rs", "kind": "normal"}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "result": true}}
+{"do": "send", "conn": "e", "json": {"id": 3, "method": "pair/open", "params": {"file": "$ROOT/p/c.rs", "kind": "normal"}}}
+{"do": "expect", "conn": "e", "json": {"id": 3, "result": true}}
+{"do": "send", "conn": "e", "json": {"id": 4, "method": "streams/open", "params": {"root": "$ROOT/p", "branch": "main"}}}
+{"do": "expect", "conn": "e", "json": {"id": 4, "result": {"trunk": "$any"}}, "within_ms": 15000}
+{"do": "journal", "conn": "e", "id": 5, "root": "$ROOT/p", "path": "c.rs", "at": 0, "inserted": "typed\n"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-claude", "cwd": "$ROOT/p", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/send", "params": {"id": "$a", "text": "fs:write a.rs CHANGED"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": true}}
+{"do": "file", "path": "$ROOT/p/a.rs", "contains": "CHANGED", "within_ms": 30000}
+{"do": "poll", "conn": "c", "json": {"id": 3, "method": "agents/get", "params": {"id": "$a"}}, "expect": {"id": 3, "result": {"session": {"status": "idle"}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "agents/send", "params": {"id": "$a", "text": "fs:write c.rs CHANGED"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": true}}
+{"do": "poll", "conn": "c", "json": {"id": 5, "method": "agents/get", "params": {"id": "$a"}}, "expect": {"id": 5, "result": {"session": {"status": "idle"}, "entries": {"$contains": [{"type": "tool", "kind": "edit", "content": {"$contains": [{"type": "content", "content": {"type": "text", "text": {"$text": ["refused", "is not saved"]}}}]}}]}}}, "within_ms": 30000, "every_ms": 100}
+{"do": "file", "path": "$ROOT/p/c.rs", "contains": "one"}

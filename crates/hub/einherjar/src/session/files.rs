@@ -523,26 +523,33 @@ impl Session {
                 self.told_of_change(&hook, path).await;
             }
         }
-        // the hub never writes the disk behind a file that an editor has open, or had open when it went away: a session
-        // whose writes do not go through the pair door is refused here, whatever it is and wherever the file lies
-        let route = self.pair.route(&real);
-        if route != crate::pair::open_set::Route::Disk {
+        // a write past the pair door goes to the disk also behind a file that an editor has open (the editor takes the
+        // new text), but never under text that is not saved there: whatever the session is, wherever the file lies
+        let open = self.pair.route(&real) != crate::pair::open_set::Route::Disk;
+        if open {
+            let unsaved = match self.front() {
+                Some(front) => front.unsaved_in_editor(real.clone()).await,
+                None => true,
+            };
+            let way = if unsaved {
+                "refused: open with text that is not saved, past the pair door"
+            } else {
+                "to the disk, open in an editor with nothing unsaved"
+            };
             tracing::info!(
-                way = "refused: open in an editor, past the pair door",
-                ok = false,
+                way,
+                ok = !unsaved,
                 "an agent's write to a file that an editor has open"
             );
-            let why = match route {
-                crate::pair::open_set::Route::Refused(why) => why,
-                _ => "the user has this file open in the editor",
-            };
-            return Err((
-                -32000,
-                format!(
-                    "{path}: {why}: nothing is written under the user's text. Ask the user to close the file, or to \
-                     make the change there"
-                ),
-            ));
+            if unsaved {
+                return Err((
+                    -32000,
+                    format!(
+                        "{path}: the user has text in this file that is not saved: nothing is written under it. Ask \
+                         the user to save or to undo it, then write again"
+                    ),
+                ));
+            }
         }
         // the edit steps closed since the last write hold the tree as it is now, before this one (after the hooks:
         // a refused write leaves them for the next)

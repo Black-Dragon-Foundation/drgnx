@@ -986,6 +986,45 @@ impl Service {
         let private = self.hooks().private;
         crate::clock::blocking(move |b| unsaved_in(b, &journals, &checkout, &*private)).await?
     }
+
+    /// Whether an editor holds text of FILE (resolved) that is not saved, by its journal. A journal of FILE that cannot
+    /// be read, or that does not say the text, counts as one that holds it.
+    pub async fn holds_unsaved(&self, file: &Path) -> villa::Result<bool> {
+        let (journals, file) = (self.journals(), file.to_path_buf());
+        crate::clock::blocking(move |b| unsaved_of(b, &journals, &file)).await?
+    }
+}
+
+/// [`Service::holds_unsaved`] from the journals in the folder JOURNALS.
+fn unsaved_of(b: &saman::Blocking, journals: &Path, file: &Path) -> villa::Result<bool> {
+    for doc in Journal::documents(b, journals)? {
+        let Some(of) = Journal::file_of(b, journals, doc) else {
+            continue;
+        };
+        if eitri::fs::canonicalize(b, &of).unwrap_or(of) != file {
+            continue;
+        }
+        let Ok(read) = Journal::read_unsaved(b, journals, doc, &|_| Ok(false)) else {
+            return Ok(true);
+        };
+        if !read.is_some() {
+            continue;
+        }
+        let Ok(Some(draft)) = read.draft() else {
+            return Ok(true);
+        };
+        // saved: the steps took each other back, or a save has no save point yet and the disk holds the text
+        let text = skra::content_hash(&draft.text);
+        if draft.file != Some(text)
+            && eitri::fs::read(b, file)
+                .ok()
+                .map(|now| skra::content_hash(&now))
+                != Some(text)
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Why the text of a document is not known: its journal does not say it.

@@ -17,7 +17,8 @@
 //! - **Which editor** ([`super::open_set`]): a write goes to the editor that has the file open as a normal buffer; a
 //!   large or remote buffer refuses it, a file an editor had when it went away refuses "the editor is away", and a
 //!   file no editor has goes to the disk ([`super::disk`]: atomic, over the session's read only, recorded in the
-//!   history as the agent's).  The hub never writes the disk behind an open file.
+//!   history as the agent's).  The door never writes the disk behind an open file; a session whose writes do not come
+//!   here writes it only while the editor has nothing unsaved in it ([`crate::session`]).
 //! - **The toggle, the wheel and the matrix** ([`Door::toggle`], [`Door::hold`], [`Door::recheck`]): pair off, the user
 //!   holding the wheel, or a matrix change that makes `chat.project-edit` never ([`follow_matrix`]) closes the
 //!   session's door at once: its writes not yet sent are refused, the editor drops those it holds (`pair-drop`, each
