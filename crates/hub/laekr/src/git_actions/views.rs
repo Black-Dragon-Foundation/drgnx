@@ -73,17 +73,32 @@ impl Checkout {
 
     /// Stage the hunk of TEXT (REL's open buffer) that starts at line NEW_START: the index gets its text with that hunk
     /// applied to what the index holds; the work tree is not touched. False when there is no such hunk against the index.
+    /// SHOWN is what the user saw of the hunk (its lines in the index, then its lines in the buffer): when the text
+    /// moved since, nothing is staged.
     pub fn stage_hunk(
         &self,
         b2: &saman::Blocking,
         rel: &str,
         text: &str,
         new_start: i64,
+        shown: (&str, &str),
     ) -> villa::Result<bool> {
         use crate::git_actions::blob;
-        let (mode, index) = match blob::index_entry(b2, &self.git_dir, &self.root, rel) {
-            Some((m, b)) => (m, String::from_utf8_lossy(&b).into_owned()),
-            None => ("100644".to_owned(), String::new()),
+        use std::os::unix::fs::PermissionsExt as _;
+        // a text that is not UTF-8 reached the editor with other bytes: to write it back would change them
+        let not_utf8 = || villa::Error::invalid("the file is not UTF-8: stage it whole");
+        let file = self.root.join(rel);
+        if eitri::fs::read(b2, &file).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err()) {
+            return Err(not_utf8());
+        }
+        let (mode, index) = match blob::index_entry(b2, &self.git_dir, &self.root, rel)? {
+            Some((m, b)) => (m, String::from_utf8(b).map_err(|_| not_utf8())?),
+            None => {
+                let runs = eitri::fs::metadata(b2, &file)
+                    .is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+                let mode = if runs { "100755" } else { "100644" };
+                (mode.to_owned(), String::new())
+            }
         };
         let hunks = head_hunks(&index, text);
         let Some(h) = hunks.iter().find(|h| h.new_start == new_start) else {
@@ -103,18 +118,19 @@ impl Checkout {
         } else {
             from(h.new_start) - 1
         };
+        let old_end = (first_old + from(h.old_count)).min(lines.len());
+        let new_end = (first_new + from(h.new_count)).min(new.len());
+        let was = &lines[first_old.min(lines.len())..old_end];
+        let is = &new[first_new.min(new.len())..new_end];
+        if (was.concat().as_str(), is.concat().as_str()) != shown {
+            return Err(villa::Error::invalid(
+                "the text changed since the hunk was shown: look again",
+            ));
+        }
         let mut out = String::new();
         out.extend(lines[..first_old.min(lines.len())].iter().copied());
-        out.extend(
-            new[first_new.min(new.len())..(first_new + from(h.new_count)).min(new.len())]
-                .iter()
-                .copied(),
-        );
-        out.extend(
-            lines[(first_old + from(h.old_count)).min(lines.len())..]
-                .iter()
-                .copied(),
-        );
+        out.extend(is.iter().copied());
+        out.extend(lines[old_end..].iter().copied());
         blob::stage_bytes(b2, &self.git_dir, &self.root, rel, &mode, out.as_bytes())
             .map_err(|e| villa::Error::invalid(format!("git: {e}")))?;
         Ok(true)
@@ -282,15 +298,20 @@ mod tests {
             // stage hunk: only the append goes in the index, then the first hunk on top; the work tree is not touched
             let (dir, co) = repo(b2, "a\nb\nc\nd\n");
             let now = "a\nB\nc\nd\ne\n";
-            assert!(co.stage_hunk(b2, "a.txt", now, 5).unwrap());
+            // Catches: a hunk that is not what the user saw any more
+            assert!(
+                co.stage_hunk(b2, "a.txt", now, 2, ("b\n", "other\n"))
+                    .is_err()
+            );
+            assert!(co.stage_hunk(b2, "a.txt", now, 5, ("", "e\n")).unwrap());
             assert_eq!(git(b2, dir.path(), &["show", ":a.txt"]), "a\nb\nc\nd\ne");
-            assert!(co.stage_hunk(b2, "a.txt", now, 2).unwrap());
+            assert!(co.stage_hunk(b2, "a.txt", now, 2, ("b\n", "B\n")).unwrap());
             assert_eq!(git(b2, dir.path(), &["show", ":a.txt"]), "a\nB\nc\nd\ne");
             assert_eq!(
                 eitri::fs::read_to_string(b2, dir.path().join("a.txt")).unwrap(),
                 "a\nb\nc\nd\n"
             );
-            assert!(!co.stage_hunk(b2, "a.txt", now, 3).unwrap());
+            assert!(!co.stage_hunk(b2, "a.txt", now, 3, ("", "")).unwrap());
         })
         .unwrap();
     }

@@ -50,7 +50,10 @@ pub async fn on_git_event(
 ) -> villa::Result<Vec<Landed>> {
     let internal = |e: CoordError| villa::Error::internal(e.to_string());
     refresh_lanes(db).await;
-    let queue = db.read(|c| Ok(merges::list(c)?)).await.map_err(internal)?;
+    let queue = db
+        .read(|c| Ok(merges::watched(c)?))
+        .await
+        .map_err(internal)?;
     let (repo, branches) = (repo.to_path_buf(), branches.to_vec());
     let acts = crate::clock::blocking(move |b| acts(b, &repo, &branches, &queue))
         .await

@@ -255,7 +255,7 @@ run!(
             titled(&app, "No cursors were added"),
             [(
                 "No cursors were added".to_owned(),
-                "\u{201c}a\u{201d} is in this file 10,001 times. The limit is 10,000 cursors."
+                "\u{201c}a\u{201d} is in this file 10,001 times. The limit is 10,000 cursors (editor.cursor.most)."
                     .to_owned()
             )]
         );
@@ -264,7 +264,7 @@ run!(
         keys(&mut app, b, &["ctrl+a", "alt+shift+i"]);
         assert_eq!(
             titled(&app, "No cursors were added")[0].1,
-            "This asks for 10,001 cursors. The limit is 10,000 cursors."
+            "This asks for 10,001 cursors. The limit is 10,000 cursors (editor.cursor.most)."
         );
         count(&mut app, 1);
         assert_eq!(copy(&mut app, b)[0].len(), 20_002);

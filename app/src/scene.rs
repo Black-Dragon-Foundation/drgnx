@@ -11,14 +11,19 @@ mod agents_new;
 mod agents_talk;
 mod clipboard;
 mod disk;
+mod extensions;
 mod forget;
 mod history;
 mod kit;
 mod made;
 mod many;
 mod menus;
+mod panels;
 mod restore;
 mod review;
+mod settings;
+mod tiles;
+mod views;
 
 use crate::frame::App;
 use glitnir::backing::Backing;
@@ -68,7 +73,8 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 585] = [
+/// An `extensions` scene is the Extensions view with a made list, or one of its questions.
+pub static SCENES: [(&str, &str); 646] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -312,6 +318,22 @@ pub static SCENES: [(&str, &str); 585] = [
     ("file-pack-narrow-light", "light"),
     ("file-pack-narrow-hc", "high-contrast"),
     ("goto-line-dark", "dark"),
+    ("scm-changes-dark", "dark"),
+    ("scm-conflict-dark", "dark"),
+    ("scm-empty-dark", "dark"),
+    ("scm-narrow-dark", "dark"),
+    ("rundebug-stop-dark", "dark"),
+    ("terminal-tile-dark", "dark"),
+    ("extensions-list-dark", "dark"),
+    ("extensions-available-dark", "dark"),
+    ("extensions-updates-dark", "dark"),
+    ("extensions-page-dark", "dark"),
+    ("extensions-more-dark", "dark"),
+    ("extensions-unchecked-dark", "dark"),
+    ("extensions-first-dark", "dark"),
+    ("extensions-progress-dark", "dark"),
+    ("extensions-offline-dark", "dark"),
+    ("extensions-narrow-dark", "dark"),
     ("clipboard-dark", "dark"),
     ("clipboard-light", "light"),
     ("clipboard-hc", "high-contrast"),
@@ -581,6 +603,18 @@ pub static SCENES: [(&str, &str); 585] = [
     ("title-long-480-dark", "dark"),
     ("title-long-960-dark", "dark"),
     ("title-two-dark", "dark"),
+    ("tiles-split-dark", "dark"),
+    ("tiles-many-dark", "dark"),
+    ("tiles-resize-dark", "dark"),
+    ("tiles-full-dark", "dark"),
+    ("tiles-letters-dark", "dark"),
+    ("tiles-drop-dark", "dark"),
+    ("tiles-resize-light", "light"),
+    ("tiles-full-light", "light"),
+    ("tiles-letters-light", "light"),
+    ("tiles-resize-hc", "high-contrast"),
+    ("tiles-full-hc", "high-contrast"),
+    ("tiles-letters-hc", "high-contrast"),
     ("title-both-dark", "dark"),
     ("title-none-dark", "dark"),
     ("title-hover-dark", "dark"),
@@ -654,6 +688,39 @@ pub static SCENES: [(&str, &str); 585] = [
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
+    ("explorer-views-dark", "dark"),
+    ("explorer-views-light", "light"),
+    ("explorer-views-hc", "high-contrast"),
+    ("explorer-closed-dark", "dark"),
+    ("explorer-closed-light", "light"),
+    ("explorer-closed-hc", "high-contrast"),
+    ("explorer-drawer-narrow-dark", "dark"),
+    ("explorer-drawer-narrow-light", "light"),
+    ("explorer-drawer-narrow-hc", "high-contrast"),
+    ("settings-page-dark", "dark"),
+    ("settings-page-light", "light"),
+    ("settings-page-hc", "high-contrast"),
+    ("settings-page-narrow-dark", "dark"),
+    ("settings-page-narrow-light", "light"),
+    ("settings-modified-dark", "dark"),
+    ("settings-modified-light", "light"),
+    ("settings-none-dark", "dark"),
+    ("settings-nohub-dark", "dark"),
+    ("settings-nohub-light", "light"),
+    ("work-tree-dark", "dark"),
+    ("work-tree-light", "light"),
+    ("work-tree-narrow-dark", "dark"),
+    ("work-board-dark", "dark"),
+    ("work-task-dark", "dark"),
+    ("work-task-light", "light"),
+    ("work-empty-dark", "dark"),
+    ("markdown-side-dark", "dark"),
+    ("markdown-side-light", "light"),
+    ("markdown-page-dark", "dark"),
+    ("markdown-long-dark", "dark"),
+    ("cards-tab-dark", "dark"),
+    ("cards-tab-light", "light"),
+    ("cards-none-dark", "dark"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -900,6 +967,14 @@ pub fn render(
         "restore",
         "review",
         "kit",
+        "extensions",
+        "scm",
+        "rundebug",
+        "terminal",
+        "settings",
+        "work",
+        "markdown",
+        "cards",
     ]
     .iter()
     .any(|p| name.starts_with(p));
@@ -927,11 +1002,20 @@ pub fn render(
         "goto-line",
         "title",
         "projects",
+        "work",
+        "markdown",
+        "cards",
     ]
     .iter()
     .any(|p| name.starts_with(p))
     {
         made::state(b, &mut app, name)?;
+    }
+    if ["work", "markdown", "cards"]
+        .iter()
+        .any(|p| name.starts_with(p))
+    {
+        views::draw(b, &mut app, &theme, name)?;
     }
     // the states with no text have nothing to colour, and a file whose pack is asked about has no grammar yet
     let no_text = matches!(
@@ -947,8 +1031,14 @@ pub fn render(
     if name.starts_with("history") {
         history::draw(b, &mut app, &theme, name)?;
     }
+    if name.starts_with("settings") {
+        settings::draw(b, &mut app, &theme, name)?;
+    }
     if name.starts_with("forget") {
         forget::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("extensions") {
+        extensions::draw(b, &mut app, &theme, name)?;
     }
     if name.starts_with("agents") {
         agents::draw(b, &mut app, &theme, name)?;
@@ -961,6 +1051,19 @@ pub fn render(
     }
     if name.starts_with("review") {
         review::draw(b, &mut app, &theme, name)?;
+    }
+    if name.starts_with("tiles") {
+        made::state(b, &mut app, "file")?;
+        colour(b, &mut app, &theme)?;
+        tiles::draw(b, &mut app, &theme, name)?;
+    }
+    let of_views = ["scm", "rundebug", "terminal"]
+        .iter()
+        .any(|p| name.starts_with(p));
+    if of_views {
+        made::state(b, &mut app, "file")?;
+        colour(b, &mut app, &theme)?;
+        panels::draw(b, &mut app, &theme, name)?;
     }
     let dock_focus = name.starts_with("file-dock-focus");
     if dock_focus {
@@ -1056,6 +1159,19 @@ pub fn render(
                 ),
             },
         );
+    }
+    // the left panel: its list of views, the window with no panel, and the drawer of a narrow window
+    if name.starts_with("explorer-views") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.run_menu(b, WINDOW, crate::menus::Ask::Views);
+    }
+    if name.starts_with("explorer-closed") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.run_id(b, WINDOW, "panel.toggle", Value::Null);
+    }
+    if name.starts_with("explorer-drawer") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.run_id(b, WINDOW, "explorer.focus", Value::Null);
     }
     if name.starts_with("explorer-dialog") {
         // a second "Open folder…" while the first dialog is open

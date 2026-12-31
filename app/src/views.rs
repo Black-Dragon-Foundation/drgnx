@@ -119,8 +119,8 @@ impl mynd::Present for Head {
     /// stays whole. The field and the note under it are [`head`]'s.
     fn present(ui: &mut mynd::Ui, h: Obj<Self>) {
         use mynd::kit::Tone;
-        ui.pane_head(move |ui| {
-            ui.text(move |r| h.get(r).title).style(mynd::Style::Strong);
+        ui.view_head(move |ui| {
+            ui.view_title(move |r| h.get(r).title);
             ui.when(
                 move |r| h.get(r).changed_on,
                 move |ui| {
@@ -137,7 +137,9 @@ impl mynd::Present for Head {
             ui.when(
                 move |r| h.get(r).listing,
                 move |ui| {
-                    ui.label("Listing\u{2026}").style(mynd::Style::Small);
+                    ui.label("Listing\u{2026}")
+                        .style(mynd::Style::Small)
+                        .drop_order(1);
                 },
             );
             // a new file and the filter need the listing, which needs the hub and the folder
@@ -146,10 +148,12 @@ impl mynd::Present for Head {
                 h.away.is_empty() && h.gone.is_empty()
             };
             ui.when(lists, move |ui| {
-                ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new");
+                ui.icon_button(mynd::Icon("file-plus"), "New file", "file.new")
+                    .drop_order(2);
             });
             ui.when(lists, move |ui| {
-                ui.icon_button(FILTER, "Filter", "explorer.filter");
+                ui.icon_button(FILTER, "Filter", "explorer.filter")
+                    .drop_order(3);
             });
             ui.when(
                 move |r| h.get(r).gone.is_empty(),

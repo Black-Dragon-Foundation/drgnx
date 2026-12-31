@@ -272,6 +272,151 @@ fn check_commit(p: &Commit) -> Result<(), Error> {
     Ok(())
 }
 
+/// `git/changes`: the changed files of the repository at ROOT, a page at a time.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangesParams {
+    pub root: AbsPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+/// How many changed files a page has when `limit` is not given, and at most.
+pub const CHANGES_DEFAULT_LIMIT: u32 = 1000;
+pub const CHANGES_MAX_LIMIT: u32 = 5000;
+
+/// One changed file. STAGED and UNSTAGED are git's letters (`M`, `A`, `D`, `R`, `C`, `T`; `?` for a file git does not
+/// hold), each missing when that side did not change. An untracked folder is one row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangeRow {
+    pub path: String,
+    /// The name before a rename or a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub staged: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unstaged: Option<String>,
+    #[serde(default)]
+    pub conflict: bool,
+}
+
+/// The changes of a repository and where its HEAD stands.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Changes {
+    /// None on a checkout of a commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default)]
+    pub behind: u32,
+    /// The branch follows one of a remote.
+    #[serde(default)]
+    pub upstream: bool,
+    #[schemars(length(max = 5000))]
+    pub changes: Vec<ChangeRow>,
+    /// How many files changed; the pages end at the first 10000.
+    pub total: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+}
+
+/// `git/log`: the commits of HEAD of the repository at ROOT, newest first, a page at a time.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LogParams {
+    pub root: AbsPath,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// The `next` of the page before: the pages go on from the HEAD of the first one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+pub const LOG_DEFAULT_LIMIT: u32 = 100;
+pub const LOG_MAX_LIMIT: u32 = 500;
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct LogRow {
+    pub sha: String,
+    #[schemars(length(max = 64))]
+    pub parents: Vec<String>,
+    pub author: String,
+    pub time: i64,
+    /// The first line of the message, cut when very long.
+    pub subject: String,
+    /// The branches and tags at it, as git says them.
+    pub refs: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
+pub struct Log {
+    #[schemars(length(max = 500))]
+    pub commits: Vec<LogRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<Cursor>,
+    /// How many commits follow are not counted: always missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining: Option<u64>,
+}
+
+/// Which text of a file `git/blob` answers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum BlobSide {
+    Head,
+    Index,
+    /// The three stages of a file in conflict: the common text, this branch's and the one that comes in.
+    Base,
+    Ours,
+    Theirs,
+}
+
+/// `git/blob`: the text of PATH at HEAD, in the index or at a stage of a conflict, a byte range of it.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlobParams {
+    pub root: AbsPath,
+    /// Relative to the root.
+    pub path: String,
+    pub side: BlobSide,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_byte: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u32>,
+}
+
+pub const BLOB_DEFAULT_BYTES: u32 = 1 << 18;
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Blob {
+    /// Missing when that side has no such file, when it is not text, and when it is too large to show.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// The whole file's size; missing when that side has no such file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_byte: Option<u64>,
+}
+
+fn check_blob(p: &BlobParams) -> Result<(), Error> {
+    check_path(&p.path)
+}
+
 /// A branch name the user typed or picked: not empty, not an option, no NUL or control characters.
 fn check_branch(b: &str) -> Result<(), Error> {
     if b.is_empty() || b.len() > BRANCH_MAX || b.starts_with('-') || b.chars().any(char::is_control)
@@ -334,6 +479,25 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Paged { default: BRANCHES_DEFAULT_LIMIT, max: BRANCHES_MAX_LIMIT },
             classes: [User], writes: false, program: Free,
             doc: "a repository's branches for the picker: local, then remote, each newest first, a page at a time (limit, cursor; next and remaining in the answer)",
+        ),
+        method!(
+            "git/changes", GitChanges(ChangesParams) -> Changes,
+            size: Paged { default: CHANGES_DEFAULT_LIMIT, max: CHANGES_MAX_LIMIT },
+            classes: [User], writes: false, program: Never at "the Source Control view",
+            doc: "a repository's changed files, staged and not staged apart, with its branch: a page at a time (limit, cursor; next and remaining in the answer). The Explorer's event of a watched root says when to ask again",
+        ),
+        method!(
+            "git/log", GitLog(LogParams) -> Log,
+            size: Paged { default: LOG_DEFAULT_LIMIT, max: LOG_MAX_LIMIT },
+            classes: [User], writes: false, program: Never at "the Source Control view",
+            doc: "the commits of a repository's HEAD, newest first, a page at a time (limit, cursor; next in the answer)",
+        ),
+        method!(
+            "git/blob", GitBlob(BlobParams) -> Blob,
+            size: Ranged { default_bytes: BLOB_DEFAULT_BYTES },
+            classes: [User], writes: false, program: Never at "the Source Control view",
+            doc: "the text of a file at HEAD, in the index, or at a side of its conflict (base, ours, theirs): a byte range of it (from_byte, max_bytes), its size and where the next read starts",
+            check: check_blob,
         ),
         method!(
             "git/checkout", GitCheckout(Checkout) -> bool,

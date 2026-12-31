@@ -28,6 +28,8 @@ pub(crate) struct Shared {
     pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
     /// The commands' titles by id (`Documents::set_command_titles`).
     pub titles: std::collections::HashMap<String, String>,
+    /// The host's values of the views and of the input (`Documents::set_rules`).
+    pub rules: crate::Rules,
 }
 
 /// The builder of one instance: its engine, its slab and the block under construction.
@@ -440,6 +442,14 @@ impl BlockRef<'_> {
     pub fn flat(&mut self) -> &mut Self {
         self.mods(|m| m.flat = true)
     }
+    /// The block is PART of a drop-down or of a number field.
+    pub(crate) fn part_of(&mut self, part: crate::chooser::Part) -> &mut Self {
+        self.mods(|m| m.part_of = Some(part))
+    }
+    /// The block is the popup of its stack, ANCHOR below its top.
+    pub(crate) fn popup(&mut self, anchor: f32) -> &mut Self {
+        self.mods(|m| m.popup = Some(anchor))
+    }
     /// A click on the block, or on what it holds, runs CMD on ARG (as a button does).
     pub fn press(&mut self, cmd: &str, arg: Option<AnyObj>) -> &mut Self {
         let cmd = bod::CommandId::from(cmd);
@@ -560,6 +570,17 @@ impl<'a> Ui<'a> {
         let words: String = runs.iter().map(|(_, words)| words.as_str()).collect();
         let mut b = self.label(&words);
         b.mods(|m| m.rich = Some(runs.into()));
+        b
+    }
+
+    /// A grid of monospace cells: a terminal's screen. The caller gives it its size. No agent reads what it shows.
+    /// NAME is the block's words, which are not drawn: how the caller finds the grid's place in a frame.
+    pub fn cells(&mut self, name: &str, cells: std::rc::Rc<crate::cells::Cells>) -> BlockRef<'_> {
+        let mut b = self.label(name);
+        b.mods(|m| {
+            m.cells = Some(cells);
+            m.user_only = true;
+        });
         b
     }
 

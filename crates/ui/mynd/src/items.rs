@@ -52,6 +52,10 @@ pub(crate) struct Emit<'a> {
     pub into: Option<usize>,
     /// The innermost card that the walk is inside (device px), and the radius of its corners.
     pub card: Option<(Rect, f32)>,
+    /// The window (device px): a popup stays inside it, whatever its stack is cut by.
+    pub window: Rect,
+    /// The host's values of the views.
+    pub rules: crate::Rules,
     /// The documents' text, which the view blocks draw (and record what they drew in).
     pub text: &'a mut crate::view::Texts,
     /// What the input method still composes, by field: shown, never in the field's value.
@@ -129,6 +133,23 @@ impl Emit<'_> {
         };
         let (size, kids, baseline) = (en.size, en.kids.clone(), en.baseline);
         let (content, lines, pieces) = (en.content.clone(), en.lines.clone(), en.pieces.clone());
+        let (x, y, clip) = match self.tree.get(b).and_then(|n| n.mods.popup) {
+            Some(anchor) => {
+                // the window's right and lower edge in logical px
+                let factor = self.scale.effective();
+                let right = (self.window.x + self.window.w) as f32 / factor;
+                let bottom = (self.window.y + self.window.h) as f32 / factor;
+                let x = x.min(right - size.0).max(0.0);
+                // with no room below it stands above its button
+                let y = if y + size.1 > bottom {
+                    (y - anchor - size.1 - 2.0).max(0.0)
+                } else {
+                    y
+                };
+                (x, y, self.window)
+            }
+            None => (x, y, clip),
+        };
         let rect = LpRect::new(Lp(x), Lp(y), Lp(size.0), Lp(size.1));
         self.lay.placed.insert(
             b,
@@ -700,6 +721,11 @@ impl Emit<'_> {
                         width: hairline(s),
                         argb: t.colour(own_ring).to_argb(),
                     });
+                }
+            }
+            Kind::Text { .. } if n.mods.cells.is_some() => {
+                if let Some(cells) = n.mods.cells.clone() {
+                    self.cells(b2, name, Placed { r, clip }, &cells)?;
                 }
             }
             Kind::Text { .. } if n.mods.rich.is_some() => {
@@ -1298,6 +1324,118 @@ impl Emit<'_> {
         }
         out.extend(end);
         out
+    }
+
+    /// The grid CELLS in R, as the items of block NAME: each piece's ground, then its letters and lines, then the cursor.
+    fn cells(
+        &mut self,
+        b: &saman::Blocking,
+        name: crate::block::BlockName,
+        Placed { r, clip }: Placed,
+        grid: &crate::cells::Cells,
+    ) -> villa::Result<()> {
+        let (wide, line) = crate::cells::cell_size(b, self.fonts, self.scale);
+        let thick = hairline(self.scale) as i32;
+        let left = |col: u32| r.x + (col as f32 * wide).round() as i32;
+        for (row, cells) in (0u64..).zip(&grid.rows) {
+            let y = r.y + i32::try_from(row).unwrap_or(i32::MAX / line) * line;
+            if y >= clip.y + clip.h {
+                break;
+            }
+            if y + line <= clip.y {
+                continue;
+            }
+            for (i, cell) in (0u64..).zip(cells) {
+                // a row can hold more cells than an id has pieces: the cell's number goes beside the row's
+                let at_cell = (row << 10) | i;
+                let x = left(cell.col);
+                let w = left(cell.col + cell.wide) - x;
+                let at = Rect::new(Px(x), Px(y), Px(w), Px(line)).intersect(&clip);
+                if let Some(ground) = cell.ground {
+                    let fill = self.paint(ground);
+                    self.push(Prim::Quad {
+                        id: crate::view::piece_id(name, at_cell, 0, 1),
+                        rect: at,
+                        radius: 0.0,
+                        fill,
+                    });
+                }
+                if !cell.text.trim().is_empty() {
+                    let role = match (cell.strong, cell.italic) {
+                        (true, _) => TextRole::CodeStrong,
+                        (false, true) => TextRole::CodeItalic,
+                        (false, false) => TextRole::Code,
+                    };
+                    let style = (role, Token::Fg);
+                    let r = Rect {
+                        x,
+                        y,
+                        w: w + thick,
+                        h: line,
+                    };
+                    let id = crate::view::piece_id(name, at_cell, 0, 0);
+                    let prim = self.text_prim(b, id, style, &cell.text, Placed { r, clip }, 0)?;
+                    if let Some(mut prim) = prim {
+                        if let Prim::Text { run, .. } = &mut prim {
+                            run.color = self.paint(cell.ink);
+                        }
+                        self.push(prim);
+                    }
+                }
+                for (kind, on, down) in [
+                    (2, cell.underline, line - 2 * thick),
+                    (3, cell.strike, line / 2),
+                ] {
+                    if on {
+                        let fill = self.paint(cell.ink);
+                        self.push(Prim::Quad {
+                            id: crate::view::piece_id(name, at_cell, 0, kind),
+                            rect: Rect::new(Px(x), Px(y + down), Px(w), Px(thick)).intersect(&clip),
+                            radius: 0.0,
+                            fill,
+                        });
+                    }
+                }
+            }
+        }
+        if let Some((row, col, shape)) = grid.cursor {
+            let y = r.y + i32::try_from(row).unwrap_or(0) * line;
+            let (x, w) = (left(col), left(col + 1) - left(col));
+            let bar = 2 * thick;
+            let fill = self.paint(crate::cells::Paint::Token(Token::Fg));
+            let id = |k: u64| crate::view::piece_id(name, u64::from(row), 1, k);
+            let rect = |x: i32, y: i32, w: i32, h: i32| {
+                Rect::new(Px(x), Px(y), Px(w), Px(h)).intersect(&clip)
+            };
+            let sides = match shape {
+                crate::cells::Cursor::Bar => vec![rect(x, y, bar, line)],
+                crate::cells::Cursor::Underline => vec![rect(x, y + line - bar, w, bar)],
+                crate::cells::Cursor::Hollow => vec![
+                    rect(x, y, w, thick),
+                    rect(x, y + line - thick, w, thick),
+                    rect(x, y, thick, line),
+                    rect(x + w - thick, y, thick, line),
+                ],
+            };
+            // one item for each side: SUB goes to 3
+            for (k, rect) in (0u64..).zip(sides) {
+                self.push(Prim::Quad {
+                    id: id(k),
+                    rect,
+                    radius: 0.0,
+                    fill,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// The colour of PAINT as this block draws it.
+    fn paint(&self, paint: crate::cells::Paint) -> u32 {
+        match paint {
+            crate::cells::Paint::Token(t) => self.ink(t),
+            crate::cells::Paint::Program(c) => mot::Rgba::of_program(c).to_argb(),
+        }
     }
 
     /// TEXT in ROLE and COLOUR as item ID: from INSET past R's left edge, centred in R's height by the font's ascent

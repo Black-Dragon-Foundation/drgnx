@@ -288,12 +288,12 @@ fn after<'a>(parts: impl IntoIterator<Item = &'a ReviewPart>) -> String {
 }
 
 /// The lines of PART now, as a question shows them.
-fn now(part: &ReviewPart) -> Vec<String> {
+fn now(part: &ReviewPart, tab: usize) -> Vec<String> {
     if let Some(mode) = part.mode {
         return vec![rows::permissions(mode.new)];
     }
     let lines = part.text.iter();
-    lines.map(|l| crate::pane::shown_line(l)).collect()
+    lines.map(|l| crate::pane::shown_line(l, tab)).collect()
 }
 
 /// Whose text goes with PART, for a title and for the start of a sentence: `yours` and `Your line goes`.
@@ -353,7 +353,7 @@ fn question_of(text: &ReviewText, part: &ReviewPart, ctx: &Ctx) -> Question {
                 (Ink::Plain, format!("{who} {}", gets("its old text"))),
                 (Ink::Strong, "This text goes:".to_owned()),
             ],
-            text: now(part),
+            text: now(part, ctx.tab),
             after: after([part]),
             buttons: vec![cancel, btn("review.yes", "Undo", Kind::Danger, false)],
         };
@@ -365,7 +365,7 @@ fn question_of(text: &ReviewText, part: &ReviewPart, ctx: &Ctx) -> Question {
                 (Ink::Plain, gets("its old text")),
                 (Ink::Strong, "This text goes:".to_owned()),
             ],
-            text: now(part),
+            text: now(part, ctx.tab),
             after: after([part]),
             buttons: vec![cancel, btn("review.yes", "Undo", Kind::Danger, false)],
         };
@@ -377,7 +377,7 @@ fn question_of(text: &ReviewText, part: &ReviewPart, ctx: &Ctx) -> Question {
             (Ink::Plain, gets(&format!("the text from before {name}"))),
             (Ink::Strong, goes),
         ],
-        text: now(part),
+        text: now(part, ctx.tab),
         after: after([part]),
         buttons: vec![cancel, btn("review.yes", "Undo both", Kind::Danger, false)],
     }
@@ -455,7 +455,7 @@ fn question_of_file(text: &ReviewText, asks: &[&ReviewPart], leaves: bool, ctx: 
     Question {
         title: format!("Undo all changes in {file}?"),
         words: vec![(Ink::Plain, says), (Ink::Strong, them.to_owned())],
-        text: asks.iter().flat_map(|p| now(p)).collect(),
+        text: asks.iter().flat_map(|p| now(p, ctx.tab)).collect(),
         after: after(asks.iter().copied()),
         buttons,
     }
@@ -643,6 +643,7 @@ pub(super) fn shown(v: &TabView, got: &Got, text: &Got, ctx: &Ctx) -> Shown {
                 all: v.shows_all(of),
                 name_open: name_open(of),
                 off: ctx.off(),
+                tab: ctx.tab,
             };
             lines = text::of_review(of, &shows);
         } else {
@@ -1055,6 +1056,7 @@ mod tests {
             away: false,
             busy: false,
             keys: &|_| String::new(),
+            tab: 4,
         })
     }
 

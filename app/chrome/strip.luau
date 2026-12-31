@@ -47,6 +47,20 @@ local packs = {
     { "pack.install", "Try again" }, refuse },
 }
 
+-- the languages that the project lacks (`app::extensions`): `s.name` is how many.
+local function languages(ui, s)
+  ui.strip({ label = "Language support" }, function(ui)
+    ui.icon("package", { width = 14, height = 14, colour = "muted" })
+    ui.text(function()
+      if s.name == "1" then return "1 language in this project has no colours yet." end
+      return s.name .. " languages in this project have no colours yet."
+    end, { style = "medium", colour = "fg" })
+    ui.text("The files open as plain text.", { style = "label", colour = "muted", drop = 1 })
+    ui.button("extensions.choose", s, { small = true, words = "Choose\u{2026}" })
+    ui.button("extensions.not-now", s, { small = true, quiet = true, words = "Not now" })
+  end)
+end
+
 local function question(ui, s, ask, pack)
   ui.strip({ label = "Language support" }, function(ui)
     ui.icon(pack.icon, { width = 14, height = 14, colour = pack.colour })
@@ -69,6 +83,7 @@ end
 
 ui.present("Strip", function(ui, s)
   ui.switch(function() return s.ask end, function(ui, ask)
+    if ask == "languages" then return languages(ui, s) end
     if packs[ask] then return question(ui, s, ask, packs[ask]) end
     local buttons = answers[ask]
     if not buttons then return end

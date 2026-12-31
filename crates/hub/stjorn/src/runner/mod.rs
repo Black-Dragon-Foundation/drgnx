@@ -16,6 +16,7 @@
 //! cards and the hub's sessions of the job; nothing of it lives in memory but "a worktree is being made".
 
 pub mod clash;
+pub mod diffs;
 pub mod effects;
 pub mod fallback;
 pub mod git;
@@ -348,6 +349,8 @@ pub struct Runs {
     busy: Mutex<HashMap<String, &'static str>>,
     /// Job id → the signature of what its last `job` event showed.
     seen: Mutex<HashMap<String, String>>,
+    /// What each task in review changed, kept by its base and tip.
+    pub diffs: diffs::Diffs,
     /// Session id → (its plan's entity id, its project's entity id): what the step writer files the session's steps
     /// under (`step.plan`, `step.project`).
     scopes: Scopes,
@@ -563,6 +566,15 @@ pub trait RunGit: std::marker::Send + Sync {
         _tree: &'a TaskTree,
     ) -> GitFuture<'a, std::collections::BTreeMap<String, clash::FileDiff>> {
         Box::pin(async { Ok(Default::default()) })
+    }
+    /// The tip of TREE's branch, read from the ref files with no git; none when it cannot be told so, or when the diff
+    /// of TREE does not depend on the tip alone.
+    fn tip<'a>(
+        &'a self,
+        _repo: &'a Path,
+        _tree: &'a TaskTree,
+    ) -> Pin<Box<dyn Future<Output = Option<String>> + std::marker::Send + 'a>> {
+        Box::pin(async { None })
     }
     /// TREE's work is done: a snapshot task's bundle is written to `<task folder>.bundle` for the gate to import.
     fn ready_tree<'a>(&'a self, _tree: &'a TaskTree) -> GitFuture<'a, ()> {

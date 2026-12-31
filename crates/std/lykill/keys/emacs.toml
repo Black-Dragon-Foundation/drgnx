@@ -684,6 +684,11 @@ command = "clipboard.indent"
 keys = "C-c i"
 when = "clipboard"
 
+# Source Control (docs/guide/source-control.md).
+[[bind]]
+command = "scm.focus"
+keys = "C-x g"
+
 [[bind]]
 command = "clipboard.copy"
 keys = "M-w"
@@ -857,6 +862,15 @@ command = "agent.again-project"
 keys = "down"
 when = "agentAgain"
 
+# The left panel: each view has a key, and C-c b shows or hides the panel.
+[[bind]]
+command = "explorer.focus"
+keys = "C-x d"
+
+[[bind]]
+command = "panel.toggle"
+keys = "C-c b"
+
 # The card that shows what an undo of an agent's work does.
 [[bind]]
 command = "undo.start"
@@ -868,6 +882,26 @@ when = "undoCard"
 command = "edit.undo-in-selection"
 keys = "C-/"
 when = "fileText && selection"
+
+[[bind]]
+command = "view.as-page"
+keys = "C-c m"
+
+[[bind]]
+command = "settings.open"
+keys = "C-c ,"
+
+[[bind]]
+command = "view.page-beside"
+keys = "C-c M"
+
+[[bind]]
+command = "work.focus"
+keys = "C-c w"
+
+[[bind]]
+command = "settings.open"
+keys = "ctrl+,"
 
 # The older changes of a file, or of the region. The same keys again go to the next older one.
 [[bind]]
@@ -923,6 +957,147 @@ when = "history"
 command = "history.back"
 keys = "escape"
 when = "history"
+
+# The tiles of a window (docs/guide/tiles.md).
+[[bind]]
+command = "tile.split-right"
+keys = "C-x 3"
+
+[[bind]]
+command = "tile.split-down"
+keys = "C-x 2"
+
+[[bind]]
+command = "tile.close"
+keys = "C-x 0"
+
+[[bind]]
+command = "tile.unstack"
+keys = "C-x w g"
+
+[[bind]]
+command = "tile.full-size"
+keys = "C-x 1"
+
+[[bind]]
+command = "tile.resize"
+keys = "C-x w z"
+
+[[bind]]
+command = "tile.restore-layout"
+keys = "C-x w u"
+
+[[bind]]
+command = "tile.switcher"
+keys = "C-<escape>"
+
+[[bind]]
+command = "tile.switcher"
+keys = "C-x w w"
+
+[[bind]]
+command = "tile.focus-left"
+keys = "C-x w <left>"
+
+[[bind]]
+command = "tile.move-left"
+keys = "C-x w S-<left>"
+
+[[bind]]
+command = "tile.swap-left"
+keys = "C-x w M-<left>"
+
+[[bind]]
+command = "tile.stack-left"
+keys = "C-x w C-<left>"
+
+[[bind]]
+command = "tile.focus-right"
+keys = "C-x w <right>"
+
+[[bind]]
+command = "tile.move-right"
+keys = "C-x w S-<right>"
+
+[[bind]]
+command = "tile.swap-right"
+keys = "C-x w M-<right>"
+
+[[bind]]
+command = "tile.stack-right"
+keys = "C-x w C-<right>"
+
+[[bind]]
+command = "tile.focus-up"
+keys = "C-x w <up>"
+
+[[bind]]
+command = "tile.move-up"
+keys = "C-x w S-<up>"
+
+[[bind]]
+command = "tile.swap-up"
+keys = "C-x w M-<up>"
+
+[[bind]]
+command = "tile.stack-up"
+keys = "C-x w C-<up>"
+
+[[bind]]
+command = "tile.focus-down"
+keys = "C-x w <down>"
+
+[[bind]]
+command = "tile.move-down"
+keys = "C-x w S-<down>"
+
+[[bind]]
+command = "tile.swap-down"
+keys = "C-x w M-<down>"
+
+[[bind]]
+command = "tile.stack-down"
+keys = "C-x w C-<down>"
+
+# The terminal (docs/guide/terminal.md): every other key goes to its program.
+[[bind]]
+command = "term.focus"
+keys = "C-`"
+
+[[bind]]
+command = "term.paste"
+keys = "C-S-v"
+when = "terminal"
+
+[[bind]]
+command = "term.copy"
+keys = "C-S-c"
+when = "terminal"
+
+[[bind]]
+command = "term.find"
+keys = "C-S-f"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-up"
+keys = "S-<prior>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-down"
+keys = "S-<next>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-top"
+keys = "S-<home>"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-bottom"
+keys = "S-<end>"
+when = "terminal"
 
 # Find in file. The rows of the card stand after the rows of the text: a later row wins.
 [[bind]]

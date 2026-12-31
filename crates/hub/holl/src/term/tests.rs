@@ -1089,6 +1089,40 @@ async fn open_within(dir: &Path, limit: Duration) -> Terms {
     t
 }
 
+/// Catches: a worker that is busy at the hub's start is in no list until the hub starts again: its program runs on,
+/// and the user can neither see it nor close it.
+#[test]
+fn a_worker_that_answers_late_is_listed_then() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let rec = record(b, tmp.path(), "aa", "s1");
+            let l = UnixListener::bind(&rec.socket).unwrap();
+            crate::clock::spawn_untracked(module_path!(), async move {
+                // the first connection hears nothing and is kept open; the second one hears the hello
+                let (_silent, _) = l.accept().await.unwrap();
+                let (mut s, _) = l.accept().await.unwrap();
+                let hello = Out::Hello {
+                    proto: PROTO,
+                    pid: std::process::id(),
+                    shell_pid: 4242,
+                };
+                let line = serde_json::to_string(&hello).unwrap() + "\n";
+                s.write_all(line.as_bytes()).await.unwrap();
+                use tokio::io::AsyncReadExt as _;
+                let mut rest = Vec::new();
+                annall::done(s.read_to_end(&mut rest).await, "the hub's end");
+            });
+            let t = open_within(tmp.path(), Duration::from_millis(50)).await;
+            skuld::wait_until_async("the late worker adopted", 30, || async {
+                t.record("aa").map(|_| ())
+            })
+            .await;
+        })
+    })
+    .unwrap();
+}
+
 /// The ids of the records in DIR.
 fn ids(b: &saman::Blocking, dir: &Path) -> Vec<String> {
     registry::read_all(b, dir)

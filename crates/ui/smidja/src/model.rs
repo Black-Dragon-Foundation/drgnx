@@ -165,7 +165,6 @@ pub enum Node {
 /// The regions; nothing else exists (W9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Region {
-    Rail,
     Left,
     Center,
     Right,
@@ -190,7 +189,7 @@ pub struct Selection {
     pub generation: u64,
 }
 
-/// Where keys go. Never the rail or a strip; `Overlay` carries the focus it returns to (§4.1).
+/// Where keys go. Never a strip; `Overlay` carries the focus it returns to (§4.1).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Focus {
     Left,
@@ -379,7 +378,7 @@ pub struct OsWindow {
     pub tty: bool,
     /// Actual device-px edges sent back after a realisation (`set_edges`).
     pub edges: Vec<(WindowEdge, Rect)>,
-    /// Zen: the rail and the status bar are hidden too.
+    /// Zen: the status bar is hidden too.
     pub chrome_hidden: bool,
     pub left: Left,
     pub center: Center,

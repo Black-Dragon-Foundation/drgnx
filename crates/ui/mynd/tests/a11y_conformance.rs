@@ -147,6 +147,63 @@ fn the_focused_row_carries_its_name_and_its_place_in_the_set() {
 }
 
 #[test]
+fn a_drop_down_and_a_number_say_name_value_and_refusal() {
+    use greidi::accesskit::Role;
+    use lykill::{KeyCode, KeyEvent, Named};
+    saman::entry(|b| {
+        let (_sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        docs.register("values", |ui, _| {
+            ui.drop_down(
+                "Theme",
+                &[("dark", "Dark")],
+                |_| "dark".to_owned(),
+                "a.theme",
+                None,
+            );
+            let bounds = mynd::Bounds {
+                min: Some(1.0),
+                max: Some(8.0),
+                whole: true,
+            };
+            ui.number_field("Tab size", |_| 4.0, bounds, "columns", "a.size", None);
+            Ok(())
+        });
+        let i = docs
+            .open(&mut e, "values", Args::new(), at(600.0, 400.0))
+            .expect("open");
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(docs.unnamed_controls(&mut e, i), vec![]);
+        let focused = |docs: &mut Documents, e: &mut tafl::Engine| {
+            let mut t = greidi::Tree::detached(1, true);
+            docs.meaning(e, &mut t);
+            let n = t.focused_node().expect("a node has the focus");
+            (n.role(), n.label().unwrap_or_default().to_owned())
+        };
+        docs.walk_focus(1, false);
+        assert_eq!(
+            focused(&mut docs, &mut e),
+            (Role::ComboBox, "Theme: Dark".to_owned())
+        );
+        docs.walk_focus(1, false);
+        assert_eq!(focused(&mut docs, &mut e).1, "Tab size");
+        let field = docs.focused(1).expect("the field");
+        assert!(docs.field_select_all(&e, field));
+        docs.text_input(b, &mut e, 1, mynd::TextEv::Commit("99".to_owned()));
+        docs.key(b, &mut e, 1, KeyEvent::plain(KeyCode::Named(Named::Enter)));
+        frame(b, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let said = docs.boxes(docs.root(i).expect("a root"));
+        assert!(
+            said.iter()
+                .any(|x| x.text == "Type a whole number from 1 to 8."),
+            "{said:?}"
+        );
+    })
+    .unwrap();
+}
+
+#[test]
 fn an_item_is_called_what_its_row_says() {
     saman::entry(|b| {
         let (_sb, mut e) = engine();

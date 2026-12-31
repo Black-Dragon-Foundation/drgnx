@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use kvardi::Lp;
-use skjal::{CURSORS_MOST, Sel};
+use skjal::Sel;
 use skuggsja::{DisplayMap, DisplayPoint};
 use tafl::{Engine, Obj};
 use unicode_segmentation::UnicodeSegmentation;
@@ -23,11 +23,6 @@ const CHUNK: usize = 256;
 
 /// How many characters one grapheme is looked for in.
 const CLUSTER: usize = 128;
-
-/// The most bytes of text that one copy takes, and a larger selection is refused with its size. The frame thread makes
-/// the text, and the clipboard takes its bytes at once, once for each name it offers them under: it cannot ask for
-/// them when a paste comes.
-pub(super) const COPY_MAX: usize = 8 << 20;
 
 /// What a copy, a cut or a kill took. It has no `Debug`: a text of the user must not get into a log.
 #[derive(Clone, PartialEq, Eq)]
@@ -697,15 +692,17 @@ impl Documents {
     }
 
     /// The text that the user selected in view V; none with nothing selected. Several cursors give one part each, in the
-    /// order of the text, with a new line between two. Nothing changes. A selection of more than [`COPY_MAX`] bytes is
-    /// refused, and its text is not made.
+    /// order of the text, with a new line between two. Nothing changes. A selection of more than
+    /// [`crate::Rules::copy_most`] bytes is refused, and its text is not made: the frame thread makes the text, and the
+    /// clipboard takes its bytes at once.
     pub fn selected(&mut self, v: Obj<ViewModel>) -> villa::Result<Option<Taken>> {
+        let most = self.shared.rules.copy_most;
         let read = self.on_text(v, |t| {
             let mut parts: Vec<Range<usize>> = t.sels.iter().map(Sel::range).collect();
             parts.sort_by_key(|r| (r.start, r.end));
             let size = |r: &Range<usize>| t.buf.char_to_byte(r.end) - t.buf.char_to_byte(r.start);
             let size: usize = parts.iter().map(size).sum();
-            if size > COPY_MAX {
+            if size > most {
                 return Err(size);
             }
             let line = parts.first().map_or(0, |r| t.buf.line_of_char(r.start));
@@ -719,9 +716,9 @@ impl Documents {
         };
         read.map_err(|size| {
             villa::Error::refused(format!(
-                "The selection is {} MiB. A copy takes at most {} MiB.",
+                "The selection is {} MiB. A copy takes at most {} MiB (editor.copy-limit).",
                 size.div_ceil(1 << 20),
-                COPY_MAX >> 20
+                most >> 20
             ))
         })
     }
@@ -820,7 +817,7 @@ impl Documents {
                 } else {
                     others.clone_from(&now);
                     let all: Vec<Sel> = std::iter::once(new).chain(now).collect();
-                    if skjal::join(&all).len() > CURSORS_MOST {
+                    if skjal::join(&all).len() > self.shared.rules.cursors_most {
                         return Some((v, Err(TooMany::places(all.len()))));
                     }
                     all
@@ -937,7 +934,7 @@ impl Documents {
         }) else {
             return Ok(false);
         };
-        if sels.len() > CURSORS_MOST {
+        if sels.len() > self.shared.rules.cursors_most {
             return Err(TooMany::places(sels.len()));
         }
         if sels == now {

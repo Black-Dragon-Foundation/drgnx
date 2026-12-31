@@ -113,6 +113,8 @@ struct Ctx<'a> {
     /// An act is on its way.
     busy: bool,
     keys: &'a dyn Fn(&str) -> String,
+    /// The room from a tab stop to the next, for the lines that show.
+    tab: usize,
 }
 
 impl Ctx<'_> {
@@ -870,6 +872,7 @@ impl App {
             away: stamp.away,
             busy: v.busy,
             keys,
+            tab: self.fixed.tab_size as usize,
         })
     }
 

@@ -20,8 +20,6 @@ use crate::link::Link;
 use crate::parts::plural;
 use crate::strip::name_of;
 
-/// A search shows no more rows than this.
-pub(super) const HITS: usize = 1000;
 /// So many rows of a project are kept, the newest ones, and so many characters of each to look through.
 const PROJECT_ROWS: usize = 2000;
 const PROJECT_TEXT: usize = 4000;
@@ -88,6 +86,8 @@ pub(super) struct Want {
     pub mode: Mode,
     /// For a place that waits: whether it takes the old text.
     pub choices: BTreeMap<usize, bool>,
+    /// The most rows that a search shows (`history.found`).
+    pub found: usize,
 }
 
 impl Want {
@@ -103,6 +103,7 @@ impl Want {
             picked: None,
             mode: Mode::default(),
             choices: BTreeMap::new(),
+            found: usize::MAX,
         }
     }
 
@@ -778,9 +779,10 @@ impl Job {
     }
 
     fn cut(&self, mut items: Vec<Item>) -> (Arc<Vec<Item>>, bool) {
-        let cut = !self.want.words.is_empty() && items.len() > HITS;
+        let most = self.want.found;
+        let cut = !self.want.words.is_empty() && items.len() > most;
         if cut {
-            items.truncate(HITS);
+            items.truncate(most);
         }
         (Arc::new(items), cut)
     }

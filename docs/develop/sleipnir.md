@@ -1476,7 +1476,8 @@ Free space comes from `statvfs` (`guard::df`), never from adding up sizes.
   register records `Trashed` before the rename, so a crash leaves a trash the next start (`restart`) empties. Before
   each removal the pace (a control loop: `forseti::disk::pace::step`, pure, with a typed reason) decides on the IO full
   share of `serve`'s one look (`look`: the last closed window of the controller's PSI windows; the guard reads no
-  pressure file itself). While the share is at or above `pace_io_pct` (20 %) it waits for the next closed window
+  pressure file itself). Below `clean_below` there is no pace: the removal goes at once.
+  While the share is at or above `pace_io_pct` (20 %) it waits for the next closed window
   (`DiskState::looks`, a channel that `control_link::looked` feeds), with one re-read for each window when no window
   closes (a pressure that falls sends no event), at most `pace_max_s` (60 s). It then re-checks the item and records
   a refusal, never skips it silently: one not in the register, an `unknown` one, one `live` says is in use (a running
@@ -2082,7 +2083,12 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 
 - **Admission reads the free space only.** An offer is refused only when the measured free space less the job's need and
   the need of the jobs admitted before it is under the stop floor (`WaitReason::DiskFloorStop`, `DiskNeed`), whatever pass
-  runs. A pass that runs (`DiskState::pass`, `forseti::disk::pass::PassState`) holds nothing; an offer refused for disk
+  runs.
+- **The cleaning goes before new jobs.** A pass for the free space (`fpass::Why::cleans`: `Floor`, `Clean`) sets
+  `DiskState::cleaning`. While it is set, `offers_go` answers no offer and pulls no job: the offers wait in the runner.
+  `runner disk` says so for a runner with less free than its `F_low` (`runner_cli.rs`, `BELOW_F_LOW`).
+  It ends with the pass when no other pass or read is owed, and when an event's read gives no free-space reason. A pass
+  for a budget holds nothing. An offer refused for disk
   starts the pass event and leaves its need in `Link::disk_waits`: the hub offers the job again only on a newer `state`
   whose disk covers it, never at a tick. The `state` carries the disk with the memory under one version (protocol 11).
 - **The disk's own state is read where admission reads it, and said at events.** The Linux platform fills
@@ -2140,8 +2146,11 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
 - **The quota is enforced by events only.** `why_due` also gives `Quota` when what drgnx keeps is over the owner's quota (a
   job's end, a commit, a pull); a pass the check interval's timer starts plans with no quota (the timer exists for
   writers outside drgnx, which send no event, and they do not change drgnx's own bytes).
-- **A total with an unread size is not known.** While an item is `Measuring`, the sum is too low, so no pass judges the quota, a
-  kind's `max` or the `total` with it (`forseti::disk::freed::all_read`); the free-space floors act always. The event that
+- **An unread size hides no budget** (2026-12-31: 145 of 155 sizes were unread on a busy disk, and it stayed over its
+  quota). An item that is read again keeps its last size in the register, also over a restart, and the plan counts it; one
+  that was never read counts 0. The sum is then too low, never too high, so steps 2, 4 and 5 take no more than they must,
+  and they take no item of no known size. Steps 1 and 3 may take an output of no known size: they stop by the free space
+  that the disk gives. The event that
   read some sizes and left others stays owed (`EventRead::more`), and a step that made sizes unknown, or took the last unread
   one, owes an event too (`serve::disk::resized`), so the total is judged when it is known, with no timer. A flat folder that a
   join still fills has no size until it is closed: the end of the join is its event. The half folder of a failed join that its

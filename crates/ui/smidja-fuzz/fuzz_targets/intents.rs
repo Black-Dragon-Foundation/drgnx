@@ -32,6 +32,8 @@ fn decls() -> Vec<Decl> {
         v.push(Decl::Place {
             place: s(place),
             icon: s(place),
+            title: place,
+            command: "fuzz.place",
             view: None,
             sections: Vec::new(),
             home: home.map(s),

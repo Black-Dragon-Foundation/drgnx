@@ -62,7 +62,7 @@ pub fn in_place(
     est: &KeyEstimate,
     frame: &StateFrame,
     (room, running): (Option<&forseti::room::Room>, &[forseti::JobId]),
-    pulling: bool,
+    (pulling, now_s): (bool, u64),
     machine_cores: u32,
 ) -> Result<Grant, WaitReason> {
     if let Some(reason) = forseti::control::holds_for(frame, prio, est, spec.heavy()) {
@@ -82,6 +82,7 @@ pub fn in_place(
             frame,
             free_mib: frame.free_for_jobs_mib,
             running,
+            now_s,
         },
     )?;
     if !pulling {
@@ -450,7 +451,7 @@ mod tests {
             est,
             frame,
             room,
-            pulling,
+            (pulling, 0),
             cores,
         )
     }
@@ -478,7 +479,15 @@ mod tests {
         fr.above = Some(Priority::P3);
         let start = |prio| {
             let kept = (None, [].as_slice());
-            super::in_place((&x1, prio), &spec, &est(Some(2000)), &fr, kept, true, 64)
+            super::in_place(
+                (&x1, prio),
+                &spec,
+                &est(Some(2000)),
+                &fr,
+                kept,
+                (true, 0),
+                64,
+            )
         };
         assert!(start(Priority::P2).is_ok());
         assert_eq!(
@@ -559,13 +568,14 @@ mod tests {
                 priority: P3,
                 claim: forseti::control::claim(&est(Some(13_000)), 1024, &fr),
                 since_s: 0,
+                opens_s: None,
                 beside: vec![],
             }),
             passed: Default::default(),
         };
         let start = |job, p95| {
             let kept = (Some(&room), [].as_slice());
-            super::in_place((job, P3), &spec, &est(Some(p95)), &fr, kept, true, 64)
+            super::in_place((job, P3), &spec, &est(Some(p95)), &fr, kept, (true, 0), 64)
         };
         assert!(start(&x1, 13_000).is_ok(), "the job starts in its own room");
         assert!(start(&x2, 2000).is_ok(), "both fit the empty machine");

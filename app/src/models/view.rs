@@ -19,6 +19,8 @@ tafl::model! {
     /// One part of the centre: a group (its `group` is set) or a split of `kids` along `axis` (`row` or `column`).
     /// `weight` is the part's share of its split (the tree's weight, times 1000).
     pub struct Slot {
+        /// What the focused tile says of a mode: resize, or full size ([`crate::tiles`]); empty: nothing.
+        pub mark: String,
         pub axis: String,
         pub weight: u64,
         pub focused: bool,
@@ -50,8 +52,6 @@ tafl::model! {
         pub back_row: u64,
         /// The same for "Open folder…".
         pub back_folder: bool,
-        /// The rail of places (shown when the app declares two or more).
-        pub rail: bool,
         pub left: bool,
         pub left_width: u64,
         pub left_focus: bool,
@@ -80,6 +80,8 @@ pub enum SlotSpec {
     Group {
         id: u64,
         focused: bool,
+        /// What the tile says of a mode ([`SlotSpec::mark_focused`]).
+        mark: String,
     },
     Split {
         axis: &'static str,
@@ -90,7 +92,6 @@ pub enum SlotSpec {
 /// The window's regions and centre, as a plain value (what [`Views::sync`] writes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewSpec {
-    pub rail: bool,
     pub left: bool,
     pub left_width: u64,
     pub left_focus: bool,
@@ -114,6 +115,8 @@ pub struct ViewSpec {
     pub right_view: String,
     /// The folded right side lies open over the centre.
     pub right_over: bool,
+    /// The left panel lies over the centre (a narrow window).
+    pub left_over: bool,
     pub bottom: bool,
     pub bottom_height: u64,
     pub tree: SlotSpec,
@@ -124,6 +127,7 @@ fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
         Node::Leaf(g) => SlotSpec::Group {
             id: g.0,
             focused: *focus.base() == Focus::Center(*g),
+            mark: String::new(),
         },
         Node::Split {
             axis,
@@ -143,6 +147,33 @@ fn spec_node(n: &Node, focus: &Focus) -> SlotSpec {
     }
 }
 
+impl SlotSpec {
+    /// The group with id GROUP says MARK.
+    pub(crate) fn mark_group(&mut self, group: u64, mark: &str) {
+        match self {
+            SlotSpec::Group { id, mark: to, .. } if *id == group => mark.clone_into(to),
+            SlotSpec::Group { .. } => {}
+            SlotSpec::Split { kids, .. } => {
+                kids.iter_mut().for_each(|(_, k)| k.mark_group(group, mark));
+            }
+        }
+    }
+
+    /// The focused group says MARK. A window at full size has one group, which is the focused one for this.
+    pub(crate) fn mark_focused(&mut self, mark: &str, only: bool) {
+        match self {
+            SlotSpec::Group {
+                focused, mark: to, ..
+            } if *focused || only => mark.clone_into(to),
+            SlotSpec::Group { .. } => {}
+            SlotSpec::Split { kids, .. } => {
+                kids.iter_mut()
+                    .for_each(|(_, k)| k.mark_focused(mark, only));
+            }
+        }
+    }
+}
+
 /// The view of window W in DRAFT (none: no such window).
 pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
     let win = draft.window(w)?;
@@ -151,11 +182,11 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         Some(g) => SlotSpec::Group {
             id: g.0,
             focused: focus == Focus::Center(g),
+            mark: String::new(),
         },
         None => spec_node(&win.center.tree, &focus),
     };
     Some(ViewSpec {
-        rail: draft.rail_shown(w),
         left: win.left.visible && win.fold.left == SideFold::Open,
         left_width: u64::from(win.left.width),
         left_focus: win.focus_visible && focus == Focus::Left,
@@ -181,6 +212,7 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         right_focus: win.focus_visible && focus == Focus::Right,
         right_view: String::new(),
         right_over: win.fold.overlay == Some(smidja::Region::Right),
+        left_over: win.fold.overlay == Some(smidja::Region::Left),
         bottom: win.bottom.visible,
         bottom_height: u64::from(win.bottom.height),
         tree,
@@ -232,6 +264,12 @@ impl Views {
     /// The count of [`Views::bump_left`]s, for the specs [`Views::sync`] is given.
     pub fn left_gen(&self) -> u64 {
         self.left_gen
+    }
+
+    /// The document that window W's left panel shows now (none: no panel).
+    pub fn left_view(&self, w: u64) -> Option<String> {
+        let spec = &self.by_window.get(&w)?.spec;
+        ((spec.left || spec.left_over) && !spec.welcome).then(|| spec.left_view.clone())
     }
 
     /// The width (logical px) of what stands at the right of window W's editor: the right dock and its gap.
@@ -306,7 +344,7 @@ impl Views {
             back_folder: back.1,
             left_header: objs.left,
             right_header: objs.right,
-            rail: spec.rail,
+
             left: spec.left,
             left_width: spec.left_width,
             left_focus: spec.left_focus,
@@ -428,9 +466,10 @@ fn write_tree(
         ) -> Obj<Slot> {
             let own = lists.next().expect("a list for every slot");
             match s {
-                SlotSpec::Group { id, focused } => w.insert_in(
+                SlotSpec::Group { id, focused, mark } => w.insert_in(
                     slab,
                     Slot {
+                        mark: mark.clone(),
                         axis: String::new(),
                         weight,
                         focused: *focused,
@@ -459,6 +498,7 @@ fn write_tree(
                     w.insert_in(
                         slab,
                         Slot {
+                            mark: String::new(),
                             axis: (*axis).to_owned(),
                             weight,
                             focused: false,

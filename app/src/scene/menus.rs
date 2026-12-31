@@ -419,7 +419,7 @@ fn card(b: &saman::Blocking, app: &mut App, theme: &Theme, scene: &str) -> villa
         "src/gateway.rs",
     ];
     for file in recent {
-        app.palette.window_shows(WINDOW, Some(root.join(file)));
+        app.palette.window_shows(WINDOW, Some(root.join(file)), 50);
     }
     for id in ["clipboard.open", "edit.undo", "view.goto-line"] {
         app.palette.ran(id);

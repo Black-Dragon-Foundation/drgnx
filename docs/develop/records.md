@@ -465,7 +465,8 @@ from them (`stjorn::records::{adopt, mirror, worker, render}`).
   after it landed or was refused makes the next generation; the old one stays as it ended, and a pair has one open
   merge at a time. `ready` needs a `run` with `verdict = "pass"` on the merge's head; a new head sends a merge back to
   queued; a gating or ready merge not landed in 24 h is refused (timeout). Landing or refusing a merge tells the tasks
-  that wait on it. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user; `add` names its
+  that wait on it. `queue/list` answers a page of at most 256: the open merges, then closed ones, latest first, and
+  `next` for the older closed ones (`drgnx queue list --cursor`); the ref watcher reads the open ones only. Doors: `queue/list`, `queue/write {op: add|order|gating|ready|refuse}` (the user; `add` names its
   `repo`, `drgnx queue list|add [--repo DIR]|order|refuse`), and the outside tools `queue op=read`, `queue op=write` (a
   bound manager; `repo` defaults to the agent's home folder). A merge into a target that is not one of
   `work.integration-branches` is refused at once (target not watched).

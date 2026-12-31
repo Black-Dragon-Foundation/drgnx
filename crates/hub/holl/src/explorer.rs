@@ -6,6 +6,7 @@
 mod marks;
 mod names;
 mod repos;
+pub(crate) mod scm;
 mod watch;
 
 use marks::mark;

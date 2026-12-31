@@ -9,6 +9,54 @@ use toml_edit::{Document, DocumentMut, Item, Table};
 
 use crate::{Def, Entry, Level, Merge, Rule, Source};
 
+/// TEXT without the entry KEY (none: there is no such entry). The comments above it and every other line stay; an
+/// entry inside an inline table, or one that is a table of its own, goes as the parser removes it.
+pub(crate) fn remove(text: &str, key: &str) -> villa::Result<Option<String>> {
+    let broken = |e: toml_edit::TomlError| {
+        villa::Error::invalid("The settings file does not parse; it was not changed.")
+            .with_detail(e.to_string())
+    };
+    let doc = Document::parse(text).map_err(broken)?;
+    let segs: Vec<&str> = key.split('.').collect();
+    let Some((last, path)) = segs.split_last() else {
+        return Err(villa::Error::invalid("A setting key is empty."));
+    };
+    let mut table: &dyn toml_edit::TableLike = doc.as_table();
+    for seg in path {
+        match table.get(seg).and_then(Item::as_table_like) {
+            Some(t) => table = t,
+            None => return Ok(None),
+        }
+    }
+    let Some((k, item)) = table.get_key_value(last) else {
+        return Ok(None);
+    };
+    if let (true, Some(key_at), Some(value_at)) = (item.is_value(), k.span(), item.span()) {
+        let start = text[..key_at.start].rfind('\n').map_or(0, |i| i + 1);
+        let end = text[value_at.end..]
+            .find('\n')
+            .map_or(text.len(), |i| value_at.end + i + 1);
+        // the lines are the entry's own: nothing but a dotted key before it, nothing but a comment after it
+        let before = &text[start..key_at.start];
+        let after = text[value_at.end..end].trim();
+        if !before.contains(['=', '{', ',', '[']) && (after.is_empty() || after.starts_with('#')) {
+            let out = format!("{}{}", &text[..start], &text[end..]);
+            Document::parse(out.as_str()).map_err(broken)?;
+            return Ok(Some(out));
+        }
+    }
+    let mut doc: DocumentMut = text.parse().map_err(broken)?;
+    let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
+    for seg in path {
+        match table.get_mut(seg).and_then(Item::as_table_like_mut) {
+            Some(t) => table = t,
+            None => return Ok(None),
+        }
+    }
+    table.remove(last);
+    Ok(Some(doc.to_string()))
+}
+
 /// The deepest table nesting a settings file may have (the limit the old Lisp reader had).
 pub(crate) const MAX_DEPTH: usize = 32;
 

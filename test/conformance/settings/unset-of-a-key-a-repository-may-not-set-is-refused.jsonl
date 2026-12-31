@@ -1,0 +1,8 @@
+{"scenario": "settings/unset-of-a-key-a-repository-may-not-set-is-refused", "requires": ["v1"], "doc": "settings/unset at the project level asks the trust table as settings/set does: a key that a repository may not set is refused with the reason, and nothing is written."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/a"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "settings/unset", "params": {"key": "work.only-user-closes", "level": "project", "project": "$ROOT/a"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "error": {"message": "$string"}}}

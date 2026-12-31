@@ -23,7 +23,7 @@ use tafl::AnyObj;
 use unicode_segmentation::UnicodeSegmentation;
 use vefr::Buffer;
 
-use super::columns::{self, CARET_WIDE, Rows};
+use super::columns::{self, Rows};
 use super::deco::Range;
 use super::many::cursors_word;
 use super::nav;
@@ -658,7 +658,9 @@ impl Emit<'_> {
         let view = st.view(p.n)?;
         let doc = st.docs.get(view.doc)?;
         let buf = doc.buffer();
-        let numbers = matches!(gutter_of, Gutter::File | Gutter::Part { .. });
+        let file = matches!(gutter_of, Gutter::File | Gutter::Part { .. });
+        // a part of a file says where it is from: its numbers are there in each case
+        let numbers = file && (self.rules.line_numbers || matches!(gutter_of, Gutter::Part { .. }));
         // the text can be a part of a large file, from a later line on: until the whole is there no bar can say where it is
         let first_number = gutter_of.first() + doc.begins().line;
         let is_part = doc.begins().line > 0;
@@ -682,7 +684,7 @@ impl Emit<'_> {
         // the rows that are whole in the view, and the room at the right for the bar of a text that has more of them:
         // the text of a file ends before it, bar or not (the current line's surface goes on to the edge)
         let fit = u64::try_from(r.h / lh).unwrap_or(0).max(1);
-        let bar = if numbers {
+        let bar = if file {
             Lp(BAR).to_px(s).0.min(r.w - gutter)
         } else {
             0
@@ -692,7 +694,7 @@ impl Emit<'_> {
             // the edges of a box are rounded to whole px: the rows are those that the layout gave the view its height for
             Some(now) => p.cfg.filter(|was| was.near(&now)).unwrap_or(now),
             None => DisplayCfg {
-                tab_width: TAB,
+                tab_width: doc.tab(),
                 width: Lp(r.w as f32 / eff),
                 cell: Lp(cell_px / eff),
                 last_empty: super::last_empty(doc),
@@ -736,7 +738,7 @@ impl Emit<'_> {
             .map
             .as_ref()
             .map_or(0, |m| m.widest(buf, m.top_row(&view.scroll), fit + 1));
-        let sideways = numbers && wide > cols;
+        let sideways = file && wide > cols;
         let high = Lp(BAR).to_px(s).0.min(r.h);
         let r = if sideways {
             Rect::new(Px(r.x), Px(r.y), Px(r.w), Px(r.h - high))
@@ -1024,7 +1026,7 @@ impl Emit<'_> {
         // how far the view is moved to the side: the text before it is cut off at the left edge. A cursor that is to
         // show is found in its row as that row is shaped, and the edge goes to where it shows
         let mut left = u32::try_from(at_left).unwrap_or(u32::MAX);
-        let measure = Rows::new(eff, cell_px);
+        let measure = Rows::new(eff, cell_px, self.rules.cursor_width);
         if let (Some(was), Some(head)) = (reveal, caret) {
             let at = map.to_display(buf, head);
             if let Some((line, _)) = vis.lines.iter().find(|(l, _)| l.row == at.row) {
@@ -1054,7 +1056,7 @@ impl Emit<'_> {
                 let c = through.as_ref().map_or(c, |t| t.base_of(c));
                 text.line_of_char(c.min(text.len_chars()))
             };
-            let mut came = match (first.filter(|_| numbers), last) {
+            let mut came = match (first.filter(|_| file), last) {
                 (Some(first), Some(last)) => doc.came_at(line(first)..line(last) + 1),
                 _ => Vec::new(),
             };
@@ -1425,7 +1427,7 @@ impl Emit<'_> {
         let mut anchors: Vec<decor::Anchor> = Vec::new();
         let mut tag_of: HashMap<u64, (String, Token)> = HashMap::new();
         let others: Vec<WriterId> = writers.iter().copied().filter(|w| *w != me).collect();
-        let bar_w = Lp(CARET_WIDE).to_px(s).0.max(1);
+        let bar_w = Lp(self.rules.cursor_width).to_px(s).0.max(1);
         // they blink together; in a file without the focus they stay, so that its place is seen
         let lit = if vin.focused {
             vin.blink

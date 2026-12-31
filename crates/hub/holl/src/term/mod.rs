@@ -148,6 +148,9 @@ impl State {
     }
 }
 
+/// How long a worker that was busy at the hub's start is waited for.
+const LATE_HELLO: Duration = Duration::from_secs(600);
+
 #[derive(Default)]
 struct Inner {
     dir: OnceLock<PathBuf>,
@@ -155,6 +158,9 @@ struct Inner {
     /// The hub instance id the patches carry.
     hub: OnceLock<u64>,
     state: Mutex<State>,
+    /// Held over each write of a record of the table: each write is of the newest record, so two that overlap cannot
+    /// land in the wrong order.
+    keeping: OnceLock<saman::Serial>,
     /// Told when a session's grace begins (`life.closed`): [`Terms::watch_sessions`] then waits to its end. The one
     /// writer of the grace's state is `life`; this only says that it moved.
     grace_began: Arc<tokio::sync::Notify>,
@@ -670,10 +676,35 @@ impl Terms {
                 });
                 continue;
             }
-            match adopt::connect(&rec.socket, Duration::from_secs(5)).await {
+            match adopt::connect(&rec.socket, limit.min(Duration::from_secs(5))).await {
                 Ok((r, w, hello)) => self.adopted(rec, r, w, &hello),
-                Err(e) => tracing::warn!(id = %rec.id, error = %e, "terminal not adopted"),
+                // a worker that is busy says its hello later: its program runs, so the terminal is listed then
+                Err(e) => {
+                    tracing::warn!(id = %rec.id, error = %e, "terminal not adopted yet");
+                    let terms = self.clone();
+                    crate::clock::spawn("term:adopt-late", async move {
+                        terms.adopt_late(rec).await;
+                    });
+                }
             }
+        }
+    }
+
+    /// REC's worker did not say its hello at once: it is waited for, for as long as [`LATE_HELLO`].
+    async fn adopt_late(&self, rec: Record) {
+        match adopt::connect(&rec.socket, LATE_HELLO).await {
+            Ok((r, w, hello)) => self.adopted(rec, r, w, &hello),
+            Err(e) => tracing::warn!(id = %rec.id, error = %e, "terminal not adopted"),
+        }
+    }
+
+    /// Write the record of terminal ID as the table holds it now; nothing for one that the table has no more.
+    fn keep(&self, b: &saman::Blocking, id: &str) {
+        let Some(dir) = self.dir() else { return };
+        let _turn = self.inner.keeping.get_or_init(saman::Serial::new).enter(b);
+        let rec = lock(&self.inner.state).terms.get(id).map(|t| t.rec.clone());
+        if let Some(rec) = rec {
+            annall::done(rec.write(b, dir), "a terminal's record");
         }
     }
 
@@ -769,10 +800,8 @@ impl Terms {
                 .collect();
             (ids, back)
         };
-        if let Some(dir) = self.dir() {
-            for rec in back {
-                annall::done(rec.write(b, dir), "mod");
-            }
+        for rec in back {
+            self.keep(b, &rec.id);
         }
         for id in ids {
             self.attach(&id);
@@ -927,10 +956,8 @@ impl Terms {
             conns.sort();
             (recs, conns)
         };
-        if let Some(dir) = self.dir() {
-            for rec in &recs {
-                annall::done(rec.write(b, dir), "mod");
-            }
+        for rec in &recs {
+            self.keep(b, &rec.id);
         }
         for id in &ids {
             self.send(id, &In::Detach);
@@ -1040,12 +1067,16 @@ impl Terms {
             asks
         };
         let mut out = Vec::new();
+        // one bound for all the workers: ten that hang take no longer than one
+        let until = crate::clock::now() + deadline;
         for (mut s, rx) in asks {
             if let Some(rx) = rx {
                 // no answer (the worker ended, said something else, or we stopped waiting): the row keeps what the
                 // table holds
                 // timer: peer-may-vanish — a worker that ended sends no answer; the status ask has a bound
-                let answered = crate::clock::timeout(deadline, rx).await;
+                let left = until.saturating_duration_since(crate::clock::now());
+                // timer: peer-may-vanish — a worker that ended sends no answer; the status asks have one bound
+                let answered = crate::clock::timeout(left, rx).await;
                 if let Ok(Ok(Out::Status {
                     running,
                     cwd,

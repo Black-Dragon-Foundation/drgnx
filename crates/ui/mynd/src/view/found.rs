@@ -11,7 +11,6 @@ use tafl::{Engine, Obj};
 use vefr::{Buffer, Edit, Ended, Matcher};
 
 use super::lines::{Moved, step};
-use super::motion::COPY_MAX;
 use super::{Start, TooMany, ViewModel};
 use crate::host::Documents;
 
@@ -71,10 +70,11 @@ impl Documents {
     /// Where view V is: none before its first frame.
     pub fn find_at(&mut self, v: Obj<ViewModel>) -> Option<FindAt> {
         let version = self.text_version(v);
+        let most = self.shared.rules.copy_most;
         self.on_text(v, |t| {
             let main = t.main();
             let one_line = |r: Range<usize>| {
-                let text = (!r.is_empty() && r.len() <= COPY_MAX).then(|| t.buf.slice(r));
+                let text = (!r.is_empty() && r.len() <= most).then(|| t.buf.slice(r));
                 text.filter(|s| !s.contains(['\n', '\r']))
             };
             FindAt {

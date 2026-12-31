@@ -319,6 +319,16 @@ impl Draft {
         Ok(self.bump())
     }
 
+    /// Show what tab T shows as a tab of the kind KIND (another view of the same thing). It stays.
+    pub fn set_kind(&mut self, t: TabId, kind: &str, origin: Origin) -> Result<Version, Refusal> {
+        self.pin(t, origin)?;
+        let Some(tab) = self.tabs.get_mut(&t) else {
+            return refuse("no such tab");
+        };
+        tab.kind = kind.to_owned();
+        Ok(self.bump())
+    }
+
     /// Close a tab: the group's most recently used tab becomes active; an emptied group that is not the last goes
     /// and its space goes to its sibling; the last stays and shows Start.
     pub fn close(&mut self, t: TabId, origin: Origin) -> Result<Version, Refusal> {
@@ -504,7 +514,8 @@ impl Draft {
     }
 
     /// Set the left's place (§4.3 `navigate`): shows the left (an overlay when folded), opens the place's home page
-    /// pinned, focuses the left. A second click on a place without a home hides the left; one with a home never does.
+    /// pinned, focuses the left. The same place again, without a home, while it has the keys: they go back to the text
+    /// and the panel stays; a panel that lies over the text closes. Nothing here hides the panel.
     pub fn navigate(
         &mut self,
         w: WinId,
@@ -519,9 +530,13 @@ impl Draft {
         let home = p.home.clone();
         let win = &self.windows[wi];
         let shown = win.left.visible && win.fold.left == SideFold::Open;
-        if shown && win.left.place.as_deref() == Some(place) && home.is_none() {
-            self.windows[wi].left.visible = false;
-            self.refold(wi);
+        let same = home.is_none() && win.left.place.as_deref() == Some(place);
+        if same && win.fold.overlay == Some(Region::Left) {
+            return Ok((self.dismiss(w, None, origin)?, None));
+        }
+        if same && shown && *win.focus.base() == Focus::Left {
+            let text = Focus::Center(win.center.active_group);
+            self.set_base_focus(wi, text);
             return Ok((self.bump(), None));
         }
         self.windows[wi].left.place = Some(place.to_string());

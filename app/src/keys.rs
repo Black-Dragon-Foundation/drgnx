@@ -35,11 +35,6 @@ use crate::frame::{App, Changed};
 use crate::palette::Mode;
 use crate::turn::Desktop;
 
-/// How long the first keys of a chord wait for the next one: a key after that is a key of its own, so a character that
-/// the user types is not taken for the end of a chord that is long forgotten. The next key looks at the time; nothing
-/// wakes for it.
-pub(crate) const CHORD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// The setting that names the key profile.
 pub(crate) const KEY_PROFILE: &str = "keys.profile";
 
@@ -113,7 +108,7 @@ impl App {
         }
         self.keymap = Keymap::from_profile(&profile);
         self.key_profile = name;
-        self.chord.1 = Session::new(CHORD_WAIT);
+        self.chord.1 = Session::new(self.fixed.chord_wait);
         Ok(true)
     }
 
@@ -159,7 +154,7 @@ impl App {
             return ev;
         }
         let cx = self.key_context(os);
-        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        let at = Session::new(self.fixed.chord_wait).feed(&self.keymap, ev, &cx);
         let busy = !self.chord.1.pending().is_empty() || self.menu_over(os);
         if !busy && matches!(at, Resolution::Command(_)) {
             return ev;
@@ -394,6 +389,7 @@ impl App {
         let clipboard = !edit && self.clip_at(os).is_some();
         let forget = self.forget_at(os).is_some();
         let history = self.past_at(os).is_some();
+        let terminal = self.terms.focused_in(os);
         let agents = self.agents_have_keys(os) || self.talk_at(os).is_some();
         let writes = view.is_some_and(|v| self.is_field(v));
         let keys = self.review_keys(os);
@@ -412,6 +408,9 @@ impl App {
             .with_flag("findReplace", free && self.find_with_has_keys(os))
             .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
+            .with_flag("terminal", free && terminal)
+            // F10 opens the File menu, and steps over while a program is debugged
+            .with_flag("debugging", free && self.debugging())
             .with_flag("clipboardEdit", free && edit)
             .with_flag("forget", free && forget)
             .with_flag("history", free && history)
@@ -457,10 +456,11 @@ impl App {
     /// Whether the first keys of a chord wait in window OS. The ones of another window, and the ones that waited too long,
     /// are dropped.
     fn chord_waits(&mut self, os: u64) -> bool {
+        let wait = self.fixed.chord_wait;
         let (at, session) = &mut self.chord;
         session.expire();
         if *at != os {
-            *session = Session::new(CHORD_WAIT);
+            *session = Session::new(wait);
         }
         !session.pending().is_empty()
     }
@@ -468,14 +468,16 @@ impl App {
     /// EV is the one key of `edit.copy`, as it is over the text of a file.
     pub(crate) fn copies(&self, ev: KeyEvent) -> bool {
         let cx = KeyContext::new().with_flag("fileView", true);
-        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        let at = Session::new(self.fixed.chord_wait).feed(&self.keymap, ev, &cx);
         matches!(at, Resolution::Command(id) if id == "edit.copy")
     }
 
     /// One key press in window OS.
     pub fn key(&mut self, b: &saman::Blocking, os: u64, ev: KeyEvent) -> Changed {
         let said = self.hush(os);
-        match self.key_in(b, os, ev) {
+        let escape = !ev.ctrl && !ev.alt && !ev.sup && ev.key == KeyCode::Named(Named::Escape);
+        let got = self.key_in(b, os, ev);
+        match self.tile_escape(os, escape, got) {
             did if said && !did.redraws() => self.all_dirty(),
             did => did,
         }
@@ -485,6 +487,10 @@ impl App {
         let ev = self.cancel_key(os, ev);
         // an open menu takes every key
         if let Some(did) = self.menu_key(b, os, ev) {
+            return did;
+        }
+        // the letters on the tiles, and their resize mode
+        if let Some(did) = self.tile_key(os, ev) {
             return did;
         }
         // the list of places, fixes or problems
@@ -513,7 +519,7 @@ impl App {
         // 1. the key after the first keys of a chord; Esc drops them
         if self.chord_waits(os) {
             if escape {
-                self.chord.1 = Session::new(CHORD_WAIT);
+                self.chord.1 = Session::new(self.fixed.chord_wait);
                 return Changed::Nothing;
             }
             return self.run_chord(b, os, ev).unwrap_or(Changed::Nothing);
@@ -532,6 +538,16 @@ impl App {
             if self.end_yank(os) || self.explorer_end_filter(os) || self.leave_strip(os) {
                 return self.all_dirty();
             }
+        }
+        // a terminal that has the keys takes them, but those of the editor's own commands
+        if let Some(did) = self.scm_key(os, ev) {
+            return did;
+        }
+        if let Some(did) = self.debug_key(os, ev) {
+            return did;
+        }
+        if let Some(did) = self.term_key(os, ev) {
+            return did;
         }
         // the edit keys in a one-line field
         if let Some(did) = self.field_edit_key(b, os, ev) {
@@ -557,6 +573,15 @@ impl App {
         if !listed && let Some(did) = self.rules_key(b, os, ev) {
             return did;
         }
+        if !listed && let Some(did) = self.settings_key(b, os, ev) {
+            return did;
+        }
+        if !listed && let Some(did) = self.work_key(b, os, ev) {
+            return did;
+        }
+        if !listed && let Some(did) = self.page_key(os, ev) {
+            return did;
+        }
         if !listed && let Some(did) = self.past_key(b, os, ev) {
             return did;
         }
@@ -566,6 +591,10 @@ impl App {
         // the Agents panel, when it has the keys: its list, its question and its menu
         if !listed && let Some(did) = self.agents_key(b, os, ev) {
             return did;
+        }
+        // Esc closes the drawer of the left panel, when nothing in it took the key
+        if ev.key == KeyCode::Named(Named::Escape) && self.close_left_drawer(os) {
+            return self.all_dirty();
         }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
         // the focus, as there is nothing to indent
@@ -714,8 +743,11 @@ impl App {
         if !id.starts_with("completion.") && id != "edit.delete-backward" && id != "menu.choose" {
             self.complete_close(os);
         }
-        // a new command ends the pick that waited for a file
+        // a new command ends the pick that waited for a file, and the modes of the tiles
         self.end_pick();
+        if !crate::tiles::is_tile(id) {
+            self.end_tiles();
+        }
         self.small_for(os, id);
         self.projects_for(os, id);
         let said = self.hush(os);
@@ -780,6 +812,7 @@ impl App {
             "palette.file-menu" => Ok(self.palette_file_menu(os)),
             "menu.open" => self.menu_by_keys(b, os),
             "project.list" => Ok(self.project_list(os)),
+            i if crate::tiles::is_tile(i) => self.tile_command(b, os, i),
             "file.open-folder" | "file.new" | "window.close" | "window.minimise"
             | "window.maximise" => Ok(self.press(os, id, None)),
             "open.cancel" => Ok(self.cancel_open(os)),
@@ -839,14 +872,26 @@ impl App {
             }
             i if i.starts_with("forget.") => self.forget_act(os, i, None),
             i if i.starts_with("rules.") => self.rules_act(os, i, None),
+            i if i.starts_with("term.") => self.term_command(os, i),
             i if i.starts_with("history.") => self.history_command(b, os, i),
             "agent.undo" => self.undo_command(os, &args),
             i if i.starts_with("agent.") => self.agents_command(os, i, None),
             i if crate::review::is_act(i) => self.review_act(os, i, None),
+            i if i.starts_with("work.") && i != "work.focus" => Ok(self.work_press(os, i, None)),
+            i if i.starts_with("cards.") => Ok(self.cards_press(os, i, None)),
+            i if i.starts_with("settings.") => Ok(self.settings_press(os, i, None)),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
+            i if i.starts_with("scm.") => self.scm_command(os, i),
+            i if i.starts_with("debug.") => self.debug_command(os, i),
+            i if i.starts_with("extensions.") => Ok(self.extensions_press(os, i, None)),
             "explorer.focus" => self.explorer_focus(os),
+            "panel.toggle" => self.toggle_panel(os),
+            "panel.views" => {
+                self.queue_menu(os, crate::menus::Ask::Views);
+                Ok(self.all_dirty())
+            }
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
                 if self.explorer.is_none() {
                     return Err(villa::Error::invalid(
@@ -855,7 +900,11 @@ impl App {
                 }
                 Ok(self.explorer_press(os, id, None))
             }
-            _ => Err(villa::Error::unavailable("The editor cannot do this yet.")),
+            // a view of the left panel that declares this command as its own
+            i => match crate::workbench::place_of_command(i) {
+                Some(place) => self.go_to_view(os, &place, true),
+                None => Err(villa::Error::unavailable("The editor cannot do this yet.")),
+            },
         }
     }
 }

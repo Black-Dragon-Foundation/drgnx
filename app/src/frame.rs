@@ -20,7 +20,7 @@ use crate::trace::{Trace, trace};
 use crate::zoom::{self, SETTING};
 use glitnir::geom::Rect;
 use glitnir::layer::{Frame, LayerCommit, LayerKind};
-use kvardi::{Level, Lp, Px, Scale};
+use kvardi::{DevicePos, Level, Lp, Px, Scale};
 use mynd::WindowFrame;
 use skel::event::{
     NHSHELL_BUTTON_PRESSED, NHSHELL_BUTTON_RELEASED, NHSHELL_STATE_FULLSCREEN,
@@ -228,6 +228,13 @@ pub struct App {
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
     pub(crate) explorer: Option<crate::explorer::Explorer>,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
+    /// The open project's Source Control ([`crate::scm`]).
+    pub(crate) scm: Option<Box<crate::scm::Scm>>,
+    /// The open project's Run and Debug ([`crate::debug`]).
+    pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
+    /// The memory and machine code page of a debug session.
+    pub(crate) debug_code: crate::debug::code::Pages,
+    pub(crate) extensions: crate::extensions::Extensions,
     /// What the file commands asked of the app (preview, open, reveal, rename, copy, move), until the app takes them.
     pub(crate) file_intents: Vec<crate::explorer::Intent>,
     /// The open request of the desktop's file chooser ([`crate::chooser`]).
@@ -238,6 +245,8 @@ pub struct App {
     pub(crate) asks: crate::looks::Looks,
     /// What the editor knows of the language packs, for the question of the strip ([`crate::packs`]).
     pub(crate) offers: crate::packs::Offers,
+    /// The tab size of each project that shows, as the hub said it.
+    pub(crate) project_tabs: std::collections::HashMap<std::path::PathBuf, u32>,
     /// The start page's models: [`crate::start::Welcome::sync`] writes them.
     pub(crate) welcome: crate::start::Welcome,
     /// The palette's models, and the window it is open over: [`crate::palette::Models`] writes them.
@@ -260,6 +269,10 @@ pub struct App {
     pub(crate) keymap: lykill::Keymap,
     /// The name of the profile whose keys are on: [`App::use_profile`] writes it with the keymap.
     pub(crate) key_profile: &'static str,
+    /// The values of the settings that were fixed numbers.
+    pub(crate) fixed: crate::fixed::Fixed,
+    /// Whether the desktop asks for less motion, as it said last ([`App::less_motion_told`] writes it).
+    less_motion: bool,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
     /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
@@ -316,6 +329,10 @@ pub struct App {
     pub(crate) forgets: crate::forget::Forgets,
     /// The pages of the rules of a project (`app::rules`).
     pub(crate) rules: crate::rules::Rules,
+    pub(crate) setpages: crate::settings::view::Pages,
+    pub(crate) work: crate::work::Work,
+    pub(crate) cards: crate::cards::Cards,
+    pub(crate) readings: crate::markdown::page::Readings,
     pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
     pub(crate) past: crate::history::view::Pasts,
@@ -329,6 +346,10 @@ pub struct App {
     pub(crate) calls: crate::single::Calls,
     /// How the editor opens as it was left (`app::restore`).
     pub(crate) restore: crate::restore::Restore,
+    /// The modes of the tiles (`app::tiles`).
+    pub(crate) tiles: crate::tiles::Tiles,
+    /// The terminals and their pages (`app::terminal`).
+    pub(crate) terms: crate::terminal::Terms,
 }
 
 /// What a click on the window's own buttons, or a command that needs the shell, asks of the run loop.
@@ -359,6 +380,14 @@ pub enum WindowAct {
     Uncopy,
     /// The window comes to the front, with the token that the desktop gave another program for it.
     Activate(Option<String>),
+    /// A second window on the same project.
+    NewWindow,
+    /// The desktop carries the held tab: it left this window ([`crate::tiles::drag`]).
+    DragTab,
+    /// This window takes the tab that is carried over it.
+    DragAccept,
+    /// The drop of the carried tab is done; false: nothing took it.
+    DragFinish(bool),
 }
 
 /// The engine and the handles of the UI's models: what a document or a test reads through ([`App::models`]).
@@ -478,6 +507,7 @@ impl App {
         }
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
+        let fixed = crate::fixed::read(settings.skipan())?;
         let io = Background::new(pool.clone(), notices.clone());
         let clock = Arc::new(crate::displays::UiClock(pool.handle()));
         let mut engine = Engine::new(pool, clock);
@@ -570,12 +600,17 @@ impl App {
             _talk_watch,
             _packs_watch,
             explorer: None,
+            scm: None,
+            debugger: None,
+            debug_code: Default::default(),
+            extensions: Default::default(),
             _explorer_watch: None,
             file_intents: Vec::new(),
             chooser: crate::chooser::Chooser::default(),
             opens: Default::default(),
             asks: Default::default(),
             offers: Default::default(),
+            project_tabs: Default::default(),
             welcome,
             palette,
             projects,
@@ -587,7 +622,9 @@ impl App {
             keymap: crate::keys::default_keymap(),
             key_profile: crate::keys::DEFAULT_PROFILE,
             keys_in: Vec::new(),
-            chord: (0, lykill::Session::new(crate::keys::CHORD_WAIT)),
+            chord: (0, lykill::Session::new(fixed.chord_wait)),
+            fixed,
+            less_motion: false,
             text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
@@ -638,6 +675,10 @@ impl App {
             copies: Default::default(),
             forgets: Default::default(),
             rules: Default::default(),
+            setpages: Default::default(),
+            work: Default::default(),
+            cards: Default::default(),
+            readings: Default::default(),
             reviews: Default::default(),
             past: Default::default(),
             team: Default::default(),
@@ -645,7 +686,17 @@ impl App {
             guides: Default::default(),
             calls: Default::default(),
             restore: Default::default(),
+            tiles: Default::default(),
+            terms: Default::default(),
         };
+        app.give_rules();
+        app.recent.keep(app.fixed.recent_projects);
+        app.rows.limit(
+            &mut app.engine,
+            app.fixed.notices_listed,
+            app.fixed.notices_shown,
+        );
+        app.take_limits();
         app.check_recent();
         app.take_key_setting()?;
         app.take_wrap_setting()?;
@@ -751,7 +802,7 @@ impl App {
             });
             // the start page lists the root first (the file's own rule, [`crate::start::after`])
             self.welcome
-                .remember(project.root(), crate::project::MAX_RECENT);
+                .remember(project.root(), self.fixed.recent_projects);
         }
         self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
@@ -768,6 +819,7 @@ impl App {
         self.scan_unsaved();
         self.open_explorer();
         self.open_agents();
+        self.open_work();
         self.sync_chrome();
         self.all_dirty()
     }
@@ -968,7 +1020,11 @@ impl App {
             match m {
                 // the settings' own watch says what changed, and `App::due` looks at the notices; the setting of the
                 // packs is read from the hub, which reads the project's files too
-                Msg::Settings => self.read_packs(),
+                Msg::Settings => {
+                    self.read_packs();
+                    self.settings_changed();
+                    shown = true;
+                }
                 Msg::Notice | Msg::Called => {}
                 Msg::Code(number) => {
                     shown |= self.code_came(b, *number) != Changed::Nothing;
@@ -1070,6 +1126,7 @@ impl App {
                     shown |= self.explorer_hub();
                     shown |= self.agents_hub();
                     self.quick_hub();
+                    self.terms_hub();
                     self.ask_private();
                     self.ask_copies();
                     self.forget_typing();
@@ -1092,12 +1149,23 @@ impl App {
                         tracing::warn!("the grammars were not read again: {e}");
                     }
                     self.read_packs();
+                    if !self.extensions_tabs().is_empty() || self.languages_coming() {
+                        self.read_shelf();
+                    }
                 }
                 Msg::PackRows(number, rows) => shown |= self.rows_came(*number, rows),
                 Msg::Refused(number, value) => shown |= self.refused_came(*number, value),
+                Msg::ProjectTab(root, value) => shown |= self.project_tab_came(root, value),
                 Msg::Files(told) => shown |= self.quick_told(b, told) != Changed::Nothing,
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
+                Msg::Term(told) => shown |= self.term_told(told),
+                Msg::Scm(told) => shown |= self.scm_told(told),
+                Msg::Debug(told) => shown |= self.debug_told(told),
+                Msg::Extensions(told) => shown |= self.extensions_told(told),
+                Msg::SettingsPage(told) => shown |= self.settings_told(told),
+                Msg::Work(told) => shown |= self.work_told(told),
+                Msg::Cards(told) => shown |= self.cards_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these
@@ -1109,6 +1177,7 @@ impl App {
                     number,
                     answer,
                 } => shown |= self.chosen(*window, *number, answer) != Changed::Nothing,
+                Msg::LessMotion(less) => shown |= self.less_motion_told(*less),
                 // the file is made; a window that closed meanwhile opens nothing
                 Msg::Created { window, .. } if !self.windows.contains_key(window) => {}
                 Msg::Created { window, path } => {
@@ -1178,6 +1247,7 @@ impl App {
             return self.change_setting(b, SETTING, serde_json::json!(new));
         }
         let changes = self.displays.zoom(window, a);
+        self.mark_places(false);
         Ok(self.scaled(&changes))
     }
 
@@ -1205,12 +1275,82 @@ impl App {
         Ok(self.docs.documents().set_wrap_rule(rule))
     }
 
+    /// The text views and the input get their values of [`crate::fixed::Fixed`].
+    fn give_rules(&mut self) {
+        let f = &self.fixed;
+        let rules = mynd::Rules {
+            line_numbers: f.line_numbers,
+            cursor_blinks: self.cursor_blinks(),
+            blink_time: f.blink_time,
+            cursor_width: f.cursor_width,
+            cursors_most: f.cursors_most,
+            copy_most: f.copy_most,
+            drag_px: f.drag_px,
+            message_rows: f.message_rows,
+        };
+        let tab = f.tab_size;
+        let docs = self.docs.documents();
+        docs.set_rules(&mut self.engine, rules);
+        docs.set_tab(tab);
+        self.retab();
+    }
+
+    /// Each part gets the values that were fixed numbers as the settings have them now; whether one changed.
+    fn take_fixed(&mut self) -> villa::Result<bool> {
+        let now = crate::fixed::read(self.settings.skipan())?;
+        if now == self.fixed {
+            return Ok(false);
+        }
+        if now.chord_wait != self.fixed.chord_wait {
+            self.chord.1 = lykill::Session::new(now.chord_wait);
+        }
+        self.fixed = now;
+        self.give_rules();
+        self.keep_bounds();
+        self.recent.keep(self.fixed.recent_projects);
+        self.rows.limit(
+            &mut self.engine,
+            self.fixed.notices_listed,
+            self.fixed.notices_shown,
+        );
+        self.remake_compares();
+        self.take_limits();
+        Ok(true)
+    }
+
+    /// Follow the desktop's ask for less motion on POOL: each change wakes the UI thread.
+    pub(crate) fn follow_less_motion(&self, pool: &saman::Executor) {
+        let post = self.post.clone();
+        pool.spawn("app:less-motion", async move {
+            skel::less_motion::follow(move |less| post.send(Msg::LessMotion(less))).await;
+        })
+        .detach("it ends with the desktop's portal or with the editor");
+    }
+
+    /// The desktop asks for less motion, or no longer does; whether the windows are to be drawn again.
+    #[doc(hidden)]
+    pub fn less_motion_told(&mut self, less: bool) -> bool {
+        if self.less_motion == less {
+            return false;
+        }
+        self.less_motion = less;
+        self.give_rules();
+        true
+    }
+
+    /// Whether a cursor blinks: the setting says so and the desktop does not ask for less motion.
+    #[doc(hidden)]
+    pub fn cursor_blinks(&self) -> bool {
+        self.fixed.cursor_blinks && !self.less_motion
+    }
+
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
         let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
-        let (mut keyed, mut wraps) = (false, false);
+        let (mut keyed, mut wraps, mut fixed) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            fixed |= crate::fixed::is_one(&c.key);
             keyed |= c.key == crate::keys::KEY_PROFILE;
             wraps |= c.key == WRAP_ALL || c.key == WRAP_LANGUAGES;
             limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
@@ -1244,6 +1384,9 @@ impl App {
             }
         }
         if wraps && self.take_wrap_setting()? && self.all_dirty().redraws() {
+            out = Changed::Redraw(Marked(()));
+        }
+        if fixed && self.take_fixed()? && self.all_dirty().redraws() {
             out = Changed::Redraw(Marked(()));
         }
         // a new theme draws every window again at once; a name that is no theme keeps the current one
@@ -1325,6 +1468,10 @@ impl App {
         self.close_clipboards(id);
         self.close_forgets(id);
         self.close_rules(id);
+        self.close_terms(id);
+        self.close_settings(id);
+        self.close_work(id);
+        self.close_cards(id);
         self.close_reviews(id);
         self.close_pasts(id);
         self.unbind_agents(id);
@@ -1445,6 +1592,12 @@ impl App {
                     return Ok(if got == Changed::Nothing { scaled } else { got });
                 }
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_PRESSED {
+                    // a press ends the resize mode and the letters; one on the letters does nothing else
+                    let letters = self.docs.layer(ev.window).map(|(k, _)| k)
+                        == Some(crate::chrome::LayerKind::Letters);
+                    if self.end_tiles() && letters {
+                        return Ok(self.all_dirty());
+                    }
                     // a press ends what the status bar said of the last key
                     let scaled = if self.hush(ev.window) {
                         self.dirty(ev.window)
@@ -1457,6 +1610,9 @@ impl App {
                         return Ok(if got == Changed::Nothing { scaled } else { got });
                     }
                     self.pointer_press(ev.window, at);
+                    if let Some(got) = self.term_press(ev.window, at) {
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     let got = self.view_press(ev.window, at, ev.time_ns);
                     return Ok(match got {
                         Some(got) if got != Changed::Nothing => got,
@@ -1468,6 +1624,10 @@ impl App {
                 }
                 // a drag that started ends in its command; any other release is a click
                 if p.button == BTN_LEFT && p.state == NHSHELL_BUTTON_RELEASED {
+                    if let Some(got) = self.term_release(ev.window, at) {
+                        self.pressed = None;
+                        return Ok(if got == Changed::Nothing { scaled } else { got });
+                    }
                     let got = match self.pointer_release(ev.window, at) {
                         Some(dropped) => dropped,
                         // a press on one block and a release on another is no click
@@ -1557,12 +1717,37 @@ impl App {
                 self.keys_in.push((ev.window, delete));
                 return Ok(scaled);
             }
+            // a tab of this editor that the desktop carries ([`crate::tiles::drag`]); another program's drag is not taken
+            ShellEvent::DndEnter(d) if d.own == 1 => {
+                let got = self.tab_over(ev.window, DevicePos { x: d.x, y: d.y }, true);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndMotion(d) if d.own == 1 => {
+                let got = self.tab_over(ev.window, DevicePos { x: d.x, y: d.y }, false);
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndLeave(_) => {
+                let got = self.tab_away();
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DndDrop(d) if d.own == 1 => {
+                let got = self.tab_dropped(ev.window, DevicePos { x: d.x, y: d.y });
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
+            ShellEvent::DragDone(_) => {
+                let got = self.tab_drag_done();
+                return Ok(if got == Changed::Nothing { scaled } else { got });
+            }
             ShellEvent::Scroll(s) => {
                 // of a touchpad only the end of the movement counts
                 if s.v120y != 0 || s.stop != 0 {
                     self.mark_places(false);
                 }
-                let got = self.scroll(ev.window, &s);
+                let over = self.pointer.filter(|(os, _)| *os == ev.window);
+                let got = match over.and_then(|(_, at)| self.term_scroll(ev.window, at, &s)) {
+                    Some(got) => got,
+                    None => self.scroll(ev.window, &s),
+                };
                 return Ok(if got == Changed::Nothing { scaled } else { got });
             }
             ShellEvent::PointerLeave(_) => {

@@ -50,9 +50,8 @@ fn f6_on_a_folded_side_opens_its_overlay() {
 }
 
 #[test]
-fn the_rail_and_strips_are_never_focus() {
+fn strips_are_never_focus() {
     let (mut wb, w) = wb_at(1400, 900);
-    assert!(wb.focus(w, FocusTarget::Region(Region::Rail), U).is_err());
     wb.focus(w, FocusTarget::Region(Region::Right), U).unwrap();
     assert!(
         matches!(focus(&wb, w), Focus::Overlay(..)),

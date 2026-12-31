@@ -8,6 +8,7 @@
 
 use rodd::faces::FaceId;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::time::Duration;
 
 /// How long output waits to be sent with what follows it.
@@ -243,6 +244,77 @@ fn sgr(text: &str, style: &mut Style) -> (String, Vec<(usize, usize, &'static st
     (out, runs)
 }
 
+/// How many sessions' consoles the hub keeps for a view that opens later.
+const KEPT_SESSIONS: usize = 4;
+
+#[derive(Debug, Default)]
+struct Backlog {
+    session: String,
+    /// The number of the first kept line.
+    first: u64,
+    lines: VecDeque<Value>,
+    bytes: usize,
+}
+
+fn size(line: &Value) -> usize {
+    line["text"].as_str().map_or(0, str::len) + 64
+}
+
+/// The lines each session's console has sent, at most [`QUEUE_CAP`] a session and of the [`KEPT_SESSIONS`] newest.
+#[derive(Debug, Default)]
+pub struct Kept(VecDeque<Backlog>);
+
+impl Kept {
+    /// The LINES of a batch, as they were sent, into SESSION's backlog.
+    pub fn add(&mut self, session: &str, lines: &[Value]) {
+        if !self.0.iter().any(|b| b.session == session) {
+            if self.0.len() == KEPT_SESSIONS {
+                self.0.pop_front();
+            }
+            self.0.push_back(Backlog {
+                session: session.to_owned(),
+                ..Backlog::default()
+            });
+        }
+        let Some(back) = self.0.iter_mut().find(|b| b.session == session) else {
+            return;
+        };
+        for line in lines {
+            // a repeat of the last line of the batch before adds to its count
+            if line["more"] == json!(true)
+                && let Some(last) = back.lines.back_mut()
+            {
+                let count =
+                    last["count"].as_u64().unwrap_or(0) + line["count"].as_u64().unwrap_or(0);
+                last["count"] = json!(count);
+                continue;
+            }
+            back.bytes += size(line);
+            back.lines.push_back(line.clone());
+            while back.bytes > QUEUE_CAP
+                && let Some(old) = back.lines.pop_front()
+            {
+                back.bytes -= size(&old);
+                back.first += 1;
+            }
+        }
+    }
+
+    /// At most MAX of SESSION's lines from number SINCE, with each line's number, and the number after the last one.
+    pub fn since(&self, session: &str, since: u64, max: usize) -> (Vec<(u64, Value)>, u64) {
+        let Some(back) = self.0.iter().find(|b| b.session == session) else {
+            return (Vec::new(), since);
+        };
+        let from = since.max(back.first);
+        let skip = usize::try_from(from - back.first).unwrap_or(usize::MAX);
+        let lines: Vec<(u64, Value)> = (from..)
+            .zip(back.lines.iter().skip(skip).take(max).cloned())
+            .collect();
+        let next = from + lines.len() as u64;
+        (lines, next)
+    }
+}
+
 /// One session's console output on its way to the editor.
 #[derive(Debug, Default)]
 pub struct Console {
@@ -442,5 +514,28 @@ impl Console {
             o["skipped"] = json!(std::mem::take(&mut self.skipped));
         }
         Some(o)
+    }
+}
+
+#[cfg(test)]
+mod kept_tests {
+    use super::*;
+
+    /// Catches: a program that prints without an end grows the hub, or an old session's lines stay for ever.
+    #[test]
+    fn the_kept_console_drops_its_oldest_lines_and_sessions() {
+        let mut kept = Kept::default();
+        let line = json!({"text": "x".repeat(1024), "count": 1});
+        for _ in 0..10_000 {
+            kept.add("a", std::slice::from_ref(&line));
+        }
+        let (first, next) = kept.since("a", 0, 256);
+        assert_eq!(first.len(), 256);
+        assert!(first[0].0 > 5_000, "the oldest are gone: {}", first[0].0);
+        assert_eq!(next, first[0].0 + 256);
+        for other in ["b", "c", "d", "e"] {
+            kept.add(other, std::slice::from_ref(&line));
+        }
+        assert!(kept.since("a", 0, 256).0.is_empty());
     }
 }

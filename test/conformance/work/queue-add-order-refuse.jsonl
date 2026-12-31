@@ -20,3 +20,5 @@
 {"do": "expect", "conn": "c", "json": {"id": 7, "result": {"id": "$mb"}}}
 {"do": "send", "conn": "c", "json": {"id": 8, "method": "queue/list", "params": {}}}
 {"do": "expect", "conn": "c", "json": {"id": 8, "result": {"merges": [{"id": "$ma", "state": "queued"}, {"id": "$mb", "state": "refused", "reason": "conflicts"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "queue/list", "params": {"cursor": "9000000000000:0"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": {"merges": [{"id": "$mb", "state": "refused"}]}}}

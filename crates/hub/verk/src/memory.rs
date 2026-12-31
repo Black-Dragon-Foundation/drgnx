@@ -18,12 +18,56 @@ use norn::write::memory::{
     self as mem, Anchor, Authority, MemType, MemoryFields, Recap, Scope, Source,
 };
 
-fn scope_of(text: Option<&str>) -> Result<Scope, Fail> {
-    match text {
-        None => Ok(Scope::Org),
-        Some(t) => Scope::parse(t)
-            .ok_or_else(|| Fail::args(format!("scope is `org` or `project:NAME`, not {t:?}"))),
+fn parse_scope(t: &str) -> Result<Scope, Fail> {
+    Scope::parse(t)
+        .ok_or_else(|| Fail::args(format!("scope is `org` or `project:NAME`, not {t:?}")))
+}
+
+async fn own_scope(coord: &Coord, who: &Identity) -> Result<Option<Scope>, Fail> {
+    let home = who.home().map(|h| h.to_path_buf());
+    let project = coord.hub().project_scope(home).await?;
+    Ok(project.map(Scope::Project))
+}
+
+/// Where a record that is written goes: the scope TEXT names, else the caller's project. A record stays in its project;
+/// every project of the user reads `org`, so only a caller that names it writes there.
+pub(super) async fn write_scope(
+    coord: &Coord,
+    who: &Identity,
+    text: Option<&str>,
+) -> Result<Scope, Fail> {
+    if let Some(t) = text {
+        return parse_scope(t);
     }
+    own_scope(coord, who).await?.ok_or_else(|| {
+        Fail::args("this folder is in no project: name the `scope`, `project:NAME` or `org`")
+    })
+}
+
+/// Where a name is looked for, in this order: the scope TEXT names, else the caller's project and then `org`.
+async fn read_scopes(
+    coord: &Coord,
+    who: &Identity,
+    text: Option<&str>,
+) -> Result<Vec<Scope>, Fail> {
+    if let Some(t) = text {
+        return Ok(vec![parse_scope(t)?]);
+    }
+    let own = own_scope(coord, who).await?;
+    Ok(own.into_iter().chain([Scope::Org]).collect())
+}
+
+fn find_in(
+    conn: &urdr::Connection,
+    scopes: &[Scope],
+    name: &str,
+) -> Result<Option<mem::Memory>, norn::store::CoordError> {
+    for scope in scopes {
+        if let Some(m) = mem::find(conn, scope, name)? {
+            return Ok(Some(m));
+        }
+    }
+    Ok(None)
 }
 
 /// `memory_write`'s arguments.
@@ -42,7 +86,7 @@ pub struct MemoryWriteArgs {
     why: Option<String>,
     /// How to apply it
     how: Option<String>,
-    /// org (default) or project:NAME
+    /// The caller's project (default), project:NAME, or org: every project reads it
     scope: Option<String>,
     /// Files, crates or commits it rests on
     anchors: Option<Vec<String>>,
@@ -70,7 +114,7 @@ impl CoordTool for MemoryWrite {
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
-            let scope = scope_of(a.scope.as_deref())?;
+            let scope = write_scope(coord, who, a.scope.as_deref()).await?;
             let mem_type = match a.mem_type.as_deref() {
                 None => MemType::Project,
                 Some(t) => MemType::parse(t).ok_or_else(|| {
@@ -171,7 +215,7 @@ pub struct MemoryForgetArgs {
     id: Option<String>,
     /// Or its name (with scope)
     name: Option<String>,
-    /// org (default) or project:NAME
+    /// project:NAME or org; none: the caller's project, then org
     scope: Option<String>,
     /// Why it is not true or not wanted
     reason: String,
@@ -191,15 +235,15 @@ impl CoordTool for MemoryForget {
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
-            let scope = scope_of(a.scope.as_deref())?;
+            let scopes = read_scopes(coord, who, a.scope.as_deref()).await?;
             // a memory that is kept out is not an agent's to change
-            let (id, name, at) = (a.id.clone(), a.name.clone(), scope.clone());
+            let (id, name, at) = (a.id.clone(), a.name.clone(), scopes.clone());
             let target = coord
                 .db()
                 .read(move |c| {
                     Ok(match (&id, &name) {
                         (Some(id), _) => Some(id.clone()),
-                        (None, Some(n)) => mem::find(c, &at, n)?.map(|m| m.id),
+                        (None, Some(n)) => find_in(c, &at, n)?.map(|m| m.id),
                         _ => None,
                     })
                 })
@@ -220,7 +264,7 @@ impl CoordTool for MemoryForget {
                     let caller = lifecycle::caller_of(tx);
                     let m = match (&a.id, &a.name) {
                         (Some(id), _) => mem::read(tx.sql(), id)?,
-                        (None, Some(n)) => mem::find(tx.sql(), &scope, n)?,
+                        (None, Some(n)) => find_in(tx.sql(), &scopes, n)?,
                         _ => None,
                     }
                     .ok_or_else(|| norn::store::CoordError::Missing("no such memory".into()))?;
@@ -256,7 +300,7 @@ pub struct MemoryReadArgs {
     id: Option<String>,
     /// Or its name (with scope)
     name: Option<String>,
-    /// org (default) or project:NAME
+    /// project:NAME or org; none: the caller's project, then org
     scope: Option<String>,
     /// List the candidates waiting for the user
     candidates: Option<bool>,
@@ -278,7 +322,7 @@ impl CoordTool for MemoryRead {
     ) -> BoxFuture<'a, Result<String, Fail>> {
         Box::pin(async move {
             who.me()?;
-            let scope = scope_of(a.scope.as_deref())?;
+            let scopes = read_scopes(coord, who, a.scope.as_deref()).await?;
             if a.confirm.unwrap_or(false) {
                 let id =
                     a.id.clone()
@@ -294,12 +338,11 @@ impl CoordTool for MemoryRead {
                 coord.hub().notify();
                 return Ok(json!({"state": state}).to_string());
             }
-            let all_scopes = a.scope.is_none();
             let kept = super::kept::of_answer(coord).await?;
             kept.read(coord.db(), move |c, kept| {
                 let one = match (&a.id, &a.name) {
                     (Some(id), _) => Some(mem::read(c, id)?),
-                    (None, Some(n)) => Some(mem::find(c, &scope, n)?),
+                    (None, Some(n)) => Some(find_in(c, &scopes, n)?),
                     _ => None,
                 };
                 if let Some(m) = one {
@@ -309,7 +352,7 @@ impl CoordTool for MemoryRead {
                             (None, n) => format!(
                                 "named `{}` in scope {}",
                                 n.as_deref().unwrap_or_default(),
-                                a.scope.as_deref().unwrap_or("org")
+                                a.scope.as_deref().unwrap_or("of your project or org")
                             ),
                         };
                         norn::store::CoordError::Missing(format!(
@@ -320,10 +363,11 @@ impl CoordTool for MemoryRead {
                     return Ok(json!({"memory": shown}));
                 }
                 let state = a.candidates.unwrap_or(false).then_some("candidate");
-                let list = mem::list(c, (!all_scopes).then_some(&scope), state)?;
+                // the list is the caller's: what its project wrote and `org`, or the one scope that it named
+                let list = mem::list(c, None, state)?;
                 let rows: Vec<Value> = list
                     .iter()
-                    .filter(|m| !kept.keeps(&m.id))
+                    .filter(|m| scopes.contains(&m.fields.scope) && !kept.keeps(&m.id))
                     .map(line_of)
                     .collect();
                 Ok(json!({"memories": rows}))

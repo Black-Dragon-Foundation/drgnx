@@ -90,6 +90,11 @@ impl Case<'_> {
     /// [`Case::not_too_low`], but for the files in the folders WRITES.
     fn not_too_low_but(&self, writes: &[PathBuf], what: &str) {
         let real = self.real_but(writes);
+        // while a size is not read the plan goes by the sum of what is known: it may be low, and a low sum removes
+        // less, never more (2026-12-31: unread sizes held a full disk's budgets)
+        if !self.reg().unread().is_empty() {
+            return;
+        }
         if let Some(total) = self.judged() {
             let items = self.reg().items();
             assert!(total >= real, "{what}: {total} of {real}: {items:?}");

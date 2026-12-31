@@ -185,6 +185,64 @@ fn polite_end() -> Vec<Value> {
     ]
 }
 
+/// Catches: an expression that does not end holds the session's loop, so Stop waits behind it for ever.
+#[test]
+fn stop_ends_a_session_whose_evaluate_never_answers() {
+    saman::block_on_paused(async move {
+        let mut steps = launch_steps(json!({"supportsTerminateRequest": true}));
+        steps.push(json!({"expect": "evaluate", "defer": true}));
+        steps.extend(polite_end());
+        let start = start_of(Request::Launch, json!({"program": "/p/a.py"}));
+        let mut r = run(start, steps, Exit::Itself);
+        r.running().await;
+        let t0 = crate::clock::now();
+        let asking = r.h.clone();
+        let evaluate = crate::clock::spawn("test:evaluate", async move {
+            let expression = json!({"expression": "while True: pass"});
+            asking.request("evaluate", expression).await
+        });
+        tokio::task::yield_now().await;
+        r.h.op(Op::Stop {
+            kill_debuggee: None,
+        })
+        .await
+        .unwrap();
+        let (_, log, _) = r.finish().await;
+        assert!(log.commands().contains(&"evaluate"));
+        assert!(evaluate.await.unwrap().is_err(), "the question is told");
+        let took = crate::clock::now().duration_since(t0);
+        assert!(took < Duration::from_secs(5), "{took:?}");
+    })
+}
+
+/// Catches: a scope with a very large list that comes whole into the stop and each copy of it.
+#[test]
+fn a_scope_with_very_many_variables_gives_one_page() {
+    saman::block_on_paused(async move {
+        let mut steps = launch_steps(json!({"supportsTerminateRequest": true}));
+        let many: Vec<Value> = (0..10_000)
+            .map(|n| json!({"name": n.to_string(), "value": "0", "variablesReference": 0}))
+            .collect();
+        let mut fetch = stop_fetch(1);
+        fetch.pop();
+        steps.extend(fetch);
+        steps.push(json!({"expect": "variables",
+            "args": {"variablesReference": 7, "start": 0, "count": session::VARIABLES_PAGE},
+            "ok": {"variables": many}}));
+        steps.extend(polite_end());
+        let mut r = run(start_of(Request::Launch, json!({})), steps, Exit::Itself);
+        let s = r.stopped().await;
+        let page = s.scopes[0].variables.as_ref().unwrap();
+        assert_eq!(page.len(), session::VARIABLES_PAGE);
+        r.h.op(Op::Stop {
+            kill_debuggee: None,
+        })
+        .await
+        .unwrap();
+        r.finish().await;
+    })
+}
+
 #[test]
 fn the_launch_sequence_sends_breakpoints_and_configuration_done_before_the_launch_answer() {
     saman::block_on_paused(async move {

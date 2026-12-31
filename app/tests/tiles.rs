@@ -1,0 +1,191 @@
+//! The tiles of a window: a command acts on the window that asked, and a mode ends with a key.
+//! test-pattern: the `App` on a hub that is not there, two windows on it, the user's door (a press and a key, then the
+//! turn and the frame).
+
+use std::path::Path;
+
+use drgnx::frame::{App, WindowAct};
+use drgnx::settings::Files;
+use lykill::{KeyCode, KeyEvent, Named};
+use skel::event::{DndEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
+
+use crate::common::{acts, draw, key, middle, press, turn};
+
+const A: u64 = 1;
+const B: u64 = 2;
+
+fn two_windows(b: &saman::Blocking, ex: &saman::Executor, d: &Path) -> App {
+    let pool = ex.handle();
+    let hub = erindi::Hub::open_at(d.join("none.sock"), erindi::Opts::default(), &pool);
+    let mut app = App::open(b, &Files::in_dir(d), hub, pool).expect("the app");
+    for id in [A, B] {
+        app.add_window(id, (1400, 900), 120);
+        draw(&mut app, b, id);
+    }
+    app
+}
+
+/// Window ID shows the file NAME of the folder D.
+fn open(app: &mut App, b: &saman::Blocking, d: &Path, id: u64, name: &str) {
+    let path = d.join(name);
+    eitri::fs::write(b, &path, "text\n").unwrap();
+    app.open_path(id, &path);
+    turn(app, b, id);
+}
+
+/// The left button is at AT in window ID in STATE, or the pointer moves there with no state.
+fn pointer(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), state: Option<u32>) {
+    let ev = PointerEv {
+        x: f64::from(at.0),
+        y: f64::from(at.1),
+        button: 0x110,
+        state: state.unwrap_or(0),
+    };
+    let event = match state {
+        Some(_) => ShellEvent::Button(ev),
+        None => ShellEvent::PointerMotion(ev),
+    };
+    app.step(Record::new(event, id, 0)).expect("the pointer");
+    turn(app, b, id);
+}
+
+/// The tab of NAME in window A is held and moved past the window's lower edge.
+fn carry_out(app: &mut App, b: &saman::Blocking, name: &str) {
+    let tab = middle(app, A, name);
+    pointer(app, b, A, tab, None);
+    pointer(app, b, A, tab, Some(NHSHELL_BUTTON_PRESSED));
+    pointer(app, b, A, (tab.0, tab.1 + 40.0), None);
+    pointer(app, b, A, (tab.0, 2000.0), None);
+}
+
+/// Proves: with one window, a tab let go outside it gets a window of its own, and Escape takes it back.
+#[test]
+fn a_tab_let_go_outside_the_only_window_gets_its_own() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let pool = ex.handle();
+        let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
+        let mut app = App::open(b, &Files::in_dir(d.path()), hub, pool).expect("the app");
+        app.add_window(A, (1400, 900), 120);
+        open(&mut app, b, d.path(), A, "one.txt");
+        carry_out(&mut app, b, "one.txt");
+        key(
+            &mut app,
+            b,
+            A,
+            KeyEvent::plain(KeyCode::Named(Named::Escape)),
+        );
+        pointer(&mut app, b, A, (700.0, 2000.0), Some(0));
+        assert_eq!(app.window_ids().len(), 1);
+        carry_out(&mut app, b, "one.txt");
+        pointer(&mut app, b, A, (700.0, 2000.0), Some(0));
+        assert_eq!(app.window_ids().len(), 2);
+    })
+    .unwrap();
+}
+
+/// Proves: a tab that leaves its window is given to the desktop, and a drop in another window moves it there.
+#[test]
+fn a_tab_dropped_in_another_window_moves_there() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        open(&mut app, b, d.path(), A, "one.txt");
+        acts();
+        carry_out(&mut app, b, "one.txt");
+        assert!(acts().contains(&(A, WindowAct::DragTab)));
+        let over = DndEv {
+            x: 700.0,
+            y: 450.0,
+            own: 1,
+            ..DndEv::default()
+        };
+        for event in [ShellEvent::DndEnter(over), ShellEvent::DndDrop(over)] {
+            app.step(Record::new(event, B, 0)).expect("the drag");
+        }
+        turn(&mut app, b, B);
+        draw(&mut app, b, A);
+        assert!(acts().contains(&(B, WindowAct::DragFinish(true))));
+        assert!(app.window_text(B).contains("one.txt"));
+        assert!(!app.window_text(A).contains("one.txt"));
+    })
+    .unwrap();
+}
+
+/// Proves: a split makes a second tile in the window that asked, and none in the other window.
+#[test]
+fn a_split_is_of_its_own_window() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        press(&mut app, b, B, "tile.split-right", None);
+        assert_eq!(app.group_ids(B).len(), 2);
+        assert_eq!(app.group_ids(A).len(), 1);
+    })
+    .unwrap();
+}
+
+/// Proves: "New window for this project" makes one more window, with one tile of its own.
+#[test]
+fn a_new_window_for_the_project_is_made() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        press(&mut app, b, A, "window.new-for-project", None);
+        assert_eq!(app.window_ids().len(), 3);
+        assert_eq!(app.group_ids(100).len(), 1);
+    })
+    .unwrap();
+}
+
+/// Proves: in resize mode an arrow moves a border, and Escape ends the mode.
+#[test]
+fn an_arrow_in_resize_mode_moves_the_border() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        press(&mut app, b, A, "tile.split-right", None);
+        press(&mut app, b, A, "tile.resize", None);
+        let widths = |app: &App| -> Vec<f32> { app.cards(A).iter().map(|r| r.w.0).collect() };
+        let arrow = KeyEvent::plain(KeyCode::Named(Named::Left));
+        let before = widths(&app);
+        key(&mut app, b, A, arrow);
+        let after = widths(&app);
+        assert_ne!(before, after);
+        key(
+            &mut app,
+            b,
+            A,
+            KeyEvent::plain(KeyCode::Named(Named::Escape)),
+        );
+        key(&mut app, b, A, arrow);
+        assert_eq!(widths(&app), after, "the mode is over");
+    })
+    .unwrap();
+}
+
+/// Proves: a second Escape that has nothing to close shows the letters, and the next Escape closes them.
+#[test]
+fn two_escapes_show_the_letters() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let ex = saman::Executor::new(1).unwrap();
+        let mut app = two_windows(b, &ex, d.path());
+        press(&mut app, b, A, "tile.split-right", None);
+        let tiles = app.group_ids(A);
+        let escape = KeyEvent::plain(KeyCode::Named(Named::Escape));
+        key(&mut app, b, A, escape);
+        assert!(app.letters_text(A).is_empty(), "one Escape shows nothing");
+        key(&mut app, b, A, escape);
+        assert!(app.letters_text(A).contains("(current)"));
+        key(&mut app, b, A, escape);
+        assert!(app.letters_text(A).is_empty(), "Escape closes the letters");
+        assert_eq!(app.group_ids(A), tiles);
+    })
+    .unwrap();
+}

@@ -639,6 +639,23 @@ impl App {
         Ok(done)
     }
 
+    /// PATH opens in window OS, and shows LINE when it is read.
+    pub(crate) fn open_at_line(
+        &mut self,
+        os: u64,
+        path: &std::path::Path,
+        line: u32,
+    ) -> villa::Result<()> {
+        self.open_for_user(os, path, How::Pin)?;
+        self.clip.place = self.current_tab(os).map(|tab| Place {
+            tab,
+            line: line as usize,
+            text: None,
+            step: None,
+        });
+        Ok(())
+    }
+
     /// The place that [`App::go_to_place`] asked for shows, when its file is read; whether it does now.
     pub(super) fn show_place(&mut self) -> bool {
         let Some(place) = self.clip.place.take() else {

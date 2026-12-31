@@ -39,10 +39,16 @@ tafl::model! {
         pub commit: String,
         pub ahead: u64,
         pub behind: u64,
+        /// How many files of the repository have a change (Source Control's count).
+        pub changes: u64,
         pub errors: u64,
         pub warnings: u64,
         pub tests: String,
         pub jobs: u64,
+        /// The cards that wait for the user's answer.
+        pub cards: u64,
+        /// `Languages 4 of 9` while they are installed, `7 languages wait` after a failure; empty: none goes on.
+        pub languages: String,
         pub hub: String,
         /// `ok`, `warn`, `error` or `muted`: the hub segment's tone.
         pub hub_tone: String,
@@ -60,6 +66,8 @@ tafl::model! {
         pub hold: bool,
         /// The window has no project: only the hub is shown.
         pub empty: bool,
+        /// The left panel shows: the words of its button.
+        pub panel: bool,
         /// The name of the folder or file the window opens now (empty: it waits for nothing).
         pub opening: String,
         /// `Changed on disk`, `Branch changed` or `4 lines changed on disk`, of the file that shows or of others.

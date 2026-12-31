@@ -185,6 +185,23 @@ fn controls(ui: &mut Ui) {
             ui.toggle("On", "kit.switch", |_| true);
         })
         .gap(kvardi::Lp(size::S4));
+        ui.section_title("Drop-down and number, at rest");
+        ui.row(|ui| {
+            ui.drop_down(
+                "Theme",
+                &[("dark", "Dark"), ("light", "Light")],
+                |_| "dark".to_owned(),
+                "kit.again",
+                None,
+            );
+            let bounds = mynd::Bounds {
+                min: Some(1.0),
+                max: Some(32.0),
+                whole: true,
+            };
+            ui.number_field("Tab size", |_| 4.0, bounds, "columns", "kit.again", None);
+        })
+        .gap(kvardi::Lp(size::S4));
         ui.section_title("Box of a row: empty, marked");
         ui.row(|ui| {
             for number in [None, Some(1), Some(12)] {

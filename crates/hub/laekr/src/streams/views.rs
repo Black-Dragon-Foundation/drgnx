@@ -296,9 +296,14 @@ fn hunks_since(
     }
     let (then, now) = (st.version_at(b, s, since)?, st.stream_version(b, s)?);
     let (mut files, mut unknown) = (Vec::new(), Vec::new());
+    // only what an event after SINCE changed is read: a stream holds thousands of files
+    let changed = st.docs_since(b, s, since)?;
     for (path, doc) in st.paths(b, s)? {
         if st.not_known(doc)? {
             unknown.push(path.to_string_lossy().into_owned());
+            continue;
+        }
+        if !changed.contains(&doc) {
             continue;
         }
         let before: String = st.doc_at(b, s, doc, &then)?.text.into_iter().collect();
@@ -963,6 +968,44 @@ mod tests;
 
 // ---- the git methods: the text the editor holds is the trunk's text of the file ----
 
+use crate::git_actions::blames;
+
+/// Git's blame of REL in ROOT for TEXT, with the lines that AGENTS wrote. One run for one text ([`blames`]); with no
+/// text held, git reads the file, and nothing is kept.
+async fn blamed(
+    f: &dyn Host,
+    root: PathBuf,
+    rel: String,
+    text: Option<String>,
+    agents: Vec<w::AgentLines>,
+) -> Result<w::GitBlamed, Error> {
+    let at = root.clone();
+    let head =
+        blocked(crate::clock::blocking(move |b| Ok(crate::snapshot::head_of(b, &at))).await)?;
+    let cell = text.as_ref().map(|text| {
+        f.remotes().blames.of(blames::Key {
+            root: root.clone(),
+            rel: rel.clone(),
+            head,
+            text: text.clone(),
+        })
+    });
+    let run = || async {
+        blocked(
+            crate::clock::blocking(move |b| {
+                checkout(b, &root).git_blame(b, &rel, text.as_deref(), Vec::new())
+            })
+            .await,
+        )
+    };
+    let mut whole = match cell {
+        Some(cell) => cell.get_or_try_init(run).await?.clone(),
+        None => run().await?,
+    };
+    whole.agents = agents;
+    Ok(whole)
+}
+
 /// The checkout git answers about.
 fn checkout(b: &saman::Blocking, root: &Path) -> Checkout {
     let head = crate::snapshot::head_of(b, root);
@@ -1049,13 +1092,8 @@ pub async fn git_blame(
         Some((t, a)) => (Some(t), a),
         None => (None, Vec::new()),
     };
-    let whole = blocked(
-        crate::clock::blocking(move |b| {
-            checkout(b, &root).git_blame(b, &p.path, text.as_deref(), agents)
-        })
-        .await,
-    )?;
-    // a page of the blame's lines (the whole blame is cached by path, HEAD and text, below this)
+    let whole = blamed(f, root, p.path.clone(), text, agents).await?;
+    // a page of the blame's lines (the whole blame is cached by HEAD and text: [`blamed`])
     let total = whole.lines.len();
     let from = after_key::<usize>(&page)?.map_or(0, |last| last + 1);
     if from > total {
@@ -1157,13 +1195,7 @@ pub async fn git_blame_line(
     if line > text.lines().count() {
         return Ok(none);
     }
-    let (rel, shown) = (p.path.clone(), text.clone());
-    let blamed = blocked(
-        crate::clock::blocking(move |b| {
-            checkout(b, &root).git_blame(b, &rel, Some(&shown), agents)
-        })
-        .await,
-    )?;
+    let blamed = blamed(f, root, p.path.clone(), Some(text.clone()), agents).await?;
     let Some(commit) = blamed
         .lines
         .get(line - 1)
@@ -1196,7 +1228,8 @@ pub async fn stage_hunk(
     };
     let staged = blocked(
         crate::clock::blocking(move |b| {
-            checkout(b, &root).stage_hunk(b, &p.path, &text, p.new_start)
+            let shown = (p.old_text.as_str(), p.new_text.as_str());
+            checkout(b, &root).stage_hunk(b, &p.path, &text, p.new_start, shown)
         })
         .await,
     )?;

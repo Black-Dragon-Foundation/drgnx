@@ -1007,6 +1007,90 @@ fn access_card_settle_makes_a_grant() {
     })
 }
 
+/// Each answer that the editor offers for a card with no list of its own is one that the hub takes.
+#[test]
+fn each_answer_of_each_kind_of_card_settles_it() {
+    use runstav::methods::coord::card_answers;
+    saman::block_on_current(async move {
+        let (_dir, w, a, _) = fixture().await;
+        let mut cards = Vec::new();
+        for choice in card_answers("access", false) {
+            cards.push((access_card(&w, Some("p1")).await, *choice));
+        }
+        for choice in card_answers("access", true) {
+            cards.push((setting_card(&w, "global", "fill-column").await, *choice));
+        }
+        for choice in card_answers("close", false) {
+            cards.push((close_card(&w, a).await.1, *choice));
+        }
+        for choice in card_answers("ask", false) {
+            let card =
+                w.db.write(TxMeta::new("agent:s1", TxClass::Agent, "test"), |tx| {
+                    let card = NewCard {
+                        job: None,
+                        task: None,
+                        kind: Some("ask".into()),
+                        title: Some("s1 asks".into()),
+                        data: Some(json!({})),
+                    };
+                    cards::card_create(tx, card, 1.0)
+                })
+                .await
+                .unwrap();
+            cards.push((card, *choice));
+        }
+        for (card, choice) in cards {
+            let r = settle(&w, &user(), card, choice.into(), now()).await;
+            assert_eq!(r.unwrap(), json!({"settled": true}), "{choice}");
+        }
+    })
+}
+
+/// A permission card that the gate itself makes: `allow` opens it, and no other answer of the editor does.
+#[test]
+fn only_allow_on_a_permission_card_opens_the_gate() {
+    use crate::matrix_gate::{ActionCtx, Gate, MatrixGate};
+    use norn::matrix::{Action, Role, Who};
+    use runstav::methods::coord::card_answers;
+    saman::block_on_current(async move {
+        let (_dir, w, _, _) = fixture().await;
+        let gate = MatrixGate::default();
+        gate.apply_setting(&json!({"preset": "balanced"})).unwrap();
+        for (n, choice) in card_answers("matrix", false).iter().enumerate() {
+            let asks = gate.clone();
+            let asked =
+                w.db.write(TxMeta::new("system", TxClass::System, "test"), move |tx| {
+                    let who = Who {
+                        role: Some(Role::Worker),
+                        agent: Some("ext:claude".into()),
+                        provider: None,
+                    };
+                    let ctx = ActionCtx {
+                        session: Some(format!("ext:claude:4{n}-abcdef")),
+                        ..ActionCtx::default()
+                    };
+                    asks.check(tx, &who, Action::GraphChange, &ctx, 1.0)
+                })
+                .await
+                .unwrap();
+            let Gate::Ask(card) = asked else {
+                panic!("{asked:?}");
+            };
+            let r = settle(&w, &user(), card, (*choice).into(), now()).await;
+            assert_eq!(r.unwrap(), json!({"settled": true}), "{choice}");
+            let reads = gate.clone();
+            let after =
+                w.db.read(move |c| Ok(reads.recheck(c, card, 2.0)))
+                    .await
+                    .unwrap();
+            match *choice {
+                "allow" => assert_eq!(after, Gate::Allow),
+                _ => assert!(matches!(after, Gate::Never(_)), "{choice}: {after:?}"),
+            }
+        }
+    })
+}
+
 #[test]
 fn an_unknown_choice_is_invalid() {
     saman::block_on_current(async move {

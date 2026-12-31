@@ -15,7 +15,9 @@ use super::{Coord, Identity};
 use norn::write::merges::{self, NewMerge};
 
 fn rows(conn: &urdr::Connection) -> Result<serde_json::Value, norn::store::CoordError> {
-    let all: Vec<serde_json::Value> = merges::list(conn)?
+    let page = merges::page(conn, None, 256)?;
+    let all: Vec<serde_json::Value> = page
+        .merges
         .into_iter()
         .map(|m| {
             let reason = match &m.state {
@@ -27,7 +29,7 @@ fn rows(conn: &urdr::Connection) -> Result<serde_json::Value, norn::store::Coord
                    "gate_run": m.gate_run, "reason": reason})
         })
         .collect();
-    Ok(json!({ "merges": all }))
+    Ok(json!({ "merges": all, "older": page.next.is_some() }))
 }
 
 pub struct QueueRead;
@@ -346,8 +348,12 @@ mod tests {
         if let mimir::ToolResult::Err(text) = guarded(QueueWriteTool).call(&ctx, args).await {
             return Err(text.to_string());
         }
-        let queue = coord.db().read(|c| Ok(merges::list(c)?)).await.unwrap();
-        Ok(queue.iter().map(|m| m.state.word()).collect())
+        let queue = coord
+            .db()
+            .read(|c| Ok(merges::page(c, None, 256)?))
+            .await
+            .unwrap();
+        Ok(queue.merges.iter().map(|m| m.state.word()).collect())
     }
 
     /// A folder that git takes for a repository with no commit.

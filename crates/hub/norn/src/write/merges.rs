@@ -107,27 +107,101 @@ pub fn add(
     )?)
 }
 
-/// The queue: every merge, open ones first in position order, then the landed and refused ones, latest first. A row
-/// whose state cannot be read is left out and logged by name.
-pub fn list(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
-    let mut st = conn.prepare(
-        "select id from entity where kind = 'merge' and retired_tx is null order by updated_tx desc, n desc",
-    )?;
-    let ids: Vec<String> = st.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?;
+/// The open merges ([`merge::State::open`] as its status words), latest changed first.
+const OPEN: &str = "select id, updated_tx, n from entity
+    where kind = 'merge' and retired_tx is null and status in ('queued', 'gating', 'ready')
+    order by updated_tx desc, n desc";
+
+/// At most ?3 closed merges after the key (?1, ?2), latest changed first.
+const CLOSED: &str = "select id, updated_tx, n from entity
+    where kind = 'merge' and retired_tx is null and status not in ('queued', 'gating', 'ready')
+    and (updated_tx < ?1 or (updated_tx = ?1 and n < ?2))
+    order by updated_tx desc, n desc limit ?3";
+
+/// One page of the queue.
+pub struct Page {
+    pub merges: Vec<Merge>,
+    /// Where the closed ones go on.
+    pub next: Option<String>,
+}
+
+/// An id with what it sorts by.
+fn key(r: &urdr::Row<'_>) -> Result<(String, i64, i64), urdr::SqliteError> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+}
+
+/// The merges of IDS, each with the cursor that stands for it. A row whose state cannot be read is left out and logged
+/// by name.
+fn read(
+    conn: &Connection,
+    ids: Vec<(String, i64, i64)>,
+) -> Result<Vec<(String, Merge)>, urdr::SqliteError> {
     let mut all = Vec::with_capacity(ids.len());
-    for id in ids {
+    for (id, tx, n) in ids {
         if let Some(e) = urdr::graph::entity::by_id(conn, &id)? {
             match of(&e) {
-                Ok(m) => all.push(m),
+                Ok(m) => all.push((format!("{tx}:{n}"), m)),
                 Err(c) => tracing::warn!("{}", crate::lifecycle::Refused::Corrupt(c)),
             }
         }
     }
-    let (mut open, closed): (Vec<Merge>, Vec<Merge>) =
-        all.into_iter().partition(|m| m.state.open());
+    Ok(all)
+}
+
+/// The open merges, in position order. The closed ones are not read.
+pub fn open(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
+    let mut st = conn.prepare(OPEN)?;
+    let ids = st.query_map([], key)?.collect::<Result<_, _>>()?;
+    let mut open: Vec<Merge> = read(conn, ids)?.into_iter().map(|(_, m)| m).collect();
     open.sort_by_key(|m| m.position);
-    open.extend(closed);
     Ok(open)
+}
+
+/// The landed merges that a watcher of the refs still looks at, latest first: a target that moved back is told of
+/// these, not of the whole history.
+const LANDED: &str = "select id, updated_tx, n from entity
+    where kind = 'merge' and retired_tx is null and status = 'landed'
+    order by updated_tx desc, n desc limit 256";
+
+/// The open merges in position order, then the latest landed ones.
+pub fn watched(conn: &Connection) -> Result<Vec<Merge>, urdr::SqliteError> {
+    let mut merges = open(conn)?;
+    let mut st = conn.prepare(LANDED)?;
+    let ids = st.query_map([], key)?.collect::<Result<_, _>>()?;
+    merges.extend(read(conn, ids)?.into_iter().map(|(_, m)| m));
+    Ok(merges)
+}
+
+/// A page of at most MAX merges of the queue: the open ones first in position order, then the landed and refused ones,
+/// latest first; with AFTER, the closed ones after that cursor only. A cursor that is not one is the first page.
+pub fn page(conn: &Connection, after: Option<&str>, max: usize) -> Result<Page, urdr::SqliteError> {
+    let after = after.and_then(|c| {
+        let (tx, n) = c.split_once(':')?;
+        Some((tx.parse::<i64>().ok()?, n.parse::<i64>().ok()?))
+    });
+    // no cursor: before the first key there can be
+    let (tx, n) = after.unwrap_or((i64::MAX, i64::MAX));
+    let mut merges = match after {
+        Some(_) => Vec::new(),
+        None => open(conn)?,
+    };
+    merges.truncate(max);
+    let room = max - merges.len();
+    // one more than fits says that there is a next page
+    let mut st = conn.prepare(CLOSED)?;
+    let more_than_fits = i64::try_from(room + 1).unwrap_or(i64::MAX);
+    let ids = st
+        .query_map([tx, n, more_than_fits], key)?
+        .collect::<Result<_, _>>()?;
+    let mut closed = read(conn, ids)?;
+    let more = closed.len() > room;
+    closed.truncate(room);
+    let next = match (more, closed.last()) {
+        (true, Some((key, _))) => Some(key.clone()),
+        _ => None,
+    };
+    merges.extend(closed.into_iter().map(|(_, m)| m));
+    Ok(Page { merges, next })
 }
 
 /// The branch of merge ID moved to HEAD: a `gating` or `ready` merge goes back to `queued` (its gate ran on another

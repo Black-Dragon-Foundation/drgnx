@@ -17,8 +17,6 @@ use crate::strip::Ask;
 
 /// The fewest letters that find a command before the files ([`bod::Group::typed_first`]).
 const FIRST_FROM: usize = 3;
-/// The most commands, and the most files, that a text finds.
-const MOST: usize = 200;
 /// How many recent files a narrow window shows over its groups, and how many of the last commands "Here" has.
 const FEW: usize = 3;
 
@@ -288,7 +286,8 @@ impl App {
             _ if text.is_empty() => self.card_of_page(os, &now),
             Mode::Commands => {
                 let found = self.card_found_commands(&now, &text);
-                let rows: Vec<_> = found.into_iter().map(|(.., row)| row).take(MOST).collect();
+                let most = self.fixed.found;
+                let rows: Vec<_> = found.into_iter().map(|(.., row)| row).take(most).collect();
                 if rows.is_empty() {
                     vec![note("No match")]
                 } else {
@@ -612,10 +611,12 @@ impl App {
                 at.unwrap_or(usize::MAX)
             });
         }
-        starts.truncate(MOST);
-        others.truncate(MOST - starts.len());
+        // the most commands, and the most files, that a text finds
+        let most = self.fixed.found;
+        starts.truncate(most);
+        others.truncate(most.saturating_sub(starts.len()));
         let (mut first, mut by_word, mut inside) = (Vec::new(), Vec::new(), Vec::new());
-        for (fit, before, row) in self.card_found_commands(now, text).into_iter().take(MOST) {
+        for (fit, before, row) in self.card_found_commands(now, text).into_iter().take(most) {
             match fit {
                 _ if before && !is_path(text) => first.push(row),
                 Fit::Whole | Fit::Start | Fit::Word => by_word.push(row),

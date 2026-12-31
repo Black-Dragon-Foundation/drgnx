@@ -20,23 +20,23 @@ fn tty_at(cols: u32) -> (Draft, WinId) {
 
 #[test]
 fn right_folds_when_center_drops_under_760() {
-    // 44 rail + 272 left + 392 right + 4 gaps of 6: the center is 760 at 1492
-    assert_eq!(fold_at(1491).right, Folded);
-    assert_eq!(fold_at(1492).right, Open);
-    assert_eq!(fold_at(1492).left, Open);
+    // 272 left + 392 right + 3 gaps of 6: the center is 760 at 1442
+    assert_eq!(fold_at(1441).right, Folded);
+    assert_eq!(fold_at(1442).right, Open);
+    assert_eq!(fold_at(1442).left, Open);
 }
 
 #[test]
 fn left_folds_when_center_drops_under_800() {
-    // with the right folded to its 44 px strip: the center is 800 at 1184
-    assert_eq!(fold_at(1183).left, Folded);
-    assert_eq!(fold_at(1184).left, Open);
-    assert_eq!(fold_at(1184).right, Folded);
+    // with the right folded to its 44 px strip: the center is 800 at 1134
+    assert_eq!(fold_at(1133).left, Folded);
+    assert_eq!(fold_at(1134).left, Open);
+    assert_eq!(fold_at(1134).right, Folded);
 }
 
 #[test]
 fn right_folds_first() {
-    for w in [1491, 1400, 1200, 1184] {
+    for w in [1441, 1400, 1200, 1134] {
         let f = fold_at(w);
         assert_eq!((f.left, f.right), (Open, Folded), "{w}");
     }
@@ -89,12 +89,12 @@ fn esc_click_outside_or_a_pick_closes_and_focus_returns_to_center() {
 
 #[test]
 fn tty_right_folds_under_80_columns_left_under_60() {
-    // 4 rail + 24 left + 32 right + 4 one-column gaps: the center is 80 at 144 columns
-    let (wb, w) = tty_at(143);
+    // 24 left + 32 right + 3 one-column gaps: the center is 80 at 139 columns
+    let (wb, w) = tty_at(138);
     assert_eq!(wb.fold(w).unwrap().right, Folded);
-    let (wb, w) = tty_at(144);
+    let (wb, w) = tty_at(139);
     assert_eq!(wb.fold(w).unwrap().right, Open);
-    // under 100 columns no rail: 24 left + 2 gaps, the center is 60 at 86
+    // 24 left + 2 gaps, the center is 60 at 86
     let (wb, w) = tty_at(85);
     assert_eq!(wb.fold(w).unwrap().left, Folded);
     let (wb, w) = tty_at(86);
@@ -111,24 +111,6 @@ fn tty_right_folds_under_80_columns_left_under_60() {
 }
 
 #[test]
-fn tty_rail_only_at_100_columns() {
-    let rail = |cols| {
-        let (wb, w) = tty_at(cols);
-        let r = wb.realisation(w).unwrap();
-        let x = r
-            .regions
-            .iter()
-            .find(|x| x.region == Region::Rail)
-            .unwrap()
-            .clone();
-        (x.visible, x.size)
-    };
-    assert_eq!(rail(99), (false, 0));
-    assert_eq!(rail(100), (true, 4));
-    assert_eq!(rail(120), (true, 4));
-}
-
-#[test]
 fn folds_recompute_on_side_resize() {
     let (mut wb, w) = wb_at(1600, 1000);
     assert_eq!(wb.fold(w).unwrap().right, Open);
@@ -136,7 +118,7 @@ fn folds_recompute_on_side_resize() {
     assert_eq!(
         wb.fold(w).unwrap().right,
         Folded,
-        "1600 - 44 - 272 - 560 - 24 < 760"
+        "1600 - 272 - 560 - 18 < 760"
     );
     wb.resize(w, Region::Right, 392, U).unwrap();
     assert_eq!(wb.fold(w).unwrap().right, Open);
@@ -159,22 +141,20 @@ fn every_breakpoint_plus_minus_one() {
     };
     // down and back up through both breakpoints, on one window
     for _ in 0..2 {
-        assert_eq!(px(&mut wb, 1493), (Open, Open));
-        assert_eq!(px(&mut wb, 1492), (Open, Open));
-        assert_eq!(px(&mut wb, 1491), (Open, Folded));
-        assert_eq!(px(&mut wb, 1185), (Open, Folded));
-        assert_eq!(px(&mut wb, 1184), (Open, Folded));
-        assert_eq!(px(&mut wb, 1183), (Folded, Folded));
-        assert_eq!(px(&mut wb, 1184), (Open, Folded));
-        assert_eq!(px(&mut wb, 1492), (Open, Open));
+        assert_eq!(px(&mut wb, 1443), (Open, Open));
+        assert_eq!(px(&mut wb, 1442), (Open, Open));
+        assert_eq!(px(&mut wb, 1441), (Open, Folded));
+        assert_eq!(px(&mut wb, 1135), (Open, Folded));
+        assert_eq!(px(&mut wb, 1134), (Open, Folded));
+        assert_eq!(px(&mut wb, 1133), (Folded, Folded));
+        assert_eq!(px(&mut wb, 1134), (Open, Folded));
+        assert_eq!(px(&mut wb, 1442), (Open, Open));
     }
     // the same rule in columns, through the one function
-    let c = |width, l: Option<u32>, r: Option<u32>| {
-        smidja::fold::compute(&FOLD_CELLS, width, false, l, r)
-    };
-    assert_eq!(c(145, Some(24), Some(32)), (Open, Open));
-    assert_eq!(c(144, Some(24), Some(32)), (Open, Open));
-    assert_eq!(c(143, Some(24), Some(32)), (Open, Folded));
+    let c = |width, l: Option<u32>, r: Option<u32>| smidja::fold::compute(&FOLD_CELLS, width, l, r);
+    assert_eq!(c(140, Some(24), Some(32)), (Open, Open));
+    assert_eq!(c(139, Some(24), Some(32)), (Open, Open));
+    assert_eq!(c(138, Some(24), Some(32)), (Open, Folded));
     assert_eq!(c(87, Some(24), Some(32)), (Open, Folded));
     assert_eq!(c(86, Some(24), Some(32)), (Open, Folded));
     assert_eq!(c(85, Some(24), Some(32)), (Folded, Folded));
@@ -183,7 +163,7 @@ fn every_breakpoint_plus_minus_one() {
         (Open, Folded),
         "a hidden left never folds"
     );
-    let p = |width| smidja::fold::compute(&FOLD_PX, width, false, Some(272), Some(392));
-    assert_eq!(p(1492), (Open, Open));
-    assert_eq!(p(1491), (Open, Folded));
+    let p = |width| smidja::fold::compute(&FOLD_PX, width, Some(272), Some(392));
+    assert_eq!(p(1442), (Open, Open));
+    assert_eq!(p(1441), (Open, Folded));
 }

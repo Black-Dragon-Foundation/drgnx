@@ -520,6 +520,26 @@ The hub builds the Work map's rows and its model and answers every key's effect 
 wire model `work/map` (V4, hub row H1), the Board (V5), the Timeline and the Research Trail (V6), the Review page (V7)
 and the Flow page (V8). This page describes the hub's side only; a native page's own rules are written with its code.
 
+## The tasks view in the native editor
+
+`app/src/work/`. It does not use the Work map's rows: it reads the outline of a project (`tasks/outline`) and draws it
+itself. The design is `spec:rec-aa232f789b33-12cc5f9a0c03`.
+
+| Module | Owns |
+|---|---|
+| `feed` | the one copy of the outline of the open project; its one writer. One read is on its way at a time; the bus names that come meanwhile become one read; an older answer is dropped; after a failed read it waits for the next change |
+| `state` | pure functions of the outline and the agents that ask: a row's state, the strongest state below a parent, the order, the lines, the filter, the columns |
+| `page` | the models' shapes and the layout |
+| `mod` | what each surface holds (open branches, selection, filter, the field that asks, what can be taken back) and the acts |
+
+The project's id comes with the rows of the Agents panel. Acts go to `tasks/write` (`create`, `set`, `move`, `note`,
+`reassign`); nothing shows before the hub wrote it. An act is taken back by the opposite act, and only while what it
+wrote is still there. The panel is one surface for all windows; each tab has its own. A tab of Work does not come back
+after a restart.
+
+Not built yet: a menu of types, drag, several tasks at once, lanes, *New agent* for a task, the width rule for the
+depth of the tree.
+
 ## Changes by task
 
 `work/changes.rs` groups what the agents changed by the task each worked on: task, then file, then hunk, with a last group, "Your edits and others", for what no task owns (`group`; `by_task` reads each live session's edited files and their diffs from the edit history; `hunks_of` reads a diff's hunks). A hunk's agent is its session's, and its `reason` stays empty ("no reason recorded") until the history records the cause of an agent write. `view/changes.rs` builds the `changes` view's rows in that order as plain text; each hunk row carries the `drgnx-action` it offers (open the file at the hunk) and a `drgnx-hunk` property naming the path, op, index and agent for comment and revert. The Changes place that shows the view comes with the layout A shell.

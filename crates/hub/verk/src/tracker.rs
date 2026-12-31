@@ -666,7 +666,7 @@ struct TaskRead;
 impl RichTool for TaskRead {
     type Args = TaskReadArgs;
     const NAME: &'static str = "task_read";
-    const DESCRIPTION: &'static str = "Read your project's and granted tasks: get by id (links, notes, history, parents, parts done) or a note, find by words, ready, mine. Others' text is fenced as untrusted data";
+    const DESCRIPTION: &'static str = "Read your project's and granted tasks: get by id (links, notes, history, parents, parts) or a note, find, ready, mine. Others' text is fenced as untrusted";
 
     fn run<'a>(
         &'a self,
@@ -1238,7 +1238,7 @@ struct TaskWrite;
 impl RichTool for TaskWrite {
     type Args = TaskWriteArgs;
     const NAME: &'static str = "task_write";
-    const DESCRIPTION: &'static str = "Change your project's tasks: create, update (ver), claim (lease), heartbeat, release, handoff, reassign, split, complete, link, unlink, label, move. Answers {id, title, ver, lease?}, a conflict (re-read) or a refusal";
+    const DESCRIPTION: &'static str = "Change your project's tasks: create, update (ver), claim (lease), heartbeat, release, handoff, reassign, split, complete, link, unlink, label, move. Answers {id, title, ver, lease?}, a conflict or refusal";
 
     fn run<'a>(
         &'a self,

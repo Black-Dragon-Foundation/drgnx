@@ -184,6 +184,14 @@ impl Desktop for Recording {
         Ok(())
     }
 
+    /// A second window has the number 100, the next one 101.
+    fn new_window(&mut self, _size: (i32, i32), _title: &str) -> villa::Result<(u64, u32)> {
+        thread_local!(static MADE: std::cell::Cell<u64> = const { std::cell::Cell::new(100) });
+        let id = MADE.get();
+        MADE.set(id + 1);
+        Ok((id, 120))
+    }
+
     fn paste(&mut self) -> villa::Result<Option<Pasted>> {
         ASKED.with_borrow_mut(|r| {
             if r.copy_fails {

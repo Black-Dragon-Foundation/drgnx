@@ -46,8 +46,13 @@ fn tab_of(t: &SnapTab, root: Option<&Path>) -> Option<Tab> {
             Shows::File(Place::of(&path, root))
         }
         Ref::Page { page_kind, .. } if page_kind == crate::forget::PAGE => return None,
+        // its program is the hub's: it is offered again as one that kept running
+        Ref::Page { page_kind, .. } if page_kind == crate::terminal::PAGE => return None,
         // the project of its list is that of the window when it opens
         Ref::Page { page_kind, .. } if page_kind == crate::rules::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::settings::view::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::work::PAGE => return None,
+        Ref::Page { page_kind, .. } if page_kind == crate::cards::PAGE => return None,
         // what it showed is of the moment when it opened
         Ref::Page { page_kind, .. } if page_kind == crate::review::CARD => return None,
         Ref::Page { page_kind, key } => Shows::Page {
@@ -204,7 +209,7 @@ pub(crate) fn inside_of(kept: &KeptLayout, root: Option<PathBuf>) -> Inside {
             active: number(a.active),
             full: a.full_size.map(number),
             focus: match kept.focus {
-                Region::Left | Region::Rail => Side::Left,
+                Region::Left => Side::Left,
                 Region::Center => Side::Centre,
                 Region::Right => Side::Right,
                 Region::Bottom => Side::Bottom,
@@ -237,6 +242,7 @@ pub(crate) fn inside_of(kept: &KeptLayout, root: Option<PathBuf>) -> Inside {
         root,
         explorer: Kept::Nothing,
         agents: Kept::Nothing,
+        work: Kept::Nothing,
     }
 }
 
@@ -320,7 +326,7 @@ pub(crate) fn shown_tabs(inside: &Inside) -> Vec<&Tab> {
 fn bare(inside: &Inside) -> Inside {
     let mut out = inside.clone();
     each_tab(&mut out, |t| t.view = Kept::Nothing);
-    (out.explorer, out.agents) = (Kept::Nothing, Kept::Nothing);
+    (out.explorer, out.agents, out.work) = (Kept::Nothing, Kept::Nothing, Kept::Nothing);
     out
 }
 
@@ -344,6 +350,7 @@ pub(crate) fn changes_of(no: WindowNo, was: &Inside, now: Inside) -> (Vec<Change
     let panels = [
         (Panel::Explorer, &was.explorer, now.explorer.clone()),
         (Panel::Agents, &was.agents, now.agents.clone()),
+        (Panel::Work, &was.work, now.work.clone()),
     ];
     for (panel, was, view) in panels {
         if *was != view {

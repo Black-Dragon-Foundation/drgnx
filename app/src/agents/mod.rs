@@ -325,6 +325,17 @@ impl App {
         self.ask_agents();
     }
 
+    /// The hub's id of the open project, once the rows of its agents came.
+    pub(crate) fn agents_project(&self) -> Option<String> {
+        self.team.feed.as_ref()?.project().map(str::to_owned)
+    }
+
+    /// The sessions of the agents of the open project that wait for the user.
+    pub(crate) fn agents_asking(&self) -> BTreeSet<String> {
+        let rows = self.team.feed.iter().flat_map(|f| f.rows());
+        rows.filter(|r| r.needs_you).map(|r| r.id.clone()).collect()
+    }
+
     /// The folder of the project whose agents the panel shows.
     pub(crate) fn agents_folder(&self) -> Option<String> {
         let feed = self.team.feed.as_ref()?;

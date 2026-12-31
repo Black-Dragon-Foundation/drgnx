@@ -64,6 +64,21 @@ The editor's keys (`ui.zoom`, `ui.theme`, `ui.scroll.*`, `editor.wrap`, `editor.
 for a number, and a doc. `skipan::define_shipped` reads them, so the hub and the editor define the same keys from the same
 data. The font rows must equal `stafr::FontSettings::default()` (a test holds them).
 
+**The page's two methods** (the class `user`). `settings/list {project?, cursor?, limit?}` gives every key with facts,
+by key, a page at a time (200 rows, at most 256): the facts, the value in effect, what each level says (the winner first,
+with its file and line; the shipped value last), the levels that cannot take the key with the reason, and the files of
+those levels that cannot be read. A program of an agent may read it. `settings/unset {key, level, project?}` takes a
+key out of one level's file and keeps the comments and the other lines; a key that is not there gives the same answer
+and writes nothing; `project` follows the trust table as `set` does, and a file that does not parse is refused and
+stays as it is.
+
+**What a key says about itself** (`skipan::Facts`, read with `Settings::facts(key)`), for the settings page. A table
+also needs `title`, `group` (one of `skipan::GROUPS`) and `reach` (`app`: one value for all projects; `project`: a
+project can have its own). `words` (what a search finds too), `unit` and `choices` (`[{value, words}]`, then any other
+value is refused) are optional. A table with a field missing is refused with the key's name. The hub's own keys have
+the same facts in `crates/hub/hattr/src/facts.rs` (one row for each key of `RUNTIME`; `disk.*` in `disk.rs`); a test
+holds the lists together, so a new key without its facts fails.
+
 - **The hub is the one writer.** `settings/set` takes these keys at the user, machine, project and project-local levels,
   as it takes a runtime setting, and checks the value by the definition (the range included). The hub itself reads none of
   them.
@@ -77,6 +92,13 @@ data. The font rows must equal `stafr::FontSettings::default()` (a test holds th
   it is not saved. The override stays for the session.
 - **Project levels.** The editor does not read a project's `.drgnx/settings.toml` or its project-local file yet: the
   project id is minted by the hub, and no wire method names it for a root.
+
+## The page
+
+`app/src/settings/view.rs` is the state of the open pages and the one writer of their models; `page.rs` draws them
+and names no setting; `find.rs` is the search. A page asks `settings/list` for its window's project, all pages of the
+cursor in one task, and asks again when the bus store `settings` changes and after each write. It never writes a
+file: `settings/set` and `settings/unset` go to the hub. With no hub the rows come from `skipan` in the editor.
 
 ## The stream level
 

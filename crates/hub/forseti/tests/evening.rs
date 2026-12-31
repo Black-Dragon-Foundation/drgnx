@@ -495,6 +495,7 @@ impl World {
                     frame: &now,
                     free_mib: now.free_for_jobs_mib,
                     running: &running,
+                    now_s: self.now_ms / 1000,
                 };
                 holds_for(&frame, j.prio(), &j.est, j.row.2).is_none()
                     && admit_room(&j.est, 0, &frame).is_ok()
@@ -552,10 +553,13 @@ impl World {
             .collect();
         let frame = self.frame();
         let asks = frame.takes_pulls() && self.ctl.settle_until_ms.is_none();
+        let running = self.running();
         let seat = Seat {
             pull_mib: asks.then_some(frame.free_for_jobs_mib),
             frame,
-            running: self.running(),
+            // no end is known here: the nights are judged by the rule without a gap
+            ends: running.iter().map(|_| (None, 0)).collect(),
+            running,
             in_place: false,
         };
         let seats = [(RUNNER.to_string(), seat)].into_iter().collect();

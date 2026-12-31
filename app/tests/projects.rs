@@ -68,6 +68,97 @@ fn root_name(app: &App) -> String {
 }
 
 #[test]
+fn a_text_has_the_tab_width_of_its_project_and_an_outside_file_the_users() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_project(b, &rt, dir.path(), &["one"], &[]);
+        let root = dir.path().join("one");
+        let inside = root.join("a.rs");
+        let outside = dir.path().join("b.rs");
+        for file in [&inside, &outside] {
+            eitri::fs::write(b, file, "\tx\n").unwrap();
+            app.open_now(b, file).unwrap();
+        }
+        common::settle(&mut app, b);
+        assert_eq!(app.tab_width(&inside), Some(4));
+        // an answer for a folder that no window shows changes nothing
+        assert!(!app.project_tab_for_test(&dir.path().join("gone"), 8));
+        assert_eq!(app.tab_width(&inside), Some(4));
+        assert!(app.project_tab_for_test(&root, 2));
+        assert_eq!(app.tab_width(&inside), Some(2));
+        assert_eq!(app.tab_width(&outside), Some(4));
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_markdown_file_shows_as_a_page_in_its_tab_and_follows_the_text() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_project(b, &rt, dir.path(), &["one"], &[]);
+        let file = dir.path().join("one").join("a.md");
+        eitri::fs::write(b, &file, "# One\n\ntwo\n").unwrap();
+        app.open_now(b, &file).unwrap();
+        common::settle(&mut app, b);
+        common::draw(&mut app, b, W);
+        assert_eq!(app.page_lines(W), None);
+        app.press(W, "view.as-page", None);
+        common::turn(&mut app, b, W);
+        common::draw(&mut app, b, W);
+        common::turn(&mut app, b, W);
+        assert_eq!(app.page_lines(W), Some(vec![(0, 1), (2, 3)]));
+        app.press(W, "view.as-page", None);
+        common::turn(&mut app, b, W);
+        common::draw(&mut app, b, W);
+        assert_eq!(app.page_lines(W), None);
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
+fn a_link_in_a_heading_and_in_a_table_is_followed_and_the_copy_button_takes_the_whole_block() {
+    saman::entry(|b| {
+        let rt = saman::Executor::new(1).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = in_project(b, &rt, dir.path(), &["one"], &[]);
+        let file = dir.path().join("one").join("a.md");
+        let code: String = (0..60).map(|i| format!("line {i}\n")).collect();
+        let text = format!(
+            "# [Up](https://h.example)\n\n|k|\n|-|\n|[Cell](https://c.example)|\n\n```\n{code}```\n"
+        );
+        eitri::fs::write(b, &file, text).unwrap();
+        app.open_now(b, &file).unwrap();
+        app.keep_outside();
+        common::settle(&mut app, b);
+        common::draw(&mut app, b, W);
+        app.press(W, "view.as-page", None);
+        common::turn(&mut app, b, W);
+        common::draw(&mut app, b, W);
+        common::turn(&mut app, b, W);
+        for words in ["Up", "Cell"] {
+            common::draw(&mut app, b, W);
+            let at = common::middle(&mut app, W, words);
+            common::click(&mut app, b, W, at);
+        }
+        assert_eq!(
+            app.asked_outside(),
+            ["https://h.example", "https://c.example"]
+        );
+        common::draw(&mut app, b, W);
+        let at = common::middle(&mut app, W, "Copy");
+        common::click(&mut app, b, W, at);
+        let copied = common::clipboard().map(|(text, _)| text);
+        assert_eq!(copied, Some(code.trim_end().to_owned()));
+        drop((app, rt));
+    })
+    .unwrap();
+}
+
+#[test]
 fn the_name_opens_the_list_and_enter_opens_the_row() {
     saman::entry(|b| {
         let rt = saman::Executor::new(1).unwrap();

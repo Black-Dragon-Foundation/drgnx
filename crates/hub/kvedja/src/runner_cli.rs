@@ -22,7 +22,7 @@
 //! runner feature NAME sandbox|udmabuf|render|build-net|kvm|ptrace|nested-containers on|off --project P   (a container feature for one project's jobs there)
 //! runner remove NAME [--yes]
 //! runner audit [--key K] [--job J] [--limit N] [--cursor C]   (the keys sent to jobs and read by them, oldest first, a page at a time; the answer's `next` is the next `--cursor`)
-//! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind, every item)
+//! runner disk [NAME] [--json]               (each runner's disk: free, the quota, btrfs, per kind; NAME: its biggest items)
 //! runner reclaim NAME [--dry-run]           (its items past their kind's max-age, not pinned or in use, removed; the whole list and its total, a dry run paged)
 //! runner pin NAME ID on|off                 (an item kept, or let go)
 //! runner net [NAME] [--json]                (each runner's interfaces: kind, MTU, addresses with their class; notes)
@@ -1085,6 +1085,10 @@ pub fn format_net(v: &Value) -> String {
 /// What stands in place of a size that the runner did not read yet.
 const MEASURED: &str = "is measured";
 
+/// What `runner disk` says of a runner that has less free than its `F_low` (docs/develop/sleipnir.md, "The disk guard").
+const BELOW_F_LOW: &str =
+    "under F_low: the cleaning goes before new jobs, and a job waits while drgnx frees space";
+
 /// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, why a build there may start
 /// from an older result, the owner's quota and btrfs's unallocated space when there are any, the use per kind with what may go
 /// now, and every item with its size and state (`active`, `idle`, `evictable`, `pinned`).
@@ -1145,6 +1149,11 @@ pub fn format_disk(v: &Value) -> String {
                 gb(low),
                 gb(high)
             ));
+            if n("free") < low {
+                for l in wrap(BELOW_F_LOW, 2) {
+                    line(l);
+                }
+            }
         }
         if let Some(t) = m["budget"].as_u64() {
             line(format!("  keeps at most {}", gb(t)));
@@ -1185,6 +1194,16 @@ pub fn format_disk(v: &Value) -> String {
             if let Some(b) = c["budget"].as_u64().filter(|b| *b > 0) {
                 line(format!("    budget {}", gb(b)));
             }
+        }
+        let shown = m["items"].as_array().map_or(0, Vec::len) as u64;
+        let all = m["items_total"].as_u64().unwrap_or(0);
+        if shown == 0 && all > 0 {
+            line(format!(
+                "  {all} items: runner disk {}",
+                m["name"].as_str().unwrap_or("")
+            ));
+        } else if shown < all {
+            line(format!("  the {shown} biggest of {all} items:"));
         }
         for i in m["items"].as_array().cloned().unwrap_or_default() {
             let raw = i["id"].as_str().unwrap_or("");

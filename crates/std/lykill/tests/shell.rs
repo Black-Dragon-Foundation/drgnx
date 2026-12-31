@@ -202,8 +202,9 @@ fn the_shipped_profiles_read_clean() {
         // the search field's, the menus' and the zoom keys, the keys of a file's view (the cursor's, the selection's and those of several
         // cursors among them), the keys that change text and lines, undo and save, those of the Clipboard, of the page
         // that deletes a text and of the History, those that move the focus, those of the Agents panel, of a review and of
-        // the card of an undo, and the vscode profile's folder
-        let want = if name == "emacs" { 158 } else { 124 };
+        // the card of an undo, the vscode profile's folder, and those of find, completion, the language servers, the
+        // tiles, the terminal, Source Control and Run and Debug
+        let want = if name == "emacs" { 242 } else { 210 };
         assert_eq!(p.bindings.len(), want, "{name}: its shipped rows");
     }
 }

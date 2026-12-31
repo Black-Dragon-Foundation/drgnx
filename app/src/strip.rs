@@ -385,7 +385,9 @@ impl App {
             })
             .unwrap_or_default();
         if of_file.ask.is_empty() {
-            self.pack_strip(path, doc).unwrap_or_default()
+            self.languages_strip(path)
+                .or_else(|| self.pack_strip(path, doc))
+                .unwrap_or_default()
         } else {
             of_file
         }

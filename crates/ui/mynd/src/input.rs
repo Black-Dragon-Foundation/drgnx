@@ -71,9 +71,6 @@ pub enum Handled {
     Offers(Offer),
 }
 
-/// How far a press moves before it is a drag (logical px).
-pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
-
 /// The input's store: the focus per window, the press and the drag in progress, the fields' compositions and the lists'
 /// selections (one per list, or per group).
 #[derive(Default)]
@@ -113,6 +110,12 @@ pub(crate) struct Input {
     /// The overlays over each window, the topmost last: a layer, and a menu over it. The window's pointer and focus stay
     /// inside the topmost one.
     pub overlay: HashMap<u64, Vec<Overlay>>,
+    /// The button of each window's open drop-down (`crate::chooser`).
+    pub open: HashMap<u64, BlockId>,
+    /// The number field that had each window's keys at the last frame.
+    pub number_held: HashMap<u64, BlockId>,
+    /// What the controls ended with, for the host, with the window.
+    pub given: Vec<(u64, crate::chooser::Given)>,
 }
 
 /// An open overlay: its instance, and the focus it took, which comes back when it closes.
@@ -194,7 +197,7 @@ impl Documents {
                     self.drag_to(at);
                     return Handled::Yes;
                 }
-                let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > DRAG_THRESHOLD;
+                let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > self.shared.rules.drag_px;
                 if p.window != window || p.button != Button::Primary || !far {
                     return Handled::No;
                 }
@@ -274,6 +277,9 @@ impl Documents {
         if let Some(f) = target.blocks.iter().find(|x| self.focusable(**x)) {
             self.choose_block(window, *f);
         }
+        if button == Button::Primary && self.choose_click(e, window, &target.blocks) {
+            return Handled::Yes;
+        }
         let Some(obj) = self
             .shape_at(b, at)
             .or_else(|| self.deco_at(b, at))
@@ -319,7 +325,12 @@ impl Documents {
             }
             h.blocks.iter().copied().find(|x| {
                 self.tree.get(*x).is_some_and(|n| {
-                    matches!(n.kind, Kind::Button { .. }) || n.mods.press.is_some()
+                    matches!(n.kind, Kind::Button { .. })
+                        || n.mods.press.is_some()
+                        || matches!(
+                            n.mods.part_of,
+                            Some(crate::chooser::Part::Drop(_) | crate::chooser::Part::Row(..))
+                        )
                 })
             })
         });
@@ -353,6 +364,9 @@ impl Documents {
                 _ => None,
             });
         self.inp.wanted.remove(&window);
+        if self.choose_click(e, window, &h.blocks) {
+            return true;
+        }
         let before = self.focused(window);
         // a click ends what is selected in the words of a list
         let words = self.inp.words.len();

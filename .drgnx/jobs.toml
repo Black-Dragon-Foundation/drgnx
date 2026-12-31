@@ -778,6 +778,23 @@ caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }, { artifact = "deps-cargo", use = "cow" }]
 env = { CARGO_HOME = "{art:deps-cargo}", CARGO_NET_OFFLINE = "true", CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# A measurement (task:bl-lw6oa): the command of the `build` stage with cargo's `--timings`, so the report says which large
+# compile steps run at the same time. No compiler cache, so that every step is compiled and timed. The job's output is that
+# report. In no pipeline and not in `[gate]`; it can be removed when the question is answered.
+[[stage]]
+name = "build-timings"
+toolchain = "ci-rust"
+compiles = "linux"
+git = "ro"
+preset = "cargo"
+deps = true
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+run = ["sh", "-c", '"$0" "$@" && mkdir -p cargo-timings && cp -r "${CARGO_TARGET_DIR:-target}/cargo-timings/." cargo-timings/', "cargo", "build", "--locked", "--workspace", "--all-targets", "-j", "{jobs}", "--features", "ratatoskr/test-hooks,ferja/test-hooks", "--timings"]
+parser = "exit"
+outputs = ["cargo-timings/"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "line-tables-only", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The fake fleet in one job (test/runners/README.md, "The fleet in a runner job"): fake runners with systemd and rootless
 # podman, in the job's own containers. The job asks for the runner's `nested-containers` feature (a `mine` runner, granted
 # for this project); it has no network, so its images are artifacts: `fleet-base` (the base at the digest of

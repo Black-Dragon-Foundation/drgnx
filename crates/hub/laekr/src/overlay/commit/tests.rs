@@ -428,6 +428,26 @@ fn a_commit_with_a_message_makes_one_git_commit_of_those_files_with_the_hooks() 
     .unwrap();
 }
 
+/// Catches: a name with `[` that git reads as a pattern, so the user's change of another file goes into the commit.
+#[test]
+fn a_commit_of_a_name_with_pattern_letters_takes_only_that_file() {
+    saman::entry(|b| {
+        let (_d, root) = on_disk(b);
+        sh(
+            b,
+            &root,
+            "git init -q -b main && git config user.name t && git config user.email t@example.com \
+             && git config commit.gpgsign false && printf 'o\\n' > '[id].tsx' && printf 'o\\n' > d.tsx \
+             && git add . && git commit -q -m init && printf 'n\\n' > '[id].tsx' && printf 'n\\n' > d.tsx",
+        );
+        let paths = ["[id].tsx".to_owned()];
+        git_commit(b, &root, &paths, "one", &no_login_env(b)).unwrap();
+        let shown = sh(b, &root, "git show --name-only --format= HEAD");
+        assert_eq!(shown.trim(), "[id].tsx");
+    })
+    .unwrap();
+}
+
 /// The commit is made and its id cannot be read: that is not "no commit".
 #[test]
 fn a_git_commit_whose_id_cannot_be_read_is_still_made() {

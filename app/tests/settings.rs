@@ -13,6 +13,22 @@ use std::os::fd::AsFd;
 
 const W: u64 = 1;
 
+/// The app with the page open in window `W`, its rows read from the stub. A macro: a function with the token starts no
+/// runtime.
+macro_rules! open_page {
+    ($b:ident, $rt:ident, $stub:ident, $dir:ident) => {{
+        let mut app = app_at($b, &$rt, $dir.path(), $stub.socket());
+        assert_eq!($rt.block_on($stub.next())["method"], "bus/subscribe");
+        app.settings_row_press(W, "settings.open", "");
+        crate::common::turn(&mut app, $b, W);
+        $rt.block_on(until($b, &mut app, |a| {
+            a.settings_rows(W)
+                .is_some_and(|(_, _, rows)| !rows.is_empty())
+        }));
+        app
+    }};
+}
+
 /// Each test is a sync body on the test's own thread, which holds the blocking token B (`saman::entry`), as the editor's
 /// UI thread does. The app's pool is a runtime of the test's own (`pool`), and the body waits on it only for what it
 /// awaits. The body ends with what it made, the apps before their pool, dropped in that order.
@@ -29,6 +45,33 @@ macro_rules! tests {
             }
         )*
     };
+}
+
+#[test]
+fn every_shipped_key_has_its_facts() {
+    let s = skipan::Settings::new();
+    let keys = skipan::define_shipped(&s, include_str!("../../settings/defaults.toml")).unwrap();
+    assert!(keys.len() >= 146, "{}", keys.len());
+    for key in keys {
+        let f = s.facts(&key).unwrap_or_else(|| panic!("{key}"));
+        assert!(!f.title.is_empty() && !f.doc.is_empty(), "{key}");
+        assert!(skipan::GROUPS.contains(&f.group.as_str()), "{key}");
+        // a number that is a size, a time or a count says its unit
+        let counted = [
+            "size",
+            "line-height",
+            "-days",
+            "days",
+            "limit-mib",
+            "-lines",
+            "-above",
+            "group-after",
+        ];
+        let number = matches!(f.kind, skipan::FactKind::Int | skipan::FactKind::Float);
+        if number && counted.iter().any(|end| key.ends_with(end)) {
+            assert!(!f.unit.is_empty(), "{key} has no unit");
+        }
+    }
 }
 
 /// The pool an app's hub link runs on.
@@ -94,6 +137,308 @@ fn change(version: u64) -> serde_json::Value {
     json!({"event": "bus/change", "data": {
         "store": "settings", "instance_id": "i1", "version": version,
         "delta": {"kind": "settings", "keys": ["effective"]}}})
+}
+
+/// One row of `settings/list`, a switch that is on, with no file.
+fn listed_switch() -> serde_json::Value {
+    json!({"settings": [{
+            "key": "editor.line-numbers", "title": "Line numbers", "group": "Editor", "words": "",
+            "unit": "", "choices": [], "reach": "app", "kind": "bool", "doc": "Show them.",
+            "value": true, "layers": [{"level": "default", "value": true}], "cannot": []}],
+        "problems": [], "next": null, "remaining": 0})
+}
+
+/// One row of `settings/list`, a free text with the value VALUE and the words DOC.
+fn listed_text(value: &str, doc: &str) -> serde_json::Value {
+    json!({"settings": [{
+            "key": "made.name", "title": "Name", "group": "Editor", "words": "", "unit": "",
+            "choices": [], "reach": "app", "kind": "str", "doc": doc, "value": value,
+            "layers": [{"level": "default", "value": value}], "cannot": []}],
+        "problems": [], "next": null, "remaining": 0})
+}
+
+/// Handles what the hub link says until window W shows WORDS, for 10 s at most.
+async fn until_says(b: &saman::Blocking, app: &mut App, words: &str) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        while !app.window_text(W).contains(words) {
+            woken(app).await;
+            app.poll_hub_told(b).unwrap();
+            crate::common::turn(app, b, W);
+            crate::common::draw(app, b, W);
+        }
+    })
+    .await
+    .expect("the page did not come to say it");
+}
+
+/// Handles what the hub link says until DONE holds, for 10 s at most.
+async fn until(b: &saman::Blocking, app: &mut App, done: impl Fn(&App) -> bool) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        while !done(app) {
+            woken(app).await;
+            app.poll_hub_told(b).unwrap();
+            crate::common::turn(app, b, W);
+        }
+    })
+    .await
+    .expect("the page did not come to what the hub said");
+}
+
+tests! {
+fn the_page_shows_the_hubs_row_and_the_new_value_only_when_the_hub_wrote_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    stub.hold("settings/set");
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    app.settings_row_press(W, "settings.open", "");
+    crate::common::turn(&mut app, b, W);
+    rt.block_on(until(b, &mut app, |a| {
+        a.settings_rows(W).is_some_and(|(_, _, rows)| !rows.is_empty())
+    }));
+    let shows = |a: &App| a.settings_rows(W).unwrap().2[0].1.clone();
+    assert_eq!(shows(&app), "on");
+    app.settings_row_press(W, "settings.flip", "editor.line-numbers");
+    let set = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/set" {
+            break request;
+        }
+    };
+    assert_eq!(set["params"]["key"], "editor.line-numbers");
+    assert_eq!(set["params"]["value"], false);
+    assert_eq!(set["params"]["level"], "user");
+    assert_eq!(shows(&app), "on", "not written yet");
+    let mut off = listed_switch();
+    off["settings"][0]["value"] = json!(false);
+    off["settings"][0]["layers"] = json!([{"level": "user", "value": false}]);
+    stub.answer("settings/list", off);
+    stub.hold("settings/unset");
+    stub.push(&json!({"id": set["id"],
+        "result": {"key": "editor.line-numbers", "level": "user", "file": "/x"}}));
+    rt.block_on(until(b, &mut app, |a| {
+        a.settings_rows(W).is_some_and(|(_, _, rows)| rows.iter().any(|r| r.1 == "off"))
+    }));
+    // Reset asks for the entry of the chosen place only
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    let unset = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/unset" {
+            break request;
+        }
+    };
+    assert_eq!(unset["params"]["key"], "editor.line-numbers");
+    assert_eq!(unset["params"]["level"], "user");
+    (stub, app, rt)
+}
+
+fn a_key_new_in_the_registry_shows_with_no_change_of_the_page(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["settings"][0]["key"] = json!("made.up");
+    stub.answer("settings/list", list);
+    let app = open_page!(b, rt, stub, dir);
+    assert_eq!(app.settings_rows(W).unwrap().2[0].0, "made.up");
+    (stub, app, rt)
+}
+
+fn a_file_that_cannot_be_read_has_a_strip(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["problems"] =
+        json!([{"level": "user", "file": "/made/settings.toml", "why": "line 3"}]);
+    stub.answer("settings/list", list);
+    let app = open_page!(b, rt, stub, dir);
+    let strip = app.settings_rows(W).unwrap().1;
+    assert!(strip.contains("/made/settings.toml cannot be read: line 3"), "{strip}");
+    (stub, app, rt)
+}
+
+fn a_window_with_no_project_has_only_user_and_machine(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    let place = |a: &App| a.settings_rows(W).unwrap().0;
+    app.settings_row_press(W, "settings.next-place", "editor.line-numbers");
+    assert_eq!(place(&app), 1);
+    app.settings_row_press(W, "settings.next-place", "editor.line-numbers");
+    assert_eq!(place(&app), 0, "no project: no third place");
+    app.settings_row_press(W, "settings.place-project", "editor.line-numbers");
+    assert_eq!(place(&app), 0);
+    (stub, app, rt)
+}
+
+fn reset_removes_the_entry_of_the_chosen_place_only(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let mut list = listed_switch();
+    list["settings"][0]["layers"] = json!([{"level": "machine", "value": true}]);
+    stub.answer("settings/list", list);
+    stub.hold("settings/unset");
+    let mut app = open_page!(b, rt, stub, dir);
+    // the user's place has no entry, so there is nothing to remove
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    app.settings_row_press(W, "settings.next-place", "editor.line-numbers");
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    let unset = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/unset" {
+            break request;
+        }
+    };
+    assert_eq!(unset["params"]["level"], "machine", "the first and only removal");
+    (stub, app, rt)
+}
+
+fn the_letters_do_nothing_while_a_field_has_the_keys(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    // the page opens with its keys in the search
+    crate::cursor::keys(&mut app, b, &["t"]);
+    assert_eq!(app.settings_rows(W).unwrap().0, 0);
+    (stub, app, rt)
+}
+
+fn typed_text_stays_when_the_file_changes_and_when_the_hub_refuses_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_text("one", "A name."));
+    let mut app = open_page!(b, rt, stub, dir);
+    crate::common::draw(&mut app, b, W);
+    let at = crate::common::middle(&mut app, W, "one");
+    crate::common::click(&mut app, b, W, at);
+    crate::common::type_keys(&mut app, b, W, "xy");
+    // the file changes under the field: another value of the same key, and new words
+    stub.answer("settings/list", listed_text("two", "A new name."));
+    stub.push(&change(2));
+    rt.block_on(until_says(b, &mut app, "A new name."));
+    crate::common::draw(&mut app, b, W);
+    assert!(app.window_text(W).contains("xy"), "{}", app.window_text(W));
+    // Enter writes what was typed, and the hub's refusal leaves it in the field
+    stub.hold("settings/set");
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter);
+    let set = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/set" {
+            break request;
+        }
+    };
+    assert!(set["params"]["value"].as_str().unwrap().contains("xy"));
+    stub.push(&json!({"id": set["id"], "error": {"code": "refused", "message": "the hub says no"}}));
+    rt.block_on(until_says(b, &mut app, "the hub says no"));
+    crate::common::draw(&mut app, b, W);
+    assert!(app.window_text(W).contains("xy"), "{}", app.window_text(W));
+    (stub, app, rt)
+}
+
+fn two_windows_keep_their_own_places(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    app.add_window(2, (1024, 768), 120);
+    app.settings_row_press(2, "settings.open", "");
+    crate::common::turn(&mut app, b, 2);
+    rt.block_on(until(b, &mut app, |a| {
+        a.settings_rows(2).is_some_and(|(_, _, rows)| !rows.is_empty())
+    }));
+    app.settings_row_press(2, "settings.next-place", "editor.line-numbers");
+    assert_eq!(app.settings_rows(2).unwrap().0, 1);
+    assert_eq!(app.settings_rows(W).unwrap().0, 0, "the other window keeps its place");
+    (stub, app, rt)
+}
+
+fn a_change_shows_in_the_other_window(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    app.add_window(2, (1024, 768), 120);
+    app.settings_row_press(2, "settings.open", "");
+    crate::common::turn(&mut app, b, 2);
+    let shows = |a: &App, os: u64, value: &str| {
+        a.settings_rows(os)
+            .is_some_and(|(_, _, rows)| rows.iter().any(|r| r.1 == value))
+    };
+    rt.block_on(until(b, &mut app, |a| shows(a, 2, "on")));
+    let mut off = listed_switch();
+    off["settings"][0]["value"] = json!(false);
+    stub.answer("settings/list", off);
+    stub.push(&change(2));
+    rt.block_on(until(b, &mut app, |a| shows(a, W, "off") && shows(a, 2, "off")));
+    (stub, app, rt)
+}
+}
+
+mod page {
+    //! The settings page (docs/guide/settings.md, "The page"), with no hub: the editor's own settings, from the
+    //! registry.
+
+    use serde_json::json;
+
+    use crate::cursor::{in_file, keys};
+    use crate::explorer::pool;
+    use crate::typing::run;
+
+    fn value_of(rows: &[(String, String)], id: &str) -> Option<String> {
+        rows.iter().find(|(k, _)| k == id).map(|(_, v)| v.clone())
+    }
+
+    run!(
+        the_command_opens_the_tab_and_a_second_use_shows_it,
+        "one",
+        |b, rt, app, file| {
+            assert!(app.settings_rows(1).is_none());
+            keys(&mut app, b, &["ctrl+,"]);
+            let first = app.settings_rows(1).expect("the page");
+            keys(&mut app, b, &["ctrl+,"]);
+            assert_eq!(app.settings_rows(1), Some(first));
+        }
+    );
+
+    run!(
+        with_no_hub_the_page_says_that_changes_are_not_kept,
+        "one",
+        |b, rt, app, file| {
+            keys(&mut app, b, &["ctrl+,"]);
+            let (place, strip, rows) = app.settings_rows(1).expect("the page");
+            assert_eq!(place, 0);
+            assert!(strip.contains("The hub is not running"), "{strip}");
+            assert_eq!(value_of(&rows, "editor.tab-size").as_deref(), Some("4"));
+        }
+    );
+
+    run!(
+        a_change_of_a_value_shows_on_the_open_page,
+        "one",
+        |b, rt, app, file| {
+            keys(&mut app, b, &["ctrl+,"]);
+            app.settings()
+                .set_override(b, "editor.tab-size", json!(8), None, "test")
+                .unwrap();
+            app.poll_settings().unwrap();
+            app.settings_changed_for_test();
+            keys(&mut app, b, &["down"]);
+            let (_, _, rows) = app.settings_rows(1).expect("the page");
+            assert_eq!(value_of(&rows, "editor.tab-size").as_deref(), Some("8"));
+        }
+    );
 }
 
 /// Every file of DIR with its bytes.
@@ -208,8 +553,9 @@ fn a_zoom_change_goes_through_settings_set(b) {
     // the hub wrote it and announced it: the zoom shows
     eitri::fs::write(b, dir.path().join("settings.toml"), format!("ui.zoom = {asked}\n")).unwrap();
     stub.push(&change(1));
-    rt.block_on(settings_told(b, &mut app));
-    assert_eq!(f64::from(app.displays().scale(W).unwrap().app), asked);
+    // the answer of the write tells of the settings too: wait for the zoom itself
+    let zoomed = |a: &App| f64::from(a.displays().scale(W).unwrap().app) == asked;
+    rt.block_on(until(b, &mut app, zoomed));
     (stub, app, rt)
 }
 
@@ -227,6 +573,27 @@ fn with_no_hub_a_change_applies_in_memory_and_says_it_is_not_saved(b) {
     app.command(b, W, "zoom.app-in").unwrap();
     assert_eq!(app.notices().len(), 1);
     app
+}
+
+fn a_saved_value_wins_over_one_that_a_failed_save_left(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.hold("settings/set");
+    let mut app = app_at(b, &rt, dir.path(), stub.socket());
+    assert_eq!(rt.block_on(stub.next())["method"], "bus/subscribe");
+    app.command(b, W, "zoom.app-in").unwrap();
+    let set = rt.block_on(next_call(&mut stub));
+    stub.push(&json!({"id": set["id"], "error": {"code": "unavailable", "message": "away"}}));
+    rt.block_on(settings_told(b, &mut app));
+    assert_eq!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
+    app.command(b, W, "zoom.app-in").unwrap();
+    let set = rt.block_on(next_call(&mut stub));
+    stub.push(&json!({"id": set["id"],
+        "result": {"key": "ui.zoom", "level": "user", "file": "/x"}}));
+    rt.block_on(settings_told(b, &mut app));
+    assert_ne!(app.settings().provenance("ui.zoom").unwrap().level, Level::Override);
+    (stub, app, rt)
 }
 
 fn the_shipped_keys_hold_the_zoom_range_of_the_look(b) {

@@ -42,15 +42,36 @@ const RIGHT_TITLE: &str = "Agents";
 /// panel. A place or a panel an app adds is one more declaration; `smidja` names none of them.
 pub fn declarations() -> Vec<Decl> {
     vec![
+        // the left panel's views, in the order of the list: one line each
+        place(
+            "files",
+            "files",
+            "Explorer",
+            "explorer.focus",
+            "explorer",
+            Keeps::State(kept::EXPLORER),
+        ),
         Decl::Place {
-            place: "files".into(),
-            icon: "files".into(),
-            // the Explorer: the document of that name is what the left dock shows (`ui.embed`)
-            view: Some("explorer".into()),
+            place: crate::scm::DOC.into(),
+            icon: "git-branch".into(),
+            title: "Source Control",
+            command: "scm.focus",
+            view: Some(crate::scm::DOC.into()),
             sections: Vec::new(),
             home: None,
             foot: false,
-            keeps: Keeps::State(kept::EXPLORER),
+            keeps: Keeps::Nothing("It shows what the repository holds, and reads it again."),
+        },
+        Decl::Place {
+            place: crate::debug::DOC.into(),
+            icon: "bug".into(),
+            title: "Run and Debug",
+            command: "debug.focus",
+            view: Some(crate::debug::DOC.into()),
+            sections: Vec::new(),
+            home: None,
+            foot: false,
+            keeps: Keeps::Nothing("The sessions and the breakpoints are the hub's."),
         },
         Decl::Panel(PanelDecl {
             name: "agent".into(),
@@ -59,6 +80,34 @@ pub fn declarations() -> Vec<Decl> {
             urgent: true,
             keeps: Keeps::State(kept::AGENTS),
         }),
+        place(
+            crate::work::PLACE,
+            "circle-check",
+            "Work",
+            "work.focus",
+            crate::work::PLACE,
+            Keeps::State(kept::WORK),
+        ),
+        Decl::PageKind {
+            kind: crate::cards::PAGE.into(),
+            keyed: false,
+            title: "Cards".into(),
+            icon: "shield".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It reads the open cards again."),
+        },
+        Decl::PageKind {
+            kind: crate::work::PAGE.into(),
+            keyed: false,
+            title: "Work".into(),
+            icon: "circle-check".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::State(kept::WORK),
+        },
         // each window has its own, in a tab ([`crate::clipboard`])
         Decl::PageKind {
             kind: crate::clipboard::act::PAGE.into(),
@@ -80,6 +129,17 @@ pub fn declarations() -> Vec<Decl> {
             view: None,
             keeps: Keeps::Nothing("It has the words of a text that the user wants to be gone."),
         },
+        // one for each terminal of the hub
+        Decl::PageKind {
+            kind: crate::terminal::PAGE.into(),
+            keyed: true,
+            title: "Terminal".into(),
+            icon: "terminal".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("Its program is the hub's, which offers it again."),
+        },
         Decl::PageKind {
             kind: crate::rules::PAGE.into(),
             keyed: false,
@@ -91,6 +151,26 @@ pub fn declarations() -> Vec<Decl> {
             keeps: Keeps::Nothing("It shows what the hub holds, and reads it again."),
         },
         Decl::PageKind {
+            kind: crate::extensions::PAGE.into(),
+            keyed: false,
+            title: "Extensions".into(),
+            icon: "blocks".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows what the hub holds, and reads it again."),
+        },
+        Decl::PageKind {
+            kind: crate::debug::code::PAGE.into(),
+            keyed: false,
+            title: "Memory and machine code".into(),
+            icon: "braces".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It reads a running program, which ends with its session."),
+        },
+        Decl::PageKind {
             kind: crate::history::act::PAGE.into(),
             keyed: false,
             title: "History".into(),
@@ -99,6 +179,16 @@ pub fn declarations() -> Vec<Decl> {
             selects: None,
             view: None,
             keeps: Keeps::State(kept::HISTORY),
+        },
+        Decl::PageKind {
+            kind: crate::settings::view::PAGE.into(),
+            keyed: false,
+            title: "Settings".into(),
+            icon: "settings".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It shows what the settings files say, and reads them again."),
         },
         // one for each agent
         Decl::PageKind {
@@ -123,6 +213,56 @@ pub fn declarations() -> Vec<Decl> {
             keeps: Keeps::Nothing("It shows what an undo would do at the moment when it opened."),
         },
     ]
+}
+
+/// A view of the left panel: PLACE with its row in the list of the views (ICON, TITLE, the key of COMMAND). The left
+/// panel shows the document VIEW for it, and COMMAND shows it ([`App::show_place`]).
+fn place(
+    place: &str,
+    icon: &str,
+    title: &'static str,
+    command: &'static str,
+    view: &str,
+    keeps: Keeps,
+) -> Decl {
+    Decl::Place {
+        place: place.into(),
+        icon: icon.into(),
+        title,
+        command,
+        view: Some(view.into()),
+        sections: Vec::new(),
+        home: None,
+        foot: false,
+        keeps,
+    }
+}
+
+/// The view of the left panel that the command ID shows.
+pub(crate) fn place_of_command(id: &str) -> Option<String> {
+    declarations().into_iter().find_map(|d| match d {
+        Decl::Place { place, command, .. } if command == id => Some(place),
+        _ => None,
+    })
+}
+
+bod::command! {
+    id: "panel.views",
+    title: "Choose the view of the left panel",
+    doc: "Open the list of the views under the title of the left panel. Up and Down to choose, Enter to show, Esc to close.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "panel": "views" })),
+}
+
+bod::command! {
+    id: "panel.toggle",
+    title: "Show or hide the left panel",
+    doc: "Show the left panel with the view it had, or hide it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 1, 2),
+    handler: |_cx, _args| Ok(json!({ "panel": "toggle" })),
 }
 
 bod::command! {
@@ -283,6 +423,10 @@ impl App {
         let again = self.take_next_window(id);
         let last = self.last_id_kept();
         self.bind_agents(id);
+        if let Some(zoom) = again.as_ref().and_then(|a| a.frame.zoom) {
+            // the window has no picture yet: nothing has to be drawn again for it
+            self.displays.set_window_zoom(id, zoom);
+        }
         let scale = self.displays.scale(id).unwrap_or_default();
         let snap = self.workbench.snapshot(&mut self.engine);
         let (win, changes) = smidja::transact(&snap, |d| {
@@ -339,7 +483,17 @@ impl App {
         self.docs.close_window(&mut self.engine, id);
         self.views.close(&mut self.engine, id);
         self.chrome.close(id);
-        self.wins.remove(&id);
+        // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
+        // editor ends
+        if let Some(w) = self.wins.remove(&id)
+            && !self.wins.is_empty()
+        {
+            let snap = self.workbench.snapshot(&mut self.engine);
+            match smidja::transact(&snap, |d| d.window_close(w, Origin::User)) {
+                Ok((_, changes)) => self.workbench.write(&mut self.engine, &snap, &changes),
+                Err(r) => tracing::warn!("window {id} stays in the layout: {r}"),
+            }
+        }
     }
 
     /// OS window ID is SIZE (logical px) now: its workbench window is that size, so the docks fold and unfold by the one
@@ -398,6 +552,24 @@ impl App {
         Ok(r)
     }
 
+    /// The workbench gets what the settings say of closed tabs, the drag distance and the fold of the left.
+    pub(crate) fn take_limits(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let (keep, drag, fold) = (
+            self.fixed.closed_tabs,
+            self.fixed.drag_px as u32,
+            self.fixed.fold_below,
+        );
+        match smidja::transact(&snap, |d| d.set_limits(keep, drag, fold)) {
+            Ok((_, changes)) if !changes.is_empty() => {
+                self.workbench.write(&mut self.engine, &snap, &changes);
+                self.sync_chrome();
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("the settings of the workbench: {e}"),
+        }
+    }
+
     /// The tab of window OS that has the keys, and whether its text has them (else its tab in the strip, its close button
     /// or a word of its place).
     pub(crate) fn focused_tab(&mut self, os: u64) -> Option<(TabId, bool)> {
@@ -421,6 +593,16 @@ impl App {
             return Some((TabId(tab), true));
         }
         if let Some(tab) = self.rules_at(os) {
+            return Some((TabId(tab), true));
+        }
+        if let Some(tab) = self.settings_at(os) {
+            return Some((TabId(tab), true));
+        }
+        if let Some(tab) = self
+            .work_tabs()
+            .into_iter()
+            .find(|t| self.has_work_keys(os, *t))
+        {
             return Some((TabId(tab), true));
         }
         if let Some(tab) = self.past_at(os) {
@@ -470,6 +652,12 @@ impl App {
         if let Some(tab) = tab.filter(|t| self.rules_tabs().contains(&t.0)) {
             return self.keys_to_rules(os, tab);
         }
+        if let Some(tab) = tab.filter(|t| self.settings_tabs().contains(&t.0)) {
+            return self.keys_to_settings(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.work_tabs().contains(&t.0)) {
+            return self.keys_to_work(os, tab);
+        }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
         }
@@ -478,6 +666,11 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.talk_tabs().contains(&t.0)) {
             return self.keys_to_talk(tab.0);
+        }
+        // a page has its own list: the keys never go to the text under it
+        if let Some(name) = tab.and_then(|t| self.page_document(t)).map(str::to_owned) {
+            self.docs.documents().want_list(os, &name);
+            return;
         }
         match tab.and_then(|t| self.view_cell(t)) {
             Some(view) => self.docs.documents().focus_view(os, view),
@@ -493,6 +686,7 @@ impl App {
         how: How,
     ) -> villa::Result<Changed> {
         let changed = self.open_tab(os, path, how)?;
+        self.opened_as_page(os);
         let tab = self.current_tab(os);
         self.keys_to(os, tab);
         Ok(changed)
@@ -606,6 +800,7 @@ impl App {
         let around = self.chrome.sync_groups(&mut self.engine, all);
         let wins: Vec<(u64, WinId)> = self.wins.iter().map(|(os, w)| (*os, *w)).collect();
         let mut drawers = Vec::with_capacity(wins.len());
+        let mut left_drawers = Vec::with_capacity(wins.len());
         for (os, w) in wins {
             let parts = self.chrome_parts(os, w, snap.parts(), &draft);
             self.chrome.sync(&mut self.engine, os, parts);
@@ -633,14 +828,31 @@ impl App {
                 } else {
                     crate::agents::list::panel(os)
                 };
+                let full = draft
+                    .window(w)
+                    .is_some_and(|x| x.center.full_size.is_some());
+                let mark = self.tile_mark(os, full, draft.groups(w).len());
+                if !mark.is_empty() {
+                    spec.tree.mark_focused(&mark, full);
+                }
+                // where a dragged tab would go
+                if let Some((group, words)) = self.drop_mark() {
+                    spec.tree.mark_group(group.0, words);
+                }
                 let over = spec.right && spec.right_folded && spec.right_over;
                 drawers.push((os, over && !spec.welcome));
+                let view = (spec.left_over && !spec.welcome && !spec.left_view.is_empty())
+                    .then(|| (spec.left_view.clone(), spec.left_width as f32));
+                left_drawers.push((os, view));
                 self.views
                     .sync(&mut self.engine, &self.workbench, os, spec, objs, &around);
             }
         }
         for (os, open) in drawers {
             self.sync_drawer(os, open);
+        }
+        for (os, view) in left_drawers {
+            self.sync_left_drawer(os, view);
         }
         self.mark_open_row();
     }
@@ -656,6 +868,44 @@ impl App {
         if let Err(e) = self.docs.open_drawer(&mut self.engine, os, &doc, size) {
             tracing::warn!("window {os}'s drawer did not open: {e}");
         }
+    }
+
+    /// The folded left side of window OS lies over the text with VIEW (its document and the panel's width), or not.
+    fn sync_left_drawer(&mut self, os: u64, view: Option<(String, f32)>) {
+        let Some((view, wide)) = view else {
+            return self.docs.close_left_drawer(&mut self.engine, os);
+        };
+        let size = self.windows.get(&os).map_or((0, 0), |w| w.size);
+        let size = (size.0 as f32, size.1 as f32);
+        // one document per view: the card of the dock with the view in it
+        let doc = format!("left-drawer:{view}");
+        let docs = self.docs.documents();
+        if !docs.has(&doc) {
+            docs.register(&doc, move |ui, _| {
+                let mut built = Ok(());
+                ui.card(mynd::Level::Modal, |ui| built = ui.embed(&view))
+                    .width(mynd::Size::Fill(1.0))
+                    .height(mynd::Size::Fill(1.0))
+                    .fill(mot::Token::Panel);
+                built
+            });
+        }
+        let at = (size, wide);
+        if let Err(e) = self.docs.open_left_drawer(&mut self.engine, os, &doc, at) {
+            tracing::warn!("window {os}'s left drawer did not open: {e}");
+        }
+    }
+
+    /// The left drawer of window OS closes; whether one was open.
+    pub(crate) fn close_left_drawer(&mut self, os: u64) -> bool {
+        if self.docs.left_drawer_root(os).is_none() {
+            return false;
+        }
+        let closed = self.intent(os, |d, w| d.dismiss(w, None, Origin::User).map(|_| ()));
+        if let Err(r) = closed {
+            tracing::debug!("the left drawer did not close: {r}");
+        }
+        true
     }
 
     /// What window OS's start page says is on its way: the folder of the recent row that asked, else the name of the
@@ -715,7 +965,8 @@ impl App {
             Some(Ref::File { path, .. }) => Some(path_text::decode(path)),
             _ => None,
         };
-        self.palette.window_shows(os, path.map(PathBuf::from));
+        self.palette
+            .window_shows(os, path.map(PathBuf::from), self.fixed.recent_files);
         let (file, hold) = self.status_of(os, shown);
         let (changed, changed_opens) = self.disk_words(shown);
         let empty = self.shows_start(os);
@@ -748,6 +999,8 @@ impl App {
                 commit: on.commit.unwrap_or_default(),
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
+                cards: self.cards_waiting(),
+                changes: if empty { 0 } else { self.scm_changes() },
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date
@@ -760,6 +1013,7 @@ impl App {
                 cursors: file.cursors,
                 outside: file.outside,
                 cursor: file.cursor,
+                languages: self.languages_words(),
                 errors: self.counts.0,
                 warnings: self.counts.1,
                 indent: file.indent,
@@ -786,6 +1040,7 @@ impl App {
                 said: self.said.get(&os).cloned().unwrap_or_default(),
                 hold,
                 empty,
+                panel: self.views.left_view(os).is_some(),
                 ..StatusBar::default()
             },
             left: DockHeader {
@@ -840,6 +1095,11 @@ impl App {
             return self.close_projects(os);
         }
         if self.click_ends_small(os, at) {
+            return self.all_dirty();
+        }
+        // the left drawer goes with a click beside it
+        if self.docs.left_drawer_root(os).is_some() && self.docs.docs().hit(os, at).is_none() {
+            self.close_left_drawer(os);
             return self.all_dirty();
         }
         // what lies over the Agents panel goes in the same way
@@ -897,6 +1157,77 @@ impl App {
             Changed::Nothing if moved => self.all_dirty(),
             got => got,
         }
+    }
+
+    /// The view PLACE of the left panel of window OS shows and its list takes the keys. While it has them already they
+    /// go back to the text and the panel stays ([`smidja::Draft::navigate`]). A window too narrow for the panel says
+    /// so: a folded side is not drawn yet.
+    pub(crate) fn go_to_view(
+        &mut self,
+        os: u64,
+        place: &str,
+        back: bool,
+    ) -> villa::Result<Changed> {
+        let mut list = None;
+        self.intent(os, |d, w| {
+            let current = d.window(w).and_then(|x| x.left.place.clone());
+            // a pick in the list gives the current view the keys; only its key sends them back
+            if !back && current.as_deref() == Some(place) {
+                if d.side_overlay(w) != Some(Region::Left) {
+                    d.side(w, Region::Left, smidja::Vis::Show, Origin::User)?;
+                    d.focus(w, FocusTarget::Region(Region::Left), Origin::User)?;
+                }
+            } else {
+                d.navigate(w, place, Origin::User)?;
+            }
+            let has_keys = d.side_overlay(w) == Some(Region::Left)
+                || d.focus_of(w)
+                    .is_some_and(|f| *f.base() == smidja::Focus::Left);
+            if has_keys {
+                list = d.kinds().place(place).and_then(|p| p.view.clone());
+            }
+            Ok(())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        if let Some(view) = list {
+            self.docs.documents().want_list(os, &view);
+        } else {
+            // the keys go back: the list lets them go and the text of the tab has them
+            let tab = self.current_tab(os);
+            self.keys_to(os, tab);
+        }
+        // the configurations follow the language of the open file
+        if place == crate::debug::DOC {
+            self.debug_read();
+        }
+        Ok(self.all_dirty())
+    }
+
+    /// `panel.toggle`: the left panel of window OS shows with the view it had, or hides.
+    pub(crate) fn toggle_panel(&mut self, os: u64) -> villa::Result<Changed> {
+        if self.root_at(os).is_none() {
+            return Err(villa::Error::invalid("No project is open."));
+        }
+        self.intent(os, |d, w| {
+            if d.side_overlay(w) == Some(Region::Left) {
+                return d.dismiss(w, None, Origin::User).map(|_| ());
+            }
+            let folded = |d: &Draft| {
+                d.fold(w)
+                    .is_some_and(|f| f.left == smidja::SideFold::Folded)
+            };
+            // a narrow window shows the panel over the text: a folded side that is not shown is opened, never hidden
+            if !folded(d) {
+                d.side(w, Region::Left, smidja::Vis::Toggle, Origin::User)?;
+            }
+            let place = d.window(w).and_then(|x| x.left.place.clone());
+            if let Some(place) = place.filter(|_| folded(d)) {
+                d.navigate(w, &place, Origin::User)?;
+            }
+            Ok(())
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        Ok(self.all_dirty())
     }
 
     /// The command ID of a click on object ARG in OS window OS.
@@ -1046,6 +1377,14 @@ impl App {
                 self.queue_menu(os, crate::menus::Ask::Keys);
                 self.all_dirty()
             }
+            "panel.views" => {
+                self.queue_menu(os, crate::menus::Ask::Views);
+                self.all_dirty()
+            }
+            "panel.toggle" => {
+                let done = self.toggle_panel(os);
+                done.unwrap_or_else(|e| self.command_failed(id, &e))
+            }
             "menu.choose" => {
                 self.menu_choose(os, arg);
                 self.all_dirty()
@@ -1059,9 +1398,37 @@ impl App {
             i if crate::clipboard::act::is_act(i) => self.clip_press(os, i, arg),
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),
+            i if i.starts_with("settings.") => self.settings_press(os, i, arg),
+            i if i.starts_with("work.") && i != "work.focus" => self.work_press(os, i, arg),
+            i if i.starts_with("cards.") => self.cards_press(os, i, arg),
+            "view.page-beside" => match self.page_beside(os) {
+                Ok(()) => self.all_dirty(),
+                Err(e) => self.command_failed_in(os, id, &e),
+            },
+            "view.as-page" => {
+                // the button of a strip names its tab
+                let of = arg
+                    .and_then(|a| a.downcast::<Tab>())
+                    .and_then(|o| self.workbench.snapshot(&mut self.engine).tab_id(o));
+                if let Some(t) = of {
+                    self.work_in_tab(os, TabId(t));
+                }
+                match self.as_page(os) {
+                    Ok(()) => self.all_dirty(),
+                    Err(e) => self.command_failed_in(os, id, &e),
+                }
+            }
+            "view.copy-code" => self.copy_code(os, arg),
+            "view.edit-here" => match self.edit_here(os) {
+                Ok(()) => self.all_dirty(),
+                Err(e) => self.command_failed_in(os, id, &e),
+            },
             i if i.starts_with("history.") => self.past_press(os, i),
             i if i.starts_with("agent.") => self.agents_press(os, i, arg),
             i if crate::review::is_act(i) => self.review_press(os, i, arg),
+            i if i.starts_with("scm.") => self.scm_press(os, i, arg),
+            i if i.starts_with("debug.") => self.debug_press(os, i, arg),
+            i if i.starts_with("extensions.") => self.extensions_press(os, i, arg),
             // the Explorer's rows, head and cards
             _ => self.explorer_press(os, id, arg),
         }
@@ -1096,7 +1463,11 @@ impl App {
                     Ok(self.choose(os, Purpose::NewFile, Some(&dir))),
                 ),
                 Intent::Preview(p) => ("file.preview", self.open_tab(os, &p, How::Preview)),
-                Intent::Open(p) => ("file.open", self.open_for_user(os, &p, How::Pin)),
+                Intent::Open(p) => {
+                    // a file opened from the drawer is read: the drawer goes
+                    self.close_left_drawer(os);
+                    ("file.open", self.open_for_user(os, &p, How::Pin))
+                }
                 Intent::Reveal(_) => ("file.reveal", Err(not_yet())),
                 Intent::Rename(_) => ("file.rename", Err(not_yet())),
                 Intent::CopyPath(p) => ("file.copy-path", Ok(self.copied_path(os, p))),

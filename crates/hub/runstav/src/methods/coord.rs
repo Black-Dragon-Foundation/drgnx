@@ -20,6 +20,20 @@ pub struct SettleParams {
     pub choice: Text,
 }
 
+/// The answers that `cards/settle` takes for a card of KIND that lists none of its own, the smallest right first.
+/// SETTING: an access card that asks to change a setting. The editor's buttons are these; the hub's test sends each.
+pub fn card_answers(kind: &str, setting: bool) -> &'static [&'static str] {
+    match kind {
+        "access" if setting => &["once", "session", "refuse"],
+        "access" => &["session", "project", "profile", "refuse"],
+        "close" => &["accept", "reject"],
+        "mirror-confirm" => &["mine", "record", "discard"],
+        // the gate reads no other word as a yes
+        "matrix" => &["allow", "refuse"],
+        _ => &["yes", "no"],
+    }
+}
+
 /// `cards/settle`'s answer: false when the card was not open (nothing happens twice).
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

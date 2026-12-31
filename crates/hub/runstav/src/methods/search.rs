@@ -1659,9 +1659,9 @@ pub struct FilesParams {
     pub root: AbsPath,
     /// Words, each of which a path must hold (case-insensitive); empty: every file.
     pub query: String,
-    /// How many paths, 1 to 200; default 100.
+    /// How many paths, 1 to 1000; default 100.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(range(max = 200))]
+    #[schemars(range(max = 1000))]
     pub n: Option<u32>,
     /// Default: the setting `search.ignore-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2244,7 +2244,7 @@ pub struct FilesStarted {
 /// `search/files`' answer: the paths, relative to the root, best first.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::cap::lists_256)]
+#[schemars(transform = crate::cap::lists_1000)]
 pub struct FilesAnswer {
     pub files: Vec<String>,
     /// As [`SymbolAt::notice`].

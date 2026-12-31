@@ -203,9 +203,17 @@ struct FnBp {
     condition: Option<String>,
 }
 
+/// The form of the saved file. A file of a later form was written by a newer drgnx: it is never written over.
+const FORMAT: u32 = 1;
+
+/// What a store tells when a save did not reach its file.
+type Told = std::sync::Arc<std::sync::OnceLock<Box<dyn Fn(String) + Send + Sync>>>;
+
 /// What is saved.
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Data {
+    #[serde(default)]
+    format: u32,
     next: u64,
     files: BTreeMap<String, File>,
     #[serde(default)]
@@ -238,6 +246,7 @@ pub struct Store {
     file: Option<PathBuf>,
     /// The file's writes, in order, off the hub's workers (with a file).
     disk: Option<std::sync::Arc<crate::disk::Ordered>>,
+    told: Told,
     data: Data,
     /// (session, path) → the ids last sent, in the order sent (`answer` reads the adapter's answer in that order).
     sent: BTreeMap<(String, String), Vec<u64>>,
@@ -348,7 +357,22 @@ impl Store {
             },
             None => Data::default(),
         };
+        if data.format > FORMAT {
+            tracing::warn!(
+                target: "drgnx::debug",
+                "breakpoints {file:?}: written by a newer drgnx; left as it is"
+            );
+            return Store::with_data(None, Data::default());
+        }
         Store::with_data(file, data)
+    }
+
+    /// Call TOLD when a save does not reach the file (once; a later one is ignored).
+    pub(crate) fn on_failed(&self, told: impl Fn(String) + Send + Sync + 'static) {
+        if self.told.get().is_none() {
+            // a second caller lost the race: the first one is as good
+            drop(self.told.set(Box::new(told)));
+        }
     }
 
     /// An empty store saved in FILE, with no read: for a root whose file the start's load found absent (the hub's
@@ -357,14 +381,23 @@ impl Store {
         Store::with_data(file, Data::default())
     }
 
-    fn with_data(file: Option<PathBuf>, data: Data) -> Store {
+    fn with_data(file: Option<PathBuf>, mut data: Data) -> Store {
+        data.format = FORMAT;
+        let told = Told::default();
+        let tell = told.clone();
         Store {
             disk: file.as_ref().map(|_| {
                 std::sync::Arc::new(crate::disk::Ordered::reporting(
                     "debug:breakpoints",
-                    |what, e| tracing::warn!(target: "drgnx::debug", "{what}: {e}"),
+                    move |what, e| {
+                        tracing::warn!(target: "drgnx::debug", "{what}: {e}");
+                        if let Some(tell) = tell.get() {
+                            tell(format!("the breakpoints were not saved: {e}"));
+                        }
+                    },
                 ))
             }),
+            told,
             file,
             data,
             sent: BTreeMap::new(),

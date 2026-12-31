@@ -78,6 +78,9 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         "git/blame"
         | "git/blame/line"
         | "git/branches"
+        | "git/changes"
+        | "git/log"
+        | "git/blob"
         | "history/marks"
         | "history/blame"
         | "history/compare"
@@ -105,9 +108,11 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         m if m.starts_with("notebook/") => turn("notebook", &["id", "path"]),
         "debug/run/stop" | "debug/bisect/cancel" => None,
         // these go to a running program, and pass a start that waits
-        "debug/control" | "debug/select" | "debug/breakpoints" | "debug/run-to-cursor" => {
-            turn("debug-control", &["session"])
-        }
+        "debug/control"
+        | "debug/select"
+        | "debug/breakpoints"
+        | "debug/run-to-cursor"
+        | "debug/set-value" => turn("debug-control", &["session"]),
         "debug/start" | "debug/install" | "debug/hot-reload" | "debug/write-memory" => {
             turn("debug", &["session"])
         }

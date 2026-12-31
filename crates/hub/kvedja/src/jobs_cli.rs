@@ -11,7 +11,7 @@
 //! - `jobs check WORKTREE [tag=NAME] STAGE… [--wait|--detach] [--out DIR] [--fresh] [--role gate]`: a check; with
 //!   `--wait` (the default) it writes `summary.txt` (`STAGE rc=N`) and one log per stage into DIR and exits 0, 1 or 75.
 //! - `jobs run [--light] [--machine M] [--mem MIB] [--feature F]… --image NAME -- CMD…`: one container job.
-//! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K]`.
+//! - `jobs pin add|rm ID`, `jobs pin list`; `jobs artifacts [--kind K] [--offset N]`.
 //! - `jobs pack show [--json] [--overlay DIR] [WORKTREE]`, `jobs pack lint FILE`: the project file, read here;
 //!   `jobs pack schema`: what this binary's pack reader knows, as JSON (a project's install contract).
 //! - `jobs green WORKTREE|COMMIT [--run [--wait]] [--tag T]`: whether every unit of the project's `[gate]` has a pass
@@ -140,6 +140,7 @@ pub enum Sub {
     PinList,
     Artifacts {
         kind: Option<String>,
+        offset: Option<u32>,
     },
     PackShow {
         worktree: Option<PathBuf>,
@@ -271,6 +272,7 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
     const VALUED: &[&str] = &[
         "out", "role", "machine", "mem", "feature", "image", "kind", "overlay", "history", "top",
         "over", "tag", "days", "wall", "name", "limit", "priority", "cursor", "unit", "config",
+        "offset",
     ];
     while let Some(a) = it.next() {
         if let Some(name) = a.strip_prefix("--") {
@@ -556,11 +558,18 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<JobsComm
             }
         }
         Some("artifacts") => {
-            allowed(&["kind"])?;
+            allowed(&["kind", "offset"])?;
             if let Some(extra) = rest.first() {
                 return Err(bad(format!("unexpected argument {extra:?}")));
             }
-            Sub::Artifacts { kind: val("kind") }
+            let offset = val("offset").map(|o| {
+                o.parse::<u32>()
+                    .map_err(|_| bad(format!("--offset is a number, not {o:?}")))
+            });
+            Sub::Artifacts {
+                kind: val("kind"),
+                offset: offset.transpose()?,
+            }
         }
         Some("pack") => match rest.split_first() {
             Some((v, r)) if v == "show" => {
@@ -862,11 +871,16 @@ impl JobsCommand {
             Sub::PinAdd { id } => ("jobs/pin", json!({"id": id, "on": true})),
             Sub::PinRm { id } => ("jobs/pin", json!({"id": id, "on": false})),
             Sub::PinList => ("jobs/pin", json!({})),
-            Sub::Artifacts { kind } => (
-                "jobs/artifacts",
-                kind.as_ref()
-                    .map_or_else(|| json!({}), |k| json!({"kind": k})),
-            ),
+            Sub::Artifacts { kind, offset } => {
+                let mut p = json!({});
+                if let Some(k) = kind {
+                    p["kind"] = json!(k);
+                }
+                if let Some(o) = offset {
+                    p["offset"] = json!(o);
+                }
+                ("jobs/artifacts", p)
+            }
             Sub::Green {
                 target,
                 run,
@@ -2369,6 +2383,9 @@ pub fn run(b: &saman::Blocking, env: &Env, cmd: JobsCommand) -> i32 {
                         x.last_use,
                         if x.pinned { "  pinned" } else { "" }
                     ));
+                }
+                if let Some(n) = a.next {
+                    say(&format!("more: jobs artifacts --offset {n}"));
                 }
                 0
             }

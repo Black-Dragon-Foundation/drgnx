@@ -109,6 +109,11 @@ fn scope_of(b: &saman::Blocking, home: &Option<PathBuf>) -> Option<String> {
     muninn::anchored::project_of(b, home.as_deref()?)
 }
 
+/// [`scope_of`] off the loop, for a write that names no scope.
+pub(crate) async fn project_scope(home: Option<PathBuf>) -> villa::Result<Option<String>> {
+    crate::clock::blocking(move |b| scope_of(b, &home)).await
+}
+
 /// The hub's weekly memory check, asked on the hub's timer: it runs when a week has passed since the stored last-run
 /// time ([`stjorn::health::weekly`]).
 pub async fn weekly(front: &Arc<Front>) {

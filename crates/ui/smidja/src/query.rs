@@ -91,11 +91,6 @@ impl Draft {
         self.version
     }
 
-    /// The place the rail lights: the left's place (W7).
-    pub fn rail_lit(&self, w: WinId) -> Option<&str> {
-        self.window(w)?.left.place.as_deref()
-    }
-
     /// The roles tree of a window, depth-first.
     pub fn roles(&self, w: WinId) -> Vec<Role> {
         let Some(win) = self.window(w) else {
@@ -117,19 +112,6 @@ impl Draft {
                     .any(|y| y.region == r && (y.visible || y.folded))
             })
         };
-        if shown(Region::Rail) {
-            v.push(role(0, "region", "Rail", "region:rail".into(), false));
-            let lit = self.rail_lit(w);
-            for p in self.kinds.rail() {
-                v.push(role(
-                    1,
-                    "button",
-                    &p.place,
-                    format!("place:{}", p.place),
-                    lit == Some(p.place.as_str()),
-                ));
-            }
-        }
         if shown(Region::Left) {
             v.push(role(
                 0,
@@ -270,7 +252,7 @@ impl Draft {
                 }
             }
             "places" => {
-                for p in self.kinds.rail() {
+                for p in self.kinds.in_order() {
                     out.push(QueryItem::Str(p.place.clone()));
                 }
             }

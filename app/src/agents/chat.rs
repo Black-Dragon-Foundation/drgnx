@@ -145,6 +145,8 @@ struct LinesOf {
     name: String,
     /// The answer with the turns.
     turns: u64,
+    /// `agents.panel.last-steps`, which the closed list shows.
+    last_steps: usize,
 }
 
 /// The conversation in one place.
@@ -412,6 +414,26 @@ pub(crate) fn follow(link: &Link) -> Option<saman::Task<()>> {
                 tracing::trace!("an event of the hub that the editor does nothing with yet");
                 continue;
             };
+            // the rows of this editor's terminals, and what their programs say (`app::terminal`)
+            if event == "view-patch" || event.starts_with("term/") {
+                let event = event.to_string();
+                let told = crate::terminal::TermMsg::Event { event, data };
+                link.tell(Msg::Term(Box::new(told)));
+                continue;
+            }
+            // how a push or a pull of Source Control goes (`app::scm`)
+            if event == "scm-remote" {
+                let told = crate::scm::ScmMsg::Remote(data);
+                link.tell(Msg::Scm(Box::new(told)));
+                continue;
+            }
+            // what the debug sessions say (`app::debug`)
+            if event.starts_with("debug-") {
+                let event = event.to_string();
+                let told = crate::debug::DebugMsg::Event { event, data };
+                link.tell(Msg::Debug(Box::new(told)));
+                continue;
+            }
             if event != "agent-talk" {
                 tracing::trace!("the editor does nothing with {event} yet");
                 continue;
@@ -898,6 +920,7 @@ impl App {
             stopped,
             name: row.map_or_else(|| "The agent".to_owned(), |r| r.name.clone()),
             turns: turns.revision,
+            last_steps: self.fixed.last_steps,
         };
         let same = c.lines_of.as_ref() == Some(&of);
         if !same {
@@ -912,7 +935,7 @@ impl App {
                 }
                 lines
             } else {
-                steps::last(talk, of.works, of.stopped)
+                steps::last(talk, of.works, of.stopped, of.last_steps)
             };
             c.lines_of = Some(of);
             self.hold_place(place, c, &lines);
@@ -1450,11 +1473,15 @@ impl App {
             return Ok(());
         };
         let you = matches!(body.as_ref(), BlockBody::You { .. });
+        let shows = steps::Shows {
+            around: self.fixed.change_lines,
+            shown: self.fixed.output_lines,
+        };
         let made = self.team.chats.made.get(&talk.session);
         if let Some((inside, output)) = made.and_then(|m| m.inside.get(&block)) {
-            let mut content = Content::of(inside, you);
+            let mut content = Content::of(inside, you, shows);
             if let Some((text, goes)) = output {
-                content.add_output("", 0, text, *goes);
+                content.add_output("", 0, text, *goes, shows.shown);
             }
             c.opened.insert(block, Within::Here(content));
             c.opened_rev += 1;
@@ -1488,7 +1515,7 @@ impl App {
                         let inside: Inside =
                             hub.call("agents/talk/block", &params, DEADLINE).await?;
                         let output = inside.output.clone().map(|call| (call, 0));
-                        (Content::of(&inside, you), output)
+                        (Content::of(&inside, you, shows), output)
                     }
                 };
                 if let Some((call, from)) = output {
@@ -1497,7 +1524,7 @@ impl App {
                     });
                     let out: ToolOutput = hub.call("agents/tool-output", &params, DEADLINE).await?;
                     let goes = from + (out.text.len() as u64) < out.total_bytes;
-                    content.add_output(&call, from, &out.text, goes);
+                    content.add_output(&call, from, &out.text, goes, shows.shown);
                 }
                 villa::Result::Ok(content)
             };

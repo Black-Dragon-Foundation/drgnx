@@ -1611,6 +1611,7 @@ version = "0.1.0"
 dependencies = [
  "annall",
  "bod",
+ "draugr",
  "eitri",
  "erindi",
  "glitnir",
@@ -1625,6 +1626,7 @@ dependencies = [
  "png 0.18.1",
  "pulldown-cmark",
  "raun",
+ "rodd",
  "runstav",
  "saman",
  "serde_json",

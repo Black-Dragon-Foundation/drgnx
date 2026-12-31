@@ -41,7 +41,8 @@ One Cargo workspace:
 
 The kit's components: [the dock](kit/dock.md) (`smidja`). The workbench's one store: [develop/workbench.md](develop/workbench.md). How the editor opens as it was left, and why one editor runs: [develop/restore.md](develop/restore.md).
 
-How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
+[Markdown as a page](guide/markdown.md). The tasks of a project in the editor: [Work](guide/work.md). The requests that wait for an answer:
+[Cards](guide/cards.md). The editor's one reader of Markdown: [develop/markdown.md](develop/markdown.md). How a writing style reaches each agent: [`develop/writing-style.md`](develop/writing-style.md). Developer notes for the hub's crates are in [`develop/`](develop/runtime.md), carried over from the earlier drgnx;
 some of them still describe that version's Emacs side, and they are revised as the new editor replaces it.
 
 The Agents panel, the hub's part and the editor's: [develop/agents-panel.md](develop/agents-panel.md). The review of an
@@ -64,6 +65,7 @@ grep to drgnx's search); [the Agents panel](guide/agents-panel.md) (start an age
 [the search field](guide/palette.md) (files, commands, the groups File, Edit and View, the keys of the start page);
 [the menus](guide/menus.md) (a right click, `Shift+F10`: what each place has);
 [remembered places](guide/remembered-places.md) (what comes back after a restart, `start.show`, `tab.open-closed`, `places.forget`);
+[tiles](guide/tiles.md) (split, move, swap, resize, full size, the letters, a second window);
 [the Explorer](guide/explorer.md) (rows, git marks, the filter, "Changed", what a missing listing says);
 [read a file](guide/reading-files.md) (open, scroll, go to a line, what a pane with no text says);
 [type in a file](guide/typing.md) (the keys, undo, save, what is not saved and how it is kept);

@@ -28,7 +28,7 @@ use skel::event::{
 };
 use skra::places::{
     Agents, Basis, Change, Ended, Explorer, Found, Frame, History, Inside, Kept, Place, PlacesLog,
-    Shape, Side, Size, Whole, Window, WindowNo,
+    Shape, Side, Size, Whole, Window, WindowNo, WorkView,
 };
 use skra::{DocId, Trouble};
 use smidja::{Origin, Region, SideFold, TabId, Vis, WorkbenchRead as _};
@@ -47,9 +47,6 @@ use writer::Writer;
 const SHOW: &str = "start.show";
 const START_PAGE: &str = "start-page";
 
-/// So many commands of the palette are remembered.
-const RAN_MOST: usize = 20;
-
 /// The kinds of places that the views of the editor keep ([`smidja::Keeps`]).
 pub(crate) mod kept {
     use smidja::KeptKind;
@@ -59,6 +56,7 @@ pub(crate) mod kept {
     pub(crate) const CLIPBOARD: KeptKind = KeptKind("clipboard");
     pub(crate) const HISTORY: KeptKind = KeptKind("history");
     pub(crate) const REVIEW: KeptKind = KeptKind("review");
+    pub(crate) const WORK: KeptKind = KeptKind("work");
 }
 
 /// What a [`Token`] proves when its last copy is dropped.
@@ -159,6 +157,8 @@ pub(crate) struct Restore {
     over: bool,
     /// The window that the start makes, until it is there.
     next: Option<Window>,
+    /// The windows that the start makes after it, in their order.
+    more: std::collections::VecDeque<Window>,
     /// What the editor was started with.
     named: Option<Project>,
     /// By the window.
@@ -170,6 +170,8 @@ pub(crate) struct Restore {
     /// By the window: what its Explorer and its Agents panel had, until they are there. None: the Explorer had nothing.
     explorers: BTreeMap<u64, Option<Explorer>>,
     agents: BTreeMap<u64, Agents>,
+    /// By the window: what the Work view of its left panel had, and the project, until the project is read.
+    works: BTreeMap<u64, (Option<PathBuf>, WorkView)>,
     /// The tabs whose file is not read before the user opens it; true: the user did.
     held: BTreeMap<u64, bool>,
     reading: BTreeMap<u64, Reading>,
@@ -244,6 +246,10 @@ impl Restore {
         if let Kept::Agents(kept) = &inside.agents {
             self.agents.insert(os, kept.clone());
         }
+        self.works.remove(&os);
+        if let Kept::Work(kept) = &inside.work {
+            self.works.insert(os, (inside.root.clone(), kept.clone()));
+        }
         for t in inside.tabs() {
             if t.view != Kept::Nothing || t.held {
                 let (path, kept) = (layout::path_in(t, root), t.view.clone());
@@ -262,6 +268,14 @@ impl Restore {
                 self.reading.insert(t.no.0, Reading { token, after: None });
             }
         }
+    }
+
+    /// What the Work view of the left panel of a window of the project ROOT had; it waits no more.
+    pub(crate) fn work_for(&mut self, root: &Path) -> Option<WorkView> {
+        let of = |w: &(Option<PathBuf>, WorkView)| w.0.as_deref() == Some(root);
+        let found = self.works.values().find(|w| of(w)).map(|w| w.1.clone())?;
+        self.works.retain(|_, w| !of(w));
+        Some(found)
     }
 
     /// The place that waits for tab TAB, which shows PATH.
@@ -469,6 +483,7 @@ impl App {
         let page = self.past_kept(tab, root, place.clone());
         let page = page.or_else(|| self.clipboard_kept(tab));
         let page = page.or_else(|| self.review_kept(tab));
+        let page = page.or_else(|| self.work_kept(tab));
         if let Some(page) = page.or_else(|| self.talk_kept(tab)) {
             return page;
         }
@@ -609,7 +624,7 @@ impl App {
 
     /// The size and the shape of window OS, as a later run makes it. While the desktop resizes it, and before the desktop
     /// said its size, it is what is remembered.
-    fn frame_now(&self, no: WindowNo, win: &Win) -> Frame {
+    fn frame_now(&self, os: u64, no: WindowNo, win: &Win) -> Frame {
         if !win.configured || win.states & NHSHELL_STATE_RESIZING != 0 {
             let known = |w: &Whole| w.window(no).map(|w| w.frame.clone());
             if let Some(frame) = self.restore.writer.read(known) {
@@ -624,7 +639,9 @@ impl App {
             },
             shape: shape_of(win.states),
             display: None,
-            zoom: None,
+            // only a zoom that is not the normal one is kept
+            zoom: (self.displays.scale(os).map(|s| s.window))
+                .filter(|z| (z - 1.0).abs() > f32::EPSILON),
         }
     }
 
@@ -656,11 +673,15 @@ impl App {
             (None, Some(root)) => self.agents_kept(os, root, drawer),
             (None, None) => Kept::Nothing,
         };
+        inside.work = match self.restore.works.get(&os) {
+            Some((_, waits)) => Kept::Work(waits.clone()),
+            None => self.work_panel_kept(root.as_deref()),
+        };
         let no = WindowNo(w.0);
         let win = self.windows.get(&os)?;
         Some(Window {
             no,
-            frame: self.frame_now(no, win),
+            frame: self.frame_now(os, no, win),
             inside,
         })
     }
@@ -703,7 +724,7 @@ impl App {
             let snap = self.workbench.snapshot(&mut self.engine);
             snap.read().last_id() + 1
         };
-        let ran = self.palette.last_ran(RAN_MOST);
+        let ran = self.palette.last_ran(self.fixed.recent_commands);
         if self.restore.writer.read(|w| w.ran != ran) {
             out.push(Change::Ran(ran));
         }
@@ -765,6 +786,14 @@ impl App {
         self.restore.writer.end(b);
     }
 
+    /// The places keep as many projects and windows as the settings say.
+    pub(crate) fn keep_bounds(&mut self) {
+        let f = &self.fixed;
+        self.restore
+            .writer
+            .keep(f.places_projects, f.places_windows);
+    }
+
     /// What is remembered now, for a test.
     #[doc(hidden)]
     pub fn places_now(&self) -> Whole {
@@ -802,6 +831,7 @@ impl App {
                     Found::Places(whole) => (*whole, None),
                 };
                 self.restore.writer = Writer::start(read.log, whole.clone(), self.notices.clone())?;
+                self.keep_places();
                 (whole, why)
             }
             Err(e) => {
@@ -824,9 +854,11 @@ impl App {
         };
         let state::Begin {
             window,
+            more,
             mut changes,
             held,
-        } = state::begin(&whole, &how, now_ms());
+        } = state::begin(&whole, &how, now_ms(), self.fixed.closed_tabs);
+        self.restore.more = more.into();
         let root = window.inside.root.as_deref();
         let reads = layout::shown_tabs(&window.inside)
             .iter()
@@ -871,12 +903,31 @@ impl App {
 
     /// The window that the start makes, for the OS window OS: what waits for it is known before its tabs come.
     pub(crate) fn take_next_window(&mut self, os: u64) -> Option<Window> {
-        let window = self.restore.next.take()?;
+        let window = self
+            .restore
+            .next
+            .take()
+            .or_else(|| self.restore.more.pop_front())?;
         self.restore.expect(os, &window.inside);
-        if let Some(root) = window.inside.root.clone() {
+        let open = self.project.as_ref().map(Project::root);
+        if let Some(root) = window
+            .inside
+            .root
+            .clone()
+            .filter(|r| open != Some(r.as_path()))
+        {
             self.restore.projects.insert(os, Away { root, why: None });
         }
         Some(window)
+    }
+
+    /// The size that the next window of the start had; none: no window of the start waits.
+    pub(crate) fn next_window_size(&self) -> Option<(i32, i32)> {
+        let size = &self.restore.more.front()?.frame.size;
+        match (i32::try_from(size.w), i32::try_from(size.h)) {
+            (Ok(w), Ok(h)) if w > 0 && h > 0 => Some((w, h)),
+            _ => None,
+        }
     }
 
     /// Window OS, which the start made, is there: its project is looked for, and what the editor was started with opens.
@@ -900,6 +951,11 @@ impl App {
         }
         self.keys_home(os);
         self.agents_come(os);
+        // the other windows of the last time are made by the turn
+        for _ in 0..self.restore.more.len() {
+            self.shell_acts
+                .push((os, crate::frame::WindowAct::NewWindow));
+        }
         let held = self.restore.no_grammars;
         let own = self.restore.own.take();
         let reads = own.is_some();
@@ -1037,7 +1093,8 @@ impl App {
         let Some(window) = self.window_now(os) else {
             return;
         };
-        let read = |w: &Whole| state::leave(w, &window, now_ms());
+        let keep = self.fixed.closed_tabs;
+        let read = |w: &Whole| state::leave(w, &window, now_ms(), keep);
         let (changes, inside) = self.restore.writer.read(read);
         self.restore.writer.give(changes, true);
         self.restore.projects.remove(&os);
@@ -1075,7 +1132,7 @@ impl App {
                 }
                 Comes::Asked | Comes::Gone => {
                     self.say_left(os);
-                    state::change_root(&now, &window, root, ms)
+                    state::change_root(&now, &window, root, ms, self.fixed.closed_tabs)
                 }
             };
             more.iter().for_each(|c| now.apply(c));

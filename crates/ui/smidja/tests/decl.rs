@@ -70,6 +70,8 @@ fn places_keep_layout_a_order() {
     wb.declare(Decl::Place {
         place: "work".into(),
         icon: "graph-2".into(),
+        title: "A place",
+        command: "a.place",
         view: None,
         sections: Vec::new(),
         home: Some("graph".into()),
@@ -104,7 +106,6 @@ fn places_keep_layout_a_order() {
 fn defaults_match_the_spec() {
     let d = Defaults::default();
     assert_eq!(d.title_row, 38);
-    assert_eq!(d.rail, 44);
     assert_eq!((d.left, d.left_min, d.left_max), (272, 200, 480));
     assert_eq!((d.right, d.right_min, d.right_max), (392, 320, 560));
     assert_eq!((d.bottom, d.bottom_min), (240, 120));
@@ -129,7 +130,7 @@ fn defaults_match_the_spec() {
         .iter()
         .find(|x| x.region == Region::Center)
         .unwrap();
-    assert_eq!(center.size, 1188, "the center is the rest: 1188 at 1920");
+    assert_eq!(center.size, 1238, "the center is the rest: 1238 at 1920");
 }
 
 #[test]

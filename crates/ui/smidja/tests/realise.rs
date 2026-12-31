@@ -14,13 +14,12 @@ fn realisation_scales_logical_to_device_px() {
     let r = wb.realisation(w).unwrap();
     assert_eq!(size(&r, Region::Left), 544);
     assert_eq!(size(&r, Region::Right), 784);
-    assert_eq!(size(&r, Region::Rail), 88);
-    assert_eq!(size(&r, Region::Center), 2376);
+    assert_eq!(size(&r, Region::Center), 2476);
     assert_eq!(r.version, wb.version());
     assert_eq!(
         wb.rect(w, WindowEdge::Region(Region::Left)),
         Some(Rect {
-            x: 100,
+            x: 12,
             y: 76,
             w: 544,
             h: 2036
@@ -64,7 +63,7 @@ fn edges_override_requested_sizes_for_chrome_and_hit() {
     assert_eq!(
         asked,
         Rect {
-            x: 50,
+            x: 6,
             y: 38,
             w: 272,
             h: 1018
@@ -73,9 +72,9 @@ fn edges_override_requested_sizes_for_chrome_and_hit() {
     assert_eq!(
         wb.rect(w, WindowEdge::Group(g)).unwrap(),
         Rect {
-            x: 328,
+            x: 284,
             y: 38,
-            w: 1188,
+            w: 1238,
             h: 1018
         }
     );
@@ -120,7 +119,6 @@ fn roles_tree_names_every_region_group_tab_and_chrome_element() {
     let roles = wb.roles(w);
     let keys: Vec<&str> = roles.iter().map(|r| r.key.as_str()).collect();
     for k in [
-        "region:rail",
         "region:left",
         "region:center",
         "region:right",
@@ -129,23 +127,12 @@ fn roles_tree_names_every_region_group_tab_and_chrome_element() {
     ] {
         assert!(keys.contains(&k), "{k}");
     }
-    for p in [
-        "work",
-        "files",
-        "search",
-        "changes",
-        "run",
-        "machines",
-        "extensions",
-        "settings",
-        "keys",
-    ] {
-        let r = roles
+    assert!(
+        !keys
             .iter()
-            .find(|r| r.key == format!("place:{p}"))
-            .unwrap();
-        assert_eq!((r.role, r.name.as_str()), ("button", p));
-    }
+            .any(|k| *k == "region:rail" || k.starts_with("place:")),
+        "no rail"
+    );
     for t in ["detail", "agents", "inbox", "pull-requests"] {
         assert!(
             roles

@@ -408,6 +408,12 @@ pub trait Hub: Send + Sync {
         Box::pin(async { Err(Fail::refused("the lane brief is the hub's: none here")) })
     }
 
+    /// The name of the project that the folder HOME stands for, as a recall reads it; none outside a repository. The
+    /// default (no hub): none.
+    fn project_scope(&self, _home: Option<PathBuf>) -> BoxFuture<'_, Result<Option<String>, Fail>> {
+        Box::pin(async { Ok(None) })
+    }
+
     /// The memory layer's reads that need Hrafn (`memory_recall`, `research_recall`, `memory_brief`), asked as OP with
     /// ARGS for the caller of CLASS working in HOME: the answer's text, or the refusal's. The default (no hub): none.
     fn memory_op(

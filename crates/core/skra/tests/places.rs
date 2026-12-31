@@ -10,9 +10,9 @@ use std::path::{Path, PathBuf};
 
 use skra::places::{
     Agent, Agents, Away, Basis, BottomSide, Change, Clipboard, Closed, Ended, Explorer, FORMAT,
-    Found, Frame, History, Id, Inside, Kept, Layout, LeftSide, Node, PROJECTS_AWAY, Panel,
-    Path as At, Piece, Place, PlacesLog, Review, RightSide, Shape, Shows, Side, Size, Spot, Step,
-    Tab, TabNo, Value, WINDOWS_AWAY, What, Whole, Window, WindowNo,
+    Found, Frame, History, Id, Inside, Kept, Layout, LeftSide, Node, PROJECTS_AWAY, PROJECTS_MOST,
+    Panel, Path as At, Piece, Place, PlacesLog, Review, RightSide, Shape, Shows, Side, Size, Spot,
+    Step, Tab, TabNo, Value, WINDOWS_AWAY, What, Whole, Window, WindowNo, WorkView,
 };
 use skra::{DocId, EventId, WriterId, pieces::PieceId, refuse_writes_under};
 
@@ -216,6 +216,13 @@ fn inside(root: &str, first: u64) -> Inside {
             drawer: true,
             tops: vec![("s-1".into(), "e-7".into())],
             drafts: vec![("s-1".into(), DocId(77))],
+        }),
+        work: Kept::Work(WorkView {
+            board: true,
+            detail: true,
+            chosen: Some("task:bl-a".into()),
+            root: Some("task:bl-r".into()),
+            open: vec!["task:bl-r".into(), "task:bl-a".into()],
         }),
     }
 }
@@ -578,13 +585,50 @@ fn the_oldest_projects_and_windows_go_first() {
     let mut now = Whole::default();
     let many: Vec<u64> = (0..WINDOWS_AWAY as u64 + 2).collect();
     now.apply(&Change::Away(away("/work/0", &many)));
+    assert!(now.keep(PROJECTS_AWAY, WINDOWS_AWAY));
     assert_eq!(now.away[0].windows.len(), WINDOWS_AWAY);
     assert_eq!(now.away[0].windows[0].window.no, WindowNo(2));
     for n in 1..=PROJECTS_AWAY {
         now.apply(&Change::Away(away(&format!("/work/{n}"), &[1])));
     }
+    assert!(now.keep(PROJECTS_AWAY, WINDOWS_AWAY));
     assert_eq!(now.away.len(), PROJECTS_AWAY);
     assert!(now.away_of(Path::new("/work/0")).is_none());
+    assert!(!now.keep(PROJECTS_AWAY, WINDOWS_AWAY));
+}
+
+// Proves: the names of the projects that a lower count drops are in no file of the folder, and a higher count after a
+// new start brings none back.
+#[test]
+fn a_lower_count_takes_the_names_from_the_disk() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let dir = folder(&sb);
+        let changes = [
+            Change::Away(away("/work/oldgone", &[1])),
+            Change::Away(away("/work/kept", &[2])),
+        ];
+        let mut now = written(b, &dir, Whole::default(), &changes).pop().unwrap();
+        let mut log = PlacesLog::open(b, &dir).unwrap().log;
+        assert!(now.keep(1, WINDOWS_AWAY));
+        log.forget(b, &now).unwrap();
+        for entry in eitri::fs::read_dir(b, &dir).unwrap() {
+            let path = entry.unwrap().path();
+            let bytes = eitri::fs::read(b, &path).unwrap();
+            assert!(
+                !bytes.windows(7).any(|w| w == b"oldgone"),
+                "{}",
+                path.display()
+            );
+        }
+        let Found::Places(mut back) = places(b, &dir) else {
+            panic!("nothing came back");
+        };
+        assert!(!back.keep(PROJECTS_MOST, WINDOWS_AWAY));
+        assert!(back.away_of(Path::new("/work/oldgone")).is_none());
+        assert!(back.away_of(Path::new("/work/kept")).is_some());
+    })
+    .unwrap();
 }
 
 // Proves: a day of places does not make the file grow without an end, and one file is left.

@@ -347,8 +347,7 @@ fn picture(ui: &mut Ui, core: &Core, tab: u64) {
                 let Some(v) = view else { return };
                 ui.stack(move |ui| {
                     ui.view(v)
-                        .line_numbers()
-                        .steady()
+                        .file_text()
                         .read_only()
                         .label("The older text")
                         .width(Size::Fill(1.0))

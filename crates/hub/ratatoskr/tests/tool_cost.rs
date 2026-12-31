@@ -789,6 +789,8 @@ fn asked(b: &saman::Blocking) -> (Vec<String>, Vec<String>, String) {
     let bound = c.answer(1).0;
     assert!(bound["error"].is_null(), "{bound}");
     crate::search_query::base_built(&mut c, &proj, "FOLD_BYTES");
+    // the questions are asked in the worktree: its own first rows are made too
+    crate::search_query::base_built(&mut c, &wt, "FOLD_BYTES");
     let mut bridge = Bridge::start_in(b, &root, &proj);
     bridge.handshake(b);
     let mut agent = Agent { bridge, id: 100 };

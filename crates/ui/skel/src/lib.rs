@@ -10,6 +10,7 @@ pub mod dnd_map;
 pub mod event;
 pub mod ime;
 pub mod layer;
+pub mod less_motion;
 pub mod mac_child;
 pub mod mac_input;
 #[cfg(all(feature = "macos", target_os = "macos"))]

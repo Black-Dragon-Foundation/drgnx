@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::{Coord, Hub, SessionRow};
 
+/// A folder stands for the project of its name; `/` stands for none.
 struct NoHub;
 
 impl Hub for NoHub {
@@ -18,6 +19,13 @@ impl Hub for NoHub {
         Box::pin(async { None::<Vec<SessionRow>> })
     }
     fn notify(&self) {}
+    fn project_scope(
+        &self,
+        home: Option<PathBuf>,
+    ) -> BoxFuture<'_, Result<Option<String>, mimir::Fail>> {
+        let name = home.and_then(|h| h.file_name().map(|n| n.to_string_lossy().into_owned()));
+        Box::pin(async move { Ok(name) })
+    }
 }
 
 fn me() -> Identity {
@@ -68,6 +76,63 @@ fn memory(name: &str, extra: Value) -> Value {
         .unwrap()
         .extend(extra.as_object().unwrap().clone());
     v
+}
+
+fn me_in(home: &str) -> Identity {
+    let mut who = me();
+    if let Identity::Session { home: at, .. } = &mut who {
+        *at = PathBuf::from(home);
+    }
+    who
+}
+
+/// (2026-12-31: a note of one project reached the agents of another) A memory with no scope stays in its project; `org`
+/// is read by every project and only a write that names it goes there.
+#[test]
+fn a_memory_with_no_scope_stays_in_its_project() {
+    saman::block_on_current(async {
+        let (_d, ctx) = world().await;
+        let of = |home: &str| (ctx.0.clone(), me_in(home));
+        let (one, two, none) = (of("/p/one"), of("/p/two"), of("/"));
+        let note =
+            |name: &str, said: &str| memory(name, json!({"description": said, "body": said}));
+        let own = call(
+            &one,
+            "memory_write",
+            note("builders", "one runs four builders"),
+        )
+        .await
+        .unwrap();
+        let shown = call(&one, "memory_read", json!({"id": own["id"]}))
+            .await
+            .unwrap();
+        assert_eq!(shown["memory"]["scope"], "project:one");
+        let mut wide = note("host", "the code host is shared by all");
+        wide["scope"] = json!("org");
+        call(&one, "memory_write", wide).await.unwrap();
+        let names = |v: Value| -> Vec<String> {
+            let rows = v["memories"].as_array().cloned().unwrap_or_default();
+            rows.iter()
+                .filter_map(|r| r["name"].as_str().map(str::to_owned))
+                .collect()
+        };
+        let listed = call(&two, "memory_read", json!({})).await.unwrap();
+        assert_eq!(names(listed), ["host"]);
+        let listed = call(&one, "memory_read", json!({})).await.unwrap();
+        assert_eq!(names(listed), ["builders", "host"]);
+        let missing = call(&two, "memory_read", json!({"name": "builders"})).await;
+        assert!(missing.is_err(), "{missing:?}");
+        let forgot = json!({"name": "builders", "reason": "not ours"});
+        assert!(call(&two, "memory_forget", forgot).await.is_err());
+        let refused = call(
+            &none,
+            "memory_write",
+            note("lost", "no folder of a project"),
+        )
+        .await
+        .unwrap_err();
+        assert!(refused.contains("scope"), "{refused}");
+    })
 }
 
 #[test]
@@ -260,7 +325,10 @@ fn a_read_of_a_memory_that_is_not_there_says_so() {
         let e = call(&ctx, "memory_read", json!({"name": "nowhere"}))
             .await
             .unwrap_err();
-        assert!(e.contains("no memory named `nowhere` in scope org"), "{e}");
+        assert!(
+            e.contains("no memory named `nowhere` in scope of your project or org"),
+            "{e}"
+        );
         let e = call(&ctx, "memory_read", json!({"id": "m404"}))
             .await
             .unwrap_err();

@@ -13,7 +13,7 @@ use crate::sync::register::{Register, epoch_s};
 use forseti::disk::ItemKind;
 use forseti::disk::pass as fpass;
 use forseti::disk::plan::{self as fplan, Pass, PlanPins};
-use forseti::disk::policy::DiskPolicy;
+use forseti::disk::policy::{Check, DiskPolicy};
 use std::collections::BTreeSet;
 use std::time::Duration;
 
@@ -87,5 +87,33 @@ impl Ctx {
                 .filter(|e| !planned.contains(&e.id))
                 .take(room),
         );
+    }
+}
+
+/// When the free-space check reads the disk next (spec §6.3), for writers outside drgnx: `auto` at
+/// `clamp((F - F_low) / fill rate / 4, 1 min, 30 min)` (30 min with no fill rate or a disk that does not fill), `every`
+/// at its own interval, `events` never.
+pub fn check_interval(
+    check: Check,
+    free: u64,
+    clean_below: u64,
+    fill_rate: Option<f64>,
+) -> Option<Duration> {
+    const MIN_S: f64 = 60.0;
+    const MAX_S: f64 = 1800.0;
+    match check {
+        Check::Events => None,
+        Check::Every(s) => Some(Duration::from_secs(s)),
+        Check::Auto => {
+            let s = match fill_rate {
+                _ if free <= clean_below => MIN_S,
+                Some(rate) if rate > 0.0 => {
+                    ((free - clean_below) as f64 / rate / 4.0).clamp(MIN_S, MAX_S)
+                }
+                // no fill rate yet, or a disk that empties
+                _ => MAX_S,
+            };
+            Some(Duration::from_secs(s as u64))
+        }
     }
 }

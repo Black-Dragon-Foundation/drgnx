@@ -133,8 +133,8 @@ impl App {
             level: Level::Warning,
             title: "No cursors were added".to_owned(),
             text: format!(
-                "{what} The limit is {} cursors.",
-                thousands(skjal::CURSORS_MOST)
+                "{what} The limit is {} cursors (editor.cursor.most).",
+                thousands(self.fixed.cursors_most)
             ),
             key: Some(DedupTag("cursor:limit".to_owned())),
             ..Notice::default()

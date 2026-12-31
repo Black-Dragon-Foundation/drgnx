@@ -13,8 +13,10 @@
 //! state says what came of it.
 
 mod compare;
+mod document;
 
 pub(crate) use compare::{CompareRow, shown as shown_line};
+use document::install;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -285,7 +287,7 @@ fn set_of(grammars: &Grammars) -> Vec<(String, String)> {
 }
 
 /// The document of tab TAB's place.
-fn source_name(tab: u64) -> String {
+pub(crate) fn source_name(tab: u64) -> String {
     format!("source:{tab}")
 }
 
@@ -735,243 +737,6 @@ bod::command! {
     handler: |_cx, _args| Ok(serde_json::json!({})),
 }
 
-/// The document of a tab's place: the view of its file, or the compare view with ROWS, or the History of the file; what it
-/// waits for while the file is read, with "Try again" and "Cancel" (the look's `opening.html`); else the kit's empty state
-/// with the reason.
-fn install(
-    docs: &mut mynd::Documents,
-    tab: u64,
-    model: Obj<Source>,
-    view: Rc<Cell<Option<Obj<ViewModel>>>>,
-    (rows, words): (tafl::List<CompareRow>, FindWords),
-) {
-    docs.register(&source_name(tab), move |ui, _| {
-        let view = view.clone();
-        ui.column(move |ui| {
-            ui.switch(
-                move |r| {
-                    let s = model.get(r);
-                    s.round * 8 + s.status
-                },
-                move |ui, key| {
-                    let status = key % 8;
-                    if status == HISTORY {
-                        // it has a breadcrumb of its own at the top
-                        if let Err(e) = ui.embed(&crate::history::page::name_of(tab)) {
-                            tracing::error!("the history of a file has no place: {e}");
-                        }
-                        return;
-                    }
-                    let view = view.get();
-                    ui.column(move |ui| place(ui, status, model, view, (rows, words)))
-                        // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
-                        .pad(mynd::Pad {
-                            left: 0.0,
-                            top: 4.0,
-                            right: 0.0,
-                            bottom: 0.0,
-                        })
-                        .width(mynd::Size::Fill(1.0))
-                        .height(mynd::Size::Fill(1.0));
-                },
-            );
-        })
-        .width(mynd::Size::Fill(1.0))
-        .height(mynd::Size::Fill(1.0));
-        Ok(())
-    });
-}
-
-/// The place of a file whose STATUS is not its history.
-fn place(
-    ui: &mut mynd::Ui,
-    status: u64,
-    model: Obj<Source>,
-    view: Option<Obj<ViewModel>>,
-    (rows, words): (tafl::List<CompareRow>, FindWords),
-) {
-    match (status, view) {
-        (READY, Some(v)) => {
-            // the find card lies over the text at its top right: no line moves when it opens
-            ui.stack(move |ui| {
-                ui.view(v)
-                    .line_numbers()
-                    // the approved cursor does not blink, so an idle editor wakes for nothing
-                    .steady()
-                    .width(mynd::Size::Fill(1.0))
-                    .height(mynd::Size::Fill(1.0));
-                ui.when(
-                    move |r| model.find(r),
-                    move |ui| find_card(ui, model, words),
-                );
-            })
-            .width(mynd::Size::Fill(1.0))
-            .height(mynd::Size::Fill(1.0));
-        }
-        (COMPARE, _) => {
-            ui.column(move |ui| {
-                ui.list(rows, |ui, it| {
-                    ui.show(it);
-                })
-                .label("The lines that are different")
-                .width(mynd::Size::Fill(1.0))
-                .height(mynd::Size::Fill(1.0));
-            })
-            // 6 px above the first row (`typing.css`, `.dvw`): the place has 4 of them
-            .pad(mynd::Pad {
-                left: 0.0,
-                top: 2.0,
-                right: 0.0,
-                bottom: 0.0,
-            })
-            .width(mynd::Size::Fill(1.0))
-            .height(mynd::Size::Fill(1.0));
-        }
-        (HELD | NOT_THERE | NO_RIGHT, _) => {
-            let page = match status {
-                HELD => Page::Held,
-                NOT_THERE => Page::NotThere,
-                _ => Page::NoRight,
-            };
-            ui.switch(
-                move |r| model.of(r).0,
-                move |ui, of| page.draw(ui, of, model.erase()),
-            );
-        }
-        (LOADING, _) => waiting(ui, model),
-        (FAILED, _) => {
-            ui.centred_state("file", move |r| model.get(r).sentence)
-                .width(mynd::Size::Fill(1.0))
-                .height(mynd::Size::Fill(1.0));
-        }
-        _ => {}
-    }
-}
-
-/// How wide the find card is (the design of 2026-12-30, section 3).
-const FIND_WIDE: f32 = 424.0;
-
-/// The texts of the card's two fields: what is looked for, and what takes its place.
-type FindWords = (tafl::State<String>, tafl::State<String>);
-
-/// The card of Find in file: a field, the count, previous, next and close; with Replace a second row.
-fn find_card(ui: &mut mynd::Ui, model: Obj<Source>, (words, with): FindWords) {
-    use mynd::{Icon, Level, Pad, Size};
-    ui.row(move |ui| {
-        ui.spacer();
-        ui.card(Level::Overlay, move |ui| {
-            ui.row(move |ui| {
-                ui.field_box(move |ui| {
-                    ui.input(words)
-                        .label("Find in this file")
-                        .hint("Find")
-                        .group(crate::find::FIELD)
-                        .tag(crate::find::FIELD)
-                        .plain()
-                        .width(Size::Fill(1.0));
-                })
-                .width(Size::Fill(1.0));
-                ui.text(move |r| model.count(r)).colour(mot::Token::Muted);
-                ui.icon_button(Icon("chevron-up"), "Previous match", "find.previous");
-                ui.icon_button(Icon("chevron-down"), "Next match", "find.next");
-                ui.icon_button(Icon("x"), "Close", "find.close");
-            })
-            .gap(Lp(mynd::kit::size::S1))
-            .centre()
-            .pad(Pad::xy(mynd::kit::size::S1, 4.0))
-            .width(Size::Fill(1.0));
-            // the options; the count says which are on
-            ui.row(move |ui| {
-                for (words, name, command) in [
-                    ("Aa", "Match case", "find.case"),
-                    ("Word", "Whole words", "find.word"),
-                    (".*", "Pattern", "find.regex"),
-                    ("Selection", "Only in the selection", "find.in-selection"),
-                    ("Replace", "Show the replace field", "find.replace"),
-                ] {
-                    ui.row(move |ui| {
-                        ui.text(move |_| words.to_owned()).colour(mot::Token::Muted);
-                    })
-                    .pad(Pad::xy(mynd::kit::size::S1, 0.0))
-                    .label(name)
-                    .press(command, None);
-                }
-            })
-            .gap(Lp(mynd::kit::size::S1))
-            .pad(Pad::xy(mynd::kit::size::S1, 2.0))
-            .width(Size::Fill(1.0));
-            ui.when(
-                move |r| model.replace(r),
-                move |ui| {
-                    ui.row(move |ui| {
-                        ui.field_box(move |ui| {
-                            ui.input(with)
-                                .label("Replace with")
-                                .hint("Replace")
-                                .group(crate::find::WITH)
-                                .tag(crate::find::WITH)
-                                .plain()
-                                .width(Size::Fill(1.0));
-                        })
-                        .width(Size::Fill(1.0));
-                        ui.button("find.replace-one", model);
-                        ui.button("find.replace-all", model);
-                    })
-                    .gap(Lp(mynd::kit::size::S1))
-                    .centre()
-                    .pad(Pad::xy(mynd::kit::size::S1, 4.0))
-                    .width(Size::Fill(1.0));
-                },
-            );
-        })
-        .width(Size::Fixed(Lp(FIND_WIDE)));
-    })
-    .pad(Pad {
-        left: 0.0,
-        top: 8.0,
-        right: mynd::kit::size::S2,
-        bottom: 0.0,
-    })
-    .width(Size::Fill(1.0));
-}
-
-/// The quiet line of a file that is still read, and its two words; nothing before the place knows its file.
-fn waiting(ui: &mut mynd::Ui, model: Obj<Source>) {
-    ui.when(
-        move |r| !model.get(r).sentence.is_empty(),
-        move |ui| {
-            ui.column(move |ui| {
-                // two lines, 21 px from one to the next (`opening.html`, `.waits`)
-                ui.row(move |ui| {
-                    ui.text(move |r| format!("Waiting for {}", model.get(r).sentence))
-                        .colour(mot::Token::Muted)
-                        .cut();
-                })
-                .centre()
-                .height(Lp(21.0));
-                ui.row(move |ui| {
-                    for (words, command) in [
-                        ("Try again", "file.read-again"),
-                        ("Cancel", "file.stop-wait"),
-                    ] {
-                        ui.text(move |_| words.to_owned())
-                            .press(command, Some(model.erase()));
-                    }
-                })
-                .centre()
-                .gap(Lp(14.0))
-                .height(Lp(21.0));
-            })
-            .pad(mynd::Pad {
-                left: 53.0,
-                top: 0.0,
-                right: 16.0,
-                bottom: 0.0,
-            });
-        },
-    );
-}
-
 /// What a work on another thread gives goes to the UI thread through this.
 #[derive(Clone)]
 pub(crate) struct Back {
@@ -1377,7 +1142,7 @@ impl App {
     pub(crate) fn mark_file_tabs(&mut self) {
         let unsaved = self.unsaved_paths();
         let snap = self.workbench.snapshot(&mut self.engine);
-        let want: Vec<(TabId, &'static str, Vec<String>, bool)> = snap
+        let want: Vec<(TabId, &'static str, String, Vec<String>, bool)> = snap
             .parts()
             .tabs
             .iter()
@@ -1393,10 +1158,24 @@ impl App {
                     } else {
                         Vec::new()
                     };
-                let icon = crate::explorer::file_icon(&t.title);
+                // the page of a Markdown file has the book and says so in its name
+                use crate::markdown::page::{KIND, MARK, is_markdown};
+                let marked = t.title.strip_suffix(MARK).filter(|b| is_markdown(b));
+                let base = marked.unwrap_or(&t.title);
+                let reads = t.kind == KIND;
+                let title = if reads {
+                    format!("{base}{MARK}")
+                } else {
+                    base.to_owned()
+                };
+                let icon = if reads {
+                    "book-open"
+                } else {
+                    crate::explorer::file_icon(base)
+                };
                 let dirty = unsaved.contains(&path);
-                (t.icon != icon || t.marks != marks || t.dirty != dirty)
-                    .then_some((*id, icon, marks, dirty))
+                (t.icon != icon || t.title != title || t.marks != marks || t.dirty != dirty)
+                    .then_some((*id, icon, title, marks, dirty))
             })
             .collect();
         if want.is_empty() {
@@ -1414,11 +1193,12 @@ impl App {
         };
         let mut saved = want
             .iter()
-            .filter_map(|(id, _, _, dirty)| saved(id, *dirty));
+            .filter_map(|(id, _, _, _, dirty)| saved(id, *dirty));
         let ask = saved.any(|path| !self.private.asks_for(&path));
         let done = smidja::transact(&snap, |d| {
-            for (id, icon, marks, dirty) in want {
+            for (id, icon, title, marks, dirty) in want {
                 let fields = smidja::TabFields {
+                    title: Some(title),
                     icon: Some(icon.to_owned()),
                     marks: Some(marks),
                     dirty: Some(dirty),
@@ -1581,9 +1361,50 @@ impl App {
                 self.docs.documents().unregister(&source_name(id));
             }
         }
+        for id in self.term_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.end_term_tab(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
         for id in self.rules_tabs() {
             if !parts.tabs.contains_key(&TabId(id)) {
                 self.unbind_rules(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.extensions_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_extensions(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.code_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_code(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.reading_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_reading(id);
+            }
+        }
+        for id in self.settings_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_settings(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.cards_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_cards(id);
+                self.docs.documents().unregister(&source_name(id));
+            }
+        }
+        for id in self.work_tabs() {
+            if !parts.tabs.contains_key(&TabId(id)) {
+                self.unbind_work(id);
                 self.docs.documents().unregister(&source_name(id));
             }
         }
@@ -1626,6 +1447,25 @@ impl App {
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::rules::PAGE => {
                     self.bind_rules(id, os, &source_name(id));
                 }
+                Some(Ref::Page { page_kind, key }) if page_kind == crate::terminal::PAGE => {
+                    let terminal = key.as_deref().unwrap_or_default();
+                    self.bind_term(id, os, &source_name(id), terminal);
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::extensions::PAGE => {
+                    self.bind_extensions(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::debug::code::PAGE => {
+                    self.bind_code(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::settings::view::PAGE => {
+                    self.bind_settings(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::work::PAGE => {
+                    self.bind_work(id, os, &source_name(id));
+                }
+                Some(Ref::Page { page_kind, .. }) if page_kind == crate::cards::PAGE => {
+                    self.bind_cards(id, os, &source_name(id));
+                }
                 Some(Ref::Page { page_kind, .. }) if page_kind == crate::history::act::PAGE => {
                     self.bind_past(id, os, &source_name(id));
                 }
@@ -1651,7 +1491,15 @@ impl App {
                     }
                     self.show_tab(id);
                 }
-                _ => self.bind_tab(id, os, path),
+                _ => {
+                    self.bind_tab(id, os, path);
+                    let kind = parts.tabs.get(&TabId(id)).map(|t| t.kind.as_str());
+                    if kind == Some(crate::markdown::page::KIND) {
+                        self.bind_reading(id, &source_name(id));
+                    } else if self.unbind_reading(id) {
+                        self.text_again(id);
+                    }
+                }
             }
         }
     }
@@ -1712,6 +1560,13 @@ impl App {
         self.clipboard_again(source_name);
         self.forget_again(source_name);
         self.rules_again(source_name);
+        self.extensions_again(source_name);
+        self.code_again(source_name);
+        self.terms_again(source_name);
+        self.settings_again(source_name);
+        self.work_again(source_name);
+        self.cards_again(source_name);
+        self.readings_again(source_name);
         self.reviews_again(source_name);
         self.pasts_again(source_name);
         self.talks_again(source_name);
@@ -1933,6 +1788,18 @@ impl App {
 
     /// Tab ID, which shows PATH, has its place; its file is read when no read has started. A preview tab that shows
     /// another file now keeps its place (the window's view holds it) and lets the old view go.
+    /// The tab ID shows its text again, after it showed something else in its document.
+    pub(crate) fn text_again(&mut self, id: u64) {
+        if let Some(t) = self.panes.tabs.get(&id) {
+            let (model, view, list) = (t.model, t.view.clone(), t.rows.list);
+            let words = (
+                self.finds.words(&mut self.engine, id),
+                self.finds.with(&mut self.engine, id),
+            );
+            install(self.docs.documents(), id, model, view, (list, words));
+        }
+    }
+
     fn bind_tab(&mut self, id: u64, os: u64, path: Option<PathBuf>) {
         let fresh = self.panes.tabs.get(&id).is_none_or(|t| t.path != path);
         if fresh {
@@ -2641,6 +2508,7 @@ impl App {
                     None => (docs.open_text(doc), false),
                 };
                 self.set_file(&path, Shows::Text(id), false);
+                self.retab();
                 self.file_notice(&path, "failed", None);
                 if old.is_none() {
                     self.unsaved.has_text(&path);

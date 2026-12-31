@@ -43,6 +43,12 @@ impl Documents {
             self.choose(window);
         }
         let focus = self.focused(window);
+        if plain
+            && let Some(b) = focus
+            && self.control_key(e, window, b, ev.key)
+        {
+            return Handled::Yes;
+        }
         // Backspace in a list that gives its letters takes the last one off, and goes on in the field
         if plain
             && ev.key == KeyCode::Named(Named::Backspace)

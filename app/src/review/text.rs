@@ -36,13 +36,15 @@ pub(super) struct Shows<'a> {
     pub name_open: bool,
     /// No act is possible now.
     pub off: bool,
+    /// The room from a tab stop to the next.
+    pub tab: usize,
 }
 
-fn line(number: Option<u32>, side: Side, text: &str) -> Row {
+fn line(number: Option<u32>, side: Side, text: &str, tab: usize) -> Row {
     let look = LineLook::Line {
         number,
         side,
-        text: shown_line(text),
+        text: shown_line(text, tab),
     };
     (look, None)
 }
@@ -52,10 +54,11 @@ fn lines<'a>(
     lines: &'a [String],
     first: Option<u32>,
     side: Side,
+    tab: usize,
 ) -> impl Iterator<Item = Row> + use<'a> {
     (0u32..)
         .zip(lines.iter().take(MOST))
-        .map(move |(i, l)| line(first.map(|f| f + i), side, l))
+        .map(move |(i, l)| line(first.map(|f| f + i), side, l, tab))
 }
 
 fn words(text: String) -> Row {
@@ -74,12 +77,12 @@ fn at_most(mut rows: Vec<Row>) -> Vec<Row> {
 }
 
 /// What an undo of FILE does with its text: the lines that go, and the lines that come back.
-pub(super) fn of_card(file: &CardFile) -> Vec<Row> {
+pub(super) fn of_card(file: &CardFile, tab: usize) -> Vec<Row> {
     let mut out = Vec::new();
     if let Some(name) = &file.name {
         out.push(words("Name".to_owned()));
-        out.push(line(None, Side::Gone, &name.to));
-        out.push(line(None, Side::New, &name.from));
+        out.push(line(None, Side::Gone, &name.to, tab));
+        out.push(line(None, Side::New, &name.from, tab));
     }
     if file.kind == FileKind::Binary && !file.parts.is_empty() {
         out.push(words(
@@ -90,8 +93,8 @@ pub(super) fn of_card(file: &CardFile) -> Vec<Row> {
     for part in &file.parts {
         if let Some(mode) = part.mode {
             out.push(words("Permissions".to_owned()));
-            out.push(line(None, Side::Gone, &rows::permissions(mode.new)));
-            out.push(line(None, Side::New, &rows::permissions(mode.old)));
+            out.push(line(None, Side::Gone, &rows::permissions(mode.new), tab));
+            out.push(line(None, Side::New, &rows::permissions(mode.old), tab));
             continue;
         }
         let first = part.now.start + 1;
@@ -104,11 +107,11 @@ pub(super) fn of_card(file: &CardFile) -> Vec<Row> {
         out.push(words(format!(
             "@@ {top} \u{b7} the file now \u{2192} {then}"
         )));
-        out.extend(lines(&part.before, Some(top), Side::Same));
-        out.extend(lines(&part.text, Some(first), Side::Gone));
-        out.extend(lines(&part.old, Some(first), Side::New));
+        out.extend(lines(&part.before, Some(top), Side::Same, tab));
+        out.extend(lines(&part.text, Some(first), Side::Gone, tab));
+        out.extend(lines(&part.old, Some(first), Side::New, tab));
         let after = first + part.old.len() as u32;
-        out.extend(lines(&part.behind, Some(after), Side::Same));
+        out.extend(lines(&part.behind, Some(after), Side::Same, tab));
     }
     at_most(out)
 }
@@ -151,17 +154,17 @@ pub(super) fn of_review(text: &ReviewText, shows: &Shows) -> Vec<Row> {
         out.push((look, Some(change)));
         match (part, &text.name) {
             (Some(part), _) => out.extend(part_lines(part, text.kind, shows)),
-            (None, Some(name)) => out.extend(name_lines(name)),
+            (None, Some(name)) => out.extend(name_lines(name, shows.tab)),
             (None, None) => {}
         }
     }
     at_most(out)
 }
 
-fn name_lines(name: &NameChange) -> [Row; 2] {
+fn name_lines(name: &NameChange, tab: usize) -> [Row; 2] {
     [
-        line(None, Side::Gone, &name.from),
-        line(None, Side::New, &name.to),
+        line(None, Side::Gone, &name.from, tab),
+        line(None, Side::New, &name.to, tab),
     ]
 }
 
@@ -250,8 +253,8 @@ fn part_lines(part: &ReviewPart, kind: FileKind, shows: &Shows) -> Vec<Row> {
     }
     if let Some(mode) = part.mode {
         return vec![
-            line(None, Side::Gone, &rows::permissions(mode.old)),
-            line(None, Side::New, &rows::permissions(mode.new)),
+            line(None, Side::Gone, &rows::permissions(mode.old), shows.tab),
+            line(None, Side::New, &rows::permissions(mode.new), shows.tab),
         ];
     }
     if kind == FileKind::Binary {
@@ -267,22 +270,22 @@ fn part_lines(part: &ReviewPart, kind: FileKind, shows: &Shows) -> Vec<Row> {
             None => shows.name.to_owned(),
         };
         out.push(words(format!("Before {}", shows.name)));
-        out.extend(lines(&part.old, None, Side::Gone));
+        out.extend(lines(&part.old, None, Side::Gone, shows.tab));
         out.push(words(shows.name.to_owned()));
-        out.extend(lines(after, None, Side::Same));
+        out.extend(lines(after, None, Side::Same, shows.tab));
         out.push(words(format!("In the file now, by {by}")));
-        out.extend(lines(&part.text, Some(first), Side::New));
+        out.extend(lines(&part.text, Some(first), Side::New, shows.tab));
         return out;
     }
     // a link only has its two values, and those have no number
     let numbers = kind != FileKind::Link;
     let number = |n: u32| numbers.then_some(n);
     let top = first.saturating_sub(part.before.len() as u32).max(1);
-    out.extend(lines(&part.before, number(top), Side::Same));
-    out.extend(lines(&part.old, None, Side::Gone));
-    out.extend(lines(&part.text, number(first), Side::New));
+    out.extend(lines(&part.before, number(top), Side::Same, shows.tab));
+    out.extend(lines(&part.old, None, Side::Gone, shows.tab));
+    out.extend(lines(&part.text, number(first), Side::New, shows.tab));
     let after = first + part.text.len() as u32;
-    out.extend(lines(&part.behind, number(after), Side::Same));
+    out.extend(lines(&part.behind, number(after), Side::Same, shows.tab));
     out
 }
 
@@ -338,6 +341,7 @@ mod tests {
             all,
             name_open: true,
             off: false,
+            tab: 4,
         }
     }
 
@@ -384,7 +388,7 @@ mod tests {
             unsaved: false,
         };
         assert_eq!(
-            said(&of_card(&file)),
+            said(&of_card(&file, 4)),
             [
                 "= @@ 5 \u{b7} the file now \u{2192} after the undo",
                 "5 over",

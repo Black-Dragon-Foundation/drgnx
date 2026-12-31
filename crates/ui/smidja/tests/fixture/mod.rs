@@ -30,6 +30,8 @@ pub fn decls() -> Vec<Decl> {
         v.push(Decl::Place {
             place: s(place),
             icon: s(place),
+            title: "A place",
+            command: "a.place",
             view: None,
             sections: Vec::new(),
             home: home.map(s),

@@ -1605,6 +1605,7 @@ impl App {
         let Some(root) = root else {
             return;
         };
+        let folder = root.clone();
         let mut new = Explorer::new(&mut self.engine, root);
         for (os, kept) in back {
             new.come_back(os, kept);
@@ -1614,6 +1615,8 @@ impl App {
             x.connection = link.connection_of_a_call();
         }
         self.install_explorer();
+        self.open_scm(Some(folder.clone()));
+        self.open_debugger(Some(folder));
         // the left dock embeds the `explorer` document: it builds it again over the new objects
         self.views.bump_left();
         self.sync_chrome();
@@ -1632,6 +1635,8 @@ impl App {
         if let Some(x) = &self.explorer {
             x.install(self.docs.documents());
         }
+        self.install_scm();
+        self.install_debugger();
     }
 
     /// The number of the hub connection that the editor took last, with an Explorer: for a test.
@@ -1658,6 +1663,11 @@ impl App {
 
     /// What the link told the Explorer. True when its rows or the project's branch changed.
     pub(crate) fn explorer_told(&mut self, m: &Msg) -> bool {
+        match m {
+            Msg::Folders(dirs) => self.scm_changed(Some(dirs)),
+            Msg::FoldersResync => self.scm_changed(None),
+            _ => {}
+        }
         let Some(x) = self.explorer.as_mut() else {
             return false;
         };
@@ -1997,34 +2007,14 @@ impl App {
         self.explorer_redraw()
     }
 
-    /// `explorer.focus`: the left dock of window OS shows, and its Explorer's list takes the keys. A window too
-    /// narrow for the dock says so: a folded side is not drawn yet.
+    /// `explorer.focus` ([`App::show_place`]).
     pub(crate) fn explorer_focus(&mut self, os: u64) -> villa::Result<Changed> {
         if self.explorer.is_none() {
             return Err(villa::Error::invalid(
                 "No project is open: there is no Explorer.",
             ));
         }
-        self.intent(os, |d, w| {
-            d.side(
-                w,
-                smidja::Region::Left,
-                smidja::Vis::Show,
-                smidja::Origin::User,
-            )?;
-            if d.fold(w)
-                .is_some_and(|f| f.left == smidja::SideFold::Folded)
-            {
-                return Err(smidja::Refusal::new(
-                    "The window is too narrow to show the Explorer.",
-                ));
-            }
-            let left = smidja::FocusTarget::Region(smidja::Region::Left);
-            d.focus(w, left, smidja::Origin::User).map(|_| ())
-        })
-        .map_err(|r| villa::Error::refused(r.to_string()))?;
-        self.docs.documents().want_list(os, "explorer");
-        Ok(self.all_dirty())
+        self.go_to_view(os, "files", true)
     }
     /// The user asked for a folder to open (the start page's action; the Explorer's own is `file.open-folder`).
     pub(crate) fn want_folder(&mut self) {

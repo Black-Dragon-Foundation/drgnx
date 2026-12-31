@@ -603,6 +603,14 @@ Methods (runstav `methods::debug`, the user class; served by `view::debug::serve
 
 A client asks on the connection the rows come on: the hub keeps the view per connection. A key that opens or closes a node waits up to 12 ms for the rows, so they show in the key's own frame.
 
+## What the editor's own view asks
+
+The editor makes its rows itself (`app/src/debug`), so it asks for data, not for rows (`skyggna/src/view_wire.rs`):
+`debug/state` (the sessions, the watches, the breakpoints of a root), `debug/stack`, `debug/children` (a page),
+`debug/console` (what the hub kept, at most 4 MiB a session and 4 sessions), `debug/evaluate`, `debug/set-value`
+and `debug/watch`. The events `debug-state`, `debug-frame`, `debug-output`, `debug-breakpoints`, `debug-ended`
+and `debug-notice` say when to ask again.
+
 ## The debug console (spec §10)
 
 The panel's **Debug Console** tab. The hub makes the lines; a client only inserts them (lane V's V13).

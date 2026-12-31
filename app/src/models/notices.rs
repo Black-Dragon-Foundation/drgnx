@@ -106,6 +106,9 @@ pub struct Rows {
     pub toasts: List<NoticeRow>,
     /// The `tidindi` version the lists are of.
     pub version: State<u64>,
+    /// How many notices the list keeps, and how many toasts show ([`Rows::limit`]).
+    listed: usize,
+    toasted: usize,
     /// The list's rows by id, for the writer.
     held: Formula<Vec<(u64, Obj<NoticeRow>)>>,
     held_toasts: Formula<Vec<(u64, Obj<NoticeRow>)>>,
@@ -143,6 +146,8 @@ impl Rows {
             list,
             toasts,
             version: e.durable(slab, 0),
+            listed: SHOWN,
+            toasted: TOASTS,
             held: held_list,
             held_toasts,
             shown,
@@ -174,14 +179,25 @@ impl Rows {
         held.iter().find(|(n, _)| *n == id).map(|(_, o)| *o)
     }
 
+    /// The list keeps LISTED notices and SHOWN toasts show, from the next [`sync`](Self::sync) on.
+    pub fn limit(&mut self, e: &mut Engine, listed: usize, shown: usize) {
+        if (self.listed, self.toasted) == (listed, shown) {
+            return;
+        }
+        (self.listed, self.toasted) = (listed, shown);
+        // no version of the notices is this one: the next sync makes the lists again
+        let version = self.version;
+        e.write(Origin::Model, |wr| version.set(wr, u64::MAX));
+    }
+
     /// The one writer: bring the lists to the list NOTICES now holds, when its version moved. True when they changed.
     pub fn sync(&self, e: &mut Engine, notices: &Notices) -> bool {
         if e.peek(self.version) == notices.version() {
             return false;
         }
-        let w = notices.window(0, SHOWN);
+        let w = notices.window(0, self.listed);
         self.reconcile(e, self.list, self.held, &w.entries);
-        let toasts: Vec<Entry> = w.entries.iter().take(TOASTS).cloned().collect();
+        let toasts: Vec<Entry> = w.entries.iter().take(self.toasted).cloned().collect();
         self.reconcile(e, self.toasts, self.held_toasts, &toasts);
         e.write(Origin::Model, |wr| self.version.set(wr, w.version));
         true

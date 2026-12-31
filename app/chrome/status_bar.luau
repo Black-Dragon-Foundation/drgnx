@@ -33,10 +33,20 @@ end
 
 ui.present("StatusBar", function(ui, s)
   ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
+    -- the button that shows or hides the left panel: it is the last to go in a narrow window
+    ui.when(function() return not s.empty end, function(ui)
+      ui.switch(function() return s.panel and "shown" or "hidden" end, function(ui, state)
+        local label = state == "shown" and "Hide the left panel" or "Show the left panel"
+        seg(ui, { role = "button", label = label, press = "panel.toggle", tag = "panel-button" }, function(ui)
+          ui.icon("panel-left", { width = 14, height = 14, colour = "muted" })
+        end)
+      end)
+    end)
     -- the branch, or the commit that is checked out with none: only a long name is cut, and it goes after the file's words
     ui.when(function() return s.branch ~= "" or s.commit ~= "" end, function(ui)
-      ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)
+      ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind .. "\n" .. s.changes end, function(ui)
         local ahead, behind = ui.field(s, "ahead"), ui.field(s, "behind")
+        local changes = ui.field(s, "changes")
         local name, commit = ui.field(s, "branch"), ui.field(s, "commit")
         local label, moved = "Branch " .. name, {}
         if commit ~= "" then name, label = commit, "No branch, commit " .. commit end
@@ -45,6 +55,13 @@ ui.present("StatusBar", function(ui, s)
             moved[#moved + 1] = way[2] .. way[1]
             label = label .. ", " .. way[1] .. (way[1] == 1 and " commit" or " commits") .. way[3]
           end
+        end
+        if changes > 0 then
+          -- never "99+": the number is whole, with a comma at each thousand
+          local n, hit = tostring(changes), 0
+          repeat n, hit = n:gsub("^(%d+)(%d%d%d)", "%1,%2") until hit == 0
+          moved[#moved + 1] = "· " .. n
+          label = label .. ", " .. n .. (changes == 1 and " changed file" or " changed files")
         end
         seg(ui, { drop = 13, role = "group", label = label, tag = "branch" }, function(ui)
           ui.icon("git-branch", { width = 14, height = 14, colour = "muted" })
@@ -81,6 +98,12 @@ ui.present("StatusBar", function(ui, s)
         end)
       end)
     end)
+    ui.when(function() return s.languages ~= "" end, function(ui)
+      seg(ui, { drop = 8, press = "extensions.open", label = "Show the languages" }, function(ui)
+        ui.icon("package", { width = 14, height = 14, colour = "muted" })
+        ui.text(function() return s.languages end, { style = "small", colour = "muted" })
+      end)
+    end)
     ui.when(function() return s.tests ~= "" end, function(ui)
       seg(ui, { drop = 7 }, function(ui)
         ui.icon("circle-check", { width = 14, height = 14, colour = "ok" })
@@ -91,6 +114,14 @@ ui.present("StatusBar", function(ui, s)
       seg(ui, { drop = 7 }, function(ui)
         ui.icon("layers", { width = 14, height = 14, colour = "muted" })
         ui.text(function() return s.jobs .. " jobs" end, { style = "small" })
+      end)
+    end)
+    -- the hub's cards that wait for an answer: the count stays when the bar is narrow, and a click opens them
+    ui.when(function() return s.cards > 0 end, function(ui)
+      seg(ui, { drop = 16, role = "button", press = "cards.open", tag = "cards" }, function(ui)
+        ui.icon("shield", { width = 14, height = 14, colour = "warn" })
+        ui.text(function() return s.cards .. (s.cards == 1 and " card waits" or " cards wait") end,
+                { style = "small", colour = "fg" })
       end)
     end)
     ui.spacer()

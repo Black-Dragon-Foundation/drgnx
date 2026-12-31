@@ -6,11 +6,12 @@ use crate::host::{Host, unanswered};
 use runstav::methods::Empty;
 use runstav::methods::exec::{ById, ExecStatus};
 use runstav::methods::runners::{
-    Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole, CheckStarted,
-    CheckState, Checks, ChecksParams, DiskLearned, DiskLearnedParams, History, HistoryParams,
-    JOBS_STATUS_DEFAULT_LIMIT, JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus, JobsStatusParams,
-    PEAKS_DEFAULT_LIMIT, PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins, RetireParams,
-    Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed, TestsUnsubscribed, Why,
+    ArtifactLine, Artifacts, ArtifactsParams, CheckParams, CheckPriority, CheckRef, CheckRole,
+    CheckStarted, CheckState, Checks, ChecksParams, DiskLearned, DiskLearnedParams, History,
+    HistoryParams, JOBS_STATUS_DEFAULT_LIMIT, JOBS_STATUS_MAX_LIMIT, JobsPinParams, JobsStatus,
+    JobsStatusParams, PEAKS_DEFAULT_LIMIT, PEAKS_MAX_LIMIT, PeakLine, Peaks, PeaksParams, Pins,
+    RetireParams, Retired, TestsAnswer, TestsParams, TestsSubscribe, TestsSubscribed,
+    TestsUnsubscribed, Why,
 };
 use runstav::page::{Multi, Page, PageInfo, page_offset};
 use runstav::wire::{Error, ErrorCode};
@@ -546,12 +547,26 @@ pub async fn pin<H: Host>(f: &H, c: &Caller, p: JobsPinParams) -> Result<Pins, E
 /// `jobs/artifacts`.
 pub async fn artifacts<H: Host>(f: &H, _: &Caller, p: ArtifactsParams) -> Result<Artifacts, Error> {
     let q = crate::exec::queue(f)?;
-    Ok(Artifacts {
-        artifacts: q
-            .artifact_lines(p.kind.as_ref().map(|k| k.as_str()))
-            .await
-            .map_err(owner_error)?,
-    })
+    let lines = q
+        .artifact_lines(p.kind.as_ref().map(|k| k.as_str()))
+        .await
+        .map_err(owner_error)?;
+    let (artifacts, next) = latest_first(lines, p.offset);
+    Ok(Artifacts { artifacts, next })
+}
+
+/// The most artifacts of one `jobs/artifacts` answer (the schema's cap).
+const ARTIFACT_PAGE: usize = 256;
+
+/// One page of LINES from OFFSET, the latest used first, and where the next begins.
+fn latest_first(mut lines: Vec<ArtifactLine>, offset: u32) -> (Vec<ArtifactLine>, Option<u32>) {
+    lines.sort_by(|a, b| b.last_use.cmp(&a.last_use).then_with(|| a.key.cmp(&b.key)));
+    let from = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(lines.len());
+    let to = from.saturating_add(ARTIFACT_PAGE).min(lines.len());
+    let next = (to < lines.len()).then(|| u32::try_from(to).unwrap_or(u32::MAX));
+    (lines.drain(from..to).collect(), next)
 }
 
 /// `jobs/green`: whether the tree has a pass record for every unit of the project's gate. A tree is asked by its keys, and

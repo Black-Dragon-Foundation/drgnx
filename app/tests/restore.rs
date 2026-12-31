@@ -962,6 +962,11 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
                 matches!(kept, Kept::Review(r) if r.top > 0)
             });
         }
+        "work" => {
+            command(app, b, "work.open");
+            until(b, rt, app, |app| there(app, kind));
+            command(app, b, "work.board");
+        }
         "history" => {
             keys(app, b, &["ctrl+home"]);
             types(app, b, "X");
@@ -993,6 +998,7 @@ fn there(app: &mut App, kind: &str) -> bool {
         "agents" => app.agents_boxes(1).iter().any(|x| x.text == "Claude"),
         "clipboard" => app.window_text(1).contains("Copied from a.txt"),
         "review" => app.window_text(1).contains("second.rs"),
+        "work" => app.window_text(1).contains("New task"),
         "history" => app
             .past_rows(1)
             .is_some_and(|(rests, rows)| rests && !rows.is_empty()),
@@ -1011,9 +1017,10 @@ fn kept_of(whole: &Whole, kind: &str) -> Kept {
                 | ("clipboard", Kept::Clipboard(_))
                 | ("history", Kept::History(_))
                 | ("review", Kept::Review(_))
+                | ("work", Kept::Work(_))
         )
     };
-    let all = [&inside.explorer, &inside.agents].into_iter();
+    let all = [&inside.explorer, &inside.agents, &inside.work].into_iter();
     let found = all.chain(inside.tabs().map(|t| &t.view)).find(of);
     found.cloned().unwrap_or_default()
 }

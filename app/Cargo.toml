@@ -52,6 +52,7 @@ erindi = { path = "../crates/core/erindi", version = "0.1.0" }  # the hub link
 pulldown-cmark.workspace = true  # what an agent said as Markdown (`agents::words`)
 runstav = { path = "../crates/hub/runstav", version = "0.1.0" }  # the wire's types (`settings/set`'s answer)
 hlidskjalf = { path = "../crates/core/hlidskjalf", version = "0.1.0" }  # the fold finder and the hidden ranges
+draugr = { path = "../crates/hub/draugr", version = "0.1.0" }  # the system's program that opens a web address
 vefr = { path = "../crates/core/vefr", version = "0.1.0" }  # the text
 skjal = { path = "../crates/ui/skjal", version = "0.1.0" }  # the view: the folds' one store
 straumr = { path = "../crates/hub/straumr", version = "0.1.0" }  # the bus's cursor and deliveries (the index state)
@@ -62,6 +63,7 @@ mynd = { path = "../crates/ui/mynd", version = "0.1.0" }  # the documents: the w
 lykill = { path = "../crates/std/lykill", version = "0.1.0" }  # the keys: events, keymap and profiles
 logi = { path = "../crates/ui/logi", version = "0.1.0" }  # the raster's `Unit::Gpu` arm
 skra = { path = "../crates/core/skra", version = "0.1.0" }  # the editor run's writer
+rodd = { path = "../crates/core/rodd", version = "0.1.0" }  # the rows of a terminal's screen, as the hub sends them
 
 [dev-dependencies]
 eitri = { workspace = true, features = ["test-support"] }  # the slow disk and the count of a thread's file calls

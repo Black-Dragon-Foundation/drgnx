@@ -128,6 +128,7 @@ pub fn run(b: &saman::Blocking, args: Args) -> villa::Result<ExitCode> {
     // plan has the model from the frame after it came
     let mut plan = glitnir::plan::Plan::new(glitnir::plan::CostModel::default(), clock.clone());
     drop(app.start_render_model(stig::state().to_path_buf(), pool.clone())?);
+    app.follow_less_motion(&pool);
     let mut mode = crate::raster::gpu_mode(app.settings());
     plan.set_mode(mode);
     let raster = start_step("the raster", || {
@@ -432,8 +433,37 @@ impl Desktop for ShellDesk<'_> {
             WindowAct::Uncopy if ours => backend.selection_disown(clipboard),
             WindowAct::Uncopy => Ok(()),
             WindowAct::Activate(token) => backend.window_activate(window, token.as_deref()),
+            // the turn makes it ([`Desktop::new_window`]): the app has to hear of it
+            WindowAct::NewWindow => Ok(()),
+            WindowAct::DragTab => backend.drag_start(
+                window,
+                &[(crate::tiles::drag::MIME, b"tab")],
+                skel::api::NHSHELL_DND_MOVE,
+            ),
+            WindowAct::DragAccept => backend.dnd_status(
+                Some(crate::tiles::drag::MIME),
+                skel::api::NHSHELL_DND_MOVE,
+                skel::api::NHSHELL_DND_MOVE,
+            ),
+            WindowAct::DragFinish(ok) => backend.dnd_finish(*ok),
         };
         done.map_err(|e| skel::shell::error(e, "do what the window asked"))
+    }
+
+    fn new_window(&mut self, size: (i32, i32), title: &str) -> villa::Result<(u64, u32)> {
+        let id = self.shell.window(&WindowDesc {
+            w: size.0,
+            h: size.1,
+            title: title.to_owned(),
+            app_id: "drgnx".into(),
+            flags: 0,
+        })?;
+        let scale = self.shell.backend().window_scale(id).unwrap_or(120);
+        self.shell
+            .window_mut(id)
+            .ok_or_else(|| villa::Error::internal("The new window is gone."))?
+            .layer(LayerKind::Root, None)?;
+        Ok((id, scale))
     }
 
     fn set_title(&mut self, window: u64, title: &str) -> villa::Result<()> {
@@ -533,6 +563,8 @@ fn hub_opts(b: &saman::Blocking, no_ensure: bool) -> erindi::Opts {
         .filter(|p| !no_ensure && eitri::fs::is_file(b, p));
     erindi::Opts {
         ensure,
+        // the hub draws an editor's terminals only for a connection that carries its session
+        session: Some(format!("editor-{}", std::process::id())),
         ..erindi::Opts::default()
     }
 }

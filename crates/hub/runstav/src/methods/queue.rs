@@ -41,13 +41,26 @@ pub struct MergeRow {
     pub reason: Option<String>,
 }
 
+/// `queue/list`'s params.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueueListParams {
+    /// The `next` of the answer before: the closed merges after it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Queue {
-    /// The open merges in position order, then the landed and refused ones, latest first.
+    /// The open merges in position order, then the landed and refused ones, latest first. A page: at most 256. With a
+    /// cursor, closed ones only.
     #[serde(default, deserialize_with = "null_as_empty")]
     #[schemars(length(max = 256))]
     pub merges: Vec<MergeRow>,
+    /// The cursor of the closed merges that did not fit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next: Option<String>,
 }
 
 /// A change to the queue.
@@ -87,10 +100,10 @@ pub struct QueueWritten {
 pub(crate) fn methods() -> Vec<Method> {
     vec![
         method!(
-            "queue/list", QueueList(super::Empty) -> Queue,
+            "queue/list", QueueList(QueueListParams) -> Queue,
             size: Small,
             classes: [User], writes: false, program: Free,
-            doc: "the merge queue: the open merges in order with their tasks and waits, then the landed and refused ones",
+            doc: "the merge queue, a page of at most 256: the open merges in order with their tasks and waits, then the landed and refused ones; `cursor` (the answer's `next`) gives older closed ones",
         ),
         method!(
             "queue/write", QueueWrite(QueueWrite) -> QueueWritten,

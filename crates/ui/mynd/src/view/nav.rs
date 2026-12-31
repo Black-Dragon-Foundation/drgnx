@@ -396,6 +396,13 @@ impl Documents {
         self.show_cursor(v);
     }
 
+    /// View V shows LINE (from 0) at its top; the cursor stays. A view that no frame drew yet does not move.
+    pub fn scroll_to_line(&mut self, v: Obj<ViewModel>, line: usize) {
+        if let Some(row) = self.on_text(v, |t| t.map.row_of_line(line)) {
+            self.scroll_to_row(v, i64::try_from(row).unwrap_or(0));
+        }
+    }
+
     /// The user's cursors of view V are SELS, the main one first: the line and the column (from 0) of the anchor and of the
     /// head of each. A picture and a test put them there so.
     pub fn place_cursors(

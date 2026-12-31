@@ -179,8 +179,10 @@ pub enum Sub {
         agent: Option<String>,
         note: Option<String>,
     },
-    /// The merge queue (`queue/list`).
-    QueueList,
+    /// The merge queue (`queue/list`); CURSOR: the older closed merges after it.
+    QueueList {
+        cursor: Option<String>,
+    },
     /// A merge at the queue's end (`queue/write add`), in the repository of REPO (`--repo`, else the folder the
     /// command runs in).
     QueueAdd {
@@ -328,7 +330,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             Long(name @ ("tool" | "note")) if group == "records" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
-            Long(name @ ("task" | "waits-for" | "repo")) if group == "queue" => {
+            Long(name @ ("task" | "waits-for" | "repo" | "cursor")) if group == "queue" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
             Long("recall") if group == "memory" => opts.push((
@@ -452,7 +454,9 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             agent: agent.take(),
             note: take_opt(&mut opts, "note"),
         },
-        ("queue", ["list"]) => Sub::QueueList,
+        ("queue", ["list"]) => Sub::QueueList {
+            cursor: take_opt(&mut opts, "cursor"),
+        },
         ("queue", ["add", branch, head, target]) => Sub::QueueAdd {
             repo: absolute(&take_opt(&mut opts, "repo").unwrap_or_else(|| ".".into()))?,
             branch: (*branch).into(),
@@ -978,8 +982,12 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             let a = hub("records/edited", p)?;
             Ok((format!("reported {} files\n", a["touched"]), a, true))
         }
-        Sub::QueueList => {
-            let a = hub("queue/list", json!({}))?;
+        Sub::QueueList { cursor } => {
+            let p = match cursor {
+                Some(c) => json!({"cursor": c}),
+                None => json!({}),
+            };
+            let a = hub("queue/list", p)?;
             let mut out = String::new();
             for m in a["merges"].as_array().into_iter().flatten() {
                 let word = |k: &str| m[k].as_str().unwrap_or("");
@@ -1013,6 +1021,9 @@ pub fn execute(sub: &Sub, hub: &mut Hub<'_>) -> villa::Result<(String, Value, bo
             }
             if out.is_empty() {
                 out.push_str("the merge queue is empty\n");
+            }
+            if let Some(next) = a["next"].as_str() {
+                out.push_str(&format!("older merges: queue list --cursor {next}\n"));
             }
             Ok((out, a, true))
         }
@@ -1464,6 +1475,9 @@ mod tests {
             )]
         );
         assert!(r.unwrap().0.contains("queued merge:2"));
+        let c = p("queue", &["list", "--cursor", "9:2"]).unwrap();
+        let (_, seen) = run_fake(&c.sub, vec![Ok(json!({"merges": []}))]);
+        assert_eq!(seen, [("queue/list".into(), json!({"cursor": "9:2"}))]);
         let c = p("queue", &["list"]).unwrap();
         let row = json!({"id": "merge:2", "branch": "task/a", "head": "abc", "target": "rel/0.1.0",
                          "state": "queued", "position": 1, "tasks": ["task:x"], "waits_for": []});

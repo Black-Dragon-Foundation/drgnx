@@ -30,6 +30,15 @@ keys = "menu"
 command = "file.open-folder"
 keys = "ctrl+o"
 
+# The left panel: each view has a key, and Ctrl+B shows or hides the panel.
+[[bind]]
+command = "explorer.focus"
+keys = "ctrl+shift+e"
+
+[[bind]]
+command = "panel.toggle"
+keys = "ctrl+b"
+
 [[bind]]
 command = "zoom.pane-in"
 keys = "ctrl+="
@@ -624,6 +633,22 @@ command = "undo.start"
 keys = "ctrl+enter"
 when = "undoCard"
 
+[[bind]]
+command = "view.as-page"
+keys = "ctrl+k shift+v"
+
+[[bind]]
+command = "settings.open"
+keys = "ctrl+,"
+
+[[bind]]
+command = "view.page-beside"
+keys = "ctrl+k v"
+
+[[bind]]
+command = "work.focus"
+keys = "ctrl+shift+j"
+
 # The older changes of a file, or of the selected lines. The same keys again go to the next older one.
 [[bind]]
 command = "history.open"
@@ -718,6 +743,178 @@ when = "agentAgain"
 command = "agent.again-project"
 keys = "down"
 when = "agentAgain"
+
+# The tiles of a window (docs/guide/tiles.md).
+[[bind]]
+command = "tile.split-right"
+keys = "ctrl+\\"
+
+[[bind]]
+command = "tile.split-down"
+keys = "ctrl+k ctrl+\\"
+
+[[bind]]
+command = "tile.unstack"
+keys = "ctrl+k g"
+
+[[bind]]
+command = "tile.full-size"
+keys = "ctrl+k ctrl+m"
+
+[[bind]]
+command = "tile.resize"
+keys = "ctrl+k r"
+
+[[bind]]
+command = "tile.restore-layout"
+keys = "ctrl+k ctrl+z"
+
+[[bind]]
+command = "tile.switcher"
+keys = "ctrl+escape"
+
+[[bind]]
+command = "tile.focus-left"
+keys = "ctrl+k ctrl+left"
+
+[[bind]]
+command = "tile.move-left"
+keys = "ctrl+k left"
+
+[[bind]]
+command = "tile.swap-left"
+keys = "ctrl+k shift+left"
+
+[[bind]]
+command = "tile.stack-left"
+keys = "ctrl+k alt+left"
+
+[[bind]]
+command = "tile.focus-right"
+keys = "ctrl+k ctrl+right"
+
+[[bind]]
+command = "tile.move-right"
+keys = "ctrl+k right"
+
+[[bind]]
+command = "tile.swap-right"
+keys = "ctrl+k shift+right"
+
+[[bind]]
+command = "tile.stack-right"
+keys = "ctrl+k alt+right"
+
+[[bind]]
+command = "tile.focus-up"
+keys = "ctrl+k ctrl+up"
+
+[[bind]]
+command = "tile.move-up"
+keys = "ctrl+k up"
+
+[[bind]]
+command = "tile.swap-up"
+keys = "ctrl+k shift+up"
+
+[[bind]]
+command = "tile.stack-up"
+keys = "ctrl+k alt+up"
+
+[[bind]]
+command = "tile.focus-down"
+keys = "ctrl+k ctrl+down"
+
+[[bind]]
+command = "tile.move-down"
+keys = "ctrl+k down"
+
+[[bind]]
+command = "tile.swap-down"
+keys = "ctrl+k shift+down"
+
+[[bind]]
+command = "tile.stack-down"
+keys = "ctrl+k alt+down"
+
+# Run and Debug (docs/guide/debugging.md).
+[[bind]]
+command = "debug.focus"
+keys = "ctrl+shift+d"
+
+[[bind]]
+command = "debug.continue"
+keys = "f5"
+
+[[bind]]
+command = "debug.stop"
+keys = "shift+f5"
+
+[[bind]]
+command = "debug.toggle-breakpoint"
+keys = "f9"
+
+[[bind]]
+command = "debug.step-over"
+keys = "f10"
+when = "debugging"
+
+[[bind]]
+command = "debug.step-in"
+keys = "f11"
+
+[[bind]]
+command = "debug.step-out"
+keys = "shift+f11"
+
+# The terminal (docs/guide/terminal.md): every other key goes to its program.
+# Source Control (docs/guide/source-control.md).
+[[bind]]
+command = "scm.focus"
+keys = "ctrl+shift+g"
+
+[[bind]]
+command = "term.focus"
+keys = "ctrl+`"
+
+[[bind]]
+command = "term.new"
+keys = "ctrl+~"
+
+[[bind]]
+command = "term.paste"
+keys = "ctrl+shift+v"
+when = "terminal"
+
+[[bind]]
+command = "term.copy"
+keys = "ctrl+shift+c"
+when = "terminal"
+
+[[bind]]
+command = "term.find"
+keys = "ctrl+f"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-up"
+keys = "shift+pageup"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-down"
+keys = "shift+pagedown"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-top"
+keys = "shift+home"
+when = "terminal"
+
+[[bind]]
+command = "term.scroll-bottom"
+keys = "shift+end"
+when = "terminal"
 
 # Find in file. The rows of the card stand after the rows of the text: a later row wins.
 [[bind]]
