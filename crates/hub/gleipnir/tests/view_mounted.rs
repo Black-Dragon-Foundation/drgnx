@@ -327,6 +327,12 @@ fn git_reads_mapped_files_in_the_view() {
     });
 }
 
+/// The lane holds what does not depend on the load of the machine: each file is found, and the kernel asks about each
+/// file once. The time is printed only: the lane shares its machine, and the ratio to the folder's own pass moves with
+/// the load too (4.6 to 17 in the runs on record). The limit, 1 s for the best second pass through the view, is judged
+/// by hand on a free machine before an install:
+/// `unshare --user --map-root-user --mount cargo nextest run --locked --release -p gleipnir --test view_mounted
+/// --run-ignored all --success-output immediate -E 'test(=speed_of_a_search_over_50000_files)'`.
 #[test]
 #[ignore = "timing: needs /dev/fuse: the stage agent-sandbox, in a release build"]
 fn speed_of_a_search_over_50000_files() {
@@ -359,19 +365,33 @@ fn speed_of_a_search_over_50000_files() {
             annall::out_line(&format!(
                 "turn {turn}: folder {direct:?}, view {view:?} (first and second pass)"
             ));
-            let per_file: Vec<String> = fx
+            // for each file and pass of the two passes
+            let per_file: Vec<(String, f64)> = fx
                 .mounted
                 .counts()
                 .iter()
                 .zip(before)
                 .map(|((name, after), (_, before))| {
-                    format!("{name} {:.2}", (after - before) as f64 / 100_000.0)
+                    (name.to_string(), (after - before) as f64 / 100_000.0)
                 })
                 .collect();
-            annall::out_line(&format!(
-                "turn {turn}: requests for each file: {per_file:?}"
-            ));
+            let shown: Vec<String> = per_file
+                .iter()
+                .map(|(name, each)| format!("{name} {each:.2}"))
+                .collect();
+            annall::out_line(&format!("turn {turn}: requests for each file: {shown:?}"));
+            for (name, each) in &per_file {
+                // as measured, with no room for a second request for each file
+                let most = match name.as_str() {
+                    "lookup" | "open" | "read" | "release" => 1.05,
+                    _ => 0.05,
+                };
+                assert!(
+                    *each <= most,
+                    "turn {turn}: {name} {each:.2} for each file, at most {most}"
+                );
+            }
         }
-        assert!(best <= Duration::from_secs(1), "best second pass: {best:?}");
+        annall::out_line(&format!("best second pass: {best:?}"));
     });
 }
