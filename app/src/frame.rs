@@ -1449,8 +1449,9 @@ impl App {
             w.dirty = true;
         }
         self.show_unsaved();
-        // its first picture has its panel
+        // its first picture has its panel and its tasks
         self.sync_agents();
+        self.sync_work();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {

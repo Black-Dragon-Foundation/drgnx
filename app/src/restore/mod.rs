@@ -270,12 +270,13 @@ impl Restore {
         }
     }
 
-    /// What the Work view of the left panel of a window of the project ROOT had; it waits no more.
-    pub(crate) fn work_for(&mut self, root: &Path) -> Option<WorkView> {
-        let of = |w: &(Option<PathBuf>, WorkView)| w.0.as_deref() == Some(root);
-        let found = self.works.values().find(|w| of(w)).map(|w| w.1.clone())?;
-        self.works.retain(|_, w| !of(w));
-        Some(found)
+    /// What the Work view of the left panel of window OS had in the project ROOT; it waits no more.
+    pub(crate) fn work_of(&mut self, os: u64, root: &Path) -> Option<WorkView> {
+        let mine = self
+            .works
+            .get(&os)
+            .is_some_and(|w| w.0.as_deref() == Some(root));
+        mine.then(|| self.works.remove(&os)).flatten().map(|w| w.1)
     }
 
     /// The place that waits for tab TAB, which shows PATH.
@@ -675,7 +676,7 @@ impl App {
         };
         inside.work = match self.restore.works.get(&os) {
             Some((_, waits)) => Kept::Work(waits.clone()),
-            None => self.work_panel_kept(root.as_deref()),
+            None => self.work_panel_kept(os, root.as_deref()),
         };
         let no = WindowNo(w.0);
         let win = self.windows.get(&os)?;

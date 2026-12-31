@@ -369,7 +369,7 @@ impl App {
             v.os = os;
             return;
         }
-        let folder = self.agents_folder().unwrap_or_default();
+        let folder = self.agents_folder(os).unwrap_or_default();
         let core = self.rules.core(&mut self.engine);
         page::install(self.docs.documents(), name, tab, core);
         let view = View {
@@ -468,7 +468,7 @@ impl App {
 
     /// `agent.rules`: the page of the rules of this window's project.
     pub(crate) fn open_rules(&mut self, os: u64) -> villa::Result<()> {
-        if self.agents_folder().is_none() {
+        if self.agents_folder(os).is_none() {
             return Err(villa::Error::invalid(
                 "No project is open: there is no list.",
             ));
