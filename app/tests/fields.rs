@@ -156,7 +156,8 @@ run!(
             let boxes = app.window_boxes(1);
             let field = boxes.iter().find(|x| x.kind == "input").expect("the field");
             let r = field.rect;
-            let left = (r.x.0 + 2.0, r.y.0 + r.h.0 / 2.0);
+            // before the middle of the first letter, which is narrow (`l`)
+            let left = (r.x.0 + 0.5, r.y.0 + r.h.0 / 2.0);
             let start = if k.profile == "vscode" { 1_000 } else { 10_000 };
             for i in 0..2 {
                 press_at_time(&mut app, b, left, start + i * 10);

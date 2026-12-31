@@ -16,6 +16,19 @@ fn press(keysym: u32, mods: u32) -> KeyEv {
 }
 
 #[test]
+fn the_space_keeps_shift_with_ctrl() {
+    let space = |mods| {
+        let key = KeyEvent::from_skel(&press(0x20, mods)).expect("a key");
+        lykill::shown_chord(&[key])
+    };
+    assert_eq!(
+        space(NHSHELL_MOD_CTRL | NHSHELL_MOD_SHIFT),
+        "Ctrl Shift Space"
+    );
+    assert_eq!(space(NHSHELL_MOD_CTRL), "Ctrl Space");
+}
+
+#[test]
 fn a_character_is_itself_with_the_case_it_produced() {
     assert_eq!(
         KeyEvent::from_skel(&press(0x61, 0)),

@@ -24,7 +24,7 @@ for a server that starts.
 ## The signature of a call
 
 After `(` and `,` the line above the cursor shows the signature that the language server says, with the parameter
-that you are at. `ctrl+shift+space` asks for it. `escape`, a move to another line or a `)` closes it. While the list
+that you are at. `ctrl+shift+space` (`C-S-SPC` in Emacs keys) asks for it. `escape`, a move to another line or a `)` closes it. While the list
 of completions is open, the signature is a row of the list.
 
 ## Snippets
@@ -42,8 +42,8 @@ in the file until you take it.
 
 | Key | What it does |
 |---|---|
-| `alt+l` | takes the text |
-| `alt+shift+l` | takes its next word |
+| `alt+l` (`M-i` in Emacs keys) | takes the text |
+| `alt+shift+l` (`M-S-i`) | takes its next word |
 | `tab` | takes it after text in the line; on a line of blanks it removes it and indents |
 | `escape` | removes it |
 

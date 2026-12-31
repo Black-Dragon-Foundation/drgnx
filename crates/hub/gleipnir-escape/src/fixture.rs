@@ -1149,7 +1149,8 @@ mod tests {
             assert_eq!(
                 f.proxy_events(b),
                 [
-                    "Private 192.168.1.20:8081 192.168.1.20:8081 Lan".to_string(),
+                    "Failed LookupFailed other.test".to_string(),
+                    "Private 192.168.1.20:8081 192.168.1.20:8081 Lan".into(),
                     "Reached 192.168.1.20".into(),
                     "Reached web.test".into(),
                     format!("Refused Loopback {HOST_LAN}:80"),

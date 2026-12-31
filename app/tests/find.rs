@@ -8,6 +8,7 @@ use crate::common;
 use crate::cursor::{in_file, keys};
 use crate::explorer::pool;
 use crate::key_profile::choose;
+use crate::pane::until_app;
 use crate::typing::run;
 
 fn says(app: &mut App, b: &saman::Blocking, words: &str) -> bool {
@@ -63,6 +64,8 @@ run!(
     |b, rt, app, file| {
         keys(&mut app, b, &["ctrl+f", "alt+r"]);
         common::type_keys(&mut app, b, 1, r"a(\d)");
+        // a pattern is looked for on a thread of its own
+        until_app(b, &rt, &mut app, |app| app.window_text(1).contains("of 2"));
         keys(&mut app, b, &["ctrl+h"]);
         common::turn(&mut app, b, 1);
         common::type_keys(&mut app, b, 1, "<$1>");

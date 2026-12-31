@@ -20,9 +20,17 @@ fn code_file(
     text: &str,
 ) -> (crate::explorer::Wire, App, std::path::PathBuf) {
     let (stub, mut app, file) = started(b, rt, dir, ("main.rs", text.as_bytes(), false));
+    answered_by_the_test(&stub);
     read_done(b, rt, &mut app, &file);
     common::jumping_wheel(&app, b);
     (stub, app, file)
+}
+
+/// The stub answers every method by itself, with no server's shape: these wait for the test's answer.
+fn answered_by_the_test(stub: &crate::explorer::Wire) {
+    for method in ["lsp/completion", "lsp/signature", "complete/text"] {
+        stub.hold(method);
+    }
 }
 
 /// Runs TEST on an editor whose file has the two lines of TEXT, with the cursor in an empty third line.
@@ -149,6 +157,7 @@ fn on_a_rust_file(
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let (mut stub, mut app, file) = started(b, &rt, dir.path(), ("main.rs", b"\n", false));
+        answered_by_the_test(&stub);
         read_done(b, &rt, &mut app, &file);
         let view = views(&mut app)[0];
         let at = (view.x.0 + 200.0, view.y.0 + 300.0);
@@ -285,7 +294,8 @@ fn two_letters_open_the_list_and_tab_takes_the_marked_row() {
         typed(app, b, "n");
         assert!(words(app).is_empty());
         typed(app, b, "e");
-        assert_eq!(app.completion_rows(1)[0], ("next_wait".to_owned(), true));
+        // the same case and the same line: by the alphabet
+        assert_eq!(app.completion_rows(1)[0], ("newest".to_owned(), true));
         typed(app, b, "we");
         assert_eq!(words(app), ["newest"]);
         press(app, b, Named::Tab);
