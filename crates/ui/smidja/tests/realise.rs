@@ -63,7 +63,7 @@ fn edges_override_requested_sizes_for_chrome_and_hit() {
     assert_eq!(
         asked,
         Rect {
-            x: 50,
+            x: 6,
             y: 38,
             w: 272,
             h: 1018
@@ -72,9 +72,9 @@ fn edges_override_requested_sizes_for_chrome_and_hit() {
     assert_eq!(
         wb.rect(w, WindowEdge::Group(g)).unwrap(),
         Rect {
-            x: 328,
+            x: 284,
             y: 38,
-            w: 1188,
+            w: 1238,
             h: 1018
         }
     );

@@ -559,6 +559,7 @@ bod::command! {
     doc: "Open the list of the hub's cards that wait for your answer.",
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::Palette,
+    group: bod::Group::at(bod::Menu::View, 1, 2).short("Cards"),
     handler: |_cx, _args| Ok(json!({ "cards": "open" })),
 }
 

@@ -845,6 +845,8 @@ fn served(b: &saman::Blocking) -> (Settings, tempfile::TempDir, tempfile::TempDi
     let db_dir = tempfile::tempdir().unwrap();
     let (store, db) = vitni::runtime_db::open(b, db_dir.path()).unwrap();
     let s = Settings::new();
+    let work = norn::store::CoordDb::spawn(b, db_dir.path().join(norn::schema::FILE));
+    s.bind_projects(norn::project::Door::new(work));
     s.open(dir.path().to_path_buf(), db);
     (s, dir, db_dir, store)
 }

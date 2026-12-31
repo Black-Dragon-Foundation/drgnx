@@ -49,7 +49,7 @@ pub fn declarations() -> Vec<Decl> {
             "Explorer",
             "explorer.focus",
             "explorer",
-            kept::EXPLORER,
+            Keeps::State(kept::EXPLORER),
         ),
         Decl::Place {
             place: crate::scm::DOC.into(),
@@ -86,7 +86,7 @@ pub fn declarations() -> Vec<Decl> {
             "Work",
             "work.focus",
             crate::work::PLACE,
-            kept::WORK,
+            Keeps::Nothing("It reads the tasks of the project again."),
         ),
         Decl::PageKind {
             kind: crate::cards::PAGE.into(),
@@ -223,7 +223,7 @@ fn place(
     title: &'static str,
     command: &'static str,
     view: &str,
-    keeps: smidja::KeptKind,
+    keeps: Keeps,
 ) -> Decl {
     Decl::Place {
         place: place.into(),
@@ -234,7 +234,7 @@ fn place(
         sections: Vec::new(),
         home: None,
         foot: false,
-        keeps: Keeps::State(keeps),
+        keeps,
     }
 }
 
@@ -1190,6 +1190,10 @@ impl App {
         .map_err(|r| villa::Error::refused(r.to_string()))?;
         if let Some(view) = list {
             self.docs.documents().want_list(os, &view);
+        } else {
+            // the keys go back: the list lets them go and the text of the tab has them
+            let tab = self.current_tab(os);
+            self.keys_to(os, tab);
         }
         // the configurations follow the language of the open file
         if place == crate::debug::DOC {

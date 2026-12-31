@@ -325,7 +325,10 @@ fn a_read_of_a_memory_that_is_not_there_says_so() {
         let e = call(&ctx, "memory_read", json!({"name": "nowhere"}))
             .await
             .unwrap_err();
-        assert!(e.contains("no memory named `nowhere` in scope org"), "{e}");
+        assert!(
+            e.contains("no memory named `nowhere` in scope of your project or org"),
+            "{e}"
+        );
         let e = call(&ctx, "memory_read", json!({"id": "m404"}))
             .await
             .unwrap_err();

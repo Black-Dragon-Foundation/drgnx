@@ -330,7 +330,7 @@ pub fn parse(group: &str, args: impl IntoIterator<Item = OsString>) -> villa::Re
             Long(name @ ("tool" | "note")) if group == "records" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
-            Long(name @ ("task" | "waits-for" | "repo")) if group == "queue" => {
+            Long(name @ ("task" | "waits-for" | "repo" | "cursor")) if group == "queue" => {
                 opts.push((name.to_owned(), p.value().map_err(e)?.string().map_err(e)?))
             }
             Long("recall") if group == "memory" => opts.push((

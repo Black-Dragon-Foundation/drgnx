@@ -13,7 +13,7 @@ use crate::agents::{Bench, WIDE, agent};
 use crate::common;
 use crate::cursor::{at, in_file, keys};
 use crate::explorer::{Wire, app_at, pool, until};
-use crate::pane::{notices, until_app};
+use crate::pane::until_app;
 use crate::typing::{on_disk, run};
 
 const EMACS: &str = "emacs";
@@ -147,14 +147,17 @@ run!(
     "one\ntwo\n",
     |b, rt, app, file| {
         choose(&mut app, b, EMACS);
-        choose(&mut app, b, "vim");
-        let said = notices(&app);
-        let found = said.iter().find(|n| n.0 == "The keys did not change");
-        let text = found.map(|n| n.1.clone()).unwrap_or_default();
-        assert_eq!(
-            text,
-            "There is no key profile `vim`. The profiles are: emacs, vscode."
+        let refused = app
+            .settings()
+            .set_override(b, "keys.profile", json!("vim"), None, "test")
+            .err()
+            .map(|e| e.to_string())
+            .unwrap_or_default();
+        assert!(
+            refused.contains("`keys.profile` is one of vscode, emacs."),
+            "{refused}"
         );
+        app.poll_settings().unwrap();
         keys(&mut app, b, &["C-n"]);
         at(&mut app, 2, 1);
     }

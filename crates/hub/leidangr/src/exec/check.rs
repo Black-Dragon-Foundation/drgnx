@@ -1332,7 +1332,6 @@ mod keep_tests {
                 visibility: sync::Visibility::Private,
                 shared_overlay: false,
                 tree_bytes: 0,
-                optimized: false,
                 fetched: vec![],
             };
             let key = "b".repeat(64);

@@ -1542,7 +1542,8 @@ fn a_removal_over_the_quota_waits_on_io_pressure() {
                 &mut Means {
                     rates: &Rates::default(),
                     b,
-                    df: &mut || Ok(low()),
+                    // over the clean limit: below it no removal waits
+                    df: &mut || Ok(between()),
                     look: &mut look,
                     policy: &pol(),
                     log: &mut |_| {},

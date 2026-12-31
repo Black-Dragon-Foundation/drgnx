@@ -2947,7 +2947,6 @@ impl Queue {
             s.spec.trust = f.trust(&s.place.keys);
             // the tree's size class keys the job's history (design §5.3 item 5)
             s.spec.derived.tree_bucket = Some(forseti::tree_bucket(f.tree_bytes));
-            s.spec.derived.optimized = f.optimized;
         }
         // each artifact the job uses has its row from now on; placement makes it present where the job goes (artifact
         // placement spec §5.3), so nothing is built at entry

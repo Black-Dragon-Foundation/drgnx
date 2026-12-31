@@ -1344,13 +1344,11 @@ fn command_words(p: &JobPack, name: &str) -> Vec<String> {
         .collect()
 }
 
-/// `(kind, name, required features)` of every `[[test]]`, `[[bin]]` and `[[example]]` with `required-features` in the
-/// manifests under DIR.
-fn required_features(
-    b: &saman::Blocking,
-    dir: &std::path::Path,
-    out: &mut Vec<(String, String, Vec<String>)>,
-) {
+/// A target with `required-features`: its kind, its name, those features and its package.
+type Required = (String, String, Vec<String>, String);
+
+/// The [`Required`] of every `[[test]]`, `[[bin]]` and `[[example]]` in the manifests under DIR.
+fn required_features(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<Required>) {
     let Ok(rd) = eitri::fs::read_dir(b, dir) else {
         return;
     };
@@ -1377,7 +1375,12 @@ fn required_features(
                         continue;
                     };
                     let feats = req.iter().filter_map(|f| f.as_str()).map(String::from);
-                    out.push((kind.into(), name.into(), feats.collect()));
+                    let package = doc
+                        .get("package")
+                        .and_then(|p| p.get("name"))
+                        .and_then(|n| n.as_str())
+                        .unwrap_or_default();
+                    out.push((kind.into(), name.into(), feats.collect(), package.into()));
                 }
             }
         }
@@ -1399,7 +1402,7 @@ fn every_cargo_command_that_names_a_target_enables_its_required_features() {
     })
     .unwrap();
     assert!(
-        required.iter().any(|(k, n, _)| k == "test" && n == "host"),
+        required.iter().any(|(k, n, ..)| k == "test" && n == "host"),
         "the manifests are read: {required:?}"
     );
     let mut named = 0;
@@ -1438,8 +1441,16 @@ fn every_cargo_command_that_names_a_target_enables_its_required_features() {
                 let Some(target) = cmd.get(i + 1) else {
                     continue;
                 };
-                for (k, n, feats) in &required {
-                    if k != kind || n != *target {
+                // a target of the same name in a package that the command does not take is another target
+                let packages: Vec<&str> = cmd
+                    .iter()
+                    .zip(cmd.iter().skip(1))
+                    .filter(|(f, _)| **f == "-p" || **f == "--package")
+                    .map(|(_, p)| p.as_str())
+                    .collect();
+                for (k, n, feats, package) in &required {
+                    let other = !packages.is_empty() && !packages.contains(&package.as_str());
+                    if k != kind || n != *target || other {
                         continue;
                     }
                     named += 1;
@@ -1736,7 +1747,8 @@ fn strs(c: &forseti::Canon, key: &str) -> Vec<String> {
 }
 
 /// [D] pure (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
-/// `sandbox` feature): only the `hub-grammars` artifact and the `fsmatrix` stage (with `fs-matrix`) of the pack ask for it.
+/// `sandbox` feature): only the `hub-grammars` artifact, the `fsmatrix` stage (with `fs-matrix`) and the `agent-sandbox`
+/// stage (real sandboxes and mounts; no pipeline and no gate starts it) of the pack ask for it.
 /// The `install-gate` stage asks only for the runner's own `installed-bundle` (the runner faults of 2026-12-20), and the
 /// `debug` stage, which no pipeline and no gate starts, for `ptrace`.
 #[test]
@@ -1747,6 +1759,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
         let want: &[&str] = match e.name.as_str() {
             "hub-grammars" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
+            "agent-sandbox" => &["sandbox", "fuse"],
             "debug" => &["ptrace"],
             "install-gate" => &["installed-bundle"],
             "fleet" | "fleet-fixtures" | "fleet-update" => &["nested-containers"],
@@ -1826,7 +1839,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 35);
+    assert_eq!(p.stages.len(), 36);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");

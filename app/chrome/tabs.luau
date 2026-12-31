@@ -66,7 +66,7 @@ ui.present("Group", function(ui, g)
         end)
         -- the book of a Markdown file: its text as a page, and back
         for _, t in ipairs(tabs) do
-          local name = t.title:lower():gsub(" %(page%)$", "")
+          local name = ui.field(t, "title"):lower():gsub(" %(page%)$", "")
           if ui.field(t, "id") == active and (name:match("%.md$") or name:match("%.markdown$")) then
             ui.column({ pad = { top = 8 } }, function(ui)
               ui.icon_button("book-open", "Show as page or as text", "view.as-page", t,

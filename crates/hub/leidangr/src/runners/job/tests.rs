@@ -367,7 +367,6 @@ fn the_frozen_inputs_of_an_ended_job_go_with_its_end() {
             visibility: Default::default(),
             shared_overlay: false,
             tree_bytes: 0,
-            optimized: false,
             pack_overlay: vec![],
             fetched: vec![],
         };

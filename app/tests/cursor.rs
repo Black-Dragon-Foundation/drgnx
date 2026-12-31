@@ -379,7 +379,8 @@ run!(
             said(&app),
             [(
                 "Copy did not run".to_owned(),
-                "The selection is 11 MiB. A copy takes at most 8 MiB.".to_owned()
+                "The selection is 11 MiB. A copy takes at most 8 MiB (editor.copy-limit)."
+                    .to_owned()
             )]
         );
         // a selection under the limit goes to the clipboard
