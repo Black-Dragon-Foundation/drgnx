@@ -813,9 +813,15 @@ async fn imports(
         return Ok(refused(why));
     }
     let allowed = allowed_files(f, svc, seat).await?;
-    let done = svc
+    // the language servers answer before anything is written: one that does not answer changes nothing
+    let by_server = match imports.prune {
+        true => super::proof::prune(f, svc, seat, &allowed.files).await?,
+        false => super::proof::Pruned::default(),
+    };
+    let mut done = svc
         .overlay_imports(seat, imports, f.parser_set(), allowed.files.clone())
         .await?;
+    by_server.write(f, svc, seat, &mut done).await?;
     Ok(allowed.answer(done.text()))
 }
 
@@ -834,6 +840,11 @@ async fn signature(
     let allowed = allowed_files(f, svc, seat).await?;
     let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
+    // the resolver writes Rust alone; another language has its server's places and its grammar's lists
+    if !signature.def.path.ends_with(".rs") {
+        let done = super::proof::signature(f, svc, seat, &signature, &files, &seen).await?;
+        return Ok(allowed.answer_of_server(done.text(), &signature.def.path));
+    }
     let at = (&signature.def, signature.name.as_deref());
     let proven = super::proof::sites(f, svc, seat, at, &files, &seen).await?;
     let (proven, by) = proven.map_or((None, None), |(sites, by)| (Some(sites), Some(by)));
@@ -860,6 +871,10 @@ async fn move_item(
     let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
     let at = (&moving.def, moving.name.as_deref());
+    if !moving.def.path.ends_with(".rs") {
+        let said = super::proof::move_composed(f, svc, seat, &moving, &files, &seen).await?;
+        return Ok(allowed.answer_of_server(said, &moving.def.path));
+    }
     let proven = super::proof::sites(f, svc, seat, at, &files, &seen).await?;
     let (proven, by) = proven.map_or((None, None), |(sites, by)| (Some(sites), Some(by)));
     let done = svc

@@ -24,8 +24,12 @@ struct Fake {
 }
 
 impl Prover for Fake {
-    fn here<'a>(&'a self, _root: &'a Path, _path: &'a Path) -> Boxed<'a, Result<String, String>> {
-        let server = self.server.map(str::to_owned).map_err(str::to_owned);
+    fn here<'a>(&'a self, _root: &'a Path, path: &'a Path) -> Boxed<'a, Result<String, String>> {
+        // a document has no server
+        let server = match path.extension().is_some_and(|e| e == "md") {
+            true => Err(String::new()),
+            false => self.server.map(str::to_owned).map_err(str::to_owned),
+        };
         Box::pin(async move { server })
     }
     fn said<'a>(&'a self, ask: ServerAsk) -> Boxed<'a, villa::Result<ServerSaid>> {
@@ -448,6 +452,203 @@ fn a_check_says_which_server_does_not_run_and_what_turns_it_on() {
         }
     });
 }
+
+/// A project whose `b.py` has a changed line, and what [`prune`] makes of it with ANSWER.
+async fn pruned(
+    dir: &Path,
+    answer: impl Fn(&ServerAsk) -> villa::Result<ServerSaid> + Send + Sync + 'static,
+) -> (
+    Service,
+    Seat,
+    villa::Result<super::super::imports::Imported>,
+) {
+    let (svc, seat) = project(dir, &[("b.py", "import os\nx = 1\n")]).await;
+    let change = hefill::apply::Change {
+        at: hefill::apply::Target::Range {
+            path: "b.py".to_owned(),
+            start: 2,
+            end: 2,
+        },
+        new: "x = 2\n".to_owned(),
+    };
+    svc.overlay_edit(&seat, vec![change]).await.unwrap();
+    let f = fake(Ok("pyright"), answer).await;
+    let mut done = super::super::imports::Imported::default();
+    let made = match prune(&f, &svc, &seat, &["b.py".to_owned()]).await {
+        Ok(p) => p.write(&f, &svc, &seat, &mut done).await.map(|()| done),
+        Err(e) => Err(e),
+    };
+    (svc, seat, made)
+}
+
+/// The server that takes the unused import of line 1 out, of the file REL.
+fn takes_out(
+    rel: &'static str,
+) -> impl Fn(&ServerAsk) -> villa::Result<ServerSaid> + Send + Sync + 'static {
+    move |ask: &ServerAsk| {
+        let places = match &ask.what {
+            ServerWhat::Source(kind) if kind == "source.removeUnusedImports" => vec![ServerPlace {
+                path: ask.root.join(rel),
+                line: 0,
+                column: 0,
+                end_line: 1,
+                end_column: 0,
+                text: String::new(),
+            }],
+            _ => Vec::new(),
+        };
+        Ok(ServerSaid {
+            places,
+            ..ServerSaid::default()
+        })
+    }
+}
+
+#[test]
+fn prune_writes_what_the_server_takes_out() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat, done) = pruned(d.path(), takes_out("b.py")).await;
+        assert!(done.unwrap().text().contains("pyright"));
+        assert_eq!(text_of(&svc, &seat, "b.py").await.unwrap(), "x = 2\n");
+    });
+}
+
+#[test]
+fn an_import_change_of_another_file_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat, done) = pruned(d.path(), takes_out("c.py")).await;
+        let err = done.unwrap_err();
+        assert!(err.message().contains("another file"), "{err}");
+        let text = text_of(&svc, &seat, "b.py").await.unwrap();
+        assert_eq!(text, "import os\nx = 2\n");
+    });
+}
+
+#[test]
+fn a_server_with_no_import_change_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (_svc, _seat, done) = pruned(d.path(), |_| Ok(ServerSaid::default())).await;
+        let text = done.unwrap().text();
+        assert!(text.contains("offers no change"), "{text}");
+    });
+}
+
+/// The references of `area`: the definition, the import and the call.
+fn references(ask: &ServerAsk) -> villa::Result<ServerSaid> {
+    Ok(match ask.what {
+        ServerWhat::References => ServerSaid {
+            places: vec![
+                place(&ask.root, "a.py", 0, 4, ""),
+                place(&ask.root, "b.py", 0, 14, ""),
+                place(&ask.root, "b.py", 1, 4, ""),
+            ],
+            ..ServerSaid::default()
+        },
+        _ => elsewhere(ask),
+    })
+}
+
+fn added() -> super::super::signature::Signature {
+    let def = format!("a.py:1@{}", line_hash("def area(r):\n"));
+    let edits = serde_json::json!([{"add": {"at": 1, "decl": "u=None", "value": "2"}}]);
+    super::super::signature::from_args(&serde_json::json!({"def": def, "edits": edits})).unwrap()
+}
+
+#[test]
+fn a_signature_changes_the_calls_that_the_server_lists() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("b.py", USE)]).await;
+        let f = fake(Ok("pyright"), references).await;
+        let done = signature(&f, &svc, &seat, &added(), &all(), &[])
+            .await
+            .unwrap();
+        assert_eq!(done.calls, 1);
+        let a = text_of(&svc, &seat, "a.py").await.unwrap();
+        assert_eq!(a, "def area(r, u=None):\n    return r\n");
+        let b = text_of(&svc, &seat, "b.py").await.unwrap();
+        assert_eq!(b, "from a import area\nx = area(1, 2)\ny = other.area\n");
+    });
+}
+
+/// The refusal of a signature change of `area`, whose definition is at the line and column DEF of `a.py` with the text
+/// TEXT, with the call at CALL and the new parameter DECL.
+fn signature_refused(
+    text: &'static str,
+    (def, call): ((u32, u32), (u32, u32)),
+    decl: &str,
+) -> String {
+    let d = tempfile::tempdir().unwrap();
+    let head = text.split_inclusive('\n').nth(def.0 as usize).unwrap();
+    let at = format!("a.py:{}@{}", def.0 + 1, line_hash(head));
+    let edits = serde_json::json!([{"add": {"at": 1, "decl": decl, "value": "2"}}]);
+    let args = serde_json::json!({"def": at, "edits": edits});
+    let change = super::super::signature::from_args(&args).unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", text)]).await;
+        let f = fake(Ok("pyright"), move |ask| {
+            let places = [def, call].map(|(l, c)| place(&ask.root, "a.py", l, c, ""));
+            Ok(match ask.what {
+                ServerWhat::References => ServerSaid {
+                    places: places.to_vec(),
+                    ..ServerSaid::default()
+                },
+                _ => ServerSaid::default(),
+            })
+        })
+        .await;
+        let files = ["a.py".to_owned()];
+        let err = signature(&f, &svc, &seat, &change, &files, &[])
+            .await
+            .unwrap_err();
+        assert_eq!(text_of(&svc, &seat, "a.py").await, None, "{err}");
+        err.message().to_owned()
+    })
+}
+
+#[test]
+fn a_method_called_with_fewer_arguments_keeps_its_signature() {
+    let text = "class S:\n    def area(self, r):\n        return r\n\n\ns = S()\ns.area(1)\n";
+    let err = signature_refused(text, ((1, 8), (6, 2)), "u=None");
+    assert!(err.contains("the value that it is called on"), "{err}");
+}
+
+#[test]
+fn a_list_with_a_comment_or_with_no_comma_keeps_its_signature() {
+    let text = "def area(r):\n    return r\n\n\narea(1,  # one\n)\n";
+    let err = signature_refused(text, ((0, 4), (4, 0)), "u=None");
+    assert!(err.contains("has a comment"), "{err}");
+    let text = "def area(r):\n    return r\n\n\narea(1 2)\n";
+    let err = signature_refused(text, ((0, 4), (4, 0)), "u=None");
+    assert!(err.contains("commas"), "{err}");
+}
+
+#[test]
+fn a_signature_that_would_not_parse_is_not_written() {
+    let text = "def area(r):\n    return r\n\n\narea(1)\n";
+    let err = signature_refused(text, ((0, 4), (4, 0)), "u=(");
+    assert!(err.contains("does not parse"), "{err}");
+}
+
+#[test]
+fn a_signature_with_no_server_says_how_to_get_one() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF)]).await;
+        let why = "the language server pyright does not run: `drgnx servers allow`";
+        let f = fake(Err(why), |_| panic!("no server is asked")).await;
+        let err = signature(&f, &svc, &seat, &added(), &all(), &[])
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("drgnx servers allow"), "{err}");
+        assert!(!err.message().contains("only a Rust"), "{err}");
+    });
+}
+
+mod moved;
 
 #[test]
 fn a_problem_of_a_server_is_listed_on_a_changed_line_and_stops_no_commit() {

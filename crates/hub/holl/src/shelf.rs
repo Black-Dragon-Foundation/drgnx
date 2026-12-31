@@ -52,6 +52,10 @@ struct Held {
     got: BTreeMap<String, u64>,
     /// By id: the hash of the newer version that was read, and whether it reaches more.
     asks: BTreeMap<String, (String, bool)>,
+    /// By id: what the last build of a parser of its own said of this computer.
+    note: BTreeMap<String, &'static str>,
+    /// The builds that are marked as at work and not started yet, by id and operation.
+    pending: Vec<(String, u64)>,
 }
 
 /// The folders that the owner reads and writes.
@@ -93,6 +97,8 @@ pub struct Shelf {
     told: Told,
     /// Set by the first call that installs.
     index: OnceLock<Arc<dyn muninn::index::Index>>,
+    /// What builds a parser of an extension that is not ours, when it is not the sandbox's (a test's).
+    compile: OnceLock<foreign::Compile>,
 }
 
 impl Shelf {
@@ -108,6 +114,7 @@ impl Shelf {
             record: saman::Serial::new(),
             told,
             index: OnceLock::new(),
+            compile: OnceLock::new(),
         })
     }
 
@@ -263,6 +270,11 @@ impl Shelf {
             .filter(|r| self.not_here(b, r))
             .map(|r| r.id.as_str())
             .collect();
+        let foreign: BTreeMap<&str, foreign::Foreign> = record
+            .extensions
+            .iter()
+            .filter_map(|e| Some((e.id.as_str(), self.foreign_of(b, e, listed)?)))
+            .collect();
         let mut gives: BTreeMap<&str, Vec<String>> = record
             .extensions
             .iter()
@@ -280,7 +292,17 @@ impl Shelf {
                     .filter(|r| installed.is_some_and(|e| e.version == r.version))
                     .and_then(|r| r.withdrawn.clone());
                 let working = held.working.get(id);
-                let failed = held.failed.get(id);
+                let own = foreign.get(id);
+                let note = own
+                    .filter(|_| working.is_none())
+                    .and_then(|f| held.note.get(id).copied().or_else(|| f.words()));
+                // one that is not built and says nothing of this computer can be tried again
+                let unbuilt = own.is_some_and(|f| !f.built()) && note.is_none();
+                let failed = held
+                    .failed
+                    .get(id)
+                    .cloned()
+                    .or_else(|| unbuilt.then(|| foreign::NOT_BUILT.to_owned()));
                 let state = if working.is_some() {
                     ShelfState::Working
                 } else if withdrawn.is_some() {
@@ -317,8 +339,9 @@ impl Shelf {
                     }),
                     size: row.map_or(0, |r| r.size),
                     needs_compiler: not_here.contains(id),
-                    parser_missing: unparsed.contains(id),
-                    reason: withdrawn.or_else(|| failed.cloned()),
+                    parser_missing: own.is_none() && unparsed.contains(id),
+                    note: note.map(str::to_owned),
+                    reason: withdrawn.or(failed),
                     address: installed
                         .filter(|_| row.is_none())
                         .map(|e| e.address.clone()),
@@ -440,11 +463,27 @@ impl Shelf {
                     )));
                 }
             }
+            // one that is not ours builds its own parsers again: "Try again"
+            let rows = this
+                .current(b, &record)
+                .map_or_else(Vec::new, |(list, _)| list.rows);
+            let (own, ids): (Vec<String>, Vec<String>) = ids.into_iter().partition(|id| {
+                record
+                    .get(id)
+                    .is_some_and(|e| this.foreign_of(b, e, &rows).is_some())
+            });
+            for id in &own {
+                this.start_foreign(id);
+            }
+            if ids.is_empty() && !own.is_empty() {
+                return Ok(Vec::new());
+            }
             this.start(b, &ids, from.as_deref())
         })
         .await
         .map_err(internal)??;
         self.work(started, folder);
+        self.build_pending();
         let this = self.clone();
         crate::clock::blocking(move |b| this.shelf(b))
             .await
@@ -459,6 +498,7 @@ impl Shelf {
             .await
             .map_err(internal)??;
         self.work(started, folder);
+        self.build_pending();
         let this = self.clone();
         crate::clock::blocking(move |b| this.shelf(b))
             .await
@@ -683,6 +723,7 @@ impl Shelf {
                 at.stop.stop();
             }
             held.failed.remove(id);
+            held.note.remove(id);
         }
         {
             let _turn = self.record.enter(b);
@@ -751,6 +792,7 @@ impl Shelf {
 }
 
 mod cards;
+mod foreign;
 
 #[cfg(test)]
 mod tests;

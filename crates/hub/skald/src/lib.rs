@@ -20,6 +20,7 @@ pub mod card;
 pub mod check;
 pub mod dir;
 pub mod fetch;
+pub mod foreign;
 pub mod highlights;
 pub mod installed;
 pub mod job;

@@ -16,6 +16,11 @@ Run **Extensions** from the command palette. It opens a page in a tab.
 - Under **Available**, the part **Not checked by drgnx** names extensions of other people that the signed list
   announces, each with its address. drgnx did not check them. Nothing is fetched before you press **Add…**; then you
   see the card, as with **Add by address**, and nothing is installed before your yes.
+- An extension that is not drgnx's builds its parser on your computer, after your yes. That needs a C compiler
+  and the closed process (the sandbox) of this computer. The parser stays in a folder of its own, and the editor
+  never opens it: it runs in a closed process. Its row says "Colours and definitions come from a closed process.",
+  or what is missing. When the download or the build fails, the row says why and has **Try again**. An update
+  builds the new version first, and the old parser serves until the new one is there.
 - **Turn off in this project** writes the setting `packs.off` for this project. A window with no project has the same
   lists and pages, without this button.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.

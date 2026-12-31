@@ -33,6 +33,9 @@ pub enum ServerWhat {
     Hover,
     /// The problems of the whole file; the place says nothing.
     Problems,
+    /// The edits of the server's action of this kind over the whole file (`source.organizeImports`): none where it offers
+    /// no such change. The place says nothing.
+    Source(String),
 }
 
 /// A place that a server names, with the text that goes with it: the new text of an edit, the message of a problem.

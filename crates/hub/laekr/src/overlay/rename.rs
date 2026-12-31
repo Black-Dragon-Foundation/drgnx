@@ -298,6 +298,7 @@ fn why_of(why: &AmbiguousWhy) -> &'static str {
         }
         AmbiguousWhy::ServerLimit => "not asked: too many places",
         AmbiguousWhy::NoServer => "no language server runs here",
+        AmbiguousWhy::Named => "names the old module: `include` rewrites it, `skip` leaves it",
     }
 }
 

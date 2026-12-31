@@ -484,7 +484,7 @@ fn line_of<'a>(last: &mut Option<(usize, usize)>, bytes: &'a [u8], at: usize) ->
 
 /// The text of LINE (lossy where it is not UTF-8) around its byte AT, the byte of that text where AT stands, and whether
 /// the text is not the whole line: at most [`LINE_WINDOW`] bytes, cut between characters, a quarter of them before AT.
-fn window(line: &[u8], at: usize) -> (String, u32, bool) {
+pub fn window(line: &[u8], at: usize) -> (String, u32, bool) {
     if line.len() <= LINE_WINDOW {
         return (String::from_utf8_lossy(line).into_owned(), at as u32, false);
     }

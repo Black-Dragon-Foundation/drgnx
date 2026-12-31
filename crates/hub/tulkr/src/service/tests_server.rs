@@ -275,6 +275,19 @@ fn question(path: &str, what: What) -> Ask {
     }
 }
 
+/// Whether the answer about PATH says that the server has not yet said anything of the text of now.
+async fn pending(service: &Service<Fake>, path: &str) -> bool {
+    let answer = service.ask(question(path, What::Diagnostics)).await;
+    answer.expect("an answer")["pending"] == json!(true)
+}
+
+/// What an agent gets when it asks about the problems of PATH.
+async fn to_agent(service: &Service<Fake>, path: &str) -> villa::Result<Value> {
+    let mut asked = question(path, What::Diagnostics);
+    asked.caller = Caller::Agent;
+    service.ask(asked).await
+}
+
 /// The messages of the problems that a person is shown of PATH.
 async fn shown(service: &Service<Fake>, path: &str) -> Vec<String> {
     let answer = service
@@ -366,6 +379,58 @@ fn what_a_server_answers_and_what_it_sends_show_together_and_once() {
         })
         .await;
         assert_eq!(shown(&service, FILE).await, ["bad"]);
+    })
+}
+
+#[test]
+fn a_new_text_is_not_known_until_the_server_reports_on_it() {
+    saman::block_on_paused(async move {
+        let (service, script) = service(Script::default());
+        assert!(pending(&service, FILE).await, "nothing was said yet");
+        script.publishes(FILE, json!(1), &[problem("old", "lint")]);
+        until("the report is kept", || {
+            !service.problems(Path::new(ROOT)).is_empty()
+        })
+        .await;
+        assert!(!pending(&service, FILE).await);
+        saman::lock(&service.host().texts).insert(FILE.into(), "two\n".to_owned());
+        assert!(
+            pending(&service, FILE).await,
+            "the report was of the text before"
+        );
+        // the first report of the new text has nothing in it: the windows hear of it, so they drop their marks
+        let before = heard_of(&service);
+        script.publishes(FILE, json!(2), &[]);
+        until("the windows hear of the report", || {
+            heard_of(&service) > before
+        })
+        .await;
+        assert!(!pending(&service, FILE).await);
+    })
+}
+
+#[test]
+fn a_report_with_no_version_of_a_changed_text_is_not_given_to_an_agent() {
+    saman::block_on_paused(async move {
+        let (service, script) = service(Script::default());
+        shown(&service, FILE).await;
+        saman::lock(&service.host().texts).insert(FILE.into(), "two\n".to_owned());
+        shown(&service, FILE).await;
+        // it can be of either text
+        script.publishes(FILE, Value::Null, &[problem("which", "lint")]);
+        until("the report is kept", || {
+            !service.problems(Path::new(ROOT)).is_empty()
+        })
+        .await;
+        assert_eq!(shown(&service, FILE).await, ["which"]);
+        assert!(to_agent(&service, FILE).await.is_err());
+        script.publishes(FILE, json!(2), &[problem("sure", "lint")]);
+        until("the report is kept", || {
+            service.problems(Path::new(ROOT))[0]["problems"][0]["message"] == "sure"
+        })
+        .await;
+        let answer = to_agent(&service, FILE).await.expect("an answer");
+        assert_eq!(answer["problems"][0]["message"], "sure");
     })
 }
 

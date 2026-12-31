@@ -187,7 +187,7 @@ pub(crate) struct Code {
     /// The problems of each file that was asked about.
     problems: BTreeMap<PathBuf, Vec<Problem>>,
     /// The questions for problems that have no answer yet.
-    looking: Vec<(PathBuf, Asked<Vec<Problem>>)>,
+    looking: Vec<(PathBuf, Asked<Option<Vec<Problem>>>)>,
     /// The file that each window showed when its problems were last asked for.
     seen: BTreeMap<u64, PathBuf>,
     /// The problems changed: the files that no window shows are asked about again.
@@ -427,7 +427,9 @@ impl App {
         {
             let (path, asked) = self.code.looking.remove(at);
             return match asked.take() {
-                Some(Ok(problems)) => self.problems_came(path, problems),
+                Some(Ok(Some(problems))) => self.problems_came(path, problems),
+                // nothing is known yet of the new text: the marks stay, and move with it
+                Some(Ok(None)) => Changed::Nothing,
                 // no server answers for this file any more: its marks are of nothing
                 Some(Err(_)) => self.problems_came(path, Vec::new()),
                 None => Changed::Nothing,
@@ -806,8 +808,13 @@ impl App {
 
     /// The files that the servers may see changed: their problems are asked for again.
     pub(crate) fn code_stale(&mut self) {
-        self.code.seen.clear();
         self.code.recheck = true;
+    }
+
+    /// The questions about problems that have no answer yet, for a test.
+    #[doc(hidden)]
+    pub fn problems_asked_for_test(&self) -> usize {
+        self.code.looking.len()
     }
 
     /// The file PATH is closed: its marks leave the counts and the list, and it is asked about anew when a window shows
@@ -824,7 +831,7 @@ impl App {
     fn ask_problems(&mut self, path: &Path) -> bool {
         let more = json!({"root": self.project_of(path), "path": path});
         let asked = self.hub_ask("lsp/diagnostics", more, Msg::Code, |v| {
-            lsp_answer(v).map(|a| a.problems)
+            lsp_answer(v).map(|a| (!a.pending).then_some(a.problems))
         });
         let Some(asked) = asked else { return false };
         self.code.looking.push((path.to_path_buf(), asked));
@@ -847,6 +854,7 @@ impl App {
             }
         }
         let windows: Vec<u64> = self.wins.keys().copied().collect();
+        let again = std::mem::take(&mut self.code.recheck);
         for os in windows {
             let Some((_, view)) = self.shown_view(os) else {
                 continue;
@@ -855,20 +863,24 @@ impl App {
                 continue;
             };
             // a name that is not UTF-8 cannot be said to the hub: no server reads that file
-            if self.code.seen.get(&os) == Some(&path) || path.to_str().is_none() {
+            let new = self.code.seen.get(&os) != Some(&path);
+            if !(new || again) || path.to_str().is_none() {
                 continue;
             }
             self.problems_follow();
             if self.ask_problems(&path) {
-                if let Some(known) = self.code.problems.get(&path) {
+                // the marks that a window has move with its text; only a file that it newly shows gets the kept ones
+                if new && let Some(known) = self.code.problems.get(&path) {
                     let marks = marks_of(known);
                     self.docs.documents().set_problems(view, &marks);
                 }
                 self.code.seen.insert(os, path);
+            } else {
+                self.code.seen.remove(&os);
             }
         }
         // a file with problems that no window shows is asked too: else its count stays when they are gone
-        if std::mem::take(&mut self.code.recheck) {
+        if again {
             let hidden: Vec<PathBuf> = self
                 .code
                 .problems

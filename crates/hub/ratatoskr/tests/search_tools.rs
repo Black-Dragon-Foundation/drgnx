@@ -733,6 +733,52 @@ fn bad_arguments_are_refused() {
 }
 
 /// Pattern C. From a linked worktree the tools answer from its view; `base: true` from the base.
+/// A file of one long line with many places, as a minified page is: no answer that shows lines carries the line.
+#[test]
+fn a_file_of_one_long_line_answers_with_cut_rows() {
+    saman::entry(|b2| {
+        let root = Root::new(b2);
+        let (proj, _wt) = project(b2, &root, "proj");
+        // under the size that is searched and parsed, with some 20,000 places on one line
+        let line = format!("fn page() {{ {}}}\n", "make_widget(); ".repeat(50_000));
+        assert!(line.len() > 600_000);
+        eitri::fs::write(b2, proj.join("src/page.rs"), line).unwrap();
+        git(b2, &proj, &["add", "-A"]);
+        git(b2, &proj, &["commit", "-q", "-m", "a long line"]);
+        let (hub, mut c) = ready(b2, &root);
+        let mut id = 10;
+        let uses = skuld::wait_until("the page is indexed", FAILED_AFTER.as_secs(), || {
+            id += 1;
+            let params = json!({"root": proj, "name": "make_widget"});
+            let a = call(&mut c, id, "search/usages", params);
+            let found = a["result"]["usages"].as_array()?;
+            found
+                .iter()
+                .any(|u| u["path"] == "src/page.rs")
+                .then_some(a)
+        });
+        let size = uses.to_string().len();
+        assert!(size < 64 << 10, "search/usages: {size} bytes");
+        let found = call(
+            &mut c,
+            2,
+            "search/query",
+            json!({"root": proj, "text": "make_widget", "mode": "text"}),
+        );
+        let exact = found["result"]["exact"].as_array().expect("hits");
+        assert!(exact.len() > 1000, "{}", exact.len());
+        assert!(
+            exact
+                .iter()
+                .all(|h| h["text"].as_str().is_some_and(|t| t.len() <= 400))
+        );
+        let size = found.to_string().len();
+        assert!(size < 16 << 20, "search/query: {size} bytes");
+        hub.end(b2);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_worktree_root_answers_from_its_view() {
     saman::entry(|b2| {

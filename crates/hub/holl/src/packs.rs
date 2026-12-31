@@ -593,7 +593,9 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
         }
         Params::ExtensionsInspect(p) => on_shelf(&packs, move |b, shelf| shelf.inspect(b, p)).await,
         Params::ExtensionsAdd(p) => {
+            packs.shelf.reaches(f.search.owned());
             let done = on_shelf(&packs, move |b, shelf| shelf.add(b, p)).await;
+            packs.shelf.build_pending();
             reload(&*f.search.owned()).await;
             done
         }

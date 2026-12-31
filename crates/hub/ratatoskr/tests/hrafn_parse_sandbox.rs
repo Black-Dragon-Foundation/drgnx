@@ -896,6 +896,139 @@ fn a_fetch_of_a_private_host_is_refused() {
     .unwrap();
 }
 
+/// Rust code of about BYTES bytes, with lines of about 40 characters, at most LINES lines.
+fn rust_text(lines: usize, bytes: usize) -> String {
+    let mut text = String::new();
+    for n in 0.. {
+        let block = format!(
+            "/// Counts the letters of `words` after {n}.\n\
+             pub fn count_{n}(start: u64, words: &str) -> u64 {{\n\
+             \x20   let mut sum = start + {n}_u64;\n\
+             \x20   for letter in words.chars() {{\n\
+             \x20       if letter.is_alphabetic() {{\n\
+             \x20           sum += u64::from(letter); // one more\n\
+             \x20       }}\n\
+             \x20   }}\n\
+             \x20   format!(\"sum {{sum}}\").len() as u64 + sum\n\
+             }}\n"
+        );
+        if text.len() + block.len() > bytes || text.lines().count() + block.lines().count() > lines
+        {
+            break;
+        }
+        text.push_str(&block);
+    }
+    text
+}
+
+/// The largest resident memory (`VmHWM`) of a process below this one, in MiB.
+fn largest_below(b: &saman::Blocking) -> u64 {
+    let processes: std::collections::BTreeMap<u32, (u32, u64)> = eitri::fs::read_dir(b, "/proc")
+        .unwrap()
+        .filter_map(|e| {
+            let pid: u32 = e.ok()?.file_name().to_str()?.parse().ok()?;
+            let status = eitri::fs::read_to_string(b, format!("/proc/{pid}/status")).ok()?;
+            let number = |key: &str| {
+                let line = status.lines().find_map(|l| l.strip_prefix(key))?;
+                line.split_whitespace().next()?.parse::<u64>().ok()
+            };
+            let parent = u32::try_from(number("PPid:")?).ok()?;
+            Some((pid, (parent, number("VmHWM:").unwrap_or(0))))
+        })
+        .collect();
+    let me = std::process::id();
+    let below = |mut pid: u32| {
+        while let Some((parent, _)) = processes.get(&pid) {
+            if *parent == me {
+                return true;
+            }
+            pid = *parent;
+        }
+        false
+    };
+    processes
+        .iter()
+        .filter(|(pid, _)| below(**pid))
+        .map(|(_, (_, kib))| kib / 1024)
+        .max()
+        .unwrap_or(0)
+}
+
+/// p50, p95 and the largest of TIMES, in milliseconds, as one line under WHAT.
+fn say(what: &str, mut times: Vec<Duration>) {
+    times.sort_unstable();
+    let at = |percent: usize| times[(times.len() * percent).div_ceil(100) - 1].as_secs_f64() * 1e3;
+    annall::out_line(&format!(
+        "W0 {what}: n {}, p50 {:.2} ms, p95 {:.2} ms, largest {:.2} ms",
+        times.len(),
+        at(50),
+        at(95),
+        at(100),
+    ));
+}
+
+/// W0 of the design "Colours and agents of extensions that are not in our list": the times of the way through the
+/// sandboxed worker, with `Folds` of today (the whole text, parsed from the start, one query over all) as the upper
+/// limit of the request to come. It judges nothing: it says the numbers. Run it by its name, with `--nocapture`.
+#[test]
+#[ignore = "the sandbox lane: a measurement (W0), started by its name; run it in a release build"]
+fn the_times_of_the_way_through_the_parse_worker() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let queries = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packs/rust/queries");
+        let read = |file: &str| eitri::fs::read_to_string(b, queries.join(file)).unwrap();
+        let manifest = skald::builtin::get("rust").expect("the rust pack");
+        let mut init = Init::from_manifest(manifest, read("chunks.scm"), Some(read("tags.scm")));
+        init.folds_scm = Some(read("folds.scm"));
+        let launch: Arc<dyn Launch> = Arc::new(launcher(b, &fx));
+        let worker = || {
+            Worker::new(
+                spec(b, "rust", "rust", "rust"),
+                init.clone(),
+                Arc::clone(&launch),
+            )
+        };
+        // the start: until the worker is ready and has answered for an empty text
+        let starts = (0..20)
+            .map(|_| {
+                let mut w = worker();
+                let from = stund::Instant::now();
+                w.folds(b, "").unwrap_or_else(|e| panic!("{e}"));
+                let took = from.elapsed();
+                w.stop();
+                took
+            })
+            .collect();
+        say("start of a worker", starts);
+        let mib = 1 << 20;
+        for (what, text) in [
+            ("2,000 lines", rust_text(2_000, mib)),
+            ("1 MiB", rust_text(usize::MAX, mib)),
+            ("4 MiB", rust_text(usize::MAX, 4 * mib)),
+        ] {
+            let mut w = worker();
+            w.folds(b, "").unwrap_or_else(|e| panic!("{e}"));
+            let times = (0..200)
+                .map(|_| {
+                    let from = stund::Instant::now();
+                    let folds = w.folds(b, &text).unwrap_or_else(|e| panic!("{what}: {e}"));
+                    let took = from.elapsed();
+                    assert!(!folds.is_empty(), "{what}: no fold");
+                    took
+                })
+                .collect();
+            say(&format!("{what} ({} KiB)", text.len() / 1024), times);
+            let lines = text.lines().count();
+            annall::out_line(&format!(
+                "W0 {what}: {lines} lines, largest memory {} MiB",
+                largest_below(b)
+            ));
+            w.stop();
+        }
+    })
+    .unwrap();
+}
+
 /// A grammar's source that includes a file of the user does not get it: the compiler runs in the sandbox too. The same
 /// source without the include builds there, so the refusal is the include's.
 #[test]

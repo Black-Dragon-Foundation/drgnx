@@ -41,6 +41,8 @@ pub struct Imported {
     pub files: BTreeMap<String, Vec<String>>,
     /// The imports that nothing names and that were kept: each may be a trait.
     pub kept: Vec<String>,
+    /// The files whose imports no language server changed, each with why.
+    pub unpruned: Vec<String>,
 }
 
 impl Imported {
@@ -61,6 +63,9 @@ impl Imported {
                 "\nnot proven unused, so kept (a trait is used through its methods; name it in `remove` if it is none): {}",
                 self.kept.join(", ")
             ));
+        }
+        for why in &self.unpruned {
+            out.push_str(&format!("\nimports not pruned: {why}"));
         }
         out
     }

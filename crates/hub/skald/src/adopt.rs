@@ -259,6 +259,10 @@ fn parsers(
     let Some(mut entry) = record.get(id).cloned() else {
         return Ok(false);
     };
+    // one that came from an address is not a language of the older release: it takes none of its parsers
+    if !entry.address.is_empty() {
+        return Ok(false);
+    }
     // a text that the user broke stays as it is, and stops no other language
     let manifest = match dir::manifest_of(b, &store::folder(data, id, &entry.hash)) {
         Ok(manifest) => manifest,

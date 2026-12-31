@@ -853,7 +853,69 @@ pub fn fetched(
             extensions: m.files.extensions.clone(),
         });
     }
+    foreign(b2, env, &mut out);
     out
+}
+
+/// The extensions that are not of our list and have a parser in their own folder, into OUT. While a newer version is
+/// being built, the parser of the version before and its queries serve.
+fn foreign(
+    b2: &saman::Blocking,
+    env: &runstav::paths::Env,
+    out: &mut Vec<hrafn::chunk::worker::Fetched>,
+) {
+    use hrafn::chunk::worker::{Fetched, Init};
+    let data = runstav::paths::data_dir(env);
+    let record = match skald::store::read(b2, &runstav::paths::config_dir(env)) {
+        Ok(record) => record,
+        Err(e) => {
+            tracing::warn!("the parsers of the extensions: {e}");
+            return;
+        }
+    };
+    for entry in &record.extensions {
+        let versions = [Some(entry), entry.previous.as_deref()];
+        let Some((hash, built)) = versions.into_iter().flatten().find_map(|e| {
+            let built = skald::foreign::built(b2, &data, &entry.id, &e.hash);
+            (!built.is_empty()).then_some((&e.hash, built))
+        }) else {
+            continue;
+        };
+        let dir = skald::store::folder(&data, &entry.id, hash);
+        let Ok(m) = skald::dir::manifest_of(b2, &dir) else {
+            continue;
+        };
+        let (Some(h), Some(g)) = (&m.hrafn, m.grammars.first()) else {
+            continue;
+        };
+        let Some(chunks) = h.chunks.as_deref() else {
+            continue;
+        };
+        let Some((parser, lib)) = built.iter().find(|(p, _)| p.grammar == g.name) else {
+            continue;
+        };
+        let Ok(chunks_scm) = eitri::fs::read_to_string(b2, dir.join(chunks)) else {
+            continue;
+        };
+        let tags = h.tags.as_deref().unwrap_or("queries/tags.scm");
+        out.push(Fetched {
+            spec: hrafn::chunk::worker::WorkerSpec {
+                pack: entry.id.clone(),
+                lib: lib.clone(),
+                grammar: g.name.clone(),
+                sha256: parser.lib_sha256.clone(),
+            },
+            init: Init {
+                folds_scm: eitri::fs::read_to_string(b2, dir.join("queries/folds.scm")).ok(),
+                ..Init::from_manifest(
+                    &m,
+                    chunks_scm,
+                    eitri::fs::read_to_string(b2, dir.join(tags)).ok(),
+                )
+            },
+            extensions: m.files.extensions.clone(),
+        });
+    }
 }
 
 /// A launcher that never starts one, saying why: the hub has no usable sandbox.
