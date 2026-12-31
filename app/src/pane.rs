@@ -1547,6 +1547,11 @@ impl App {
         }
     }
 
+    /// The window of the pane of tab TAB.
+    pub(crate) fn window_of_tab(&self, tab: u64) -> Option<u64> {
+        self.panes.tabs.get(&tab).map(|t| t.os)
+    }
+
     /// The window and the file of tab TAB, for a tab of a file.
     pub(crate) fn file_of_tab(&self, tab: TabId) -> Option<(u64, &Path)> {
         let t = self.panes.tabs.get(&tab.0)?;

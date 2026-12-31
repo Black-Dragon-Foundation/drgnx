@@ -667,7 +667,7 @@ impl App {
             ],
             Target::File(_) | Target::Folder(_) => Vec::new(),
             Target::Explorer => {
-                let on = self.explorer.as_ref().map(|x| x.changed_only());
+                let on = self.explorers.get(&os).map(|x| x.changed_only());
                 on.map_or_else(Vec::new, |on| {
                     vec![
                         row("file.new", "New file\u{2026}"),
@@ -1150,13 +1150,13 @@ impl App {
 
     /// Whether the Explorer shows a row of PATH.
     fn has_row(&mut self, path: &Path) -> bool {
-        let x = self.explorer.as_ref();
-        x.is_some_and(|x| x.key_of(&mut self.engine, path).is_some())
+        let mut all = self.explorers.values();
+        all.any(|x| x.key_of(&mut self.engine, path).is_some())
     }
 
     /// The row of PATH is the selected one of the Explorer, whose list has the keys of window OS.
     fn keys_to_row(&mut self, os: u64, path: &Path) {
-        let x = self.explorer.as_ref();
+        let x = self.explorers.get(&os);
         let Some(key) = x.and_then(|x| x.key_of(&mut self.engine, path)) else {
             return;
         };

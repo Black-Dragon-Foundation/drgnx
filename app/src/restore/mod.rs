@@ -542,21 +542,14 @@ impl App {
             .flatten()
     }
 
-    /// What the Explorer of each window had when it was left. AGAIN: the one that is there now is of the same project.
-    pub(crate) fn explorers_back(&mut self, again: bool) -> BTreeMap<u64, Explorer> {
-        let mut out = BTreeMap::new();
-        for os in self.wins.keys().copied().collect::<Vec<_>>() {
-            let back = match self.restore.explorers.remove(&os) {
-                Some(back) => back,
-                None if again => match self.explorer_kept(os) {
-                    Kept::Explorer(now) => Some(now),
-                    _ => None,
-                },
-                None => None,
-            };
-            out.extend(back.map(|b| (os, b)));
-        }
-        out
+    /// Whether what the Explorer of window OS had when it was left still waits for its view.
+    pub(crate) fn explorer_waits(&self, os: u64) -> bool {
+        self.restore.explorers.contains_key(&os)
+    }
+
+    /// What waits for the Explorer of window OS, one time.
+    pub(crate) fn take_explorer(&mut self, os: u64) -> Option<skra::places::Explorer> {
+        self.restore.explorers.remove(&os).flatten()
     }
 
     /// The Agents panel of window OS is as it was left.
@@ -662,7 +655,7 @@ impl App {
             self.look_at_review(t.no.0);
             t.view = self.kept_of(t.no.0, path.as_deref(), root.as_deref());
         });
-        let mine = self.explorer.as_ref().map(|x| x.root()) == root.as_deref();
+        let mine = self.explorers.get(&os).map(|x| x.root()) == root.as_deref();
         inside.explorer = match self.restore.explorers.get(&os) {
             Some(Some(waits)) => Kept::Explorer(waits.clone()),
             _ if mine => self.explorer_kept(os),
