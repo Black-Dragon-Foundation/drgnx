@@ -233,7 +233,7 @@ fn x_beside(app: &mut App, title: &str) -> (f32, f32) {
     let line = boxes.iter().find(|x| x.text == title).unwrap().rect.y.0;
     let x = boxes
         .iter()
-        .find(|x| x.kind == "icon" && x.text == "x" && (x.rect.y.0 - line).abs() < 20.0)
+        .find(|x| x.kind == "button" && x.text == "Close" && (x.rect.y.0 - line).abs() < 20.0)
         .unwrap()
         .rect;
     (x.x.0 + x.w.0 / 2.0, x.y.0 + x.h.0 / 2.0)
@@ -308,7 +308,7 @@ fn the_x_and_escape_take_the_question_away_and_the_installation_goes_on() {
         says(&mut app, "Install the languages of this project?");
         stub.answer("extensions/shelf", shelf("working"));
         run(&mut app, "extensions.sheet-go");
-        let title = "Getting the languages";
+        let title = "Languages for proj";
         says(&mut app, title);
         lines_are_drawn(&mut app, title);
         let gone = |app: &mut App| {
@@ -403,7 +403,7 @@ fn each_reason_of_a_failed_installation_is_read_whole_and_said_one_time() {
         says(&mut app, "Install the languages of this project?");
         stub.answer("extensions/shelf", shelf(true));
         run(&mut app, "extensions.sheet-go");
-        let title = "Some languages are not installed";
+        let title = "3 languages are not installed";
         says(&mut app, title);
         common::draw(&mut app, b, 1);
         let boxes = app.window_boxes(1);

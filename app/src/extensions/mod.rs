@@ -127,7 +127,7 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         format!("{} runs \u{b7} {} waits", l.version, l.next)
     };
     head.about = l.about.clone();
-    head.meta = meta_of(&l.license, &l.commit, l.files);
+    head.meta = meta_of("", "", l.files);
     head.address = l.address.clone();
     if let Some((_, page)) = x.page.as_ref().filter(|(id, _)| *id == l.id)
         && let Some(c) = &page.card
@@ -323,7 +323,7 @@ impl App {
                     .as_ref()
                     .is_some_and(|o| ["progress", "offline"].contains(&o.kind));
                 if asks {
-                    x.offer = live::progress(&x.all, &x.installing);
+                    x.offer = live::progress(&x.all, &x.installing, x.offered_of.as_deref());
                 }
             }
             ExtMsg::Missing(root, Ok(missing)) => {
@@ -513,15 +513,13 @@ impl App {
             let rows: Vec<(u64, Row)> = rows.into_iter().map(|r| (r.id, r)).collect();
             let lines = match &x.card {
                 Some(c) => Some(card::card_lines(c)),
-                None => all.iter().find(|l| l.id == x.picked).map(|l| {
-                    match x.page.as_ref().filter(|(id, _)| *id == l.id) {
-                        Some((_, page)) => {
-                            let off = off.is_some_and(|off| off.contains(&l.id));
-                            card::page_lines(page, !off)
-                        }
-                        None => rows::lines(l),
-                    }
-                }),
+                None => x
+                    .page
+                    .as_ref()
+                    .filter(|(id, _)| *id == x.picked)
+                    .map(|(id, page)| {
+                        card::page_lines(page, !off.is_some_and(|off| off.contains(id)))
+                    }),
             };
             let lines: Vec<(u64, Line)> = (0u64..).zip(lines.unwrap_or_default()).collect();
             let head = head_of(x, &all, off);
@@ -590,7 +588,7 @@ impl App {
             let x = &mut self.extensions;
             // a question that was taken away while an installation runs comes back as it stands now
             if x.offer.is_none() {
-                x.offer = live::progress(&x.all, &x.installing);
+                x.offer = live::progress(&x.all, &x.installing, x.offered_of.as_deref());
             }
             if x.offer.is_none()
                 && let Some(root) = root
