@@ -9,7 +9,7 @@ use crate::ready::Rule;
 use crate::server::actor::{Boxed, Running, World};
 use crate::server::memory;
 use crate::server::spawn::{self, Scope, Start};
-use crate::server::state::{Event, Phase, Refusal, Settings};
+use crate::server::state::{Event, Off, Phase, Refusal, Settings};
 use crate::server::table::{Handle, Place, ServerAt, Table};
 use crate::turn::{Caller, Turn, Turns};
 use crate::view::{self, Doc, Kind};
@@ -32,6 +32,9 @@ pub const DIAGNOSTICS: &str = "diagnostics";
 
 // fixed: the window that `servers.restarts` counts in, as its documentation says
 const RESTART_WINDOW_MS: u64 = 10 * 60 * 1000;
+
+/// What changes of the problems in this time are said together: a server can send reports without end.
+const SAY_AFTER: Duration = Duration::from_millis(200);
 // fixed: protocol — how long a server has between `exit` and the kill
 const STOP_DEADLINE_MS: u64 = 5_000;
 // fixed: the cap of each list of an answer, as the wire's types declare it
@@ -431,6 +434,8 @@ fn refuse_denied(answer: &mut Value, denied: &[PathBuf]) -> villa::Result<()> {
 struct Held {
     /// How it counts columns, from its answer to `initialize`.
     columns: Columns,
+    /// Whether it answers a question about the problems of a file. One that does not sends them by itself.
+    pulls: bool,
     /// The documents it has, and the connection that has them.
     documents: (usize, BTreeMap<PathBuf, Doc>),
     /// What the files that make the server read the project again said when the server last heard of them.
@@ -448,6 +453,12 @@ struct Live<H: Host> {
     runs: AtomicU64,
     /// What the servers said by themselves, by the entry of the store [`DIAGNOSTICS`].
     problems: Mutex<BTreeMap<String, Value>>,
+    /// The entries of [`DIAGNOSTICS`] that changed and that no window heard of.
+    unsaid: Mutex<BTreeSet<String>>,
+    news: Arc<tokio::sync::Notify>,
+    /// The server of a test, in place of the program.
+    #[cfg(test)]
+    stand_in: Mutex<Option<Box<dyn Fn() -> Running + Send>>>,
     /// The owners of the two bus stores.
     servers: straumr::Volatile,
     diagnostics: straumr::Volatile,
@@ -618,13 +629,62 @@ impl<H: Host> Live<H> {
 
     /// The entry ENTRY of the store STORE changed.
     fn changed(&self, store: &str, entry: String) {
-        let ids = BTreeSet::from([entry]);
         if store == STORE {
+            let ids = BTreeSet::from([entry]);
             self.servers.transition(Delta::Servers { ids });
         } else {
-            self.diagnostics.transition(Delta::Diagnostics { ids });
+            saman::lock(&self.unsaid).insert(entry);
+            self.news.notify_one();
         }
     }
+}
+
+impl<H: Host> Drop for Live<H> {
+    fn drop(&mut self) {
+        // the task that says the problems ends
+        self.news.notify_one();
+    }
+}
+
+/// Says the changed problems of LIVE, at most once in [`SAY_AFTER`].
+async fn say<H: Host>(live: std::sync::Weak<Live<H>>, news: Arc<tokio::sync::Notify>) {
+    loop {
+        news.notified().await;
+        // timer: deadline — the changes of this time go together: no event says that a stream of reports has ended
+        crate::clock::sleep(SAY_AFTER).await;
+        let Some(live) = live.upgrade() else { return };
+        let ids = std::mem::take(&mut *saman::lock(&live.unsaid));
+        if !ids.is_empty() {
+            live.diagnostics.transition(Delta::Diagnostics { ids });
+        }
+    }
+}
+
+/// Puts the problems PUSHED, which a server sent by itself, after those of ANSWER; one that is in both is there once.
+/// How many the server sent.
+fn join_pushed(answer: &mut Value, pushed: &[Value]) -> usize {
+    // the two can name their source otherwise
+    let same = |a: &Value, b: &Value| {
+        [
+            "line",
+            "column",
+            "end_line",
+            "end_column",
+            "severity",
+            "message",
+        ]
+        .iter()
+        .all(|k| a[*k] == b[*k])
+    };
+    if let Some(problems) = answer["problems"].as_array_mut() {
+        let answered = problems.len();
+        for p in pushed {
+            if !problems[..answered].iter().any(|q| same(p, q)) {
+                problems.push(p.clone());
+            }
+        }
+    }
+    pushed.len()
 }
 
 impl<H: Host> World for Live<H> {
@@ -643,6 +703,11 @@ impl<H: Host> World for Live<H> {
     }
 
     fn start<'a>(&'a self, key: &'a ServerAt) -> Boxed<'a, Result<Running, Refusal>> {
+        #[cfg(test)]
+        if let Some(make) = saman::lock(&self.stand_in).as_ref() {
+            let running = make();
+            return Box::pin(async move { Ok(running) });
+        }
         Box::pin(self.started(key))
     }
 
@@ -651,10 +716,11 @@ impl<H: Host> World for Live<H> {
             Some("utf-8") => Columns::Utf8,
             _ => Columns::Utf16,
         };
-        saman::lock(&self.held)
-            .entry(key.clone())
-            .or_default()
-            .columns = columns;
+        let provider = &result["capabilities"]["diagnosticProvider"];
+        let mut held = saman::lock(&self.held);
+        let held = held.entry(key.clone()).or_default();
+        held.columns = columns;
+        held.pulls = !provider.is_null() && provider != &Value::Bool(false);
     }
 
     fn notice(&self, key: &ServerAt, notice: Notice) {
@@ -669,8 +735,10 @@ impl<H: Host> World for Live<H> {
             let Some(held) = held.get(key) else { return };
             (held.columns, held.documents.1.get(&path).cloned())
         };
-        // kept only for the version that they name: else they are of another text
-        let Some(document) = document.filter(|d| notice.params["version"] == json!(d.version))
+        // kept only for the text that the server has: a report that names another version is of another text, and one
+        // that names none is of the newest that was sent
+        let version = &notice.params["version"];
+        let Some(document) = document.filter(|d| version.is_null() || *version == json!(d.version))
         else {
             return;
         };
@@ -685,11 +753,13 @@ impl<H: Host> World for Live<H> {
             self.forget(&entry);
             return;
         }
-        saman::lock(&self.problems).insert(
-            entry.clone(),
-            json!({"root": key.root, "server": key.server, "path": path, "problems": problems}),
-        );
-        self.changed(DIAGNOSTICS, entry);
+        let said =
+            json!({"root": key.root, "server": key.server, "path": path, "problems": problems});
+        let before = saman::lock(&self.problems).insert(entry.clone(), said.clone());
+        // the same report again says nothing: the windows ask, and some servers then send it once more
+        if before != Some(said) {
+            self.changed(DIAGNOSTICS, entry);
+        }
     }
 }
 
@@ -715,9 +785,17 @@ impl<H: Host> Service<H> {
             units: Mutex::default(),
             runs: AtomicU64::new(1),
             problems: Mutex::default(),
+            unsaid: Mutex::default(),
+            news: Arc::default(),
+            #[cfg(test)]
+            stand_in: Mutex::default(),
             servers,
             diagnostics,
         });
+        crate::clock::spawn(
+            "servers:problems",
+            say(Arc::downgrade(&live), live.news.clone()),
+        );
         let service = Arc::new(Service {
             table: Table::new(live.clone()),
             live,
@@ -783,10 +861,19 @@ impl<H: Host> Service<H> {
             let of = key.clone();
             crate::clock::spawn("servers:shown", async move {
                 while phase.changed().await.is_ok() {
-                    let ended = !phase.borrow_and_update().runs();
+                    // not an idle stop: the next question starts it again, so a window that asks would undo the stop
+                    let gone = matches!(
+                        *phase.borrow_and_update(),
+                        Phase::Off(Off::User)
+                            | Phase::Refused(_)
+                            | Phase::Crashed { .. }
+                            | Phase::TooLarge { .. }
+                    );
                     let Some(live) = live.upgrade() else { return };
-                    if ended {
+                    if gone {
                         live.forget_server(&of);
+                        // the windows ask again also for the problems that it answered itself
+                        live.changed(DIAGNOSTICS, diagnostic_entry(&of, Path::new("")));
                     }
                     live.changed(STORE, entry.clone());
                 }
@@ -912,7 +999,7 @@ impl<H: Host> Service<H> {
         }
         let number = view::hash(ask.kind, &want);
         let reload = self.live.entry_for(key).and_then(|(_, entry)| entry.reload);
-        let (mut open, columns, heard) = {
+        let (mut open, columns, pulls, heard) = {
             let mut held = saman::lock(&self.live.held);
             let held = held.entry(key.clone()).or_default();
             let connection = Arc::as_ptr(client) as usize;
@@ -922,7 +1009,12 @@ impl<H: Host> Service<H> {
                 held.reload = None;
                 self.live.forget_server(key);
             }
-            (held.documents.1.clone(), held.columns, held.reload)
+            (
+                held.documents.1.clone(),
+                held.columns,
+                held.pulls,
+                held.reload,
+            )
         };
         let asked = vec![ask.path.clone()];
         let files: Vec<PathBuf> = reload
@@ -1045,8 +1137,17 @@ impl<H: Host> Service<H> {
                 () = stop.notified() => Err(replaced()),
             }
         };
-        let Some(prepared) = request(method, params.clone()).await? else {
-            return Ok(None);
+        // a server with no pull provider sends its problems by itself: it is not asked
+        let silent = matches!(ask.what, What::Diagnostics)
+            && !pulls
+            && !client.registrations().iter().any(|r| r.method == method);
+        let prepared = if silent {
+            Ok(Value::Null)
+        } else {
+            let Some(prepared) = request(method, params.clone()).await? else {
+                return Ok(None);
+            };
+            prepared
         };
         let result = match (&ask.what, prepared) {
             (What::Rename { name, .. }, prepared) => {
@@ -1106,6 +1207,19 @@ impl<H: Host> Service<H> {
         .await??;
         if matches!(ask.what, What::Rename { name: Some(_), .. }) {
             self.check_writable(&ask.root, ask.caller, &answer).await?;
+        }
+        if matches!(ask.what, What::Diagnostics) {
+            let entry = diagnostic_entry(key, &ask.path);
+            let pushed = saman::lock(&self.live.problems)
+                .get(&entry)
+                .and_then(|said| said["problems"].as_array().cloned())
+                .unwrap_or_default();
+            // for an agent, silence is no pass
+            if join_pushed(&mut answer, &pushed) == 0 && silent && ask.caller == Caller::Agent {
+                return Err(villa::Error::unavailable(
+                    "the server sends its problems by itself and has sent none of this text: that does not say that there are none",
+                ));
+            }
         }
         // a file can be denied after the server's start: nothing of it leaves
         self.drop_denied(&mut answer).await?;
@@ -1337,6 +1451,9 @@ fn drop_paths(v: &mut Value, denied: &[PathBuf]) {
         _ => {}
     }
 }
+
+#[cfg(test)]
+mod tests_server;
 
 #[cfg(test)]
 mod tests {
