@@ -28,20 +28,18 @@ use crate::columns;
 use crate::layout::Highlights;
 use mot::Token;
 use skald::builtin::Languages;
+use skald::paint::{Colour, Layer, heavy, input_edit, parse_until, row_work};
+pub use skald::paint::{QUERY_WORK_MOST, parse_time};
 use skald::registry::{Grammars, Loaded};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::ops::{ControlFlow, Range};
+use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
 use tokio::sync::oneshot;
-use tree_sitter::{
-    InputEdit, ParseOptions, ParseState, Parser, Point, Query, QueryCursor, QueryCursorOptions,
-    QueryCursorState, StreamingIterator, Tree,
-};
+use tree_sitter::{Parser, Tree};
 use vefr::{Buffer, Moved, Rope};
 
 /// Why a document shows no colour.
@@ -122,12 +120,6 @@ pub struct HlStats {
     pub dropped: u64,
 }
 
-/// A pack's query, compiled, with the theme token of each of its captures.
-struct Layer {
-    query: Query,
-    tokens: Vec<Option<Token>>,
-}
-
 /// The queries of a language: of its grammar, and of its second grammar when it has one.
 struct Compiled {
     block: Layer,
@@ -165,14 +157,6 @@ struct Live {
 /// has the second layer of Markdown.
 const CARRIED: usize = 4 << 20;
 
-/// The work one query may do before it is stopped, in the runtime's own count: one unit is 1000 steps of the query over
-/// the tree. It bounds the colours of any tree, in any language, by work and not by a clock.
-pub const QUERY_WORK_MOST: u64 = 1000;
-
-/// The work one query of a short range may do: a query of CHARS chars may do this and a unit for each 100 of them, at
-/// most [`QUERY_WORK_MOST`]. A row of a person's file takes under 10 units; a hostile row took 800 (0.3 s).
-const QUERY_ROW_WORK: u64 = 100;
-
 /// The work of the queries of one frame, after which a row waits for the next one. One more query can pass it.
 const FRAME_WORK_MOST: u64 = 200;
 
@@ -181,12 +165,6 @@ const KEPT_MOST: usize = 4096;
 
 /// The spans of a range of chars.
 type Spans = Vec<(Range<usize>, Token)>;
-
-/// The time the parse of a text of BYTES may take: 5 s, and 4 s for each MiB. A file of a person's takes a tenth of it
-/// on a free machine, and a busy one is several times slower.
-pub fn parse_time(bytes: usize) -> Duration {
-    Duration::from_secs(5) + Duration::from_micros(bytes as u64 * 4)
-}
 
 /// Why a parse gave no tree.
 enum NoTree {
@@ -200,10 +178,6 @@ impl From<String> for NoTree {
         NoTree::Broken(why)
     }
 }
-
-/// A node with a longer run of children that have no name is in a [`heavy`] part: each step of the query over such a
-/// child looks at all the siblings after it up to one with a name, so the cost grows with the square of the run.
-const RUN_MOST: usize = 1000;
 
 /// What a parse on the pool hands back.
 struct Done {
@@ -689,9 +663,9 @@ fn parse_job(
     let compiled = match compiled {
         Some(c) => c,
         None => Arc::new(Compiled {
-            block: Layer::of(grammar, source)?,
+            block: layer_of(grammar, source)?,
             inline: match &second {
-                Some(s) => Some(Layer::of(&s.grammar, &s.source)?),
+                Some(s) => Some(layer_of(&s.grammar, &s.source)?),
                 None => None,
             },
         }),
@@ -705,68 +679,6 @@ fn parse_job(
         incremental,
         compiled,
     })
-}
-
-impl Layer {
-    fn of(grammar: &Loaded, source: &str) -> Result<Layer, String> {
-        let query = Query::new(grammar.language(), source)
-            .map_err(|e| format!("The pack's highlights do not compile: {e}"))?;
-        let tokens = query.capture_names().iter().map(|n| token_for(n)).collect();
-        Ok(Layer { query, tokens })
-    }
-
-    /// Adds the spans of NODE within BYTES of ROPE to OUT, as chars of the text now (BEFORE maps them), clipped to CHARS.
-    /// Adds the work of the query to WORK; false when the query was stopped at [`QUERY_WORK_MOST`], and then OUT has a
-    /// part of the spans only.
-    #[must_use]
-    fn paint(
-        &self,
-        node: tree_sitter::Node<'_>,
-        rope: &Rope,
-        (bytes, chars): (&Range<usize>, &Range<usize>),
-        before: &Before,
-        (work, most): (&Cell<u64>, u64),
-        out: &mut Vec<(Range<usize>, Token)>,
-    ) -> bool {
-        let mut cursor = QueryCursor::new();
-        cursor.set_byte_range(bytes.clone());
-        let text = |node: tree_sitter::Node<'_>| {
-            std::iter::once(rope.bytes_in(node.byte_range()).unwrap_or_default())
-        };
-        let mut done = 0;
-        let mut ask = |_: &QueryCursorState| {
-            done += 1;
-            work.set(work.get() + 1);
-            if done < most {
-                ControlFlow::Continue(())
-            } else {
-                ControlFlow::Break(())
-            }
-        };
-        let mut caps = cursor.captures_with_options(
-            &self.query,
-            node,
-            text,
-            QueryCursorOptions::new().progress_callback(&mut ask),
-        );
-        while let Some((m, i)) = caps.next() {
-            let c = m.captures()[*i];
-            let Some(Some(tok)) = self.tokens.get(c.index as usize) else {
-                continue;
-            };
-            let r = c.node.byte_range();
-            let (s, e) = (r.start.max(bytes.start), r.end.min(bytes.end));
-            if s < e {
-                let now = before.now(rope.char_of_offset(s)..rope.char_of_offset(e));
-                let (s, e) = (now.start.max(chars.start), now.end.min(chars.end));
-                if s < e {
-                    out.push((s..e, *tok));
-                }
-            }
-        }
-        drop(caps);
-        done < most
-    }
 }
 
 /// The addresses `http://…` and `https://…` that stand as they are in the part PART of a text: the Markdown grammar
@@ -820,31 +732,6 @@ fn bare_links(
     }
 }
 
-/// The byte ranges of the parts of TREE where a node has a run of more than [`RUN_MOST`] children with no name. Only an
-/// error has such a run: a list of a grammar is a balanced tree, and its items have names. So the walk enters only what
-/// has an error, and it calls itself nowhere.
-fn heavy(tree: &Tree) -> Vec<Range<usize>> {
-    let mut out = Vec::new();
-    let mut left = vec![tree.root_node()];
-    let mut cursor = tree.walk();
-    while let Some(node) = left.pop() {
-        if !node.has_error() {
-            continue;
-        }
-        let (mut run, mut most, kept) = (0, 0, left.len());
-        for child in node.children(&mut cursor) {
-            run = if child.is_named() { 0 } else { run + 1 };
-            most = run.max(most);
-            left.push(child);
-        }
-        if most > RUN_MOST {
-            left.truncate(kept);
-            out.push(node.byte_range());
-        }
-    }
-    out
-}
-
 /// The ranges of NODE that the second grammar reads: the node less its named children (the marks that continue a block
 /// quote or a list), as the grammar's own binding cuts them.
 fn cut(node: tree_sitter::Node<'_>) -> Vec<tree_sitter::Range> {
@@ -871,30 +758,6 @@ fn cut(node: tree_sitter::Node<'_>) -> Vec<tree_sitter::Range> {
         });
     }
     out
-}
-
-/// The tree of BYTES, or none when STOP is cancelled: the parser asks between its steps.
-fn parse_until(
-    parser: &mut Parser,
-    bytes: &[u8],
-    old: Option<&Tree>,
-    stop: &saman::Cancel,
-) -> Option<Tree> {
-    if stop.is_cancelled() {
-        return None;
-    }
-    let mut ask = |_: &ParseState| {
-        if stop.is_cancelled() {
-            ControlFlow::Break(())
-        } else {
-            ControlFlow::Continue(())
-        }
-    };
-    parser.parse_with_options(
-        &mut |at, _| bytes.get(at..).unwrap_or_default(),
-        old,
-        Some(ParseOptions::new().progress_callback(&mut ask)),
-    )
 }
 
 /// One tree of SECOND's grammar for each `inline` and `pipe_table_cell` node of BLOCK of at most its bound, in the
@@ -935,36 +798,6 @@ fn inline_trees(
             }
         }
     }
-}
-
-/// The one edit that turns BEFORE into AFTER: the bytes between their common start and their common end.
-fn input_edit(before: &[u8], after: &[u8]) -> InputEdit {
-    let most = before.len().min(after.len());
-    let start = before.iter().zip(after).take_while(|(a, b)| a == b).count();
-    let end = before[start..]
-        .iter()
-        .rev()
-        .zip(after[start..].iter().rev())
-        .take(most - start)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let (old_end, new_end) = (before.len() - end, after.len() - end);
-    InputEdit {
-        start_byte: start,
-        old_end_byte: old_end,
-        new_end_byte: new_end,
-        start_position: point(before, start),
-        old_end_position: point(before, old_end),
-        new_end_position: point(after, new_end),
-    }
-}
-
-/// The row and column (in bytes) of byte AT of BYTES.
-fn point(bytes: &[u8], at: usize) -> Point {
-    let head = &bytes[..at];
-    let row = head.iter().filter(|&&b| b == b'\n').count();
-    let column = head.iter().rev().take_while(|&&b| b != b'\n').count();
-    Point { row, column }
 }
 
 /// A part of the text now, as it was in the text before some edits.
@@ -1062,7 +895,7 @@ impl Highlights for Highlighter {
             }
             return Vec::new();
         }
-        let most = (QUERY_ROW_WORK + chars.len() as u64 / 100).min(QUERY_WORK_MOST);
+        let most = row_work(chars.len());
         let started = self.work.get();
         let before = Before::of(chars.clone(), edits);
         let rope = &live.rope;
@@ -1075,7 +908,7 @@ impl Highlights for Highlighter {
         let at = (&bytes, &chars);
         let block = &compiled.block;
         let root = live.tree.root_node();
-        let mut whole = block.paint(root, rope, at, &before, (&self.work, most), &mut out);
+        let mut whole = paint(block, root, rope, at, &before, (&self.work, most), &mut out);
         if let Some(inline) = &compiled.inline {
             let first = live
                 .inline
@@ -1085,7 +918,15 @@ impl Highlights for Highlighter {
                 .take_while(|t| t.root_node().start_byte() < bytes.end)
             {
                 let root = tree.root_node();
-                whole &= inline.paint(root, rope, at, &before, (&self.work, most), &mut out);
+                whole &= paint(
+                    inline,
+                    root,
+                    rope,
+                    at,
+                    &before,
+                    (&self.work, most),
+                    &mut out,
+                );
                 bare_links(root.byte_range(), rope, at, &before, &mut out);
             }
         }
@@ -1105,23 +946,47 @@ impl Highlights for Highlighter {
 
 /// The theme token of the capture NAME: the longest dot-prefix of NAME that is known (`keyword.control` is `keyword`).
 pub fn token_for(name: &str) -> Option<Token> {
-    let mut prefix = name;
-    loop {
-        let known = match prefix {
-            "keyword" => Some(Token::Kw),
-            "function" => Some(Token::Fn),
-            "string" => Some(Token::Str),
-            "type" => Some(Token::Ty),
-            "constant" | "number" | "boolean" => Some(Token::Const),
-            "comment" => Some(Token::Comment),
-            "punctuation" | "operator" => Some(Token::Punct),
-            _ => None,
-        };
-        if known.is_some() {
-            return known;
-        }
-        prefix = prefix.rsplit_once('.')?.0;
+    Colour::of_capture(name).map(token_of)
+}
+
+/// The theme token of a colour of the closed list.
+pub fn token_of(colour: Colour) -> Token {
+    match colour {
+        Colour::Keyword => Token::Kw,
+        Colour::Function => Token::Fn,
+        Colour::String => Token::Str,
+        Colour::Type => Token::Ty,
+        Colour::Constant => Token::Const,
+        Colour::Comment => Token::Comment,
+        Colour::Punctuation => Token::Punct,
     }
+}
+
+fn layer_of(grammar: &Loaded, source: &str) -> Result<Layer, NoTree> {
+    Layer::of(grammar.language(), source).map_err(|e| NoTree::Broken(e.message().to_owned()))
+}
+
+/// Adds the spans of NODE within BYTES of ROPE to OUT, as chars of the text now (BEFORE maps them), clipped to CHARS.
+/// Adds the work of the query to WORK; false when the query was stopped at its most, and then OUT has a part of the
+/// spans only.
+#[must_use]
+fn paint(
+    layer: &Layer,
+    node: tree_sitter::Node<'_>,
+    rope: &Rope,
+    (bytes, chars): (&Range<usize>, &Range<usize>),
+    before: &Before,
+    work: (&Cell<u64>, u64),
+    out: &mut Vec<(Range<usize>, Token)>,
+) -> bool {
+    let text = |part| rope.bytes_in(part).unwrap_or_default();
+    layer.paint(node, bytes, text, work, |span, colour| {
+        let now = before.now(rope.char_of_offset(span.start)..rope.char_of_offset(span.end));
+        let (s, e) = (now.start.max(chars.start), now.end.min(chars.end));
+        if s < e {
+            out.push((s..e, token_of(colour)));
+        }
+    })
 }
 
 /// The built-in packs' `highlights.scm`, as `(pack, text)`.
