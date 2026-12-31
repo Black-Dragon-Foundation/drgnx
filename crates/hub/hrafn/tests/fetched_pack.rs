@@ -33,6 +33,7 @@ impl Launch for InProcess {
             stdout: Box::new(rep_r),
             kill: Box::new(|| {}),
             stderr: Box::new(String::new),
+            still: Box::new(|_, _| Ok(())),
         })
     }
 }

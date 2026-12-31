@@ -33,6 +33,22 @@ fn another_command_line_of_the_same_server_is_more() {
 }
 
 #[test]
+fn another_host_of_the_agent_program_is_more() {
+    let agent = |host: &str| {
+        let mut m = made("");
+        let part = format!("schema = 1\n[program]\nfind = \"a\"\n[reach]\nhosts = [\"{host}\"]\n");
+        m.agent = Some(crate::agent::read("made", part.as_bytes()).unwrap());
+        m
+    };
+    let old = agent("one.example.com:443");
+    assert!(added(&old, &old).is_empty());
+    assert_eq!(
+        kinds(&added(&old, &agent("two.example.com:443"))),
+        [("host", "two.example.com:443")]
+    );
+}
+
+#[test]
 fn a_download_from_another_host_is_more() {
     let old = server(r#"["serve"]"#, "https://one.example/a");
     let new = server(r#"["serve"]"#, "https://one.example@two.example/a");

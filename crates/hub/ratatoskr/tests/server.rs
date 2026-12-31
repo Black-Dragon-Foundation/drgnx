@@ -414,12 +414,14 @@ fn an_agent_with_no_lock_gets_no_work_in_autonomous() {
         let config = root.dir.path().join("h/c");
         eitri::fs::create_dir_all(b, &config).unwrap();
         let settings = config.join("settings.toml");
-        // no `--as`: nothing in the command names a maker, so drgnx has no lock for it
+        // Antigravity CLI's lock is not proven, so drgnx holds none for it; it starts only with a key in its profile
         eitri::fs::write(
             b,
             &settings,
             format!(
-                "agents.profiles.mock.command = [{:?}, \"acp\"]\nagents.matrix = {{ preset = \"autonomous\" }}\n",
+                "agents.profiles.mock.command = [{:?}, \"acp\", \"--as\", \"agy\"]\n\
+                 agents.profiles.mock.env = [\"GEMINI_API_KEY=mock\"]\n\
+                 agents.matrix = {{ preset = \"autonomous\" }}\n",
                 mock_binary(b).display().to_string()
             ),
         )

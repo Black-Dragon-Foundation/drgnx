@@ -733,7 +733,9 @@ uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The tests that need a real sandbox or a real mount, which no other stage has: the mounted view of a project without its
-# private files (gleipnir's `view_mounted`; its speed rows in a release build) and a session's sandbox (`launch_sandboxed`).
+# private files (gleipnir's `view_mounted`; its speed rows in a release build) and each module with a test of the sandbox
+# lane (`#[ignore = "the sandbox lane: …"]`; xtask's `drgnx_pack` checks that each is named here). Each part runs also
+# when one before it is red. The measurement rows stay out (`--skip`).
 # Only a `mine` runner with `sandbox` and `fuse` turned on for this project takes it. In no pipeline and not in `[gate]`.
 # One row is left out: `a_chat_searches_the_whole_project_and_gets_no_private_text` needs the view's mount and bwrap at
 # once. The job image has no `fusermount3`, and in a user namespace bwrap's owner is not root, so drgnx refuses it: the
@@ -745,11 +747,39 @@ git = "ro"
 preset = "cargo"
 deps = true
 features = ["sandbox", "fuse"]
-run = ["bash", "-c", 'rc=0; ns="unshare --user --map-root-user --mount"; view="-p gleipnir --test view_mounted --run-ignored all"; $ns cargo nextest run --locked --build-jobs {jobs} $view -E "not test(speed)" || rc=1; $ns cargo nextest run --locked --build-jobs {jobs} --release $view -E "test(speed)" || rc=1; cargo test --locked -j {jobs} -p ratatoskr --features ratatoskr/test-hooks --test it launch_sandboxed:: -- --ignored --test-threads 1 --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1; exit $rc']
+run = ["bash", "-c", '''
+rc=0
+set -o pipefail
+vars=$(bash test/packs/hub-grammars.sh "$0" | grep "^export ") && [ -n "$vars" ] || { echo "hub-grammars.sh gave no variables" >&2; exit 1; }
+eval "$vars"
+# a test that cannot run here is a failure in this stage, not a pass
+export DRGNX_TEST_SANDBOX_LANE=1
+ns="unshare --user --map-root-user --mount"
+view="-p gleipnir --test view_mounted --run-ignored all"
+$ns cargo nextest run --locked --build-jobs "$1" $view -E "not test(speed)" || rc=1
+$ns cargo nextest run --locked --build-jobs "$1" --release $view -E "test(speed)" || rc=1
+# the probe of the browser layer lies beside drgnx
+cargo build --locked -j "$1" -p gleipnir-escape --bin gleipnir-probe || rc=1
+sandbox() { cargo test --locked -j "$1" "${@:2}"; }
+hub="-p ratatoskr --features ratatoskr/test-hooks --test it"
+alone="--ignored --test-threads 1"
+sandbox "$1" $hub launch_sandboxed:: -- $alone --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1
+sandbox "$1" $hub hrafn_parse_sandbox:: -- $alone --skip the_times_of_the_way_through_the_parse_worker || rc=1
+sandbox "$1" $hub browser_sandboxed:: -- $alone || rc=1
+# all of its tests, also those that nextest runs: there one without its Landlock version passes without a proof
+sandbox "$1" $hub sandbox_inner:: -- --include-ignored --test-threads 1 || rc=1
+sandbox "$1" -p laekr --lib undo::tree::sandboxed:: -- $alone || rc=1
+sandbox "$1" -p dromi --lib tests:: -- $alone || rc=1
+sandbox "$1" -p leidangr --lib exec::tests:: -- $alone || rc=1
+exit $rc
+''', "{art:hub-grammars}", "{jobs}"]
 parser = "exit"
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
 caches = ["sccache"]
-uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+uses = [
+  { artifact = "hub-grammars", use = "ro" },
+  { artifact = "ghostty-vt-tarballs", use = "ro" },
+]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
 # The test program of the one row that no runner can run (`agent-sandbox`, above), for a run by hand on a Fedora with

@@ -151,11 +151,63 @@ fn compiles(shelf: &Shelf, says: Arc<Mutex<Option<skald::job::JobError>>>) {
 
 /// The builds that wait, run here.
 fn build(b: &saman::Blocking, shelf: &Shelf) {
-    let pending = std::mem::take(&mut saman::lock(&shelf.held).pending);
-    for (id, op) in pending {
-        let done = shelf.build_foreign(b, &id, op);
-        shelf.foreign_done(&id, op, done);
-    }
+    shelf.run_waiting(b);
+}
+
+/// An update that fails, or that the hub's stop ended, leaves the parser of the version before in the search worker;
+/// so does a second update after a failed one.
+#[test]
+fn an_update_without_its_parser_keeps_the_one_before() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (shelf, folder, copy) = open(b, root.path());
+        let one = write_parser(b, &copy, "1");
+        let says: Arc<Mutex<Option<skald::job::JobError>>> = Arc::default();
+        compiles(&shelf, Arc::clone(&says));
+        shelf.add(b, add_far(&folder, &one)).unwrap();
+        build(b, &shelf);
+        let data = root.path().join("data");
+        let env = Env::new(
+            &[
+                ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+                (
+                    "DRGNX_CONFIG_DIR",
+                    root.path().join("config").to_str().unwrap(),
+                ),
+            ],
+            1,
+        );
+        let first = skald::foreign::folder(&data, "far", &one).join("rust/parser.so");
+        let serves = || {
+            let fetched = crate::parse_worker::fetched(b, &env);
+            fetched.into_iter().map(|f| f.spec.lib).collect::<Vec<_>>()
+        };
+        let update = |version: &str| {
+            let hash = write_parser(b, &copy, version);
+            let update = ShelfUpdate {
+                id: "far".to_owned(),
+                hash: Some(hash),
+                folder: Some(folder.clone()),
+            };
+            shelf.may_update(b, &update).unwrap();
+        };
+        // two updates whose builds fail
+        for version in ["2", "3"] {
+            *saman::lock(&says) = Some(skald::job::JobError::Build("rust: cc failed".into()));
+            update(version);
+            build(b, &shelf);
+            assert_eq!(serves(), std::slice::from_ref(&first), "{version}");
+        }
+        // the hub stops before the build of the next one ends: a new hub on the same folders
+        update("4");
+        let (again, ..) = open(b, root.path());
+        assert_eq!(serves(), std::slice::from_ref(&first));
+        let rows = again.shelf(b).unwrap().rows;
+        let row = rows.iter().find(|r| r.id == "far").unwrap();
+        assert_eq!(row.state, ShelfState::Failed);
+        assert_eq!(row.reason.as_deref(), Some("Its parser is not built yet."));
+    })
+    .unwrap();
 }
 
 fn add_far(folder: &AbsPath, hash: &str) -> ShelfAdd {
@@ -348,7 +400,8 @@ fn a_language_of_an_address_works_without_colours_and_says_why() {
         let pack = copy.join("far").join("pack.toml");
         let mut text = eitri::fs::read_to_string(b, &pack).unwrap();
         text.push_str(&format!(
-            "[[grammars]]\nname = \"rust\"\nrepo = \"https://example.org/g\"\ncommit = \"{COMMIT}\"\n"
+            "[[grammars]]\nname = \"rust\"\nrepo = \"https://example.org/g\"\ncommit = \"{COMMIT}\"\ntree_sha256 = \"{}\"\n",
+            "0".repeat(64)
         ));
         eitri::fs::write(b, &pack, text).unwrap();
         let card = shelf.inspect(b, inspect(&folder, None, Some(FAR))).unwrap();

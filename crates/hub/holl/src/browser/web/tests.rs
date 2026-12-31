@@ -45,6 +45,7 @@ async fn front(dir: &Path) -> Front {
         saman::tree::Tree::strict("test-front", saman::tree::Mode::InOrder),
     );
     f.start_owners();
+    crate::session_has_lock(&f, "s1");
     f.writer
         .write(&user(), "coord/open", |_| Ok(()))
         .await

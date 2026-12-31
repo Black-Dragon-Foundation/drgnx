@@ -274,6 +274,8 @@ pub struct Settings {
     /// `decisions.db`, where the editor's sets are kept ([`Settings::keep_overrides`]); none in a test front that keeps
     /// them in memory only.
     decided: OnceLock<urdr::Handle>,
+    /// The agent programs of the installed extensions, asked at each read ([`Settings::agents_of_extensions`]).
+    extensions: OnceLock<ExtensionAgents>,
     /// Norn's door to the project table: the one definition of which project a folder is in
     /// ([`Settings::bind_projects`]). The levels are keyed by the id it mints; these settings keep no definition of their
     /// own.
@@ -291,6 +293,15 @@ pub struct Settings {
     /// The generation of what a [`View`] is made of: every change of the settings goes through `recompute`, which
     /// moves it.
     view_moved: tokio::sync::watch::Sender<u64>,
+}
+
+/// What gives the profiles of the installed extensions' agent programs.
+pub struct ExtensionAgents(Box<dyn Fn() -> Vec<super::AgentProfile> + Send + Sync>);
+
+impl std::fmt::Debug for ExtensionAgents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ExtensionAgents")
+    }
 }
 
 /// The settings' name on the change bus.
@@ -345,6 +356,7 @@ impl Settings {
             turns: Mutex::new(saman::ordered::Ordered::new("settings-turns")),
             store: OnceLock::new(),
             decided: OnceLock::new(),
+            extensions: OnceLock::new(),
             door: OnceLock::new(),
             bus: OnceLock::new(),
             version: AtomicU64::new(0),
@@ -446,7 +458,22 @@ impl Settings {
         saman::lock(&self.current).clone()
     }
 
-    /// The agent profile NAME: the user's, else the shipped one.
+    /// Ask GIVE for the agent programs of the installed extensions from now on.
+    pub fn agents_of_extensions(
+        &self,
+        give: impl Fn() -> Vec<super::AgentProfile> + Send + Sync + 'static,
+    ) {
+        annall::done(
+            self.extensions.set(ExtensionAgents(Box::new(give))),
+            "settings",
+        );
+    }
+
+    fn extension_profiles(&self) -> Vec<super::AgentProfile> {
+        self.extensions.get().map(|e| e.0()).unwrap_or_default()
+    }
+
+    /// The agent profile NAME: the user's, else the shipped one, else that of an extension.
     pub fn find_profile(&self, name: &str) -> Option<super::AgentProfile> {
         let cur = self.current();
         let v = &cur.loaded.values;
@@ -455,15 +482,26 @@ impl Settings {
             .chain(&defaults().profiles)
             .find(|p| p.name == name)
             .cloned()
+            .or_else(|| {
+                self.extension_profiles()
+                    .into_iter()
+                    .find(|p| p.name == name)
+            })
     }
 
-    /// Every agent profile: the user's, then the shipped ones that no user profile replaces.
+    /// Every agent profile: the user's, then the shipped ones that no user profile replaces, then those of extensions
+    /// that neither names.
     pub fn all_profiles(&self) -> Vec<super::AgentProfile> {
         let cur = self.current();
         let mut all = cur.loaded.values.agents_profiles.clone();
         for p in &defaults().profiles {
             if !all.iter().any(|a| a.name == p.name) {
                 all.push(p.clone());
+            }
+        }
+        for p in self.extension_profiles() {
+            if !all.iter().any(|a| a.name == p.name) {
+                all.push(p);
             }
         }
         all

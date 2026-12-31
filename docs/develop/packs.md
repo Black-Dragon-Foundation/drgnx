@@ -26,6 +26,31 @@ README.md, LICENSE       shown as inert text
 (`language = "pack.toml"`). A key stands in `extension.toml` or in a part's file, never in both. A folder with only
 `pack.toml` is still read.
 
+### An agent program of an extension
+
+`[parts] agent = "agent.toml"` names a program that speaks ACP. An extension may have this part alone. Such a program
+can only chat: drgnx holds no lock for it, so it is no worker, no manager and takes no job. The file has a closed list
+of keys, and each other key refuses the agent part by name (the other parts of the extension stay usable):
+
+```toml
+schema = 1
+[program]
+find = "gem-agent"          # one file name on the PATH of the login shell
+args = ["acp"]              # the words that let it act without a question are removed
+install = "..."             # shown as text; drgnx never runs it
+[start]
+acp = 2                     # 1 or 2
+env = { NO_COLOR = "1" }    # LANG, TERM, NO_COLOR, or a name that starts with the id (GEM_)
+[reach]
+hosts = ["api.gem.example.com:443"]   # names with port 443; no address of numbers and no private name
+```
+
+The card shows the program, its arguments, its variables, its hosts and the install text, and says what the program
+sees. A new one of these lines asks again at an update. The profile of the agent has the extension's id as its name. It
+is made from the installed record at each read and is no setting. Its session reads the project as a chat does, reaches
+the hosts of the card and no other, and has as its `HOME` the folder `<data>/agent-homes/ID/`, never the user's.
+Remove deletes that folder, and the page of the extension says so.
+
 ## A new built-in language
 
 A folder `packs/NAME/` and one line in `crates/hub/skald/src/builtin.rs` (`FOLDERS`). The index, the highlighting,

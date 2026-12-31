@@ -866,6 +866,15 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     phases.done("the stores opened");
     phases.starting("the settings");
     front.settings.keep_overrides(decisions.clone());
+    let parsers = front.search.parsers().clone();
+    front.settings.agents_of_extensions(move || {
+        let current = parsers.current();
+        let installed = current.kinds().languages().manifests();
+        installed
+            .iter()
+            .filter_map(crate::extension_agents::profile_of)
+            .collect()
+    });
     front.refresh_settings().await;
     phases.done("the settings read");
     phases.starting("the disk sources and the streams");

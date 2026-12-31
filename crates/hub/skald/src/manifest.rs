@@ -53,6 +53,12 @@ pub struct Manifest {
     pub license: String,
     #[serde(default)]
     pub maintainers: Vec<String>,
+    /// The agent program of `extension.toml`'s part `agent` (`agent.toml`); no key of `pack.toml`.
+    #[serde(skip)]
+    pub agent: Option<crate::agent::Agent>,
+    /// Why the agent part was not taken. The other parts stay usable.
+    #[serde(skip)]
+    pub agent_refused: Option<String>,
 }
 
 /// `[comments]`: the sign that makes the rest of a line a comment, and the two signs round one, when the language has
@@ -92,7 +98,7 @@ pub struct Parts {
     /// The language part, a `pack.toml`.
     #[serde(default)]
     pub language: Option<String>,
-    /// An agent program (read by a later batch).
+    /// An agent program, an `agent.toml` ([`crate::agent`]).
     #[serde(default)]
     pub agent: Option<String>,
 }

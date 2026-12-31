@@ -766,7 +766,8 @@ fn a_file_of_one_long_line_answers_with_cut_rows() {
             json!({"root": proj, "text": "make_widget", "mode": "text"}),
         );
         let exact = found["result"]["exact"].as_array().expect("hits");
-        assert!(exact.len() > 1000, "{}", exact.len());
+        // one answer holds at most so many hits, and each of them is of that line
+        assert!(exact.len() > 100, "{}", exact.len());
         assert!(
             exact
                 .iter()

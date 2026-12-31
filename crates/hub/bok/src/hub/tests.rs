@@ -546,6 +546,7 @@ fn a_sealed_session_gets_no_kernel_and_a_missing_kernel_is_named() {
                 gateway_url_env: vec![],
                 secrets_bus: false,
                 starts_apart: false,
+                own_home: None,
             };
             let e = w.hub.start(7, &id, None, Some(&plan)).await.unwrap_err();
             assert_eq!(

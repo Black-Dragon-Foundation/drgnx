@@ -2502,6 +2502,9 @@ pub fn profile_refusal(
         Some(p) if p.provider() == Some(Provider::Codex) => Some(format!(
             "{name} cannot run a job's agent: Codex's lock is not proven yet"
         )),
+        Some(p) if p.extension.is_some() => Some(format!(
+            "{name} cannot run a job's agent: it comes from an extension and can only chat"
+        )),
         Some(_) => None,
     }
 }

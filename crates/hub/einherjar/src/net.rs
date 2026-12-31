@@ -74,6 +74,14 @@ pub fn provider_hosts(
     hosts: &NetHosts,
     net: NetCell,
 ) -> Vec<Target> {
+    // a program of an extension reaches the hosts of its card and no other
+    if let Some(of) = &p.extension {
+        return of
+            .hosts
+            .iter()
+            .filter_map(|h| parse_target(h).ok())
+            .collect();
+    }
     if net == NetCell::Open {
         return Vec::new();
     }
@@ -117,6 +125,10 @@ pub async fn start_session(
     sid: &str,
     net: NetCell,
 ) -> io::Result<Option<SessionNet>> {
+    let net = match profile.extension {
+        Some(_) => NetCell::ProviderOnly,
+        None => net,
+    };
     if net == NetCell::Open {
         return Ok(None);
     }
