@@ -875,7 +875,8 @@ impl App {
             let moves = !v.front && self.has_settings_keys(os, tab);
             v.front |= moves;
             let words = self.engine.peek(v.core.words);
-            let (head, rows, groups) = v.show(&words);
+            let (head, mut rows, groups) = v.show(&words);
+            self.keep_typed(os, tab, &v.rows, &mut rows);
             if head != v.head {
                 v.head = head.clone();
                 let obj = v.core.head;
@@ -912,6 +913,24 @@ impl App {
             }
         }
         changed
+    }
+
+    /// Text that the user typed in a field and that is not written yet stays when the file changes: the row of the field
+    /// with the keys keeps the value OLD that the field was made with. A written text is the new value, and takes over.
+    fn keep_typed(&mut self, os: u64, tab: u64, old: &[Row], rows: &mut [Row]) {
+        let docs = self.docs.docs();
+        let field = docs.focused(os).and_then(|b| docs.tag(b));
+        let Some(key) = field.and_then(|t| t.strip_prefix(&page::text(tab))) else {
+            return;
+        };
+        let was = old.iter().find(|r| r.id == key);
+        let Some((was, now)) = was.zip(rows.iter_mut().find(|r| r.id == key)) else {
+            return;
+        };
+        let typed = docs.focused_field(&self.engine, os).map(|(_, t)| t);
+        if typed.is_some_and(|t| *t != was.value && *t != now.value) {
+            now.value.clone_from(&was.value);
+        }
     }
 
     /// The pages show what a hub would say: CHANGED is set at its level, and WORDS is the search. AWAY: there is no hub.

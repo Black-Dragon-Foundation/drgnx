@@ -148,6 +148,29 @@ fn listed_switch() -> serde_json::Value {
         "problems": [], "next": null, "remaining": 0})
 }
 
+/// One row of `settings/list`, a free text with the value VALUE and the words DOC.
+fn listed_text(value: &str, doc: &str) -> serde_json::Value {
+    json!({"settings": [{
+            "key": "made.name", "title": "Name", "group": "Editor", "words": "", "unit": "",
+            "choices": [], "reach": "app", "kind": "str", "doc": doc, "value": value,
+            "layers": [{"level": "default", "value": value}], "cannot": []}],
+        "problems": [], "next": null, "remaining": 0})
+}
+
+/// Handles what the hub link says until window W shows WORDS, for 10 s at most.
+async fn until_says(b: &saman::Blocking, app: &mut App, words: &str) {
+    stund::timeout(std::time::Duration::from_secs(10), async {
+        while !app.window_text(W).contains(words) {
+            woken(app).await;
+            app.poll_hub_told(b).unwrap();
+            crate::common::turn(app, b, W);
+            crate::common::draw(app, b, W);
+        }
+    })
+    .await
+    .expect("the page did not come to say it");
+}
+
 /// Handles what the hub link says until DONE holds, for 10 s at most.
 async fn until(b: &saman::Blocking, app: &mut App, done: impl Fn(&App) -> bool) {
     stund::timeout(std::time::Duration::from_secs(10), async {
@@ -285,6 +308,58 @@ fn the_letters_do_nothing_while_a_field_has_the_keys(b) {
     // the page opens with its keys in the search
     crate::cursor::keys(&mut app, b, &["t"]);
     assert_eq!(app.settings_rows(W).unwrap().0, 0);
+    (stub, app, rt)
+}
+
+fn typed_text_stays_when_the_file_changes_and_when_the_hub_refuses_it(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_text("one", "A name."));
+    let mut app = open_page!(b, rt, stub, dir);
+    crate::common::draw(&mut app, b, W);
+    let at = crate::common::middle(&mut app, W, "one");
+    crate::common::click(&mut app, b, W, at);
+    crate::common::type_keys(&mut app, b, W, "xy");
+    // the file changes under the field: another value of the same key, and new words
+    stub.answer("settings/list", listed_text("two", "A new name."));
+    stub.push(&change(2));
+    rt.block_on(until_says(b, &mut app, "A new name."));
+    crate::common::draw(&mut app, b, W);
+    assert!(app.window_text(W).contains("xy"), "{}", app.window_text(W));
+    // Enter writes what was typed, and the hub's refusal leaves it in the field
+    stub.hold("settings/set");
+    let enter = lykill::KeyEvent::plain(lykill::KeyCode::Named(lykill::Named::Enter));
+    crate::common::key(&mut app, b, W, enter);
+    let set = loop {
+        let request = rt.block_on(next_call(&mut stub));
+        if request["method"] == "settings/set" {
+            break request;
+        }
+    };
+    assert!(set["params"]["value"].as_str().unwrap().contains("xy"));
+    stub.push(&json!({"id": set["id"], "error": {"code": "refused", "message": "the hub says no"}}));
+    rt.block_on(until_says(b, &mut app, "the hub says no"));
+    crate::common::draw(&mut app, b, W);
+    assert!(app.window_text(W).contains("xy"), "{}", app.window_text(W));
+    (stub, app, rt)
+}
+
+fn two_windows_keep_their_own_places(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    stub.answer("settings/list", listed_switch());
+    let mut app = open_page!(b, rt, stub, dir);
+    app.add_window(2, (1024, 768), 120);
+    app.settings_row_press(2, "settings.open", "");
+    crate::common::turn(&mut app, b, 2);
+    rt.block_on(until(b, &mut app, |a| {
+        a.settings_rows(2).is_some_and(|(_, _, rows)| !rows.is_empty())
+    }));
+    app.settings_row_press(2, "settings.next-place", "editor.line-numbers");
+    assert_eq!(app.settings_rows(2).unwrap().0, 1);
+    assert_eq!(app.settings_rows(W).unwrap().0, 0, "the other window keeps its place");
     (stub, app, rt)
 }
 
