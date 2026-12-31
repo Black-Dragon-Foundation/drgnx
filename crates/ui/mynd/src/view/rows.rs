@@ -723,6 +723,7 @@ impl Emit<'_> {
                         buf,
                         &doc.language.0,
                         &c.grammars,
+                        &c.languages,
                         &c.pool,
                         c.limit,
                         Some(c.wake.clone()),

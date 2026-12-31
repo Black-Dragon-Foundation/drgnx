@@ -32,7 +32,9 @@ fn an_agent_with_no_lock_writes_nothing_in_autonomous() {
         let sid = start_as(&fx, "mock-agy").await;
         assert!(fx.front.matrix().capped(&sid));
         turn(&fx.front, &sid, "fs:write b.txt one\\n").await;
-        assert!(!fx.work().join("b.txt").exists());
+        let made = fx.work().join("b.txt");
+        let text = crate::clock::blocking(move |b| eitri::fs::read_to_string(b, &made).ok()).await;
+        assert_eq!(text.unwrap(), None, "the write went through");
         fx.front.end_now().await;
     })
 }

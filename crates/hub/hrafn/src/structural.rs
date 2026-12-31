@@ -4,7 +4,7 @@
 //! module, so a bump or a swap touches nothing else.
 
 use crate::chunk::worker::WorkerError;
-use crate::chunk::{Pool, bounds, on_parse_stack, registry};
+use crate::chunk::{Kinds, Pool, bounds, on_parse_stack};
 use crate::files::Lang;
 use ast_grep_core::matcher::PatternBuilder;
 use ast_grep_core::matcher::PatternNode;
@@ -33,16 +33,17 @@ impl Grammar {
     /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
     pub(crate) fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
         // every grammar is its pack's build
-        if !registry::langs().contains(&lang) {
+        let kinds = set.kinds();
+        if !kinds.langs().contains(&lang) {
             return None;
         }
-        let (name, expando) = (registry::grammar_name(lang), registry::sigil(lang));
+        let (name, expando) = (kinds.grammar_name(&lang), kinds.sigil(lang));
         let loaded = set.loaded(name)?;
         Some(Grammar {
             lang,
             ts: loaded.language().clone(),
             expando,
-            label: None,
+            label: kinds.display_name(lang).map(Into::into),
             _keep: Some(loaded),
         })
     }
@@ -188,7 +189,7 @@ impl std::fmt::Display for PatternError {
         }
         match &self.label {
             Some(l) => write!(f, "pattern is not valid {l}")?,
-            None => write!(f, "pattern is not valid {}", lang_name(self.lang))?,
+            None => write!(f, "pattern is not valid {}", self.lang.as_str())?,
         }
         match self.col {
             Some(c) => write!(f, " at col {c}"),
@@ -198,16 +199,6 @@ impl std::fmt::Display for PatternError {
 }
 
 impl std::error::Error for PatternError {}
-
-/// LANG as people write it.
-pub fn lang_name(lang: Lang) -> &'static str {
-    registry::display_name(lang).unwrap_or(match lang {
-        Lang::ORG => "Org",
-        Lang::MARKDOWN => "Markdown",
-        Lang::NOTEBOOK => "Jupyter notebook",
-        _ => "text",
-    })
-}
 
 /// Why a file is not searched.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -259,6 +250,8 @@ pub struct Pattern {
     compares: bool,
     /// The parse worker that searches the files, with the pattern as typed and its rewrite: the hub's set.
     worker: Option<(Arc<Pool>, usize, String, Option<String>)>,
+    /// The languages of the set that made this pattern; none for a pattern inside a worker, which reads no path.
+    kinds: Option<Arc<Kinds>>,
     /// Last: it keeps the grammar's library open, so it drops after the compiled pattern that points into it.
     grammar: Grammar,
 }
@@ -278,7 +271,9 @@ impl Pattern {
         let Some(grammar) = Grammar::of(set, lang) else {
             return Err(PatternError::no_grammar(lang));
         };
-        Pattern::in_grammar(grammar, pattern, rewrite)
+        let mut built = Pattern::in_grammar(grammar, pattern, rewrite)?;
+        built.kinds = Some(set.kinds().clone());
+        Ok(built)
     }
 
     /// PATTERN for any set: the grammar's worker reads it first (task bl-x2trc), and searches the files.
@@ -312,6 +307,7 @@ impl Pattern {
             return Err(PatternError::unread(lang, "its parse did not run"));
         };
         let mut built = built?;
+        built.kinds = Some(set.kinds().clone());
         built.worker = Some((pool, kind, pattern.to_owned(), rewrite.map(str::to_owned)));
         Ok(built)
     }
@@ -358,11 +354,19 @@ impl Pattern {
             literals,
             compares,
             worker: None,
+            kinds: None,
         })
     }
 
     pub fn lang(&self) -> Lang {
         self.grammar.lang
+    }
+
+    /// Whether the file PATH is of this pattern's language, by its name.
+    pub(crate) fn takes(&self, path: &str) -> bool {
+        self.kinds
+            .as_ref()
+            .is_some_and(|k| k.classify(path, b"").0 == self.grammar.lang)
     }
 
     /// The pattern's names that are not metavariables (identifiers and symbols, not keywords, strings or punctuation),

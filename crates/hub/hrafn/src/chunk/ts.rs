@@ -6,7 +6,6 @@ use super::engine::Spec;
 use super::merge::{self, Form};
 use super::parsers::ParserSet;
 use super::refs;
-use super::registry;
 use crate::files::Lang;
 use skald::manifest::Helper;
 use tree_sitter::Node;
@@ -201,7 +200,7 @@ pub(super) fn chunk(
         return Ok(None);
     };
     match chunk_with(
-        registry::helpers(lang),
+        set.kinds().helpers(lang),
         spec,
         language,
         set.refs(lang),
@@ -297,19 +296,18 @@ fn analyse(spec: &Spec, root: Node, n: Node, text: &str) -> Form {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// The grammar a kind asks the registry for is the first one its pack owns: the pack is the one place the name lives.
     #[test]
     fn a_kinds_grammar_is_its_packs() {
-        for &k in registry::langs() {
-            let m = skald::builtin::get(registry::pack_name(k)).expect("a built-in pack");
+        let kinds = crate::chunk::Kinds::opened();
+        for &k in kinds.langs() {
+            let m = skald::builtin::get(kinds.pack_name(&k)).expect("a built-in pack");
             let first = m
                 .grammars
                 .iter()
                 .find(|g| g.repo.is_some())
                 .expect("it owns one");
-            assert_eq!(first.name, registry::grammar_name(k));
+            assert_eq!(first.name, kinds.grammar_name(&k));
         }
     }
 

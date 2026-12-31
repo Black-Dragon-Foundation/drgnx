@@ -25,7 +25,7 @@ pub(crate) use parsers::on_parse_stack;
 pub use parsers::{ParserSet, Parsers, QueryFile, Replaced, Unavailable};
 pub(crate) use pool::Pool;
 pub use refs::{LINES as REF_LINES, Ref};
-pub use registry::hub_grammars;
+pub use registry::Kinds;
 
 /// The chunk budget, in non-whitespace characters (the eval tunes it).
 pub const BUDGET: usize = 1800;
@@ -242,7 +242,7 @@ pub fn symbol_at_line(
     text: &str,
     line: u32,
 ) -> Option<String> {
-    let (lang, _) = crate::files::classify(path, text.as_bytes());
+    let (lang, _) = set.kinds().classify(path, text.as_bytes());
     let (_, symbols) = chunk_file(b, set, path, lang, false, text, BUDGET);
     symbol_at(text, &symbols, line)
 }

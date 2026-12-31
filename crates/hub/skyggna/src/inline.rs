@@ -18,7 +18,7 @@
 
 use super::session::Stop;
 use hrafn::chunk::ParserSet;
-use hrafn::inline_scan::{builtin_lists as lists, scan};
+use hrafn::inline_scan::scan;
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -152,7 +152,7 @@ impl Inline {
             text,
             line,
         } = at;
-        let (lang, _) = hrafn::classify(path, text.as_bytes());
+        let (lang, _) = set.kinds().classify(path, text.as_bytes());
         let row = line.saturating_sub(1) as usize;
         let asked = match lang {
             hrafn::Lang::TEXT => set.claims(path).map(|pack| pack.scan(b2, text, row)),
@@ -169,7 +169,7 @@ impl Inline {
             let Some(tree) = self.tree(set, text, lang) else {
                 return vec![];
             };
-            scan(&tree, text, row, lists())
+            scan(&tree, text, row, set.kinds().inline_lists())
         };
         // the value of each name: a local scope's first, else a global's
         let value = |name: &str| {
@@ -326,7 +326,9 @@ impl Inline {
 
 #[cfg(test)]
 mod list_tests {
-    use super::*;
+    fn lists() -> &'static hrafn::inline_scan::Lists {
+        hrafn::chunk::Kinds::opened().inline_lists()
+    }
 
     /// The lists the module held before the packs carried them (over every grammar Hrafn had).
     #[test]

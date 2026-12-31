@@ -192,8 +192,10 @@ impl App {
         view: Obj<ViewModel>,
     ) -> villa::Result<Changed> {
         let path = self.file_of_view(view).unwrap_or_default();
-        let signs = skald::builtin::language_of(&path)
-            .and_then(skald::builtin::get)
+        let languages = self.languages().clone();
+        let signs = languages
+            .language_of(&path)
+            .and_then(|id| languages.get(id))
             .and_then(|m| m.comments.as_ref());
         let Some(signs) = signs else {
             self.notices.post(Notice {

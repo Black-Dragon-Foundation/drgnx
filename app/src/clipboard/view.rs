@@ -13,6 +13,7 @@ use std::sync::{Arc, mpsc};
 use mynd::Obj;
 use mynd::view::{TextPos, ViewModel};
 use saman::Cancel;
+use skald::builtin::Languages;
 use skjal::{Document, LanguageId};
 use skra::DocId;
 use skra::pieces::{NoDisk, Origin};
@@ -556,24 +557,24 @@ pub(super) fn name_of(path: &Path) -> String {
     name.to_string_lossy().into_owned()
 }
 
-/// The language that the name of the file PATH says.
-fn language(path: Option<&Path>) -> Option<&'static str> {
-    path.and_then(skald::builtin::language_of)
+/// The language of LANGUAGES that the name of the file PATH says.
+fn language<'a>(languages: &'a Languages, path: Option<&Path>) -> Option<&'a str> {
+    path.and_then(|p| languages.language_of(p))
 }
 
 /// The place of the text with the number NO, a piece from the file PATH, which no other document has, and its language.
-fn place(no: u64, path: Option<&Path>) -> (PathBuf, LanguageId) {
+fn place(languages: &Languages, no: u64, path: Option<&Path>) -> (PathBuf, LanguageId) {
     let name = path.map_or_else(|| "text".to_owned(), name_of);
     let place = Path::new("clipboard").join(no.to_string()).join(name);
     (
         place,
-        LanguageId(language(path).unwrap_or("text").to_owned()),
+        LanguageId(language(languages, path).unwrap_or("text").to_owned()),
     )
 }
 
 /// TEXT as a document that nobody can change, at its [`place`].
-fn made(no: u64, path: Option<&Path>, text: &str) -> Document {
-    let (place, language) = place(no, path);
+fn made(languages: &Languages, no: u64, path: Option<&Path>, text: &str) -> Document {
+    let (place, language) = place(languages, no, path);
     let mut doc = Document::made(&place, text);
     doc.language = language;
     doc
@@ -1254,13 +1255,14 @@ impl App {
         };
         self.clip.last += 1;
         let no = self.clip.last;
+        let languages = self.languages().clone();
         if text.len() <= TEXT_HERE {
-            self.show_piece(v, made(no, path.as_deref(), &text));
+            self.show_piece(v, made(&languages, no, path.as_deref(), &text));
             return true;
         }
         let (tx, post) = (self.clip.came.0.clone(), self.post.clone());
         let started = saman::spawn_thread("app:clipboard-text", move |_| {
-            let doc = Box::new(made(no, path.as_deref(), &text));
+            let doc = Box::new(made(&languages, no, path.as_deref(), &text));
             if tx.send((tab, no, Came::Text(doc))).is_ok() {
                 post.send(Msg::Clipboard);
             }
@@ -1275,7 +1277,8 @@ impl App {
     /// The text of ROW is in the view V, and takes edits.
     pub(super) fn show_editor(&mut self, v: &mut View, row: &Row) {
         self.clip.last += 1;
-        let place = place(self.clip.last, row.place().1);
+        let languages = self.languages().clone();
+        let place = place(&languages, self.clip.last, row.place().1);
         let mut doc = Document::open_bytes(&place.0, row.text.as_bytes(), None);
         doc.language = place.1;
         self.show_piece(v, doc);
@@ -1411,7 +1414,8 @@ impl App {
         let Some(goes) = self.goes(v, Some(t.view)) else {
             return self.end_clip_preview(v);
         };
-        let language = language(goes.row.place().1).unwrap_or("text");
+        let languages = self.languages().clone();
+        let language = language(&languages, goes.row.place().1).unwrap_or("text");
         let docs = self.docs.documents();
         let parts = goes.parts_at(docs, t.view, v.indent);
         let text = (&*goes.row.text, parts.as_deref());

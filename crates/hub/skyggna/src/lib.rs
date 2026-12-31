@@ -522,6 +522,12 @@ impl Debug {
         }
     }
 
+    /// The snapshot of the languages in use now, from the same holder: the debugger's adapters, helper scripts and probe
+    /// texts come from it.
+    pub(crate) fn languages(&self) -> Arc<skald::builtin::Languages> {
+        self.parser_set().kinds().languages().clone()
+    }
+
     /// Use HOOK to put the editor's buffer positions on the breakpoints sent for a file (once; a later hook is ignored).
     pub fn on_lines(&self, hook: LinesHook) {
         annall::done(self.inner.lines.set(hook), "mod");
@@ -599,12 +605,11 @@ impl Debug {
         } else {
             caps.clone()
         };
-        let (root, path, adapter_id) = (root.to_owned(), path.to_owned(), adapter_id.to_owned());
+        let texts = probes::texts(&adapters::Table::of(&self.languages()), adapter_id);
+        let (root, path) = (root.to_owned(), path.to_owned());
         saman::blocking::FS
             .run("debug:probes", move |b| {
-                rec.probes(b, &root, |p| {
-                    p.source_bps(&path, &adapter_id, &caps, &taken)
-                })
+                rec.probes(b, &root, |p| p.source_bps(&path, &texts, &caps, &taken))
             })
             .await
             .unwrap_or_else(|e| {

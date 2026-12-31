@@ -163,7 +163,9 @@ fn parse_owed(
             live.unread.push(aside.path.clone());
             continue;
         }
-        let class = crate::files::classify(&aside.path, bytes)
+        let class = set
+            .kinds()
+            .classify(&aside.path, bytes)
             .1
             .as_str()
             .to_owned();
@@ -206,7 +208,7 @@ fn parse(
     bytes: &[u8],
 ) -> LiveFile {
     let text = String::from_utf8_lossy(bytes);
-    let (lang, _) = crate::files::classify(&path, bytes);
+    let (lang, _) = set.kinds().classify(&path, bytes);
     let (_, symbols, refs) =
         crate::chunk::chunk_file_refs(b, set, &path, lang, false, &text, crate::chunk::BUDGET);
     LiveFile {

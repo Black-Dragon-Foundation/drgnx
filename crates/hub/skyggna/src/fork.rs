@@ -15,7 +15,7 @@
 //!
 //! The tree, the sandbox and the protocol are in [`super::fork_hub`].
 
-use super::probes::{log_message, parse, thread_expr};
+use super::probes::{Texts, log_message, parse};
 use super::record::{RunHit, RunInfo, RunProbe};
 use super::session::{self, Handle, Op, Request, SourceBps, Start, Stop, Update};
 use super::{Connected, Launcher};
@@ -321,11 +321,11 @@ pub fn for_tree(config: &Value, root: &Path, tree: &Path) -> Value {
     }
 }
 
-/// The fork's breakpoints: the probes as logpoints, their messages as the run recorded them for ADAPTER_ID (the
+/// The fork's breakpoints: the probes as logpoints, their messages as the run recorded them with TEXTS (of the
 /// configuration's type), and the fork line's plain breakpoint (a probe on that line is read at each of its stops
 /// instead), plus STOP_AT's lines; paths as given.
 pub fn breakpoints(
-    adapter_id: &str,
+    texts: &Texts,
     probes: &[RunProbe],
     fork_line: Option<(&str, u32)>,
     stop_at: &[(String, u32)],
@@ -352,7 +352,7 @@ pub fn breakpoints(
     for p in probes {
         put(
             &p.path,
-            json!({"line": p.line, "logMessage": log_message(adapter_id, &p.id, &p.expr)}),
+            json!({"line": p.line, "logMessage": log_message(texts, &p.id, &p.expr)}),
         );
     }
     by_path
@@ -394,6 +394,8 @@ pub struct Drive {
     pub launcher: Arc<dyn Launcher>,
     pub start: Start,
     pub adapter: String,
+    /// What a probe asks, of the snapshot that the run started with.
+    pub texts: Texts,
     pub target: Target,
     pub probes: Vec<RunProbe>,
     pub change: Change,
@@ -730,7 +732,7 @@ impl Drive {
                 .and_then(|b| b.get("result").and_then(Value::as_str).map(str::to_owned))
             }
         };
-        let thread = match thread_expr(&self.start.adapter_id) {
+        let thread = match self.texts.thread.as_str() {
             // no thread in the language: the run's hits name none either
             "" => Some(String::new()),
             e => eval(e.to_owned()).await,
@@ -863,7 +865,7 @@ pub async fn drive(d: Drive) -> villa::Result<Outcome> {
     };
     let mut start = d.start.clone();
     start.breakpoints = breakpoints(
-        &d.start.adapter_id,
+        &d.texts,
         &d.probes,
         Some((&d.target.path, d.target.line)),
         &[],
@@ -987,7 +989,7 @@ async fn reach_and_run(d: &Drive, t: &mut Tree) -> villa::Result<Outcome> {
     let before = std::mem::take(&mut t.hits);
     // the stopping thread, named as the probes name it
     let frame = stop.frames.first().and_then(|f| f.get("id")).cloned();
-    let thread = match thread_expr(&d.start.adapter_id) {
+    let thread = match d.texts.thread.as_str() {
         "" => Some(String::new()),
         e => t.sessions[si]
             .handle
@@ -1035,7 +1037,7 @@ async fn reach_and_run(d: &Drive, t: &mut Tree) -> villa::Result<Outcome> {
     } else {
         &[]
     };
-    let mut bps = breakpoints(&d.start.adapter_id, &d.probes, None, later);
+    let mut bps = breakpoints(&d.texts, &d.probes, None, later);
     if !bps.iter().any(|s| s.path == d.target.path) {
         bps.push(SourceBps {
             path: d.target.path.clone(),
@@ -1141,6 +1143,8 @@ pub struct Watched {
     pub launcher: Arc<dyn Launcher>,
     pub start: Start,
     pub adapter: String,
+    /// As [`Drive::texts`].
+    pub texts: Texts,
     pub watch: Watch,
     pub limit: Duration,
     /// As [`Drive::stop`].
@@ -1177,7 +1181,7 @@ pub async fn watch(w: Watched) -> villa::Result<RunEnd> {
         Watch::Exception { .. } => vec![],
     };
     let mut start = w.start.clone();
-    start.breakpoints = breakpoints(&w.start.adapter_id, &probes, None, &[]);
+    start.breakpoints = breakpoints(&w.texts, &probes, None, &[]);
     if matches!(w.watch, Watch::Exception { .. }) {
         start.exception_filters = Some(vec![raised_filter(&w.adapter).to_owned()]);
     }

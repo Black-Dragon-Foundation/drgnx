@@ -1042,6 +1042,7 @@ fn a_highlighted_view_keeps_a_keyword_in_its_colour_while_the_text_after_an_edit
             let (tx, rx) = std::sync::mpsc::channel();
             docs.set_highlighting(mynd::Highlighting {
                 grammars: Arc::new(grammars),
+                languages: skald::builtin::opened(),
                 pool: saman::Handle::current().expect("the test's runtime is the pool"),
                 limit: 1 << 20,
                 wake: Arc::new(move || {
@@ -1085,6 +1086,57 @@ fn a_highlighted_view_keeps_a_keyword_in_its_colour_while_the_text_after_an_edit
     .unwrap();
 }
 
+/// A language that is removed and installed again while its file is open: the next frames are plain, then coloured,
+/// with no restart.
+#[test]
+fn a_language_that_comes_and_goes_changes_the_colours_of_an_open_file() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let lock = stig::var("DRGNX_PACK_LOCK").expect("the check sets DRGNX_PACK_LOCK");
+        let dir = stig::var("DRGNX_PACK_GRAMMARS").expect("the check sets DRGNX_PACK_GRAMMARS");
+        let grammars = Arc::new(
+            skald::registry::Grammars::load_lock(
+                b2,
+                std::path::Path::new(&lock),
+                std::path::Path::new(&dir),
+            )
+            .expect("the pack job's grammars"),
+        );
+        saman::block_on_current(async {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wake: skuggsja::highlight::Wake = Arc::new(move || {
+                saman::delivered(tx.send(()), "the wake");
+            });
+            let with = |languages| mynd::Highlighting {
+                grammars: grammars.clone(),
+                languages,
+                pool: saman::Handle::current().expect("the test's runtime is the pool"),
+                limit: 1 << 20,
+                wake: wake.clone(),
+            };
+            let none = Arc::<skald::builtin::Languages>::default();
+            docs.set_highlighting(with(none.clone()));
+            let doc = docs.open_text(document(b2, &sb, "a.rs", "fn main() {}\n"));
+            let (i, _) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+            let kw = w.theme.colour(mot::Token::Kw).to_argb();
+            for round in 0..2 {
+                let plain = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+                assert!(plain.iter().all(|r| r.0 != kw), "{round}: {plain:?}");
+                docs.set_highlighting(with(skald::builtin::opened()));
+                frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+                a_turn().await;
+                rx.try_recv().expect("the parse never ended");
+                let coloured = text_runs(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+                assert!(coloured.iter().any(|r| r.0 == kw), "{round}: {coloured:?}");
+                docs.set_highlighting(with(none.clone()));
+            }
+        });
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_text_that_is_read_again_keeps_its_colours_while_it_is_parsed() {
     saman::entry(|b2| {
@@ -1103,6 +1155,7 @@ fn a_text_that_is_read_again_keeps_its_colours_while_it_is_parsed() {
             let (tx, rx) = std::sync::mpsc::channel();
             docs.set_highlighting(mynd::Highlighting {
                 grammars: Arc::new(grammars),
+                languages: skald::builtin::opened(),
                 pool: saman::Handle::current().expect("the test's runtime is the pool"),
                 limit: 1 << 20,
                 wake: Arc::new(move || {
@@ -1913,6 +1966,7 @@ fn high_contrast_draws_selected_code_in_the_text_colour() {
                 let (tx, rx) = std::sync::mpsc::channel();
                 docs.set_highlighting(mynd::Highlighting {
                     grammars: Arc::new(grammars),
+                    languages: skald::builtin::opened(),
                     pool: saman::Handle::current().expect("the test's runtime is the pool"),
                     limit: 1 << 20,
                     wake: Arc::new(move || {

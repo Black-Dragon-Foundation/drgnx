@@ -1134,6 +1134,84 @@ fn an_initialized_after_a_restart_configures_again_with_the_breakpoints_of_now()
     })
 }
 
+/// A set as a later list brings it, read from the folders of a download: the debuggers of Python and JavaScript with
+/// one line more in each helper script, and another expression for Python's thread.
+fn later_set(b: &saman::Blocking) -> Arc<skald::builtin::Languages> {
+    let dir = tempfile::tempdir().unwrap();
+    let texts = skald::builtin::download_texts(dir.path());
+    for (pack, files) in skald::builtin::FOLDERS
+        .iter()
+        .filter(|(pack, _)| ["python", "javascript"].contains(pack))
+    {
+        for (file, text) in *files {
+            let to = texts.join(pack).join(file);
+            eitri::fs::create_dir_all(b, to.parent().unwrap()).unwrap();
+            let new = if file.starts_with("helpers/") {
+                format!("{text}\n# later")
+            } else {
+                text.replace("__import__('threading').get_ident()", "later()")
+            };
+            eitri::fs::write(b, &to, new).unwrap();
+        }
+    }
+    Arc::new(skald::builtin::read_set(
+        b,
+        &dir.path().join("data"),
+        &dir.path().join("config"),
+        Some(dir.path()),
+    ))
+}
+
+struct NoStart;
+
+impl hrafn::chunk::worker::Launch for NoStart {
+    fn start(
+        &self,
+        _: &saman::Blocking,
+        _: &hrafn::chunk::worker::WorkerSpec,
+    ) -> Result<hrafn::chunk::worker::Started, String> {
+        Err("no worker".into())
+    }
+}
+
+/// The debuggers of a later list or of an update are there with no restart: the adapters, the helper scripts and the
+/// probe texts are of the set in use now, not of the program's start.
+#[test]
+fn the_debugger_reads_the_languages_in_use_now() {
+    saman::entry(|b| {
+        let holder = Arc::new(hrafn::chunk::Parsers::text_only());
+        let (d, _, _, _) = setup(vec![]);
+        d.on_parsers(holder.clone());
+        let sealed = super::fork_seal::Sealed {
+            parsers: holder.clone(),
+            env: runstav::paths::Env::new(&[], 4242),
+            path: vec![],
+            tools: "/t".into(),
+            groups: None,
+        };
+        holder.replace(hrafn::chunk::ParserSet::build_of(
+            Arc::new(hrafn::chunk::Kinds::new(later_set(b))),
+            skald::registry::Grammars::default(),
+            vec![],
+            Arc::new(NoStart),
+        ));
+        for now in [d.languages(), super::fork_hub::Sealer::languages(&sealed)] {
+            let table = super::adapters::Table::of(&now);
+            assert_eq!(super::probes::texts(&table, "debugpy").thread, "later()");
+            for text in [
+                super::hot_reload::program(&now),
+                super::origin::tracer(&now),
+                super::blocked::preload(&now),
+                super::fork_seal::shim_py(&now),
+                super::fork_seal::shim_js(&now),
+            ] {
+                assert!(text.ends_with("# later"), "{text:.40}");
+            }
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn toggle_all_turns_every_breakpoint_off_then_on_again() {
     saman::block_on_paused(async move {

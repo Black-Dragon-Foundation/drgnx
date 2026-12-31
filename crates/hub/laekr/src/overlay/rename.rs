@@ -302,7 +302,7 @@ fn why_of(why: &AmbiguousWhy) -> &'static str {
 }
 
 /// The columns (from 1, in bytes) where NAME stands as a word in LINE.
-pub(super) fn words_at(line: &str, name: &str) -> Vec<u32> {
+pub fn words_at(line: &str, name: &str) -> Vec<u32> {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     line.match_indices(name)
         .filter(|(i, _)| {

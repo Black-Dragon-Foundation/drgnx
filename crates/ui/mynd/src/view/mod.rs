@@ -292,11 +292,12 @@ impl WrapRule {
     }
 }
 
-/// What the views' text is coloured with: the grammars, the pool that parses, the size above which a file is plain
-/// text, and what a finished parse calls so that a frame is drawn.
+/// What the views' text is coloured with: the grammars, the snapshot of the languages, the pool that parses, the size
+/// above which a file is plain text, and what a finished parse calls so that a frame is drawn.
 #[derive(Clone)]
 pub struct Highlighting {
     pub grammars: std::sync::Arc<skald::registry::Grammars>,
+    pub languages: std::sync::Arc<skald::builtin::Languages>,
     pub pool: saman::Handle,
     pub limit: u64,
     pub wake: Wake,
@@ -636,13 +637,30 @@ impl Documents {
         });
     }
 
-    /// The text of the views is coloured with H from the next frame on. A text whose grammars H did not change keeps
-    /// its colours; each other one is parsed again.
+    /// The text of the views is coloured with H from the next frame on. A text whose grammars and queries H did not
+    /// change keeps its colours; each other one is parsed again.
     pub fn set_highlighting(&mut self, h: Highlighting) {
         self.text
             .highlights
-            .retain(|_, x| x.same_grammars(&h.grammars));
+            .retain(|_, x| x.same_texts(&h.languages) && x.same_grammars(&h.grammars));
         self.text.colour = Some(h);
+    }
+
+    /// Document ID is of LANGUAGE from now on, as the languages of the editor changed; one whose language changed is
+    /// coloured anew.
+    pub fn set_language(&mut self, id: DocId, language: skjal::LanguageId) {
+        let mut changed = false;
+        self.text.store.update(|s| {
+            if let Ok(d) = s.docs.get_mut(id)
+                && d.language != language
+            {
+                d.language = language;
+                changed = true;
+            }
+        });
+        if changed {
+            self.text.highlights.remove(&id);
+        }
     }
 
     /// GUARD is dropped when the first parse of document DOC has ended, or when there is none, or it began already.

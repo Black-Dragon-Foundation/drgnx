@@ -403,9 +403,9 @@ impl Hub {
         let eq = exact_query(q, mode, cut);
         let bad = |e: String| error(ErrorCode::InvalidParams, e, Some("text"));
         let mut mine = if mode == w::QueryMode::Pattern {
-            let lang = hrafn::Lang::parse(q.lang.as_deref().unwrap_or(""));
             // the pattern and the texts are read by the grammar's worker, which this waits for
             let (set, texts) = (self.parsers().current(), asides.clone());
+            let lang = set.kinds().lang(q.lang.as_deref().unwrap_or(""));
             let (text, eq) = (q.text.as_str().to_owned(), eq.clone());
             crate::clock::blocking(move |b| {
                 hrafn::structural::Pattern::new_isolated(b, &set, lang, &text, None)

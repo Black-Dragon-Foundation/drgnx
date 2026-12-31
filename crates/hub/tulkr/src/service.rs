@@ -15,6 +15,7 @@ use crate::turn::{Caller, Turn, Turns};
 use crate::view::{self, Doc, Kind};
 use hattr::servers::Servers;
 use serde_json::{Map, Value, json};
+use skald::builtin::Languages;
 use skald::manifest::{Ready, Server};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -106,13 +107,13 @@ pub fn entry_of(key: &ServerAt) -> String {
 }
 
 /// The language of PATH: the name of the pack whose files it is.
-pub fn language_of(path: &Path) -> Option<&'static str> {
+pub fn language_of<'a>(languages: &'a Languages, path: &Path) -> Option<&'a str> {
     let name = path.file_name()?.to_str()?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default();
-    skald::builtin::manifests().iter().find_map(|m| {
+    languages.manifests().iter().find_map(|m| {
         let is =
             m.files.extensions.iter().any(|e| e == ext) || m.files.names.iter().any(|f| f == name);
         is.then_some(m.pack.as_str())
@@ -120,16 +121,18 @@ pub fn language_of(path: &Path) -> Option<&'static str> {
 }
 
 /// The server that answers for LANGUAGE, from the first pack that names one.
-pub fn server_for(language: &str) -> Option<&'static Server> {
-    skald::builtin::manifests()
+pub fn server_for<'a>(languages: &'a Languages, language: &str) -> Option<&'a Server> {
+    languages
+        .manifests()
         .iter()
         .flat_map(|m| &m.servers)
         .find(|s| s.languages.iter().any(|l| l == language))
 }
 
 /// The server ID, and the pack that names it.
-pub fn server(id: &str) -> Option<(&'static str, &'static Server)> {
-    skald::builtin::manifests()
+pub fn server<'a>(languages: &'a Languages, id: &str) -> Option<(&'a str, &'a Server)> {
+    languages
+        .manifests()
         .iter()
         .flat_map(|m| m.servers.iter().map(|s| (m.pack.as_str(), s)))
         .find(|(_, s)| s.id == id)
@@ -388,6 +391,30 @@ fn no_format(why: &str) -> villa::Error {
     villa::Error::refused(format!("The format is not applied: {why}."))
 }
 
+/// Whether a question starts a server and does not wait for it: a list of completions comes while the user types, and
+/// an agent's reads and `tx check` wait for no server that loads.
+fn waits_not(what: &What, caller: Caller, kind: Kind) -> bool {
+    matches!(what, What::Completion(_))
+        || (caller == Caller::Agent && (kind == Kind::Reads || matches!(what, What::Diagnostics)))
+}
+
+/// Why the change of the file SHOWN is refused; none: it may be written. An agent does not learn the name of a file
+/// that the user keeps out.
+fn unwritable_why(
+    caller: Caller,
+    private: bool,
+    other: Option<String>,
+    shown: &Path,
+) -> Option<String> {
+    if caller == Caller::Agent && private {
+        return Some("it changes a file that is kept out".to_owned());
+    }
+    let why = private
+        .then(|| "the file is kept out".to_owned())
+        .or(other)?;
+    Some(format!("{}: {why}", shown.display()))
+}
+
 fn no_rename(why: &str) -> villa::Error {
     villa::Error::refused(format!("The rename is not done: {why}."))
 }
@@ -466,8 +493,10 @@ struct Live<H: Host> {
 }
 
 impl<H: Host> Live<H> {
-    fn entry_for(&self, key: &ServerAt) -> Option<(&'static str, &'static Server)> {
-        server(&key.server)
+    /// The server of KEY and the pack that names it, as the languages have them now.
+    fn entry_for(&self, key: &ServerAt) -> Option<(String, Server)> {
+        server(&self.host.languages(), &key.server)
+            .map(|(pack, server)| (pack.to_owned(), server.clone()))
     }
 
     /// What the server needs now, in MiB.
@@ -559,7 +588,7 @@ impl<H: Host> Live<H> {
             command,
             root: key.root.clone(),
             own: own.clone(),
-            caches: caches(entry, self.host.home().as_deref()),
+            caches: caches(&entry, self.host.home().as_deref()),
             hidden,
         };
         let (spec, status, runner) = crate::clock::blocking(move |b| {
@@ -590,8 +619,8 @@ impl<H: Host> Live<H> {
             .await
             .map_err(|e| failed(e.to_string()))?;
         let project_code = Self::project_code(&servers, &key.root);
-        let settings = configuration(entry, project_code, &own.display().to_string());
-        let initialize = initialize(entry, &key.root, &settings);
+        let settings = configuration(&entry, project_code, &own.display().to_string());
+        let initialize = initialize(&entry, &key.root, &settings);
         Ok(Running {
             reader: process.reader,
             writer: process.writer,
@@ -895,8 +924,9 @@ impl<H: Host> Service<H> {
     }
 
     fn key_of(&self, root: &Path, path: &Path) -> villa::Result<ServerAt> {
-        let server = language_of(path)
-            .and_then(server_for)
+        let languages = self.live.host.languages();
+        let server = language_of(&languages, path)
+            .and_then(|language| server_for(&languages, language))
             .ok_or_else(|| villa::Error::unavailable(Refusal::NoServer.words()))?;
         Ok(ServerAt {
             root: root.to_path_buf(),
@@ -928,10 +958,7 @@ impl<H: Host> Service<H> {
         let key = self.key_of(&ask.root, &ask.path)?;
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
-        // a list of completions comes while the user types: it starts a server and does not wait for it
-        // and `tx check` waits for none that loads
-        let listed = matches!(ask.what, What::Completion(_))
-            || (ask.caller == Caller::Agent && matches!(ask.what, What::Diagnostics));
+        let listed = waits_not(&ask.what, ask.caller, ask.kind);
         let start = if listed { Duration::ZERO } else { wait };
         let ready = tokio::select! {
             ready = handle.ready(start) => ready,
@@ -1009,10 +1036,7 @@ impl<H: Host> Service<H> {
             ));
         }
         let number = view::hash(ask.kind, &want);
-        let reload = self
-            .live
-            .entry_for(key)
-            .and_then(|(_, entry)| entry.reload.clone());
+        let reload = self.live.entry_for(key).and_then(|(_, entry)| entry.reload);
         let (mut open, columns, pulls, heard) = {
             let mut held = saman::lock(&self.live.held);
             let held = held.entry(key.clone()).or_default();
@@ -1104,7 +1128,7 @@ impl<H: Host> Service<H> {
                     "textDocument/didOpen",
                     json!({"textDocument": {
                         "uri": answers::uri_of(&path),
-                        "languageId": language_of(&path).unwrap_or_default(),
+                        "languageId": language_of(&self.live.host.languages(), &path).unwrap_or_default(),
                         "version": version,
                         "text": text,
                     }}),
@@ -1195,7 +1219,7 @@ impl<H: Host> Service<H> {
         let mut readable = self
             .live
             .entry_for(key)
-            .map(|(_, entry)| caches(entry, self.live.host.home().as_deref()))
+            .map(|(_, entry)| caches(&entry, self.live.host.home().as_deref()))
             .unwrap_or_default();
         readable.extend([root, PathBuf::from("/usr")]);
         let mut answer = crate::clock::blocking(move |b| {
@@ -1275,14 +1299,9 @@ impl<H: Host> Service<H> {
         let private = self.live.host.refusals(paths.clone()).await?;
         let other = self.live.host.unwritable(root, paths.clone()).await?;
         for ((path, private), other) in paths.iter().zip(private).zip(other) {
-            // an agent does not learn the name of a file that the user keeps out
-            if caller == Caller::Agent && private.is_some() {
-                return Err(no_rename("it changes a file that is kept out"));
-            }
-            let why = private.map(|_| "the file is kept out".to_owned()).or(other);
-            if let Some(why) = why {
-                let shown = path.strip_prefix(root).unwrap_or(path).display();
-                return Err(no_rename(&format!("{shown}: {why}")));
+            let shown = path.strip_prefix(root).unwrap_or(path);
+            if let Some(why) = unwritable_why(caller, private.is_some(), other, shown) {
+                return Err(no_rename(&why));
             }
         }
         Ok(())
@@ -1356,7 +1375,7 @@ impl<H: Host> Service<H> {
     }
 
     fn key(&self, root: &Path, id: &str) -> villa::Result<ServerAt> {
-        server(id)
+        server(&self.live.host.languages(), id)
             .ok_or_else(|| villa::Error::invalid(format!("no pack names a server {id:?}")))?;
         Ok(ServerAt {
             root: root.to_path_buf(),
@@ -1393,7 +1412,9 @@ impl<H: Host> Service<H> {
                 json!({"root": key.root, "server": key.server, "state": phase.name(), "why": why})
             })
             .collect();
-        let known: Vec<Value> = skald::builtin::manifests()
+        let languages = self.live.host.languages();
+        let known: Vec<Value> = languages
+            .manifests()
             .iter()
             .flat_map(|m| m.servers.iter().map(move |s| (&m.pack, s)))
             .map(|(pack, s)| {
@@ -1488,14 +1509,16 @@ mod tests {
 
     #[test]
     fn a_file_has_the_server_of_its_language() {
-        assert_eq!(language_of(Path::new("/w/a.rs")), Some("rust"));
-        assert!(server_for("rust").is_some());
-        assert_eq!(language_of(Path::new("/w/a.unknown")), None);
+        let all = skald::builtin::opened();
+        assert_eq!(language_of(&all, Path::new("/w/a.rs")), Some("rust"));
+        assert!(server_for(&all, "rust").is_some());
+        assert_eq!(language_of(&all, Path::new("/w/a.unknown")), None);
     }
 
     #[test]
     fn the_folder_and_the_project_code_go_into_the_settings_only_as_the_user_allows() {
-        let entry = server_for("rust").expect("the pack");
+        let all = skald::builtin::opened();
+        let entry = server_for(&all, "rust").expect("the pack");
         let off = configuration(entry, false, "/own");
         let on = configuration(entry, true, "/own");
         assert_ne!(off, on);
@@ -1519,6 +1542,27 @@ mod tests {
         assert_eq!(answer["actions"][0]["edits"], json!([]));
         assert!(answer["actions"][0]["refused"].is_string());
         assert!(refuse_denied(&mut json!({"edits": edits}), &denied).is_err());
+    }
+
+    // Proves: `tx check` and an agent's read wait for no server that loads; a change and a person do.
+    #[test]
+    fn a_check_and_a_read_of_an_agent_do_not_wait_for_a_server() {
+        let at = What::Definition(At { line: 0, column: 0 });
+        assert!(waits_not(&What::Diagnostics, Caller::Agent, Kind::Changes));
+        assert!(waits_not(&at, Caller::Agent, Kind::Reads));
+        assert!(!waits_not(&at, Caller::Agent, Kind::Changes));
+        assert!(!waits_not(&at, Caller::Person, Kind::Reads));
+    }
+
+    // Proves: an agent does not learn the name of a kept out file from a refused change; a person does.
+    #[test]
+    fn a_refused_change_names_no_kept_out_file_to_an_agent() {
+        let shown = Path::new("secret/key.py");
+        let agent = unwritable_why(Caller::Agent, true, None, shown).unwrap();
+        assert!(!agent.contains("secret"), "{agent}");
+        let person = unwritable_why(Caller::Person, true, None, shown).unwrap();
+        assert!(person.contains("secret/key.py"), "{person}");
+        assert_eq!(unwritable_why(Caller::Agent, false, None, shown), None);
     }
 
     #[test]

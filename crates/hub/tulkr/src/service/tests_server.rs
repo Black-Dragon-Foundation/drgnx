@@ -169,6 +169,9 @@ impl hattr::host::Base for Fake {
 }
 
 impl Host for Fake {
+    fn languages(&self) -> Arc<skald::builtin::Languages> {
+        skald::builtin::opened()
+    }
     fn sandbox(&self) -> Boxed<'_, Result<Arc<crate::host::Sandboxing>, String>> {
         Box::pin(async { Err("a test starts no program".to_owned()) })
     }
@@ -226,8 +229,17 @@ impl Host for Fake {
     }
 }
 
+/// The id of the server that answers for rust.
+fn rust_server() -> String {
+    let languages = skald::builtin::opened();
+    server_for(&languages, "rust")
+        .expect("a pack's server")
+        .id
+        .clone()
+}
+
 fn service(script: Script) -> (Arc<Service<Fake>>, Arc<Script>) {
-    let id = server_for("rust").expect("a pack's server").id.clone();
+    let id = rust_server();
     let mut each = serde_json::Map::new();
     each.insert(id, json!({"command": ["/bin/server"]}));
     let reads = Values(BTreeMap::from([
@@ -471,7 +483,7 @@ fn the_marks_go_with_the_file_and_with_the_server() {
         .await;
         crate::clock::sleep(Duration::from_secs(1)).await;
         let before = heard_of(&service);
-        let id = server_for("rust").expect("a pack's server").id.clone();
+        let id = rust_server();
         service.stop(Path::new(ROOT), &id).expect("a server");
         until("the report is gone", || {
             service.problems(Path::new(ROOT)).is_empty()

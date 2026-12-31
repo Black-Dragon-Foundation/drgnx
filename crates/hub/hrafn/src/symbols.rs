@@ -558,7 +558,7 @@ pub fn outline_text(
     path: &str,
     text: &str,
 ) -> Option<(crate::Lang, Vec<OutlineEntry>)> {
-    let (lang, _) = crate::files::classify(path, text.as_bytes());
+    let (lang, _) = set.kinds().classify(path, text.as_bytes());
     if lang == crate::Lang::TEXT && !path.ends_with(".toml") {
         return None;
     }

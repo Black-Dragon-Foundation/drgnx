@@ -47,12 +47,18 @@ fn service(f: &Front) -> villa::Result<Arc<Service<Front>>> {
 
 /// The language server of PATH in ROOT for an agent's change: its id, or why none can run here.
 pub(crate) async fn here(f: &Front, root: &Path, path: &Path) -> Result<String, String> {
-    let server = tulkr::service::language_of(path)
-        .and_then(tulkr::service::server_for)
-        .ok_or_else(|| "no pack names a language server for this file".to_owned())?;
-    let service = service(f).map_err(|e| e.message().to_owned())?;
+    let me = f
+        .tool_hub
+        .front()
+        .ok_or_else(|| "the hub is starting".to_owned())?;
+    let languages = tulkr::host::Host::languages(&*me);
+    let server = tulkr::service::language_of(&languages, path)
+        .and_then(|l| tulkr::service::server_for(&languages, l))
+        .ok_or_else(String::new)?;
+    let not = |why: &str| format!("the language server {} does not run: {why}", server.id);
+    let service = service(f).map_err(|e| not(e.message()))?;
     match service.cannot_run(root, path).await {
-        Some(why) => Err(why),
+        Some(why) => Err(not(&why)),
         None => Ok(server.id.clone()),
     }
 }
@@ -60,6 +66,15 @@ pub(crate) async fn here(f: &Front, root: &Path, path: &Path) -> Result<String, 
 /// An agent's question, over the texts of its session. An answer that is not whole is an error: a cut list, or a file
 /// that the server does not see as the session has it.
 pub(crate) async fn for_agent(f: &Front, asked: ServerAsk) -> villa::Result<ServerSaid> {
+    asked_as(f, asked, Kind::Changes).await
+}
+
+/// [`for_agent`] for a question that reads: it waits for no server that loads.
+pub(crate) async fn reading(f: &Front, asked: ServerAsk) -> villa::Result<ServerSaid> {
+    asked_as(f, asked, Kind::Reads).await
+}
+
+async fn asked_as(f: &Front, asked: ServerAsk, kind: Kind) -> villa::Result<ServerSaid> {
     let at = At {
         line: u64::from(asked.line),
         column: u64::from(asked.column),
@@ -83,7 +98,7 @@ pub(crate) async fn for_agent(f: &Front, asked: ServerAsk) -> villa::Result<Serv
             path: asked.path,
             conn: 0,
             caller: Caller::Agent,
-            kind: Kind::Changes,
+            kind,
             what,
             over: Some(asked.texts),
         })

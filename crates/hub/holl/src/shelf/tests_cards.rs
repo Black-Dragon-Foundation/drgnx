@@ -139,6 +139,60 @@ fn an_address_is_added_only_for_the_hash_of_its_card_and_takes_no_ending_of_ours
     .unwrap();
 }
 
+struct Never;
+
+impl hrafn::chunk::worker::Launch for Never {
+    fn start(
+        &self,
+        _b: &saman::Blocking,
+        _: &hrafn::chunk::worker::WorkerSpec,
+    ) -> Result<hrafn::chunk::worker::Started, String> {
+        Err("no worker in this test".to_owned())
+    }
+}
+
+/// A language from an address is read with its name and its server, at once and after a restart; its parser is not
+/// run, and its page says so.
+#[test]
+fn a_language_of_an_address_works_without_colours_and_says_why() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (shelf, folder, copy) = open(b, root.path());
+        let own = write(b, &copy, "own", "1", "[\"serve\"]");
+        list(b, &copy, 1, "1", &own, "");
+        write(b, &copy, "far", "1", "[\"serve\"]");
+        let pack = copy.join("far").join("pack.toml");
+        let mut text = eitri::fs::read_to_string(b, &pack).unwrap();
+        text.push_str(&format!(
+            "[[grammars]]\nname = \"rust\"\nrepo = \"https://example.org/g\"\ncommit = \"{COMMIT}\"\n"
+        ));
+        eitri::fs::write(b, &pack, text).unwrap();
+        let card = shelf.inspect(b, inspect(&folder, None, Some(FAR))).unwrap();
+        let yes = ShelfAdd {
+            address: FAR.to_owned(),
+            commit: COMMIT.to_owned(),
+            hash: card.hash.clone(),
+            endings: Vec::new(),
+            folder: Some(folder.clone()),
+        };
+        shelf.add(b, yes).unwrap();
+        // the hub reads the set after the yes, and a hub that starts reads the same
+        let (data, config) = (root.path().join("data"), root.path().join("config"));
+        for _ in 0..2 {
+            let read = skald::builtin::read_set(b, &data, &config, None);
+            let far = read.get("far").expect("the language is there");
+            assert!(far.servers.iter().any(|s| s.id == "serve"));
+            assert!(!read.runs_here("far"));
+            let kinds = Arc::new(hrafn::chunk::Kinds::new(Arc::new(read)));
+            let grammars = skald::registry::Grammars::default();
+            let set = hrafn::chunk::ParserSet::build_of(kinds, grammars, Vec::new(), Arc::new(Never));
+            let why = set.query_fault(b, "far").expect("the page says it");
+            assert!(why.contains("not from our list"), "{why}");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_update_that_reaches_more_waits_for_its_hash_and_a_withdrawn_version_does_not_come_back() {
     saman::entry(|b| {
