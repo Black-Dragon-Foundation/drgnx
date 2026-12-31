@@ -6,14 +6,20 @@ use mynd::Pad;
 use mynd::kit::{Tone, size};
 use tafl::{List, Obj, State};
 
-use super::{DOC, Head, rows::Row};
+use super::{DOC, Head, rows::DebugRow};
 
 /// The side of an action of a row (the look's `.fr .hb .ib`).
 const ACTION: f32 = 22.0;
 /// How far a level of a variable stands in.
 const LEVEL: f32 = 12.0;
 
-fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str, row: Obj<Row>) {
+fn action(
+    ui: &mut mynd::Ui,
+    icon: &'static str,
+    label: &'static str,
+    cmd: &str,
+    row: Obj<DebugRow>,
+) {
     ui.row(move |ui| {
         ui.icon(move |_| mynd::Icon(icon))
             .width(Lp(size::CHEVRON))
@@ -28,7 +34,7 @@ fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str,
 }
 
 /// The chevron of a row that opens (MORE), or its place.
-fn chevron(ui: &mut mynd::Ui, row: Obj<Row>, more: bool) {
+fn chevron(ui: &mut mynd::Ui, row: Obj<DebugRow>, more: bool) {
     if !more {
         ui.row(|_| {}).width(Lp(size::CHEVRON));
         return;
@@ -44,7 +50,7 @@ fn chevron(ui: &mut mynd::Ui, row: Obj<Row>, more: bool) {
     .colour(T::Muted);
 }
 
-impl mynd::Present for Row {
+impl mynd::Present for DebugRow {
     fn present(ui: &mut mynd::Ui, row: Obj<Self>) {
         ui.switch(
             move |r| {
@@ -367,10 +373,10 @@ pub(super) fn install(
     docs: &mut mynd::Documents,
     name: &str,
     h: Obj<Head>,
-    list: List<Row>,
+    list: List<DebugRow>,
     fields: Fields,
 ) {
-    docs.present::<Row>();
+    docs.present::<DebugRow>();
     docs.register(name, move |ui, _| {
         ui.column(move |ui| {
             head(ui, h);

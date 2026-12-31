@@ -26,7 +26,7 @@ use crate::link::Msg;
 use crate::project::Project;
 use crate::side::{FIRST, SideView};
 
-use rows::{Ask, Data, Need, Point, Row};
+use rows::{Ask, Data, DebugRow, Need, Point};
 
 pub(crate) const DOC: &str = "run-debug";
 
@@ -143,8 +143,8 @@ pub(crate) struct Debugger {
     pending: Option<Value>,
     /// The breakpoint that is edited: its id and its words.
     editing: Option<(i64, String)>,
-    list: List<Row>,
-    shown: Vec<(u64, Obj<Row>)>,
+    list: List<DebugRow>,
+    shown: Vec<(u64, Obj<DebugRow>)>,
     /// The breakpoints that the last list of their file said no program has taken.
     unbound: std::collections::HashSet<u64>,
     configs: Configs,
@@ -248,7 +248,7 @@ impl App {
         let hit = e.durable(slab, String::new());
         let function = e.durable(slab, String::new());
         let answer = e.durable(slab, String::new());
-        let list = e.list::<Row>();
+        let list = e.list::<DebugRow>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
         let debugger = Box::new(Debugger {
             root: root.clone(),
@@ -717,11 +717,11 @@ impl App {
         };
         let head = d.head_now();
         let want = rows::plan(&d.data);
-        let held: std::collections::HashMap<u64, Obj<Row>> = d.shown.iter().copied().collect();
+        let held: std::collections::HashMap<u64, Obj<DebugRow>> = d.shown.iter().copied().collect();
         let (slot, list, before) = (d.head, d.list, &d.shown);
         let shown = self.engine.write(Origin::Model, |w| {
             slot.update(w, |m| *m = head);
-            let objs: Vec<(u64, Obj<Row>)> = want
+            let objs: Vec<(u64, Obj<DebugRow>)> = want
                 .iter()
                 .map(|row| match held.get(&row.id) {
                     Some(o) => {
@@ -813,7 +813,7 @@ impl App {
     }
 
     /// The adapter of ROW's configuration is installed; the configurations of window OS's project are read again then.
-    fn debug_install(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+    fn debug_install(&mut self, os: u64, row: DebugRow) -> villa::Result<Changed> {
         let Some(root) = self.debug_root(os) else {
             return Ok(Changed::Nothing);
         };
@@ -1131,7 +1131,7 @@ impl App {
     }
 
     /// The objects that ROW's local, or the locals of its scope, reach, in the page.
-    fn debug_graph_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+    fn debug_graph_row(&mut self, os: u64, row: DebugRow) -> villa::Result<Changed> {
         let session = self.debug_session(os)?;
         let locals = row.kind == "scope";
         let place = code::Place {
@@ -1150,7 +1150,7 @@ impl App {
     }
 
     /// The run of ROW is kept past its time, or not any more.
-    fn debug_pin(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+    fn debug_pin(&mut self, os: u64, row: DebugRow) -> villa::Result<Changed> {
         let Some(root) = self.debug_root(os) else {
             return Ok(Changed::Nothing);
         };
@@ -1170,7 +1170,7 @@ impl App {
     }
 
     /// The memory (MEMORY) or the machine code that ROW stands at, in the page.
-    fn debug_code_row(&mut self, os: u64, row: Row, memory: bool) -> villa::Result<Changed> {
+    fn debug_code_row(&mut self, os: u64, row: DebugRow, memory: bool) -> villa::Result<Changed> {
         let session = self.debug_session(os)?;
         let place = code::Place {
             what: if memory {
@@ -1188,7 +1188,7 @@ impl App {
     }
 
     /// The fields of ROW's breakpoint stand under the list, filled with what it has.
-    fn debug_edit_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+    fn debug_edit_row(&mut self, os: u64, row: DebugRow) -> villa::Result<Changed> {
         let Some(root) = self.debug_root(os) else {
             return Ok(Changed::Nothing);
         };
@@ -1215,7 +1215,7 @@ impl App {
         Ok(self.all_dirty())
     }
 
-    fn debug_remove_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+    fn debug_remove_row(&mut self, os: u64, row: DebugRow) -> villa::Result<Changed> {
         let Some(root) = self.debug_root(os) else {
             return Ok(Changed::Nothing);
         };
@@ -1243,7 +1243,7 @@ impl App {
         Ok(Changed::Nothing)
     }
 
-    fn debug_open_row(&mut self, os: u64, row: Row) -> villa::Result<Changed> {
+    fn debug_open_row(&mut self, os: u64, row: DebugRow) -> villa::Result<Changed> {
         let Some(root) = self.debug_root(os) else {
             return Ok(Changed::Nothing);
         };

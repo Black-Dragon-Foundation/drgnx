@@ -7,7 +7,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 tafl::model! {
     /// One row of the view. KIND: `section`, `file`, `commit`, `branch`, `more`, `none`.
-    pub struct Row {
+    pub struct ScmRow {
         pub id: u64,
         pub kind: String,
         /// Of a section and of a `more` row: `merge`, `staged`, `changes`, `graph`, `branches`. Of a file: its section.
@@ -52,10 +52,10 @@ pub struct Data {
     pub marks: Option<(String, String, String)>,
 }
 
-fn row(kind: &str, side: &str, path: &str) -> Row {
+fn row(kind: &str, side: &str, path: &str) -> ScmRow {
     let mut hash = DefaultHasher::new();
     (kind, side, path).hash(&mut hash);
-    Row {
+    ScmRow {
         id: hash.finish(),
         kind: kind.to_owned(),
         side: side.to_owned(),
@@ -71,7 +71,7 @@ fn row(kind: &str, side: &str, path: &str) -> Row {
     }
 }
 
-fn file(data: &Data, side: &str, change: &ChangeRow, letter: &str) -> Row {
+fn file(data: &Data, side: &str, change: &ChangeRow, letter: &str) -> ScmRow {
     let mut r = row("file", side, &change.path);
     let (dir, name) = change.path.rsplit_once('/').unwrap_or(("", &change.path));
     r.name = name.to_owned();
@@ -99,7 +99,7 @@ fn question(data: &Data, side: &str, path: &str) -> String {
 }
 
 /// A section's head, and its rows when it is open.
-fn section(data: &Data, out: &mut Vec<Row>, side: &str, title: &str, files: Vec<Row>) {
+fn section(data: &Data, out: &mut Vec<ScmRow>, side: &str, title: &str, files: Vec<ScmRow>) {
     if files.is_empty() {
         return;
     }
@@ -132,7 +132,7 @@ pub fn age(now: i64, then: i64) -> String {
 }
 
 /// The rows of DATA at NOW (seconds since the epoch).
-pub fn plan(data: &Data, now: i64) -> Vec<Row> {
+pub fn plan(data: &Data, now: i64) -> Vec<ScmRow> {
     let mut out = Vec::new();
     if let Some(branches) = &data.branches {
         let mut head = row("section", "branches", "");

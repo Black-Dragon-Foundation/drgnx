@@ -20,7 +20,7 @@ use crate::link::Msg;
 use crate::project::Project;
 use crate::side::{FIRST, SideView};
 
-use rows::{Data, Row};
+use rows::{Data, ScmRow};
 
 pub(crate) const DOC: &str = "source-control";
 
@@ -142,9 +142,9 @@ pub(crate) struct Scm {
     remote: Option<(u64, String)>,
     head: Obj<Head>,
     message: State<String>,
-    list: List<Row>,
+    list: List<ScmRow>,
     /// What the list holds.
-    shown: Vec<(u64, Obj<Row>)>,
+    shown: Vec<(u64, Obj<ScmRow>)>,
 }
 
 impl Scm {
@@ -251,7 +251,7 @@ impl App {
             path: Arc::from(&[][..]),
         });
         let message = e.durable(slab, String::new());
-        let list = e.list::<Row>();
+        let list = e.list::<ScmRow>();
         let head = e.write(Origin::Model, |w| w.insert(Head::default()));
         let scm = Box::new(Scm {
             root: root.clone(),
@@ -541,11 +541,11 @@ impl App {
         } else {
             Vec::new()
         };
-        let held: std::collections::HashMap<u64, Obj<Row>> = s.shown.iter().copied().collect();
+        let held: std::collections::HashMap<u64, Obj<ScmRow>> = s.shown.iter().copied().collect();
         let (slot, list, before) = (s.head, s.list, &s.shown);
         let shown = self.engine.write(Origin::Model, |w| {
             slot.update(w, |m| *m = head);
-            let objs: Vec<(u64, Obj<Row>)> = want
+            let objs: Vec<(u64, Obj<ScmRow>)> = want
                 .iter()
                 .map(|row| match held.get(&row.id) {
                     Some(o) => {
@@ -690,7 +690,7 @@ impl App {
         .detach("a call ends with the hub's answer");
     }
 
-    fn scm_run(&mut self, os: u64, id: &str, row: Option<Row>) -> villa::Result<Changed> {
+    fn scm_run(&mut self, os: u64, id: &str, row: Option<ScmRow>) -> villa::Result<Changed> {
         let Some(root) = self.scm_root(os) else {
             return Ok(Changed::Nothing);
         };

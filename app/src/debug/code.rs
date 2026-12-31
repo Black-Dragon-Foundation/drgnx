@@ -34,7 +34,7 @@ tafl::model! {
 }
 
 tafl::model! {
-    pub struct Line {
+    pub struct MachineLine {
         pub id: u64,
         pub text: String,
     }
@@ -65,7 +65,7 @@ pub struct Place {
 #[derive(Clone, Copy)]
 struct Core {
     head: Obj<Head>,
-    lines: List<Line>,
+    lines: List<MachineLine>,
 }
 
 /// The tabs that show the page, and what it shows.
@@ -73,7 +73,7 @@ struct Core {
 pub(crate) struct Pages {
     open: BTreeMap<u64, u64>,
     core: Option<Core>,
-    shown: Vec<(u64, Obj<Line>)>,
+    shown: Vec<(u64, Obj<MachineLine>)>,
     place: Option<Place>,
     lines: Vec<String>,
     error: String,
@@ -204,7 +204,7 @@ fn past_lines(got: &DebugPastStop) -> Vec<String> {
     out
 }
 
-impl mynd::Present for Line {
+impl mynd::Present for MachineLine {
     fn present(ui: &mut mynd::Ui, line: Obj<Self>) {
         ui.text(move |r| line.get(r).text)
             .style(mynd::Style::Code)
@@ -248,7 +248,7 @@ fn page(ui: &mut mynd::Ui, core: Core) {
 }
 
 fn install(docs: &mut mynd::Documents, name: &str, core: Core) {
-    docs.present::<Line>();
+    docs.present::<MachineLine>();
     docs.register(name, move |ui, _| {
         page(ui, core);
         Ok(())
@@ -288,7 +288,7 @@ impl App {
             None => {
                 let e = &mut self.engine;
                 let core = Core {
-                    lines: e.list::<Line>(),
+                    lines: e.list::<MachineLine>(),
                     head: e.write(Origin::Model, |w| w.insert(Head::default())),
                 };
                 self.debug_code.core = Some(core);
@@ -449,15 +449,15 @@ impl App {
             ),
             error: pages.error.clone(),
         };
-        let held: HashMap<u64, Obj<Line>> = pages.shown.iter().copied().collect();
+        let held: HashMap<u64, Obj<MachineLine>> = pages.shown.iter().copied().collect();
         let (lines, before) = (&pages.lines, &pages.shown);
         let shown = self.engine.write(Origin::Model, |w| {
             core.head.update(w, |m| *m = head);
-            let objs: Vec<(u64, Obj<Line>)> = lines
+            let objs: Vec<(u64, Obj<MachineLine>)> = lines
                 .iter()
                 .enumerate()
                 .map(|(i, text)| {
-                    let line = Line {
+                    let line = MachineLine {
                         id: i as u64,
                         text: text.clone(),
                     };
