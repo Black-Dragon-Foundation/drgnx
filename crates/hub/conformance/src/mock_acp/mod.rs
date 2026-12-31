@@ -619,7 +619,9 @@ impl Agent {
             "session/close" => flag(&self.argv, "--gate-close"),
             _ => None,
         };
-        if let Some(path) = gate {
+        if let Some(path) = gate
+            && !eitri::fs::present(b, std::path::Path::new(&path))
+        {
             self.log("gated", json!({"method": method}));
             while !eitri::fs::present(b, std::path::Path::new(&path)) {
                 self.sleep(b, "", Duration::from_millis(50));
