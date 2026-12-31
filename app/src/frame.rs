@@ -240,8 +240,9 @@ pub struct App {
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
     /// The Source Control of each held project, by its root ([`crate::scm`]).
     pub(crate) scm: std::collections::BTreeMap<std::path::PathBuf, Box<crate::scm::Scm>>,
-    /// The open project's Run and Debug ([`crate::debug`]).
-    pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
+    /// The Run and Debug of each held project, by its root ([`crate::debug`]).
+    pub(crate) debugger:
+        std::collections::BTreeMap<std::path::PathBuf, Box<crate::debug::Debugger>>,
     /// The memory and machine code page of a debug session.
     pub(crate) debug_code: crate::debug::code::Pages,
     pub(crate) extensions: crate::extensions::Extensions,
@@ -614,7 +615,7 @@ impl App {
             _packs_watch,
             explorer: None,
             scm: Default::default(),
-            debugger: None,
+            debugger: Default::default(),
             debug_code: Default::default(),
             extensions: Default::default(),
             _explorer_watch: None,
@@ -1181,7 +1182,7 @@ impl App {
                 Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::Term(told) => shown |= self.term_told(told),
                 Msg::Scm(told) => shown |= self.scm_told(&told.0, &told.1),
-                Msg::Debug(told) => shown |= self.debug_told(told),
+                Msg::Debug(told) => shown |= self.debug_told(&told.0, &told.1),
                 Msg::Extensions(told) => shown |= self.extensions_told(told),
                 Msg::SettingsPage(told) => shown |= self.settings_told(told),
                 Msg::Work(told) => shown |= self.work_told(told),

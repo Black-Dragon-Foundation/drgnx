@@ -459,6 +459,7 @@ impl App {
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
         self.install_scm();
+        self.install_debugger();
         self.mark_places(true);
         self.sync_chrome();
         self.open_docs(id, size)
@@ -1206,8 +1207,10 @@ impl App {
             self.keys_to(os, tab);
         }
         // the configurations follow the language of the open file
-        if place == crate::debug::DOC {
-            self.debug_read();
+        if place == crate::debug::DOC
+            && let Some(root) = self.root_at(os).map(std::path::Path::to_path_buf)
+        {
+            self.debug_read(&root);
         }
         Ok(self.all_dirty())
     }

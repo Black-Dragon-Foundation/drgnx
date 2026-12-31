@@ -433,7 +433,8 @@ pub(crate) fn follow(link: &Link) -> Option<saman::Task<()>> {
             if event.starts_with("debug-") {
                 let event = event.to_string();
                 let told = crate::debug::DebugMsg::Event { event, data };
-                link.tell(Msg::Debug(Box::new(told)));
+                // an event names no project
+                link.tell(Msg::Debug(Box::new((std::path::PathBuf::new(), told))));
                 continue;
             }
             if event != "agent-talk" {

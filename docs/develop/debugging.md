@@ -535,6 +535,11 @@ replica in the key's own frame). Hub: `view/debug.rs` keeps each (connection, vi
 parts are `view/debug/model.rs` (the lines, the model, the requests that fill it) and `view/debug/rows.rs` (the rows).
 The native page is lane V's V13.
 
+The editor's view (`app/src/debug`) holds one Run and Debug for each open project, by its root. Each window shows the
+one of its project, in its own document (`side.rs`). Its commands, keys and Start act on that project alone. A
+breakpoint of a file belongs to the project that the file is in. An event of the hub names no project: each held
+project reads its state again, and a stopped line opens in a window of the session's project.
+
 - **Header (debugging.html `.ph`, `.cfg`):** the view is named "Run and Debug", with Open launch.json and ⋯, and a
   header line with Start and the configuration picker (the configuration's name cut to its room, `launch.json` quiet
   and the chevron at the right edge).
