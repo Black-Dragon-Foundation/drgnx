@@ -43,11 +43,7 @@ pub(crate) fn profile_of(manifest: &Manifest) -> Option<AgentProfile> {
 
 /// The folder that the agent program of the extension ID has as its home; none for an ID that is not one folder.
 fn home_of(data: &Path, id: &str) -> Option<PathBuf> {
-    let one = !id.is_empty()
-        && id
-            .bytes()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-');
-    one.then(|| data.join(las::AGENT_HOMES).join(id))
+    skald::list::plain_id(id).then(|| data.join(las::AGENT_HOMES).join(id))
 }
 
 /// Whether there is a folder of ID with something in it.

@@ -34,6 +34,13 @@ fn a_removal_deletes_that_home_and_only_it() {
         let homes = data.path().join(las::AGENT_HOMES);
         assert!(!eitri::fs::present(b, homes.join("gem")));
         assert!(eitri::fs::present(b, homes.join("other/login")));
+        // every id that an extension may have has its folder deleted, one with `_` too
+        let own = homes.join("my_agent");
+        eitri::fs::create_dir_all(b, &own).unwrap();
+        eitri::fs::write(b, own.join("login"), "x").unwrap();
+        assert!(home_holds(b, data.path(), "my_agent"));
+        delete_home(b, data.path(), "my_agent").unwrap();
+        assert!(!eitri::fs::present(b, &own));
         // a name that is not one folder reaches nothing
         for id in ["..", "../agent-homes", "other/login", "", "."] {
             assert!(delete_home(b, data.path(), id).is_err(), "{id}");
