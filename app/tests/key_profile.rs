@@ -80,7 +80,14 @@ run!(
         assert_eq!(on_disk(b, &file), "\nalpha\n");
         // the whole text
         keys(&mut app, b, &["C-x", "h"]);
-        assert_eq!(copied(&mut app, b, "M-w"), ["\nalpha\n"]);
+        // the cursor is at the end, so the command ran; then the copy of it
+        at(&mut app, 3, 1);
+        assert_eq!(
+            copied(&mut app, b, "M-w"),
+            ["\nalpha\n"],
+            "{}",
+            app.window_text(1)
+        );
     }
 );
 
