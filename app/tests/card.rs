@@ -14,9 +14,13 @@ use crate::thumb::views;
 use crate::typing::{on_disk, run};
 
 const TWO: &str = "one\ntwo";
-/// The commands of the card that are in no group. Each only moves a cursor or a view, or types; acts on a thing that has
-/// its own place for it (an agent's row, a piece, a step, a strip, a question, the index, a change or a file of a review, the
-/// card of an undo); or opens a menu or the card. The page of all has them.
+/// The commands of the card that are in no group. The page of all has them. **Only moves the cursor or a view.** **Types**:
+/// a small act at the cursor while the hands are on the keys, or it works on the list or the AI text there. **Acts on the
+/// name or the block at the cursor** (Rename and Fix belong to the menu of the right click, "Fold here" to that of the line
+/// numbers). **Works in the open card of Find, or in a terminal that has the keys.** **Moves in one direction**: 16 rows of
+/// the tiles that differ in one word; "Go to a tile" and "Resize" are in Window. **Only for a Markdown file**: the book
+/// button of the tab has it. The rest act on a thing that has its own place (an agent's row, a piece, a step, a strip, a
+/// question, the index, a change or a file of a review, the card of an undo), or open a menu or the card.
 const NO_GROUP: &[&str] = &[
     "agent.end",
     "agent.forget",
@@ -25,19 +29,39 @@ const NO_GROUP: &[&str] = &[
     "agent.resume",
     "agent.take-over",
     "clipboard.delete-all",
+    "code.fix",
+    "code.hover",
+    "code.rename",
+    "completion.ai.read",
+    "completion.ai.take",
+    "completion.ai.word",
+    "completion.close",
+    "completion.next",
+    "completion.open",
+    "completion.previous",
+    "completion.signature",
+    "completion.take",
+    "cursor.bracket",
     "cursor.doc-end",
     "cursor.doc-start",
     "cursor.down",
     "cursor.left",
     "cursor.line-end",
+    "cursor.line-home",
     "cursor.line-start",
+    "cursor.line-text",
     "cursor.page-down",
     "cursor.page-up",
+    "cursor.paragraph-down",
+    "cursor.paragraph-up",
     "cursor.right",
     "cursor.skip-match",
+    "cursor.swap-mark",
     "cursor.up",
+    "cursor.view-spot",
     "cursor.word-left",
     "cursor.word-right",
+    "edit.capital",
     "edit.copy-append",
     "edit.delete-backward",
     "edit.delete-forward",
@@ -48,14 +72,20 @@ const NO_GROUP: &[&str] = &[
     "edit.insert-line-below",
     "edit.join-line-above",
     "edit.kill-line",
+    "edit.kill-to-letter",
     "edit.kill-to-line-end",
     "edit.kill-word-backward",
     "edit.kill-word-forward",
+    "edit.lower",
     "edit.newline",
     "edit.paste-deleted",
     "edit.paste-indented",
+    "edit.swap-letters",
+    "edit.swap-lines",
+    "edit.swap-words",
     "edit.tab",
     "edit.undo-in-selection",
+    "edit.upper",
     "edit.yank-older",
     "explorer.collapse-all",
     "explorer.filter",
@@ -65,6 +95,19 @@ const NO_GROUP: &[&str] = &[
     "file.keep-mine",
     "file.open",
     "file.open-changed",
+    "find.back",
+    "find.case",
+    "find.close",
+    "find.in-selection",
+    "find.next",
+    "find.previous",
+    "find.regex",
+    "find.replace-all",
+    "find.replace-one",
+    "find.select-all",
+    "find.word",
+    "fold.close",
+    "fold.open",
     "history.forget-file",
     "history.forget-project",
     "history.forget-text",
@@ -79,6 +122,7 @@ const NO_GROUP: &[&str] = &[
     "pack.refuse",
     "palette.file-menu",
     "palette.open",
+    "panel.views",
     "review.all",
     "review.keep",
     "review.keep-all",
@@ -88,26 +132,60 @@ const NO_GROUP: &[&str] = &[
     "review.undo",
     "review.undo-file",
     "review.unkeep",
+    "select.bracket",
     "select.doc-end",
     "select.doc-start",
     "select.down",
     "select.left",
     "select.line-end",
+    "select.line-home",
     "select.line-start",
+    "select.line-text",
     "select.page-down",
     "select.page-up",
+    "select.paragraph-down",
+    "select.paragraph-up",
     "select.right",
     "select.set-mark",
     "select.up",
     "select.word-left",
     "select.word-right",
     "strip.focus",
+    "term.copy",
+    "term.find",
+    "term.find-close",
+    "term.find-next",
+    "term.find-previous",
+    "term.paste",
+    "term.scroll-bottom",
+    "term.scroll-down",
+    "term.scroll-top",
+    "term.scroll-up",
+    "tile.focus-down",
+    "tile.focus-left",
+    "tile.focus-right",
+    "tile.focus-up",
+    "tile.move-down",
+    "tile.move-left",
+    "tile.move-right",
+    "tile.move-up",
+    "tile.stack-down",
+    "tile.stack-left",
+    "tile.stack-right",
+    "tile.stack-up",
+    "tile.swap-down",
+    "tile.swap-left",
+    "tile.swap-right",
+    "tile.swap-up",
     "undo.continue",
     "undo.start",
     "undo.stop",
     "undo.take-back",
+    "view.as-page",
     "view.bottom",
+    "view.edit-here",
     "view.keep",
+    "view.page-beside",
     "view.page-down",
     "view.page-up",
     "view.scroll-down",
@@ -163,6 +241,7 @@ run!(
             "Selection",
             "View",
             "Go",
+            "Run",
             "Agents",
             "Window",
             "Help",
@@ -215,6 +294,26 @@ run!(
             ["xone", "two"],
             "the keys are in the text"
         );
+    }
+);
+
+// Proves: the row Git of the group File opens a page with the Git commands.
+run!(
+    the_row_git_opens_a_page_of_the_git_commands,
+    TWO,
+    |b, rt, app, file| {
+        keys(&mut app, b, &["f10", "right"]);
+        for _ in 0..words(&app).len() {
+            if marked(&app).as_deref() != Some("Git") {
+                keys(&mut app, b, &["down"]);
+            }
+        }
+        assert_eq!(marked(&app).as_deref(), Some("Git"));
+        keys(&mut app, b, &["enter"]);
+        let rows = words(&app);
+        assert_eq!(rows.len(), 12, "{rows:?}");
+        assert_eq!((rows[0].as_str(), rows[11].as_str()), ("Commit", "Refresh"));
+        assert_eq!(group(&app), "File");
     }
 );
 

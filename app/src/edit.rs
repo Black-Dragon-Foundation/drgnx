@@ -514,7 +514,8 @@ edit_command!(
 edit_command!(
     "edit.toggle-comment",
     "Comment or uncomment the lines",
-    "Make the lines of the cursor or the selection a comment, or take the comment signs away."
+    "Make the lines of the cursor or the selection a comment, or take the comment signs away.",
+    bod::Group::at(bod::Menu::Edit, 3, 9).short("Comment or uncomment")
 );
 edit_command!(
     "edit.swap-letters",

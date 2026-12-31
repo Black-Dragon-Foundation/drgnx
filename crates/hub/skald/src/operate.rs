@@ -178,6 +178,7 @@ fn read_source(
                 commit: g.commit.clone()?,
                 tree_sha256: g.tree_sha256.clone()?,
                 src: g.src.clone().unwrap_or_else(|| "src".into()),
+                part_bytes_most: g.part_bytes_most,
             })
         })
         .collect();
@@ -230,6 +231,7 @@ pub fn check_grammars(
                 commit: g.commit.clone()?,
                 tree_sha256: g.tree_sha256.clone()?,
                 src: g.src.clone().unwrap_or_else(|| "src".into()),
+                part_bytes_most: g.part_bytes_most,
             })
         })
         .collect();

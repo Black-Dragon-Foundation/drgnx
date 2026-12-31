@@ -237,6 +237,10 @@ const ACTS: &[Act] = &[
             "edit.paste",
             "edit.paste-older",
             "cursor.all-matches",
+            "code.definition",
+            "code.references",
+            "code.rename",
+            "code.fix",
         ],
         run: |app, b, os, id, on| app.menu_in_text(b, os, id, on),
     },
@@ -864,16 +868,26 @@ impl App {
             return vec![copy, matches];
         }
         let fixed = docs.editable(view).is_err().then_some(READ_ONLY);
+        // a message to an agent and a page of the guide are no files
+        let of_file = !message && tab.is_some_and(|t| self.path_of_tab(t).is_some());
+        let cut = row("edit.cut", "Cut").off(fixed.or(nothing));
         let mut rows = vec![
-            row("edit.cut", "Cut").off(fixed.or(nothing)),
+            if of_file { cut.part() } else { cut },
             copy,
             row("edit.paste", "Paste").off(fixed),
             row("edit.paste-older", "Paste an older piece\u{2026}").off(fixed),
             matches,
         ];
-        // a message to an agent and a page of the guide are no files
-        if !message && tab.is_some_and(|t| self.path_of_tab(t).is_some()) {
+        if of_file {
             rows.push(row("history.open", "Show history").off(self.no_history()));
+            // what the language says about the name under the cursor stands first
+            let names = [
+                row("code.definition", "Go to definition"),
+                row("code.references", "Find references"),
+                row("code.rename", "Rename symbol\u{2026}").off(fixed),
+                row("code.fix", "Fix\u{2026}").off(fixed),
+            ];
+            rows.splice(0..0, names);
         }
         rows
     }

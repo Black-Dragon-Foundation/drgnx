@@ -317,6 +317,11 @@ impl App {
         self.intent(os, |d, _| d.set_kind(tab, kind, By::User).map(drop))
             .map_err(|r| villa::Error::refused(r.to_string()))?;
         self.keys_to(os, Some(tab));
+        // a new page has no list before the next frame: the keys wait for it, not for the text under it
+        if kind == KIND {
+            let list = crate::pane::source_name(tab.0);
+            self.docs.documents().want_list(os, &list);
+        }
         Ok(())
     }
 
