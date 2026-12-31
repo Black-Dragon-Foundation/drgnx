@@ -663,6 +663,31 @@ impl Draft {
         Ok((self.bump(), n))
     }
 
+    /// A new group beside G with one more tab of the active tab's ref, of the kind KIND: a second view of one file, as
+    /// its page beside its text. Refused as [`Draft::split`] is.
+    pub fn split_as(
+        &mut self,
+        g: GroupId,
+        side: Side,
+        kind: &str,
+        origin: Origin,
+    ) -> Result<(Version, GroupId), Refusal> {
+        let wi = self.layout_gate(g, origin)?;
+        let grp = &self.groups[&g];
+        if let Some(tl) = &grp.temp {
+            return refuse(crate::intent::temp_reason(&tl.tool));
+        }
+        let Some(a) = grp.active else {
+            return refuse("an empty group has nothing to show beside");
+        };
+        self.check_split(wi, g, side)?;
+        self.push_undo(wi);
+        let tab = self.tabs[&a].clone();
+        let t = self.new_tab(tab.r, false, Some(kind.to_owned()), Some(tab.title));
+        let n = self.add_group_beside(wi, g, side, t);
+        Ok((self.bump(), n))
+    }
+
     fn add_group_beside(&mut self, wi: usize, g: GroupId, side: Side, t: TabId) -> GroupId {
         let n = self.new_group(Vec::new());
         self.join_group(n, t);

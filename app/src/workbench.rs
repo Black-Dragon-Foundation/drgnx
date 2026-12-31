@@ -604,6 +604,7 @@ impl App {
         how: How,
     ) -> villa::Result<Changed> {
         let changed = self.open_tab(os, path, how)?;
+        self.opened_as_page(os);
         let tab = self.current_tab(os);
         self.keys_to(os, tab);
         Ok(changed)
@@ -1295,6 +1296,10 @@ impl App {
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),
             i if i.starts_with("settings.") => self.settings_press(os, i, arg),
             i if i.starts_with("work.") && i != "work.focus" => self.work_press(os, i, arg),
+            "view.page-beside" => match self.page_beside(os) {
+                Ok(()) => self.all_dirty(),
+                Err(e) => self.command_failed_in(os, id, &e),
+            },
             "view.as-page" => match self.as_page(os) {
                 Ok(()) => self.all_dirty(),
                 Err(e) => self.command_failed_in(os, id, &e),

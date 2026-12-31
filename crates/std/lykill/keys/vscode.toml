@@ -536,6 +536,10 @@ command = "settings.open"
 keys = "ctrl+,"
 
 [[bind]]
+command = "view.page-beside"
+keys = "ctrl+k v"
+
+[[bind]]
 command = "work.focus"
 keys = "ctrl+shift+j"
 

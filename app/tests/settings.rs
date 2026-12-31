@@ -202,7 +202,8 @@ mod page {
 
     use serde_json::json;
 
-    use crate::cursor::keys;
+    use crate::cursor::{in_file, keys};
+    use crate::explorer::pool;
     use crate::typing::run;
 
     fn value_of(rows: &[(String, String)], id: &str) -> Option<String> {

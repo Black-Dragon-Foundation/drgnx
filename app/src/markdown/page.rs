@@ -2,7 +2,7 @@
 //! the text, and follows the text at each change. The text stays open under it, so the page shows what is not saved.
 //! Nothing is loaded from anywhere for it: a picture and a link are words and an address.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use kvardi::Lp;
 use mot::Token as T;
@@ -49,6 +49,8 @@ struct Reading {
 #[derive(Default)]
 pub(crate) struct Readings {
     open: BTreeMap<u64, Reading>,
+    /// The tabs that were opened already: `markdown.open-as` is for the first time only.
+    placed: BTreeSet<u64>,
     spare: Vec<List<PageRow>>,
     spare_rows: Vec<Obj<PageRow>>,
 }
@@ -211,14 +213,7 @@ fn is_markdown(path: &str) -> bool {
 impl App {
     /// `view.as-page`: the file of window OS from its text to its page and back, in the same tab.
     pub(crate) fn as_page(&mut self, os: u64) -> villa::Result<()> {
-        let tab = self.current_tab(os);
-        let snap = self.workbench.snapshot(&mut self.engine);
-        let found = tab.and_then(|t| Some((t, snap.parts().tabs.get(&t)?)));
-        let shown = found.and_then(|(id, t)| match &t.r {
-            smidja::Ref::File { path, .. } if is_markdown(path) => Some((id, t.kind == KIND)),
-            _ => None,
-        });
-        let Some((tab, reads)) = shown else {
+        let Some((tab, _, reads)) = self.markdown_tab(os) else {
             return Err(villa::Error::invalid(
                 "Only a Markdown file shows as a page.",
             ));
@@ -226,6 +221,68 @@ impl App {
         let kind = if reads { "text" } else { KIND };
         self.intent(os, |d, _| d.set_kind(tab, kind, By::User).map(drop))
             .map_err(|r| villa::Error::refused(r.to_string()))?;
+        Ok(())
+    }
+
+    /// The user opened the current tab of window OS: a Markdown file that shows for the first time takes the form that
+    /// `markdown.open-as` says.
+    pub(crate) fn opened_as_page(&mut self, os: u64) {
+        let Some(tab) = self.current_tab(os) else {
+            return;
+        };
+        if !self.readings.placed.insert(tab.0) {
+            return;
+        }
+        let how = self.settings().get::<String>("markdown.open-as");
+        if how.is_ok_and(|h| h == "page")
+            && let Some((_, _, false)) = self.markdown_tab(os)
+            && let Err(e) = self.as_page(os)
+        {
+            tracing::warn!("the page of the file did not open: {e}");
+        }
+    }
+
+    /// The current tab of window OS when it shows a Markdown file: its tab, its path, and whether it shows the page.
+    fn markdown_tab(&mut self, os: u64) -> Option<(TabId, String, bool)> {
+        let tab = self.current_tab(os)?;
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let t = snap.parts().tabs.get(&tab)?;
+        match &t.r {
+            smidja::Ref::File { path, .. } if is_markdown(path) => {
+                Some((tab, path.clone(), t.kind == KIND))
+            }
+            _ => None,
+        }
+    }
+
+    /// `view.page-beside`: the page of window OS's Markdown file in a tile at the right of its text. The keys stay in
+    /// the text; a second use does nothing when a page of the file is there.
+    pub(crate) fn page_beside(&mut self, os: u64) -> villa::Result<()> {
+        let Some((tab, path, reads)) = self.markdown_tab(os) else {
+            return Err(villa::Error::invalid(
+                "Only a Markdown file shows as a page.",
+            ));
+        };
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let parts = snap.parts();
+        let there = parts.tabs.values().any(|t| {
+            t.kind == KIND && matches!(&t.r, smidja::Ref::File { path: p, .. } if *p == path)
+        });
+        if reads || there {
+            return Ok(());
+        }
+        let group = parts
+            .groups
+            .iter()
+            .find(|(_, g)| g.active == Some(tab))
+            .map(|(id, _)| *id)
+            .ok_or_else(|| villa::Error::not_found("No group shows this tab."))?;
+        self.intent(os, |d, _| {
+            d.split_as(group, smidja::Side::Right, KIND, By::User)
+                .map(drop)
+        })
+        .map_err(|r| villa::Error::refused(r.to_string()))?;
+        self.keys_to(os, Some(tab));
         Ok(())
     }
 
@@ -334,6 +391,15 @@ impl App {
         let v = self.readings.open.get(&tab.0)?;
         Some(v.rows.iter().map(|r| (r.from, r.to)).collect())
     }
+}
+
+bod::command! {
+    id: "view.page-beside",
+    title: "Show the page beside the text",
+    doc: "Show the page of the Markdown file in a tile at the right; it follows the text.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(serde_json::json!({ "view": "page-beside" })),
 }
 
 bod::command! {

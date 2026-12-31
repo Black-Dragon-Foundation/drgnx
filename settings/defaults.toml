@@ -2059,6 +2059,17 @@ default = "as-left"
 doc = "When drgnx starts: as-left (open the window, files and places of the last time), or start-page (only the start page)."
 
 [[setting]]
+name = "markdown.open-as"
+title = "Open a Markdown file as"
+group = "Editor"
+reach = "app"
+words = "preview page view"
+choices = [{ value = "text", words = "Text" }, { value = "page", words = "Page" }]
+kind = "str"
+default = "text"
+doc = "How a Markdown file that you open for the first time shows: text, or page (read it as a document)."
+
+[[setting]]
 name = "editor.tab-size"
 title = "Tab size"
 group = "Editor"

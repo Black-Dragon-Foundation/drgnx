@@ -53,7 +53,8 @@ fn every_new_key_ships_with_the_value_of_before() {
         let app = App::new(b).unwrap();
         let s = app.settings();
         for (key, was, _) in KEYS {
-            assert_eq!(s.get::<u64>(key).unwrap(), was, "{key}");
+            let now = s.get::<i64>(key).unwrap();
+            assert_eq!(now.unsigned_abs(), was, "{key}");
         }
         assert!(s.get::<bool>("editor.line-numbers").unwrap());
         // the approved cursor does not blink

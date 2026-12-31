@@ -751,6 +751,10 @@ command = "settings.open"
 keys = "C-c ,"
 
 [[bind]]
+command = "view.page-beside"
+keys = "C-c M"
+
+[[bind]]
 command = "work.focus"
 keys = "C-c w"
 
