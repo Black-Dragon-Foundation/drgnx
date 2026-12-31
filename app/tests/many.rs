@@ -183,7 +183,8 @@ run!(
         assert_eq!(app.window_rows(1), [" two", " four", " six"]);
         // another number of rows: each cursor gets all of it
         common::set_clipboard("-+");
-        keys(&mut app, b, &["home", "ctrl+v"]);
+        // Home goes to the first letter, and from there to the start
+        keys(&mut app, b, &["home", "home", "ctrl+v"]);
         assert_eq!(app.window_rows(1), ["-+ two", "-+ four", "-+ six"]);
         // a row for each, from another program
         common::set_clipboard("1\n2\n3\n");
