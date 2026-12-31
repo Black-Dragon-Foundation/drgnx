@@ -14,6 +14,7 @@ mod start;
 #[cfg(test)]
 mod tests;
 
+use crate::origin::Started;
 use glugg::proto::{In, Out};
 use glugg::registry::{self, Record};
 use glugg::scope::{self, Limits};
@@ -67,6 +68,8 @@ pub struct Spawn {
     pub remote: Option<String>,
     /// The editor holds the rows in Sjá: the patches go on the raw `view-model` line.
     pub rows_in_sja: bool,
+    /// [`Record::asked_by_agent`].
+    pub asked_by_agent: Option<String>,
 }
 
 /// What `term/list` tells of a terminal.
@@ -155,6 +158,9 @@ struct Inner {
     /// Told when a session's grace begins (`life.closed`): [`Terms::watch_sessions`] then waits to its end. The one
     /// writer of the grace's state is `life`; this only says that it moved.
     grace_began: Arc<tokio::sync::Notify>,
+    /// Each worker's process (pid and start time) with what is kept of the agents: an index of the records and of the
+    /// marks beside them, filled as soon as a worker's process is there, for the walk of [`crate::origin`].
+    started: Mutex<HashMap<(i32, u64), Started>>,
 }
 
 /// The hub's terminals.
@@ -343,7 +349,9 @@ impl Terms {
             place: s.place.clone(),
             remote: s.remote.clone(),
             config: s.config.clone(),
+            asked_by_agent: s.asked_by_agent.clone(),
         };
+        let terms = self.clone();
         // the process and its record in one step, which runs to its end also when this call is dropped (the hub stops):
         // the next hub finds each worker that runs
         let to = dir.clone();
@@ -357,6 +365,7 @@ impl Terms {
             let mut rec = rec;
             rec.pid = child.id() as i32;
             rec.start_time = draugr::start_time(b, rec.pid).unwrap_or(0);
+            terms.note_started(&rec, None);
             let recorded = rec.write(b, &to);
             Ok::<_, std::io::Error>((child, rec, recorded))
         })
@@ -647,6 +656,12 @@ impl Terms {
         .await
         .unwrap_or_default();
         for rec in live {
+            let (of, at) = (rec.id.clone(), dir.clone());
+            let typed = crate::clock::blocking(move |b| registry::typed_by(b, &at, &of))
+                .await
+                // not known: the terminal counts as typed into
+                .unwrap_or_else(|_| Some(String::new()));
+            self.note_started(&rec, typed);
             if rec.shell_pid.is_none() {
                 // the hub before this one ended in the middle of the start; the others do not wait for it
                 let (terms, dir) = (self.clone(), dir.clone());
@@ -1114,6 +1129,42 @@ impl Terms {
         for w in waiting.unwrap_or_default() {
             annall::done(w.send(status), "w send");
         }
+    }
+
+    fn note_started(&self, rec: &Record, typed_by: Option<String>) {
+        let started = Started {
+            asked_by: rec.asked_by_agent.clone(),
+            typed_by,
+        };
+        saman::lock(&self.inner.started).insert((rec.pid, rec.start_time), started);
+    }
+
+    /// What is known of the worker whose process is PID, started at START; none: PID is no terminal's worker.
+    pub fn started(&self, pid: i32, start: u64) -> Option<Started> {
+        saman::lock(&self.inner.started).get(&(pid, start)).cloned()
+    }
+
+    /// A program of AGENT is about to write into terminal ID: what runs in it is that agent's from now on, also after
+    /// a restart of the hub. Kept before the input goes in; it is never taken back.
+    pub async fn typed_into(&self, id: &str, agent: &str) -> villa::Result<()> {
+        let Some(rec) = self.record(id) else {
+            return Ok(());
+        };
+        {
+            let mut started = saman::lock(&self.inner.started);
+            let worker = started.entry((rec.pid, rec.start_time)).or_default();
+            if worker.typed_by.is_some() {
+                return Ok(());
+            }
+            worker.typed_by = Some(agent.to_owned());
+        }
+        let Some(dir) = self.dir().map(Path::to_path_buf) else {
+            return Ok(());
+        };
+        let (id, agent) = (id.to_owned(), agent.to_owned());
+        crate::clock::blocking(move |b| registry::keep_typed_by(b, &dir, &id, &agent))
+            .await
+            .and_then(|done| Ok(done?))
     }
 
     /// The record of terminal ID.

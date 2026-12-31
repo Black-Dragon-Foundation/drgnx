@@ -1,0 +1,22 @@
+{"scenario": "tasks/outline", "requires": ["v1"], "doc": "tasks/outline gives the tree of a project with its sums and types. With ids it gives only what the names of a change touched, with all above, and names as gone what left the outline."}
+{"do": "root"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work/alpha && cd $ROOT/work/alpha && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=main init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m alpha"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "tasks/write", "params": {"op": "create", "title": "Release", "type": "epic", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'task' and title = 'Release'", "rows": [["$capture:top"]]}
+{"do": "sql_expect", "sql": "select p.id from entity p join entity t on t.project = p.n where t.title = 'Release'", "rows": [["$capture:project"]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "tasks/write", "params": {"op": "create", "title": "Storage", "parent": "$top", "cwd": "$ROOT/work/alpha"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$any"}}}
+{"do": "sql_expect", "sql": "select id from entity where kind = 'task' and title = 'Storage'", "rows": [["$capture:part"]]}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "tasks/outline", "params": {"project": "$project"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"version": "$any", "types": [{"type": "epic", "tasks": 1}], "rows": [{"id": "$top", "kind": "task", "title": "Release", "type": "epic", "parts": 1, "can_claim": false, "below": {"done": 0, "all": 1, "aside": 0}}, {"id": "$part", "parent": "$top", "can_claim": true}]}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "tasks/write", "params": {"op": "set", "items": [{"id": "$part", "ver": 1, "status": "dropped"}]}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"tx": "$any"}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "tasks/outline", "params": {"project": "$project", "ids": ["$part", "note:none"]}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"rows": [{"id": "$top", "parts": 1, "can_claim": true, "below": {"done": 0, "all": 0, "aside": 0}}], "gone": ["$part"]}}}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "tasks/outline", "params": {"project": "$project", "all": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"rows": [{"id": "$top"}, {"id": "$part", "state": "dropped"}]}}}
+{"do": "send", "conn": "c", "json": {"id": 7, "method": "tasks/outline", "params": {"project": "project:none"}}}
+{"do": "expect", "conn": "c", "json": {"id": 7, "error": {"code": "$string"}}}

@@ -1683,17 +1683,31 @@ impl Project {
             })
             .await
             .map_err(StoreError::from)?;
-        Ok(hrafn::coverage(&listed, &per_file)
+        // first: the files that their grammar could not cut, each with why
+        let refused = self
+            .inner
+            .store
+            .handle()
+            .read(hrafn::refused)
+            .await
+            .map_err(StoreError::from)?;
+        let refused = refused
             .into_iter()
-            .map(|e| match e {
-                hrafn::CoverageError::ClassWithNoChunks(c) => {
-                    format!(
-                        "files of class {} are listed and none has a chunk",
-                        c.as_str()
-                    )
-                }
-                hrafn::CoverageError::FileWithoutChunks(p) => format!("{p} has no chunk"),
-            })
+            .map(|(p, why)| format!("{p} reads as text: {why}"));
+        Ok(refused
+            .chain(
+                hrafn::coverage(&listed, &per_file)
+                    .into_iter()
+                    .map(|e| match e {
+                        hrafn::CoverageError::ClassWithNoChunks(c) => {
+                            format!(
+                                "files of class {} are listed and none has a chunk",
+                                c.as_str()
+                            )
+                        }
+                        hrafn::CoverageError::FileWithoutChunks(p) => format!("{p} has no chunk"),
+                    }),
+            )
             .collect())
     }
 

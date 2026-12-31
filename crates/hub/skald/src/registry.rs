@@ -112,6 +112,7 @@ impl std::error::Error for Missing {}
 pub struct Loaded {
     language: Language,
     sha256: String,
+    path: PathBuf,
     _lib: libloading::Library,
 }
 
@@ -123,6 +124,11 @@ impl Loaded {
     /// The library's hash, as the lock names it and as checked.
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+
+    /// The library's file (a parse worker loads it again).
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 }
 
@@ -238,6 +244,7 @@ fn load_entry(b: &saman::Blocking, entry: &Entry) -> Result<Loaded, Missing> {
     Ok(Loaded {
         language,
         sha256: got,
+        path: entry.lib.clone(),
         _lib: library,
     })
 }

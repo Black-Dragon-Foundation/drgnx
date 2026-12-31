@@ -161,6 +161,8 @@ impl Terminals for TermDoor {
                         place: Some("panel".into()),
                         remote: None,
                         rows_in_sja: false,
+                        // the debug session's asker is not known here: the stricter word
+                        asked_by_agent: Some(String::new()),
                     },
                 )
                 .await?;

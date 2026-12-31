@@ -21,6 +21,7 @@ fn read(state: IndexState) -> View {
         state,
         files: 12,
         chunks: 30,
+        gaps: String::new(),
         version: None,
     }
 }
@@ -95,6 +96,33 @@ fn the_buttons_are_the_ones_that_fit_the_state() {
             }
             assert!(t.contains("12 files, 30 chunks"), "{t}");
         }
+    })
+    .unwrap();
+}
+
+/// Task bl-rymk9: what the index does not hold as it should stands under the state, in the hub's words.
+#[test]
+fn a_refused_file_is_shown_with_its_reason() {
+    saman::entry(|b| {
+        let answer: StatusAnswer = serde_json::from_value(serde_json::json!({
+            "id": "abc", "files": 1, "chunks": 1, "per_class": [],
+            "coverage_errors": ["bad.c reads as text: its tree is not shaped like code", "two"],
+            "lag": {"model": null, "chunks_total": 0, "chunks_behind": 0, "files_behind": 0,
+                "dirty_files": 0, "built_from": "x"},
+            "models": [], "sources": [],
+            "worker": {"device": null, "fallback": null, "spawns": 0, "crashes": 0},
+            "tier2": "idle", "state": IndexState::Idle, "embedded": 0, "trees": [],
+            "watch": {"used": 0, "budget": null, "limit": null, "unwatched": 0}
+        }))
+        .unwrap();
+        let mut e = engine();
+        let held = Held::new(&mut e);
+        assert!(held.accept(&mut e, view("/p", answer, None)));
+        let t = shown(b, &mut e, held);
+        assert!(
+            t.contains("bad.c reads as text: its tree is not shaped like code (and 1 more)"),
+            "{t}"
+        );
     })
     .unwrap();
 }

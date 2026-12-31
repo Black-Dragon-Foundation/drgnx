@@ -18,7 +18,7 @@
 
 use super::session::Stop;
 use hrafn::chunk::ParserSet;
-use hrafn::inline_scan::{Lists, scan};
+use hrafn::inline_scan::{builtin_lists as lists, scan};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -86,29 +86,6 @@ pub struct Inline {
     trees: Mutex<VecDeque<(u64, Tree, Arc<ParserSet>)>>,
     parses: AtomicU64,
     last: Mutex<HashMap<String, HashMap<String, String>>>,
-}
-
-/// The node kinds inline values look for, over every built-in pack's grammar: each pack's `:inline` (docs/develop/packs.md).
-fn lists() -> &'static Lists {
-    static LISTS: std::sync::OnceLock<Lists> = std::sync::OnceLock::new();
-    LISTS.get_or_init(|| {
-        let mut l = Lists::default();
-        let add = |to: &mut Vec<String>, from: &[String]| {
-            for k in from {
-                if !to.contains(k) {
-                    to.push(k.clone());
-                }
-            }
-        };
-        for m in skald::builtin::manifests() {
-            if let Some(i) = &m.inline {
-                add(&mut l.functions, &i.functions);
-                add(&mut l.loops, &i.loops);
-                add(&mut l.names, &i.names);
-            }
-        }
-        l
-    })
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -185,11 +162,13 @@ impl Inline {
         } = at;
         let (lang, _) = hrafn::classify(path, text.as_bytes());
         let row = line.saturating_sub(1) as usize;
-        let found = if lang == hrafn::Lang::TEXT
-            && let Some(pack) = set.claims(path)
-        {
-            // a fetched pack's grammar is not loaded here: its worker walks the tree
-            match pack.scan(b2, text, row) {
+        let asked = match lang {
+            hrafn::Lang::TEXT => set.claims(path).map(|pack| pack.scan(b2, text, row)),
+            _ => set.with_worker(b2, lang, |w| w.scan(b2, text, row)),
+        };
+        let found = if let Some(asked) = asked {
+            // the grammar parses in the pack's worker, which walks the tree
+            match asked {
                 Ok(found) => found,
                 Err(_) => return vec![],
             }

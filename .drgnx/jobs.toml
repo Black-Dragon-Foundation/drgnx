@@ -717,6 +717,23 @@ caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The tests that need a real sandbox or a real mount, which no other stage has: the mounted view of a project without its
+# private files (gleipnir's `view_mounted`; its speed rows in a release build) and a session's sandbox (`launch_sandboxed`).
+# Only a `mine` runner with `sandbox` and `fuse` turned on for this project takes it. In no pipeline and not in `[gate]`.
+[[stage]]
+name = "agent-sandbox"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+features = ["sandbox", "fuse"]
+run = ["bash", "-c", 'rc=0; ns="unshare --user --map-root-user --mount"; view="-p gleipnir --test view_mounted --run-ignored all"; $ns cargo nextest run --locked --build-jobs {jobs} $view -E "not test(speed)" || rc=1; $ns cargo nextest run --locked --build-jobs {jobs} --release $view -E "test(speed)" || rc=1; cargo test --locked -j {jobs} -p ratatoskr --features ratatoskr/test-hooks --test it launch_sandboxed:: -- --ignored --test-threads 1 || rc=1; exit $rc']
+parser = "exit"
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The stage of a debug job on a runner (docs/guide/debug-on-a-runner.md): it builds the workspace with full debug
 # information, then lldb-dap starts in the same container. `ptrace` is a `mine` runner's opt-in that the user turns on
 # for this project. In no pipeline and not in `[gate]`: only `drgnx jobs debug WORKTREE debug` starts it.

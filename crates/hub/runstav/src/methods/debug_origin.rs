@@ -56,7 +56,7 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "debug/origin", DebugOrigin(DebugOrigin) -> DebugOriginStarted,
         size: Small,
-        classes: [User], writes: false,
+        classes: [User], writes: false, program: Free,
         doc: "where did this come from: the recorded run replayed to the stop under a tracer (Python 3.12 and later) that records the stores to the value and their operands, a level per replay; older Pythons get the assignments as candidates, not traced; `debug-origin` events give the trail",
         check: check,
     )]

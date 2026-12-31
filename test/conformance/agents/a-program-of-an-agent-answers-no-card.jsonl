@@ -1,0 +1,37 @@
+{"scenario": "agents/a-program-of-an-agent-answers-no-card", "requires": ["v1"], "doc": "Once an outside agent is attached, a program below it that connects as the user answers no card: the card stays open, and `drgnx card settle` says who can. Another program of the account still answers it."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work && cd $ROOT/work && export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_DATE='@1700000000 +0000' GIT_COMMITTER_DATE='@1700000000 +0000' && git -c init.defaultBranch=rel/0.1.0 init -q && git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -q --allow-empty -m base"], "expect_code": 0}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 9, "method": "outside/bind", "params": {"kind": "claude", "root": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 9, "result": "$any"}}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "spawn_conn", "conn": "b", "argv": ["$ROOT/bin/drgnx", "mcp-bridge", "--outside", "--kind", "claude", "--cwd", "$ROOT/work"], "cwd": "$ROOT/work", "env": {"HOME": "$HOME", "XDG_RUNTIME_DIR": "$ROOT/run", "XDG_STATE_HOME": "$ROOT/state", "DRGNX_DATA_DIR": "$ROOT/data", "TMPDIR": "$ROOT/tmp"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 3, "result": {"protocolVersion": "2025-06-18"}}, "within_ms": 5000}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "method": "notifications/initialized"}}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "agents.hook-rules", "value": "[]", "reason": "fewer hooks"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 4, "result": {"isError": true}}}
+{"do": "sql_expect", "sql": "select count(*) from card where kind = 'access'", "rows": [[0]]}
+{"do": "send", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "work", "arguments": {"op": "setting_change", "args": {"scope": "global", "name": "fill-column", "value": "100", "reason": "wider lines"}}}}}
+{"do": "expect", "conn": "b", "json": {"jsonrpc": "2.0", "id": 5, "result": {"structuredContent": {"card": "$capture:card"}}}}
+{"do": "sql_expect", "sql": "select kind, state, json_extract(data, '$.class'), json_extract(data, '$.session') like 'ext:claude:%', json_extract(data, '$.setting.name'), json_extract(data, '$.setting.value'), json_type(data, '$.old') is not null from card where id = $card", "rows": [["access", "open", "ext", 1, "fill-column", "100", 1]]}
+{"do": "sql_expect", "sql": "select count(*) from entity where kind = 'option'", "rows": [[0]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "cards/settle", "params": {"card": "$card", "choice": "once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "agents/permission", "params": {"session": "s1", "request": "r1", "option": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 10, "method": "settings/confirm", "params": {"tx": 1, "ok": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 10, "error": {"code": "not-allowed"}}}
+{"do": "send", "conn": "c", "json": {"id": 11, "method": "config/settings-confirm", "params": {"id": 1, "allow": false}}}
+{"do": "expect", "conn": "c", "json": {"id": 11, "error": {"code": "not-allowed"}}}
+{"do": "sql_expect", "sql": "select state from card where id = $card", "rows": [["open"]]}
+{"do": "run", "bin": "$ROOT/bin/drgnx", "args": ["card", "settle", "$card", "once"], "expect_code": 1}
+{"do": "sql_expect", "sql": "select state from card where id = $card", "rows": [["open"]]}
+{"do": "send", "conn": "c", "json": {"id": 900, "method": "__test_origin", "params": {"origin": "other"}}}
+{"do": "expect", "conn": "c", "json": {"id": 900, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "cards/settle", "params": {"card": "$card", "choice": "once"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settled": true}}}

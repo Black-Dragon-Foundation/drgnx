@@ -33,9 +33,10 @@ use norn::grants::{self, Access, What, Who};
 use norn::lifecycle::card::FollowUpResult;
 use norn::parsed;
 use norn::project::ProjectCache;
+use norn::read::outline;
 use norn::scope::{self, Caller as StoreCaller};
 use norn::store::{CoordError, WTx};
-use norn::tracker::{self, TaskAnswer, TaskOp};
+use norn::tracker::{self, TaskAnswer, TaskOp, tree};
 use norn::write::options as write_options;
 use norn::write::{cards, messages, notices};
 use runstav::methods::Params;
@@ -273,6 +274,7 @@ pub async fn serve(
         }
         Params::TasksReady(p) => tasks_ready(w, p).await,
         Params::TasksFind(p) => tasks_find(w, p).await,
+        Params::TasksOutline(p) => tasks_outline(w, p).await,
         Params::TasksWrite(p) => tasks_write(w, caller, p).await,
         Params::TasksApprove(p) => tasks_approve(w, caller, p).await,
         other => return Err(Box::new(other)),
@@ -2420,11 +2422,46 @@ async fn tasks_ready(w: &Writer, p: tasks_api::ReadyParams) -> Result<Value, Err
     }))
 }
 
+/// `tasks/outline`.
+async fn tasks_outline(w: &Writer, p: tasks_api::OutlineParams) -> Result<Value, Error> {
+    let project = p.project.into_inner();
+    let all = p.all.unwrap_or(false);
+    let scope = format!(
+        "tasks/outline|{project:?}|{:?}|{all}",
+        p.closed_since.map(f64::to_bits)
+    );
+    let page = Page::resolve(
+        None,
+        p.cursor.as_ref(),
+        tasks_api::OUTLINE_PAGE,
+        tasks_api::OUTLINE_PAGE,
+        &scope,
+    )?;
+    let after: i64 = after_key(&page)?.unwrap_or(0);
+    let ids: Option<Vec<String>> = p
+        .ids
+        .map(|l| l.into_inner().into_iter().map(|i| i.into_inner()).collect());
+    let closed_since = p.closed_since;
+    let answer = read(w, move |c| {
+        let ask = outline::Ask {
+            project: named_project(c, &project)?,
+            closed_since: closed_since.unwrap_or_else(|| now() - outline::RECENT_S),
+            all,
+            after,
+            limit: page.limit,
+            ids,
+        };
+        Ok(outline::answer(c, ask, &page, &scope, now())?)
+    })
+    .await??;
+    Ok(json!(answer))
+}
+
 /// `tasks/find`.
 async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error> {
     let scope = format!(
-        "tasks/find|{:?}|{:?}|{:?}|{:?}|{:?}",
-        p.query, p.status, p.assignee, p.labels, p.project
+        "tasks/find|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}",
+        p.query, p.status, p.assignee, p.labels, p.project, p.word
     );
     let page = Page::resolve(
         p.limit,
@@ -2442,6 +2479,7 @@ async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error
     let status = p.status.as_ref().map(|s| s.as_str().to_owned());
     let assignee = p.assignee.map(|a| a.into_inner());
     let labels = label_list(p.labels);
+    let word = p.word.map(|w| w.to_lowercase());
     let project = p.project.map(|x| x.into_inner());
     let list = read(w, move |c| {
         let only = match &project {
@@ -2488,6 +2526,9 @@ async fn tasks_find(w: &Writer, p: tasks_api::FindParams) -> Result<Value, Error
                     .as_ref()
                     .is_some_and(|a| e.assignee.as_ref() != Some(a))
                 || only.is_some_and(|p| e.project != Some(p))
+                || word
+                    .as_ref()
+                    .is_some_and(|w| tree::type_of(&e).map(str::to_lowercase).as_ref() != Some(w))
             {
                 continue;
             }
@@ -2535,7 +2576,20 @@ fn task_op(p: tasks_api::WriteParams) -> TaskOp {
         p.kind.map(|x| x.into_inner()).unwrap_or_default(),
         p.dst.map(|x| x.into_inner()).unwrap_or_default(),
     );
-    match p.op {
+    let word = p.word.map(|w| w.to_string());
+    let op = match p.op {
+        Op::Move => TaskOp::Move {
+            moves: p
+                .moves
+                .map(|v| v.iter().map(move_one).collect())
+                .unwrap_or_default(),
+        },
+        Op::Set => TaskOp::Set {
+            items: p
+                .items
+                .map(|v| v.iter().map(set_item).collect())
+                .unwrap_or_default(),
+        },
         Op::Create => TaskOp::Create {
             title: text(p.title).unwrap_or_default(),
             body: text(p.body),
@@ -2607,6 +2661,37 @@ fn task_op(p: tasks_api::WriteParams) -> TaskOp {
             id,
             tracker: p.tracker,
         },
+    };
+    match word {
+        Some(word) if matches!(p.op, Op::Create | Op::Update) => TaskOp::Typed {
+            op: Box::new(op),
+            word,
+        },
+        _ => op,
+    }
+}
+
+fn move_one(m: &tasks_api::MoveParam) -> tree::MoveOne {
+    tree::MoveOne {
+        id: m.id.as_str().to_owned(),
+        parent: m.parent.as_ref().map(|x| x.as_str().to_owned()),
+        from: m.from.as_ref().map(|x| x.as_str().to_owned()),
+    }
+}
+
+fn set_item(i: &tasks_api::SetParam) -> tree::SetItem {
+    let text = |t: &Option<runstav::types::Text>| t.as_ref().map(|t| t.as_str().to_owned());
+    tree::SetItem {
+        id: i.id.to_string(),
+        ver: i.ver,
+        word: i.word.as_ref().map(|x| x.as_str().to_owned()),
+        priority: i.priority,
+        add: labels32(i.add.clone()),
+        remove: labels32(i.remove.clone()),
+        title: text(&i.title),
+        body: text(&i.body),
+        acceptance: text(&i.acceptance),
+        status: i.status.as_ref().map(|s| s.as_str().to_owned()),
     }
 }
 
@@ -2673,26 +2758,22 @@ async fn tasks_write(
                 (None, None) => None,
             };
             // the user closes a task by their own right: no close rule applies
-            Ok(tracker::op_or_roll_back(
-                tx,
-                &who,
-                &tracker::CloseRule::default(),
-                op,
-                &k2,
-            )?)
+            let closes = tracker::CloseRule::default();
+            let answer = tracker::op_or_roll_back(tx, &who, &closes, op, &k2)?;
+            Ok((answer, tx.id()))
         })
         .await;
-    let answer = match written {
-        Ok(answer) => {
+    let (answer, at) = match written {
+        Ok((answer, at)) => {
             w.signals.notify_soon();
-            answer
+            (answer, Some(at))
         }
         Err(e) => match saman::lock(&kept).take() {
-            Some(answer) => answer,
+            Some(answer) => (answer, None),
             None => return Err(coord::fail(e)),
         },
     };
-    Ok(match answer {
+    let mut out = match answer {
         TaskAnswer::Done {
             id,
             title,
@@ -2710,7 +2791,11 @@ async fn tasks_write(
             v
         }
         other => json!(other),
-    })
+    };
+    if let Some(at) = at {
+        out["tx"] = json!(at);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

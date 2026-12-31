@@ -20,6 +20,30 @@ pub struct Lists {
     pub names: Vec<String>,
 }
 
+/// The node kinds inline values look for, over every built-in pack's grammar: each pack's `:inline`
+/// (docs/develop/packs.md).
+pub fn builtin_lists() -> &'static Lists {
+    static LISTS: std::sync::OnceLock<Lists> = std::sync::OnceLock::new();
+    LISTS.get_or_init(|| {
+        let mut l = Lists::default();
+        let add = |to: &mut Vec<String>, from: &[String]| {
+            for k in from {
+                if !to.contains(k) {
+                    to.push(k.clone());
+                }
+            }
+        };
+        for m in skald::builtin::manifests() {
+            if let Some(i) = &m.inline {
+                add(&mut l.functions, &i.functions);
+                add(&mut l.loops, &i.loops);
+                add(&mut l.names, &i.names);
+            }
+        }
+        l
+    })
+}
+
 fn has(kinds: &[String], kind: &str) -> bool {
     kinds.iter().any(|k| k == kind)
 }

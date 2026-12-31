@@ -407,6 +407,54 @@ fn what_stands_around_a_match_is_what_a_plain_run_sees() {
     .unwrap();
 }
 
+/// A file of one line with 100,000 matches costs what a file of short lines does: the hits keep a window each, the
+/// count's limit cuts them, and the answer says that it is not complete.
+#[test]
+fn one_long_line_of_many_matches_gives_a_bounded_answer() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let line = "abcdefghij".repeat(100_000);
+            let r = Repo::new(b, &[("min.js", line.as_bytes())]).await;
+            let a = r.scan(&text("a")).await;
+            assert!(!a.complete);
+            assert_eq!(a.hits.len(), 10_000);
+            let bytes: usize = a.hits.iter().map(hrafn::exact::ExactHit::weight).sum();
+            assert!(bytes <= 10_000 * (hrafn::exact::LINE_WINDOW + 1), "{bytes}");
+        });
+    })
+    .unwrap();
+}
+
+/// Matches that are long themselves (their text is a capture, which a replace needs whole) stop at the limit of bytes of
+/// one answer: the first of them in path order are there, and the answer says that it is not complete.
+#[test]
+fn long_matches_stop_at_the_bytes_of_one_answer() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let text_of_file = format!("x{}\n", "y".repeat(90_000)).repeat(10);
+            let names: Vec<String> = (0..24).map(|i| format!("f{i:02}.txt")).collect();
+            let files: Vec<(&str, &[u8])> = names
+                .iter()
+                .map(|n| (n.as_str(), text_of_file.as_bytes()))
+                .collect();
+            let r = Repo::new(b, &files).await;
+            let q = ExactQuery {
+                regex: true,
+                ..text("x.*")
+            };
+            let a = r.scan(&q).await;
+            assert!(!a.complete);
+            let bytes: usize = a.hits.iter().map(hrafn::exact::ExactHit::weight).sum();
+            assert!(bytes <= hrafn::exact::TEXTS_MOST, "{bytes}");
+            // each hit weighs its window and its capture: 93 of them fit
+            assert_eq!(a.hits.len(), hrafn::exact::TEXTS_MOST / (90_001 + 400));
+            assert_eq!(a.hits[0].path, "f00.txt");
+            assert_eq!(a.hits[91].path, "f09.txt");
+        });
+    })
+    .unwrap();
+}
+
 /// Pattern D. A file with a NUL in its first 8 KiB is binary: skipped and said, and the answer is still complete
 /// over the visible text files.
 #[test]

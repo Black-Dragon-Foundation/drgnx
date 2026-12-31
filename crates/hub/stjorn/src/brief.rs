@@ -15,6 +15,8 @@ use norn::kept::KeptOut;
 use norn::matrix::{Action, Effective, Role, Who};
 use norn::recorded::{self, Record};
 use norn::store::{CoordError, Tx};
+use norn::tracker::tree;
+use norn::trust::authored;
 use runstav::methods::plans::{Brief, BriefPart, BriefPartText, BriefSet, BriefSetParams, ByTask};
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
@@ -313,6 +315,29 @@ fn interfaces(conn: &Tx, task_n: i64, kept: &KeptOut) -> Result<String, CoordErr
     Ok(cut_with_pointer(&out, INTERFACES_CAP, "see the reports"))
 }
 
+/// The most parents that a brief names.
+const ABOVE_MAX: usize = 20;
+
+/// The parents of E in the frame for untrusted text, as the session's brief names them; those of another project, or
+/// that the deny list keeps, are counted and not named.
+fn part_of(conn: &Tx, e: &entity::Ent, kept: &KeptOut) -> Result<Option<String>, CoordError> {
+    let all = tree::above(conn, e.n)?;
+    if all.is_empty() {
+        return Ok(None);
+    }
+    let skip = all.len().saturating_sub(ABOVE_MAX);
+    let (mut names, mut more) = (Vec::new(), skip);
+    for p in &all[skip..] {
+        match authored(conn, p, "title")? {
+            Some(title) if p.project == e.project && !kept.keeps(&p.id) => {
+                names.push(title.render());
+            }
+            _ => more += 1,
+        }
+    }
+    Ok(Some(tree::part_of(&names, more)))
+}
+
 /// Where the files a brief of TASK quotes are, as the store says: its job's plan file, the task's number in it, and the
 /// job's repository.
 #[derive(Clone, Debug, Default)]
@@ -445,6 +470,11 @@ pub fn gather(
         "format and lint what you touched, run your own new tests once, commit, then report"
             .to_owned()
     });
+    // after the check is read: a parent's title is a text of somebody and never names it
+    let section = match part_of(conn, &ent, kept)? {
+        Some(line) => format!("{line}\n\n{section}"),
+        None => section,
+    };
     let view = plan_file
         .filter(|p| Path::new(p).is_absolute())
         .map(|p| {

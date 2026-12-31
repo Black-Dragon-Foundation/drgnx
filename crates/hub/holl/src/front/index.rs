@@ -161,7 +161,7 @@ impl Search {
     pub(crate) async fn load_parsers(&self) -> Result<(), Error> {
         let d = self.doors()?;
         let env = d.env.clone();
-        let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env))
+        let next = crate::clock::blocking(move |b| crate::parse_worker::load(b, &env, None))
             .await
             .map_err(|e| Error::new(ErrorCode::Internal, e.to_string()))?;
         d.parsers.replace(next);
