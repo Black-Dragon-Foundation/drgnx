@@ -36,8 +36,7 @@ pub enum ExtMsg {
     Card(Result<Value, Why>),
     /// `extensions/page` of this id.
     Page(String, Result<Value, Why>),
-    /// The setting of what is turned off in the project at this root (empty: no project); none: the hub has no such
-    /// setting.
+    /// The setting of what is turned off in the project at this root; none: the hub has no such setting.
     Off(std::path::PathBuf, Option<Vec<String>>),
     /// The setting was written, or why not.
     OffSet(Result<Value, Why>),
@@ -297,15 +296,9 @@ impl App {
         if self.extensions.pages.is_empty() {
             return;
         }
-        let mut roots: Vec<PathBuf> = self.open_projects.roots().map(Path::to_path_buf).collect();
-        if roots.is_empty() {
-            roots.push(PathBuf::new());
-        }
+        let roots: Vec<PathBuf> = self.open_projects.roots().map(Path::to_path_buf).collect();
         for root in roots {
-            let mut params = json!({ "key": OFF });
-            if !root.as_os_str().is_empty() {
-                params["project"] = json!(root.to_string_lossy());
-            }
+            let params = json!({ "key": OFF, "project": root.to_string_lossy() });
             ask!(self, Value, "settings/get", params, |got: Result<
                 Value,
                 Why,

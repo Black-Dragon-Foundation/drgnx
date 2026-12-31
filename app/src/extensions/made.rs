@@ -238,6 +238,8 @@ impl App {
                 ..super::card::Card::default()
             }
         });
+        // the opening drew the page before there was a list
+        self.draw_extensions();
         Ok(())
     }
 }

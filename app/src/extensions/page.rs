@@ -233,6 +233,7 @@ fn list_side(ui: &mut Ui, core: Core, beside: bool) {
     ui.column(move |ui| {
         ui.field_box(move |ui| {
             ui.input(core.query)
+                .hint("Search extensions")
                 .label("Search extensions")
                 .tag("extensions-search")
                 .plain()
@@ -455,7 +456,9 @@ fn pages(ui: &mut Ui, core: Core) {
                     if picked {
                         page_side(ui, core, !both);
                     } else if both {
-                        ui.centred_state("blocks", |_| "Pick a language.".to_owned());
+                        ui.centred_state("blocks", |_| "Pick a language.".to_owned())
+                            .width(Size::Fill(1.0))
+                            .height(Size::Fill(1.0));
                     }
                 })
                 .width(Size::Fill(1.0))

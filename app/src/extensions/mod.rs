@@ -56,7 +56,7 @@ pub(crate) struct Extensions {
     card: Option<card::Card>,
     /// The picked one's page: the id and what the hub said of it.
     page: Option<(String, card::PageOf)>,
-    /// What is turned off in each project, by its root (empty: no project); no entry: the hub has no such setting.
+    /// What is turned off in each project, by its root; no entry: the hub has no such setting.
     off: BTreeMap<std::path::PathBuf, Vec<String>>,
     /// The field for an address is there.
     adding: bool,
@@ -497,7 +497,8 @@ impl App {
                     l.files = of.map_or(0, |m| m.files);
                 }
             }
-            let off = x.off.get(&key);
+            // with no project there is nothing to turn off
+            let off = root.as_ref().and_then(|_| x.off.get(&key));
             let rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
             x.keys.extend(rows.iter().map(|r| (r.id, r.key.clone())));
             let rows: Vec<(u64, Row)> = rows.into_iter().map(|r| (r.id, r)).collect();

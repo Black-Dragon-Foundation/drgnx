@@ -58,6 +58,31 @@ fn the_parts_draw_every_scene_one_time() {
     assert_eq!(drawn, all);
 }
 
+// Proves: each scene of the Extensions view shows its own state. A made state that never reached the page gives the
+// picture of the empty page, the same for all of them.
+#[test]
+fn no_two_scenes_of_the_extensions_give_one_picture() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut seen: Vec<(&str, Vec<u8>)> = Vec::new();
+        let names = SCENES.iter().map(|(name, _)| *name);
+        for name in names.filter(|n| n.starts_with("extensions-")) {
+            let out = dir.path().join(name);
+            eitri::fs::create_dir_all(b, &out).unwrap();
+            let args = ["--out", out.to_str().unwrap(), "--scale", "1", name];
+            let a = SceneArgs::parse(os(&args)).unwrap();
+            let _code = drgnx::scene::run(b, &a).unwrap();
+            let png = eitri::fs::read(b, out.join(format!("{name}.png"))).unwrap();
+            if let Some((other, _)) = seen.iter().find(|(_, p)| *p == png) {
+                panic!("{name} and {other} give one picture");
+            }
+            seen.push((name, png));
+        }
+        assert!(seen.len() > 1, "{}", seen.len());
+    })
+    .unwrap();
+}
+
 /// The window of the scene NAME of a menu or of the card; none for the others.
 fn menus_size(name: &str) -> Option<(u32, u32)> {
     let mut parts = name.split('-');

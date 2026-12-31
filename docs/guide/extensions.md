@@ -13,7 +13,8 @@ Run **Extensions** from the command palette. It opens a page in a tab.
   and what it can reach. Nothing is looked at while you type, and nothing is installed before **Add**.
 - A newer version that asks for more, or for which drgnx does not know it, shows its card first, with what is new
   marked. It is installed only after your yes; **Keep** leaves the version that runs.
-- **Turn off in this project** writes the setting `packs.off` for this project.
+- **Turn off in this project** writes the setting `packs.off` for this project. A window with no project has the same
+  lists and pages, without this button.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.
 
 The list comes from the hub. **Install**, **Update**, **Remove**, **Stop** and the button that gets the list again

@@ -7,10 +7,12 @@ use drgnx::index::View;
 use runstav::methods::lsp::{Problem, Span};
 use runstav::methods::search::IndexState;
 use runstav::methods::shelf::{Missing, MissingLanguage};
+use serde_json::json;
 use std::path::{Path, PathBuf};
 
 use crate::common;
 use crate::cursor::start_of;
+use crate::explorer::{Wire, app_at, pool};
 use crate::moved::keys;
 use crate::pane::{read_done, until_app};
 use crate::start::{app_with, folder};
@@ -186,6 +188,42 @@ fn the_extensions_page_says_what_the_project_of_its_window_turns_off() {
         let two = text(app, b, 2);
         assert!(two.contains(off) && !two.contains(on), "{two}");
     });
+}
+
+// What is installed is on the machine: a window with no project has the list and the page, and nothing that is said of
+// a project.
+#[test]
+fn a_window_with_no_project_has_the_installed_languages() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let stub = Wire::start(&rt);
+        stub.answer(
+            "extensions/shelf",
+            json!({ "rows": [{ "id": "mu", "name": "Madeup", "ours": true, "state": "installed",
+                "version": "1.0", "size": 1000, "needs_compiler": false }] }),
+        );
+        let mut app = app_at(b, &rt, dir.path(), stub.socket());
+        common::configure(&mut app, 1, (1440, 900));
+        app.run_id(b, 1, "extensions.open", serde_json::Value::Null);
+        common::turn(&mut app, b, 1);
+        common::draw(&mut app, b, 1);
+        until_app(b, &rt, &mut app, |app: &mut App| {
+            common::turn(app, b, 1);
+            common::draw(app, b, 1);
+            app.window_text(1).contains("Madeup")
+        });
+        let list = text(&mut app, b, 1);
+        assert!(list.contains("Installed 1"), "{list}");
+        app.extensions_page_for_test(1).unwrap();
+        // also a word of the hub on no project turns nothing into a button of a project
+        app.off_came_for_test(Path::new(""), &["rust"]);
+        let page = text(&mut app, b, 1);
+        assert!(page.contains("Remove"), "{page}");
+        assert!(!page.contains("in this project"), "{page}");
+        drop((app, stub, rt));
+    })
+    .unwrap();
 }
 
 fn problem(file: &Path, severity: &str) -> Problem {
