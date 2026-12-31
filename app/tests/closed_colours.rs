@@ -67,7 +67,12 @@ fn opened(
     stub.answer(OPEN, json!({}));
     stub.answer(
         ROWS,
-        json!({"version": 0, "rows": [{"row": 0, "spans": [[0, 3, 0]]}]}),
+        // each row of the text, as the hub answers: the editor asks again for one that is left out
+        json!({"version": 0, "rows": [
+            {"row": 0, "spans": [[0, 3, 0]]},
+            {"row": 1, "spans": []},
+            {"row": 2, "spans": []},
+        ]}),
     );
     stub.answer(CLOSE, json!({}));
     crate::pane::read_done(b, rt, &mut app, &_file);
@@ -121,15 +126,15 @@ fn the_text_goes_once_the_edits_follow_and_a_file_that_becomes_private_closes() 
         let first = asked(b, &rt, &mut app, &mut stub, ROWS);
         assert_eq!(first["params"]["want"][0][0], 0);
         assert_eq!(first["params"]["edits"], json!([]));
+        // the keys go into the text
+        common::click(&mut app, b, 1, (700.0, 300.0));
         common::type_keys(&mut app, b, 1, "x");
-        // the stub answers one row only, so the rows it left out can be asked for before the key is
-        let mut next = asked(b, &rt, &mut app, &mut stub, ROWS);
-        for _ in 0..20 {
-            if next["params"]["edits"] != json!([]) {
-                break;
-            }
-            next = asked(b, &rt, &mut app, &mut stub, ROWS);
-        }
+        assert!(
+            app.window_rows(1).iter().any(|row| row.contains('x')),
+            "{:?}",
+            app.window_rows(1)
+        );
+        let next = asked(b, &rt, &mut app, &mut stub, ROWS);
         assert_eq!(next["params"]["edits"][0]["ins"], "x", "{next}");
         assert_eq!(stub.waiting(OPEN), 0, "the text went once");
 
@@ -167,7 +172,9 @@ fn an_updated_extension_opens_its_files_again_with_the_new_parser() {
         assert_eq!(first["params"]["hash"], "hash-demo");
         asked(b, &rt, &mut app, &mut stub, ROWS);
         foreign(&mut app, "hash-newer");
-        common::draw(&mut app, b, 1);
+        // in the editor the new languages come with a message that draws the window again (`Msg::Pane`, after the hub's
+        // word on its packs); here a configure asks for that frame
+        common::configure(&mut app, 1, (1440, 900));
         asked(b, &rt, &mut app, &mut stub, CLOSE);
         let open = asked(b, &rt, &mut app, &mut stub, OPEN);
         assert_eq!(open["params"]["hash"], "hash-newer");

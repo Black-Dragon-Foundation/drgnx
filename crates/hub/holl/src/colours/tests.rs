@@ -22,6 +22,8 @@ const MARK: &str = "wyrd-9f3a-mark";
 struct Fake {
     at: At,
     ended: Arc<AtomicUsize>,
+    /// Told when a process that hangs has its question.
+    asked: Option<std::sync::mpsc::Sender<()>>,
 }
 
 impl Launch for Fake {
@@ -29,6 +31,7 @@ impl Launch for Fake {
         let (mut req_r, req_w) = std::io::pipe().map_err(|e| e.to_string())?;
         let (rep_r, mut rep_w) = std::io::pipe().map_err(|e| e.to_string())?;
         let at = self.at;
+        let asked = self.asked.clone();
         saman::spawn_thread("fake-colours", move |_b| {
             let mut first = true;
             while let Ok(Some(body)) = read_frame(&mut req_r, 1 << 20) {
@@ -40,7 +43,12 @@ impl Launch for Fake {
                 } else {
                     match at {
                         At::Answers => json!({"op": "rows", "id": ask["id"], "rows": []}),
-                        At::Hangs => continue,
+                        At::Hangs => {
+                            if let Some(asked) = &asked {
+                                saman::delivered(asked.send(()), "the question came");
+                            }
+                            continue;
+                        }
                         At::Ends => return,
                         At::Says => json!({"op": "failed", "id": ask["id"], "error": MARK}),
                     }
@@ -69,9 +77,19 @@ impl Launch for Fake {
 
 /// A start of a made-up process that does AT, its ends counted in ENDED.
 fn make(at: At, ended: &Arc<AtomicUsize>) -> impl Fn(&saman::Blocking, &str, &str) -> Made + use<> {
+    make_telling(at, ended, None)
+}
+
+/// [`make`], of a process that says on ASKED that it hangs on a question.
+fn make_telling(
+    at: At,
+    ended: &Arc<AtomicUsize>,
+    asked: Option<std::sync::mpsc::Sender<()>>,
+) -> impl Fn(&saman::Blocking, &str, &str) -> Made + use<> {
     let fake = Fake {
         at,
         ended: ended.clone(),
+        asked,
     };
     move |b, language, _hash| {
         let spec = WorkerSpec {
@@ -114,8 +132,9 @@ fn a_file_that_hangs_holds_no_other_file() {
     saman::entry(|b| {
         let holder = Arc::new(Holder::default());
         let ended = Arc::new(AtomicUsize::new(0));
+        let (tell, asked) = std::sync::mpsc::channel();
         assert_eq!(
-            holder.open(b, &make(At::Hangs, &ended), 1, &open(1)),
+            holder.open(b, &make_telling(At::Hangs, &ended, Some(tell)), 1, &open(1)),
             ColoursOpened::default()
         );
         for file in 2..=4 {
@@ -127,6 +146,8 @@ fn a_file_that_hangs_holds_no_other_file() {
             drop(done.send(other.rows(b, 1, rows(1))));
         })
         .unwrap();
+        // it is at work: a file that was not asked yet would lose its place before its question
+        saman::recv_timeout(b, &asked, std::time::Duration::from_secs(30)).unwrap();
         // the others answer, and a fifth takes the place of the one that was asked longest ago, at work or not
         for file in 2..=5 {
             holder.open(b, &make(At::Answers, &ended), 1, &open(file));

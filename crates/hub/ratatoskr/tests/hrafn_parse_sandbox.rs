@@ -643,9 +643,10 @@ fn a_thread_of_the_library_stands_still_between_two_answers() {
                 threads.len() > 1,
                 "{when}: the library's thread is not there"
             );
-            for t in &threads {
-                assert_eq!(stat(b, t).0, 'T', "{when}: a thread is not stopped");
-            }
+            // a stop signal is taken by each thread when the kernel next runs it: the answer can be here first
+            skuld::wait_until("each thread of the worker is stopped", 10, || {
+                threads.iter().all(|t| stat(b, t).0 == 'T').then_some(())
+            });
             let used = stat(b, format!("/proc/{pid}/stat")).1;
             use_own_time(b, 50);
             assert_eq!(
@@ -742,7 +743,7 @@ fn no_colour_process_lives_after_its_hub_is_killed() {
 /// holds it to: the data of 512 MiB, soft and hard alike, so that the process cannot raise it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
-fn a_colour_process_at_rest_holds_little_memory() {
+fn measure_a_colour_process_at_rest_holds_little_memory() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let wspec = spec(b, "rust", "rust", "rust");

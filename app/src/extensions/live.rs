@@ -96,7 +96,16 @@ fn come_of(got: u64, size: u64) -> String {
     format!("{got} of {}", size_words(size))
 }
 
-fn step_words(step: &str) -> &'static str {
+/// WORDS as a line of their own: with a capital.
+fn line_of(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+pub(super) fn step_words(step: &str) -> &'static str {
     match step {
         "fetch" => "downloading",
         "check" => "checking",
@@ -129,7 +138,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
     } else if !row.ours && stands == Stands::Working && row.step.as_deref() == Some("build") {
-        step_words("build").to_owned()
+        line_of(step_words("build"))
     } else if !row.ours
         && matches!(stands, Stands::Failed | Stands::Unbuilt)
         && row.reason.is_some()
@@ -139,7 +148,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
     } else if let Some(note) = &row.note {
         note.clone()
     } else if row.parser_missing && !row.ours && stands == Stands::Working {
-        step_words(row.step.as_deref().unwrap_or_default()).to_owned()
+        line_of(step_words(row.step.as_deref().unwrap_or_default()))
     } else if row.parser_missing && !row.ours {
         // the hub says it of one with no parser of its own that it could build
         NOT_BUILT.to_owned()

@@ -187,7 +187,8 @@ fn language(ui: &mut Ui, row: Obj<ExtensionRow>, picked: bool) {
                 ui.text(move |r| row.get(r).version).style(Style::Small);
                 ui.text(move |r| row.get(r).chip)
                     .style(Style::Small)
-                    .colour(T::Warn);
+                    .colour(T::Warn)
+                    .cut();
                 ui.spacer();
                 ui.text(move |r| {
                     if row.get(r).signed {
@@ -200,7 +201,9 @@ fn language(ui: &mut Ui, row: Obj<ExtensionRow>, picked: bool) {
                 .colour(T::Subtle);
             })
             .gap(Lp(size::S1))
-            .centre();
+            .centre()
+            // a long chip is cut before the name is
+            .first_kept();
             // with nothing to say the name is the one line, level with the middle of the mark
             ui.when(
                 move |r| !row.get(r).about.is_empty(),

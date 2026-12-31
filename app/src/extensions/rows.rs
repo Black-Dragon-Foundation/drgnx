@@ -215,6 +215,8 @@ fn language_row(l: &Language, picked: &str) -> ExtensionRow {
         signed: l.signed,
         chip: match l.stands {
             Stands::AsksMore => "asks for more".to_owned(),
+            // one word beside the name: the second line has the sentence
+            Stands::Working if l.doing == super::live::step_words("build") => "building".to_owned(),
             Stands::Working => l.doing.clone(),
             Stands::Failed => "failed".to_owned(),
             Stands::Unbuilt => "not built".to_owned(),

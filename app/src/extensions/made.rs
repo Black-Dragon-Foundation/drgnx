@@ -102,6 +102,10 @@ fn added_parser(state: &str) -> Option<Value> {
     Some(match state {
         "foreign" => json!({ "state": "unbuilt", "reason": "Its parser is not built yet." }),
         "parserbuild" => json!({ "state": "working", "step": "build" }),
+        // a long name beside a chip: the chip gives way first
+        "parserlong" => json!({
+            "state": "working", "step": "build", "name": "Zig with colours for every dialect and build file"
+        }),
         "parserfail" => json!({ "state": "failed", "reason": "Its parser did not compile." }),
         "parseroff" => json!({ "note": "Needs a C compiler on this computer." }),
         "parseron" => json!({ "note": "Colours and definitions come from a closed process." }),

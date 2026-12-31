@@ -155,8 +155,10 @@ pub(super) fn page(of: &Value) -> PageOf {
                 kept: flag(v, "kept"),
             })
             .collect(),
+        // a red line is for a fault: a parser that is not built says so under Parts
         reason: of
             .get("row")
+            .filter(|row| text(row, "state") != "unbuilt")
             .map_or_else(String::new, |row| text(row, "reason")),
         keeps: flag(of, "keeps"),
         parser: of.get("row").and_then(parser_state),

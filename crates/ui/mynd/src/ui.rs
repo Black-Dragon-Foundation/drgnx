@@ -311,7 +311,7 @@ impl BlockRef<'_> {
         self.mods(|m| m.line_high = Some(high))
     }
     /// The first text of this row that may be [`Self::cut`] is cut last, after the ones that follow it.
-    pub(crate) fn first_kept(&mut self) -> &mut Self {
+    pub fn first_kept(&mut self) -> &mut Self {
         self.mods(|m| m.first_kept = true)
     }
     /// The first block of the row, when it is a text, may be [`Self::cut`].
