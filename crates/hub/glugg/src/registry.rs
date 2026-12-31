@@ -44,6 +44,10 @@ pub struct Record {
     /// The first settings (`[name, value]`), until the worker has them: the hub that finishes its start sends them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config: Vec<(String, serde_json::Value)>,
+    /// Set at the start when a program of an agent asked for the terminal: the agent's kind, empty when it is not
+    /// known. None: the editor or the user asked, or the record is from before this was kept.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_by_agent: Option<String>,
 }
 
 impl Record {
@@ -62,7 +66,31 @@ impl Record {
             eitri::fs::remove_file(b, Record::path(dir, id)),
             "a worker record",
         );
+        if typed_by(b, dir, id).is_some() {
+            crate::removed(
+                eitri::fs::remove_file(b, typed_path(dir, id)),
+                "a terminal's mark",
+            );
+        }
     }
+}
+
+/// The mark that a program of an agent wrote into terminal ID. A file of its own with one writer: a write of the
+/// record from an older copy cannot take it away.
+fn typed_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.typed"))
+}
+
+/// Keep that a program of AGENT (its kind, empty when it is not known) wrote into terminal ID.
+pub fn keep_typed_by(b: &saman::Blocking, dir: &Path, id: &str, agent: &str) -> io::Result<()> {
+    eitri::fs::create_dir_all(b, dir)?;
+    eitri::replace_file(b, &typed_path(dir, id), agent.as_bytes()).map_err(io::Error::other)
+}
+
+/// What [`keep_typed_by`] kept for terminal ID; none: no program of an agent wrote into it.
+pub fn typed_by(b: &saman::Blocking, dir: &Path, id: &str) -> Option<String> {
+    let kept = eitri::read_file(b, &typed_path(dir, id), RECORD_CAP).ok()?;
+    Some(String::from_utf8_lossy(&kept).into_owned())
 }
 
 /// Every record in DIR (unreadable ones skipped), by id.

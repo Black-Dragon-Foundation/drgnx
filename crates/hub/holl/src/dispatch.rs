@@ -84,12 +84,33 @@ pub fn prelude(class: Class, proto: u32, line: &str) -> Result<Call, ErrorAnswer
     prelude_over(registry::find, class, proto, line)
 }
 
+/// [`prelude`] with step 2b: JUDGE refuses a method that this caller may not call, after its class and before it is
+/// forwarded or decoded ([`crate::gate`]).
+pub fn prelude_judged(
+    class: Class,
+    proto: u32,
+    line: &str,
+    judge: &mut dyn FnMut(&'static Method) -> Option<Error>,
+) -> Result<Call, ErrorAnswerOrDrop> {
+    prelude_with(registry::find, class, proto, line, judge)
+}
+
 /// [`prelude`] with the registry FIND reads: a test gives it a row of a service.
 fn prelude_over(
     find: impl Fn(&str) -> Option<&'static Method>,
     class: Class,
     proto: u32,
     line: &str,
+) -> Result<Call, ErrorAnswerOrDrop> {
+    prelude_with(find, class, proto, line, &mut |_| None)
+}
+
+fn prelude_with(
+    find: impl Fn(&str) -> Option<&'static Method>,
+    class: Class,
+    proto: u32,
+    line: &str,
+    judge: &mut dyn FnMut(&'static Method) -> Option<Error>,
 ) -> Result<Call, ErrorAnswerOrDrop> {
     let v = line::parse_strict(line).map_err(|e| match e.id {
         Some(id) => refuse_with(Some(id), None, ErrorCode::InvalidParams, e.message, e.path),
@@ -160,6 +181,10 @@ fn prelude_over(
             )
         };
         return Err(refuse(ErrorCode::NotAllowed, message, None));
+    }
+    // 2b
+    if let Some(e) = judge(m) {
+        return Err(refuse(e.code, e.message, e.path));
     }
     // 3
     if class == Class::User && m.name != "hello" && proto > registry::PROTO {

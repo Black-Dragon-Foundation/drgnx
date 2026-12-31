@@ -190,6 +190,13 @@ pub fn from_json(name: &str, v: &Value, values: &mut RuntimeValues) -> Result<()
             values.agents_after_exit = s;
         }
         "agents.relaunch-limit" => values.agents_relaunch_limit = de(v)?,
+        "agents.programs" => {
+            let s: String = de(v)?;
+            if !["count", "refuse"].contains(&s.as_str()) {
+                return Err(refused("", "\"count\" or \"refuse\""));
+            }
+            values.agents_programs = s;
+        }
         "agents.outside-manager" => values.agents_outside_manager = de(v)?,
         "agents.clear-trigger" => values.agents_clear_trigger = de(v)?,
         "agents.clear-keep" => values.agents_clear_keep = de(v)?,
@@ -490,6 +497,7 @@ pub fn to_json(name: &str, values: &RuntimeValues) -> Option<Value> {
         "agents.close-idle-after" => json!(values.agents_close_idle_after),
         "agents.after-exit" => json!(values.agents_after_exit),
         "agents.relaunch-limit" => json!(values.agents_relaunch_limit),
+        "agents.programs" => json!(values.agents_programs),
         "agents.outside-manager" => json!(values.agents_outside_manager),
         "agents.clear-trigger" => json!(values.agents_clear_trigger),
         "agents.clear-keep" => json!(values.agents_clear_keep),

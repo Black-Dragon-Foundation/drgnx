@@ -17,6 +17,8 @@
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "agent_start", "arguments": {"profile": "mock-claude"}}}}
 {"do": "expect", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 2, "result": {"content": [{"type": "text", "text": "agents.start needs the user's yes (card 1); only their answer to that card counts, then call again"}], "isError": true}}, "within_ms": 30000}
 {"do": "sql_expect", "path": "$STATE/hub/runtime.db", "sql": "select count(*) from asession where parent is not null", "rows": [[0]]}
+{"do": "send", "conn": "c", "json": {"id": 900, "method": "__test_origin", "params": {"origin": "editor"}}}
+{"do": "expect", "conn": "c", "json": {"id": 900, "result": true}}
 {"do": "send", "conn": "c", "json": {"id": 3, "method": "cards/settle", "params": {"card": 1, "choice": "allow"}}}
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"settled": true}}}
 {"do": "send", "conn": "mgr", "json": {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "agent_start", "arguments": {"profile": "mock-claude"}}}}

@@ -74,7 +74,7 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "ui/answered", UiAnswered(Answered) -> bool,
         size: Small,
-        classes: [User], writes: false,
+        classes: [User], writes: false, program: Never,
         doc: "the editor's answer to ui-call: the result of the agent's UI command, or its error (true when a tool was waiting for it)",
         check: check_answered,
     )]

@@ -277,6 +277,7 @@ wait-refusals = 3
 close-idle-after = 1800
 after-exit = "wait"
 relaunch-limit = 3
+programs = "count"
 outside-manager = true
 clear-trigger = 60000
 clear-keep = 4

@@ -2572,17 +2572,51 @@ checkout read-only for it.
 ## The origin of a connection
 
 `holl::origin` reads, when a connection opens, the process at its other end and that process's parents (at most 64,
-each with its start time). From these each connection has one of three origins. The first that is true counts.
+each with its start time). From these each connection has one of three origins. The parents are walked from the
+process up, and the nearest sign counts.
 
 - **A program of an agent**: a parent is the process of an outside agent that attached a bridge (with a project or
-  without one; the hub keeps the process after the bridge has gone), or a program that the hub started (a session, a
-  run, a job).
+  without one; the hub keeps the process, with its start time, after the bridge has gone).
+- **A terminal of drgnx**: the terminal keeps who asked `term/open` for it, in its record, and the walk stops at its
+  worker. A program of an agent asked: a program of that agent. The editor or the user asked, or a record says
+  nothing: another program of the account, never the editor. A debug session's terminal counts as an agent's.
+- **A terminal that an agent typed into**: before a program of an agent writes into a terminal (`term/key`, `text`,
+  `paste`, `mouse`, `focus`, `config` or `clipboard-reply`), the hub marks the terminal. From then on each program in it
+  is judged as that agent's, whoever asked for the terminal, also on connections that are open. The mark is never taken
+  back. It is a file of its own beside the terminal's record (`ID.typed`), so a hub that restarts keeps it. The typing
+  itself is not refused.
+- With neither, a program below another child of the hub (a session, a debug adapter, a language server, the jobs
+  service and so its jobs) is a program of an agent.
 - **The editor**: the program that runs is `drgnx-editor` of this install, and all parents were read.
 - **Another program of the account**: all else, and each case where the system gives no answer.
 
-An agent that attaches later counts from then on, and an origin only gets stricter. `drgnx status` says the origin of
-the command. It is a fence, not a lock: a program that leaves its parents (a double fork, a service started through
+An agent that attaches later counts from then on, also for the connections that are open, and an origin only gets
+stricter. `drgnx status` says the origin of the command. It is a fence, not a lock: a program that leaves its parents (a double fork, a service started through
 the system) is another program of the account.
+
+### What a program of an agent may do
+
+Each row of the registry says one word (`runstav::registry::FromProgram`); `test/conformance/class-matrix.json` holds it
+too, and `ratatoskr methods --markdown` prints it. A row with no word is read as `never`, and a test fails for it.
+
+| Word | A program of an agent | Another program of the account | The editor |
+|---|---|---|---|
+| `free` | yes | yes | yes |
+| `as-agent` | yes | yes | yes |
+| `asks` | counted | yes | yes |
+| `never` | refused or counted | counted | yes |
+| `answer` | refused | counted | yes |
+
+`holl::gate` reads the word and the origin for a connection of the class `user`, after the class and before the call
+is decoded or forwarded to a service (`dispatch::prelude_judged`). The answers are `cards/settle`, `agents/permission`, `pair/answer`, the two answers about a setting
+(`settings/confirm`, `config/settings-confirm`), and those of a job that settle one of its cards (`job/approve`,
+`job/card`, `job/reply`, `job/resume`). A `never` method is refused to a program of an
+agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove` or `restore`, or when the setting
+`agents.programs` is `refuse` and the row names its place in the editor. A row with no place is only counted, and
+`test/conformance/no-place.txt` lists these rows: the list only gets shorter. A count is one line of the agent hook's
+count file, with the method and no argument; `drgnx agents hook stats` shows the sums. The refusal names the act, the
+command with `!` in Claude Code, the place in the editor and, where there is one, the command for the user's own
+terminal. In a terminal that an agent typed into, the refusal says so and names the editor or a new terminal.
 
 ## Per-session sockets
 

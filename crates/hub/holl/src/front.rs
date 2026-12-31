@@ -963,6 +963,13 @@ impl Front {
         Some(PathBuf::from(wal))
     }
 
+    /// Where the connection S comes from, with what the hub knows now.
+    pub(crate) fn origin(&self, s: &Session) -> crate::origin::Origin {
+        s.peer.origin(self.outside(), |pid, start| {
+            self.core.terms.started(pid, start)
+        })
+    }
+
     /// Count and log a refusal on connection CONN of CLASS.
     fn refused(&self, conn: u64, class: Class, method: Option<&str>, error: &Error) {
         saman::lock(&self.refusals).note(stund::rfc3339(now()), conn, class, method, error);
@@ -972,7 +979,24 @@ impl Front {
     /// is `internal`; a refusal of its own, such as a wrong proof, is counted like the dispatcher's).  A
     /// notification is dispatched and never answered.
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
-        let call = match dispatch::prelude(s.class, s.proto, text) {
+        // what a program of an agent may not do is refused here, before a service or a handler sees the call
+        let (dispatched, counted) = {
+            let mut counted = None;
+            let dispatched = dispatch::prelude_judged(s.class, s.proto, text, &mut |method| {
+                if s.class != Class::User {
+                    return None;
+                }
+                let verdict =
+                    crate::gate::judge(method, &self.origin(s), self.settings.refuses_programs());
+                counted = verdict.count;
+                verdict.refuse
+            });
+            (dispatched, counted)
+        };
+        if let Some(line) = counted {
+            crate::workbench::count_word(self, &line).await;
+        }
+        let call = match dispatched {
             Ok(c) => c,
             Err(ErrorAnswerOrDrop::Elsewhere(r)) => {
                 let caller = s.caller();
@@ -1024,12 +1048,6 @@ impl Front {
             Params::CardsSettle(p) => i64::try_from(p.card).ok(),
             _ => None,
         };
-        // an agent's shell connects as the user, so its programs are told apart ([`crate::origin`])
-        let of_agent = crate::workbench::is_the_users_own(&params)
-            && matches!(
-                s.peer.origin(self.outside()),
-                crate::origin::Origin::Program { .. }
-            );
         let result = match params {
             Params::Hello(p) => {
                 let schema = self.schema.load(Ordering::Relaxed);
@@ -1047,7 +1065,7 @@ impl Front {
             Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
             Params::Status(_) => {
                 let mut status = self.status_async().await;
-                status.origin = Some(s.peer.origin(self.outside()).words());
+                status.origin = Some(self.origin(s).words());
                 Ok(json!(status))
             }
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
@@ -1105,7 +1123,6 @@ impl Front {
             Params::McpSessionClose(p) => {
                 arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
             }
-            _ if of_agent => Err(crate::workbench::only_the_user()),
             // the answer goes out first; the connection loop then hands the connection to MCP
             // with the role the user bound for its kind in its folder's project (none: unbound)
             Params::McpAttach(p) => match sessions::outside(s, p.kind.as_str()) {
@@ -1294,7 +1311,9 @@ impl Front {
             | Params::TermSessionEnd(_)
             | Params::TermAttach(_)) => {
                 let conn = s.conn;
-                arm!(crate::term::methods::serve(&self.core.terms, conn, p).await)
+                // kept with a terminal that `term/open` starts, and with one that the call writes into
+                let by_agent = self.origin(s).agent_behind();
+                arm!(crate::term::methods::serve(&self.core.terms, conn, by_agent, p).await)
             }
             Params::OrchEvidence(p) => {
                 arm!(

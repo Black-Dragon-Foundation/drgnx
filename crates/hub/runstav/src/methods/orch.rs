@@ -28,7 +28,7 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "orch/evidence", OrchEvidence(ByTask) -> EvidenceList,
         size: Small,
-        classes: [User], writes: false,
+        classes: [User], writes: false, program: Free,
         doc: "a task's evidence (its jobs' rows on their facts, the gates' findings), oldest first",
     )]
 }
