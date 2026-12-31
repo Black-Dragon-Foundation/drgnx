@@ -79,11 +79,11 @@ pub enum ScmMsg {
         more: bool,
         got: Box<Result<Branches, Why>>,
     },
-    /// The files of the stage that ASK names were read: MARKED, one still has git's conflict marks.
+    /// The files of the stage that ASK names were read: MARKED still have git's conflict marks.
     Marks {
         os: u64,
         ask: (String, String),
-        marked: bool,
+        marked: Vec<String>,
     },
     /// The command ID ended. MESSAGE: of a commit.
     Done {
@@ -198,6 +198,19 @@ impl Scm {
     fn params(&self, mut more: Value) -> Value {
         more["root"] = Value::String(path_text::encode(&self.root));
         more
+    }
+}
+
+/// The question before a stage of MARKED, the files that still have git's conflict marks. ALL: the stage is of every
+/// file; else of the one file that was asked about.
+fn marks_words(marked: &[String], all: bool) -> String {
+    let stage = if all { "Stage all?" } else { "Stage it?" };
+    match marked {
+        [one] => {
+            let name = one.rsplit_once('/').map_or(one.as_str(), |(_, name)| name);
+            format!("Conflict marks are left in {name}. {stage}")
+        }
+        many => format!("{} files still have conflict marks. {stage}", many.len()),
     }
 }
 
@@ -435,8 +448,9 @@ impl App {
                 Err(e) => s.error.clone_from(&e.1),
             },
             ScmMsg::Marks { os, ask, marked } => {
-                if *marked {
-                    s.data.marks = Some(ask.clone());
+                if !marked.is_empty() {
+                    let words = marks_words(marked, ask.1.is_empty());
+                    s.data.marks = Some((ask.0.clone(), ask.1.clone(), words));
                 } else if self.scm_root(*os).as_deref() == Some(root) {
                     let path = if ask.1.is_empty() { "." } else { &ask.1 };
                     let params = json!({ "root": path_text::encode(root), "paths": [path] });
@@ -585,14 +599,11 @@ impl App {
     /// Read FILES of the repository at ROOT off this thread: the stage that ASK names (a row, or a section with an
     /// empty path) goes on, or asks first when one of them still has git's conflict marks.
     fn scm_read_marks(&mut self, os: u64, root: &Path, ask: (String, String), files: Vec<String>) {
-        let files: Vec<PathBuf> = files
-            .iter()
-            .map(|f| root.join(path_text::decode(f)))
-            .collect();
         let (post, root) = (self.post.clone(), root.to_path_buf());
         self.io.run("app:scm-marks", move |b| {
-            let marked = files.iter().any(|f| {
-                eitri::fs::read(b, f).is_ok_and(|bytes| {
+            let mut marked = files;
+            marked.retain(|f| {
+                eitri::fs::read(b, root.join(path_text::decode(f))).is_ok_and(|bytes| {
                     !hlidskjalf::merge3::conflicts(&String::from_utf8_lossy(&bytes)).is_empty()
                 })
             });
@@ -698,7 +709,12 @@ impl App {
                 }
             }
             "scm.stage-yes" => {
-                if s.data.marks.take() == Some((side, path)) {
+                if s.data
+                    .marks
+                    .as_ref()
+                    .is_some_and(|m| m.0 == side && m.1 == path)
+                {
+                    s.data.marks = None;
                     let params = s.params(json!({ "paths": paths }));
                     self.scm_write(os, "scm.stage-yes", "git/stage", params, None)?;
                 }
@@ -727,7 +743,9 @@ impl App {
                 let at = (at.to_owned(), String::new());
                 // a file that is not read here may have a conflict
                 if s.data.total > s.data.changes.len() as u64 {
-                    s.data.marks = Some(at);
+                    let words =
+                        "Not all files are listed here, so conflict marks may be left. Stage all?";
+                    s.data.marks = Some((at.0, at.1, words.to_owned()));
                 } else if conflicts.is_empty() {
                     let params = s.params(json!({ "paths": ["."] }));
                     self.scm_write(os, "scm.stage-all", "git/stage", params, None)?;

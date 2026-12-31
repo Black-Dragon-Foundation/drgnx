@@ -56,12 +56,11 @@ fn section(ui: &mut mynd::Ui, row: Obj<Row>) {
     ui.switch(
         move |r| {
             let row = row.get(r);
-            (row.side.clone(), row.open, row.asking, row.marks)
+            (row.side.clone(), row.open, row.asking, row.marks.clone())
         },
         move |ui, (side, open, ask, marks)| {
-            if *marks {
-                let words = |_: &tafl::Rd| "Conflict marks may be left. Stage all?".to_owned();
-                return asking(ui, row, words, STAGE);
+            if !marks.is_empty() {
+                return asking(ui, row, move |r| row.get(r).marks, STAGE);
             }
             if *ask {
                 let words = |_: &tafl::Rd| "Discard all changes?".to_owned();
@@ -101,15 +100,16 @@ fn file(ui: &mut mynd::Ui, row: Obj<Row>) {
     ui.switch(
         move |r| {
             let row = row.get(r);
-            (row.side.clone(), row.letter.clone(), row.asking, row.marks)
+            (
+                row.side.clone(),
+                row.letter.clone(),
+                row.asking,
+                row.marks.clone(),
+            )
         },
         move |ui, (side, letter, ask, marks)| {
-            if *marks {
-                let words = move |r: &tafl::Rd| {
-                    let name = row.get(r).name;
-                    format!("Conflict marks are left in {name}. Stage it?")
-                };
-                return asking(ui, row, words, STAGE);
+            if !marks.is_empty() {
+                return asking(ui, row, move |r| row.get(r).marks, STAGE);
             }
             if *ask {
                 let words =

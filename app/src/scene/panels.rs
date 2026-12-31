@@ -90,12 +90,18 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
         },
     );
     if marks {
+        // `*marks-all*`: the question of the stage of every file
+        let (path, marked): (&str, &[&str]) = if name.contains("marks-all") {
+            ("", &["Cargo.toml", "src/orbit/solver.rs"])
+        } else {
+            ("Cargo.toml", &["Cargo.toml"])
+        };
         app.scm_told(
             Path::new(ROOT),
             &ScmMsg::Marks {
                 os: WINDOW,
-                ask: ("merge".to_owned(), "Cargo.toml".to_owned()),
-                marked: true,
+                ask: ("merge".to_owned(), path.to_owned()),
+                marked: marked.iter().map(|m| (*m).to_owned()).collect(),
             },
         );
     }

@@ -83,7 +83,8 @@ fn a_file_with_conflict_marks_is_staged_only_after_a_question() {
         let (mut stub, mut app) = merging(b, &rt, dir.path(), MARKED);
         common::press(&mut app, b, 1, "scm.stage-all", None);
         until_app(b, &rt, &mut app, |app| {
-            app.window_text(1).contains("Conflict marks may be left")
+            app.window_text(1)
+                .contains("Conflict marks are left in a.txt. Stage all?")
         });
         assert_eq!(stub.waiting("git/stage"), 0, "staged before the answer");
         let at = common::middle(&mut app, 1, "Stage anyway");
