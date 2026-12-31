@@ -7448,6 +7448,9 @@ Tests: `extensions::catalog::` [D, one every-order test A], `extensions::rank::`
 (`holl/src/colours.rs`; the process is `drgnx hrafn-parse`, `hrafn::chunk::worker::colours`). They are for the user's own
 programs: a program of an agent is refused.
 
+- Between two answers the process stands still (the hub stops it), so a thread of its library uses no processor time.
+  Its own filter refuses each way to continue itself ([packs.md](packs.md), "Fetched packs"). The parse worker of a
+  search is not stopped: a built-in pack's worker ends with its pass, a fetched pack's lives as long as its set.
 - A process has a hard limit of 512 MiB of data (`RLIMIT_DATA`: heap and anonymous memory) and the 1 GiB of address
   space of each parse worker. The binary alone maps hundreds of MiB, so a smaller limit of the address space stops it at
   its start.

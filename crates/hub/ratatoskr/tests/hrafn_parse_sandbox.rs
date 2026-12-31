@@ -831,7 +831,25 @@ fn burn_lines(said: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-const WAYS: [&str; 5] = ["fork", "vfork", "clone3", "posix_spawn", "execve"];
+const WAYS: [&str; 17] = [
+    "fork",
+    "vfork",
+    "clone3",
+    "posix_spawn",
+    "execve",
+    "sigcont-kill",
+    "sigcont-tkill",
+    "sigcont-tgkill",
+    "sigcont-rt_sigqueueinfo",
+    "sigcont-rt_tgsigqueueinfo",
+    "sigcont-pidfd_send_signal",
+    "timer_create",
+    "mq_notify",
+    "f_setsig",
+    "pdeathsig",
+    "pty-unlock",
+    "controlling-tty",
+];
 
 /// The worker of SPEC started with no sandbox (its own filter only) and given INIT: its end status and its stderr, for a
 /// failure text. A status of the sandboxed process is not given to the caller.
@@ -863,8 +881,8 @@ fn plainly(b: &saman::Blocking, spec: &WorkerSpec, init: &[u8]) -> String {
     )
 }
 
-/// The control: the same library loaded with no filter (the load check, plainly) starts a process in each way, and its
-/// thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
+/// The control: the same library loaded with no filter (the load check, plainly) starts a process and continues itself
+/// in each way, and its thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_burn_library_started_plainly_starts_processes_and_burns() {

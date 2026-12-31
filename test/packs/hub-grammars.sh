@@ -26,10 +26,10 @@ while read -r name old; do
     [[ " $packs " == *" ${pack##*/} "* ]] || packs="$packs ${pack##*/}"
   done
 done <"$here/etc/parsers-c78"
-# fixtures7: the fixture grammars below are part of the folder, so a change to them is a new key
+# fixtures8: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
-key=$({ echo fixtures7; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
+key=$({ echo fixtures8; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
 dir="$cache/$key"
 
 # Two broken grammars for the parse worker's tests (language packs Task 6b): the JSON grammar at its pinned commit with its
@@ -115,19 +115,26 @@ __attribute__((constructor)) static void probe(void) {
 EOF
 }
 
-# What the `burn` grammar does when its library loads: tries to start a process in five ways, one line on stderr for each
-# (`BURN fork refused` or `BURN fork works`), then starts a thread that uses the processor. A way that works starts
+# What the `burn` grammar does when its library loads: tries to start a process in five ways, and to have each thing that
+# can continue a stopped process (`SIGCONT` by each call that sends a signal, a timer, a message notice, a signal for a
+# descriptor or for the parent's end, a pseudo-terminal, a controlling terminal), one line on stderr for each
+# (`BURN fork refused` or `BURN fork works`), then starts a thread that uses the processor and sends itself `SIGCONT`
+# again and again. A way that works starts
 # nothing: the child ends at once, the spawned program is /bin/true and the executed one does not exist (so the worker
 # is not replaced; any answer but EPERM says that the call was let through). The thread ends by itself after 60 s, and
 # with the process. BURN_WAIT: seconds that the load takes, so that a test can watch the thread of a plain start.
 burn_c() {
   cat <<'EOF'
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -140,9 +147,42 @@ static void say(const char *what, int refused) {
 static void *burn(void *unused) {
   time_t end = time(0) + 60;
   volatile unsigned long spin = 0;
+  pid_t self = getpid();
   while (time(0) < end)
-    for (int i = 0; i < 1000000; i++) spin++;
+    for (int i = 0; i < 100000; i++) {
+      spin++;
+      // often enough that one is sent while a stop is on its way
+      if (i % 100 == 0) kill(self, SIGCONT);
+    }
   return unused;
+}
+
+// Refused is EPERM only: a call with a value that the kernel does not take says that the filter let it through.
+static void tried(const char *what, long result) {
+  say(what, result < 0 && errno == EPERM);
+}
+
+static void continues(void) {
+  long self = getpid(), thread = syscall(SYS_gettid);
+  siginfo_t info = {0};
+  info.si_code = SI_QUEUE;
+  tried("sigcont-kill", syscall(SYS_kill, self, SIGCONT));
+  tried("sigcont-tkill", syscall(SYS_tkill, thread, SIGCONT));
+  tried("sigcont-tgkill", syscall(SYS_tgkill, self, thread, SIGCONT));
+  tried("sigcont-rt_sigqueueinfo", syscall(SYS_rt_sigqueueinfo, self, SIGCONT, &info));
+  tried("sigcont-rt_tgsigqueueinfo", syscall(SYS_rt_tgsigqueueinfo, self, thread, SIGCONT, &info));
+  int pidfd = (int)syscall(SYS_pidfd_open, self, 0);
+  tried("sigcont-pidfd_send_signal", syscall(SYS_pidfd_send_signal, pidfd, SIGCONT, 0, 0));
+  if (pidfd >= 0) close(pidfd);
+  int timer = -1;
+  long made = syscall(SYS_timer_create, CLOCK_MONOTONIC, 0, &timer);
+  tried("timer_create", made);
+  if (made == 0) syscall(SYS_timer_delete, timer);
+  tried("mq_notify", syscall(SYS_mq_notify, -1, 0));
+  tried("f_setsig", syscall(SYS_fcntl, -1, F_SETSIG, SIGCONT));
+  tried("pdeathsig", syscall(SYS_prctl, PR_SET_PDEATHSIG, 1000, 0, 0, 0));
+  tried("pty-unlock", syscall(SYS_ioctl, -1, TIOCSPTLCK, 0));
+  tried("controlling-tty", syscall(SYS_ioctl, -1, TIOCSCTTY, 0));
 }
 
 __attribute__((constructor)) static void tries(void) {
@@ -170,6 +210,7 @@ __attribute__((constructor)) static void tries(void) {
   if (!failed) waitpid(spawned, 0, 0);
   execve("/nonexistent/drgnx-burn", program, none);
   say("execve", errno == EPERM);
+  continues();
   pthread_t thread;
   if (pthread_create(&thread, 0, burn, 0) == 0) pthread_detach(thread);
   const char *wait = getenv("BURN_WAIT");

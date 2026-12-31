@@ -40,6 +40,7 @@ const SYSCALLS: &[(&str, u32, u32)] = &[
     ("clone3", 435, 435),
     ("execve", 59, 221),
     ("execveat", 322, 281),
+    ("fcntl", 72, 25),
     ("fsconfig", 431, 431),
     ("fsmount", 432, 432),
     ("fsopen", 430, 430),
@@ -50,18 +51,24 @@ const SYSCALLS: &[(&str, u32, u32)] = &[
     ("io_uring_setup", 425, 425),
     ("ioctl", 16, 29),
     ("keyctl", 250, 219),
+    ("kill", 62, 129),
     ("mount", 165, 40),
     ("mount_setattr", 442, 442),
     ("move_mount", 429, 429),
+    ("mq_notify", 244, 184),
     ("open_tree", 428, 428),
     ("open_tree_attr", 467, 467),
     ("perf_event_open", 298, 241),
     ("pidfd_getfd", 438, 438),
+    ("pidfd_send_signal", 424, 424),
     ("pivot_root", 155, 41),
+    ("prctl", 157, 167),
     ("process_vm_readv", 310, 270),
     ("process_vm_writev", 311, 271),
     ("ptrace", 101, 117),
     ("request_key", 249, 218),
+    ("rt_sigqueueinfo", 129, 138),
+    ("rt_tgsigqueueinfo", 297, 240),
     ("sendmmsg", 307, 269),
     ("sendmsg", 46, 211),
     ("sendto", 44, 206),
@@ -70,6 +77,9 @@ const SYSCALLS: &[(&str, u32, u32)] = &[
     ("setsid", 112, 157),
     ("setsockopt", 54, 208),
     ("socket", 41, 198),
+    ("tgkill", 234, 131),
+    ("timer_create", 222, 107),
+    ("tkill", 200, 130),
     ("umount2", 166, 39),
     ("unshare", 272, 97),
     ("userfaultfd", 323, 282),
@@ -403,11 +413,54 @@ pub fn no_new_process_rules(arch: Arch) -> Vec<DenyRule> {
     rules
 }
 
-/// Puts [`no_new_process_rules`] on every thread of this process. Irreversible.
+/// `SIGCONT`, the same number on x86_64 and aarch64.
+const SIGCONT: u32 = 18;
+/// The `fcntl` command that names the signal of a descriptor's events.
+const F_SETSIG: u32 = 10;
+/// The `prctl` option that names the signal a process gets when its parent ends.
+const PR_SET_PDEATHSIG: u32 = 1;
+/// The `ioctl` requests that make a pseudo-terminal pair or take a controlling terminal.
+const TIOCSPTLCK: u32 = 0x4004_5431;
+const TIOCGPTPEER: u32 = 0x5441;
+const TIOCSCTTY: u32 = 0x540E;
+/// The calls that send a signal their arguments name, and the index of that argument.
+const SIGNAL_SENDS: [(&str, u8); 6] = [
+    ("kill", 1),
+    ("tkill", 1),
+    ("tgkill", 2),
+    ("rt_sigqueueinfo", 1),
+    ("rt_tgsigqueueinfo", 2),
+    ("pidfd_send_signal", 1),
+];
+
+/// What keeps a process that was stopped from outside (`SIGSTOP`) from going on by itself: each way in which its own
+/// code could have `SIGCONT` come to it, at once or later. Every other signal is sent as before (`abort` works).
+///
+/// - `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`, `pidfd_send_signal` with `SIGCONT`: a thread can send it while the stop is on its way, and the stop is gone;
+/// - `timer_create` and `mq_notify`: the signal is in memory, which no filter reads, so no timer and no notice at all;
+/// - `fcntl(F_SETSIG)`: a descriptor's events then send the signal it names (by the command: none is needed);
+/// - `prctl(PR_SET_PDEATHSIG)`: a signal at the parent's end, and it would take away the end with the hub;
+/// - `ioctl` with `TIOCSPTLCK`, `TIOCGPTPEER` or `TIOCSCTTY`: the hangup of a controlling terminal sends
+///   `SIGCONT`, so no terminal is made and none is taken.
+pub fn stays_stopped_rules() -> Vec<DenyRule> {
+    let eq = |index, value| vec![ArgMatch::Eq { index, value }];
+    let mut rules: Vec<DenyRule> = SIGNAL_SENDS
+        .iter()
+        .map(|&(call, index)| deny(call, EPERM, eq(index, SIGCONT)))
+        .collect();
+    rules.extend(["timer_create", "mq_notify"].map(|call| deny(call, EPERM, vec![])));
+    rules.push(deny("fcntl", EPERM, eq(1, F_SETSIG)));
+    rules.push(deny("prctl", EPERM, eq(0, PR_SET_PDEATHSIG)));
+    rules.extend([TIOCSPTLCK, TIOCGPTPEER, TIOCSCTTY].map(|r| deny("ioctl", EPERM, eq(1, r))));
+    rules
+}
+
+/// Puts [`no_new_process_rules`] and [`stays_stopped_rules`] on every thread of this process. Irreversible.
 #[cfg(target_os = "linux")]
 pub fn refuse_new_processes() -> Result<(), SeccompError> {
     let arch = native().ok_or(SeccompError::Unsupported)?;
-    install(&compile_rules(arch, no_new_process_rules(arch))?)
+    let rules = [no_new_process_rules(arch), stays_stopped_rules()].concat();
+    install(&compile_rules(arch, rules)?)
 }
 
 /// The deny-list of `tier`: [`rules`], and for the reduced tier [`reduced_rules`] too.
@@ -889,6 +942,16 @@ mod tests {
             ("clone3", libc::SYS_clone3),
             ("execve", libc::SYS_execve),
             ("execveat", libc::SYS_execveat),
+            ("fcntl", libc::SYS_fcntl),
+            ("kill", libc::SYS_kill),
+            ("mq_notify", libc::SYS_mq_notify),
+            ("pidfd_send_signal", libc::SYS_pidfd_send_signal),
+            ("prctl", libc::SYS_prctl),
+            ("rt_sigqueueinfo", libc::SYS_rt_sigqueueinfo),
+            ("rt_tgsigqueueinfo", libc::SYS_rt_tgsigqueueinfo),
+            ("tgkill", libc::SYS_tgkill),
+            ("timer_create", libc::SYS_timer_create),
+            ("tkill", libc::SYS_tkill),
             ("fsconfig", libc::SYS_fsconfig),
             ("fsmount", libc::SYS_fsmount),
             ("fsopen", libc::SYS_fsopen),
@@ -1373,6 +1436,38 @@ mod tests {
                 assert_eq!(at(req), Act::Allow, "{arch:?} {req:#x}");
                 assert_eq!(at(req | 1 << 32), Act::Allow, "{arch:?} {req:#x} high");
             }
+        }
+    }
+
+    /// Catches: a way for a stopped process to go on by itself that the filter lets through, or another signal that
+    /// it refuses.
+    #[test]
+    fn a_stopped_process_cannot_have_sigcont_sent() {
+        assert_eq!(
+            (SIGCONT, F_SETSIG, PR_SET_PDEATHSIG),
+            (libc::SIGCONT as u32, 10, libc::PR_SET_PDEATHSIG as u32)
+        );
+        assert_eq!(TIOCSCTTY, libc::TIOCSCTTY as u32);
+        for arch in ARCHES {
+            let prog = compile_rules(arch, stays_stopped_rules()).unwrap();
+            let at = |call: &str, args: &[u64]| run(&prog, &Data::call(arch, nr(arch, call), args));
+            let refused = Act::Errno(EPERM_);
+            for (call, index) in SIGNAL_SENDS {
+                let mut args = [1_u64; 4];
+                args[usize::from(index)] = u64::from(SIGCONT) | 1 << 32;
+                assert_eq!(at(call, &args), refused, "{arch:?} {call}");
+                args[usize::from(index)] = libc::SIGABRT as u64;
+                assert_eq!(at(call, &args), Act::Allow, "{arch:?} {call}");
+            }
+            for call in ["timer_create", "mq_notify"] {
+                assert_eq!(at(call, &[0, 0, 0]), refused, "{arch:?} {call}");
+            }
+            assert_eq!(at("fcntl", &[0, 10, 18]), refused);
+            assert_eq!(at("fcntl", &[0, 3, 0]), Act::Allow);
+            assert_eq!(at("prctl", &[1, 18]), refused);
+            assert_eq!(at("prctl", &[15, 0]), Act::Allow);
+            assert_eq!(at("ioctl", &[0, u64::from(TIOCSPTLCK)]), refused);
+            assert_eq!(at("ioctl", &[0, 0x5401]), Act::Allow);
         }
     }
 
