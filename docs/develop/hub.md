@@ -377,7 +377,10 @@ one port to the hub (`holl::front::hosts`).
   of the files that no view lies over only the last 32 asked about stay open (`view::KEPT`). A document is noted as the
   server has it when its step is queued, so what a stopped call did not send is sent by the next one.
 - **What a server says by itself** about a file is kept while the server has that text: it goes with the document, with
-  the file and with the server.
+  the file and with the server. A report that names no version is of the newest text that was sent. The answer about a
+  file's problems has those of the server's answer and those that it sent, each once; a server that offers no answer is
+  not asked, and its silence is no pass for an agent. Changes are told to the windows at most five times a second. A
+  server that stops because it is idle keeps its reports, so that no window starts it again.
 - **The newest question wins**, for one connection: a completion, hover, signature or references question ends the older
   one of its kind, at the server too.
 - **The process** runs in the full sandbox with no network and, on Linux, in its own scope with a hard memory limit.

@@ -190,6 +190,8 @@ pub(crate) struct Code {
     looking: Vec<(PathBuf, Asked<Vec<Problem>>)>,
     /// The file that each window showed when its problems were last asked for.
     seen: BTreeMap<u64, PathBuf>,
+    /// The problems changed: the files that no window shows are asked about again.
+    recheck: bool,
     /// The place to go to once its file is read.
     goto: Option<(TabId, usize, usize)>,
     follow: Option<saman::Task<()>>,
@@ -426,7 +428,9 @@ impl App {
             let (path, asked) = self.code.looking.remove(at);
             return match asked.take() {
                 Some(Ok(problems)) => self.problems_came(path, problems),
-                _ => Changed::Nothing,
+                // no server answers for this file any more: its marks are of nothing
+                Some(Err(_)) => self.problems_came(path, Vec::new()),
+                None => Changed::Nothing,
             };
         }
         if self.format_came(b, number) {
@@ -803,6 +807,28 @@ impl App {
     /// The files that the servers may see changed: their problems are asked for again.
     pub(crate) fn code_stale(&mut self) {
         self.code.seen.clear();
+        self.code.recheck = true;
+    }
+
+    /// The file PATH is closed: its marks leave the counts and the list, and it is asked about anew when a window shows
+    /// it again.
+    pub(crate) fn code_closed(&mut self, path: &Path) {
+        self.code.looking.retain(|(asked, _)| asked != path);
+        self.code.seen.retain(|_, seen| seen != path);
+        if self.code.problems.remove(path).is_some() {
+            self.sync_chrome();
+        }
+    }
+
+    /// Asks for the problems of the file PATH; whether the question went.
+    fn ask_problems(&mut self, path: &Path) -> bool {
+        let more = json!({"root": self.project_of(path), "path": path});
+        let asked = self.hub_ask("lsp/diagnostics", more, Msg::Code, |v| {
+            lsp_answer(v).map(|a| a.problems)
+        });
+        let Some(asked) = asked else { return false };
+        self.code.looking.push((path.to_path_buf(), asked));
+        true
     }
 
     /// Each turn: the cursor goes to the place that waits for its file, and a file that a window newly shows is asked
@@ -833,17 +859,26 @@ impl App {
                 continue;
             }
             self.problems_follow();
-            let more = json!({"root": self.project_of(&path), "path": path});
-            let asked = self.hub_ask("lsp/diagnostics", more, Msg::Code, |v| {
-                lsp_answer(v).map(|a| a.problems)
-            });
-            if let Some(asked) = asked {
+            if self.ask_problems(&path) {
                 if let Some(known) = self.code.problems.get(&path) {
                     let marks = marks_of(known);
                     self.docs.documents().set_problems(view, &marks);
                 }
-                self.code.looking.push((path.clone(), asked));
                 self.code.seen.insert(os, path);
+            }
+        }
+        // a file with problems that no window shows is asked too: else its count stays when they are gone
+        if std::mem::take(&mut self.code.recheck) {
+            let hidden: Vec<PathBuf> = self
+                .code
+                .problems
+                .keys()
+                .filter(|path| self.holds_file(path))
+                .filter(|path| !self.code.looking.iter().any(|(asked, _)| asked == *path))
+                .cloned()
+                .collect();
+            for path in hidden {
+                self.ask_problems(&path);
             }
         }
         changed
