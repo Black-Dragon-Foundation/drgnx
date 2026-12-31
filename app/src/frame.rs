@@ -1847,17 +1847,26 @@ impl App {
         }))
     }
 
-    /// The frame of window ID was made, so its text may show other rows (a wheel, another size): the status bar's count of
-    /// the cursors outside the view is made again, for the next frame.
+    /// The frame of window ID was made, so its text may show other rows (a wheel, another size) and a parse that ran past
+    /// its time may have been taken: the status bar's count of the cursors outside the view and its word that the file has
+    /// no colour are made again, for the next frame. The frame alone takes a parse's result, so no message says it.
     fn count_again(&mut self, id: u64) {
-        let Some(said) = self.status_words.get(&id).filter(|w| !w.cursors.is_empty()) else {
+        let Some(said) = self.status_words.get(&id) else {
             return;
         };
-        let said = said.outside.clone();
-        let Some((_, view)) = self.shown_view(id) else {
+        let outside = (!said.cursors.is_empty()).then(|| said.outside.clone());
+        let coloured = !said.language.ends_with(crate::nav::NO_COLOUR);
+        let Some((tab, view)) = self.shown_view(id) else {
             return;
         };
-        if crate::nav::cursor_words(self.docs.documents().count_cursors(view)).1 != said {
+        let stopped = coloured
+            && self
+                .doc_of_tab(tab)
+                .is_some_and(|d| self.docs.documents().colour_stopped(d).is_some());
+        let moved = outside.is_some_and(|o| {
+            crate::nav::cursor_words(self.docs.documents().count_cursors(view)).1 != o
+        });
+        if stopped || moved {
             self.sync_chrome();
             self.dirty(id);
         }

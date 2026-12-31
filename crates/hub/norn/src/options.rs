@@ -231,6 +231,7 @@ pub mod deny {
         "agents.outside-manager",
         "agents.plugins",
         "agents.profiles",
+        "agents.programs",
         "agents.relaunch-limit",
         "agents.remote-commands",
         "agents.repeat-limit",

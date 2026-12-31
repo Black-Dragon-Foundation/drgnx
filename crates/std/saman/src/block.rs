@@ -36,6 +36,22 @@ pub fn recv_timeout<T>(
     rx.recv_timeout(within)
 }
 
+/// The next message of RX, waiting until WITHIN has passed on the installed clock (`stund`), which a test moves; `Err`
+/// with [`RecvTimeoutError::Timeout`] then. The wait itself looks at the clock every 50 ms of real time.
+pub fn recv_within<T>(
+    b: &Blocking,
+    rx: &Receiver<T>,
+    within: Duration,
+) -> Result<T, RecvTimeoutError> {
+    let until = stund::Deadline::after(stund::Instant::now(), within);
+    loop {
+        match recv_timeout(b, rx, Duration::from_millis(50)) {
+            Err(RecvTimeoutError::Timeout) if !until.passed(stund::Instant::now()) => {}
+            done => return done,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc;

@@ -283,6 +283,9 @@ pub struct McpStatus {
 #[schemars(transform = crate::cap::lists_256)]
 pub struct HubStatus {
     pub pid: u64,
+    /// Where the connection that asks comes from, in words (the hub's "origin").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -758,68 +761,68 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "hello", Hello(HelloParams) -> HelloReply,
             size: Small,
-            classes: [User, Agent, Service], writes: false,
+            classes: [User, Agent, Service], writes: false, program: Free,
             doc: "a connection's first line: versions, and the proofs that make it a user connection",
         ),
         method!(
             "ping", Ping(Empty) -> PingResult,
             size: Small,
-            classes: [User, Agent, Service], writes: false,
+            classes: [User, Agent, Service], writes: false, program: Free,
             doc: "the hub's pid",
         ),
         method!(
             "status", Status(Empty) -> HubStatus,
             size: Small,
-            classes: [User, Agent, Service], writes: false,
+            classes: [User, Agent, Service], writes: false, program: Free,
             doc: "the hub's state: versions, refusals, read-only, the gateway",
         ),
         method!(
             "browser/check", BrowserCheck(Empty) -> BrowserCheckResult,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "runs a throwaway browser session (a screenshot of a data: page) and caches the result for the doctor",
         ),
         method!(
             "browser/found", BrowserFound(Empty) -> BrowserFoundResult,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the browser an agent session gets now, looked up over the hub's own shell environment (the doctor and `browser list` ask it)",
         ),
         method!(
             "restart", Restart(Empty) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Asks,
             doc: "answers true, then the hub exits 75 for its supervisor to start it again",
         ),
         method!(
             "shutdown", Shutdown(Empty) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Asks,
             doc: "answers true, then the hub exits",
         ),
         method!(
             "subscribe", Subscribe(Empty) -> bool,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "this connection receives the events from now on",
         ),
         method!(
             "events/since", EventsSince(EventsSinceParams) -> EventsPage,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the event log after since (0), oldest first, at most limit (200; at most 1000)",
         ),
         method!(
             "env/set", EnvSet(EnvSetParams) -> EnvSetResult,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never,
             doc: "Emacs-era, re-decide at B1: the user's login-shell variables the hub allows (never a key), for the agents and jobs it starts next",
             check: check_env,
         ),
         method!(
             "stalls/list", StallsList(Empty) -> StallsList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the hub's last stalls (at most 64), the newest first: when, how late, what held the runtime (its owner and the watchdog's line) and whether it ended; the bus store `stalls` names the rows each change wrote",
         ),
     ]

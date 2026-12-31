@@ -62,6 +62,50 @@ fn record(b: &saman::Blocking, dir: &Path, id: &str, session: &str) -> Record {
     rec
 }
 
+/// A program of an agent wrote into a terminal: the mark is there when the call returns, the first agent stays, a
+/// later write of the record does not take it away, and the record's end does.
+#[test]
+fn a_terminal_that_an_agent_typed_into_keeps_the_mark() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let rec = record(b, tmp.path(), "aa", "s1");
+            let _rx = fake_worker(&rec.socket, PROTO);
+            let (t, _ev) = open(tmp.path()).await;
+            let typed_by = |t: &Terms| t.started(rec.pid, rec.start_time).and_then(|s| s.typed_by);
+            assert_eq!(typed_by(&t), None);
+            t.typed_into("aa", "claude").await.unwrap();
+            t.typed_into("aa", "codex").await.unwrap();
+            assert_eq!(typed_by(&t).as_deref(), Some("claude"));
+            rec.write(b, tmp.path()).unwrap();
+            assert_eq!(
+                registry::typed_by(b, tmp.path(), "aa").as_deref(),
+                Some("claude")
+            );
+            Record::remove(b, tmp.path(), "aa");
+            assert_eq!(registry::typed_by(b, tmp.path(), "aa"), None);
+        })
+    })
+    .unwrap();
+}
+
+/// A hub that comes after reads the mark beside the record.
+#[test]
+fn an_adopted_terminal_keeps_that_an_agent_typed_into_it() {
+    saman::entry(|b| {
+        saman::block_on_current(async move {
+            let tmp = tempfile::tempdir().unwrap();
+            let rec = record(b, tmp.path(), "aa", "s1");
+            registry::keep_typed_by(b, tmp.path(), "aa", "claude").unwrap();
+            let _rx = fake_worker(&rec.socket, PROTO);
+            let (t, _ev) = open(tmp.path()).await;
+            let worker = t.started(rec.pid, rec.start_time).expect("a worker");
+            assert_eq!(worker.typed_by.as_deref(), Some("claude"));
+        })
+    })
+    .unwrap();
+}
+
 /// The next message the worker hears but `term/list`'s status questions (a fake worker never answers them).
 async fn next(rx: &mut mpsc::UnboundedReceiver<In>) -> In {
     loop {

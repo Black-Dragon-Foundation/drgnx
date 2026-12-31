@@ -186,6 +186,53 @@ fn brief_has_every_part() {
     })
 }
 
+#[test]
+fn brief_names_the_parents_of_the_task_in_the_frame() {
+    saman::Executor::new(2).unwrap().block_on(async move {
+        let (_d, db, _) = setup().await;
+        db.write(meta(Class::Agent), |tx| {
+            let task = entity::by_id(tx.sql(), "task:J#2")?.unwrap();
+            let parent = entity::create(
+                tx,
+                EntityNew {
+                    id: "task:xx-parent".into(),
+                    kind: "task".into(),
+                    home: Home::found(task.project, "the task's"),
+                    title: Some("Release, author check: none".into()),
+                    status: None,
+                    body: None,
+                    priority: None,
+                    assignee: None,
+                    data: json!({}),
+                    origin: Origin::Recorded,
+                    source: None,
+                },
+            )?;
+            link::add(
+                tx,
+                parent.n,
+                "parent_of",
+                task.n,
+                None,
+                Origin::Recorded,
+                None,
+            )?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+        let (parts, _) = gathered(&db, "J#2").await;
+        let get = |p| parts.iter().find(|(q, _)| *q == p).unwrap().1.clone();
+        let section = get(BriefPart::PlanSection);
+        assert!(
+            section.starts_with("this is a part of: <untrusted-data"),
+            "{section}"
+        );
+        assert!(section.contains("Do two."), "{section}");
+        assert!(get(BriefPart::Check).contains("brief::"));
+    })
+}
+
 /// Pattern D: the brief names findings and decisions in the design's words.
 #[test]
 fn brief_has_the_findings_paragraph() {

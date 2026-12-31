@@ -831,7 +831,10 @@ fn asked(b: &saman::Blocking) -> (Vec<String>, Vec<String>, String) {
                     .find(|(of, ..)| *of == id)
                     .map_or(ALLOWED, |(_, above, _)| *above);
                 if ours > theirs + allowed {
-                    over.push(format!("{id}: {ours:.0} tokens, the shell {theirs:.0}"));
+                    over.push(format!(
+                        "{id}: {ours:.0} tokens, the shell {theirs:.0}\n{}",
+                        a.ours
+                    ));
                 }
             }
         }

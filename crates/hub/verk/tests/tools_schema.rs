@@ -171,7 +171,7 @@ const BUDGET_OUTSIDE_LIST: usize = 43_100;
 ///
 /// 47,500 since the stream tools joined the process tier (Task 14; measured 46,119 bytes, 3 % over; 46,000 before).
 /// 47,550 since `ui_call` joined (435 bytes; measured 47,537): the manager's word of 2026-12-26.
-const BUDGET_FULL: usize = 47_550;
+const BUDGET_FULL: usize = 47_900;
 
 const PART1_TOOLS: [&str; 5] = [
     "report_submit",

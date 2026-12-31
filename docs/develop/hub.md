@@ -1047,6 +1047,10 @@ User page: `docs/guide/update.md`. Code: `crates/hub/holl/src/update/`.
 
 Built only with the `test-hooks` feature; a release build has none of them.
 
+`__test_origin {"origin": "editor" | "other" | "program"}` says where the connection that sends it comes from
+([The origin of a connection](#the-origin-of-a-connection)); with no word the system says it again. A test answers
+cards from a test program, below the agents that it attaches.
+
 ### The hub clock
 
 Every timer of the hub and every reading of its time go through `holl/src/clock.rs`: `clock::now()` (a
@@ -2580,6 +2584,55 @@ checkout read-only for it.
   (the answer's version), so the change reaches the hub as the agent's before a resync could strip its origin. Typing
   after an apply starts its own undo group, and one undo takes the agent's write away as one step.
 
+## The origin of a connection
+
+`holl::origin` reads, when a connection opens, the process at its other end and that process's parents (at most 64,
+each with its start time). From these each connection has one of three origins. The parents are walked from the
+process up, and the nearest sign counts.
+
+- **A program of an agent**: a parent is the process of an outside agent that attached a bridge (with a project or
+  without one; the hub keeps the process, with its start time, after the bridge has gone).
+- **A terminal of drgnx**: the terminal keeps who asked `term/open` for it, in its record, and the walk stops at its
+  worker. A program of an agent asked: a program of that agent. The editor or the user asked, or a record says
+  nothing: another program of the account, never the editor. A debug session's terminal counts as an agent's.
+- **A terminal that an agent typed into**: before a program of an agent writes into a terminal (`term/key`, `text`,
+  `paste`, `mouse`, `focus`, `config` or `clipboard-reply`), the hub marks the terminal. From then on each program in it
+  is judged as that agent's, whoever asked for the terminal, also on connections that are open. The mark is never taken
+  back. It is a file of its own beside the terminal's record (`ID.typed`), so a hub that restarts keeps it. The typing
+  itself is not refused.
+- With neither, a program below another child of the hub (a session, a debug adapter, a language server, the jobs
+  service and so its jobs) is a program of an agent.
+- **The editor**: the program that runs is `drgnx-editor` of this install, and all parents were read.
+- **Another program of the account**: all else, and each case where the system gives no answer.
+
+An agent that attaches later counts from then on, also for the connections that are open, and an origin only gets
+stricter. `drgnx status` says the origin of the command. It is a fence, not a lock: a program that leaves its parents (a double fork, a service started through
+the system) is another program of the account.
+
+### What a program of an agent may do
+
+Each row of the registry says one word (`runstav::registry::FromProgram`); `test/conformance/class-matrix.json` holds it
+too, and `drgnx methods --markdown` prints it. A row with no word is read as `never`, and a test fails for it.
+
+| Word | A program of an agent | Another program of the account | The editor |
+|---|---|---|---|
+| `free` | yes | yes | yes |
+| `as-agent` | yes | yes | yes |
+| `asks` | counted | yes | yes |
+| `never` | refused or counted | counted | yes |
+| `answer` | refused | counted | yes |
+
+`holl::gate` reads the word and the origin for a connection of the class `user`, after the class and before the call
+is decoded or forwarded to a service (`dispatch::prelude_judged`). The answers are `cards/settle`, `agents/permission`, `pair/answer`, the two answers about a setting
+(`settings/confirm`, `config/settings-confirm`), and those of a job that settle one of its cards (`job/approve`,
+`job/card`, `job/reply`, `job/resume`). A `never` method is refused to a program of an
+agent when it is `tasks/approve` or `agents/rules/add`, `list`, `remove` or `restore`, or when the setting
+`agents.programs` is `refuse` and the row names its place in the editor. A row with no place is only counted, and
+`test/conformance/no-place.txt` lists these rows: the list only gets shorter. A count is one line of the agent hook's
+count file, with the method and no argument; `drgnx agents hook stats` shows the sums. The refusal names the act, the
+command with `!` in Claude Code, the place in the editor and, where there is one, the command for the user's own
+terminal. In a terminal that an agent typed into, the refusal says so and names the editor or a new terminal.
+
 ## Per-session sockets
 
 A sandboxed session's agent reaches drgnx's MCP tools through a directory of its own, `s/SID` beside the hub's socket
@@ -4025,9 +4078,19 @@ One folder's entries as plain values, for the Explorer's models in the editor (`
 the editor side is `app/src/explorer.rs`, [the UI](ui.md)). The hub makes no model or
 row: the editor owns the open folders, the order it shows and its compact folders.
 
-**A listing runs off the connection's line**, so a folder on a slow or dead disk holds no other call of the editor. The
-listings of one folder by one connection answer in the order of their calls; those of different folders answer as they
-are ready, each with the id of its call.
+**A listing runs beside the connection's line** (below), in the order of the listings of its folder.
+
+### Calls that run beside the line
+
+A connection's line is read one call after the other. A handler that waits for a disk, a program or a long read runs
+beside it, so that `ping`, a key in a terminal and every other call go on. `holl/src/turns.rs` (`lane`) is the one
+place that says which methods do, and by which key: a terminal, a folder, a notebook, or `write`. All calls that write
+a working tree or its repository (`git/*` writes, `history/revert/*`, `history/take` and `redo`, `review/*` writes,
+`undo/start`) have the one key `write`, because one tree has many names and the line cannot resolve them. Calls of one key run in the order they were read; calls of different keys, and reads that no order
+concerns, run together. Each answer carries the id of its call. At most 32 calls wait for one key and at most 128 of a
+connection are beside its line; a further one is refused at once with `unavailable`, and did not run. Calls that only
+queue, whose order matters, stay on the line, and so does each call that must pass a running one (`git/remote-stop`,
+`undo/stop`, `notebook/interrupt`, `debug/run/stop`).
 
 - `explorer/list {dir, offset?, limit?, exclude?, repo?, watch?}` answers `{entries, total, head?}`. `entries` is the window
   from `offset` (default 0), at most `limit` (1 to 20000, default 5000); each is `{name, folder, git?}`. `total` is how
@@ -7473,7 +7536,10 @@ tree). The secret files (the one list of names, `stig::secret`, and the settings
 `agents.checkpoint-cap` (summed over the shadow repositories of the folder; one prune runs at a time, and it measures
 again after its claim), the refs of finished
 sessions go oldest first and the repositories are collected (`git gc --prune=now`), one at a time; with nothing finished
-left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). After a collection each
+left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). The stop is no flag
+that stays: each take compares the last measured size with the cap of this time, and it goes on again when the setting is
+raised or a session ends (an ended session counts as finished, and the next measure lists only the folders that changed).
+After a collection each
 `index-*` of the repository goes, as one can name objects that are gone; the next tree makes it again.
 
 A take holds its repository's `indexes.lock` shared until the ref of its tree is written; a collection holds it alone.

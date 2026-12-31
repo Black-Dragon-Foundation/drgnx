@@ -1,0 +1,11 @@
+{"scenario": "exec/a-job-on-this-computer-reaches-the-hub-as-an-agents-program", "requires": ["v1", "linux"], "doc": "A job that the user starts on this computer runs outside the sandbox, so it reaches the hub's socket with the user's proof: `drgnx status` answers in it. It is below a program that the hub started (the jobs service), so the hub takes it for an agent's program and it answers no card. A job of an agent session runs in the sandbox, where the hub's socket is not: the container-escape scripts cover what a job there reaches."}
+{"do": "root"}
+{"do": "start", "hub": "h"}
+{"do": "install_bin", "to": "$ROOT/bin/drgnx"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "subscribe"}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": true}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "exec/start", "params": {"argv": ["$ROOT/bin/drgnx", "status"], "cwd": "$ROOT"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:job", "text": "$string"}}, "within_ms": 10000}
+{"do": "expect", "conn": "e", "json": {"event": "exec-done", "data": {"id": "$job", "status": "done", "summary": {"exit": 0, "lines": {"$contains": ["this command is, for the hub: a program of an agent"]}}}}, "within_ms": 30000}

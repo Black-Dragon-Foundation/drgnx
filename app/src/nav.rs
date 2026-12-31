@@ -11,6 +11,9 @@ use tidindi::{DedupTag, Level, Notice};
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
 
+/// What the status bar adds to the language of a file whose colours stopped.
+pub(crate) const NO_COLOUR: &str = ", no colour";
+
 /// What the status bar says of the file that shows.
 #[derive(Default, Clone)]
 pub(crate) struct FileStatus {
@@ -100,7 +103,8 @@ impl App {
         Some((tab, view))
     }
 
-    /// What the status bar says of the file of tab TAB; nothing for a tab with no view.
+    /// What the status bar says of the file of tab TAB; nothing for a tab with no view. Its language ends in [`NO_COLOUR`]
+    /// when the colours of the file stopped.
     pub(crate) fn file_status(&mut self, tab: TabId) -> FileStatus {
         let Some(view) = self.view_of_tab(tab) else {
             return FileStatus::default();
@@ -111,6 +115,18 @@ impl App {
         let Some(doc) = self.doc_of_tab(tab) else {
             return FileStatus::default();
         };
+        let stopped = self.docs.documents().colour_stopped(doc);
+        if let Some(why) = &stopped {
+            // one notice for each file: the dedup tag holds it to one
+            self.notices.post(Notice {
+                source: "view".into(),
+                level: Level::Info,
+                title: "This file has no colour".to_owned(),
+                text: why.to_string(),
+                key: Some(DedupTag(format!("no-colour:{doc:?}"))),
+                ..Notice::default()
+            });
+        }
         self.docs
             .documents()
             .text_doc(doc, |d| FileStatus {
@@ -133,7 +149,10 @@ impl App {
                     _ => "UTF-8".to_owned(),
                 },
                 eol: eol_of(d.buffer()).to_owned(),
-                language: language_name(&d.language.0).to_owned(),
+                language: match stopped {
+                    Some(_) => format!("{}{NO_COLOUR}", language_name(&d.language.0)),
+                    None => language_name(&d.language.0).to_owned(),
+                },
             })
             .unwrap_or_default()
     }

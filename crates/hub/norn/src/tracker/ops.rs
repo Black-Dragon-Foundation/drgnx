@@ -9,12 +9,12 @@ use urdr::graph::link;
 use urdr::graph::schema::SENTINEL;
 use urdr::graph::{Class, Tx, WriteError};
 
-use super::notices;
 use super::{
     CloseRule, LostHow, STATUSES, TaskAnswer, clean_labels, clean_text, clean_title, creator,
     from_a_file, is_parsed, is_ready, job_of, labels_of, live, new_id, of_a_job, refused,
     user_made, visible, writable_task, writable_task_with,
 };
+use super::{notices, tree};
 use crate::grants;
 use crate::kinds;
 use crate::lifecycle::task::{self, Wrote};
@@ -46,7 +46,7 @@ pub struct Fields {
 const NEXT_CONFLICT: &str = "re-read with work op=task_get, then retry with ver";
 const NEXT_LOST: &str = "stop work on this task; read your notices";
 
-fn done(e: &Ent, ver: i64, lease: Option<i64>) -> TaskAnswer {
+pub(super) fn done(e: &Ent, ver: i64, lease: Option<i64>) -> TaskAnswer {
     TaskAnswer::Done {
         id: e.id.clone(),
         title: e.title.clone().unwrap_or_default(),
@@ -66,7 +66,7 @@ fn conflict(e: &Ent, ver: i64, changed_since: Vec<entity::FieldChange>) -> TaskA
 }
 
 /// Write CHANGES to E (with EXPECT a `ver` check): its new version, or the conflict answer.
-fn apply(
+pub(super) fn apply(
     tx: &mut Tx<'_>,
     e: &Ent,
     expect: Option<i64>,
@@ -79,7 +79,11 @@ fn apply(
 }
 
 /// E is still at VER (nothing written either way).
-fn check_ver(tx: &mut Tx<'_>, e: &Ent, ver: i64) -> Result<Option<TaskAnswer>, WriteError> {
+pub(super) fn check_ver(
+    tx: &mut Tx<'_>,
+    e: &Ent,
+    ver: i64,
+) -> Result<Option<TaskAnswer>, WriteError> {
     Ok(apply(tx, e, Some(ver), Changes::default())?.err())
 }
 
@@ -1071,7 +1075,7 @@ pub(crate) enum Why {
 /// The two ends of a link: SRC (CALLER's to change: in its project, not parsed, no job's task) and DST (in scope;
 /// for a link that changes readiness, in CALLER's project, not parsed and no job's task).  A [`Why::Birth`] link
 /// admits a parsed SRC only as `parent_of` to a DST born in this tx.
-fn ends(
+pub(super) fn ends(
     tx: &Tx<'_>,
     caller: &Caller,
     src: &str,
@@ -1215,6 +1219,10 @@ pub fn link(
     if kind == "blocks" {
         no_cycle(tx, &s, &d)?;
     }
+    if kind == "parent_of" {
+        tree::one_parent(tx, &s, &d)?;
+        tree::no_circle(tx, &s, &d)?;
+    }
     let reached = reach_before(tx, caller, kind, &d)?;
     let added = link::add(tx, s.n, kind, d.n, None, Origin::Recorded, None)?;
     no_new_reach(tx, &d, reached)?;
@@ -1227,7 +1235,7 @@ pub fn link(
     Ok(done(&s, s.ver, None))
 }
 
-const BRANCH_TOO_LARGE: &str =
+pub(super) const BRANCH_TOO_LARGE: &str =
     "too many tasks below to check that no grant gains one: ask the user to change this link";
 
 /// What the grants reach below DST before a parent link of CALLER's changes: nothing to keep for the user or for
@@ -1248,7 +1256,7 @@ fn reach_before(
 
 /// Refused when the change made a grant reach a task below DST that it did not reach BEFORE: a grant is the user's
 /// word about the tasks under a parent, so only the user puts a task there.
-fn no_new_reach(
+pub(super) fn no_new_reach(
     tx: &Tx<'_>,
     dst: &Ent,
     before: Option<BTreeSet<(i64, i64)>>,

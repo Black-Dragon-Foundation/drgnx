@@ -33,9 +33,11 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
+use stjorn::host::Host as _;
 use stofn::arm;
 use stofn::exit::Exit;
 
+mod beside;
 #[cfg(all(test, feature = "test-hooks"))]
 mod cut_tests;
 #[cfg(test)]
@@ -50,6 +52,8 @@ mod index_host_tests;
 #[cfg(test)]
 pub(crate) mod open_projects_tests;
 mod opens;
+#[cfg(test)]
+mod routing_tests;
 mod rules;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
@@ -122,6 +126,9 @@ pub struct Front {
     pub notebooks: crate::notebook::rpc::Hub,
     /// The folders each connection watches for the Explorer ([`crate::explorer`]).
     pub explorer: crate::explorer::Dirs,
+    /// The calls that run beside their connection's line, and the front that they share.
+    turns: crate::turns::Turns,
+    me: std::sync::OnceLock<std::sync::Weak<Front>>,
     pub(crate) packs: Arc<crate::packs::Packs>,
     /// The language servers ([`crate::language_servers`]).
     pub(crate) language_servers: crate::language_servers::Held,
@@ -298,6 +305,8 @@ impl Front {
             debug: crate::debug::wire::Hub::default(),
             notebooks: crate::notebook::rpc::Hub::default(),
             explorer: crate::explorer::Dirs::publishing(bus.bus(), urdr::new_instance()),
+            turns: crate::turns::Turns::default(),
+            me: std::sync::OnceLock::new(),
             packs: crate::packs::Packs::publishing(bus.bus(), urdr::new_instance()),
             language_servers: Default::default(),
             ignore_shutdown: AtomicBool::new(false),
@@ -538,6 +547,7 @@ impl Front {
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
         self.explorer.gone(conn);
+        self.turns.gone(conn);
         self.language_servers.gone(conn);
     }
 
@@ -632,6 +642,7 @@ impl Front {
         let schema = self.schema.load(Ordering::Relaxed);
         let store = self.store_status(schema, wal_bytes);
         HubStatus {
+            origin: None,
             pid: u64::from(self.pid),
             socket: Some(self.socket.to_string_lossy().into_owned()),
             started: Some(self.started.clone()),
@@ -961,6 +972,13 @@ impl Front {
         Some(PathBuf::from(wal))
     }
 
+    /// Where the connection S comes from, with what the hub knows now.
+    pub(crate) fn origin(&self, s: &Session) -> crate::origin::Origin {
+        s.peer.origin(self.outside(), |pid, start| {
+            self.core.terms.started(pid, start)
+        })
+    }
+
     /// Count and log a refusal on connection CONN of CLASS.
     fn refused(&self, conn: u64, class: Class, method: Option<&str>, error: &Error) {
         saman::lock(&self.refusals).note(stund::rfc3339(now()), conn, class, method, error);
@@ -970,7 +988,24 @@ impl Front {
     /// is `internal`; a refusal of its own, such as a wrong proof, is counted like the dispatcher's).  A
     /// notification is dispatched and never answered.
     pub async fn line(&self, s: &mut Session, out: &Arc<Outbox>, text: &str) {
-        let call = match dispatch::prelude(s.class, s.proto, text) {
+        // what a program of an agent may not do is refused here, before a service or a handler sees the call
+        let (dispatched, counted) = {
+            let mut counted = None;
+            let dispatched = dispatch::prelude_judged(s.class, s.proto, text, &mut |method| {
+                if s.class != Class::User {
+                    return None;
+                }
+                let verdict =
+                    crate::gate::judge(method, &self.origin(s), self.settings.refuses_programs());
+                counted = verdict.count;
+                verdict.refuse
+            });
+            (dispatched, counted)
+        };
+        if let Some(line) = counted {
+            crate::workbench::count_word(self, &line).await;
+        }
+        let call = match dispatched {
             Ok(c) => c,
             Err(ErrorAnswerOrDrop::Elsewhere(r)) => {
                 let caller = s.caller();
@@ -1005,26 +1040,17 @@ impl Front {
                 return;
             }
         };
+        self.run(s, out, text, call).await;
+    }
+
+    /// The handler of CALL, and its answer.
+    async fn answer(&self, s: &mut Session, out: &Arc<Outbox>, call: Call) {
         let Call {
             id,
             method,
             params,
             ignored,
         } = call;
-        // a listing runs off the line: a folder on a dead disk holds no other call of the connection
-        let params = match params {
-            Params::ExplorerList(p) => {
-                let (conn, out, name) = (s.conn, out.clone(), method.name);
-                crate::explorer::list_off(self.explorer.clone(), conn, p, move |r| {
-                    if let Some(id) = id {
-                        let r = r.map(|r| json!(r));
-                        out.push(answer_line(conn, Some(name), id, r, ignored));
-                    }
-                });
-                return;
-            }
-            other => other,
-        };
         let caller = s.caller();
         let mut stop = false;
         let mut restart = false;
@@ -1036,9 +1062,6 @@ impl Front {
             Params::CardsSettle(p) => i64::try_from(p.card).ok(),
             _ => None,
         };
-        // an agent's shell connects as the user, so its processes are told apart
-        let of_agent = crate::workbench::is_the_users_own(&params)
-            && crate::workbench::from_an_agent(self, s.peer_pid);
         let result = match params {
             Params::Hello(p) => {
                 let schema = self.schema.load(Ordering::Relaxed);
@@ -1054,7 +1077,11 @@ impl Front {
             Params::Ping(_) => Ok(json!({"pid": self.pid})),
             Params::ServicesList(_) => Ok(json!(self.services.list())),
             Params::ServicesRestart(p) => Ok(json!(self.services.restart(p.service))),
-            Params::Status(_) => Ok(json!(self.status_async().await)),
+            Params::Status(_) => {
+                let mut status = self.status_async().await;
+                status.origin = Some(self.origin(s).words());
+                Ok(json!(status))
+            }
             Params::StallsList(_) => Ok(json!(self.stalls.list())),
             Params::Subscribe(_) => {
                 self.editors.subscribe(s.conn, out.clone());
@@ -1110,7 +1137,6 @@ impl Front {
             Params::McpSessionClose(p) => {
                 arm!(self.mcp.close(p.sid.as_str()).await.map(|b| json!(b)))
             }
-            _ if of_agent => Err(crate::workbench::only_the_user()),
             // the answer goes out first; the connection loop then hands the connection to MCP
             // with the role the user bound for its kind in its folder's project (none: unbound)
             Params::McpAttach(p) => match sessions::outside(s, p.kind.as_str()) {
@@ -1223,10 +1249,12 @@ impl Front {
                 };
                 Ok(json!(self.editors.ui_answered(s.conn, p.req, answer)))
             }
-            // taken off the line above
-            Params::ExplorerList(_) => Err(internal(
-                "the listing was not taken off the line".to_owned(),
-            )),
+            // the Explorer's listing of one folder, with its watch (crate::explorer::list)
+            Params::ExplorerList(p) => arm!(
+                crate::explorer::list(self.explorer.clone(), caller.conn_id, p)
+                    .await
+                    .map(|r| json!(r))
+            ),
             // whether files are private, asked fresh of the deny list and of git (crate::private)
             Params::FilesPrivate(p) => {
                 arm!(crate::private::private(self, p).await.map(|r| json!(r)))
@@ -1297,7 +1325,9 @@ impl Front {
             | Params::TermSessionEnd(_)
             | Params::TermAttach(_)) => {
                 let conn = s.conn;
-                arm!(crate::term::methods::serve(&self.core.terms, conn, p).await)
+                // kept with a terminal that `term/open` starts, and with one that the call writes into
+                let by_agent = self.origin(s).agent_behind();
+                arm!(crate::term::methods::serve(&self.core.terms, conn, by_agent, p).await)
             }
             Params::OrchEvidence(p) => {
                 arm!(
@@ -1650,9 +1680,9 @@ impl Front {
             | Params::ServersStart(_)
             | Params::ServersStop(_)) => {
                 // the arm's future takes what it names: the number, not the session
-                let conn = s.conn;
+                let (conn, replaced) = (s.conn, s.replaced.clone());
                 arm!(
-                    crate::language_servers::serve(self, conn, p)
+                    crate::language_servers::serve(self, conn, replaced, p)
                         .await
                         .unwrap_or_else(|_| unserved(method))
                 )
@@ -1867,6 +1897,7 @@ impl Front {
             | Params::CardsSettle(_)
             | Params::TasksReady(_)
             | Params::TasksFind(_)
+            | Params::TasksOutline(_)
             | Params::TasksWrite(_)
             | Params::TasksApprove(_)) => {
                 // a card's answer that moves a mirror tells it (`mirror-state`), broadcast once the method answered
@@ -2189,7 +2220,7 @@ fn too_large_line(conn: u64, method: Option<&str>, id: Id, bytes: u64) -> Arc<st
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::hello::Socket;
     use runstav::registry::Class;
@@ -2282,7 +2313,7 @@ mod tests {
         })
     }
 
-    fn answers(out: &Outbox) -> Vec<Value> {
+    pub(super) fn answers(out: &Outbox) -> Vec<Value> {
         out.take_lines()
             .iter()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -2798,81 +2829,6 @@ mod tests {
             assert_eq!(f.mcp.status().outside, 0);
             f.end_now().await;
         })
-    }
-
-    /// The `Params` variants `Front::line` (in FRONT, its source) hands to the handler it calls as CALL: the
-    /// `p @ (Params::A(_) | …)` group whose arm calls it.
-    fn routed<'a>(front: &'a str, call: &str) -> Vec<&'a str> {
-        let at = front
-            .find(call)
-            .unwrap_or_else(|| panic!("front.rs calls no {call}"));
-        let group = front[..at]
-            .rfind("p @ (")
-            .unwrap_or_else(|| panic!("no group before {call}"));
-        variants(&front[group..at])
-    }
-
-    /// Each `Params::NAME` TEXT names, in order.
-    fn variants(text: &str) -> Vec<&str> {
-        text.match_indices("Params::")
-            .map(|(i, m)| {
-                let rest = &text[i + m.len()..];
-                let end = rest
-                    .find(|c: char| !c.is_ascii_alphanumeric())
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .collect()
-    }
-
-    /// The variants of ROUTED that the `serve` in HANDLER (a module's source) has no arm for: they would reach no
-    /// handler at run time.
-    fn unarmed<'a>(routed: &[&'a str], handler: &str) -> Vec<&'a str> {
-        let start = handler
-            .find("pub async fn serve(")
-            .expect("the module has its serve");
-        let body = &handler[start..];
-        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
-        routed
-            .iter()
-            .copied()
-            .filter(|v| !body.contains(&format!("Params::{v}(")))
-            .collect()
-    }
-
-    #[test]
-    fn every_method_the_front_hands_on_has_an_arm_where_it_goes() {
-        let front = include_str!("front.rs");
-        let (front, _) = front
-            .split_once("#[cfg(test)]\nmod tests")
-            .expect("front.rs has its tests");
-        let handlers = [
-            ("crate::agent_core::serve(", include_str!("agent_core.rs")),
-            (
-                "crate::graph::serve(",
-                include_str!("../../stjorn/src/graph.rs"),
-            ),
-            ("coord::serve(&self.writer", include_str!("coord.rs")),
-        ];
-        let mut all = Vec::new();
-        for (call, src) in handlers {
-            let routed = routed(front, call);
-            assert!(routed.len() > 3, "{call}: {routed:?}");
-            assert_eq!(unarmed(&routed, src), Vec::<&str>::new(), "{call}");
-            all.extend(routed);
-        }
-        // every method of the registry decodes to a variant `line` names (its match is exhaustive: the compiler
-        // checks the rest)
-        for v in Params::VARIANTS {
-            assert!(
-                all.contains(v) || front.contains(&format!("Params::{v}(")),
-                "{v}"
-            );
-        }
-        // the check bites: a variant routed to a handler with no arm for it
-        let doctored =
-            "pub async fn serve(\n    Ok(match p {\n        Params::A(p) => 1,\n    })\n}\n";
-        assert_eq!(unarmed(&["A", "B"], doctored), ["B"]);
     }
 
     /// [14a] an answer over the limit is the typed error `too-large` on its id: its size, the limit and the params of

@@ -150,6 +150,8 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     let out = Arc::new(Outbox::new(id));
     // known to the front until it is gone: the hub's end closes it
     front.serving(id, &out);
+    // its slow calls run beside the line, so they share the front
+    front.know_self();
     // known to the sequencer before its challenge: every line on it comes after
     #[cfg(feature = "test-hooks")]
     let sequencer = crate::sequencer::current().map(|s| {
@@ -159,6 +161,12 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     let writer = clock::spawn("conn:write", write_loop(w, out.clone()));
     let mut session = Session::new(id, socket);
     session.peer_pid = cred.pid();
+    // read now: a parent that ends later is not seen
+    let peer = cred.pid();
+    session.peer = saman::blocking::FS
+        .run("holl-origin", move |b| crate::origin::Peer::read(b, peer))
+        .await
+        .unwrap_or_default();
     // the hub's challenge, the first line on every connection (design 4.2)
     match proof::nonce() {
         Ok(n) => {
@@ -193,7 +201,8 @@ async fn serve_conn(stream: UnixStream, front: Arc<Front>, socket: Socket) {
     if !sequenced {
         while let Some(l) = reader.next(&mut r, &out).await {
             #[cfg(feature = "test-hooks")]
-            if flood::serve(&out, &l).await
+            if said_origin::serve(&mut session, &out, &l)
+                || flood::serve(&out, &l).await
                 || owner_gone::serve(&front, &out, &l).await
                 || advance::serve(&front, &out, &l).await
                 || runner_line::serve(&front, &out, &l).await
@@ -272,7 +281,8 @@ async fn sequenced(
                 }
                 Some(Msg::Serve(l, done)) => {
                     if out.line_read()
-                        && !(flood::serve(out, &l).await
+                        && !(said_origin::serve(session, out, &l)
+                            || flood::serve(out, &l).await
                             || owner_gone::serve(front, out, &l).await
                             || advance::serve(front, out, &l).await
                             || runner_line::serve(front, out, &l).await
@@ -500,6 +510,44 @@ mod of_the_search {
 /// doors: `urdr::seed` makes a new file, `urdr::seed_into` writes one between a stop and a start, and this is the third).
 /// `work.db` writes through the graph's writer and answers `{store, version}`, the version the transaction's `tx` id;
 /// `search.db` writes through its store's writer and answers `{store}`. Any other store is `invalid-params`.
+/// `__test_origin {origin}` (test-hooks): a test says where this connection comes from (`editor`, `other`, `program`;
+/// none: as the system says). The tests of the hub answer cards from a test program, below the agents they attach. The
+/// installed build has no such door.
+#[cfg(feature = "test-hooks")]
+mod said_origin {
+    use super::Outbox;
+    use crate::hello::Session;
+    use crate::origin::Origin;
+    use runstav::wire::Request;
+    use serde_json::json;
+
+    /// Serve LINE when it is a `__test_origin` request (true), else leave it to the dispatcher.
+    pub(super) fn serve(session: &mut Session, out: &Outbox, line: &str) -> bool {
+        let Ok(req) = serde_json::from_str::<Request>(line) else {
+            return false;
+        };
+        if req.method != "__test_origin" {
+            return false;
+        }
+        session.peer.said = match req.params["origin"].as_str() {
+            Some("editor") => Some(Origin::Editor),
+            Some("other") => Some(Origin::Other),
+            Some("program") => Some(Origin::Program { agent: None }),
+            _ => None,
+        };
+        if let Some(id) = req.id {
+            out.push(crate::front::answer_line(
+                0,
+                Some(&req.method),
+                id,
+                Ok(json!(true)),
+                vec![],
+            ));
+        }
+        true
+    }
+}
+
 #[cfg(feature = "test-hooks")]
 mod test_sql {
     use super::Outbox;

@@ -922,6 +922,9 @@ fn summary(v: &Value) -> String {
         out.push_str(&format!("\n{}: {}", text(&d["part"]), text(&d["why"])));
     }
     out.push_str(&format!("\njob agents: {}", text(&v["job_agents"])));
+    if let Some(origin) = v["origin"].as_str() {
+        out.push_str(&format!("\nthis command is, for the hub: {origin}"));
+    }
     out
 }
 
@@ -1081,7 +1084,7 @@ fn packs_section(b2: &saman::Blocking, env: &Env) -> Value {
         .map(|b| skald::registry::removed_from_lock(&b))
         .unwrap_or_default();
     // the doctor loads the set itself, as the hub's next start would (the hub's own is its `search.packs`)
-    let set = crate::parse_worker::load(b2, env);
+    let set = crate::parse_worker::load(b2, env, None);
     let mut rows: Vec<Value> = set
         .packs()
         .into_iter()

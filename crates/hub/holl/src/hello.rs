@@ -37,11 +37,15 @@ pub struct Session {
     pub hello_done: bool,
     /// The peer's pid (`SO_PEERCRED`), when the system gives it.
     pub peer_pid: Option<i32>,
+    /// What the hub read of the peer's process and its parents when it connected ([`crate::origin`]).
+    pub peer: crate::origin::Peer,
     /// The folder the hello said the client started in (`cwd`): an outside agent's home for `mcp/attach`.
     pub cwd: Option<PathBuf>,
     /// Set by `mcp/attach` once answered: the connection carries MCP from its next byte, as this identity, holding
     /// its place among the attached bridges ([`crate::outside::Bound`]).
     pub attach: Option<crate::outside::Attached>,
+    /// Told when a newer call replaces the one that this copy of the session answers ([`crate::turns`]).
+    pub(crate) replaced: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 /// What a connection is handed on as, once an attach has been answered ([`Session::take_handoff`]).
@@ -64,8 +68,34 @@ impl Session {
             proto: 0,
             hello_done: false,
             peer_pid: None,
+            peer: crate::origin::Peer::default(),
             cwd: None,
             attach: None,
+            replaced: None,
+        }
+    }
+
+    /// What a call that runs beside the line knows of this connection. It cannot say hello or attach.
+    pub(crate) fn aside(&self) -> Session {
+        let socket = match &self.socket {
+            Socket::Main => Socket::Main,
+            Socket::Agent { sid, job } => Socket::Agent {
+                sid: sid.clone(),
+                job: job.clone(),
+            },
+        };
+        Session {
+            conn: self.conn,
+            socket,
+            class: self.class,
+            hub_nonce: String::new(),
+            proto: self.proto,
+            hello_done: self.hello_done,
+            peer_pid: self.peer_pid,
+            peer: self.peer.clone(),
+            cwd: self.cwd.clone(),
+            attach: None,
+            replaced: None,
         }
     }
 

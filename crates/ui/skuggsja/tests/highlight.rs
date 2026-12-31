@@ -91,7 +91,7 @@ fn pool() -> saman::Handle {
 async fn settle(h: &mut Highlighter, b: &Buffer, what: &str) {
     for _ in 0..1000 {
         h.sync(b);
-        if h.ready(b) {
+        if h.ready(b) || h.off().is_some() {
             return;
         }
         tokio::task::yield_now().await;
@@ -510,7 +510,69 @@ async fn block_colours_only(g: &Grammars, text: &str) {
     );
 }
 
+/// Waits, with no count of turns, until H gave up on B's text or has its tree: a parse runs in one turn of the pool.
+async fn settled(h: &mut Highlighter, b: &Buffer) {
+    loop {
+        h.sync(b);
+        if h.ready(b) || !h.waits() {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
 tests! {
+async fn a_parse_past_its_time_is_stopped_and_the_file_shows_no_colour(tok) {
+    // each of these held the pool's thread for a minute and more
+    let g = grammars(tok);
+    // the first parse of the first two; of the others, the parse after a change of one char
+    for (pack, unit, after_a_change) in [
+        ("shell", "<", false),
+        ("dockerfile", "<", false),
+        ("shell", "(", true),
+        ("typescript", "<a>", true),
+    ] {
+        let mut b = Buffer::from_bytes(long(unit).as_bytes());
+        let mut h = Highlighter::start(&b, pack, &g, &pool(), LIMIT);
+        settled(&mut h, &b).await;
+        if after_a_change {
+            let middle = b.len_chars() / 2;
+            edit(&mut b, 1, middle, "x");
+            settled(&mut h, &b).await;
+        }
+        let stopped = HighlightOff::TooCostly { language: pack.into() };
+        assert_eq!(h.off(), Some(&stopped), "{pack}");
+        assert!(h.spans(0..4096).is_empty(), "{pack}");
+        // the text changes as before, and no parse starts again
+        edit(&mut b, 2, 0, "x");
+        h.sync(&b);
+        assert!(!h.waits(), "{pack}");
+    }
+}
+
+async fn the_colours_of_one_frame_have_a_bound_and_the_rest_come_in_the_next(tok) {
+    let g = grammars(tok);
+    let text = format!("{}\n", "- ".repeat(450)).repeat(200);
+    let b = Buffer::from_bytes(text.as_bytes());
+    let mut h = Highlighter::start(&b, "shell", &g, &pool(), LIMIT);
+    settled(&mut h, &b).await;
+    let mut frames = 0;
+    loop {
+        h.sync(&b);
+        let before = h.query_work();
+        for line in 0..200 {
+            h.spans(b.line_chars(line).expect("a line"));
+        }
+        frames += 1;
+        assert!(h.query_work() - before <= 500, "frame {frames}: {}", h.query_work() - before);
+        if !h.waits() {
+            break;
+        }
+        assert!(frames < 400, "the rows never all come");
+    }
+    assert!(frames > 1, "the text was meant to need more than one frame");
+}
+
 async fn the_first_paint_never_waits_for_the_parse(tok) {
     let b = Buffer::from_bytes(SRC.as_bytes());
     let g = grammars(tok);
