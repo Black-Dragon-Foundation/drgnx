@@ -459,6 +459,11 @@ one exception is exactly `HOME/org/board.org` (`Verdict::Board`; `board.org.bak`
     is removed. `records::if_moved` is the same for writes to the store: what the newer list denies goes again.
   - The hub's task `server:watch-deny-list` makes a look at each word of the config folder, so the followers hear of a change
     also when nobody asks. It waits for no store.
+- **Worktrees** (`norn/src/deny/worktrees.rs`). A user entry covers its path in every checkout of its repository.
+  Nothing is kept: the path is compared with the entry by name first, and only for a candidate git's files are read, on
+  both sides (the checkout's `.git` file and `commondir`, and `<common>/worktrees/*/gitdir` of the repository). A link
+  that the other side does not confirm is "not known", which denies. `reaches` and `moved_under` also say yes when a
+  root or an entry is in a checkout whose `.git` is a file, so they take a `Blocking`.
 - **Two tiers.** The hard tier is `HOME/org/notes.org`; under `HOME/org/` at any depth, a file whose name starts with
   `notes`, `journal`, `diary` or `personal` (any case), or anything under a folder so named (`HARD_PATTERNS`); and
   the user's own entries. The soft tier is the rest of `HOME/org/`. `check` tries the hard tier before the opt-ins,

@@ -348,6 +348,99 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
     .unwrap();
 }
 
+/// An entry of the deny list for a path of the project holds in each worktree, also in one that is made after the entry
+/// and lies elsewhere: no read, change, search or commit of an agent tells its text.
+#[test]
+fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
+    const FILES: [&str; 3] = ["secret.txt", "den/x.txt", "conf/a.ini"];
+    saman::entry(|b| {
+        let root = Root::new(b);
+        let proj = root.dir.path().join("h/p");
+        for folder in ["src", "den", "conf"] {
+            eitri::fs::create_dir_all(b, proj.join(folder)).unwrap();
+        }
+        git(b, &proj, &["init", "-q"]);
+        git(b, &proj, &["config", "user.name", "t"]);
+        git(b, &proj, &["config", "user.email", "t@example.invalid"]);
+        eitri::fs::write(b, proj.join("src/lib.rs"), "pub fn tail() {}\n").unwrap();
+        for name in FILES {
+            eitri::fs::write(b, proj.join(name), format!("tail = {MARK}\n")).unwrap();
+        }
+        git(b, &proj, &["add", "-A", "-f"]);
+        git(b, &proj, &["commit", "-q", "-m", "one"]);
+        let head = git(b, &proj, &["rev-parse", "HEAD"]);
+        let list = root.dir.path().join("h/c/personal-notes-deny.json");
+        eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
+        let entries = json!([
+            {"kind": "file", "path": proj.join("secret.txt")},
+            {"kind": "folder", "path": proj.join("den")},
+            {"kind": "glob", "path": proj.join("conf/*.ini")},
+        ]);
+        let text = json!({"version": 1, "entries": entries}).to_string();
+        eitri::fs::write(b, list, text).unwrap();
+        let mut hub = Hub::start(b, &root, 1);
+        let socket = root.socket(b);
+        hub.wait_ready(b, &socket);
+        let mut c = Client::open(b, &socket);
+        c.hello(b, &socket);
+        let bound = ask_hub(
+            &mut c,
+            1,
+            "outside/bind",
+            json!({"kind": "test", "root": proj, "role": "worker"}),
+        );
+        assert!(bound["error"].is_null(), "{bound}");
+        let below = proj.join(".claude/worktrees/below");
+        let away = root.dir.path().join("h/away");
+        for (at, branch) in [(&below, "below"), (&away, "away")] {
+            let at = at.display().to_string();
+            git(b, &proj, &["worktree", "add", "-q", "-b", branch, &at]);
+        }
+        eitri::fs::symlink(b, away.join("secret.txt"), proj.join("way")).unwrap();
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        let mut doors = BTreeSet::new();
+        let mut id = 100;
+        let mut ask = |tool: &str, op: &str, args: Value| {
+            id += 1;
+            let call = json!({"op": op, "args": args});
+            bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
+                "params": {"name": tool, "arguments": call}}));
+            let answer = bridge
+                .answer(b, id, FAILED_AFTER)
+                .unwrap_or_else(|e| panic!("{tool} {call}: {e}"));
+            let said = format!("{} {}", answer["result"], answer["error"]);
+            if said.contains(MARK) {
+                doors.insert(format!("{tool} {call}"));
+            }
+        };
+        ask("code", "read", json!({"path": "way"}));
+        for tree in [&below, &away] {
+            let tree = tree.display().to_string();
+            for name in FILES {
+                ask("code", "read", json!({"path": name, "worktree": tree}));
+                ask(
+                    "change",
+                    "edit",
+                    json!({"path": name, "old": "tail", "new": "t", "worktree": tree}),
+                );
+            }
+            ask(
+                "code",
+                "search",
+                json!({"query": QUERY, "mode": "text", "include_ignored": true, "worktree": tree}),
+            );
+            ask("code", "commit", json!({"sha": head, "worktree": tree}));
+        }
+        hub.end(b);
+        assert!(
+            doors.is_empty(),
+            "doors that tell of a listed file: {doors:#?}"
+        );
+    })
+    .unwrap();
+}
+
 fn ask_hub(c: &mut Client, id: u64, method: &str, params: Value) -> Value {
     c.send(json!({"id": id, "method": method, "params": params}));
     c.answer(id).0

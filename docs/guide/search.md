@@ -232,6 +232,14 @@ a generated file that large (the wire's `methods.json`) is found through its sou
 a file that is a secret is never in an agent's answer (see "What the index holds" below), and a file on your
 deny-list (`personal-notes-deny.json`) is never in any answer.
 
+**An entry holds in every worktree.** An entry for a file, a folder or a glob in a repository covers the same path in
+each worktree of that repository, wherever it lies, also one that you make later. An entry for a path in a worktree
+covers the main checkout and the other worktrees too. A separate clone and a submodule are other repositories: list
+their paths too. A worktree that was moved by hand is kept out where an entry could name it, until `git worktree
+repair` says its place again. Not covered: a copy of a file, a worktree whose `.git` file was deleted and that is not
+below a listed folder, and, for a listed folder that only holds repositories, a worktree elsewhere whose `.git` file
+was changed to name another repository. On Linux an entry is case-sensitive: `Notes.txt` is not `notes.txt`.
+
 **What was not searched.** An answer with no results says when files were left out, and so does an answer for a file
 that `path` names: `not searched: files that rules leave out` (`code op=why` on a path names the rule), or `not
 searched: dot paths and gitignored files` (`include_ignored: true` searches them). No file is named or counted, and a
