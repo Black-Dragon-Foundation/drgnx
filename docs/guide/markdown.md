@@ -7,8 +7,17 @@ in the same tab, and again shows its text. The page follows the text as it is in
 The book button at the end of the tab row does the same as `Ctrl+K Shift+V`. Both ways keep the place, and the text
 beside a page moves with it. The tab of a page has the book and "(page)" in its name.
 
-The editor gets nothing from the network for a page: a picture shows its name and address, and HTML shows as its own
-text. The page is for reading.
+The editor gets nothing from the network for a page: a picture of the web shows its name and address, and HTML shows
+as its own text. The page is for reading.
+
+## Pictures
+
+A page shows the PNG, JPEG, GIF (its first picture) and WebP files of the project, at most as wide as the column. A
+path from `/` starts at the project's folder. drgnx reads a picture only when its file, after all links are followed,
+is in the project (with no project: in the folder of the page's file or below), is not private, and has at most 32 MB
+and 40 million pixels. Else its row says why. Only the pictures in view stay in memory, and a picture whose file changes
+is read again. When the hub does not answer, the row says that drgnx cannot check the picture, and it is read when the
+hub is back.
 
 - **Select and copy:** drag over the words; `Ctrl+C` copies them as read, `Ctrl+A` takes the whole page. A selection
   starts in the words, a heading or a table's cell; code is copied when a selection goes over it, or with the Copy

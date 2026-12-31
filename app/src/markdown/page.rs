@@ -1,6 +1,7 @@
 //! The page of a Markdown file (docs/guide/markdown.md): the tab of a file shows the rows of [`super::rows`] in place of
 //! the text, and follows the text at each change. The text stays open under it, so the page shows what is not saved.
-//! Nothing is loaded from anywhere for it: a picture and a link are words and an address.
+//! Nothing is loaded from the web for it: a link is words and an address, and so is a picture that is not a file of the
+//! project ([`super::pictures`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,6 +12,7 @@ use mynd::{Ink, Obj, Pad, Role, Size, Style, Ui};
 use smidja::{Origin as By, TabId};
 use tafl::List;
 
+use super::pictures::Pic;
 use super::{Block, Cell, Row};
 use crate::frame::App;
 use crate::models::Keep;
@@ -28,6 +30,7 @@ tafl::model! {
     /// One row of a page.
     pub struct PageRow {
         pub row: Keep<Row>,
+        pub pic: Keep<Pic>,
     }
 }
 
@@ -80,6 +83,7 @@ fn blank() -> PageRow {
             quote: 0,
             note: None,
         }),
+        pic: Keep(Pic::default()),
     }
 }
 
@@ -268,11 +272,26 @@ fn block(ui: &mut Ui, it: Obj<PageRow>, block: &Block) {
         Block::Html(html) => lines(ui, html),
         Block::Table(rows) => table(ui, rows),
         Block::Picture { alt, target } => {
-            let name = if alt.is_empty() { "Picture" } else { alt };
-            ui.label(&format!("{name}: {target}"))
-                .style(Style::Small)
-                .role(Role::Status)
-                .wrap();
+            let name = if alt.is_empty() { "Picture" } else { alt }.to_owned();
+            let words = format!("{name}: {target}");
+            ui.switch(
+                move |r| it.pic(r),
+                move |ui, Keep(pic)| {
+                    if pic.shown.key != 0 && pic.why.is_empty() {
+                        let shown = pic.shown.clone();
+                        ui.picture(move |_| shown.clone()).label(&name);
+                        return;
+                    }
+                    let said = match pic.why {
+                        "" => words.clone(),
+                        why => format!("{words}. {why}"),
+                    };
+                    ui.label(&said)
+                        .style(Style::Small)
+                        .role(Role::Status)
+                        .wrap();
+                },
+            );
         }
         Block::Rule => {
             ui.row(|_| {})
@@ -531,7 +550,10 @@ impl App {
             let own = self.engine.write(tafl::Origin::Model, |w| {
                 let mut own = Vec::with_capacity(rows.len());
                 for (i, row) in rows.into_iter().enumerate() {
-                    let row = PageRow { row: Keep(row) };
+                    let row = PageRow {
+                        row: Keep(row),
+                        pic: Keep(Pic::default()),
+                    };
                     let held = old.get(i).map(|(_, o)| *o).or_else(|| spare.pop());
                     let o = match held {
                         Some(o) => {
@@ -552,7 +574,7 @@ impl App {
             v.own = own;
             changed = true;
         }
-        changed | self.follow_readings()
+        changed | self.sync_pictures(changed) | self.follow_readings()
     }
 
     /// The source lines of the rows of the page in window OS, for a test.
