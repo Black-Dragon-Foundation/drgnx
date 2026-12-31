@@ -56,7 +56,8 @@
 //!   whose vectors are off); `--crash-once FILE` exits inside the first embeddings request when FILE does not exist
 //!   yet, and makes it. `--list-devices` (with `--devices FILE`) prints `Available devices:` and FILE's lines, as llama.cpp
 //!   does, logs `{"list": true}` and ends: no server starts. An embeddings request is logged `{"arrive": INPUTS}` when it
-//!   comes. `--serial` answers them one at a time in the order they came, as one busy GPU does; with `--hold-dir DIR`,
+//!   comes. `POST /infill` is logged `{"infill": BODY}` and answers the text `x`; `--announce` prints `MOCK-LLAMA-PORT
+//!   PORT` on stdout. `--serial` answers them one at a time in the order they came, as one busy GPU does; with `--hold-dir DIR`,
 //!   the Nth request whose inputs all start with `slow` waits, in its turn, until `DIR/go-N` exists (a long batch the
 //!   test ends when it chooses). `--start-hold FILE` logs the start, then prints the listening line only once FILE
 //!   exists (a model that loads slowly: a start the test can cut).
@@ -1232,6 +1233,10 @@ fn llama_server(b: &saman::Blocking, args: &[String]) {
     annall::err_line(&format!(
         "main: server is listening on http://127.0.0.1:{bound} - starting the main loop"
     ));
+    // `--announce`: the port on stdout too, for a test that spawns the stand-in itself
+    if args.iter().any(|a| a == "--announce") {
+        announce("MOCK-LLAMA-PORT", &listener);
+    }
     for sock in listener.incoming().flatten() {
         let (log, crash_once, order) = (log.clone(), crash_once.clone(), order.clone());
         let (reference, crash_on) = (reference.clone(), crash_on.clone());
@@ -1342,6 +1347,10 @@ fn llama_serve(b3: &saman::Blocking, mut sock: TcpStream, l: &Llama<'_>) {
             let n = parsed["content"].as_str().map_or(0, str::len);
             log_line(log, &json!({"tokenize": n}));
             Some(json!({"tokens": vec![0; n]}))
+        }
+        ("POST", "/infill") => {
+            log_line(log, &json!({"infill": parsed}));
+            Some(json!({"content": "x"}))
         }
         ("POST", "/v1/rerank") => {
             // a stand-in for `llama-server --reranking`: a document scores the number of the query's words (longer than

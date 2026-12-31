@@ -57,7 +57,9 @@ secret, and only a model server on this computer is asked. The role `complete` i
 `completion.ai-tokens` is the most tokens of a question (3000), and `completion.ai-first-tokens` the most of the
 first question at a new place (1200).
 
-The role names drgnx's own engine (llama.cpp) and the model Qwen2.5-Coder 1.5B unless you name another. The model
+The role names drgnx's own engine (llama.cpp) and the model Qwen2.5-Coder 1.5B unless you name another. It is one
+engine program for the search and the text, the same build on the same graphics card, with one process for each
+model; when the search has the engine already, the text model downloads none. The model
 (1.6 GB, Apache-2.0) is not downloaded until you agree to it: `drgnx search download qwen2.5-coder-1.5b-q8_0` lists
 each file with its size, and the same command with `--consent-bytes` downloads them. A role that names Ollama or
 another server on this computer is asked as before. The engine starts with the first question and ends after five

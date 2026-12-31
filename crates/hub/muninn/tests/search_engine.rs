@@ -863,6 +863,9 @@ fn the_reranking_lane_starts_on_its_gpu_with_the_rank_flags_and_scores() {
                 limits: muninn::search::engine_limits::Limits::default(),
                 systemd: None,
                 owners: owners.clone(),
+                make_room: None,
+                free: None,
+                devices: Default::default(),
             });
             let docs = vec![
                 "Bananas ripen faster in a paper bag.".to_string(),
@@ -919,6 +922,9 @@ fn the_reranking_lane_refuses_a_machine_without_a_gpu() {
                     limits: muninn::search::engine_limits::Limits::default(),
                     systemd: None,
                     owners: owners.clone(),
+                    make_room: None,
+                    free: None,
+                    devices: Default::default(),
                 });
                 let docs = vec!["a".to_string(), "b".to_string()];
                 let err = lane
@@ -1333,6 +1339,110 @@ fn the_engine_takes_a_wide_batch() {
 }
 
 /// The args of the start that ran the server (the mock logs `{"start": ARGS}` only for a server, not for `--list-devices`).
+/// The text engine's spec on RIG, with no look at the machine's GPU.
+fn text_spec(r: &Rig, device: &str) -> EngineSpec {
+    let mut s = muninn::search::text_engine::spec(
+        r.exe.clone(),
+        r.dir.path().join("text.gguf"),
+        device.to_string(),
+        muninn::search::engine_limits::Limits::default(),
+        None,
+        Default::default(),
+    );
+    s.hold = None;
+    s.free = None;
+    s
+}
+
+#[test]
+fn the_text_engine_starts_on_demand_without_a_prompt_cache_and_ends_after_five_idle_minutes() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = rig_with_devices(b, ROCM_ONE);
+            let e = LocalEngine::new(text_spec(&r, "ROCm0"));
+            assert!(r.starts(b).is_empty(), "nothing runs before a question");
+
+            let port = e.port().await.unwrap();
+            let starts = r.starts(b);
+            assert_eq!(starts.len(), 1, "{starts:?}");
+            assert_eq!(flag_after(&starts[0], "--cache-ram").as_deref(), Some("0"));
+            assert!(!starts[0].iter().any(|a| a == "--embedding"), "{starts:?}");
+            let body = serde_json::json!({"input_prefix": "fn f(", "input_suffix": ""});
+            let answer = muninn::infill::post(port, "/infill", &body).await.unwrap();
+            assert_eq!(answer["content"], "x");
+            let pid = e.pid().expect("running");
+
+            // a question before the end of its time keeps it
+            clock::advance(IDLE - Duration::from_secs(1)).await;
+            assert_eq!(e.port().await.unwrap(), port);
+            clock::advance(IDLE - Duration::from_secs(1)).await;
+            assert!(alive(pid), "not before its idle time");
+            clock::advance(Duration::from_secs(1)).await;
+            skuld::wait_until("the text engine exits after its idle time", 30, || {
+                (!alive(pid)).then_some(())
+            });
+            assert_eq!(e.pid(), None);
+            assert_eq!(r.starts(b).len(), 1);
+        })
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_text_engine_gives_its_memory_to_the_vectors_engine_and_to_the_reranker() {
+    use hrafn::rerank::Reranker;
+    use muninn::search::engine::{RerankEngine, RerankSpec};
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let r = rig_with_devices(b, ROCM_ONE);
+            let text = std::sync::Arc::new(LocalEngine::new(text_spec(&r, "ROCm0")));
+            let slot: muninn::search::text_engine::TextSlot = Default::default();
+            *saman::lock(&slot) = Some(("one".into(), text.clone()));
+            let room = muninn::search::text_engine::make_room(&slot);
+            // the device has no room while the text engine lives
+            let held = text.clone();
+            let free: muninn::search::engine_hold::FreeFn =
+                std::sync::Arc::new(move |_: &saman::Blocking, _: &str| {
+                    Some(if held.pid().is_some() { 50 } else { 22212 })
+                });
+
+            text.port().await.unwrap();
+            assert!(text.pid().is_some());
+            let mut spec = r.spec();
+            spec.device = Some("ROCm0".into());
+            spec.make_room = Some(room.clone());
+            spec.free = Some(free.clone());
+            let vectors = LocalEngine::new(spec);
+            vectors.embed_docs(&texts(&["a"]), &gate()).await.unwrap();
+            assert_eq!(text.pid(), None, "the search has priority");
+            assert!(vectors.pid().is_some());
+            vectors.close().await;
+
+            text.port().await.unwrap();
+            assert!(text.pid().is_some());
+            let owners = saman::tree::Tree::strict("room-test", saman::tree::Mode::Together);
+            let lane = RerankEngine::new(RerankSpec {
+                exe: r.exe.clone(),
+                gguf: r.dir.path().join("reranker.gguf"),
+                device: Some("ROCm0".into()),
+                limits: muninn::search::engine_limits::Limits::default(),
+                systemd: None,
+                owners: owners.clone(),
+                make_room: Some(room),
+                free: Some(free),
+                devices: Default::default(),
+            });
+            let docs = vec!["one".to_string(), "two".to_string()];
+            lane.gated(gate()).score("one", &docs).await.unwrap();
+            assert_eq!(text.pid(), None, "the reranker too");
+            lane.close().await;
+            owners.stop(&saman::Cancel::new()).await;
+            text.close().await;
+        })
+    })
+    .unwrap();
+}
+
 fn flag_after(args: &[String], flag: &str) -> Option<String> {
     args.iter()
         .position(|a| a == flag)

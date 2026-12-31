@@ -14,3 +14,12 @@
 {"do": "expect", "conn": "c", "json": {"id": 3, "result": {"seq": 8, "text": "x"}}, "within_ms": 30000}
 {"do": "file", "path": "$ROOT/llm.log", "contains": "fn main() {"}
 {"do": "file", "path": "$ROOT/llm.log", "lacks": "SECRET_PLACE"}
+{"do": "spawn", "capture": "llama", "argv": ["$MOCK", "embed", "--as", "llama-server", "--port", "0", "--announce", "--log", "$ROOT/llama.log", "--parent", "$HARNESS_PID"], "capture_stdout": {"regex": "MOCK-LLAMA-PORT (\\d+)", "name": "llama"}}
+{"do":"send", "confirm": true,"conn":"c","json":{"id":4,"method":"config/settings","params":{"overrides":[{"name":"ai.providers","source":"row","value":{"cpp":{"kind":"llamacpp","url":"http://127.0.0.1:$llama","caps":["fim"],"messages":false}}},{"name":"ai.roles","source":"row","value":[{"role":"complete","chain":[{"provider":"cpp","model":"m"}]}]}]}}}
+{"do":"expect","conn":"c","json":{"id":4,"result":{"applied":2}}}
+{"do": "send", "conn": "c", "json": {"id": 5, "method": "complete/text", "params": {"root": "$ROOT/p", "path": "$ROOT/p/.env", "line": 0, "column": 3, "seq": 9, "tokens": 3000, "first_tokens": 1200}}}
+{"do": "expect", "conn": "c", "json": {"id": 5, "result": {"seq": 9, "text": "", "off": "private file"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 6, "method": "complete/text", "params": {"root": "$ROOT/p", "path": "$ROOT/p/a.rs", "line": 0, "column": 11, "seq": 10, "tokens": 3000, "first_tokens": 1200}}}
+{"do": "expect", "conn": "c", "json": {"id": 6, "result": {"seq": 10, "text": "x"}}, "within_ms": 30000}
+{"do": "file", "path": "$ROOT/llama.log", "contains": "fn main() {"}
+{"do": "file", "path": "$ROOT/llama.log", "lacks": "SECRET_PLACE"}

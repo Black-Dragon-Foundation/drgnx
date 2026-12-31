@@ -755,8 +755,18 @@ async fn gguf_bytes(spec: &EngineSpec) -> u64 {
 /// DEVICE's free memory in MiB: the spec's own read, else as the engine lists it (`--list-devices`); none when neither
 /// says. One read at a time across the hub ([`engine_hold::reading`]).
 async fn device_free(spec: &EngineSpec, device: &str) -> Option<u64> {
-    let (exe, native, d) = (spec.exe.clone(), spec.free.clone(), device.to_owned());
-    spec.devices
+    free_memory(&spec.devices, &spec.exe, spec.free.clone(), device).await
+}
+
+/// [`device_free`] by the parts of a spec: for the reranking lane too.
+async fn free_memory(
+    devices: &Arc<engine_hold::Devices>,
+    exe: &std::path::Path,
+    native: Option<engine_hold::FreeFn>,
+    device: &str,
+) -> Option<u64> {
+    let (exe, d) = (exe.to_owned(), device.to_owned());
+    devices
         .reading(device, move |b| {
             if let Some(read) = native
                 && let Some(free) = read(b, &d)
