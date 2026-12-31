@@ -26,27 +26,22 @@ fn action(ui: &mut mynd::Ui, icon: &'static str, label: &'static str, cmd: &str,
     .press(cmd, Some(row.erase()));
 }
 
-/// The question of a discard, in the place of the row's words.
-fn asking(ui: &mut mynd::Ui, row: Obj<Row>, words: &'static str) {
-    ui.tree_row(move |ui| {
-        ui.tree_lead(|_| 0, |_| 0);
-        ui.text(move |_| words.to_owned()).colour(T::Warn).cut();
-        ui.spacer();
-        ui.button("scm.discard-yes", row).small();
-        ui.button("scm.discard-no", row).small().quiet();
+/// A question, in the place of its row: the words on lines of their own, which wrap, and the two answers under them.
+fn asking(
+    ui: &mut mynd::Ui,
+    row: Obj<Row>,
+    words: impl Fn(&tafl::Rd) -> String + 'static,
+    (yes, no): (&'static str, &'static str),
+) {
+    ui.note("circle-alert", Some(Tone::Warn), words, move |ui| {
+        ui.button(yes, row).small();
+        ui.button(no, row).small().quiet();
     });
 }
 
-/// The question of a stage of text that still has git's conflict marks.
-fn marked(ui: &mut mynd::Ui, row: Obj<Row>, words: &'static str) {
-    ui.tree_row(move |ui| {
-        ui.tree_lead(|_| 0, |_| 0);
-        ui.text(move |_| words.to_owned()).colour(T::Warn).cut();
-        ui.spacer();
-        ui.button("scm.stage-yes", row).small();
-        ui.button("scm.stage-no", row).small().quiet();
-    });
-}
+/// The answers of a discard, and of a stage of text that still has git's conflict marks.
+const DISCARD: (&str, &str) = ("scm.discard-yes", "scm.discard-no");
+const STAGE: (&str, &str) = ("scm.stage-yes", "scm.stage-no");
 
 fn letter_colour(letter: &str) -> T {
     match letter {
@@ -65,10 +60,12 @@ fn section(ui: &mut mynd::Ui, row: Obj<Row>) {
         },
         move |ui, (side, open, ask, marks)| {
             if *marks {
-                return marked(ui, row, "Conflict marks may be left. Stage all?");
+                let words = |_: &tafl::Rd| "Conflict marks may be left. Stage all?".to_owned();
+                return asking(ui, row, words, STAGE);
             }
             if *ask {
-                return asking(ui, row, "Discard all changes?");
+                let words = |_: &tafl::Rd| "Discard all changes?".to_owned();
+                return asking(ui, row, words, DISCARD);
             }
             let chevron = if *open {
                 "chevron-down"
@@ -108,10 +105,16 @@ fn file(ui: &mut mynd::Ui, row: Obj<Row>) {
         },
         move |ui, (side, letter, ask, marks)| {
             if *marks {
-                return marked(ui, row, "Conflict marks are left. Stage it?");
+                let words = move |r: &tafl::Rd| {
+                    let name = row.get(r).name;
+                    format!("Conflict marks are left in {name}. Stage it?")
+                };
+                return asking(ui, row, words, STAGE);
             }
             if *ask {
-                return asking(ui, row, "Discard the changes?");
+                let words =
+                    move |r: &tafl::Rd| format!("Discard the changes to {}?", row.get(r).name);
+                return asking(ui, row, words, DISCARD);
             }
             let tone = letter_colour(letter);
             let (side, held) = (side.clone(), letter != "U");
@@ -208,9 +211,8 @@ impl mynd::Present for Row {
 
 /// The branch row, the message and the commit button.
 fn head(ui: &mut mynd::Ui, h: Obj<Head>, message: State<String>) {
-    ui.pane_head(move |ui| {
-        ui.text(|_| "Source Control".to_owned())
-            .style(mynd::Style::Section);
+    ui.view_head(move |ui| {
+        ui.view_title(|_| "Source Control".to_owned());
         ui.spacer();
         ui.icon_button(mynd::Icon("refresh-cw"), "Refresh", "scm.refresh");
     });
@@ -247,6 +249,7 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>, message: State<String>) {
                 ui.field_box(move |ui| {
                     ui.input(message)
                         .label("Commit message")
+                        .hint("Message (needed to commit)")
                         .tag("scm-message")
                         .plain()
                         .width(mynd::Size::Fill(1.0));

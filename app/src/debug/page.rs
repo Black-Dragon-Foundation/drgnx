@@ -202,9 +202,8 @@ impl mynd::Present for Row {
 
 /// The title and, with a session, its toolbar.
 fn head(ui: &mut mynd::Ui, h: Obj<Head>) {
-    ui.pane_head(move |ui| {
-        ui.text(|_| "Run and Debug".to_owned())
-            .style(mynd::Style::Section);
+    ui.view_head(move |ui| {
+        ui.view_title(|_| "Run and Debug".to_owned());
         ui.spacer();
         ui.switch(
             move |r| h.get(r).state,

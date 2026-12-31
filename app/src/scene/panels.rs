@@ -62,9 +62,11 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
         json!({"path": "src/orbit/tables.rs", "staged": "A"}),
         json!({"path": "notes/next.md", "unstaged": "?"}),
     ];
-    // a file in conflict: `scm-marks-*` also asks about the marks that are left in it
-    let marks = name.starts_with("scm-marks");
-    if name.starts_with("scm-conflict") || marks {
+    // a file in conflict: `*marks*` also asks about the marks that are left in it, and `*refused*` shows the hub's
+    // refusal of a commit of everything
+    let marks = name.contains("marks");
+    let refused = name.contains("refused");
+    if name.contains("conflict") || marks || refused {
         changes.insert(
             0,
             json!({"path": "Cargo.toml", "unstaged": "M", "conflict": true}),
@@ -94,6 +96,19 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
                 os: WINDOW,
                 ask: ("merge".to_owned(), "Cargo.toml".to_owned()),
                 marked: true,
+            },
+        );
+    }
+    if refused {
+        let why = "nothing is committed: these files have a conflict: Cargo.toml, src/orbit/solver.rs. Repair each \
+                   one, mark it as resolved, then commit";
+        app.scm_told(
+            Path::new(ROOT),
+            &ScmMsg::Done {
+                id: "scm.commit",
+                os: WINDOW,
+                got: Box::new(Err((villa::Kind::Internal, why.to_owned()))),
+                message: None,
             },
         );
     }
