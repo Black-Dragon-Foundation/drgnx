@@ -74,6 +74,8 @@ pub(crate) enum Target {
     Shelf,
     /// The Agents panel itself.
     Agents,
+    /// The list of the views of the left panel, under its title.
+    Views,
     /// A field of the form that starts an agent, and one of its choices by name.
     Start(Chooses),
     Choice(Chooses, String),
@@ -105,6 +107,7 @@ pub(crate) enum Place {
     Kept,
     Shelf,
     Agents,
+    Views,
     Start,
     Field,
     Notice,
@@ -133,6 +136,7 @@ impl Target {
             Target::Kept(_) => Place::Kept,
             Target::Shelf => Place::Shelf,
             Target::Agents => Place::Agents,
+            Target::Views => Place::Views,
             Target::Start(_) | Target::Choice(..) => Place::Start,
             Target::Field(_) => Place::Field,
             Target::Notice(_) => Place::Notice,
@@ -167,6 +171,8 @@ pub(crate) struct Row {
     pub to: Option<Target>,
     /// The letters and the number of the agent that it names.
     pub sign: Option<(String, u32)>,
+    /// The icon before its words (empty: none).
+    pub icon: String,
 }
 
 fn row(id: &'static str, words: &str) -> Row {
@@ -180,6 +186,7 @@ fn row(id: &'static str, words: &str) -> Row {
         key: None,
         to: None,
         sign: None,
+        icon: String::new(),
     }
 }
 
@@ -316,6 +323,7 @@ const ACTS: &[Act] = &[
             "file.open-folder",
             "explorer.collapse-all",
             "explorer.toggle-changed",
+            "explorer.filter",
         ],
         run: |app, _, os, id, _| Ok(app.press(os, id, None)),
     },
@@ -572,6 +580,15 @@ fn act(id: &str, place: Place) -> Option<Run> {
             Ok(app.palette_open_on(os, Mode::Commands, Some(on.clone())))
         });
     }
+    // the views' commands are those that the places declare
+    if place == Place::Views {
+        return Some(
+            |app, _, os, id, _| match crate::workbench::place_of_command(id) {
+                Some(place) => app.show_place(os, &place, false),
+                None => app.toggle_panel(os),
+            },
+        );
+    }
     let mut acts = ACTS.iter();
     acts.find(|a| a.place == place && a.ids.contains(&id))
         .map(|a| a.run)
@@ -628,6 +645,8 @@ impl App {
                     vec![
                         row("file.new", "New file\u{2026}"),
                         row("file.open-folder", "Open folder\u{2026}"),
+                        // the head's Filter button goes into this list in a narrow panel
+                        row("explorer.filter", "Filter"),
                         row("explorer.collapse-all", "Collapse all folders").part(),
                         row("explorer.toggle-changed", "Changed files only").on(on),
                     ]
@@ -683,6 +702,7 @@ impl App {
                 let some = self.shelf_has_some(os);
                 some.then_some(all).into_iter().collect()
             }
+            Target::Views => self.view_rows(os),
             Target::Agents => {
                 let earlier = row("agent.earlier", "Earlier conversations");
                 let list = self.agents_listed(os);
@@ -953,6 +973,33 @@ impl App {
             ..row(of.command(), &c.words).key(&c.more)
         });
         rows.collect()
+    }
+
+    /// The list of the views: one row for each declared place, the shown one checked, then the word that hides the
+    /// panel.
+    fn view_rows(&self, os: u64) -> Vec<Row> {
+        let shown = self.views.left_view(os);
+        let places = crate::workbench::declarations().into_iter();
+        let mut rows: Vec<Row> = places
+            .filter_map(|d| match d {
+                smidja::Decl::Place {
+                    icon,
+                    title,
+                    command,
+                    view,
+                    ..
+                } => {
+                    let mut r = row(command, title).on(view.is_some() && view == shown);
+                    r.icon = icon;
+                    Some(r)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut hide = row("panel.toggle", "Hide this panel").part();
+        hide.icon = "panel-left".to_owned();
+        rows.push(hide);
+        rows
     }
 
     fn notice_rows(&mut self, notice: u64) -> Vec<Row> {

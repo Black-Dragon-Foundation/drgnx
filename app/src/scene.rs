@@ -68,7 +68,7 @@ use std::sync::{Arc, mpsc};
 /// question of the strip about a pack that is not installed, while it installs, after it failed, and in a narrow window.
 /// A `menu` scene has an open menu, and a `card` scene the card of the search field (docs/develop/ui.md names their
 /// states). A `restore` scene is a window where not all is as it was left (docs/develop/restore.md names its states).
-pub static SCENES: [(&str, &str); 577] = [
+pub static SCENES: [(&str, &str); 586] = [
     ("window-dark", "dark"),
     ("window-light", "light"),
     ("window-hc", "high-contrast"),
@@ -646,6 +646,15 @@ pub static SCENES: [(&str, &str); 577] = [
     ("kit-dark", "dark"),
     ("kit-light", "light"),
     ("kit-hc", "high-contrast"),
+    ("explorer-views-dark", "dark"),
+    ("explorer-views-light", "light"),
+    ("explorer-views-hc", "high-contrast"),
+    ("explorer-closed-dark", "dark"),
+    ("explorer-closed-light", "light"),
+    ("explorer-closed-hc", "high-contrast"),
+    ("explorer-drawer-narrow-dark", "dark"),
+    ("explorer-drawer-narrow-light", "light"),
+    ("explorer-drawer-narrow-hc", "high-contrast"),
 ];
 
 /// What a `palette` scene has typed in the palette's field.
@@ -1048,6 +1057,19 @@ pub fn render(
                 ),
             },
         );
+    }
+    // the left panel: its list of views, the window with no panel, and the drawer of a narrow window
+    if name.starts_with("explorer-views") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.run_menu(b, WINDOW, crate::menus::Ask::Views);
+    }
+    if name.starts_with("explorer-closed") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.run_id(b, WINDOW, "panel.toggle", Value::Null);
+    }
+    if name.starts_with("explorer-drawer") {
+        app.scene_frame(b, WINDOW, &theme)?;
+        app.run_id(b, WINDOW, "explorer.focus", Value::Null);
     }
     if name.starts_with("explorer-dialog") {
         // a second "Open folder…" while the first dialog is open

@@ -30,6 +30,15 @@ keys = "menu"
 command = "file.open-folder"
 keys = "ctrl+o"
 
+# The left panel: each view has a key, and Ctrl+B shows or hides the panel.
+[[bind]]
+command = "explorer.focus"
+keys = "ctrl+shift+e"
+
+[[bind]]
+command = "panel.toggle"
+keys = "ctrl+b"
+
 [[bind]]
 command = "zoom.pane-in"
 keys = "ctrl+="

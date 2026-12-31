@@ -60,6 +60,8 @@ tafl::model! {
         pub hold: bool,
         /// The window has no project: only the hub is shown.
         pub empty: bool,
+        /// The left panel shows: the words of its button.
+        pub panel: bool,
         /// The name of the folder or file the window opens now (empty: it waits for nothing).
         pub opening: String,
         /// `Changed on disk`, `Branch changed` or `4 lines changed on disk`, of the file that shows or of others.

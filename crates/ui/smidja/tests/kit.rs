@@ -58,6 +58,8 @@ fn a_plain_app_docks_two_panels_with_no_editor_names() {
         d.declare(Decl::Place {
             place: s(place),
             icon: s(place),
+            title: "A place",
+            command: "a.place",
             view: None,
             sections: Vec::new(),
             home: home.map(s),

@@ -6,7 +6,7 @@ the editor is one such app.
 
 ## What it does
 
-- **Regions.** Each window has a rail, a left side, a center, a right (the side panel) and a bottom (rule W9: nothing
+- **Regions.** Each window has a left side, a center, a right (the side panel) and a bottom (rule W9: nothing
   else exists).
 - **Center.** A tree of groups. A group holds tabs. A tab shows a `Ref` (a file, a buffer, a page, a session or an
   output). Splits, drag and drop, preview tabs, full size and a temporary layout are intents.
@@ -17,6 +17,13 @@ the editor is one such app.
 - **Presets and layouts.** `Decl::Preset` arranges the regions. `keep_layout` gives the layout of a window as data, and
   `put_layout` makes a window so. A tab that comes back has its id again.
 - **Origin rule.** Every intent says who asked (`Origin::User` or `Origin::Program`); a program may only mark.
+
+## The left side's views
+
+A `Decl::Place` is one view of the left side. An app can show them in any way; the editor's title of the left panel
+opens them as a list, and there is no icon bar. `title` is the row's words and `command` the command that shows the
+place. `navigate` shows a place and gives it the keys. The same place again, without a home page, gives the keys back
+to the center and the side stays; a side that lies over the center closes. Nothing in `navigate` hides the side.
 
 ## How an app uses it
 
@@ -35,7 +42,8 @@ The crate names no feature of an editor. The app declares what it has:
 
 ```rust
 let mut d = Draft::new();
-d.declare(Decl::Place { place: "alpha".into(), icon: "alpha".into(), view: None,
+d.declare(Decl::Place { place: "alpha".into(), icon: "alpha".into(), title: "Alpha",
+                        command: "alpha.focus", view: None,
                         sections: vec![], home: None, foot: false,
                         keeps: Keeps::State(KeptKind("alpha")) });
 d.declare(Decl::Panel(PanelDecl { name: "props".into(), icon: "props".into(),

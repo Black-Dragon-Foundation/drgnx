@@ -15,21 +15,19 @@ pub enum Rule {
     W4,
     W5,
     W6,
-    W7,
     W8,
     W9,
     W10,
 }
 
 impl Rule {
-    pub const ALL: [Rule; 10] = [
+    pub const ALL: [Rule; 9] = [
         Rule::W1,
         Rule::W2,
         Rule::W3,
         Rule::W4,
         Rule::W5,
         Rule::W6,
-        Rule::W7,
         Rule::W8,
         Rule::W9,
         Rule::W10,
@@ -46,14 +44,13 @@ fn broken(rule: Rule, detail: String) -> Result<(), RuleBroken> {
     Err(RuleBroken { rule, detail })
 }
 
-/// Every rule that a state alone shows (W1, W3, W4, W5, W7, W8, W9, and W10's "every tab has a place").
+/// Every rule that a state alone shows (W1, W3, W4, W5, W8, W9, and W10's "every tab has a place").
 pub fn check_rules(wb: &Draft) -> Result<(), RuleBroken> {
     for r in [
         Rule::W1,
         Rule::W3,
         Rule::W4,
         Rule::W5,
-        Rule::W7,
         Rule::W8,
         Rule::W9,
         Rule::W10,
@@ -201,27 +198,6 @@ fn check_state(rule: Rule, wb: &Draft) -> Result<(), RuleBroken> {
                         format!(
                             "window {}: focus {:?} is not visible and live",
                             w.id.0, w.focus
-                        ),
-                    );
-                }
-            }
-            Ok(())
-        }
-        Rule::W7 => {
-            for w in live(wb) {
-                let lit = wb
-                    .roles(w.id)
-                    .into_iter()
-                    .find(|r| r.role == "button" && r.key.starts_with("place:") && r.pressed);
-                let rail_shown = wb.roles(w.id).iter().any(|r| r.key == "region:rail");
-                if rail_shown && lit.as_ref().map(|r| r.name.as_str()) != w.left.place.as_deref() {
-                    return broken(
-                        rule,
-                        format!(
-                            "window {}: rail {:?} ≠ left {:?}",
-                            w.id.0,
-                            lit.map(|r| r.name),
-                            w.left.place
                         ),
                     );
                 }

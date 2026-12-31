@@ -228,7 +228,6 @@ impl Draft {
         };
         let width = win.size.width();
         let height = win.size.height();
-        let rail = crate::fold::rail_width(t, width, self.no_rail(wi));
         let left = if win.left.visible && win.fold.left == SideFold::Open {
             win.left.width
         } else {
@@ -239,7 +238,7 @@ impl Draft {
             (true, SideFold::Folded) => (0, true),
             _ => (0, false),
         };
-        let cw = crate::fold::center_width(t, width, rail, left, right, strip).max(1) as i32;
+        let cw = crate::fold::center_width(t, width, left, right, strip).max(1) as i32;
         let gap = t.gap as i32;
         let body = height.saturating_sub(title + status) as i32;
         let bottom = if win.bottom.visible {
@@ -249,18 +248,6 @@ impl Draft {
         };
         let mut v = Vec::new();
         let mut x = 0;
-        if rail > 0 {
-            v.push((
-                Region::Rail,
-                Rect {
-                    x,
-                    y: title as i32,
-                    w: rail as i32,
-                    h: body,
-                },
-            ));
-            x += rail as i32;
-        }
         x += gap;
         if left > 0 {
             v.push((

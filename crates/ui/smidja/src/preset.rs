@@ -39,7 +39,7 @@ pub struct Preset {
     pub left: SideSpec,
     pub right: SideSpec,
     pub bottom: SideSpec,
-    /// Zen hides the rail and the status bar too.
+    /// Zen hides the status bar too.
     pub hide_chrome: bool,
 }
 

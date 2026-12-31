@@ -33,6 +33,15 @@ end
 
 ui.present("StatusBar", function(ui, s)
   ui.row({ height = 24, center = true, gap = 0, pad = { x = 7 }, role = "status", label = "Status bar" }, function(ui)
+    -- the button that shows or hides the left panel: it is the last to go in a narrow window
+    ui.when(function() return not s.empty end, function(ui)
+      ui.switch(function() return s.panel and "shown" or "hidden" end, function(ui, state)
+        local label = state == "shown" and "Hide the left panel" or "Show the left panel"
+        seg(ui, { role = "button", label = label, press = "panel.toggle", tag = "panel-button" }, function(ui)
+          ui.icon("panel-left", { width = 14, height = 14, colour = "muted" })
+        end)
+      end)
+    end)
     -- the branch, or the commit that is checked out with none: only a long name is cut, and it goes after the file's words
     ui.when(function() return s.branch ~= "" or s.commit ~= "" end, function(ui)
       ui.switch(function() return s.branch .. "\n" .. s.commit .. "\n" .. s.ahead .. "\n" .. s.behind end, function(ui)

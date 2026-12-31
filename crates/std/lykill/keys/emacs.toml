@@ -721,6 +721,15 @@ command = "agent.again-project"
 keys = "down"
 when = "agentAgain"
 
+# The left panel: each view has a key, and C-c b shows or hides the panel.
+[[bind]]
+command = "explorer.focus"
+keys = "C-x d"
+
+[[bind]]
+command = "panel.toggle"
+keys = "C-c b"
+
 # The card that shows what an undo of an agent's work does.
 [[bind]]
 command = "undo.start"

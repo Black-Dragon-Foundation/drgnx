@@ -539,6 +539,10 @@ impl App {
         if !listed && let Some(did) = self.agents_key(b, os, ev) {
             return did;
         }
+        // Esc closes the drawer of the left panel, when nothing in it took the key
+        if ev.key == KeyCode::Named(Named::Escape) && self.close_left_drawer(os) {
+            return self.all_dirty();
+        }
         // 4. the text of a file has the focus: a command, else a typed character. In a file that takes no edit Tab walks
         // the focus, as there is nothing to indent
         let tab = plain && ev.key == KeyCode::Named(Named::Tab);
@@ -801,6 +805,11 @@ impl App {
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),
             "explorer.focus" => self.explorer_focus(os),
+            "panel.toggle" => self.toggle_panel(os),
+            "panel.views" => {
+                self.queue_menu(os, crate::menus::Ask::Views);
+                Ok(self.all_dirty())
+            }
             "explorer.filter" | "explorer.toggle-changed" | "explorer.collapse-all" => {
                 if self.explorer.is_none() {
                     return Err(villa::Error::invalid(
@@ -809,7 +818,11 @@ impl App {
                 }
                 Ok(self.explorer_press(os, id, None))
             }
-            _ => Err(villa::Error::unavailable("The editor cannot do this yet.")),
+            // a view of the left panel that declares this command as its own
+            i => match crate::workbench::place_of_command(i) {
+                Some(place) => self.show_place(os, &place, true),
+                None => Err(villa::Error::unavailable("The editor cannot do this yet.")),
+            },
         }
     }
 }

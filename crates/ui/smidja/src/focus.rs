@@ -58,7 +58,6 @@ impl Draft {
         self.gate(origin, Intent::Focus)?;
         let win = &self.windows[wi];
         match target {
-            FocusTarget::Region(Region::Rail) => return refuse("the rail is never focus"),
             FocusTarget::Region(Region::Center) => {
                 let ag = win.center.active_group;
                 self.set_base_focus(wi, Focus::Center(ag));

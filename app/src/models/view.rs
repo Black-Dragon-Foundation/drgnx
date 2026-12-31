@@ -50,8 +50,6 @@ tafl::model! {
         pub back_row: u64,
         /// The same for "Open folder…".
         pub back_folder: bool,
-        /// The rail of places (shown when the app declares two or more).
-        pub rail: bool,
         pub left: bool,
         pub left_width: u64,
         pub left_focus: bool,
@@ -90,7 +88,6 @@ pub enum SlotSpec {
 /// The window's regions and centre, as a plain value (what [`Views::sync`] writes).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewSpec {
-    pub rail: bool,
     pub left: bool,
     pub left_width: u64,
     pub left_focus: bool,
@@ -114,6 +111,8 @@ pub struct ViewSpec {
     pub right_view: String,
     /// The folded right side lies open over the centre.
     pub right_over: bool,
+    /// The left panel lies over the centre (a narrow window).
+    pub left_over: bool,
     pub bottom: bool,
     pub bottom_height: u64,
     pub tree: SlotSpec,
@@ -155,7 +154,6 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         None => spec_node(&win.center.tree, &focus),
     };
     Some(ViewSpec {
-        rail: draft.rail_shown(w),
         left: win.left.visible && win.fold.left == SideFold::Open,
         left_width: u64::from(win.left.width),
         left_focus: win.focus_visible && focus == Focus::Left,
@@ -181,6 +179,7 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         right_focus: win.focus_visible && focus == Focus::Right,
         right_view: String::new(),
         right_over: win.fold.overlay == Some(smidja::Region::Right),
+        left_over: win.fold.overlay == Some(smidja::Region::Left),
         bottom: win.bottom.visible,
         bottom_height: u64::from(win.bottom.height),
         tree,
@@ -232,6 +231,12 @@ impl Views {
     /// The count of [`Views::bump_left`]s, for the specs [`Views::sync`] is given.
     pub fn left_gen(&self) -> u64 {
         self.left_gen
+    }
+
+    /// The document that window W's left panel shows now (none: no panel).
+    pub fn left_view(&self, w: u64) -> Option<String> {
+        let spec = &self.by_window.get(&w)?.spec;
+        ((spec.left || spec.left_over) && !spec.welcome).then(|| spec.left_view.clone())
     }
 
     /// The width (logical px) of what stands at the right of window W's editor: the right dock and its gap.
@@ -306,7 +311,7 @@ impl Views {
             back_folder: back.1,
             left_header: objs.left,
             right_header: objs.right,
-            rail: spec.rail,
+
             left: spec.left,
             left_width: spec.left_width,
             left_focus: spec.left_focus,

@@ -34,10 +34,14 @@ pub enum Decl {
         view: Option<String>,
         keeps: Keeps,
     },
-    /// A left place; `foot` places sit at the rail's foot, after the others.
+    /// A left place: a view of the left panel; `foot` places come after the others.
     Place {
         place: String,
         icon: String,
+        /// The words of the place in the list of the views.
+        title: &'static str,
+        /// The command that shows the place and gives it the keys.
+        command: &'static str,
         view: Option<String>,
         sections: Vec<String>,
         home: Option<String>,
@@ -84,6 +88,8 @@ pub struct PageKind {
 pub struct Place {
     pub place: String,
     pub icon: String,
+    pub title: &'static str,
+    pub command: &'static str,
     pub view: Option<String>,
     pub sections: Vec<String>,
     pub home: Option<String>,
@@ -152,8 +158,8 @@ impl KindTable {
         self.places.iter().find(|p| p.place == place)
     }
 
-    /// The places in rail order: declaration order, the foot places last.
-    pub fn rail(&self) -> Vec<&Place> {
+    /// The places in the order of the list of views: declaration order, the foot places last.
+    pub fn in_order(&self) -> Vec<&Place> {
         let mut v: Vec<&Place> = self.places.iter().filter(|p| !p.foot).collect();
         v.extend(self.places.iter().filter(|p| p.foot));
         v
@@ -161,7 +167,7 @@ impl KindTable {
 
     /// The place a window's left starts on: the first place without a home page (layout A: Files).
     pub fn default_place(&self) -> Option<String> {
-        self.rail()
+        self.in_order()
             .into_iter()
             .find(|p| p.home.is_none())
             .map(|p| p.place.clone())
@@ -175,7 +181,6 @@ impl KindTable {
 /// Terminal sizes in columns and lines (§6.6): the builder's numbers where the spec names none.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TtyDefaults {
-    pub rail: u32,
     pub left: u32,
     pub left_min: u32,
     pub left_max: u32,
@@ -194,7 +199,6 @@ pub struct TtyDefaults {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Defaults {
     pub title_row: u32,
-    pub rail: u32,
     pub left: u32,
     pub left_min: u32,
     pub left_max: u32,
@@ -223,7 +227,6 @@ impl Default for Defaults {
     fn default() -> Self {
         Defaults {
             title_row: 38,
-            rail: 44,
             left: 272,
             left_min: 200,
             left_max: 480,
@@ -246,7 +249,6 @@ impl Default for Defaults {
             undo_cap: 50,
             closed_cap: 20,
             tty: TtyDefaults {
-                rail: 4,
                 left: 24,
                 left_min: 16,
                 left_max: 48,
@@ -302,6 +304,8 @@ impl Draft {
             Decl::Place {
                 place,
                 icon,
+                title,
+                command,
                 view,
                 sections,
                 home,
@@ -311,6 +315,8 @@ impl Draft {
                 let p = Place {
                     place,
                     icon,
+                    title,
+                    command,
                     view,
                     sections,
                     home,

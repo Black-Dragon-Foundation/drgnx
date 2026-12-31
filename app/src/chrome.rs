@@ -94,6 +94,8 @@ pub(crate) enum LayerKind {
     Small,
     /// The drawer of the folded right side.
     Drawer,
+    /// The drawer of the folded left side: the view of the left panel over the text.
+    LeftDrawer,
     /// The list of projects.
     Projects,
 }
@@ -120,6 +122,8 @@ pub struct ChromeDocs {
     /// The parts whose last override load failed (their notice is said once, and taken away when one loads).
     failed: BTreeSet<String>,
     open: BTreeMap<u64, Open>,
+    /// The document in the left drawer of each window that has one.
+    left_drawer_doc: BTreeMap<u64, String>,
     notices: Arc<Notices>,
 }
 
@@ -241,6 +245,7 @@ impl ChromeDocs {
             overridden: BTreeSet::new(),
             failed: BTreeSet::new(),
             open: BTreeMap::new(),
+            left_drawer_doc: BTreeMap::new(),
             notices,
         };
         // the watch comes before the read, so that no change falls between them
@@ -805,6 +810,35 @@ impl ChromeDocs {
         self.layer_root(w, LayerKind::Drawer)
     }
 
+    /// Document DOC opens in the left drawer over window W, WIDE px (SIZE: the window's, logical px). The same document
+    /// stays; another takes its place.
+    pub(crate) fn open_left_drawer(
+        &mut self,
+        e: &mut Engine,
+        w: u64,
+        doc: &str,
+        (size, wide): ((f32, f32), f32),
+    ) -> villa::Result<()> {
+        if self.left_drawer_doc.get(&w).is_some_and(|d| d != doc) {
+            self.close_left_drawer(e, w);
+        }
+        let rect = left_drawer_rect(size, wide);
+        self.open_layer(e, w, (LayerKind::LeftDrawer, doc), rect, true)?;
+        self.left_drawer_doc.insert(w, doc.to_owned());
+        Ok(())
+    }
+
+    /// The left drawer over window W closes, and the keys go back to where they were.
+    pub(crate) fn close_left_drawer(&mut self, e: &mut Engine, w: u64) {
+        self.left_drawer_doc.remove(&w);
+        self.close_layer(e, w, LayerKind::LeftDrawer);
+    }
+
+    /// The left drawer's document of window W, while it is open.
+    pub fn left_drawer_root(&self, w: u64) -> Option<InstanceId> {
+        self.layer_root(w, LayerKind::LeftDrawer)
+    }
+
     /// The list of projects opens over window W (SIZE: the window's, logical px). A list that is open stays.
     pub(crate) fn open_projects(
         &mut self,
@@ -842,6 +876,7 @@ impl ChromeDocs {
                 LayerKind::Palette => palette_rect(size),
                 LayerKind::Small => inside(l.rect, size),
                 LayerKind::Drawer => drawer_rect(size),
+                LayerKind::LeftDrawer => left_drawer_rect(size, l.rect.w.0),
                 LayerKind::Projects => projects_rect(size),
             };
             places.push((l.root, rect));
@@ -936,6 +971,19 @@ fn drawer_rect(size: (f32, f32)) -> LpRect {
     let w = WIDE.min((size.0 - 2.0 * EDGE).max(0.0));
     LpRect::new(
         Lp(size.0 - EDGE - w),
+        Lp(38.0),
+        Lp(w),
+        Lp((size.1 - 38.0 - 24.0).max(0.0)),
+    )
+}
+
+/// The left drawer's area: at the left edge, WIDE px but at most the window less 44, between the title row and the
+/// status bar.
+fn left_drawer_rect(size: (f32, f32), wide: f32) -> LpRect {
+    const EDGE: f32 = 6.0;
+    let w = wide.min((size.0 - 44.0).max(0.0));
+    LpRect::new(
+        Lp(EDGE),
         Lp(38.0),
         Lp(w),
         Lp((size.1 - 38.0 - 24.0).max(0.0)),
