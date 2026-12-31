@@ -358,7 +358,7 @@ fn listed(
         })
         .collect();
     folders.insert(release.to_path_buf());
-    folders.insert(data.join("extensions").join(".list"));
+    folders.insert(data.join("extensions").join(crate::store::TAKEN));
     folders
         .iter()
         .filter_map(|at| store::open_list(b, at, keys, crate::list::Seen::default()).ok())

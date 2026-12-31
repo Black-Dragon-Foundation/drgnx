@@ -446,7 +446,7 @@ impl ParserSet {
             && !languages.runs_here(pack);
         if foreign {
             return Some(
-                "its parser is not from our list and is not run, so its files show no colour"
+                "Its parser is not from our list and is not run: no colours or definitions."
                     .to_owned(),
             );
         }

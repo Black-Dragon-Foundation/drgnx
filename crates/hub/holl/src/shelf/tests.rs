@@ -2,6 +2,55 @@ use super::*;
 use runstav::methods::shelf::ShelfRow;
 use skald::signature::testkey;
 
+/// A language that only a newer list has, the one that Refresh keeps: installed, kept after a restart and after
+/// another install or remove, and read as one of ours.
+#[test]
+fn a_language_of_a_newer_list_is_ours_after_a_restart() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let at = root.path();
+        nine(b, &at.join("release"));
+        let text = at.join("folder").join("made-up");
+        eitri::fs::create_dir_all(b, &text).unwrap();
+        let write = |name: &str, what: &str| eitri::fs::write(b, text.join(name), what).unwrap();
+        write(
+            "extension.toml",
+            "schema = 1\nid = \"made-up\"\nname = \"Made up\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+             [parts]\nlanguage = \"pack.toml\"\n",
+        );
+        write(
+            "pack.toml",
+            "schema = 1\nsummary = \"made up\"\n[files]\nextensions = [\"mu\"]\n",
+        );
+        let hash = skald::job::tree_hash(b, &text).unwrap();
+        let list = format!(
+            "schema = 1\nnumber = 2\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
+             address = \"https://example.org/made-up\"\ncommit = \"{PARSER}\"\nhash = \"{hash}\"\nsize = 1\n\
+             endings = [\"mu\"]\n"
+        );
+        // what Refresh keeps in the data folder
+        let taken = at.join("data").join("extensions").join(store::TAKEN);
+        eitri::fs::create_dir_all(b, &taken).unwrap();
+        eitri::fs::write(b, taken.join(store::LIST), &list).unwrap();
+        let signature = testkey::sign(list.as_bytes());
+        eitri::fs::write(b, taken.join(store::SIGNATURE), signature).unwrap();
+        install(b, &reopened(b, at), at);
+        let shelf = reopened(b, at);
+        shelf.remove(b, "made-up").unwrap();
+        install(b, &shelf, at);
+        let read = skald::builtin::read_set_signed(
+            b,
+            &at.join("data"),
+            &at.join("config"),
+            Some(&at.join("release")),
+            &[testkey::key()],
+        );
+        assert!(read.get("made-up").is_some());
+        assert!(read.runs_here("made-up"));
+    })
+    .unwrap();
+}
+
 /// A signed list in AT with nine made-up languages, each with its own ending; no repository of them is there.
 fn nine(b: &saman::Blocking, at: &Path) {
     let mut list = "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n".to_owned();
