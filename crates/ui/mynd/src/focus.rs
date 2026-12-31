@@ -308,7 +308,24 @@ impl Documents {
         let back = self.inp.focus.remove(&window);
         self.inp.hover.remove(&window);
         let over = self.inp.overlay.entry(window).or_default();
-        over.push(Overlay { instance: i, back });
+        over.push(Overlay {
+            instance: i,
+            back,
+            list: false,
+        });
+    }
+
+    /// [`Documents::open_overlay`] of a list beside the typing (completions, places): the focus stays, so what the user
+    /// types still goes to the text.
+    pub fn open_list_overlay(&mut self, window: u64, i: InstanceId) {
+        let back = self.inp.focus.get(&window).copied();
+        self.inp.hover.remove(&window);
+        let over = self.inp.overlay.entry(window).or_default();
+        over.push(Overlay {
+            instance: i,
+            back,
+            list: true,
+        });
     }
 
     /// The topmost overlay over window WINDOW.
@@ -318,7 +335,13 @@ impl Documents {
 
     /// Whether an overlay is open over window WINDOW.
     pub(crate) fn has_overlay(&self, window: u64) -> bool {
-        self.top_overlay(window).is_some()
+        self.key_overlay(window).is_some()
+    }
+
+    /// The topmost overlay over window WINDOW when it has taken the keys (a list beside the typing has not).
+    pub(crate) fn key_overlay(&self, window: u64) -> Option<InstanceId> {
+        let top = self.inp.overlay.get(&window)?.last()?;
+        (!top.list).then_some(top.instance)
     }
 
     /// Instance I closes: when it was an overlay, the focus it took comes back. The one over it, when there is one, keeps
@@ -340,6 +363,11 @@ impl Documents {
         let Some((window, o)) = found else {
             return;
         };
+        // a list took no focus: one that lies outside it stays where it is now
+        let outside = |b: BlockId| self.tree.get(b).is_some_and(|n| n.key.instance != i);
+        if o.list && self.focused(window).is_some_and(outside) {
+            return;
+        }
         match o
             .back
             .filter(|f| !f.given || self.tree.get(f.block).is_some())

@@ -397,7 +397,7 @@ impl App {
         self.menus.write(&mut self.engine, rows);
         self.menus.light_at(&mut self.engine, mark, chosen);
         self.docs.close_menu(&mut self.engine, os);
-        if let Err(e) = self.docs.open_menu(&mut self.engine, os, rect) {
+        if let Err(e) = self.docs.open_list(&mut self.engine, os, rect) {
             tracing::warn!("the list could not be opened: {e}");
             return false;
         }
