@@ -921,6 +921,7 @@ impl App {
                 commit: on.commit.unwrap_or_default(),
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
+                cards: self.cards_waiting(),
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date

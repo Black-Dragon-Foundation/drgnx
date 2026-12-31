@@ -102,6 +102,14 @@ ui.present("StatusBar", function(ui, s)
         ui.text(function() return s.jobs .. " jobs" end, { style = "small" })
       end)
     end)
+    -- the hub's cards that wait for an answer: the count stays when the bar is narrow, and a click opens them
+    ui.when(function() return s.cards > 0 end, function(ui)
+      seg(ui, { drop = 16, role = "button", press = "cards.open", tag = "cards" }, function(ui)
+        ui.icon("shield", { width = 14, height = 14, colour = "warn" })
+        ui.text(function() return s.cards .. (s.cards == 1 and " card waits" or " cards wait") end,
+                { style = "small", colour = "fg" })
+      end)
+    end)
     ui.spacer()
     -- a crash would lose what is typed: it stays when the bar is narrow
     ui.when(function() return s.not_kept ~= "" end, function(ui)

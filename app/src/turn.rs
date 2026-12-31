@@ -106,6 +106,7 @@ impl App {
             | self.sync_rules()
             | self.sync_pasts(b)
             | self.sync_reviews()
+            | self.sync_cards()
         {
             let drawn = self.all_dirty();
             if out == Changed::Nothing {

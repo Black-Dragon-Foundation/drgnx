@@ -8,4 +8,7 @@ waits, its task or job, and every value of its data; an exact command stands as 
 are buttons, the smallest right first. The hub writes the answer; a card that somebody else answered first is not
 answered again.
 
-The editor does not yet show a number of open cards anywhere else.
+While a card is open, the status bar says how many wait; a click opens them.
+
+A command with private text is not kept in the hub's store: its card shows it from the hub's memory. After the hub
+starts again it is gone, and the card can only be denied: start the job again.

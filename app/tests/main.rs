@@ -11,6 +11,7 @@ mod agents;
 mod agents_new;
 mod agents_talk;
 mod card;
+mod cards;
 mod chrome;
 mod chrome_overrides;
 mod clipboard;

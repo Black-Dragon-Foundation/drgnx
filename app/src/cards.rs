@@ -158,6 +158,41 @@ fn choices(kind: &str, data: &Value) -> Vec<(String, String)> {
     ids.iter().map(answer).collect()
 }
 
+/// ANSWER with what the hub keeps out of its store: a card whose data says `hidden` has its command from HIDDEN
+/// (`cards/hidden`), or is `lost`: the hub holds it in memory only, and a restart takes it.
+fn with_hidden(mut answer: Value, hidden: &Value) -> Value {
+    for row in answer["rows"].as_array_mut().into_iter().flatten() {
+        let mut data: Value = row[5]
+            .as_str()
+            .and_then(|s| serde_json::from_str(s).ok())
+            .unwrap_or_else(|| row[5].clone());
+        if data.get("hidden").is_none() {
+            continue;
+        }
+        let held = hidden["cards"].as_array().into_iter().flatten();
+        let command = held
+            .filter(|c| c["card"] == row[0])
+            .find_map(|c| c["command"].as_str());
+        match command {
+            Some(command) => data["command"] = json!(command),
+            None => data["lost"] = json!(true),
+        }
+        row[5] = data;
+    }
+    answer
+}
+
+/// Whether a card of ANSWER has a command that its row does not keep.
+fn hides(answer: &Value) -> bool {
+    let mut rows = answer["rows"].as_array().into_iter().flatten();
+    rows.any(|r| {
+        let data = r[5]
+            .as_str()
+            .and_then(|s| serde_json::from_str::<Value>(s).ok());
+        data.as_ref().unwrap_or(&r[5]).get("hidden").is_some()
+    })
+}
+
 /// The words of a card's DATA: what a person reads, and the exact calls as they are. Every value shows, but the ones
 /// that the buttons are made of: the user answers what stands there.
 fn words_of(data: &Value) -> (Vec<String>, Vec<String>) {
@@ -171,7 +206,8 @@ fn words_of(data: &Value) -> (Vec<String>, Vec<String>) {
             short.push_str(" (cut)");
         }
         match name.as_str() {
-            "choices" | "known" | "state" => {}
+            "choices" | "known" | "state" | "hidden" => {}
+            "lost" => said.push("The command is no longer known. Start the job again.".to_owned()),
             "command" | "call" | "change" | "facts" => code.push(short),
             "reason" => said.push(format!("Why: {short}")),
             "once_window" => said.push(format!("An allow lasts {short} seconds.")),
@@ -217,6 +253,11 @@ fn cards_of(answer: &Value, now: u64) -> Vec<OpenCard> {
             format!("Waits since {words}")
         });
         let (said, code) = words_of(&data);
+        let mut choices = choices(&kind, &data);
+        // nobody allows what nobody can read
+        if data.get("lost").is_some() {
+            choices.retain(|c| c.0 != "allow");
+        }
         Some(OpenCard {
             id: r[0].as_u64()?,
             title: text(2),
@@ -224,7 +265,7 @@ fn cards_of(answer: &Value, now: u64) -> Vec<OpenCard> {
             meta: meta.join(" \u{b7} "),
             said,
             code,
-            choices: choices(&kind, &data),
+            choices,
         })
     })
     .collect()
@@ -354,9 +395,6 @@ impl App {
         });
         self.cards.spare_rows.extend(p.own.into_iter().map(|o| o.1));
         self.cards.spare.push(p.list);
-        if self.cards.open.is_empty() {
-            self.cards.watch = None;
-        }
     }
 
     pub(crate) fn cards_tabs(&self) -> Vec<u64> {
@@ -406,10 +444,40 @@ impl App {
         let link = link.clone();
         let pool = link.pool().clone();
         pool.spawn("app:cards-read", async move {
-            let answer = call.await.map_err(|e| e.to_string());
+            let mut answer = call.await.map_err(|e| e.to_string());
+            if let Ok(read) = &mut answer
+                && hides(read)
+            {
+                let held = link
+                    .hub()
+                    .call::<_, Value>("cards/hidden", &json!({}), DEADLINE)
+                    .await;
+                // a hub that does not say them: they read as lost, and no allow shows
+                *read = with_hidden(read.take(), &held.unwrap_or_default());
+            }
             link.tell(Msg::Cards(Box::new(Told(Got::Read(answer)))));
         })
         .detach("a read of the cards ends with the hub's answer");
+    }
+
+    /// The cards are read from the time the project's agents are known: the status bar counts the ones that wait, with
+    /// or without their page.
+    pub(crate) fn sync_cards(&mut self) -> bool {
+        let connected = self.link.as_ref().is_some_and(|l| l.connection().is_some());
+        if self.cards.watch.is_none()
+            && connected
+            && self.agents_project().is_some()
+            && let Some(link) = &self.link
+        {
+            self.cards.watch = Some(follow(link));
+            self.read_cards();
+        }
+        false
+    }
+
+    /// How many cards wait, as they were read last.
+    pub(crate) fn cards_waiting(&self) -> u64 {
+        self.cards.read.len() as u64
     }
 
     /// Each open page shows the cards that were read last.
@@ -591,6 +659,25 @@ mod tests {
 
     fn ids(card: &OpenCard) -> Vec<&str> {
         card.choices.iter().map(|c| c.0.as_str()).collect()
+    }
+
+    // Proves: a command that the store does not keep shows from the hub's memory, and one that the hub lost cannot be
+    // allowed.
+    #[test]
+    fn a_hidden_command_shows_while_the_hub_has_it_and_its_card_is_deny_only_after() {
+        let data = "{\"hidden\":true,\"choices\":[\"allow\",\"deny\"]}";
+        let answer = json!({ "rows": [[1, "job", "A job", null, null, data, null, null]] });
+        assert!(hides(&answer));
+        let held = json!({ "cards": [{ "card": 1, "command": "cat .env" }] });
+        let cards = cards_of(&with_hidden(answer.clone(), &held), 0);
+        assert_eq!(cards[0].code, ["cat .env"]);
+        assert_eq!(ids(&cards[0]), ["allow", "deny"]);
+        let cards = cards_of(&with_hidden(answer, &Value::Null), 0);
+        assert_eq!(ids(&cards[0]), ["deny"]);
+        assert_eq!(
+            cards[0].said,
+            ["The command is no longer known. Start the job again."]
+        );
     }
 
     #[test]
