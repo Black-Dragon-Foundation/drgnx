@@ -167,7 +167,14 @@ struct Inner {
     /// Each worker's process (pid and start time) with what is kept of the agents: an index of the records and of the
     /// marks beside them, filled as soon as a worker's process is there, for the walk of [`crate::origin`].
     started: Mutex<HashMap<(i32, u64), Started>>,
+    /// [test] Runs once inside [`Terms::keep`], between its read of the table and its write: a test sends the second
+    /// writer there.
+    #[cfg(test)]
+    between: Mutex<Option<Between>>,
 }
+
+#[cfg(test)]
+type Between = Box<dyn FnOnce(&saman::Blocking) + Send>;
 
 /// The hub's terminals.
 #[derive(Clone, Default)]
@@ -703,6 +710,10 @@ impl Terms {
         let Some(dir) = self.dir() else { return };
         let _turn = self.inner.keeping.get_or_init(saman::Serial::new).enter(b);
         let rec = lock(&self.inner.state).terms.get(id).map(|t| t.rec.clone());
+        #[cfg(test)]
+        if let Some(f) = saman::lock(&self.inner.between).take() {
+            f(b);
+        }
         if let Some(rec) = rec {
             annall::done(rec.write(b, dir), "a terminal's record");
         }
