@@ -114,7 +114,7 @@ impl App {
         let Some(Pick::Agent(id)) = pick else {
             return false;
         };
-        let row = self.team.feed.as_ref().and_then(|f| f.row(&id));
+        let row = self.feed_at(os).and_then(|f| f.row(&id));
         if !row.is_some_and(|r| r.outside) {
             return false;
         }
@@ -131,7 +131,7 @@ impl App {
     pub(super) fn new_here(&mut self, os: u64) -> villa::Result<()> {
         let pick = self.team.views.get(&os).and_then(|v| v.pick().cloned());
         let folder = match pick {
-            Some(Pick::Agent(id)) => self.team.feed.as_ref().and_then(|f| f.row(&id)),
+            Some(Pick::Agent(id)) => self.feed_at(os).and_then(|f| f.row(&id)),
             _ => None,
         };
         let folder = folder.map(|r| r.folder.clone());

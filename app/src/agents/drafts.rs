@@ -697,12 +697,13 @@ impl App {
     /// without a word, and their journals keep nothing.
     pub(super) fn end_drafts(&mut self) {
         let away = self.agents_away();
-        let Some(feed) = self.team.feed.as_ref().filter(|f| f.read() && !away) else {
+        if away || !self.team.read() {
             return;
-        };
+        }
         // the message for a new agent is of no conversation
-        let gone =
-            |session: &str| !session.starts_with(NEW) && !feed.row(session).is_some_and(takes_text);
+        let gone = |session: &str| {
+            !session.starts_with(NEW) && !self.team.row(session).is_some_and(takes_text)
+        };
         let drafts = self.team.drafts.all.iter();
         let gone: Vec<(String, DocId)> = drafts
             // one on its way is not lost yet
@@ -710,7 +711,7 @@ impl App {
             .filter_map(|(session, d)| Some((session.clone(), d.doc?)))
             .collect();
         for (session, doc) in gone {
-            let name = self.team.feed.as_ref().and_then(|f| f.row(&session));
+            let name = self.team.row(&session);
             let name = name.map_or_else(|| "the agent".to_owned(), |r| r.name.clone());
             let text = self.draft_text(doc);
             self.team.drafts.all.remove(&session);

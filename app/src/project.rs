@@ -109,6 +109,11 @@ impl OpenProjects {
         self.held.get(self.shown.as_deref()?)
     }
 
+    /// The folders of the held projects.
+    pub(crate) fn roots(&self) -> impl Iterator<Item = &Path> {
+        self.held.keys().map(PathBuf::as_path)
+    }
+
     /// The held project that PATH is in: of nested ones the nearest.
     pub(crate) fn holding(&self, path: &Path) -> Option<&Project> {
         path.ancestors().find_map(|root| self.held.get(root))

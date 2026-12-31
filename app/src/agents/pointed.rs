@@ -23,7 +23,7 @@ impl App {
         id: &str,
         agent: &str,
     ) -> villa::Result<Changed> {
-        let feed = self.team.feed.as_ref();
+        let feed = self.feed_at(os);
         if feed.and_then(|f| f.row(agent)).is_none() {
             return Err(villa::Error::not_found(
                 "This agent is not in the list any more.",
@@ -49,7 +49,7 @@ impl App {
 
     /// [`App::agent_acts`]; READS: its conversation is open where the menu is.
     fn acts_of(&self, agent: &str, reads: bool) -> Acts {
-        let row = self.team.feed.as_ref().and_then(|f| f.row(agent));
+        let row = self.team.row(agent);
         let row = row.filter(|_| !self.agents_away());
         let acts = row.map(|row| rows::menu(row, &rows::row_state(row), reads));
         acts.into_iter().flatten().map(rows::Act::command).collect()

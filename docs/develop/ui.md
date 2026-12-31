@@ -753,8 +753,12 @@ a restart, the number of the OS window is not. A part that registers a document 
 `PER_WINDOW`, and a closed window drops those documents. Names of lists and fields inside a document do not change:
 they are already looked up with the window.
 
-`OpenProjects::shown` is for the parts that still hold one state for one project (the index, the Explorer, the agents,
-Work, the Clipboard view, quick open). Each stops to call it when its state is per project. New code does not call it.
+The agents keep one feed of rows for each open project: a panel and the form of a new agent read the one of their
+window, and an agent is found by its session in all of them. Work keeps the tasks of each project the same way; each
+window has the `work` view of its own, and a Work tab shows the project of its window.
+
+`OpenProjects::shown` is for the parts that still hold one state for one project (the index, the Explorer, the
+Clipboard view, quick open). Each stops to call it when its state is per project. New code does not call it.
 
 ## The document host
 
