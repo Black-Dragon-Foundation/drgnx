@@ -1723,7 +1723,7 @@ impl App {
             self.command_failed_in(os, "agent.mention", &why);
             return;
         }
-        let root = self.project.as_ref().map(|p| p.root().to_path_buf());
+        let root = self.project_at(os).map(|p| p.root().to_path_buf());
         let shown = root.and_then(|r| path.strip_prefix(r).ok()).unwrap_or(path);
         let words = format!("@{} ", shown.display());
         let field = self.team.chats.get(place).and_then(|c| c.core.field.get());

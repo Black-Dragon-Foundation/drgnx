@@ -1,6 +1,8 @@
 //! The values of the chosen frame at the ends of the lines that name them (docs/guide/debugging.md, "Values in the
 //! text"). Grey text of the view: no part of the file. It is made again from what the view holds, each turn.
 
+use std::ops::Range;
+
 use mot::Token;
 use mynd::view::Ghost;
 use runstav::path_text;
@@ -26,6 +28,19 @@ fn names(line: &str, name: &str) -> bool {
                 .next()
                 .is_some_and(part_of_name)
     })
+}
+
+/// LINE, whose first char is at START, with a blank for each char in QUIET.
+fn code_of(line: &str, start: usize, quiet: &[Range<usize>]) -> String {
+    let chars = line.chars().enumerate();
+    chars
+        .map(
+            |(i, c)| match quiet.iter().any(|q| q.contains(&(start + i))) {
+                true => ' ',
+                false => c,
+            },
+        )
+        .collect()
 }
 
 /// The last part of a frame's name (`orbit::solve` and `Orbit.solve` are `solve`).
@@ -117,12 +132,21 @@ impl App {
                         let last = (*line as usize).checked_sub(d.begins().line + 1)?;
                         let first = last.saturating_sub(ABOVE - 1);
                         let buffer = d.buffer();
-                        let lines: Vec<String> = (first..=last)
-                            .map_while(|l| Some(buffer.slice(buffer.line_chars(l)?)))
+                        let lines: Vec<(Range<usize>, String)> = (first..=last)
+                            .map_while(|l| {
+                                let at = buffer.line_chars(l)?;
+                                Some((at.clone(), buffer.slice(at)))
+                            })
                             .collect();
-                        Some((first, placed(&lines, function, vars)))
+                        Some((first, lines))
                     });
-                    let (first, rows) = read.ok()??;
+                    let (first, lines) = read.ok()??;
+                    // a word of a comment or of a string is no use of the variable
+                    let lines: Vec<String> = lines
+                        .into_iter()
+                        .map(|(at, line)| code_of(&line, at.start, &docs.quiet_parts(doc, at)))
+                        .collect();
+                    let rows = placed(&lines, function, vars);
                     let ghost = |(at, text)| Ghost {
                         line: first + at,
                         text,
@@ -169,6 +193,10 @@ mod tests {
                 (3, "body = Body { ..}".to_owned()),
             ]
         );
+        // the word in a comment or a string is blanked before the look
+        let line = "a(\"step\") // body";
+        let code = code_of(line, 10, &[12..18, 20..27]);
+        assert!(!names(&code, "step") && !names(&code, "body"), "{code}");
         let long = "x".repeat(200);
         let rows = placed(&["v".to_owned()], "", &[("v", &long)]);
         assert_eq!(rows[0].1.chars().count(), SHOWN + 1);

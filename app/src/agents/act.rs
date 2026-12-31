@@ -368,7 +368,7 @@ impl App {
 
     /// The panel of window OS shows, and its list has the keys. In a narrow window it is the drawer.
     pub(super) fn show_agents(&mut self, os: u64) -> villa::Result<()> {
-        if self.project.is_none() {
+        if self.project_at(os).is_none() {
             return Err(invalid("No project is open: there are no agents."));
         }
         self.intent(os, |d, w| {

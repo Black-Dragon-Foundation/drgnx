@@ -726,6 +726,24 @@ the pictures that miss a vblank at 120 Hz, and the counts of the last picture (`
 `perf::more_threads_paint_a_picture_sooner_at_4k` says the raster's time with 1, 2, 4 and 8 threads, for a scroll of one line
 and for a jump of the scroll bar.
 
+## The project of a part
+
+The editor holds the open projects by their root (`OpenProjects`, `app/src/project.rs`). `OpenProjects::show` is the
+one writer of the root that a window shows. Today every window shows the same one (task:bl-89p7a gives each window its
+own). A part takes its root in one of two ways, and never from a root of the whole app:
+
+- **From the window**, when the part acts for a window: a command, a menu, a chooser, a panel. It calls
+  `App::project_at(os)`; a window whose folder is still looked for has none.
+- **From the thing**, when the part acts for a file, a tab or a session: `OpenProjects::holding(path)` gives the held
+  project that the path is in. The window that shows the thing may show another project.
+
+Example: `history.open-project` in window OS asks `self.project_at(os)` for the project whose history it shows. A copy
+from a file takes the project of the piece from the file (`App::project_of`, which asks `holding`), not from the window
+that the user looks at.
+
+`OpenProjects::shown` is for the parts that still hold one state for one project (the index, the Explorer, the agents,
+Work, the Clipboard view, quick open). Each stops to call it when its state is per project. New code does not call it.
+
 ## The document host
 
 A dock or a pane shows a view with `ui.embed(name)` (Rust: `Ui::embed`). It builds the blocks of the document `name` at

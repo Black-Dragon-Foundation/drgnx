@@ -122,7 +122,7 @@ impl App {
             .hub()
             .call::<_, PackList>("packs/list", &json!({}), DEADLINE);
         let mut params = json!({ "key": REFUSED });
-        if let Some(project) = &self.project {
+        if let Some(project) = self.open_projects.shown() {
             params["project"] = json!(project.root().to_string_lossy());
         }
         let refused = link.hub().call::<_, Got>("settings/get", &params, DEADLINE);
@@ -193,8 +193,7 @@ impl App {
     }
 
     fn in_project(&self, path: &Path) -> bool {
-        let root = self.project.as_ref().map(|p| p.root());
-        root.is_some_and(|root| path.starts_with(root))
+        self.open_projects.holding(path).is_some()
     }
 
     /// The command ID (`pack.install`, `pack.later`, `pack.refuse`) for the file of tab TAB, or of the text of window OS
@@ -260,7 +259,7 @@ impl App {
     }
 
     fn refuse_pack(&mut self, path: &Path, name: String) -> villa::Result<()> {
-        let Some(project) = self.project.as_ref().filter(|_| self.in_project(path)) else {
+        let Some(project) = self.open_projects.holding(path) else {
             self.offers.here.insert(name);
             self.sync_chrome();
             return Ok(());
@@ -271,7 +270,7 @@ impl App {
 
     /// Do not ask about NAMES in the open project.
     pub(crate) fn refuse_languages(&mut self, names: BTreeSet<String>) -> villa::Result<()> {
-        let project = self.project.as_ref();
+        let project = self.open_projects.shown();
         let project = project.ok_or_else(|| villa::Error::refused("No project is open."))?;
         let project = project.root().to_string_lossy().into_owned();
         self.save_refused(project, names)
