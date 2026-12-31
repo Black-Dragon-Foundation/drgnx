@@ -23,9 +23,6 @@ use crate::models::Keep;
 /// From more agents than this the list has groups.
 const GROUP_AFTER: &str = "agents.panel.group-after";
 
-/// The lines of an ended program that show at most.
-const LAST_LINES: usize = 4;
-
 /// What is selected in the list.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Pick {
@@ -1004,9 +1001,9 @@ impl App {
         };
         let (row, state) = (&line.row, &line.state);
         if let RowLife::ProgramEnded { code, last } = &row.life {
-            let from = last.len().saturating_sub(LAST_LINES);
+            // the hub cuts them to `agents.panel.last-lines`
             let words = format!("The program ended with code {code}");
-            page.ended = Keep(Some((words, last[from..].to_vec())));
+            page.ended = Keep(Some((words, last.clone())));
         }
         let mut notes = rows::notes(row, state, self.manager_of(row));
         if limit_of(row).is_some_and(|l| team.is_raised(l)) {

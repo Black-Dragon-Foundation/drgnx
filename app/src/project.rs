@@ -115,14 +115,22 @@ pub struct Recent {
     file: Option<PathBuf>,
     /// One write at a time: a write reads the file fresh under it, so two opens at once both land.
     write: saman::Serial,
+    /// The most roots the list keeps (`recent.projects`).
+    most: std::sync::atomic::AtomicUsize,
 }
 
 impl Recent {
+    /// The list keeps MOST roots from the next write on.
+    pub(crate) fn keep(&self, most: usize) {
+        self.most.store(most, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// No list: nothing is kept (a test, or a run with no state folder).
     pub fn none() -> Recent {
         Recent {
             file: None,
             write: saman::Serial::new(),
+            most: MAX_RECENT.into(),
         }
     }
 
@@ -131,6 +139,7 @@ impl Recent {
         Recent {
             file: Some(file),
             write: saman::Serial::new(),
+            most: MAX_RECENT.into(),
         }
     }
 
@@ -159,7 +168,8 @@ impl Recent {
             return Ok(None);
         };
         let _turn = self.write.enter(b);
-        let rows = crate::start::after(&read(b, file)?, root, MAX_RECENT);
+        let most = self.most.load(std::sync::atomic::Ordering::Relaxed);
+        let rows = crate::start::after(&read(b, file)?, root, most);
         write(b, file, &rows)?;
         Ok(Some(rows))
     }

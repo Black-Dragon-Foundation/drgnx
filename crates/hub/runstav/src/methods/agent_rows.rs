@@ -123,7 +123,7 @@ pub enum RowLife {
     Closed {
         why: RowClosed,
     },
-    /// Its program ended; LAST is its last error lines (at most 4, secrets left out).
+    /// Its program ended; LAST is its last error lines (as many as `agents.panel.last-lines` says, secrets left out).
     ProgramEnded {
         code: i64,
         last: Vec<String>,

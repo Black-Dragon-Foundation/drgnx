@@ -14,6 +14,7 @@ pub(crate) mod edit;
 pub mod embedder;
 pub mod explorer;
 mod field_edit;
+mod fixed;
 pub mod folds;
 pub mod fonts;
 pub mod forget;

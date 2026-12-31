@@ -69,10 +69,6 @@ impl Press {
     }
 }
 
-/// Two presses this close in time and place (the window's logical px) are one gesture.
-const DOUBLE_NS: u64 = 500_000_000;
-const DOUBLE_PX: f64 = 4.0;
-
 impl App {
     /// What the documents of window OS found at the pointer AT.
     fn over(&mut self, os: u64, at: WindowPos) -> Over {
@@ -296,12 +292,14 @@ impl App {
     /// Which press in a row the press at AT in window OS is: 1, 2 or 3, and 1 again. A press with no time (the
     /// compositor gave none) is always a first one.
     pub(crate) fn press_count(&mut self, os: u64, at: WindowPos, time_ns: u64) -> u32 {
+        // two presses this close in time and place (the window's logical px) are one gesture
+        let (within, near) = (self.fixed.double_click_ns, self.fixed.double_click_px);
         let count = match self.presses.get(&os) {
             Some(p)
                 if time_ns != 0
-                    && time_ns.saturating_sub(p.time_ns) <= DOUBLE_NS
-                    && (at.x - p.at.x).abs() <= DOUBLE_PX
-                    && (at.y - p.at.y).abs() <= DOUBLE_PX =>
+                    && time_ns.saturating_sub(p.time_ns) <= within
+                    && (at.x - p.at.x).abs() <= near
+                    && (at.y - p.at.y).abs() <= near =>
             {
                 p.count % 3 + 1
             }

@@ -11,9 +11,6 @@ use std::collections::HashMap;
 use glitnir::text::TextRun;
 use unicode_segmentation::UnicodeSegmentation;
 
-/// How wide the cursor is, logical px (the look's `.caret`).
-pub(crate) const CARET_WIDE: f32 = 2.0;
-
 /// The width of N columns of CELL device px each.
 pub(crate) fn cells(n: u32, cell: f32) -> i32 {
     (n as f32 * cell).round() as i32
@@ -246,14 +243,17 @@ pub(crate) struct Rows {
     pub eff: f32,
     /// The advance of one column, device px.
     cell: f32,
+    /// How wide a cursor is, logical px ([`crate::Rules::cursor_width`]).
+    wide: f32,
     rows: HashMap<u64, Row>,
 }
 
 impl Rows {
-    pub fn new(eff: f32, cell: f32) -> Rows {
+    pub fn new(eff: f32, cell: f32, wide: f32) -> Rows {
         Rows {
             eff,
             cell,
+            wide,
             rows: HashMap::new(),
         }
     }
@@ -271,7 +271,7 @@ impl Rows {
 
     /// The cursor's width, device px.
     pub fn caret(&self) -> i32 {
-        (CARET_WIDE * self.eff).round().max(1.0) as i32
+        (self.wide * self.eff).round().max(1.0) as i32
     }
 }
 

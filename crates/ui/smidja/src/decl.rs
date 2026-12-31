@@ -220,6 +220,10 @@ pub struct Defaults {
     pub split_min_h: u32,
     pub undo_cap: usize,
     pub closed_cap: usize,
+    /// Logical px the pointer moves from the press before a tab drag starts.
+    pub drag_px: u32,
+    /// The left folds when the center of a graphical window would be under this with it open.
+    pub fold_below: u32,
     pub tty: TtyDefaults,
 }
 
@@ -248,6 +252,8 @@ impl Default for Defaults {
             split_min_h: 160,
             undo_cap: 50,
             closed_cap: 20,
+            drag_px: 4,
+            fold_below: crate::fold::FOLD_PX.left_center_min,
             tty: TtyDefaults {
                 left: 24,
                 left_min: 16,
@@ -350,6 +356,28 @@ impl Draft {
 
     pub fn defaults(&self) -> &Defaults {
         &self.defaults
+    }
+
+    /// What the settings say of closed tabs, the drag distance and the fold of the left. A lower count drops the oldest
+    /// closed tabs at once, and each window folds as the new width says.
+    pub fn set_limits(
+        &mut self,
+        closed_cap: usize,
+        drag_px: u32,
+        fold_below: u32,
+    ) -> Result<Version, crate::model::Refusal> {
+        let d = &mut self.defaults;
+        if (d.closed_cap, d.drag_px, d.fold_below) == (closed_cap, drag_px, fold_below) {
+            return Ok(self.version);
+        }
+        (d.closed_cap, d.drag_px, d.fold_below) = (closed_cap, drag_px, fold_below);
+        for wi in 0..self.windows.len() {
+            let closed = &mut self.windows[wi].closed_tabs;
+            let more = closed.len().saturating_sub(closed_cap);
+            closed.drain(..more);
+            self.refold(wi);
+        }
+        Ok(self.bump())
     }
 }
 

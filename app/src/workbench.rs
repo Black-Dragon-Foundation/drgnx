@@ -447,6 +447,24 @@ impl App {
         Ok(r)
     }
 
+    /// The workbench gets what the settings say of closed tabs, the drag distance and the fold of the left.
+    pub(crate) fn take_limits(&mut self) {
+        let snap = self.workbench.snapshot(&mut self.engine);
+        let (keep, drag, fold) = (
+            self.fixed.closed_tabs,
+            self.fixed.drag_px as u32,
+            self.fixed.fold_below,
+        );
+        match smidja::transact(&snap, |d| d.set_limits(keep, drag, fold)) {
+            Ok((_, changes)) if !changes.is_empty() => {
+                self.workbench.write(&mut self.engine, &snap, &changes);
+                self.sync_chrome();
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("the settings of the workbench: {e}"),
+        }
+    }
+
     /// The tab of window OS that has the keys, and whether its text has them (else its tab in the strip, its close button
     /// or a word of its place).
     pub(crate) fn focused_tab(&mut self, os: u64) -> Option<(TabId, bool)> {
@@ -809,7 +827,8 @@ impl App {
             Some(Ref::File { path, .. }) => Some(path_text::decode(path)),
             _ => None,
         };
-        self.palette.window_shows(os, path.map(PathBuf::from));
+        self.palette
+            .window_shows(os, path.map(PathBuf::from), self.fixed.recent_files);
         let (file, hold) = self.status_of(os, shown);
         let (changed, changed_opens) = self.disk_words(shown);
         let empty = self.shows_start(os);

@@ -262,6 +262,8 @@ pub struct App {
     pub(crate) keymap: lykill::Keymap,
     /// The name of the profile whose keys are on: [`App::use_profile`] writes it with the keymap.
     pub(crate) key_profile: &'static str,
+    /// The values of the settings that were fixed numbers.
+    pub(crate) fixed: crate::fixed::Fixed,
     /// The keys and the input method's texts that the step took and the turn has not done yet, in their order.
     pub(crate) keys_in: Vec<(u64, Input)>,
     /// The first keys of a chord of two or more, and the window that got them: the next key ends it or goes on with it.
@@ -469,6 +471,7 @@ impl App {
         }
         // the engine's work pool: the UI thread's own jobs (a file save, a filter) go here, never on the UI thread
         let pool = Arc::new(saman::Executor::new(1)?);
+        let fixed = crate::fixed::read(settings.skipan())?;
         let io = Background::new(pool.clone(), notices.clone());
         let clock = Arc::new(crate::displays::UiClock(pool.handle()));
         let mut engine = Engine::new(pool, clock);
@@ -578,7 +581,8 @@ impl App {
             keymap: crate::keys::default_keymap(),
             key_profile: crate::keys::DEFAULT_PROFILE,
             keys_in: Vec::new(),
-            chord: (0, lykill::Session::new(crate::keys::CHORD_WAIT)),
+            chord: (0, lykill::Session::new(fixed.chord_wait)),
+            fixed,
             text_inputs: BTreeMap::new(),
             windows: BTreeMap::new(),
             commits: 0,
@@ -631,6 +635,14 @@ impl App {
             calls: Default::default(),
             restore: Default::default(),
         };
+        app.give_rules();
+        app.recent.keep(app.fixed.recent_projects);
+        app.rows.limit(
+            &mut app.engine,
+            app.fixed.notices_listed,
+            app.fixed.notices_shown,
+        );
+        app.take_limits();
         app.check_recent();
         app.take_key_setting()?;
         app.take_wrap_setting()?;
@@ -736,7 +748,7 @@ impl App {
             });
             // the start page lists the root first (the file's own rule, [`crate::start::after`])
             self.welcome
-                .remember(project.root(), crate::project::MAX_RECENT);
+                .remember(project.root(), self.fixed.recent_projects);
         }
         self.end_pick();
         // the index of the project before it ends with it; the new one reads once and then follows the bus
@@ -1170,12 +1182,55 @@ impl App {
         Ok(self.docs.documents().set_wrap_rule(rule))
     }
 
+    /// The text views and the input get their values of [`crate::fixed::Fixed`].
+    fn give_rules(&mut self) {
+        let f = &self.fixed;
+        let rules = mynd::Rules {
+            line_numbers: f.line_numbers,
+            cursor_blinks: f.cursor_blinks,
+            blink_time: f.blink_time,
+            cursor_width: f.cursor_width,
+            cursors_most: f.cursors_most,
+            copy_most: f.copy_most,
+            drag_px: f.drag_px,
+            message_rows: f.message_rows,
+        };
+        let tab = f.tab_size;
+        let docs = self.docs.documents();
+        docs.set_rules(&mut self.engine, rules);
+        docs.set_tab(tab);
+    }
+
+    /// Each part gets the values that were fixed numbers as the settings have them now; whether one changed.
+    fn take_fixed(&mut self) -> villa::Result<bool> {
+        let now = crate::fixed::read(self.settings.skipan())?;
+        if now == self.fixed {
+            return Ok(false);
+        }
+        if now.chord_wait != self.fixed.chord_wait {
+            self.chord.1 = lykill::Session::new(now.chord_wait);
+        }
+        self.fixed = now;
+        self.give_rules();
+        self.keep_places();
+        self.recent.keep(self.fixed.recent_projects);
+        self.rows.limit(
+            &mut self.engine,
+            self.fixed.notices_listed,
+            self.fixed.notices_shown,
+        );
+        self.remake_compares();
+        self.take_limits();
+        Ok(true)
+    }
+
     /// Take the settings' changes: a new `ui.zoom` is every window's new app zoom, with one layout.
     pub fn poll_settings(&mut self) -> villa::Result<Changed> {
         let (mut zoomed, mut font_changed, mut limited) = (false, false, false);
-        let (mut keyed, mut wraps) = (false, false);
+        let (mut keyed, mut wraps, mut fixed) = (false, false, false);
         for c in self.changes.try_iter() {
             zoomed |= c.key == SETTING;
+            fixed |= crate::fixed::is_one(&c.key);
             keyed |= c.key == crate::keys::KEY_PROFILE;
             wraps |= c.key == WRAP_ALL || c.key == WRAP_LANGUAGES;
             limited |= c.key.starts_with(crate::clipboard::owner::PREFIX);
@@ -1209,6 +1264,9 @@ impl App {
             }
         }
         if wraps && self.take_wrap_setting()? && self.all_dirty().redraws() {
+            out = Changed::Redraw(Marked(()));
+        }
+        if fixed && self.take_fixed()? && self.all_dirty().redraws() {
             out = Changed::Redraw(Marked(()));
         }
         // a new theme draws every window again at once; a name that is no theme keeps the current one

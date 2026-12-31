@@ -22,5 +22,9 @@ pub use record::{
 pub const FORMAT: u64 = 2;
 /// So many projects are remembered.
 pub const PROJECTS_AWAY: usize = 50;
+/// The most projects whose places are kept, whatever the owner sets.
+pub const PROJECTS_MOST: usize = 200;
+/// The most windows of one project, the same.
+pub const WINDOWS_MOST: usize = 32;
 /// So many windows of one project.
 pub const WINDOWS_AWAY: usize = 8;

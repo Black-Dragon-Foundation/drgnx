@@ -841,6 +841,7 @@ impl App {
             picked: v.picked.clone(),
             mode: v.mode,
             choices: v.choices.clone(),
+            found: self.fixed.history_found,
         };
         let docs = self.docs.docs();
         if let Some(path) = v.file.as_ref().filter(|_| v.span != Span::Project) {
@@ -1116,7 +1117,7 @@ impl App {
         if done.cut {
             out.push(format!(
                 "Only the newest {} changes are here.",
-                super::job::HITS
+                self.fixed.history_found
             ));
         }
         let away = self.link.as_ref().is_none_or(|l| l.connection().is_none());

@@ -1252,6 +1252,12 @@ impl Settings {
         Some((value, seen))
     }
 
+    /// The value of KEY, a setting of the editor that the hub reads too, at the user's levels; none for a key with no
+    /// definition.
+    pub fn defined_value(&self, key: &str) -> Option<Value> {
+        self.stack.snapshot().value_in(key, &scope(None)).ok()
+    }
+
     /// NAME's value in PROJECT's own set, or none when PROJECT never sent one for it (unlike [`Self::effective`], which
     /// falls back to the global value): a setting a project's value is added to, not put in place of.
     pub fn project_value(&self, name: &str, project: &str) -> Option<Value> {

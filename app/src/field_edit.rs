@@ -111,7 +111,7 @@ impl App {
     ) -> Option<Changed> {
         self.keys_field(os)?;
         let cx = field_keys_context(KeyContext::new());
-        let at = Session::new(crate::keys::CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        let at = Session::new(self.fixed.chord_wait).feed(&self.keymap, ev, &cx);
         let Resolution::Command(id) = at else {
             return None;
         };

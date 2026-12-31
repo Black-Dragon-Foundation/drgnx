@@ -789,9 +789,8 @@ fn place(
     match (status, view) {
         (READY, Some(v)) => {
             ui.view(v)
-                .line_numbers()
-                // the approved cursor does not blink, so an idle editor wakes for nothing
-                .steady()
+                // its caret blinks only where the settings say so: an idle editor wakes for nothing
+                .file_text()
                 .width(mynd::Size::Fill(1.0))
                 .height(mynd::Size::Fill(1.0));
         }

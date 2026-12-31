@@ -17,7 +17,6 @@ use skel::event::{
     NHSHELL_STATE_FULLSCREEN, NHSHELL_STATE_MAXIMIZED, NHSHELL_STATE_TILED_B,
     NHSHELL_STATE_TILED_L, NHSHELL_STATE_TILED_R, NHSHELL_STATE_TILED_T,
 };
-use smidja::drag::THRESHOLD;
 use smidja::{Parts, Ref, WinId};
 
 use crate::drag::{Active, Held};
@@ -158,7 +157,7 @@ impl App {
         from: WindowPos,
         at: WindowPos,
     ) -> Option<Changed> {
-        let far = f64::from(THRESHOLD);
+        let far = f64::from(self.fixed.drag_px);
         if DESKTOPS_OWN || ((at.x - from.x).abs() < far && (at.y - from.y).abs() < far) {
             return None;
         }

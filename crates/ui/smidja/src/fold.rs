@@ -78,18 +78,22 @@ pub fn compute(
 }
 
 impl Draft {
-    pub(crate) fn table(&self, wi: usize) -> &'static FoldTable {
+    pub(crate) fn table(&self, wi: usize) -> FoldTable {
         if self.windows[wi].tty {
-            &FOLD_CELLS
+            FOLD_CELLS
         } else {
-            &FOLD_PX
+            // the setting moves the left floor of a graphical window only
+            FoldTable {
+                left_center_min: self.defaults.fold_below,
+                ..FOLD_PX
+            }
         }
     }
 
     /// Recompute a window's fold; an overlay of a side that no longer folds closes, and a focused side that folds
     /// gives focus to the active group.
     pub(crate) fn refold(&mut self, wi: usize) {
-        let t = *self.table(wi);
+        let t = self.table(wi);
         let w = &self.windows[wi];
         let (l, r) = compute(
             &t,

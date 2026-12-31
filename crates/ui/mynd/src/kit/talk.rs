@@ -136,10 +136,11 @@ impl Ui<'_> {
         bar: impl FnOnce(&mut Ui),
     ) -> BlockRef<'_> {
         let (name, hint, tag) = (name.to_owned(), hint.to_owned(), tag.to_owned());
+        let rows = self.shared.rules.message_rows;
         let mut b = self.column(move |ui| {
             over(ui);
             ui.view(v)
-                .words(size::COMPOSER_ROWS)
+                .words(rows)
                 .hint(&hint)
                 .label(&name)
                 .tag(&tag)

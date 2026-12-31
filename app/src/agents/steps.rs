@@ -24,15 +24,17 @@ const STOPPED: u64 = u64::MAX - 1;
 pub(super) const BLOCK: u32 = 8;
 const ROW: u32 = 4;
 
-/// The steps that show under the list of agents.
-const LAST: usize = 3;
+/// How much of an opened step shows.
+#[derive(Clone, Copy)]
+pub(super) struct Shows {
+    /// The equal lines that a comparison shows round what changed (`agents.panel.change-lines`).
+    pub around: usize,
+    /// The lines of a comparison or an output that show at a time (`agents.panel.output-lines`).
+    pub shown: usize,
+}
 
-/// The lines of a comparison or an output that show at a time, and those in one piece.
-const SHOWN: usize = 200;
+/// The lines in one piece.
 const PIECE: usize = 40;
-
-/// The equal lines that a comparison shows round what changed.
-const AROUND: usize = 2;
 
 /// A line of a conversation: its number, what it shows, and the room above it.
 pub(super) type Line = (u64, Look, u32);
@@ -65,7 +67,7 @@ pub(super) struct Content {
 
 impl Content {
     /// What the hub said is INSIDE. YOU: the user said the text of the block, which is no Markdown.
-    pub(super) fn of(inside: &Inside, you: bool) -> Content {
+    pub(super) fn of(inside: &Inside, you: bool, shows: Shows) -> Content {
         Content {
             steps: inside.steps.iter().map(inner).collect(),
             text: inside.text.as_deref().map(|t| {
@@ -76,17 +78,30 @@ impl Content {
                 };
                 parts.into_iter().map(Arc::new).collect()
             }),
-            code: pieces(&inside.diffs.iter().flat_map(compared).collect::<Vec<_>>()),
+            code: pieces(
+                &inside
+                    .diffs
+                    .iter()
+                    .flat_map(|d| compared(d, shows))
+                    .collect::<Vec<_>>(),
+            ),
             more: None,
         }
     }
 
     /// The part TEXT of the output of the tool call CALL, which starts at byte FROM, comes under what is here. GOES: there
     /// is more after it.
-    pub(super) fn add_output(&mut self, call: &str, from: u64, text: &str, goes: bool) {
+    pub(super) fn add_output(
+        &mut self,
+        call: &str,
+        from: u64,
+        text: &str,
+        goes: bool,
+        shown: usize,
+    ) {
         let mut taken = 0;
         let mut lines: Vec<Runs> = Vec::new();
-        for line in text.split_inclusive('\n').take(SHOWN) {
+        for line in text.split_inclusive('\n').take(shown) {
             taken += line.len();
             let line = line.trim_end_matches(['\n', '\r']);
             lines.push(vec![(Ink::Plain, printed(line))]);
@@ -117,7 +132,8 @@ fn pieces(lines: &[Runs]) -> Vec<Arc<Vec<Runs>>> {
 }
 
 /// The comparison D as lines: what went, then what came, with the equal lines next to them.
-fn compared(d: &InsideDiff) -> Vec<Runs> {
+fn compared(d: &InsideDiff, shows: Shows) -> Vec<Runs> {
+    let Shows { around, shown } = shows;
     let old: Vec<&str> = d.old.lines().collect();
     let new: Vec<&str> = d.new.lines().collect();
     let most = old.len().min(new.len());
@@ -133,15 +149,15 @@ fn compared(d: &InsideDiff) -> Vec<Runs> {
         let lines = lines.iter();
         lines.map(|l| line(Ink::Plain, " ", l)).collect()
     };
-    let mut out = same(&old[head.saturating_sub(AROUND)..head]);
+    let mut out = same(&old[head.saturating_sub(around)..head]);
     let gone = old[head..old.len() - tail].iter();
     out.extend(gone.map(|l| line(Ink::Gone, "\u{2212}", l)));
     let came = new[head..after].iter();
     out.extend(came.map(|l| line(Ink::Added, "+", l)));
-    out.extend(same(&new[after..(after + AROUND).min(new.len())]));
-    let over = out.len().saturating_sub(SHOWN);
+    out.extend(same(&new[after..(after + around).min(new.len())]));
+    let over = out.len().saturating_sub(shown);
     if over > 0 || d.more {
-        out.truncate(SHOWN);
+        out.truncate(shown);
         let words = if d.more {
             "The rest is in the file".to_owned()
         } else {
@@ -503,14 +519,14 @@ fn inside(within: Option<&Within>) -> Vec<Look> {
 
 /// The last steps of TALK since the user said something, for the place under the list of agents. STOPPED says that the
 /// user stopped the turn, and whether the step that runs ends first.
-pub(super) fn last(talk: &Talk, works: bool, stopped: Option<bool>) -> Vec<Line> {
+pub(super) fn last(talk: &Talk, works: bool, stopped: Option<bool>, most: usize) -> Vec<Line> {
     let back = talk.blocks.iter().rev();
     let now = back.take_while(|b| !matches!(b.body.as_ref(), BlockBody::You { .. }));
     let mut steps: Vec<(u64, Step)> = now
         .filter_map(|b| Some((b.id, short(&b.body, works)?)))
         .collect();
     let n = u32::try_from(steps.len()).unwrap_or(u32::MAX);
-    steps.truncate(LAST);
+    steps.truncate(most);
     let steps = steps.into_iter().rev();
     let mut out: Vec<Line> = steps
         .map(|(id, s)| (first_of(id), Look::Step(s), 0))
@@ -652,7 +668,11 @@ mod tests {
             new: "1\n2\n3\n4\nnew\nmore\n5\n6\n7\n".to_owned(),
             more: false,
         };
-        let said: Vec<String> = compared(&d).iter().map(|r| r[0].1.clone()).collect();
+        let usual = Shows {
+            around: 2,
+            shown: 200,
+        };
+        let said: Vec<String> = compared(&d, usual).iter().map(|r| r[0].1.clone()).collect();
         assert_eq!(
             said,
             [
@@ -671,26 +691,27 @@ mod tests {
             new: "x\n".repeat(500),
             ..d
         };
-        let long = compared(&d);
-        assert_eq!(long.len(), SHOWN + 1);
-        assert_eq!(long[SHOWN][0].1, "300 more lines are in the file");
+        let long = compared(&d, usual);
+        assert_eq!(long.len(), usual.shown + 1);
+        assert_eq!(long[usual.shown][0].1, "300 more lines are in the file");
         let d = InsideDiff {
             old: d.new.clone(),
             ..d
         };
-        assert!(compared(&d).len() <= AROUND);
+        assert!(compared(&d, usual).len() <= usual.around);
     }
 
     #[test]
     fn an_output_goes_on_from_the_byte_where_it_stopped() {
-        let text = "\u{e4}bc\n".repeat(SHOWN + 10);
+        let shown = 200;
+        let text = "\u{e4}bc\n".repeat(shown + 10);
         let mut c = Content::default();
-        c.add_output("call", 0, &text, false);
+        c.add_output("call", 0, &text, false, shown);
         let (call, from) = c.more.clone().expect("more");
-        assert_eq!((call.as_str(), from), ("call", 5 * SHOWN as u64));
-        c.add_output("call", from, &text[from as usize..], false);
+        assert_eq!((call.as_str(), from), ("call", 5 * shown as u64));
+        c.add_output("call", from, &text[from as usize..], false, shown);
         assert_eq!(c.more, None);
         let n: usize = c.code.iter().map(|p| p.len()).sum();
-        assert_eq!(n, SHOWN + 10);
+        assert_eq!(n, shown + 10);
     }
 }

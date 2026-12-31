@@ -4,7 +4,7 @@
 use skjal::Sel;
 
 use super::PastePlace;
-use super::lines::{Indent, LOOK, blank_cols, indent_of};
+use super::lines::{Indent, LOOK, Unit};
 use super::motion::Body;
 use crate::host::Documents;
 
@@ -26,12 +26,12 @@ struct Spot {
 
 impl Spot {
     /// The place of S in BODY, for a text that ends its last line (WHOLE).
-    fn of(body: &Body<'_>, s: &Sel, unit: Indent, whole: bool) -> Spot {
+    fn of(body: &Body<'_>, s: &Sel, unit: Unit, whole: bool) -> Spot {
         let r = s.range();
         let line = body.line_of(r.start);
         let (start, end) = (body.range(line).start, body.end_of(line));
         let text = body.text_from(start, end);
-        let own = blank_cols(&body.lead(line, end), 0);
+        let own = unit.cols(&body.lead(line, end), 0);
         if text < r.start {
             return Spot {
                 lead: own,
@@ -42,7 +42,7 @@ impl Spot {
         }
         let last = body.line_of(r.end);
         let before_text = body.text_from(r.end, body.end_of(last)) < body.end_of(last);
-        let there = blank_cols(&body.lead(line, r.start), 0);
+        let there = unit.cols(&body.lead(line, r.start), 0);
         let lead = if there > 0 {
             there
         } else if text == end {
@@ -62,13 +62,13 @@ impl Spot {
 }
 
 /// The columns of a new line in place of the empty LINE: those of the last text above it, one level more after an opener.
-fn above(body: &Body<'_>, line: usize, unit: Indent) -> usize {
+fn above(body: &Body<'_>, line: usize, unit: Unit) -> usize {
     for n in (line.saturating_sub(LOOK)..line).rev() {
         let end = body.end_of(n);
         if body.text_from(body.range(n).start, end) == end {
             continue;
         }
-        let own = blank_cols(&body.lead(n, end), 0);
+        let own = unit.cols(&body.lead(n, end), 0);
         let more = opens(&body.line_text(n));
         return own + if more { unit.level() } else { 0 };
     }
@@ -85,8 +85,8 @@ fn closes(line: &str) -> bool {
 }
 
 /// COLS columns of blanks in a text that is indented as UNIT says.
-fn blanks(cols: usize, unit: Indent) -> String {
-    match unit {
+fn blanks(cols: usize, unit: Unit) -> String {
+    match unit.indent {
         Indent::Spaces(_) => " ".repeat(cols),
         Indent::Tabs => {
             let level = unit.level();
@@ -102,7 +102,7 @@ struct Line<'t> {
 }
 
 /// The lines of TEXT. A tab is one level of UNIT, whatever it was where the text comes from.
-fn lines(text: &str, unit: Indent) -> Vec<Line<'_>> {
+fn lines(text: &str, unit: Unit) -> Vec<Line<'_>> {
     text.split('\n')
         .map(|line| {
             let text = line.trim_start_matches([' ', '\t']);
@@ -116,7 +116,7 @@ fn lines(text: &str, unit: Indent) -> Vec<Line<'_>> {
 
 /// How deep each of LINES is in from the edge of the text: the first one, and what the others count from. A text that was
 /// copied from the middle of its first line has no blanks before that line; the others tell where it was.
-fn edges(lines: &[Line<'_>], unit: Indent) -> (usize, usize) {
+fn edges(lines: &[Line<'_>], unit: Unit) -> (usize, usize) {
     let has = |l: &&Line<'_>| !l.text.trim().is_empty();
     let Some((first, rest)) = lines.split_first() else {
         return (0, 0);
@@ -145,12 +145,12 @@ fn edges(lines: &[Line<'_>], unit: Indent) -> (usize, usize) {
 }
 
 /// TEXT for the place AT, in a text that is indented as UNIT says.
-fn fit(text: &str, at: Spot, unit: Indent) -> String {
+fn fit(text: &str, at: Spot, unit: Unit) -> String {
     let lines = lines(text, unit);
     let (first, edge) = edges(&lines, unit);
     let extra = |n: usize, l: &Line<'_>| l.deep.saturating_sub(if n == 0 { first } else { edge });
     // spaces that come into a text with tabs: the smallest step of the text is one tab
-    let step = if unit == Indent::Tabs && !text.contains('\t') {
+    let step = if unit.indent == Indent::Tabs && !text.contains('\t') {
         let deep = lines.iter().enumerate().map(|(n, l)| extra(n, l));
         deep.filter(|d| *d > 0).min()
     } else {
@@ -201,7 +201,7 @@ impl Documents {
         let st = self.text.store.state();
         let doc = st.docs.get(place.doc()).ok()?;
         let body = Body::of(doc);
-        let unit = indent_of(doc.buffer()).unwrap_or(Indent::NEW);
+        let unit = Unit::of(doc);
         let mut out = Vec::new();
         let mut size = 0;
         for (i, s) in place.now(doc.buffer())?.iter().enumerate() {
@@ -238,7 +238,7 @@ mod tests {
         };
         let plain = buf.replace(['|', '<', '>'], "");
         let doc = Document::open_bytes(std::path::Path::new("/x"), plain.as_bytes(), None);
-        let unit = indent_of(doc.buffer()).unwrap_or(Indent::NEW);
+        let unit = Unit::of(&doc);
         let sel = Sel {
             anchor: from,
             head: to,

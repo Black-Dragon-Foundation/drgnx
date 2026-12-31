@@ -12,7 +12,6 @@ use vefr::{Buffer, Edit};
 use super::ViewModel;
 use super::edit::line_ending;
 use super::motion::Body;
-use super::rows::TAB;
 use crate::host::Documents;
 use crate::store::Typed;
 
@@ -29,24 +28,45 @@ pub enum Indent {
     Spaces(usize),
 }
 
-impl Indent {
-    /// The indent of a text that has none yet.
-    pub const NEW: Indent = Indent::Spaces(4);
+/// How a document is indented, with the width of its tab. A text that has no indent yet gets spaces to that width.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) struct Unit {
+    pub indent: Indent,
+    pub tab: usize,
+}
+
+impl Unit {
+    pub fn of(d: &Document) -> Unit {
+        let tab = d.tab() as usize;
+        let indent = indent_of(d.buffer()).unwrap_or(Indent::Spaces(tab));
+        Unit { indent, tab }
+    }
 
     /// How many columns one level is.
-    pub(super) fn level(self) -> usize {
-        match self {
-            Indent::Tabs => TAB as usize,
+    pub fn level(self) -> usize {
+        match self.indent {
+            Indent::Tabs => self.tab,
             Indent::Spaces(n) => n,
         }
     }
 
     /// What brings a text from column COL to the next level.
     fn fill(self, col: usize) -> String {
-        match self {
+        match self.indent {
             Indent::Tabs => "\t".to_owned(),
             Indent::Spaces(n) => " ".repeat(n - col % n),
         }
+    }
+
+    /// The column after the blanks TEXT from column COL.
+    pub fn cols(self, text: &str, col: usize) -> usize {
+        text.chars().fold(col, |c, ch| {
+            if ch == '\t' {
+                c + self.tab - c % self.tab
+            } else {
+                c + 1
+            }
+        })
     }
 }
 
@@ -143,17 +163,6 @@ impl LineOp {
         let id = all.find(|(_, op)| *op == self).map(|(name, _)| *name);
         id.map_or(Made::Other, |id| Made::Command(id.to_owned()))
     }
-}
-
-/// The column after the blanks TEXT from column COL.
-pub(super) fn blank_cols(text: &str, col: usize) -> usize {
-    text.chars().fold(col, |c, ch| {
-        if ch == '\t' {
-            c + TAB as usize - c % TAB as usize
-        } else {
-            c + 1
-        }
-    })
 }
 
 impl Body<'_> {
@@ -297,7 +306,7 @@ fn drop_chars(r: Range<usize>) -> Edit {
 pub(super) fn new_line(d: &Document, sels: &[Sel]) -> Option<Typed> {
     let body = Body::of(d);
     let end = line_ending(d.buffer());
-    let unit = indent_of(d.buffer()).unwrap_or(Indent::NEW);
+    let unit = Unit::of(d);
     let mut order: Vec<usize> = (0..sels.len()).collect();
     order.sort_by_key(|i| sels[*i].range().start);
     let mut edits: Vec<Edit> = Vec::with_capacity(sels.len());
@@ -310,7 +319,7 @@ pub(super) fn new_line(d: &Document, sels: &[Sel]) -> Option<Typed> {
         let lead = body.lead(line, r.start);
         let mut ins = format!("{end}{lead}");
         let (before, next) = body.around(r.clone());
-        let deeper = || unit.fill(blank_cols(&lead, 0));
+        let deeper = || unit.fill(unit.cols(&lead, 0));
         match (before, next) {
             (Some('('), Some(')')) | (Some('['), Some(']')) | (Some('{'), Some('}')) => {
                 ins.push_str(&deeper());
@@ -346,7 +355,7 @@ pub(super) fn new_line(d: &Document, sels: &[Sel]) -> Option<Typed> {
 /// Tab at SELS: a selection over lines indents them; else a level comes in at the cursor, in the place of what is selected.
 fn tab(d: &Document, sels: &[Sel]) -> Option<Typed> {
     let body = Body::of(d);
-    let unit = indent_of(d.buffer()).unwrap_or(Indent::NEW);
+    let unit = Unit::of(d);
     let over = |s: &Sel| {
         let r = s.range();
         body.line_of(r.start) != body.line_of(r.end)
@@ -363,11 +372,11 @@ fn tab(d: &Document, sels: &[Sel]) -> Option<Typed> {
         if seen.0 != line {
             seen = (line, body.range(line).start, 0);
         }
-        let ins = match unit {
+        let ins = match unit.indent {
             Indent::Tabs => "\t".to_owned(),
             Indent::Spaces(n) => {
                 let part = d.buffer().slice(seen.1..r.start);
-                let col = skuggsja::tabs::cols_from(&part, seen.2, TAB);
+                let col = skuggsja::tabs::cols_from(&part, seen.2, d.tab());
                 let ins = unit.fill(col as usize);
                 seen = (line, r.end, (col as usize / n * n + n) as u32);
                 ins
@@ -403,7 +412,7 @@ fn tab(d: &Document, sels: &[Sel]) -> Option<Typed> {
 }
 
 /// One level more on each line of BLOCKS that has a text.
-fn deeper(body: &Body<'_>, blocks: &[(usize, usize)], unit: Indent) -> Vec<Edit> {
+fn deeper(body: &Body<'_>, blocks: &[(usize, usize)], unit: Unit) -> Vec<Edit> {
     let lines = blocks.iter().flat_map(|b| b.0..=b.1);
     lines
         .filter_map(|l| {
@@ -412,18 +421,18 @@ fn deeper(body: &Body<'_>, blocks: &[(usize, usize)], unit: Indent) -> Vec<Edit>
             let text = body.text_from(start, end);
             let lead = body.buf.slice(start..text);
             // spaces before a tab would be a part of it: they come after
-            let at = if unit != Indent::Tabs && lead.contains('\t') {
+            let at = if unit.indent != Indent::Tabs && lead.contains('\t') {
                 text
             } else {
                 start
             };
-            (text < end).then(|| put(at, unit.fill(blank_cols(&lead, 0))))
+            (text < end).then(|| put(at, unit.fill(unit.cols(&lead, 0))))
         })
         .collect()
 }
 
 /// One level less on each line of BLOCKS that starts with a blank.
-fn less_deep(body: &Body<'_>, blocks: &[(usize, usize)], unit: Indent) -> Vec<Edit> {
+fn less_deep(body: &Body<'_>, blocks: &[(usize, usize)], unit: Unit) -> Vec<Edit> {
     let level = unit.level();
     let lines = blocks.iter().flat_map(|b| b.0..=b.1);
     lines
@@ -431,13 +440,13 @@ fn less_deep(body: &Body<'_>, blocks: &[(usize, usize)], unit: Indent) -> Vec<Ed
             let start = body.range(l).start;
             let text = body.text_from(start, body.end_of(l));
             let lead = body.buf.slice(start..text);
-            let cols = blank_cols(&lead, 0);
+            let cols = unit.cols(&lead, 0);
             let to = cols.checked_sub(1)? / level * level;
             // the blanks before the column TO stay; spaces come for a tab that goes over it
             let mut at = 0;
             let mut kept = 0;
             for c in lead.chars() {
-                let next = blank_cols(c.encode_utf8(&mut [0; 4]), at);
+                let next = unit.cols(c.encode_utf8(&mut [0; 4]), at);
                 if next > to {
                     break;
                 }
@@ -665,7 +674,7 @@ fn edit(d: &Document, sels: &[Sel], op: LineOp) -> Option<Typed> {
     match op {
         LineOp::Tab => tab(d, sels),
         LineOp::Indent | LineOp::Outdent => {
-            let unit = indent_of(d.buffer()).unwrap_or(Indent::NEW);
+            let unit = Unit::of(d);
             let blocks = body.blocks(sels, true);
             let edits = if op == LineOp::Indent {
                 deeper(&body, &blocks, unit)

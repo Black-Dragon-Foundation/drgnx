@@ -1,0 +1,8 @@
+{"scenario": "search/files-answers-up-to-a-thousand", "requires": ["v1", "test-hooks"], "doc": "search/files takes a count of 1000 and refuses 1001 with the bounds."}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "e", "hub": "h"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/plain && cd $ROOT/plain && echo x > a.rs && echo x > b.rs"], "expect_code": 0}
+{"do": "send", "conn": "e", "json": {"id": 1, "method": "search/files", "params": {"root": "$ROOT/plain", "query": "", "n": 1000}}}
+{"do": "expect", "conn": "e", "json": {"id": 1, "result": {"files": ["a.rs", "b.rs"]}}, "within_ms": 10000}
+{"do": "send", "conn": "e", "json": {"id": 2, "method": "search/files", "params": {"root": "$ROOT/plain", "query": "", "n": 1001}}}
+{"do": "expect", "conn": "e", "json": {"id": 2, "error": {"code": -32602}}, "within_ms": 10000}

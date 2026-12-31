@@ -9,13 +9,13 @@
 use std::collections::VecDeque;
 use std::ops::Range;
 
-use skjal::{CURSORS_MOST, Sel};
+use skjal::Sel;
 use skra::DocId;
 use tafl::{Engine, Obj};
 use vefr::Buffer;
 
 use super::ViewModel;
-use super::motion::{COPY_MAX, Text, class};
+use super::motion::{Text, class};
 use crate::host::Documents;
 
 /// A text of at most this many bytes is looked through at once.
@@ -130,7 +130,7 @@ impl Wanted {
 
 impl Text<'_> {
     /// What the next match is; WHOLE is the word that was looked for before.
-    fn wanted(&self, whole: Option<&str>) -> Option<Wanted> {
+    fn wanted(&self, whole: Option<&str>, longest: usize) -> Option<Wanted> {
         let main = self.main();
         if main.is_empty() {
             let text = self.buf.slice(self.word_at(main.head)?);
@@ -141,7 +141,7 @@ impl Text<'_> {
             });
         }
         // a match is no longer than what a copy takes
-        if main.range().len() > COPY_MAX {
+        if main.range().len() > longest {
             return None;
         }
         let text = self.buf.slice(main.range());
@@ -196,6 +196,8 @@ pub struct Scan {
     sels: Vec<Sel>,
     look: Look,
     wanted: Wanted,
+    /// The most cursors of a view ([`crate::Rules::cursors_most`]).
+    most: usize,
 }
 
 /// What a [`Scan`] found.
@@ -250,7 +252,7 @@ impl Scan {
         let mut all: Vec<Range<usize>> = Vec::new();
         for r in self.wanted.places(&self.buf, 0..self.buf.len_chars()) {
             count += 1;
-            if count <= CURSORS_MOST {
+            if count <= self.most {
                 all.push(r);
             }
         }
@@ -327,7 +329,7 @@ impl Documents {
         if !more {
             return Ok(false);
         }
-        if sels.len() > CURSORS_MOST {
+        if sels.len() > self.shared.rules.cursors_most {
             return Err(TooMany::places(sels.len()));
         }
         self.put_many(e, v, &sels, None);
@@ -347,8 +349,9 @@ impl Documents {
         look: Look,
     ) -> Result<Looked, TooMany> {
         let whole = self.whole_of(v);
+        let rules = self.shared.rules;
         let found = self.on_text(v, |t| {
-            let wanted = t.wanted(whole.as_deref())?;
+            let wanted = t.wanted(whole.as_deref(), rules.copy_most)?;
             if wanted.fresh && look != Look::All {
                 let words = t.sels.iter().map(|s| {
                     let word = t.word_at(s.head).filter(|_| s.is_empty());
@@ -357,6 +360,7 @@ impl Documents {
                 return Some((words.collect::<Vec<Sel>>(), Err(wanted.text)));
             }
             let scan = Scan {
+                most: rules.cursors_most,
                 buf: t.buf.view(),
                 sels: t.sels.clone(),
                 look,
@@ -413,7 +417,7 @@ impl Documents {
             return Ok(false);
         }
         let Wanted { text, whole, .. } = found.wanted;
-        if found.count > CURSORS_MOST {
+        if found.count > self.shared.rules.cursors_most {
             return Err(TooMany {
                 places: found.count,
                 text: Some(text),
@@ -431,6 +435,7 @@ impl Documents {
     /// One cursor at the end of each line that is selected in view V, the last one the main one. A line whose start alone is
     /// in a selection is not. Whether anything was selected.
     pub fn each_line(&mut self, e: &mut Engine, v: Obj<ViewModel>) -> Result<bool, TooMany> {
+        let most = self.shared.rules.cursors_most;
         let found = self.on_text(v, |t| {
             if t.sels.iter().all(Sel::is_empty) {
                 return None;
@@ -448,7 +453,7 @@ impl Documents {
                 lines.push(first..last + usize::from(!part));
             }
             let count = carets.len() + lines.iter().map(Range::len).sum::<usize>();
-            if count > CURSORS_MOST {
+            if count > most {
                 return Some(Err(TooMany::places(count)));
             }
             carets.extend(lines.into_iter().flatten().map(|l| t.end_of(l)));

@@ -35,11 +35,6 @@ use crate::frame::{App, Changed};
 use crate::palette::Mode;
 use crate::turn::Desktop;
 
-/// How long the first keys of a chord wait for the next one: a key after that is a key of its own, so a character that
-/// the user types is not taken for the end of a chord that is long forgotten. The next key looks at the time; nothing
-/// wakes for it.
-pub(crate) const CHORD_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
-
 /// The setting that names the key profile.
 pub(crate) const KEY_PROFILE: &str = "keys.profile";
 
@@ -113,7 +108,7 @@ impl App {
         }
         self.keymap = Keymap::from_profile(&profile);
         self.key_profile = name;
-        self.chord.1 = Session::new(CHORD_WAIT);
+        self.chord.1 = Session::new(self.fixed.chord_wait);
         Ok(true)
     }
 
@@ -159,7 +154,7 @@ impl App {
             return ev;
         }
         let cx = self.key_context(os);
-        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        let at = Session::new(self.fixed.chord_wait).feed(&self.keymap, ev, &cx);
         let busy = !self.chord.1.pending().is_empty() || self.menu_over(os);
         if !busy && matches!(at, Resolution::Command(_)) {
             return ev;
@@ -450,10 +445,11 @@ impl App {
     /// Whether the first keys of a chord wait in window OS. The ones of another window, and the ones that waited too long,
     /// are dropped.
     fn chord_waits(&mut self, os: u64) -> bool {
+        let wait = self.fixed.chord_wait;
         let (at, session) = &mut self.chord;
         session.expire();
         if *at != os {
-            *session = Session::new(CHORD_WAIT);
+            *session = Session::new(wait);
         }
         !session.pending().is_empty()
     }
@@ -461,7 +457,7 @@ impl App {
     /// EV is the one key of `edit.copy`, as it is over the text of a file.
     pub(crate) fn copies(&self, ev: KeyEvent) -> bool {
         let cx = KeyContext::new().with_flag("fileView", true);
-        let at = Session::new(CHORD_WAIT).feed(&self.keymap, ev, &cx);
+        let at = Session::new(self.fixed.chord_wait).feed(&self.keymap, ev, &cx);
         matches!(at, Resolution::Command(id) if id == "edit.copy")
     }
 
@@ -485,7 +481,7 @@ impl App {
         // 1. the key after the first keys of a chord; Esc drops them
         if self.chord_waits(os) {
             if escape {
-                self.chord.1 = Session::new(CHORD_WAIT);
+                self.chord.1 = Session::new(self.fixed.chord_wait);
                 return Changed::Nothing;
             }
             return self.run_chord(b, os, ev).unwrap_or(Changed::Nothing);

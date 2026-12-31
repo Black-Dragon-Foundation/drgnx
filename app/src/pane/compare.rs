@@ -39,14 +39,19 @@ const FILE: u64 = 2;
 /// A line that only the user's text has.
 const MINE: u64 = 3;
 
-/// The lines that both have, shown before and after a change.
-const BEFORE: usize = 1;
-const AFTER: usize = 2;
+/// How a comparison shows the lines round a change.
+#[derive(Clone, Copy)]
+struct Round {
+    /// The lines that both have, shown before and after a change.
+    before: usize,
+    after: usize,
+    /// The columns of a tab, as in the text's own view.
+    tab: usize,
+}
+
 /// The most rows of a view, and the most characters of a row.
 const ROWS: usize = 5_000;
 const CHARS: usize = 2_000;
-/// The columns of a tab, as in the text's own view.
-const TAB: usize = 4;
 
 /// The columns of a row (`typing.css`, `.dvw .l`): the number and the sign; and the row's height.
 const NUMBER: f32 = 44.0;
@@ -136,14 +141,14 @@ fn line(ui: &mut mynd::Ui, it: Obj<CompareRow>, kind: u64) {
 }
 
 /// A line as a row shows it: no line end, a tab as the room to its next stop, and no more than a pane can show.
-pub(crate) fn shown(line: &str) -> String {
+pub(crate) fn shown(line: &str, tab: usize) -> String {
     let line = line.strip_suffix('\n').unwrap_or(line);
     let line = line.strip_suffix('\r').unwrap_or(line);
     let mut out = String::new();
     let mut column = 0;
     for c in line.chars().take(CHARS) {
         if c == '\t' {
-            let room = TAB - column % TAB;
+            let room = tab - column % tab;
             out.extend(std::iter::repeat_n(' ', room));
             column += room;
         } else {
@@ -164,10 +169,10 @@ fn lines(t: &str) -> Vec<&str> {
 
 /// The changes of HUNKS that stand so near that the lines around them meet, each group with the lines of the user's text
 /// (END lines) that it shows.
-fn groups(hunks: Vec<Hunk>, end: usize) -> Vec<(Range<usize>, Vec<Hunk>)> {
+fn groups(hunks: Vec<Hunk>, end: usize, round: Round) -> Vec<(Range<usize>, Vec<Hunk>)> {
     let mut out: Vec<(Range<usize>, Vec<Hunk>)> = Vec::new();
     for h in hunks {
-        let rows = h.b.start.saturating_sub(BEFORE)..(h.b.end + AFTER).min(end);
+        let rows = h.b.start.saturating_sub(round.before)..(h.b.end + round.after).min(end);
         match out.last_mut() {
             Some((is, held)) if rows.start <= is.end => {
                 is.end = rows.end;
@@ -191,7 +196,7 @@ fn heading_row(text: String) -> CompareRow {
     }
 }
 /// The rows that say how the text THEIRS became OURS, under headings that say TITLE.
-fn rows(theirs: &str, ours: &str, title: &str) -> Vec<CompareRow> {
+fn rows(theirs: &str, ours: &str, title: &str, round: Round) -> Vec<CompareRow> {
     // the diff ends a line at a lone carriage return, and an editor does not
     let plain = |t: &str| t.replace("\r\n", "\n").replace('\r', "\u{240d}");
     let (a_text, b_text) = (plain(theirs), plain(ours));
@@ -200,7 +205,7 @@ fn rows(theirs: &str, ours: &str, title: &str) -> Vec<CompareRow> {
     let of = |all: &[&str], at: usize, kind: u64| CompareRow {
         kind,
         number: at as u64 + 1,
-        text: all.get(at).map(|l| shown(l)).unwrap_or_default(),
+        text: all.get(at).map(|l| shown(l, round.tab)).unwrap_or_default(),
     };
     let hunks = compare(&a_text, &b_text);
     if hunks.is_empty() {
@@ -212,7 +217,7 @@ fn rows(theirs: &str, ours: &str, title: &str) -> Vec<CompareRow> {
         return vec![head(what.to_owned())];
     }
     let mut out = Vec::new();
-    for (shows, hunks) in groups(hunks, b.len()) {
+    for (shows, hunks) in groups(hunks, b.len(), round) {
         out.push(head(format!("@@ {} \u{b7} {title}", shows.start + 1)));
         let mut at = shows.start;
         for h in hunks {
@@ -427,6 +432,16 @@ impl App {
         }
     }
 
+    /// Each compare view's rows are made again: the settings that shape them changed.
+    pub(crate) fn remake_compares(&mut self) {
+        for t in self.panes.tabs.values_mut() {
+            if let Some(c) = t.compare.as_mut() {
+                c.asked = None;
+            }
+        }
+        self.sync_compares();
+    }
+
     /// Whether a compare view has no rows yet: a picture waits for them.
     pub(crate) fn compare_waits(&self) -> bool {
         let mut views = self.panes.tabs.values().filter_map(|t| t.compare.as_ref());
@@ -445,13 +460,18 @@ impl App {
             return;
         }
         let ask = c.ask;
+        let round = Round {
+            before: self.fixed.lines_before,
+            after: self.fixed.lines_after,
+            tab: self.fixed.tab_size as usize,
+        };
         c.runs = true;
         c.asked = Some(texts.key);
         let (theirs, ours, title, note) = (texts.theirs, texts.ours, texts.title, texts.note);
         let work = move |_: &saman::Blocking| {
             let (theirs, ours) = (theirs.to_vec()?, ours.to_vec()?);
             let text = String::from_utf8_lossy;
-            let mut all = rows(&text(&theirs), &text(&ours), &title);
+            let mut all = rows(&text(&theirs), &text(&ours), &title, round);
             if let Some(note) = note {
                 all.insert(0, heading_row(note.to_owned()));
             }
@@ -490,6 +510,13 @@ impl App {
 mod tests {
     use super::*;
 
+    /// The values that ship.
+    const USUAL: Round = Round {
+        before: 1,
+        after: 2,
+        tab: 4,
+    };
+
     /// The rows of the two texts as words: the sign, the number and the text.
     fn said(theirs: &str, ours: &str) -> Vec<String> {
         let row = |r: CompareRow| match r.kind {
@@ -498,7 +525,7 @@ mod tests {
             FILE => format!("- {} {}", r.number, r.text),
             _ => format!("+ {} {}", r.number, r.text),
         };
-        rows(theirs, ours, "a \u{2192} b")
+        rows(theirs, ours, "a \u{2192} b", USUAL)
             .into_iter()
             .map(row)
             .collect()
@@ -574,8 +601,9 @@ mod tests {
 
     #[test]
     fn a_row_has_the_room_of_its_tabs_and_ends_where_no_pane_shows_more() {
-        assert_eq!(shown("\ta\tb\r\n"), "    a   b");
-        let long = shown(&"x".repeat(CHARS + 1));
+        assert_eq!(shown("\ta\tb\r\n", 4), "    a   b");
+        assert_eq!(shown("\ta", 2), "  a");
+        let long = shown(&"x".repeat(CHARS + 1), 4);
         assert_eq!(long.chars().count(), CHARS + 1);
         assert!(long.ends_with('\u{2026}'));
     }
@@ -584,7 +612,7 @@ mod tests {
     fn a_file_that_is_another_one_has_an_end_in_the_view() {
         let theirs = "a\n".repeat(3 * ROWS);
         let ours = "b\n".repeat(3 * ROWS);
-        let all = rows(&theirs, &ours, "t");
+        let all = rows(&theirs, &ours, "t", USUAL);
         assert_eq!(all.len(), ROWS + 1);
         assert_eq!(all[ROWS].kind, HEAD);
     }

@@ -55,11 +55,16 @@ static SCRATCH_MADE: AtomicU64 = AtomicU64::new(0);
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub struct LanguageId(pub String);
 
+/// The columns of a tab of a document that no setting changed.
+const TAB: u32 = 4;
+
 /// The editor's document set: the one owner of the open documents.
 #[derive(Default)]
 pub struct Docs {
     docs: BTreeMap<DocId, Document>,
     space: SeqSpace,
+    /// The width of a tab of each document of the set; none: the width of a new document.
+    tab: Option<u32>,
 }
 
 impl Docs {
@@ -78,6 +83,9 @@ impl Docs {
     pub fn insert(&mut self, mut doc: Document) -> Option<Document> {
         self.space.absorb(&doc.space);
         doc.space = self.space.clone();
+        if let Some(tab) = self.tab {
+            doc.tab = tab;
+        }
         let before = self.docs.remove(&doc.id);
         if let Some(before) = &before {
             doc.follow(before);
@@ -96,6 +104,14 @@ impl Docs {
         self.docs
             .get_mut(&id)
             .ok_or_else(|| villa::Error::not_found("This document is not open."))
+    }
+
+    /// Each document of the set, and each one that comes in later, has tabs of TAB columns.
+    pub fn set_tab(&mut self, tab: u32) {
+        self.tab = Some(tab);
+        for doc in self.docs.values_mut() {
+            doc.tab = tab;
+        }
     }
 
     /// Takes document ID out of the set (its tab is closed).
@@ -127,6 +143,8 @@ pub struct Document {
     pub stream_name: Option<String>,
     pub binding: Option<PathBuf>,
     pub language: LanguageId,
+    /// The columns of a tab.
+    tab: u32,
     /// The one state; only [`Document::transition`] moves it (a constructor gives the first one).
     state: DocState,
     buffer: Buffer,
@@ -755,6 +773,11 @@ impl Document {
         Ok(doc)
     }
 
+    /// The columns of a tab of this text ([`Docs::set_tab`]).
+    pub fn tab(&self) -> u32 {
+        self.tab
+    }
+
     /// Where in its file the text begins.
     pub fn begins(&self) -> Begins {
         self.begins
@@ -802,6 +825,7 @@ impl Document {
             binding: binding.map(Path::to_path_buf),
             // whoever opens a file knows which language it is (the packs' manifests); it sets it
             language: LanguageId("text".to_string()),
+            tab: TAB,
             state: DocState::loaded(read_only),
             base: base.map(|hash| (hash, buffer.rope().clone())),
             disk,

@@ -8,7 +8,8 @@ use skra::places::{Away, Change, Closed, Frame, Inside, Tab, Whole, Window, Wind
 use super::layout::each_tab;
 
 /// So many closed tabs of a window are kept.
-pub(crate) const CLOSED_MOST: usize = 20;
+#[cfg(test)]
+const KEEP: usize = 20;
 /// After so many starts in a row that did not prove to be good, no file is read before the user opens it.
 const TRIES_MOST: u8 = 2;
 
@@ -113,20 +114,20 @@ pub(crate) fn closed_alone(whole: &Whole, window: Window, now_ms: u64) -> Option
     Some(away_with(whole, &root, vec![window], now_ms))
 }
 
-/// The last [`CLOSED_MOST`] of TABS.
-fn newest(mut tabs: Vec<Tab>) -> Vec<Tab> {
-    let more = tabs.len().saturating_sub(CLOSED_MOST);
+/// The last KEEP (`recent.closed-tabs`) of TABS.
+fn newest(mut tabs: Vec<Tab>, keep: usize) -> Vec<Tab> {
+    let more = tabs.len().saturating_sub(keep);
     tabs.drain(..more);
     tabs
 }
 
 /// The tabs of INSIDE as closed ones, behind those that were closed.
-fn as_closed(inside: &Inside) -> Vec<Tab> {
+fn as_closed(inside: &Inside, keep: usize) -> Vec<Tab> {
     let open = inside.tabs().count() - inside.closed.len();
     let tabs = inside.closed.iter().chain(inside.tabs().take(open));
     let mut tabs: Vec<Tab> = tabs.cloned().collect();
     tabs.iter_mut().for_each(|t| t.preview = false);
-    newest(tabs)
+    newest(tabs, keep)
 }
 
 /// The window WINDOW shows the project ROOT now: the changes, and what is in it.
@@ -135,6 +136,7 @@ pub(crate) fn change_root(
     window: &Window,
     root: &Path,
     now_ms: u64,
+    keep: usize,
 ) -> (Vec<Change>, Inside) {
     let mut changes = Vec::new();
     if let Some(old) = &window.inside.root {
@@ -158,8 +160,8 @@ pub(crate) fn change_root(
         },
         (None, Some(kept)) => {
             let mut inside = kept.window.inside.clone();
-            inside.closed.extend(as_closed(&window.inside));
-            inside.closed = newest(inside.closed);
+            inside.closed.extend(as_closed(&window.inside, keep));
+            inside.closed = newest(inside.closed, keep);
             inside
         }
     };
@@ -182,7 +184,12 @@ pub(crate) fn change_root(
 }
 
 /// WINDOW shows the start page now: its project is away, and tabs with no project are closed ones.
-pub(crate) fn leave(whole: &Whole, window: &Window, now_ms: u64) -> (Vec<Change>, Inside) {
+pub(crate) fn leave(
+    whole: &Whole,
+    window: &Window,
+    now_ms: u64,
+    keep: usize,
+) -> (Vec<Change>, Inside) {
     let mut changes = Vec::new();
     let inside = match &window.inside.root {
         Some(root) => {
@@ -190,7 +197,7 @@ pub(crate) fn leave(whole: &Whole, window: &Window, now_ms: u64) -> (Vec<Change>
             Inside::default()
         }
         None => Inside {
-            closed: as_closed(&window.inside),
+            closed: as_closed(&window.inside, keep),
             ..Inside::default()
         },
     };
@@ -202,7 +209,7 @@ pub(crate) fn leave(whole: &Whole, window: &Window, now_ms: u64) -> (Vec<Change>
 }
 
 /// The window that a start opens after WHOLE, as HOW says.
-pub(crate) fn begin(whole: &Whole, how: &How, now_ms: u64) -> Begin {
+pub(crate) fn begin(whole: &Whole, how: &How, now_ms: u64, keep: usize) -> Begin {
     let front = whole.front.and_then(|f| whole.window(f));
     let front = front.or(whole.windows.first()).cloned();
     let mut window = front.unwrap_or_else(|| Window {
@@ -234,11 +241,11 @@ pub(crate) fn begin(whole: &Whole, how: &How, now_ms: u64) -> Begin {
         How::File(_) | How::AsLeft | How::StartPage => None,
     };
     if *how == How::StartPage {
-        let (more, inside) = leave(&now, &window, now_ms);
+        let (more, inside) = leave(&now, &window, now_ms, keep);
         put(&mut now, more);
         window.inside = inside;
     } else if let Some(root) = root.filter(|r| window.inside.root.as_ref() != Some(*r)) {
-        let (more, inside) = change_root(&now, &window, root, now_ms);
+        let (more, inside) = change_root(&now, &window, root, now_ms, keep);
         put(&mut now, more);
         window.inside = inside;
     }
@@ -348,7 +355,7 @@ mod tests {
 
     /// What a start after WHOLE opens, and the places after it.
     fn start(whole: &Whole, how: &How) -> (Window, Whole) {
-        let begin = begin(whole, how, 1);
+        let begin = begin(whole, how, 1, KEEP);
         let mut now = whole.clone();
         begin.changes.iter().for_each(|c| now.apply(c));
         (begin.window, now)
@@ -412,7 +419,7 @@ mod tests {
     fn tabs_with_no_project_go_with_the_first_one() {
         let loose = window(1, None, &[2]);
         let was = whole(vec![loose.clone()]);
-        let (_, inside) = change_root(&was, &loose, Path::new("/a"), 1);
+        let (_, inside) = change_root(&was, &loose, Path::new("/a"), 1, KEEP);
         assert_eq!(tabs(&inside), [2]);
         // a project that has a place of its own gets them as closed ones
         let mut was = was;
@@ -422,7 +429,7 @@ mod tests {
             vec![window(7, Some("/a"), &[8])],
             1,
         ));
-        let (_, inside) = change_root(&was, &loose, Path::new("/a"), 1);
+        let (_, inside) = change_root(&was, &loose, Path::new("/a"), 1, KEEP);
         assert_eq!(tabs(&inside), [8, 2]);
         assert_eq!(inside.closed.len(), 1);
     }
@@ -431,7 +438,7 @@ mod tests {
     fn after_two_tries_each_file_waits_for_the_user() {
         let mut was = whole(vec![window(1, Some("/a"), &[2, 3])]);
         was.tries = 1;
-        assert!(!begin(&was, &How::AsLeft, 1).held);
+        assert!(!begin(&was, &How::AsLeft, 1, KEEP).held);
         was.tries = 2;
         let (w, now) = start(&was, &How::AsLeft);
         assert!(w.inside.tabs().all(|t| t.held));
@@ -439,7 +446,7 @@ mod tests {
         // a normal end after it: only the marks of the tabs are left
         let mut now = now;
         now.apply(&Change::Ended(Ended::Quit));
-        assert!(!begin(&now, &How::AsLeft, 1).held);
+        assert!(!begin(&now, &How::AsLeft, 1, KEEP).held);
     }
 
     #[test]

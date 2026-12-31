@@ -244,7 +244,9 @@ impl Documents {
                             b,
                             ViewIn {
                                 focused,
-                                blink: e.pull(v.blink),
+                                blink: v.steady
+                                    || (v.file && !self.shared.rules.cursor_blinks)
+                                    || e.pull(v.blink),
                                 decos,
                             },
                         );

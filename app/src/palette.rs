@@ -37,8 +37,6 @@ use page::{Card, Group, GroupLine, Line, Row, Shape};
 pub(crate) const NAME: &str = "palette";
 /// How many rows Page Up and Page Down go.
 const PAGE: usize = 10;
-/// How many files the session remembers.
-const RECENT: usize = 50;
 
 /// One row of a list of files: a file, or a kept text.
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -337,7 +335,7 @@ impl Models {
     }
 
     /// Window OS shows FILE now.
-    pub(crate) fn window_shows(&mut self, os: u64, file: Option<PathBuf>) {
+    pub(crate) fn window_shows(&mut self, os: u64, file: Option<PathBuf>, keep: usize) {
         let Some(file) = file else {
             self.shows.remove(&os);
             return;
@@ -347,7 +345,7 @@ impl Models {
         }
         self.recent.retain(|f| *f != file);
         self.recent.insert(0, file.clone());
-        self.recent.truncate(RECENT);
+        self.recent.truncate(keep);
         self.shows.insert(os, file);
     }
 

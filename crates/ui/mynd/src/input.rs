@@ -71,9 +71,6 @@ pub enum Handled {
     Offers(Offer),
 }
 
-/// How far a press moves before it is a drag (logical px).
-pub(crate) const DRAG_THRESHOLD: f32 = 4.0;
-
 /// The input's store: the focus per window, the press and the drag in progress, the fields' compositions and the lists'
 /// selections (one per list, or per group).
 #[derive(Default)]
@@ -198,7 +195,7 @@ impl Documents {
                     self.drag_to(at);
                     return Handled::Yes;
                 }
-                let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > DRAG_THRESHOLD;
+                let far = (at.0.0 - p.at.0.0).hypot(at.1.0 - p.at.1.0) > self.shared.rules.drag_px;
                 if p.window != window || p.button != Button::Primary || !far {
                     return Handled::No;
                 }

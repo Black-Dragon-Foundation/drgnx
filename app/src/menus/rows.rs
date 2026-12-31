@@ -20,8 +20,6 @@ use crate::models::notices::COPY_PATH;
 use crate::palette::Mode;
 use crate::review::Pointed;
 
-/// The columns of a tab where blocks are found by their indent.
-const TAB: u32 = 4;
 /// The command of the last row of most menus.
 pub(super) const ALL: &str = "palette.open";
 
@@ -1075,6 +1073,7 @@ impl App {
         let what = folds::run(&self.registry, id)?;
         let docs = self.docs.documents();
         let cursor = docs.view_cursor(view).map_or(0, |(line, _)| line);
+        let tab = self.fixed.tab_size;
         let done = docs.change_folds(&mut self.engine, view, |buf, v| {
             let line = match at {
                 Some(at) => buf.line_of_char(buf.resolve(at)?),
@@ -1082,7 +1081,7 @@ impl App {
             };
             // at the end of the line, a block that begins in it holds the place
             let end = buf.line_chars(line).map_or(0, |l| l.end);
-            let mut model = folds::model(buf, TAB)?;
+            let mut model = folds::model(buf, tab)?;
             folds::apply(b, what, buf, v, &mut model, end)
         });
         done.ok_or_else(gone)??;

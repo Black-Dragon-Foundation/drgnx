@@ -28,6 +28,8 @@ pub(crate) struct Shared {
     pub cells: std::collections::HashMap<(Arc<str>, Arc<str>), Box<dyn std::any::Any>>,
     /// The commands' titles by id (`Documents::set_command_titles`).
     pub titles: std::collections::HashMap<String, String>,
+    /// The host's values of the views and of the input (`Documents::set_rules`).
+    pub rules: crate::Rules,
 }
 
 /// The builder of one instance: its engine, its slab and the block under construction.

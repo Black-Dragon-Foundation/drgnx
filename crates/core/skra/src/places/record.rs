@@ -933,7 +933,22 @@ impl Whole {
         &mut self.windows[at]
     }
 
-    /// CHANGE is so from now on.
+    /// Keep at most PROJECTS projects that are away, and WINDOWS windows of each: the oldest go first. Whether any went.
+    pub fn keep(&mut self, projects: usize, windows: usize) -> bool {
+        let mut went = false;
+        for away in &mut self.away {
+            let more = away.windows.len().saturating_sub(windows);
+            went |= more > 0;
+            away.windows.drain(..more);
+        }
+        let more = self.away.len().saturating_sub(projects);
+        went |= more > 0;
+        self.away.drain(..more);
+        went
+    }
+
+    /// CHANGE is so from now on. The owner of the places keeps their count to its own numbers ([`Whole::keep`]); here
+    /// only the most that it can set holds, so that a file that is read loses no place of a higher number.
     pub fn apply(&mut self, change: &Change) {
         match change {
             Change::Frame { window, frame } => self.window_mut(*window).frame = frame.clone(),
@@ -965,12 +980,8 @@ impl Whole {
             Change::Front(window) => self.front = *window,
             Change::Away(away) => {
                 self.away.retain(|a| a.root != away.root);
-                let mut away = away.clone();
-                let more = away.windows.len().saturating_sub(super::WINDOWS_AWAY);
-                away.windows.drain(..more);
-                self.away.push(away);
-                let more = self.away.len().saturating_sub(super::PROJECTS_AWAY);
-                self.away.drain(..more);
+                self.away.push(away.clone());
+                self.keep(super::PROJECTS_MOST, super::WINDOWS_MOST);
             }
             Change::Back { root } => self.away.retain(|a| a.root != *root),
             Change::Ran(ids) => self.ran = ids.clone(),

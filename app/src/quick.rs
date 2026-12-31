@@ -14,9 +14,6 @@ use serde_json::json;
 use crate::frame::{App, Changed};
 use crate::palette::Mode;
 
-/// How many files one answer holds: the method's own most.
-const MOST: usize = 200;
-
 /// The hub's answer to one request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
@@ -118,8 +115,9 @@ impl App {
         match self.quick.current(&root, &query).cloned() {
             Some(Ok(files)) => {
                 self.quick.held = None;
-                let note = if files.len() >= MOST {
-                    format!("The first {MOST} files. Type more to narrow the list.")
+                let most = self.fixed.found;
+                let note = if files.len() >= most {
+                    format!("The first {most} files. Type more to narrow the list.")
                 } else if files.is_empty() {
                     crate::palette::NO_FILES.to_owned()
                 } else {
@@ -144,7 +142,8 @@ impl App {
                     root: root.clone(),
                     query: query.clone(),
                 });
-                let params = json!({"root": root.to_string_lossy(), "query": query, "n": MOST});
+                let params =
+                    json!({"root": root.to_string_lossy(), "query": query, "n": self.fixed.found});
                 let call = link.hub().call::<_, FilesAnswer>(
                     "search/files",
                     &params,

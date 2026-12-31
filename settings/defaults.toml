@@ -2059,6 +2059,379 @@ default = "as-left"
 doc = "When drgnx starts: as-left (open the window, files and places of the last time), or start-page (only the start page)."
 
 [[setting]]
+name = "editor.tab-size"
+title = "Tab size"
+group = "Editor"
+reach = "project"
+unit = "columns"
+words = "indent width"
+kind = "int"
+default = 4
+min = 1
+max = 16
+doc = "How wide a tab is, and how far a file indents that has no indent of its own."
+
+[[setting]]
+name = "editor.line-numbers"
+title = "Line numbers"
+group = "Editor"
+reach = "app"
+words = "gutter"
+kind = "bool"
+default = true
+doc = "Show the number of each line. Without them the text takes their width."
+
+[[setting]]
+name = "editor.cursor.blink"
+title = "Cursor blinks"
+group = "Editor"
+reach = "app"
+words = "caret"
+kind = "bool"
+default = false
+doc = "The cursor goes on and off while you do not type. Off, an editor that nobody uses wakes for nothing."
+
+[[setting]]
+name = "editor.cursor.blink-time"
+title = "Time of one blink"
+group = "Editor"
+reach = "app"
+unit = "ms"
+words = "caret"
+kind = "int"
+default = 530
+min = 100
+max = 2000
+doc = "How long the cursor is on, and how long it is off."
+
+[[setting]]
+name = "editor.cursor.width"
+title = "Width of the cursor"
+group = "Editor"
+reach = "app"
+unit = "px"
+words = "caret thickness"
+kind = "int"
+default = 2
+min = 1
+max = 6
+doc = "How wide the cursor is."
+
+[[setting]]
+name = "editor.cursor.most"
+title = "Most cursors at once"
+group = "Editor"
+reach = "app"
+unit = "cursors"
+words = "multiple cursors limit"
+kind = "int"
+default = 10000
+min = 1
+max = 100000
+doc = "The most cursors in one view. With many cursors, each key press takes longer."
+
+[[setting]]
+name = "editor.copy-limit"
+title = "Largest copy"
+group = "Editor"
+reach = "app"
+unit = "MiB"
+words = "clipboard size"
+kind = "int"
+default = 8
+min = 1
+max = 16
+doc = "The largest text that one copy takes. A large copy can stop the window for a moment."
+
+[[setting]]
+name = "keys.chord-wait"
+title = "Wait for the second key"
+group = "Keys"
+reach = "app"
+unit = "ms"
+words = "chord prefix"
+kind = "int"
+default = 2000
+min = 200
+max = 10000
+doc = "How long the first keys of a chord wait for the next one."
+
+[[setting]]
+name = "ui.double-click-time"
+title = "Time of a double click"
+group = "Workbench"
+reach = "app"
+unit = "ms"
+words = "mouse"
+kind = "int"
+default = 500
+min = 100
+max = 2000
+doc = "Two clicks that are nearer in time than this are a double click."
+
+[[setting]]
+name = "ui.double-click-distance"
+title = "Distance of a double click"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "mouse"
+kind = "int"
+default = 4
+min = 1
+max = 32
+doc = "Two clicks that are nearer than this are a double click. A larger distance helps when the hand moves between the clicks."
+
+[[setting]]
+name = "ui.drag-distance"
+title = "Mouse movement that starts a drag"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "mouse drag"
+kind = "int"
+default = 4
+min = 1
+max = 32
+doc = "How far a press moves before it is a drag. A larger distance prevents a drag that you did not want."
+
+[[setting]]
+name = "ui.left-panel.fold-below"
+title = "Fold the left panel below"
+group = "Workbench"
+reach = "app"
+unit = "px"
+words = "sidebar narrow"
+kind = "int"
+default = 800
+min = 400
+max = 1600
+doc = "The left panel folds when the centre would be narrower than this. A larger number folds the panel sooner."
+
+[[setting]]
+name = "notices.shown"
+title = "Notices on the screen at once"
+group = "Workbench"
+reach = "app"
+words = "toast message"
+kind = "int"
+default = 3
+min = 1
+max = 10
+doc = "How many notices stand on the screen at once."
+
+[[setting]]
+name = "notices.listed"
+title = "Notices in the list"
+group = "Workbench"
+reach = "app"
+words = "message history"
+kind = "int"
+default = 50
+min = 10
+max = 200
+doc = "How many notices the list keeps."
+
+[[setting]]
+name = "recent.projects"
+title = "Recent projects"
+group = "Workbench"
+reach = "app"
+words = "history"
+kind = "int"
+default = 50
+min = 1
+max = 200
+doc = "How many recent projects are kept."
+
+[[setting]]
+name = "recent.files"
+title = "Recent files in quick open"
+group = "Workbench"
+reach = "app"
+words = "history palette"
+kind = "int"
+default = 50
+min = 1
+max = 500
+doc = "How many recent files quick open remembers."
+
+[[setting]]
+name = "recent.commands"
+title = "Commands remembered"
+group = "Workbench"
+reach = "app"
+words = "history palette"
+kind = "int"
+default = 20
+min = 1
+max = 100
+doc = "How many of the last commands are remembered."
+
+[[setting]]
+name = "recent.closed-tabs"
+title = "Closed tabs that can come back"
+group = "Workbench"
+reach = "app"
+words = "reopen"
+kind = "int"
+default = 20
+min = 0
+max = 100
+doc = "How many closed tabs can be opened again."
+
+[[setting]]
+name = "palette.found"
+title = "Most files and commands that the card finds"
+group = "Workbench"
+reach = "app"
+unit = "rows"
+words = "quick open results"
+kind = "int"
+default = 200
+min = 10
+max = 1000
+doc = "The most files, and the most commands, that a search in the card finds. More rows make the list slower while you type."
+
+[[setting]]
+name = "history.found"
+title = "Most rows of a search in History"
+group = "Workbench"
+reach = "app"
+unit = "rows"
+words = "git log results"
+kind = "int"
+default = 1000
+min = 10
+max = 2000
+doc = "The most rows that a search in History shows. More rows make the search in History slower."
+
+[[setting]]
+name = "places.projects"
+title = "Projects whose places are kept"
+group = "Storage"
+reach = "app"
+unit = "projects"
+words = "remember restore"
+kind = "int"
+default = 50
+min = 1
+max = 200
+doc = "For so many projects drgnx keeps where you were. A larger number keeps the names of more files on this computer."
+
+[[setting]]
+name = "places.windows"
+title = "Windows of a project whose places are kept"
+group = "Storage"
+reach = "app"
+unit = "windows"
+words = "remember restore"
+kind = "int"
+default = 8
+min = 1
+max = 32
+doc = "For so many windows of one project drgnx keeps where you were. A larger number keeps the names of more files on this computer."
+
+[[setting]]
+name = "compare.lines-before"
+title = "Lines before a change"
+group = "Editor"
+reach = "app"
+unit = "lines"
+words = "diff context"
+kind = "int"
+default = 1
+min = 0
+max = 20
+doc = "How many lines a comparison shows before a change."
+
+[[setting]]
+name = "compare.lines-after"
+title = "Lines after a change"
+group = "Editor"
+reach = "app"
+unit = "lines"
+words = "diff context"
+kind = "int"
+default = 2
+min = 0
+max = 20
+doc = "How many lines a comparison shows after a change."
+
+[[setting]]
+name = "agents.panel.last-steps"
+title = "Last steps under an agent"
+group = "Agents"
+reach = "app"
+unit = "steps"
+kind = "int"
+default = 3
+min = 1
+max = 20
+doc = "How many of its last steps the panel shows under an agent."
+
+[[setting]]
+name = "agents.panel.change-lines"
+title = "Lines around a change in a step"
+group = "Agents"
+reach = "app"
+unit = "lines"
+words = "diff context"
+kind = "int"
+default = 2
+min = 0
+max = 20
+doc = "How many lines a step shows around a change."
+
+[[setting]]
+name = "agents.panel.message-rows"
+title = "Largest height of the message field"
+group = "Agents"
+reach = "app"
+unit = "rows"
+kind = "int"
+default = 8
+min = 2
+max = 30
+doc = "The most rows of the field in which you write to an agent. It scrolls then."
+
+[[setting]]
+name = "agents.panel.output-lines"
+title = "Lines of an output shown at a time"
+group = "Agents"
+reach = "app"
+unit = "lines"
+kind = "int"
+default = 200
+min = 20
+max = 2000
+doc = "How many lines of an output or a comparison are shown at a time. More lines make a long conversation slower to draw."
+
+[[setting]]
+name = "agents.panel.earlier"
+title = "Earlier conversations in one part"
+group = "Agents"
+reach = "app"
+unit = "conversations"
+kind = "int"
+default = 50
+min = 10
+max = 200
+doc = "How many earlier conversations come at a time. More conversations take longer to come."
+
+[[setting]]
+name = "agents.panel.last-lines"
+title = "Last lines of an agent that ended"
+group = "Agents"
+reach = "app"
+unit = "lines"
+kind = "int"
+default = 4
+min = 1
+max = 20
+doc = "How many of its last lines the panel shows for an agent that ended. More lines make the panel longer for each agent that ended."
+
+[[setting]]
 name = "view.highlight-above"
 title = "No syntax colour above"
 group = "Files"
