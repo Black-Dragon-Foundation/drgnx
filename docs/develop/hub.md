@@ -2597,7 +2597,7 @@ the system) is another program of the account.
 ### What a program of an agent may do
 
 Each row of the registry says one word (`runstav::registry::FromProgram`); `test/conformance/class-matrix.json` holds it
-too, and `ratatoskr methods --markdown` prints it. A row with no word is read as `never`, and a test fails for it.
+too, and `drgnx methods --markdown` prints it. A row with no word is read as `never`, and a test fails for it.
 
 | Word | A program of an agent | Another program of the account | The editor |
 |---|---|---|---|
