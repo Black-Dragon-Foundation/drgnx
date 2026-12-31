@@ -54,7 +54,9 @@ installed.
 `agy` has the modes `default`, `accept-edits`, `plan` and `auto`. drgnx switches only `default`.
 The lock of `agy` is not proven: no source says how to make each tool ask the client. So:
 
-- A chat session runs. A worker or manager session is refused, and the refusal says why.
+- A chat session runs. It can only chat, in every preset, also in Autonomous: it reads, and it talks to its model. It
+  changes no file, runs no command that changes something, uses no browser and takes no task. A worker or manager
+  session is refused, and the refusal says why.
 - A switch to another mode is refused with the allowed list (`default`).
 - A mode the agent changes itself (`current_mode_update`) shows in the snapshot field `setup.modes.currentModeId`.
 

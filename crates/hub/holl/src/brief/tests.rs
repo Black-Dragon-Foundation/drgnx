@@ -112,6 +112,7 @@ fn a_brief_says_what_the_gate_will_do_for_its_session() {
             provider: Some("p1".into()),
             ..worker()
         };
+        gate.set_cap("w1", false);
         let ctx = ActionCtx {
             session: Some("w1".into()),
             ..ActionCtx::default()
