@@ -7504,7 +7504,10 @@ tree). The secret files (the one list of names, `stig::secret`, and the settings
 `agents.checkpoint-cap` (summed over the shadow repositories of the folder; one prune runs at a time, and it measures
 again after its claim), the refs of finished
 sessions go oldest first and the repositories are collected (`git gc --prune=now`), one at a time; with nothing finished
-left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). After a collection each
+left, snapshots stop and the editors get one `notice` (a running task's refs are never removed). The stop is no flag
+that stays: each take compares the last measured size with the cap of this time, and it goes on again when the setting is
+raised or a session ends (an ended session counts as finished, and the next measure lists only the folders that changed).
+After a collection each
 `index-*` of the repository goes, as one can name objects that are gone; the next tree makes it again.
 
 A take holds its repository's `indexes.lock` shared until the ref of its tree is written; a collection holds it alone.
