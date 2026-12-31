@@ -1,4 +1,4 @@
-;; Adapted from the highlights of tree-sitter/tree-sitter-haskell@c30d812bc90827f1a54106a25bc9a6307f5cdcec (queries/highlights.scm).
+;; Adapted from the highlights of tree-sitter/tree-sitter-haskell@97288e585b0bd44199720280d067fa35bacd81ff (queries/highlights.scm).
 ;; Only the patterns inside the portable predicate subset are kept (eq?, match?, any-of?, not-eq?, not-match?):
 ;; 0 pattern(s) using another predicate or a non-portable regexp were left out.
 
@@ -61,6 +61,7 @@
   "then"
   "else"
   "case"
+  "cases"
   "of"
 ] @keyword.conditional
 
@@ -116,11 +117,12 @@
   "infixr"
 ] @keyword
 
-(decl
-  [
-   name: (variable) @function
-   names: (binding_list (variable) @function)
-  ])
+[
+  (decl/function name: (variable) @function)
+  (decl/bind name: (variable) @function)
+  (decl/signature name: (variable) @function)
+  (decl/signature names: (binding_list (variable) @function))
+]
 
 (decl/bind
   name: (variable) @variable)
@@ -133,8 +135,10 @@
   name: (variable) @_name
   type: (type))
   .
-  (decl
-    name: (variable) @variable)
+  [
+    (decl/function name: (variable) @variable)
+    (decl/bind name: (variable) @variable)
+  ]
     match: (_)
   (#eq? @_name @variable))
 
@@ -150,8 +154,10 @@
     constructor: (name) @_type)
   (#eq? @_type "IO"))
   .
-  (decl
-    name: (variable) @function)
+  [
+    (decl/function name: (variable) @function)
+    (decl/bind name: (variable) @function)
+  ]
     match: (_)
   (#eq? @_name @function))
 
