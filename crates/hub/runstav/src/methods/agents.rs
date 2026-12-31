@@ -752,6 +752,7 @@ pub struct RuleList {
 /// A command that the user said yes to at least 5 times, and never no, in the last 7 days.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_256)]
 pub struct RuleAgain {
     /// What `agents/rules/add` takes as `command`.
     pub command: String,

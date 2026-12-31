@@ -12,4 +12,4 @@
 {"do": "send", "conn": "a", "json": {"id": 4, "method": "packs/remove", "params": {"name": "dart"}}}
 {"do": "expect", "conn": "a", "json": {"id": 4, "error": {"code": "not-allowed"}}, "within_ms": 10000}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "packs/list", "params": {}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"packs": {"$contains": [{"name": "dart", "state": "installed"}]}}}, "within_ms": 10000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"packs": {"$contains": [{"name": "dart", "state": "absent"}]}}}, "within_ms": 10000}

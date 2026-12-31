@@ -279,6 +279,7 @@ pub struct HiddenCard {
 /// `cards/hidden`'s answer.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::cap::lists_1000)]
 pub struct HiddenCards {
     pub cards: Vec<HiddenCard>,
 }

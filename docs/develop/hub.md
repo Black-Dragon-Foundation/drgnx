@@ -965,7 +965,7 @@ without a note here. A `RUSTFLAGS` in the environment replaces the config's flag
   status once; later calls return nothing. A start never forks the hub: on Linux draugr calls `posix_spawn` itself and
   awaits the exit on a pidfd (the only starts that fork are `deny_syscall`, systems other than Linux and Linux on musl; see
   "Processes" in the standards), and every wait of a start has a deadline (`START_DEADLINE`). There is no `PR_SET_PDEATHSIG`: it fires when the forking *thread* exits,
-  and tokio's threads come and go. Sandboxed children start from one long-lived thread instead (`spawn_pinned`):
+  and tokio's threads come and go. Every child starts from one long-lived thread instead (`draugr-spawner`):
   bwrap's `--die-with-parent` and the inner helper's parent-death signal would otherwise fire when a pool thread
   retires. hermod's `Conn::spawn` (every agent session and `agents/probe`) always uses it, and `Conn::stderr` gives the
   hub the agent's stderr before the agent speaks, for `gleipnir::read_status`.

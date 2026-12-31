@@ -366,11 +366,12 @@ Steps 2 and 3 below are the forking start (`Opts::deny_syscall`, other systems, 
 `spawn` consumes its `Spec` and drops the `PassFd`s once the child is started, so the parent keeps no copy of a pipe
 end it waits on for EOF. Never keep a clone of a `Spec` that has `pass_fds`.
 
-**`spawn_pinned`.** bwrap's `--die-with-parent` and the reduced helper's `PR_SET_PDEATHSIG` fire when the *thread*
-that forked them exits. A spawn from a tokio blocking-pool thread would kill the sandbox when that thread retires.
-`spawn_pinned` hands the spec to one thread, `draugr-spawner`, which is started on first use and lives as long as
-the process. That thread enters the caller's runtime and spawns. If the caller stopped waiting, the thread kills the
-child's group. Every sandboxed spawn goes through it; other spawns keep `spawn`. A spawn with `Opts::nice` goes to the
+**The spawner thread.** bwrap's `--die-with-parent` and the reduced helper's `PR_SET_PDEATHSIG` fire when the
+*thread* that started them exits. A spawn from a tokio blocking-pool thread killed the sandbox when that thread
+retired, 10 s later. So every start (`spawn`, `spawn_with`, `spawn_pinned`, `spawn_now`, `spawn_direct`) hands the
+spec to one thread, `draugr-spawner`, which is started on first use and lives as long as the process. That thread
+enters the caller's runtime and spawns. If the caller stopped waiting, the thread kills the child's group.
+`spawn_pinned` is the older name of the same start. A spawn with `Opts::nice` goes to the
 kept spawner thread of that niceness (`draugr-nice<N>`, which sets its own niceness first): on Linux a child has the
 niceness of the thread that creates it, so there is no instant at which it runs at the hub's. The wait on a spawner
 thread's queue has a deadline (`START_DEADLINE`) like every wait of a start.

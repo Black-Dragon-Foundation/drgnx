@@ -32,10 +32,6 @@ from_pack = "javascript"
 required = true
 
 [[grammars]]
-name = "jsdoc"
-from_pack = "javascript"
-
-[[grammars]]
 name = "css"
 from_pack = "css"
 required = true
