@@ -106,6 +106,30 @@ fn every_builtin_pack_passes_and_is_named_for_its_folder() {
     .unwrap();
 }
 
+/// The stage `packs-check` builds each pinned grammar of a pack, compiles the pack's queries against it and parses
+/// broken, cut and hostile text with it (`packs check`). It says nothing of a pack that has no grammar of its own: its
+/// queries are then compiled nowhere. So each pack pins one, and the ones that need none have no query.
+#[test]
+fn every_pack_has_a_grammar_that_the_packs_check_builds() {
+    // plain text with a name: no colours, no grammar
+    const NO_GRAMMAR: [&str; 1] = ["tsv"];
+    saman::entry(|b| {
+        for (name, m) in all(b) {
+            let pinned = skald::builtin::units_of(&m).len();
+            if !NO_GRAMMAR.contains(&name.as_str()) {
+                assert!(pinned > 0, "{name}: no grammar is built for it");
+                continue;
+            }
+            let queries = packs_dir().join(&name).join("queries");
+            assert!(
+                pinned == 0 && !eitri::fs::present(b, &queries),
+                "{name}: it is not a pack without a grammar and queries"
+            );
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn the_languages_of_today_are_all_there() {
     saman::entry(|b| {

@@ -16,7 +16,7 @@ Run **Extensions** from the command palette. It opens a page in a tab.
 - **Turn off in this project** writes the setting `packs.off` for this project. A window with no project has the same
   lists and pages, without this button.
 - In a narrow tile one of the list and the page shows. **Back to the list** goes back.
-- The x of a question, or `Esc`, takes the question away. An installation that runs goes on; only **Stop** ends it,
+- The x of a question, or `Esc`, takes the question away. An installation that runs goes on; only **Stop** ends it, with its download at once,
   and a press on its words in the status bar shows the question again.
 - When an installation fails, the question says why, one time for the languages that failed for the same reason.
 
