@@ -36,9 +36,9 @@ const DESCRIPTION: &str = "Search this project's code, docs and plans by its ind
 - why: path: why a file is (not) indexed
 - at: file, line: the definition there
 - bases: branches for git_scope
-- searches: your saved searches
-- type: path, line, name: its type, by the language server
-In a worktree pass `worktree` (folder name) in args. Rows carry handles only with handles. any + answer does grep -l and -c. Read only the range outline or symbols gives. Grep is right for docs and git-ignored files.";
+- searches: saved ones
+- type: path, line, name: its type (language server)
+In a worktree pass `worktree` (folder name). Rows carry handles only with handles. any + answer does grep -l and -c. Read only the range outline or symbols gives. Grep is right for docs and ignored files.";
 
 /// The `code` tool.
 struct Code;
@@ -76,7 +76,7 @@ impl Tool<Ctx> for Code {
             "type": "object",
             "properties": {
                 "op": {"type": "string", "enum": super::change::with_help(&OPS)},
-                "args": {"type": "object", "description": "the op's arguments (main ones above); every op takes `worktree` (folder name or absolute path); `path` names a file, folder or glob"}
+                "args": {"type": "object", "description": "the op's arguments (main ones above); every op takes `worktree` (folder name or absolute path); `path` is a file, folder or glob"}
             },
             "required": ["op"],
             "additionalProperties": false

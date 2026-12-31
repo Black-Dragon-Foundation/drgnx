@@ -230,6 +230,7 @@ pub const TOOL_TABLE: &[ToolRow] = &[
     code_op("at", "the definition around a line"),
     code_op("bases", "the bases of the branch scope"),
     code_op("searches", "the recent and saved searches"),
+    code_op("type", "the type of a name"),
     // change and tx: the caller's overlay of its worktree (the body of every op is the tool itself)
     op(
         "change",
