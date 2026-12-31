@@ -183,6 +183,8 @@ const NO_GROUP: &[&str] = &[
     "undo.take-back",
     "view.as-page",
     "view.bottom",
+    // for one state of a file only: the palette is where the notice sends the user
+    "view.colours-again",
     "view.edit-here",
     "view.keep",
     "view.page-beside",

@@ -54,6 +54,8 @@ struct Held {
     asks: BTreeMap<String, (String, bool)>,
     /// By id: what the last build of a parser of its own said of this computer.
     note: BTreeMap<String, &'static str>,
+    /// By id: the hash of the version whose colour process did not start, the last time that one was asked for.
+    dead: BTreeMap<String, String>,
     /// The builds that are marked as at work and not started yet, by id and operation.
     pending: Vec<(String, u64)>,
 }
@@ -293,22 +295,25 @@ impl Shelf {
                     .and_then(|r| r.withdrawn.clone());
                 let working = held.working.get(id);
                 let own = foreign.get(id);
-                let note = own
-                    .filter(|_| working.is_none())
-                    .and_then(|f| held.note.get(id).copied().or_else(|| f.words()));
+                let note = own.filter(|_| working.is_none()).and_then(|f| {
+                    // a part that does not run is never said to run
+                    installed
+                        .is_some_and(|e| held.dead.get(id) == Some(&e.hash))
+                        .then_some(foreign::NO_START)
+                        .or_else(|| held.note.get(id).copied())
+                        .or_else(|| f.words())
+                });
                 // one that is not built and says nothing of this computer can be tried again
                 let unbuilt = own.is_some_and(|f| !f.built()) && note.is_none();
-                let failed = held
-                    .failed
-                    .get(id)
-                    .cloned()
-                    .or_else(|| unbuilt.then(|| foreign::NOT_BUILT.to_owned()));
+                let failed = held.failed.get(id).cloned();
                 let state = if working.is_some() {
                     ShelfState::Working
                 } else if withdrawn.is_some() {
                     ShelfState::Withdrawn
                 } else if failed.is_some() {
                     ShelfState::Failed
+                } else if unbuilt {
+                    ShelfState::Unbuilt
                 } else if installed.is_some() {
                     ShelfState::Installed
                 } else {
@@ -341,7 +346,9 @@ impl Shelf {
                     needs_compiler: not_here.contains(id),
                     parser_missing: own.is_none() && unparsed.contains(id),
                     note: note.map(str::to_owned),
-                    reason: withdrawn.or(failed),
+                    reason: withdrawn
+                        .or(failed)
+                        .or_else(|| unbuilt.then(|| foreign::NOT_BUILT.to_owned())),
                     address: installed
                         .filter(|_| row.is_none())
                         .map(|e| e.address.clone()),

@@ -202,7 +202,7 @@ fn an_update_without_its_parser_keeps_the_one_before() {
         assert_eq!(serves(), std::slice::from_ref(&first));
         let rows = again.shelf(b).unwrap().rows;
         let row = rows.iter().find(|r| r.id == "far").unwrap();
-        assert_eq!(row.state, ShelfState::Failed);
+        assert_eq!(row.state, ShelfState::Unbuilt);
         assert_eq!(row.reason.as_deref(), Some("Its parser is not built yet."));
     })
     .unwrap();
@@ -276,6 +276,20 @@ fn a_foreign_parser_has_its_own_folder() {
             ],
             1,
         );
+        // a colour process that does not start is said on the row, until one starts
+        let note = |hash: &str, started: bool| {
+            shelf.colour_started("far", hash, started);
+            let rows = shelf.shelf(b).unwrap().rows;
+            rows.into_iter()
+                .find(|r| r.id == "far")
+                .unwrap()
+                .note
+                .unwrap()
+        };
+        let no_start = "No colours: its closed process does not start.";
+        assert_eq!(note(&hash, false), no_start);
+        assert_ne!(note(&hash, true), no_start);
+        assert_ne!(note("another version", false), no_start);
         let fetched = crate::parse_worker::fetched(b, &env);
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].spec.lib, at.join("parser.so"));
@@ -320,7 +334,8 @@ fn a_foreign_parser_that_is_not_built_says_why_and_leaves_no_half() {
         shelf.stop(b).unwrap();
         build(b, &shelf);
         assert!(!built(&hash));
-        assert_eq!(row().state, ShelfState::Failed);
+        // a stopped build failed at nothing
+        assert_eq!(row().state, ShelfState::Unbuilt);
         shelf.start_foreign("far");
         build(b, &shelf);
         assert!(built(&hash));

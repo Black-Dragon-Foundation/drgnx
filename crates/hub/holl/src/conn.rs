@@ -839,8 +839,9 @@ mod probe {
     }
 }
 
-/// `__test_matrix_ask {action, who, session?, plan?, facts?}` (test-hooks): the matrix gate asked for ACTION by WHO in
-/// that session and plan with those facts, as the hub's own callers ask it (an Ask makes and announces the card);
+/// `__test_matrix_ask {action, who, session?, plan?, facts?, locked?}` (test-hooks): the matrix gate asked for ACTION
+/// by WHO in that session and plan with those facts (`locked: true`: first say that drgnx holds the lock of the
+/// session, which a session with no start has not), as the hub's own callers ask it (an Ask makes and announces the card);
 /// answered `{"gate": "allow"}`, `{"gate": "ask", "card": N}` or `{"gate": "never", "why": W}`.  The rows of the
 /// browser cards raise their cards with it.
 #[cfg(feature = "test-hooks")]
@@ -862,6 +863,11 @@ mod matrix_ask {
         }
         let p = &req.params;
         let text = |k: &str| p[k].as_str().map(str::to_owned);
+        if p["locked"].as_bool() == Some(true)
+            && let Some(sid) = text("session")
+        {
+            front.core.matrix.set_cap(&sid, false);
+        }
         let result = match p["action"].as_str().and_then(Action::from_id) {
             None => json!({"gate": "never", "why": "no such action"}),
             Some(a) => {

@@ -1,0 +1,10 @@
+{"scenario": "matrix/an-unknown-session-only-chats", "requires": ["v1", "test-hooks"], "doc": "A session that the hub never started and keeps no record of can only chat: the browser is never, with why. The same question for a session whose lock drgnx holds asks the user. What makes it fail: an unknown session that is judged by its role's cells."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"action": "browser", "who": {"role": "chat"}, "session": "s9"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"gate": "never", "why": "$string"}}}
+{"do": "sql_expect", "path": "$DATA/work.db", "sql": "select count(*) from card where kind = 'matrix'", "rows": [[0]]}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_matrix_ask", "params": {"action": "browser", "who": {"role": "chat"}, "session": "s9", "locked": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"gate": "ask", "card": "$capture:c1"}}}

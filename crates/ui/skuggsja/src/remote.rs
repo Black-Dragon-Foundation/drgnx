@@ -315,8 +315,11 @@ mod tests {
             (0, 1, "", Some("bc")),
             (4, 0, "yy", Some("bc")),
             (6, 0, "_", Some("b_c")),
-            (6, 2, "", Some("")),
-            (7, 0, "!", Some("bc")),
+            // "cd" goes: "b" is not new text, and keeps its colour
+            (6, 2, "", Some("b")),
+            // typed at the end of the piece: it takes its colour; typed one char later: it does not
+            (7, 0, "!", Some("bc!")),
+            (8, 0, "!", Some("bc")),
         ] {
             let mut buf = Buffer::from_bytes(b"one\nabcd\n");
             let mut remote = Remote::new(&buf, Arc::new(|| {}));

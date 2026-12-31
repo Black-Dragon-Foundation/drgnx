@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::agents::{Bench, WIDE, agent, named, notices, place, says, talk, words};
 use crate::common;
+use crate::kept::hold_saves;
 
 /// What the hub says of the agents that can start: Claude and Codex, and whether they are INSTALLED.
 fn profiles(root: &str, installed: bool) -> Value {
@@ -398,6 +399,8 @@ fn keys_before_the_draft_is_read_are_not_lost(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
     // as the editor does at its start: the text is read from its journal, and is there before its field is made
     t.app.keep_unsaved(b).unwrap();
+    // the read of the draft's journal waits behind this, until the keys are queued
+    let read = hold_saves(&mut t.app);
     t.says("1 running");
     t.app.press(1, "agent.focus", None);
     t.app.press(1, "agent.open", None);
@@ -407,6 +410,7 @@ fn keys_before_the_draft_is_read_are_not_lost(b) {
     t.app.queue_key(1, named(Named::Backspace));
     t.app.queue_key(1, KeyEvent::ch('b'));
     assert_eq!(t.app.agents_draft("a"), None, "its text is not read yet");
+    read.wait();
     t.turn();
     t.until("the field", |app| app.agents_draft("a").is_some_and(|d| !d.is_empty()));
     t.turn();
@@ -420,6 +424,8 @@ fn keys_before_the_draft_is_read_are_not_lost(b) {
 fn a_send_before_the_draft_is_read_sends_all_that_was_typed(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
     t.stub.hold("agents/send");
+    // the read of the draft's journal waits behind this, until the keys are queued
+    let read = hold_saves(&mut t.app);
     t.says("1 running");
     t.app.press(1, "agent.focus", None);
     t.app.press(1, "agent.open", None);
@@ -427,6 +433,7 @@ fn a_send_before_the_draft_is_read_sends_all_that_was_typed(b) {
         t.app.queue_key(1, key);
     }
     assert_eq!(t.app.agents_draft("a"), None, "its text is not read yet");
+    read.wait();
     assert_eq!(t.asked_later("agents/send")["params"]["text"], "go");
     t.until("the next message", |app| app.agents_draft("a").is_some_and(|d| d.ends_with('x')));
     assert_eq!(t.stub.waiting("agents/send"), 0);

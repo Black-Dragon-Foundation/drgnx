@@ -96,7 +96,16 @@ fn come_of(got: u64, size: u64) -> String {
     format!("{got} of {}", size_words(size))
 }
 
-fn step_words(step: &str) -> &'static str {
+/// WORDS as a line of their own: with a capital.
+fn line_of(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+pub(super) fn step_words(step: &str) -> &'static str {
     match step {
         "fetch" => "downloading",
         "check" => "checking",
@@ -107,7 +116,7 @@ fn step_words(step: &str) -> &'static str {
     }
 }
 
-/// A language that is not of our list, whose parser is not there: the hub says no more of it.
+/// A language that is not of our list, whose parser is not there.
 const NOT_BUILT: &str = "Its parser is not built yet.";
 
 /// The language of the view that ROW says.
@@ -118,6 +127,7 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         ShelfState::Installed => Stands::Installed,
         ShelfState::Working => Stands::Working,
         ShelfState::Failed => Stands::Failed,
+        ShelfState::Unbuilt => Stands::Unbuilt,
         ShelfState::Withdrawn => Stands::Withdrawn,
     };
     // the second line: what the user must know, else what it gives, else the size of what a yes brings
@@ -127,11 +137,20 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
+    } else if !row.ours && stands == Stands::Working && row.step.as_deref() == Some("build") {
+        line_of(step_words("build"))
+    } else if !row.ours
+        && matches!(stands, Stands::Failed | Stands::Unbuilt)
+        && row.reason.is_some()
+    {
+        // what it gives when it runs would be false here
+        row.reason.clone().unwrap_or_default()
     } else if let Some(note) = &row.note {
         note.clone()
     } else if row.parser_missing && !row.ours && stands == Stands::Working {
-        step_words(row.step.as_deref().unwrap_or_default()).to_owned()
+        line_of(step_words(row.step.as_deref().unwrap_or_default()))
     } else if row.parser_missing && !row.ours {
+        // the hub says it of one with no parser of its own that it could build
         NOT_BUILT.to_owned()
     } else if row.parser_missing {
         "No parser yet: no colours or definitions.".to_owned()
@@ -169,7 +188,11 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .map(|s| step_words(s).to_owned())
             .unwrap_or_default(),
         // a red line is for a fault: the origin and the state of a parser are said elsewhere
-        reason: row.reason.clone().unwrap_or_default(),
+        reason: row
+            .reason
+            .clone()
+            .filter(|_| stands != Stands::Unbuilt)
+            .unwrap_or_default(),
         ..Language::default()
     }
 }
@@ -310,7 +333,7 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
     }
     let ready: Vec<&str> = of
         .iter()
-        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed))
+        .filter(|l| !matches!(l.stands, Stands::Working | Stands::Failed | Stands::Unbuilt))
         .map(|l| l.name.as_str())
         .collect();
     let all_of = of.len();
@@ -326,6 +349,7 @@ pub(super) fn progress(all: &[Language], ids: &[String], root: Option<&Path>) ->
             state: match l.stands {
                 Stands::Working => l.doing.clone(),
                 Stands::Failed => "not installed".to_owned(),
+                Stands::Unbuilt => "not built".to_owned(),
                 _ => READY.to_owned(),
             },
             why: why(l)

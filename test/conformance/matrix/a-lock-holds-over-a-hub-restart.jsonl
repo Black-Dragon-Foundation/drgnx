@@ -1,0 +1,27 @@
+{"scenario": "matrix/a-lock-holds-over-a-hub-restart", "requires": ["v1", "test-hooks"], "doc": "A hub that did not start a session judges it by what its start recorded of its lock. A worker whose lock drgnx holds is not started again by the new hub (its row is marked ended, so nothing calls the start): the yes that the user settled before the restart still allows the same question, and a job control on the agent socket of the session is judged as a worker's. A chat of an agent with no lock stays chat only. What makes it fail: a hub that takes an unstarted session for one with no lock (never, and not-allowed), or that gives the unlocked chat a lock."}
+{"do": "root"}
+{"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/work"], "expect_code": 0}
+{"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-locked = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"] }, mock-plain = { env = [\"GEMINI_API_KEY=mock\"], command = [\"$MOCK\", \"acp\", \"--as\", \"agy\"], provider = \"agy\" } }\n"}
+{"do": "start", "hub": "h"}
+{"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "agents/start", "params": {"profile": "mock-locked", "cwd": "$ROOT/work", "role": "worker"}}}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:sid", "name": "$string"}}, "within_ms": 20000}
+{"do": "send", "conn": "c", "json": {"id": 2, "method": "agents/start", "params": {"profile": "mock-plain", "cwd": "$ROOT/work"}}}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"id": "$capture:plain", "name": "$string"}}, "within_ms": 20000}
+{"do": "send", "conn": "c", "json": {"id": 3, "method": "__test_matrix_ask", "params": {"action": "browser.web", "who": {"role": "worker"}, "session": "$sid", "facts": {"host": "example.com:443"}}}}
+{"do": "expect", "conn": "c", "json": {"id": 3, "result": {"gate": "ask", "card": "$capture:c1"}}}
+{"do": "send", "conn": "c", "json": {"id": 4, "method": "cards/settle", "params": {"card": "$c1", "choice": "session"}}}
+{"do": "expect", "conn": "c", "json": {"id": 4, "result": {"settled": true}}}
+{"do": "kill", "hub": "h", "signal": "TERM"}
+{"do": "expect_exit", "hub": "h", "code": 0, "within_ms": 15000}
+{"do": "sqlite", "path": "$DATA/runtime.db", "sql": ["update asession set ended_at = 1000 * strftime('%s', 'now')"]}
+{"do": "start", "hub": "h2", "same_root_as": "h", "args": ["--agent-socket", "$sid:j1"]}
+{"do": "connect", "conn": "c2", "hub": "h2"}
+{"do": "connect", "conn": "a", "hub": "h2", "socket": "agent:$sid", "as": "service"}
+{"do": "send", "conn": "c2", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"action": "browser.web", "who": {"role": "worker"}, "session": "$sid", "facts": {"host": "example.com:443"}}}}
+{"do": "expect", "conn": "c2", "json": {"id": 1, "result": {"gate": "allow"}}}
+{"do": "send", "conn": "a", "json": {"id": 1, "method": "jobs/move", "params": {"job": "nojob", "machine": "local"}}}
+{"do": "expect", "conn": "a", "json": {"id": 1, "error": {"code": "invalid-params", "path": "job"}}, "within_ms": 10000}
+{"do": "send", "conn": "c2", "json": {"id": 2, "method": "__test_matrix_ask", "params": {"action": "browser.web", "who": {"role": "chat"}, "session": "$plain", "facts": {"host": "example.com:443"}}}}
+{"do": "expect", "conn": "c2", "json": {"id": 2, "result": {"gate": "never", "why": "$string"}}}

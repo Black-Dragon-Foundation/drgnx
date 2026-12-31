@@ -14,7 +14,7 @@ use gleipnir::{Sandbox, Tier};
 use holl::parse_worker::Sandboxed;
 use hrafn::Lang;
 use hrafn::chunk::worker::colours::{Colours, Edit, Row};
-use hrafn::chunk::worker::{Init, Launch, Worker, WorkerError, WorkerSpec};
+use hrafn::chunk::worker::{Fetched, Init, Launch, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
 use runstav::paths::Env;
 use std::path::{Path, PathBuf};
@@ -617,6 +617,85 @@ fn leaves(b: &saman::Blocking, pid: u32, word: &str, into: &mut Vec<u32>) {
     }
 }
 
+/// Each thread of the worker PID is stopped and it uses no processor time while this process uses its own; the time that
+/// it has used.
+fn stands_still(b: &saman::Blocking, pid: u32, when: &str) -> u64 {
+    let threads: Vec<PathBuf> = eitri::fs::read_dir(b, format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .map(|t| t.path().join("stat"))
+        .collect();
+    assert!(
+        threads.len() > 1,
+        "{when}: the library's thread is not there"
+    );
+    // a stop signal is taken by each thread when the kernel next runs it: the answer can be here first
+    skuld::wait_until("each thread of the worker is stopped", 10, || {
+        threads.iter().all(|t| stat(b, t).0 == 'T').then_some(())
+    });
+    let used = stat(b, format!("/proc/{pid}/stat")).1;
+    use_own_time(b, 50);
+    assert_eq!(
+        stat(b, format!("/proc/{pid}/stat")).1,
+        used,
+        "{when}: it used the processor"
+    );
+    used
+}
+
+/// Waits for the end of the process PID: gone, or a zombie that the system has not taken yet.
+fn ends(b: &saman::Blocking, pid: u32) {
+    let path = format!("/proc/{pid}/stat");
+    skuld::wait_until("the end of a stopped worker", 60, || {
+        eitri::fs::read_to_string(b, &path)
+            .map_or(true, |s| {
+                s.rsplit_once(')')
+                    .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
+            })
+            .then_some(())
+    });
+}
+
+/// A set with the `burn` library as a fetched pack that claims `.burn`, its worker under the sandbox of FX.
+fn burn_set(b: &saman::Blocking, fx: &Fx) -> hrafn::chunk::ParserSet {
+    let fetched = Fetched {
+        spec: spec(b, "burn", "burn", "fixture:burn"),
+        init: probe_init(),
+        extensions: vec!["burn".into()],
+    };
+    let launch = Arc::new(launcher(b, fx));
+    hrafn::chunk::ParserSet::build(Default::default(), vec![fetched], launch)
+}
+
+/// One file cut by the worker of [`burn_set`].
+fn burn_cut(b: &saman::Blocking, set: &hrafn::chunk::ParserSet) {
+    let pack = set.claims("a.burn").expect("the pack");
+    pack.chunk(b, "a.burn", false, "{\"a\": 1}", BUDGET)
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+// Fault: a fetched pack's worker goes on using the processor between two requests, does not go on for the next one, or
+// outlives the set that was replaced.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_fetched_packs_worker_stands_still_between_two_requests_and_ends_with_its_set() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let set = burn_set(b, &fx);
+        burn_cut(b, &set);
+        let mut found = Vec::new();
+        leaves(b, std::process::id(), "burn", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let pid = found[0];
+        stands_still(b, pid, "after the first request");
+        burn_cut(b, &set);
+        stands_still(b, pid, "after the second request");
+        drop(set);
+        ends(b, pid);
+    })
+    .unwrap();
+}
+
 // Fault: a thread that a stranger's library starts goes on using the processor between two requests (the process is not
 // stopped, or the wrong one is), or the worker does not go on for the next request.
 #[test]
@@ -633,28 +712,7 @@ fn a_thread_of_the_library_stands_still_between_two_answers() {
         leaves(b, std::process::id(), "burn", &mut found);
         assert_eq!(found.len(), 1, "{found:?}");
         let pid = found[0];
-        let still = |when: &str| {
-            let threads: Vec<PathBuf> = eitri::fs::read_dir(b, format!("/proc/{pid}/task"))
-                .unwrap()
-                .flatten()
-                .map(|t| t.path().join("stat"))
-                .collect();
-            assert!(
-                threads.len() > 1,
-                "{when}: the library's thread is not there"
-            );
-            for t in &threads {
-                assert_eq!(stat(b, t).0, 'T', "{when}: a thread is not stopped");
-            }
-            let used = stat(b, format!("/proc/{pid}/stat")).1;
-            use_own_time(b, 50);
-            assert_eq!(
-                stat(b, format!("/proc/{pid}/stat")).1,
-                used,
-                "{when}: it used the processor"
-            );
-            used
-        };
+        let still = |when: &str| stands_still(b, pid, when);
         let first = still("after the text");
         let mut last = first;
         // the thread runs only while a request is answered, so it gets a little time with each
@@ -688,6 +746,9 @@ fn a_hub_that_holds_a_colour_process() {
             .unwrap()
             .expect("the query compiles");
         worker.text(b, "{\"a\": 1}", true).unwrap();
+        // and a stopped worker of a search beside it
+        let set = burn_set(b, &fx);
+        burn_cut(b, &set);
         eitri::replace_file(b, &dir.join("ready"), b"ready").unwrap();
         let mut rest = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut rest).unwrap();
@@ -695,7 +756,8 @@ fn a_hub_that_holds_a_colour_process() {
     .unwrap();
 }
 
-// Fault: a colour process (stopped between two requests) lives on after its hub is killed with no chance to end it.
+// Fault: a worker stopped between two requests, of colours or of a search, lives on after its hub is killed with no
+// chance to end it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn no_colour_process_lives_after_its_hub_is_killed() {
@@ -720,28 +782,22 @@ fn no_colour_process_lives_after_its_hub_is_killed() {
         });
         let mut found = Vec::new();
         leaves(b, hub.id(), "burn", &mut found);
-        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found.len(), 2, "{found:?}");
         hub.kill().unwrap();
         hub.wait().unwrap();
-        let path = format!("/proc/{}/stat", found[0]);
-        skuld::wait_until("the end of the colour process", wait, || {
-            // gone, or a zombie that the system has not taken yet
-            eitri::fs::read_to_string(b, &path)
-                .map_or(true, |s| {
-                    s.rsplit_once(')')
-                        .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
-                })
-                .then_some(())
-        });
+        for pid in found {
+            ends(b, pid);
+        }
     })
     .unwrap();
 }
 
 /// The memory that one colour process holds at rest, after a text of 2,000 lines and its rows: said as a number, and
-/// below the limit of the sandbox. No idle end: four of them can stay.
+/// below the limit of the sandbox. No idle end: four of them can stay. Its hard limits are the ones that the kernel
+/// holds it to: the data of 512 MiB, soft and hard alike, so that the process cannot raise it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
-fn a_colour_process_at_rest_holds_little_memory() {
+fn measure_a_colour_process_at_rest_holds_little_memory() {
     saman::entry(|b| {
         let fx = Fx::new(b);
         let wspec = spec(b, "rust", "rust", "rust");
@@ -757,18 +813,66 @@ fn a_colour_process_at_rest_holds_little_memory() {
         leaves(b, std::process::id(), "rust", &mut found);
         assert_eq!(found.len(), 1, "{found:?}");
         let status = eitri::fs::read_to_string(b, format!("/proc/{}/status", found[0])).unwrap();
-        let kib: u64 = status
-            .lines()
-            .find_map(|l| {
-                l.strip_prefix("VmRSS:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse()
-                    .ok()
-            })
-            .unwrap();
-        annall::out_line(&format!("W5 colour process at rest: {} MiB", kib / 1024));
-        assert!(kib / 1024 < 512, "{kib} KiB");
+        let field = |name: &str| -> u64 {
+            status
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix(name)?
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+                .unwrap()
+        };
+        let (kib, mapped, data) = (field("VmRSS:"), field("VmSize:"), field("VmData:"));
+        // the mapped size is of this build of the binary: it is why the limit is of the data, not of the address space
+        annall::out_line(&format!(
+            "W5 colour process at rest: {} MiB, mapped {} MiB, data {} MiB",
+            kib / 1024,
+            mapped / 1024,
+            data / 1024
+        ));
+        assert!(data / 1024 < 512, "{data} KiB");
+        let limits = eitri::fs::read_to_string(b, format!("/proc/{}/limits", found[0])).unwrap();
+        for (name, bytes) in [
+            ("Max data size", 512u64 << 20),
+            ("Max address space", 1 << 30),
+        ] {
+            let line = limits.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+            let both: Vec<&str> = line.split_whitespace().take(2).collect();
+            assert_eq!(both, [bytes.to_string(), bytes.to_string()], "{name}");
+        }
+    })
+    .unwrap();
+}
+
+/// A parser that takes 160 MiB while it parses meets the data limit and nothing else: under a limit of 128 MiB its
+/// process ends and gives no rows, so the file stays plain, and the hub goes on; under the product's limit, on the same
+/// text and in the same sandbox, it answers.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_parser_over_the_data_limit_ends_alone() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let wspec = spec(b, "greedy", "greedy", "fixture:greedy");
+        let rows = |launch: &Sandboxed| -> villa::Result<Vec<Row>> {
+            let mut worker = Colours::start(b, launch, &wspec, "(string) @string".into())?
+                .expect("the query compiles");
+            worker.text(b, "[\"a\"]\n", true)?;
+            worker.rows(b, Vec::new(), std::slice::from_ref(&(0..1)))
+        };
+        let mut small = launcher(b, &fx);
+        small.colours_data = 128 << 20;
+        let refused = rows(&small);
+        assert!(refused.is_err(), "{refused:?}");
+        skuld::wait_until("the end of the colour process", 60, || {
+            let mut found = Vec::new();
+            leaves(b, std::process::id(), "greedy", &mut found);
+            found.is_empty().then_some(())
+        });
+        let answered = rows(&launcher(b, &fx)).expect("the same parse under the product's limit");
+        assert!(!answered.is_empty());
     })
     .unwrap();
 }
@@ -781,7 +885,25 @@ fn burn_lines(said: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-const WAYS: [&str; 5] = ["fork", "vfork", "clone3", "posix_spawn", "execve"];
+const WAYS: [&str; 17] = [
+    "fork",
+    "vfork",
+    "clone3",
+    "posix_spawn",
+    "execve",
+    "sigcont-kill",
+    "sigcont-tkill",
+    "sigcont-tgkill",
+    "sigcont-rt_sigqueueinfo",
+    "sigcont-rt_tgsigqueueinfo",
+    "sigcont-pidfd_send_signal",
+    "timer_create",
+    "mq_notify",
+    "f_setsig",
+    "pdeathsig",
+    "pty-unlock",
+    "controlling-tty",
+];
 
 /// The worker of SPEC started with no sandbox (its own filter only) and given INIT: its end status and its stderr, for a
 /// failure text. A status of the sandboxed process is not given to the caller.
@@ -813,8 +935,8 @@ fn plainly(b: &saman::Blocking, spec: &WorkerSpec, init: &[u8]) -> String {
     )
 }
 
-/// The control: the same library loaded with no filter (the load check, plainly) starts a process in each way, and its
-/// thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
+/// The control: the same library loaded with no filter (the load check, plainly) starts a process and continues itself
+/// in each way, and its thread uses the processor. The container may refuse `clone3` itself, so either answer is taken for it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn the_burn_library_started_plainly_starts_processes_and_burns() {

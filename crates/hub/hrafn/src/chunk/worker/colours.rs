@@ -332,7 +332,7 @@ impl Colours {
         let first = live
             .ask(b, init, START_DEADLINE)
             .and_then(|first| match first {
-                Answer::Ready { .. } => (live.still)(b, true).map(|()| true),
+                Answer::Ready { .. } => live.stand(b, true).map(|()| true),
                 Answer::NoQuery => Ok(false),
                 _ => {
                     Err("the worker's first word was not the one that says it is ready".to_owned())
@@ -416,9 +416,10 @@ impl Colours {
             return Err("the worker has ended".to_owned());
         };
         self.next += 1;
-        let got = (live.still)(b, false)
+        let got = live
+            .stand(b, false)
             .and_then(|()| live.ask(b, body, within))
-            .and_then(|answer| (live.still)(b, true).map(|()| answer));
+            .and_then(|answer| live.stand(b, true).map(|()| answer));
         if got.is_err() {
             self.end();
         }

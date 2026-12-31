@@ -188,7 +188,7 @@ impl Rig {
                 task: None,
                 job: None,
                 acp: String::new(),
-                enforced: false,
+                locked: false,
                 parent: None,
                 at: 1.0,
             },

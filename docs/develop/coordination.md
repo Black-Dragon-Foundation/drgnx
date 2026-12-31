@@ -1430,6 +1430,14 @@ its entity's data and counts only when the user's tx wrote that field: urdr keep
 never decides it). `ActionCtx::of_session` fills a session's project and plan from the runner's scope table (a plan
 run's, or the one `open_as` derives from the task a session starts on).
 
+**Agents with no lock can only chat.** A session that drgnx holds no lock for, and a session the gate knows nothing
+of, gets the chat's cells whatever its role says. The start of a session is the one writer of that fact: it says it
+to the gate (`set_cap`) before it reads any cell, and records it in the session's row (`asession.enforced`, which holds
+whether the lock is held). A hub that did not start a session reads the row at its own start, before it serves
+(`manager::restore_locks`), so a job's socket, a settled card and a queued step of that session are judged as before. A
+manager's worker gets its delegation back with it; with no delegation to read it stays chat only. A session with no
+row, or a row that says no lock, can only chat until its next start.
+
 **Grant records (the browser rows).** A matrix card is otherwise one answer to one question, so a retry after a yes
 would make a new card. For `browser`, `browser.web` and `browser.private` the user's yes is a `grant` entity of
 access `matrix` (`norn::grants::create_matrix`; [store.md](store.md), "Grants"), with a scope: once (the session,

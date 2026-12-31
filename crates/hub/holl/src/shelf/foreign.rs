@@ -12,6 +12,7 @@ const NO_COMPILER: &str = "Needs a C compiler on this computer.";
 const NO_SANDBOX: &str = "This computer has no closed process for it: plain text.";
 const NO_COLOURS: &str = "This extension brings no colours that drgnx can use.";
 pub(super) const NOT_BUILT: &str = "Its parser is not built yet.";
+pub(super) const NO_START: &str = "No colours: its closed process does not start.";
 
 /// What builds the parsers in the staging folder of one call. The hub's runs each step in the sandbox.
 pub(super) type Compile = Arc<
@@ -148,6 +149,21 @@ impl Shelf {
         Ok((spec, query))
     }
 
+    /// Whether the colour process of ID at the version HASH STARTED: what its row says follows it.
+    pub(crate) fn colour_started(&self, id: &str, hash: &str, started: bool) {
+        let changed = {
+            let mut held = saman::lock(&self.held);
+            if started {
+                held.dead.remove(id).is_some()
+            } else {
+                held.dead.insert(id.to_owned(), hash.to_owned()).as_deref() != Some(hash)
+            }
+        };
+        if changed {
+            (self.told)(BTreeSet::from([id.to_owned()]));
+        }
+    }
+
     /// Marks the build of the parsers of ID as at work; [`Shelf::build_pending`] starts it. A build of an older version
     /// of it ends.
     pub(super) fn start_foreign(&self, id: &str) {
@@ -158,6 +174,7 @@ impl Shelf {
         }
         held.failed.remove(id);
         held.note.remove(id);
+        held.dead.remove(id);
         held.got.remove(id);
         let at = At {
             op,

@@ -100,14 +100,14 @@ fn lacking(of: &[(&str, &str, u32, u64)]) -> Value {
 /// What the row of an added language says of its parser in the scene STATE; none for another scene.
 fn added_parser(state: &str) -> Option<Value> {
     Some(match state {
-        "foreign" => json!({ "parser_missing": true }),
-        "parserbuild" => json!({ "parser_missing": true, "state": "working", "step": "build" }),
-        "parserfail" => json!({
-            "parser_missing": true, "state": "failed", "reason": "Its parser did not compile.",
+        "foreign" => json!({ "state": "unbuilt", "reason": "Its parser is not built yet." }),
+        "parserbuild" => json!({ "state": "working", "step": "build" }),
+        // a long name beside a chip: the chip gives way first
+        "parserlong" => json!({
+            "state": "working", "step": "build", "name": "Zig with colours for every dialect and build file"
         }),
-        "parseroff" => json!({
-            "parser_missing": true, "note": "Needs a C compiler on this computer.",
-        }),
+        "parserfail" => json!({ "state": "failed", "reason": "Its parser did not compile." }),
+        "parseroff" => json!({ "note": "Needs a C compiler on this computer." }),
         "parseron" => json!({ "note": "Colours and definitions come from a closed process." }),
         _ => return None,
     })

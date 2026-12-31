@@ -210,7 +210,13 @@ impl<'b> Bench<'b> {
                 });
                 stund::timeout(left, either).await
             });
-            assert!(came.is_ok(), "the hub never got {method}");
+            assert!(
+                came.is_ok(),
+                "the hub never got {method}: {:?} in {} with {:?}",
+                words(&self.app, 1),
+                self.app.window_text(1),
+                notices(&mut self.app)
+            );
             self.app.poll_hub(self.b).expect("what the link told");
         }
         self.asked(method)

@@ -3,7 +3,7 @@
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"action": "browser", "who": {"role": "chat"}, "session": "s1"}}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"locked": true, "action": "browser", "who": {"role": "chat"}, "session": "s1"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"gate": "ask", "card": "$capture:c1"}}}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "cards/settle", "params": {"card": "$c1", "choice": "plan"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "error": {"code": "invalid-params"}}}

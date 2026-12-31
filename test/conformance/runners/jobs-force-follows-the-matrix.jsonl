@@ -2,6 +2,8 @@
 {"do": "root"}
 {"do": "start", "hub": "h", "args": ["--agent-socket", "s1:j1"]}
 {"do": "connect", "conn": "c", "hub": "h"}
+{"do": "send", "conn": "c", "json": {"id": 100, "method": "__test_matrix_ask", "params": {"action": "job.force", "who": {"role": "worker"}, "session": "s1", "locked": true}}}
+{"do": "expect", "conn": "c", "json": {"id": 100, "result": {"gate": "allow"}}}
 {"do": "connect", "conn": "a", "hub": "h", "socket": "agent:s1", "as": "service"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "jobs/force", "params": {"job": "nojob"}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "error": {"code": "invalid-params", "path": "job"}}, "within_ms": 10000}

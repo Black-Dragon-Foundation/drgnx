@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -675,7 +676,8 @@ pub struct Started {
     /// The end of what the process wrote to stderr (a refusal or a fault says why there): added to a failure's reason.
     pub stderr: Box<dyn Fn() -> String + Send>,
     /// With true the process stands still (no thread of it uses the processor) until it is called with false. A worker
-    /// of colours stands still between two requests.
+    /// of a stranger's library (of colours, or of a fetched pack) stands still between two requests; for the others
+    /// this does nothing.
     pub still: Still,
 }
 
@@ -737,6 +739,8 @@ struct Live {
     kill: Box<dyn FnMut() + Send>,
     stderr: Box<dyn Fn() -> String + Send>,
     still: Still,
+    /// Whether the process stands still now.
+    stands: bool,
 }
 
 impl Live {
@@ -784,11 +788,22 @@ impl Live {
             kill: started.kill,
             stderr: started.stderr,
             still: started.still,
+            stands: false,
         })
     }
 
     fn end(&mut self) {
         (self.kill)();
+    }
+
+    /// The one stop of a worker: STILL after an answer was read in full, not STILL before the next request is written.
+    /// An end needs neither: its kill ends a stopped process too.
+    fn stand(&mut self, b: &saman::Blocking, still: bool) -> Result<(), String> {
+        if self.stands != still {
+            (self.still)(b, still)?;
+            self.stands = still;
+        }
+        Ok(())
     }
 
     /// BODY as a frame to the worker, written within WITHIN.
@@ -1283,6 +1298,9 @@ impl Worker {
         if live.unsolicited() {
             return Err(self.fail_with(FailWhy::Unasked));
         }
+        if let Err(e) = live.stand(b2, false) {
+            return Err(self.fail_with(FailWhy::Input(e)));
+        }
         if let Err(e) = live.send(b2, body, request_deadline) {
             return Err(self.fail_with(FailWhy::Input(e)));
         }
@@ -1310,6 +1328,15 @@ impl Worker {
                 Ok(r)
             }
             other => Err(self.fail_with(FailWhy::OutOfTurn(format!("{other:?}")))),
+        }
+    }
+
+    /// Lets the live process stand still until the next request.
+    fn stand(&mut self, b: &saman::Blocking) {
+        if let WorkerState::Live { live } = &mut self.state
+            && let Err(e) = live.stand(b, true)
+        {
+            drop(self.fail_with(FailWhy::Input(e)));
         }
     }
 
@@ -1650,6 +1677,40 @@ pub struct FetchedPack {
     /// The worker, between turns. A turn takes it out with a short lock, runs the request with no lock held, and puts it
     /// back with a short lock, on the error path too. It is `None` only inside a turn, or after a request panicked.
     worker: Mutex<Option<Worker>>,
+    /// The [`AtWork`] that live: with one, the worker does not stand still after a request.
+    holds: AtomicUsize,
+}
+
+/// While this lives, the fetched packs' workers of a set run on between two requests: more requests come (a pass, a
+/// search). When the last one of a pack drops, its worker stands still again, on a thread of its own.
+pub struct AtWork(Vec<Arc<FetchedPack>>);
+
+impl AtWork {
+    pub(super) fn on(packs: &[Arc<FetchedPack>]) -> AtWork {
+        for p in packs {
+            p.holds.fetch_add(1, Ordering::SeqCst);
+        }
+        AtWork(packs.to_vec())
+    }
+}
+
+impl Drop for AtWork {
+    fn drop(&mut self) {
+        let mut done = std::mem::take(&mut self.0);
+        done.retain(|p| p.holds.fetch_sub(1, Ordering::SeqCst) == 1);
+        if done.is_empty() {
+            return;
+        }
+        // a turn that does nothing ends as each turn does, with the stop
+        let stop = move |b: &saman::Blocking| {
+            for p in done {
+                annall::done(p.in_turn(b, |_| Ok(())), "a parse worker's stop");
+            }
+        };
+        if let Err(e) = saman::spawn_thread("hrafn-parse-still", stop) {
+            tracing::warn!("the parse workers run on until their next request: {e}");
+        }
+    }
 }
 
 impl FetchedPack {
@@ -1683,6 +1744,7 @@ impl FetchedPack {
             digest,
             turn: saman::Serial::new(),
             worker: Mutex::new(Some(Worker::new(f.spec, f.init, launch))),
+            holds: AtomicUsize::new(0),
         }
     }
 
@@ -1699,6 +1761,10 @@ impl FetchedPack {
             return Err(WorkerError::Dead(self.lost()));
         };
         let out = step(&mut worker);
+        // the answer is read in full
+        if self.holds.load(Ordering::SeqCst) == 0 {
+            worker.stand(b);
+        }
         *saman::lock(&self.worker) = Some(worker);
         out
     }

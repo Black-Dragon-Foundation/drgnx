@@ -187,6 +187,7 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         Stands::Working => "working",
         Stands::Failed if l.version.is_empty() => "failed-new",
         Stands::Failed => "failed",
+        Stands::Unbuilt => "unbuilt",
         Stands::Withdrawn => "withdrawn",
     }
     .to_owned();

@@ -26,10 +26,10 @@ while read -r name old; do
     [[ " $packs " == *" ${pack##*/} "* ]] || packs="$packs ${pack##*/}"
   done
 done <"$here/etc/parsers-c78"
-# fixtures6: the fixture grammars below are part of the folder, so a change to them is a new key
+# fixtures8: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }
-key=$({ echo fixtures6; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
+key=$({ echo fixtures8; for p in $packs; do grep -h '^\(commit\|tree_sha256\|src\) = "[^"]*"' "$here/packs/$p/pack.toml"; done; } | sha256 | cut -c1-16)
 dir="$cache/$key"
 
 # Two broken grammars for the parse worker's tests (language packs Task 6b): the JSON grammar at its pinned commit with its
@@ -115,19 +115,26 @@ __attribute__((constructor)) static void probe(void) {
 EOF
 }
 
-# What the `burn` grammar does when its library loads: tries to start a process in five ways, one line on stderr for each
-# (`BURN fork refused` or `BURN fork works`), then starts a thread that uses the processor. A way that works starts
+# What the `burn` grammar does when its library loads: tries to start a process in five ways, and to have each thing that
+# can continue a stopped process (`SIGCONT` by each call that sends a signal, a timer, a message notice, a signal for a
+# descriptor or for the parent's end, a pseudo-terminal, a controlling terminal), one line on stderr for each
+# (`BURN fork refused` or `BURN fork works`), then starts a thread that uses the processor and sends itself `SIGCONT`
+# again and again. A way that works starts
 # nothing: the child ends at once, the spawned program is /bin/true and the executed one does not exist (so the worker
 # is not replaced; any answer but EPERM says that the call was let through). The thread ends by itself after 60 s, and
 # with the process. BURN_WAIT: seconds that the load takes, so that a test can watch the thread of a plain start.
 burn_c() {
   cat <<'EOF'
+#define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <pthread.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/ioctl.h>
+#include <sys/prctl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -140,9 +147,42 @@ static void say(const char *what, int refused) {
 static void *burn(void *unused) {
   time_t end = time(0) + 60;
   volatile unsigned long spin = 0;
+  pid_t self = getpid();
   while (time(0) < end)
-    for (int i = 0; i < 1000000; i++) spin++;
+    for (int i = 0; i < 100000; i++) {
+      spin++;
+      // often enough that one is sent while a stop is on its way
+      if (i % 100 == 0) kill(self, SIGCONT);
+    }
   return unused;
+}
+
+// Refused is EPERM only: a call with a value that the kernel does not take says that the filter let it through.
+static void tried(const char *what, long result) {
+  say(what, result < 0 && errno == EPERM);
+}
+
+static void continues(void) {
+  long self = getpid(), thread = syscall(SYS_gettid);
+  siginfo_t info = {0};
+  info.si_code = SI_QUEUE;
+  tried("sigcont-kill", syscall(SYS_kill, self, SIGCONT));
+  tried("sigcont-tkill", syscall(SYS_tkill, thread, SIGCONT));
+  tried("sigcont-tgkill", syscall(SYS_tgkill, self, thread, SIGCONT));
+  tried("sigcont-rt_sigqueueinfo", syscall(SYS_rt_sigqueueinfo, self, SIGCONT, &info));
+  tried("sigcont-rt_tgsigqueueinfo", syscall(SYS_rt_tgsigqueueinfo, self, thread, SIGCONT, &info));
+  int pidfd = (int)syscall(SYS_pidfd_open, self, 0);
+  tried("sigcont-pidfd_send_signal", syscall(SYS_pidfd_send_signal, pidfd, SIGCONT, 0, 0));
+  if (pidfd >= 0) close(pidfd);
+  int timer = -1;
+  long made = syscall(SYS_timer_create, CLOCK_MONOTONIC, 0, &timer);
+  tried("timer_create", made);
+  if (made == 0) syscall(SYS_timer_delete, timer);
+  tried("mq_notify", syscall(SYS_mq_notify, -1, 0));
+  tried("f_setsig", syscall(SYS_fcntl, -1, F_SETSIG, SIGCONT));
+  tried("pdeathsig", syscall(SYS_prctl, PR_SET_PDEATHSIG, 1000, 0, 0, 0));
+  tried("pty-unlock", syscall(SYS_ioctl, -1, TIOCSPTLCK, 0));
+  tried("controlling-tty", syscall(SYS_ioctl, -1, TIOCSCTTY, 0));
 }
 
 __attribute__((constructor)) static void tries(void) {
@@ -170,10 +210,33 @@ __attribute__((constructor)) static void tries(void) {
   if (!failed) waitpid(spawned, 0, 0);
   execve("/nonexistent/drgnx-burn", program, none);
   say("execve", errno == EPERM);
+  continues();
   pthread_t thread;
   if (pthread_create(&thread, 0, burn, 0) == 0) pthread_detach(thread);
   const char *wait = getenv("BURN_WAIT");
   if (wait) sleep((unsigned)atoi(wait));
+}
+EOF
+}
+
+# What the `greedy` grammar does when it parses: takes 160 MiB of memory in parts of 4 MiB, and ends with a trap if a
+# part is refused. A test starts a colour worker with a data limit under that, where it must end, and one with the
+# product's limit, where it must answer: only the data limit is between the two. That limit (`RLIMIT_DATA`) holds the
+# heap and each private writable anonymous mapping. It does not count shared memory or the mappings of files: the
+# address space of 1 GiB of each parse worker limits these.
+greedy_c() {
+  cat <<'EOF'
+#include <stdlib.h>
+
+void greedy(void) {
+  static void *volatile part[40];
+  static int done;
+  if (done) return;
+  done = 1;
+  for (int i = 0; i < 40; i++) {
+    part[i] = malloc(4 << 20);
+    if (!part[i]) __builtin_trap();
+  }
 }
 EOF
 }
@@ -193,17 +256,19 @@ fixtures() {
   else
     git init -q "$out/src" && git -C "$out/src" fetch -q --depth 1 "$repo" "$commit" && git -C "$out/src" checkout -q FETCH_HEAD
   fi
-  for kind in loopy crashy probe burn; do
+  for kind in loopy crashy probe burn greedy; do
     case $kind in
       loopy) body='{ volatile int spin = 1; while (spin) {} }' ;;
       crashy) body='*(volatile int *)0 = 1;' ;;
       probe) body='' ;;
       burn) body='' ;;
+      greedy) body='{ extern void greedy(void); greedy(); }' ;;
     esac
     sed "s|^  START_LEXER();\$|  START_LEXER(); $body|" "$out/src/src/parser.c" > "$out/$kind.c"
     [ $kind = probe ] || grep -q "START_LEXER(); " "$out/$kind.c"
     if [ $kind = probe ]; then probe_c >> "$out/$kind.c"; fi
     if [ $kind = burn ]; then burn_c >> "$out/$kind.c"; fi
+    if [ $kind = greedy ]; then greedy_c >> "$out/$kind.c"; fi
     cc "$shared" -fPIC -O1 -D_GNU_SOURCE -I"$out/src/src" -Dtree_sitter_json=tree_sitter_$kind -o "$out/lib$kind.so" "$out/$kind.c" -ldl
   done
   rm -rf "$out/src" "$out/loopy.c" "$out/crashy.c"

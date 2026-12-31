@@ -776,13 +776,15 @@ async fn serve(args: ServeArgs, tree: Tree) -> Exit {
     // the programs of the user's login shell, for a hub that no editor tells; nothing waits for the read
     front.core.login_env.turn_on(&front.tree, &front.shell_env);
     front.read_login_env();
+    front.core.agents.open_store(runtime.clone());
+    // before a socket of a session takes a call: the gate knows what each recorded start knew of its lock
+    crate::manager::restore_locks(&*front).await;
     // the sessions' sockets: those of live owners bound again (a bridge redials the same path), before serving
     front
         .mcp
         .open_store(env.clone(), socket.clone(), runtime.clone());
     front.mcp.bind_search(&front);
     front.mcp.restore().await;
-    front.core.agents.open_store(runtime.clone());
     // the owners that end after every task below (the tree ends the last started first): the search's open projects,
     // then the process rows below
     {

@@ -12,7 +12,7 @@ use super::folds::FoldQuery;
 use super::pool::Pool;
 use super::refs;
 use super::registry::Kinds;
-use super::worker::{Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
+use super::worker::{AtWork, Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
 use crate::files::Lang;
 use skald::registry::{Grammars, Loaded, Missing, MissingWhy};
 use std::collections::BTreeMap;
@@ -76,7 +76,7 @@ pub struct ParserSet {
     kinds: Arc<Kinds>,
     /// By [`Kind`]'s number. Field order is drop order: the queries and workers go before the grammars they point into.
     slots: Vec<Slot>,
-    fetched: Vec<FetchedPack>,
+    fetched: Vec<Arc<FetchedPack>>,
     /// The built-in kinds' parse workers; none: this process parses (a tool, a test).
     pool: Option<Arc<Pool>>,
     said: Mutex<BTreeMap<String, Unavailable>>,
@@ -137,9 +137,9 @@ impl ParserSet {
                 },
             })
             .collect();
-        let fetched: Vec<FetchedPack> = fetched
+        let fetched: Vec<Arc<FetchedPack>> = fetched
             .into_iter()
-            .map(|f| FetchedPack::new(f, launch.clone()))
+            .map(|f| Arc::new(FetchedPack::new(f, launch.clone())))
             .collect();
         let (stamp, version) = stamp_of(&kinds, &slots, &fetched);
         ParserSet {
@@ -356,12 +356,20 @@ impl ParserSet {
     /// The fetched pack whose files have PATH's extension.
     pub fn claims(&self, path: &str) -> Option<&FetchedPack> {
         let ext = path.rsplit('/').next()?.rsplit_once('.')?.1;
-        self.fetched.iter().find(|p| p.has_extension(ext))
+        let found = self.fetched.iter().find(|p| p.has_extension(ext));
+        found.map(Arc::as_ref)
+    }
+
+    /// For a caller with many files: the fetched packs' workers do not stand still after each one while the answer
+    /// lives.
+    pub fn at_work(&self) -> AtWork {
+        AtWork::on(&self.fetched)
     }
 
     /// The fetched pack called NAME.
     pub fn fetched(&self, name: &str) -> Option<&FetchedPack> {
-        self.fetched.iter().find(|p| p.pack() == name)
+        let found = self.fetched.iter().find(|p| p.pack() == name);
+        found.map(Arc::as_ref)
     }
 
     /// PACK reads as text, WHY: said once per pack in this set, to the log.
@@ -499,7 +507,7 @@ impl ParserSet {
 }
 
 /// The language stamp of the SLOTS' grammars and the FETCHED packs, and its first 8 bytes as a number.
-fn stamp_of(kinds: &Kinds, slots: &[Slot], fetched: &[FetchedPack]) -> (String, u64) {
+fn stamp_of(kinds: &Kinds, slots: &[Slot], fetched: &[Arc<FetchedPack>]) -> (String, u64) {
     use sha2::{Digest, Sha256};
     let mut h = Sha256::new();
     h.update(crate::files::LANG_RULES.to_le_bytes());

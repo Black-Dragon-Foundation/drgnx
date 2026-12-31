@@ -7,8 +7,8 @@
 //! - **writes** nothing: no write root, no home, no session dir, no socket;
 //! - **no network**: `Net::None`, a network namespace with nothing in it and every TCP port denied;
 //! - **stdin and stdout** are the whole interface: the framed protocol of `hrafn::chunk::worker`; stderr is kept (its
-//!   tail goes into the reason of a failure), except of a worker of colours, which also stands still between two requests
-//!   (`stops_the_leaf_of`);
+//!   tail goes into the reason of a failure), except of a worker of colours;
+//! - **stands still** between two requests (`stops_the_leaf_of`): a worker of colours and a fetched pack's;
 //! - **no process**: the worker refuses a new process or program for itself before it loads the library;
 //! - time is capped by the hub (the request deadline kills the process group) and memory by an address-space limit of 1 GiB
 //!   (Linux; macOS refuses the field, so a macOS worker has the deadline alone), with 64 open files and no core dump.
@@ -66,6 +66,9 @@ pub struct Sandboxed {
     certificates: Vec<(&'static str, PathBuf)>,
     /// Environment the worker gets besides its fixed one: tests' probes only.
     pub extra_env: Vec<(String, String)>,
+    /// The data limit of a worker of colours: [`COLOURS_DATA`]. Only a test gives another one; no setting, variable or
+    /// word of the wire reaches it.
+    pub colours_data: u64,
 }
 
 impl Sandboxed {
@@ -92,6 +95,7 @@ impl Sandboxed {
                 .filter(|(_, path)| path.is_absolute())
                 .collect(),
             extra_env: Vec::new(),
+            colours_data: COLOURS_DATA,
         }
     }
 }
@@ -439,6 +443,16 @@ fn and_end(mut kill: Box<dyn FnMut() + Send>, copies: Copies) -> Box<dyn FnMut()
     })
 }
 
+/// Whether STATUS is the end that a stop gives: at the end of its input, or by the signals of the stop (`bwrap` says a
+/// signal of its child as 128 and the number).
+fn stopped_by_us(status: std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    let ours = [libc::SIGTERM, libc::SIGKILL];
+    status.success()
+        || status.signal().is_some_and(|s| ours.contains(&s))
+        || status.code().is_some_and(|c| ours.contains(&(c - 128)))
+}
+
 /// A child that loads a fetched grammar, ready to start: its spawn spec, the status pipe's read end (to hold while the
 /// child runs) and its files (to end after it).
 struct Ready {
@@ -729,25 +743,29 @@ impl Sandboxed {
 
 impl Launch for Sandboxed {
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
-        self.worker(b, w, false)
+        self.worker(b, w, false, true)
     }
 
     fn start_colours(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
-        self.worker(b, w, true)
+        self.worker(b, w, true, true)
     }
 }
 
-/// The address space of a worker of colours: one text of a few MiB and its tree.
-const COLOURS_SPACE: u64 = 512 << 20;
+/// The data of a worker of colours (`RLIMIT_DATA`: heap and anonymous memory): one text of a few MiB and its tree. A
+/// limit of the address space cannot be this small: the worker is this binary, and the binary alone maps hundreds of
+/// MiB (about 300 in a release build, more in a test build), so under 512 MiB of address space it did not start. The
+/// address space keeps the limit of every worker ([`rlimits`]).
+const COLOURS_DATA: u64 = 512 << 20;
 
 impl Sandboxed {
     /// A parse worker for W. A worker of COLOURS has less memory, the hub keeps nothing of its stderr (it could hold
-    /// the text), and it stands still between two requests.
+    /// the text). A worker that STANDS can be stopped between two requests (a stranger's library).
     fn worker(
         &self,
         b: &saman::Blocking,
         w: &WorkerSpec,
         colours: bool,
+        stands: bool,
     ) -> Result<Started, String> {
         // one file and nothing else: the library (the worker is this binary)
         let ready = self.prepared(
@@ -766,7 +784,7 @@ impl Sandboxed {
             },
             |spec| {
                 if colours && let Some(limits) = &mut spec.rlimits {
-                    limits.address_space = Some(COLOURS_SPACE);
+                    limits.data = Some(self.colours_data);
                 }
             },
         )?;
@@ -777,7 +795,9 @@ impl Sandboxed {
         } = ready;
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
-        match Self::spawned(dspec, status, colours) {
+        // only Linux runs a fetched grammar in a way that a stop reaches
+        let stands = colours || (stands && cfg!(target_os = "linux"));
+        match Self::spawned(dspec, status, colours, stands) {
             Ok(mut started) => {
                 started.kill = and_end(started.kill, copies);
                 Ok(started)
@@ -796,6 +816,7 @@ impl Sandboxed {
         dspec: draugr::Spec,
         status: Option<OwnedFd>,
         colours: bool,
+        stands: bool,
     ) -> Result<Started, String> {
         runtime().drive(async move {
             let mut child = draugr::spawn_pinned(dspec)
@@ -845,25 +866,34 @@ impl Sandboxed {
                 kill: Box::new(move || {
                     // the group: the worker and anything it started; then reap it
 
-                    runtime().drive(draugr::kill_group(
-                        pid,
-                        draugr::reap::GRACE,
-                        &draugr::RealSignaller,
-                    ));
+                    // a stopped process does not take SIGTERM: SIGKILL at once ends it
+                    let grace = if stands {
+                        Duration::ZERO
+                    } else {
+                        draugr::reap::GRACE
+                    };
+                    runtime().drive(draugr::kill_group(pid, grace, &draugr::RealSignaller));
                     let mut c = saman::lock(&ender);
-                    annall::done(
-                        runtime().drive(async {
-                            crate::clock::timeout(Duration::from_secs(5), c.wait()).await
-                        }),
-                        "runtime",
-                    );
+                    let ended = runtime().drive(async {
+                        crate::clock::timeout(Duration::from_secs(5), c.wait()).await
+                    });
+                    // a worker that ended before this stop (a limit, a fault of its grammar) is said once, with its
+                    // status and nothing of a text
+                    match ended {
+                        Ok(Ok(Some(status))) if !stopped_by_us(status) => {
+                            tracing::warn!("a parse worker ended by itself: {status}");
+                        }
+                        ended => {
+                            annall::done(ended, "runtime");
+                        }
+                    }
                 }),
                 stderr: if colours {
                     Box::new(String::new)
                 } else {
                     Box::new(move || saman::lock(&tail).stderr_tail())
                 },
-                still: if colours {
+                still: if stands {
                     stops_the_leaf_of(pid)
                 } else {
                     Box::new(|_, _| Ok(()))
@@ -1260,7 +1290,8 @@ impl Launch for BuiltIn {
 
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
         if let Some(s) = &self.sandbox {
-            match s.start(b, w) {
+            // a built-in grammar is shipped code: its worker ends with its pass and is not stopped
+            match s.worker(b, w, false, false) {
                 Ok(started) => return Ok(started),
                 Err(e) => tracing::warn!("a parse worker starts with no sandbox: {e}"),
             }
@@ -1288,6 +1319,7 @@ impl Launch for BuiltIn {
                 new_session: false,
             },
             None,
+            false,
             false,
         )
     }

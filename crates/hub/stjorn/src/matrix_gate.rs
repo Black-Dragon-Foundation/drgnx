@@ -554,7 +554,8 @@ impl MatrixGate {
     }
 
     /// Session SID can only chat (CAPPED), or drgnx holds its agent's lock. The one writer is the start of the
-    /// session, before it reads its cells.
+    /// session, before it reads its cells; a hub that did not run that start takes it from the session's record
+    /// (`manager::restore_locks`).
     pub fn set_cap(&self, sid: &str, capped: bool) {
         let mut st = saman::lock(&self.st);
         if capped {

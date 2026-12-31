@@ -327,15 +327,21 @@ pub(crate) async fn serve(f: &Front, conn: u64, p: Params) -> crate::language_se
                             Ok(source) => source,
                             Err(why) => return Made::Off(why),
                         };
-                    match Colours::start(b, launch.as_ref(), &spec, query) {
+                    let started = Colours::start(b, launch.as_ref(), &spec, query);
+                    shelf.colour_started(language, hash, started.is_ok());
+                    match started {
                         Ok(Some(worker)) => Made::Worker(Box::new(worker)),
                         Ok(None) => Made::Off(NO_COLOURS.to_owned()),
-                        Err(e) if e.message().contains("sandbox") => {
-                            Made::Off(NO_SANDBOX.to_owned())
-                        }
                         Err(e) => {
-                            tracing::info!("colours: {language}: {}", e.message());
-                            Made::Failed
+                            tracing::warn!(
+                                "colours: {language}: the process did not start: {}",
+                                e.message()
+                            );
+                            if e.message().contains("sandbox") {
+                                Made::Off(NO_SANDBOX.to_owned())
+                            } else {
+                                Made::Failed
+                            }
                         }
                     }
                 };

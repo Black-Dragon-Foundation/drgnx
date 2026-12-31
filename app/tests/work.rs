@@ -1,6 +1,8 @@
 //! The Work view over the hub (`drgnx::work`): the rows are what `tasks/outline` answers, and an act is one `tasks/write`.
 //! test-pattern: real socket (the stub hub of `erindi::stub`); the hub's answers are fixed by the test.
 
+use std::path::PathBuf;
+
 use lykill::Named;
 use runstav::methods::tasks::{BelowSum, OutlineAnswer, OutlineKind, OutlineRow};
 use runstav::types::Capped;
@@ -45,6 +47,12 @@ fn hub_tasks(t: &mut Bench<'_>, id: &str, title: &str) {
 /// The editor ends and starts again as the program does it, with the places of its windows. OPENS: they remember no
 /// window, so the project is opened in the new one; else the window of the last time brings it back.
 fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
+    let socket = t.stub.socket();
+    restarts_at(t, opens, socket)
+}
+
+/// As [`restarts`], the new editor over the hub at SOCKET.
+fn restarts_at(t: Bench<'_>, opens: bool, socket: PathBuf) -> Bench<'_> {
     let b = t.b;
     let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
     let Bench {
@@ -58,7 +66,7 @@ fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
     drop(app);
     // a call that the stub never answers keeps the old link's connection, and the stub serves one at a time
     stub.drop_connection();
-    let mut app = app_without_window(b, &rt, dir.path(), stub.socket());
+    let mut app = app_without_window(b, &rt, dir.path(), socket);
     let start = app
         .start_places(b, &dir.path().join("windows"), None)
         .unwrap();
@@ -278,13 +286,26 @@ fn a_note_of_a_closed_window_comes_to_the_next_work_view_of_its_project() {
     .unwrap();
 }
 
-/// The editor starts again, its drafts kept: what was typed in the Work view before is in them.
-fn starts_again(mut t: Bench<'_>) -> Bench<'_> {
+/// The editor starts again, its drafts kept: what was typed in the Work view before is in them. The new link has its
+/// connection: a press before that sends nothing.
+fn starts_again(t: Bench<'_>) -> Bench<'_> {
+    let socket = t.stub.socket();
+    let mut t = starts_again_at(t, socket);
+    // the title is in the hub's answer alone, so it came over the new link
+    t.until("the tasks over the new link", |app| {
+        let text = app.window_text(1);
+        text.contains("Release two") && !text.contains("The hub is away")
+    });
+    t
+}
+
+/// The editor starts again over the hub at SOCKET, its drafts kept.
+fn starts_again_at(mut t: Bench<'_>, socket: PathBuf) -> Bench<'_> {
     t.until("the draft", |app| {
         app.work_draft_text(1).is_some_and(|d| d.contains("why"))
     });
     t.app.keep_unsaved(t.b).unwrap();
-    let mut t = restarts(t, false);
+    let mut t = restarts_at(t, false, socket);
     t.app.keep_unsaved(t.b).unwrap();
     t
 }
@@ -341,6 +362,30 @@ fn a_note_on_its_way_at_the_end_is_sent_again_with_its_key() {
         t.press(1, "work.input-ok");
         let again = t.asked_later("tasks/write");
         assert_eq!(again["params"], first["params"]);
+    })
+    .unwrap();
+}
+
+// Proves: Enter before the link of the editor has a connection sends nothing: the view says that nothing was changed,
+// and the words stay in the field.
+#[test]
+fn words_pressed_before_the_hub_is_there_stay_and_are_not_sent() {
+    saman::entry(|b| {
+        let t = keeps_and_types(b);
+        // a socket where no hub answers, so the link never has a connection
+        let gone = t.dir.path().join("no-hub").join("hub.sock");
+        let mut t = starts_again_at(t, gone);
+        t.until("the field", |app| {
+            let text = app.window_text(1);
+            text.contains("why") && text.contains("Cancel")
+        });
+        t.press(1, "work.input-ok");
+        let text = t.app.window_text(1);
+        assert!(text.contains("nothing was changed"), "{text}");
+        assert!(
+            text.contains("why") && text.contains("Cancel"),
+            "the words are gone: {text}"
+        );
     })
     .unwrap();
 }

@@ -56,6 +56,8 @@ pub(super) fn run(
     cancel: &AtomicBool,
     mut on_file: impl FnMut(Batch),
 ) -> Result<(), String> {
+    // one stop of a fetched pack's worker at the search's end, not one for each file
+    let _at_work = set.at_work();
     let mut patterns = Patterns {
         set,
         find,

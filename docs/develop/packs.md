@@ -726,6 +726,15 @@ files no built-in language takes) goes through `chunk_file_refs` to the worker; 
   tries on load to write beside itself and in `/etc`, `/usr` and `/var/tmp`, to read a secret file and to connect to a TCP
   port and a Unix socket the test serves, gets nowhere (its control, started plainly, reaches them). A `/var/tmp` write
   succeeds inside the sandbox and goes to a private tmpfs; the test checks the outside for files; a 2 GiB `mmap` fails.
+- **Between two requests** the hub stops a fetched pack's worker (`SIGSTOP`) after it read the answer, and continues
+  it before the next request: no thread of the library uses the processor between them. A caller with many files holds
+  the workers at work (`ParserSet::at_work`), so a pass or a search costs one stop for each pack. An end needs no
+  continue: `SIGKILL` ends a stopped process.
+- **The worker's own filter** (`gleipnir::seccomp::refuse_new_processes`, set before the library loads, on Linux): it
+  starts no program and no process, and it cannot continue itself after the hub stopped it. Refused: `SIGCONT` as the
+  signal of each call that sends one, `timer_create` and `mq_notify` (their signal is in memory, which no filter reads),
+  `fcntl(F_SETSIG)`, `prctl(PR_SET_PDEATHSIG)`, and the `ioctl`s that unlock a pseudo-terminal or take a controlling
+  terminal (a hangup sends `SIGCONT`). The 32-bit entry and x32 kill the process. `abort` works.
 - **Where the packs come from.** At start the hub reads the records of the installed packs (`parse_worker::fetched`):
   the installed packs the built-in set lacks, with `hrafn.chunks` (and `queries/tags.scm` unless `hrafn.tags` says another),
   a built library that the record hashes. The language stamp includes each one (library hash, extensions, queries), so installing,
