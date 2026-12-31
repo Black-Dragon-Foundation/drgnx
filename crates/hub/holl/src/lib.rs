@@ -122,6 +122,7 @@ pub use muninn::embed_direct;
 pub use muninn::eval_cli;
 pub mod exec;
 pub mod explorer;
+pub mod complete_text;
 pub mod extensions;
 pub mod forecast;
 pub mod front;

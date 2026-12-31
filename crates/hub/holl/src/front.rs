@@ -1658,8 +1658,9 @@ impl Front {
             | Params::LspHold(_)
             | Params::ServersList(_)
             | Params::ServersStart(_)
-            | Params::ServersStop(_)) => {
-                // the arm's future takes what it names: the number, not the session
+            | Params::ServersStop(_)
+            | Params::CompleteText(_)
+            | Params::CompleteCancel(_)) => {
                 let conn = s.conn;
                 arm!(
                     crate::language_servers::serve(self, conn, p)

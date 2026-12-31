@@ -32,6 +32,7 @@ pub mod hub;
 pub mod jobs;
 pub mod jobs_q;
 pub mod lanes;
+pub mod complete;
 pub mod lsp;
 pub mod matrix;
 pub mod mcp;
@@ -594,6 +595,8 @@ params! {
     LspFormat(lsp::FormatParams),
     LspActions(lsp::ActionsParams),
     LspHold(lsp::HoldParams),
+    CompleteText(complete::TextParams),
+    CompleteCancel(Empty),
     ServersList(Empty),
     ServersStart(lsp::ServerParams),
     ServersStop(lsp::ServerParams),
@@ -731,6 +734,7 @@ pub(crate) fn all() -> Vec<Method> {
     v.extend(extensions::methods());
     v.extend(packs::methods());
     v.extend(lsp::methods());
+    v.extend(complete::methods());
     v.extend(plugins::methods());
     v.extend(history::methods());
     v.extend(review::methods());

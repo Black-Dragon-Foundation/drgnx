@@ -328,6 +328,20 @@ never named. The service has an `oom_score_adj` of 500; a job gets the hub's val
 `jobs/a-jobs-service-that-stays-down-is-said-and-the-hub-goes-on` (conformance);
 `control::status_and_the_dump_say_how_the_queue_of_the_jobs_service_is` in `ratatoskr/tests`.
 
+## AI text
+
+`complete/text` (`holl/src/complete_text.rs`) gives the editor text for the user's cursor from a model server on this
+machine. The caller names the place; the hub builds the question, so no caller can send a private text:
+
+- the file's privacy word comes first (`Denied`, `Ignored` and `NotKnown` are private), then a look for secrets in all
+  that the question can hold. Each of them ends the call with `off` and no byte to a model;
+- the text is the user's own unsaved text, else the saved file;
+- only a server on this machine is asked (`muninn::infill::on_this_machine`), by the role `complete`.
+
+The beginning of a question starts at a multiple of 32 lines, so the server's read of it stays while the user types.
+At a new place the question is short (`first_tokens`); the full one is read behind it for the keys that follow. A
+newer question of the connection, or `complete/cancel`, drops the request, and the server stops.
+
 ## Language servers
 
 `tulkr` holds the hub's client of a language server and the service over it (`tulkr::service`). The service names no

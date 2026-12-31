@@ -16,12 +16,15 @@ use tulkr::view::Kind;
 #[derive(Default)]
 pub struct Held {
     service: OnceLock<Arc<Service<Front>>>,
+    /// The question for text at a cursor of each connection ([`crate::complete_text`]).
+    pub(crate) text: crate::complete_text::Talks,
     pub(crate) sandbox: OnceLock<Arc<tulkr::host::Sandboxing>>,
 }
 
 impl Held {
     /// The connection CONN ended.
     pub(crate) fn gone(&self, conn: u64) {
+        saman::lock(&self.text).remove(&conn);
         if let Some(service) = self.service.get() {
             service.closed(conn);
         }
@@ -105,6 +108,13 @@ fn question(params: Params, conn: u64) -> Result<Ask, Box<Params>> {
 
 /// The `lsp/*` and `servers/*` methods.
 pub async fn serve(f: &Front, conn: u64, params: Params) -> Asked {
+    // text at a cursor comes from a model's server, not from a language server
+    let params = match params {
+        p @ (Params::CompleteText(_) | Params::CompleteCancel(_)) => {
+            return crate::complete_text::serve(f, conn, p).await;
+        }
+        p => p,
+    };
     let Some(me) = f.tool_hub.front() else {
         let starting = "the hub is starting".to_owned();
         return Ok(Err(Error::new(ErrorCode::Unavailable, starting)));

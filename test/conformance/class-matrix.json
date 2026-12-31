@@ -271,6 +271,8 @@
   "jobs/tests/subscribe": ["user", "free"],
   "jobs/tests/unsubscribe": ["user", "free"],
   "jobs/why": ["user", "agent", "free"],
+  "complete/cancel": ["user", "free"],
+  "complete/text": ["user", "free"],
   "lsp/actions": ["user", "free"],
   "lsp/completion": ["user", "free"],
   "lsp/definition": ["user", "free"],
