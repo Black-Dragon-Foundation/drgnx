@@ -383,13 +383,17 @@ pub(super) fn stands(made: &super::Touched, verdict: &super::check::Verdict) -> 
             own_files(made.texts.keys(), made)
         ));
     }
-    verdict.problems.iter().any(|p| !p.old()).then(|| {
-        format!(
-            "{}correct it, and send the change with commit: true and token: {}",
-            verdict.text(),
-            verdict.token
-        )
-    })
+    verdict
+        .problems
+        .iter()
+        .any(super::check::Problem::stops)
+        .then(|| {
+            format!(
+                "{}correct it, and send the change with commit: true and token: {}",
+                verdict.text(),
+                verdict.token
+            )
+        })
 }
 
 /// `tx/holds`: whether the file of P is in an overlay of one of the processes of P's agent kind (`ext:KIND:PID[-HASH]`).
@@ -555,9 +559,11 @@ async fn verdict_of(
         return Ok(Err(why));
     }
     let unsaved = unsaved_within(f.editor_unsaved(&seat.root)).await?;
-    svc.overlay_check(seat, f.parser_set(), commands, unsaved, only)
-        .await
-        .map(Ok)
+    let mut verdict = svc
+        .overlay_check(seat, f.parser_set(), commands, unsaved, only)
+        .await?;
+    super::proof::problems(f, svc, seat, &mut verdict).await?;
+    Ok(Ok(verdict))
 }
 
 const NOTHING_TO_DISCARD: &str = "nothing to discard: the overlay is empty";
@@ -710,6 +716,24 @@ impl Allowed {
         }
         ok(text)
     }
+
+    /// [`Allowed::answer`] for an op that a language server proved for the file DEF: the server does not see the files
+    /// that the list keeps out, of any language of that kind.
+    fn answer_of_server(&self, mut text: String, def: &str) -> WorkbenchAnswer {
+        let ext = Path::new(def).extension();
+        let out = self.kept_out.iter();
+        let n = out.filter(|f| Path::new(f).extension() == ext).count();
+        if n > 0 {
+            if !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!(
+                "Not looked at, because the user keeps them out (deny list): {n} file(s) of this kind. They can hold \
+                 uses that are not changed."
+            ));
+        }
+        ok(text)
+    }
 }
 
 /// The files of SEAT's worktree that an op may read for the agent, by one look at the deny list. An error while nobody
@@ -746,6 +770,10 @@ async fn rename(
     let allowed = allowed_files(f, svc, seat).await?;
     let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
+    // a language server is the proof where one can run; the built rules are only where none can
+    if let Some(done) = super::proof::rename(f, svc, seat, &rename, &files, &seen).await? {
+        return Ok(allowed.answer_of_server(done.text(), &rename.def.path));
+    }
     let would = svc
         .overlay_rename(
             seat,
@@ -765,6 +793,13 @@ async fn rename(
         .overlay_rename(seat, rename, f.parser_set(), seen, files, approved)
         .await?;
     Ok(allowed.answer(done.text()))
+}
+
+/// The line of an answer that says which language server proved the uses; empty for the built rules.
+fn proven_by(server: Option<String>) -> String {
+    server.map_or_else(String::new, |id| {
+        format!("The uses are those of the language server {id}.\n")
+    })
 }
 
 async fn imports(
@@ -799,10 +834,13 @@ async fn signature(
     let allowed = allowed_files(f, svc, seat).await?;
     let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
+    let at = (&signature.def, signature.name.as_deref());
+    let proven = super::proof::sites(f, svc, seat, at, &files, &seen).await?;
+    let (proven, by) = proven.map_or((None, None), |(sites, by)| (Some(sites), Some(by)));
     let done = svc
-        .overlay_signature(seat, signature, f.parser_set(), seen, files)
+        .overlay_signature(seat, signature, f.parser_set(), seen, files, proven)
         .await?;
-    Ok(allowed.answer(done.text()))
+    Ok(allowed.answer(done.text() + &proven_by(by)))
 }
 
 async fn move_item(
@@ -821,10 +859,13 @@ async fn move_item(
     let allowed = allowed_files(f, svc, seat).await?;
     let files = allowed.files.clone();
     let seen = f.seen(seat.key.clone()).await?;
+    let at = (&moving.def, moving.name.as_deref());
+    let proven = super::proof::sites(f, svc, seat, at, &files, &seen).await?;
+    let (proven, by) = proven.map_or((None, None), |(sites, by)| (Some(sites), Some(by)));
     let done = svc
-        .overlay_move(seat, moving, f.parser_set(), seen, files)
+        .overlay_move(seat, moving, f.parser_set(), seen, files, proven)
         .await?;
-    Ok(allowed.answer(done.text()))
+    Ok(allowed.answer(done.text() + &proven_by(by)))
 }
 
 async fn patch(

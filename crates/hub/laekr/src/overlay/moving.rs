@@ -110,6 +110,7 @@ pub(super) fn plan(
     moving: &Move,
     seen: &[Sent],
     checkout: &Checkout,
+    proven: Option<Vec<Site>>,
 ) -> villa::Result<(Vec<Change>, Done)> {
     let path = &moving.def.path;
     let Some(text) = view.text(path)? else {
@@ -121,7 +122,11 @@ pub(super) fn plan(
     // a move that cannot be made is refused for that, before any question about a use
     can_move(b, set, view, &def, &moving.to)?;
 
-    let sites = uses_of(b, set, view, &def)?;
+    // a language server's places are the proof where there is one
+    let sites = match proven {
+        Some(sites) => sites,
+        None => uses_of(b, set, view, &def)?,
+    };
     let mut texts: BTreeMap<String, String> = BTreeMap::new();
     for site in &sites {
         let (Site::Proven { path, .. } | Site::Ambiguous { path, .. }) = site;

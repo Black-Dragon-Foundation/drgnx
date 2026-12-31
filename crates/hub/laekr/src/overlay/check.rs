@@ -63,6 +63,12 @@ pub enum Problem {
         line: u32,
         rule: String,
     },
+    /// What the language server of the file says of a changed line: it never stops a commit.
+    Server {
+        path: String,
+        line: u32,
+        text: String,
+    },
 }
 
 /// The commands the two settings name (`workbench.format-command`, `workbench.file-rules-command`); none: not set. They run
@@ -109,6 +115,8 @@ pub struct Verdict {
     pub ran: bool,
     /// The parts that ran with no setting (`format-command`, `file-rules-command`).
     pub not_set: Vec<&'static str>,
+    /// The files whose language server gave no answer, each with why.
+    pub no_types: Vec<(String, String)>,
     /// The changed files of which the editor has unsaved text: `commit` writes nothing while there is one.
     pub unsaved: Vec<String>,
 }
@@ -120,13 +128,19 @@ impl Problem {
             | Problem::Bracket { path, line, .. }
             | Problem::Unresolved { path, line, .. }
             | Problem::Format { path, line }
-            | Problem::Rule { path, line, .. } => (path, *line),
+            | Problem::Rule { path, line, .. }
+            | Problem::Server { path, line, .. } => (path, *line),
         }
     }
 
     /// Whether the text before the change had it too.
     pub(super) fn old(&self) -> bool {
         matches!(self, Problem::Parse { old: true, .. })
+    }
+
+    /// Whether a change with `commit: true` is not written for it.
+    pub(super) fn stops(&self) -> bool {
+        !self.old() && !matches!(self, Problem::Server { .. })
     }
 
     fn line(&self) -> String {
@@ -149,6 +163,7 @@ impl Problem {
             Problem::Unresolved { name, .. } => format!("{path}:{line}: unresolved `{name}`"),
             Problem::Format { .. } => format!("{path}:{line}: not formatted"),
             Problem::Rule { rule, .. } => format!("{path}:{line}: rule {rule}"),
+            Problem::Server { text, .. } => format!("{path}:{line}: {text}"),
         }
     }
 }
@@ -197,6 +212,12 @@ impl Verdict {
             by_reason(&mut out, "not checked", &self.not_checked, counted);
             let what = "not confirmed by the Rust parser";
             by_reason(&mut out, what, &self.unconfirmed, counted);
+            by_reason(
+                &mut out,
+                "no language server check",
+                &self.no_types,
+                counted,
+            );
         }
         if !self.unsaved.is_empty() {
             let mut unsaved = self.unsaved.join(", ");
@@ -264,7 +285,7 @@ fn line_ops(before: &str, after: &str) -> Vec<similar::DiffOp> {
 }
 
 /// The lines of AFTER (from 1) that differ from BEFORE, and one line on each side of them.
-fn changed_lines(before: Option<&str>, after: &str) -> BTreeSet<u32> {
+pub(super) fn changed_lines(before: Option<&str>, after: &str) -> BTreeSet<u32> {
     let mut lines = BTreeSet::new();
     for op in line_ops(before.unwrap_or(""), after) {
         let (tag, _, new) = op.as_tag_tuple();
@@ -503,6 +524,7 @@ pub fn check(
         problems,
         not_checked,
         unconfirmed,
+        no_types: Vec::new(),
         ran,
         not_set,
         unsaved: Vec::new(),

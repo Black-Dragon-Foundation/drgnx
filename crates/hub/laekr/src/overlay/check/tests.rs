@@ -197,6 +197,7 @@ fn the_verdict_names_the_files_with_unsaved_text() {
         unconfirmed: Vec::new(),
         ran: true,
         not_set: Vec::new(),
+        no_types: Vec::new(),
         unsaved: vec!["a.rs".to_owned(), "b.rs".to_owned()],
     };
     assert_eq!(

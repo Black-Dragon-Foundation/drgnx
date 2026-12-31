@@ -818,6 +818,19 @@ impl laekr::host::Host for Front {
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.search.deny_changes()
     }
+    fn server_here<'a>(
+        &'a self,
+        root: &'a Path,
+        path: &'a Path,
+    ) -> Boxed<'a, Result<String, String>> {
+        Box::pin(crate::language_servers::here(self, root, path))
+    }
+    fn server_ask<'a>(
+        &'a self,
+        ask: laekr::host::ServerAsk,
+    ) -> Boxed<'a, villa::Result<laekr::host::ServerSaid>> {
+        Box::pin(crate::language_servers::for_agent(self, ask))
+    }
     fn editor_unsaved<'a>(
         &'a self,
         root: &'a Path,

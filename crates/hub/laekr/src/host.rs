@@ -9,6 +9,53 @@ use std::sync::Arc;
 /// Why the user keeps a path out, for each path that was asked ([`Host::refusals`]).
 pub type Refusals = Vec<Option<String>>;
 
+/// A question to the language server of one file. Lines count from 0 and columns are bytes of UTF-8.
+#[derive(Clone, Debug)]
+pub struct ServerAsk {
+    pub root: PathBuf,
+    /// The file that the question is about, with its root before it.
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+    pub what: ServerWhat,
+    /// The texts that lie over the disk for the session that asks, by path with the root before it. None of a file
+    /// that the deny list keeps out.
+    pub texts: std::sync::Arc<std::collections::BTreeMap<PathBuf, String>>,
+}
+
+/// What [`ServerAsk`] asks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ServerWhat {
+    Rename(String),
+    Definition,
+    /// The declaration too.
+    References,
+    Hover,
+    /// The problems of the whole file; the place says nothing.
+    Problems,
+}
+
+/// A place that a server names, with the text that goes with it: the new text of an edit, the message of a problem.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ServerPlace {
+    pub path: PathBuf,
+    pub line: u32,
+    pub column: u32,
+    pub end_line: u32,
+    pub end_column: u32,
+    pub text: String,
+}
+
+/// What a server answered, whole: a cut list and a view that the server did not see are errors.
+#[derive(Clone, Debug, Default)]
+pub struct ServerSaid {
+    pub places: Vec<ServerPlace>,
+    /// The mark ([`eitri::text_mark`]) of each text that the places of a rename were read over.
+    pub marks: Vec<(PathBuf, String)>,
+    /// The text of a hover.
+    pub text: Option<String>,
+}
+
 /// Whether a path may be shown or told now: `files/private`.
 pub trait Shown: Send + Sync {
     fn privacy<'a>(
@@ -59,6 +106,25 @@ pub trait Host: einherjar::host::Host + Shown {
         &'a self,
         root: &'a Path,
     ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>>;
+    /// The language server of the file PATH of ROOT (with its root before it): its id, or why none can run here (off,
+    /// not installed, no pack, the folder not trusted). A server that can run and does not answer is an error of
+    /// [`Host::server_ask`], never a reason here.
+    fn server_here<'a>(
+        &'a self,
+        _root: &'a Path,
+        _path: &'a Path,
+    ) -> Boxed<'a, Result<String, String>> {
+        Box::pin(async { Err("this hub runs no language server".to_owned()) })
+    }
+    /// The answer of the server of ASK's file, over ASK's texts. An error when it gives no whole answer: it is not
+    /// ready within `servers.wait`, it ended, or the list was cut.
+    fn server_ask<'a>(&'a self, _ask: ServerAsk) -> Boxed<'a, villa::Result<ServerSaid>> {
+        Box::pin(async {
+            Err(villa::Error::unavailable(
+                "this hub runs no language server",
+            ))
+        })
+    }
 }
 
 impl<H: Shown + ?Sized> Shown for Arc<H> {
@@ -116,5 +182,15 @@ impl<H: Host + ?Sized> Host for Arc<H> {
         root: &'a Path,
     ) -> Boxed<'a, villa::Result<muninn::host::EditorTexts>> {
         (**self).editor_unsaved(root)
+    }
+    fn server_here<'a>(
+        &'a self,
+        root: &'a Path,
+        path: &'a Path,
+    ) -> Boxed<'a, Result<String, String>> {
+        (**self).server_here(root, path)
+    }
+    fn server_ask<'a>(&'a self, ask: ServerAsk) -> Boxed<'a, villa::Result<ServerSaid>> {
+        (**self).server_ask(ask)
     }
 }
