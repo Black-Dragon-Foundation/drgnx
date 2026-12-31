@@ -115,6 +115,7 @@ fn two_listings_at_once_hash_each_file_once() {
                             &*git,
                             &Config::default(),
                             &|_: &saman::Blocking, _: &str| true,
+                            hrafn::chunk::Kinds::opened(),
                         )
                         .unwrap()
                 })

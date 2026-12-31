@@ -369,10 +369,11 @@ fn serve_inner(
         },
         None => None,
     };
+    let kinds = registry::Kinds::opened();
     let helpers = init
         .builtin
         .as_deref()
-        .map_or(&[][..], |l| registry::helpers(crate::files::Lang::parse(l)));
+        .map_or(&[][..], |l| kinds.helpers(kinds.lang(l)));
     // a fold query that does not build costs the folds only (the editor folds by indentation), never the worker
     let folds = match (&init.folds_scm, &init.tags_scm) {
         (Some(f), _) => {

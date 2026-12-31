@@ -9,6 +9,9 @@ pub const SCHEMA: i64 = 1;
 /// The most a manifest may hold, in bytes.
 const MAX_BYTES: usize = 256 * 1024;
 
+/// The longest `[hrafn] lang`, in bytes: the index keeps the name of a language in this room.
+pub const MAX_LANG_NAME: usize = 31;
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {

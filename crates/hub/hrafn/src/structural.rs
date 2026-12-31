@@ -4,7 +4,7 @@
 //! module, so a bump or a swap touches nothing else.
 
 use crate::chunk::worker::WorkerError;
-use crate::chunk::{Pool, bounds, on_parse_stack, registry};
+use crate::chunk::{Kinds, Pool, bounds, on_parse_stack};
 use crate::files::Lang;
 use ast_grep_core::matcher::PatternBuilder;
 use ast_grep_core::matcher::PatternNode;
@@ -33,10 +33,11 @@ impl Grammar {
     /// LANG's grammar from the set SET; none for Org, Markdown and text, and while its pack's library is not built.
     pub(crate) fn of(set: &crate::chunk::ParserSet, lang: Lang) -> Option<Grammar> {
         // every grammar is its pack's build
-        if !registry::langs().contains(&lang) {
+        let kinds = set.kinds();
+        if !kinds.langs().contains(&lang) {
             return None;
         }
-        let (name, expando) = (registry::grammar_name(lang), registry::sigil(lang));
+        let (name, expando) = (kinds.grammar_name(&lang), kinds.sigil(lang));
         let loaded = set.loaded(name)?;
         Some(Grammar {
             lang,
@@ -201,7 +202,7 @@ impl std::error::Error for PatternError {}
 
 /// LANG as people write it.
 pub fn lang_name(lang: Lang) -> &'static str {
-    registry::display_name(lang).unwrap_or(match lang {
+    Kinds::opened().display_name(lang).unwrap_or(match lang {
         Lang::ORG => "Org",
         Lang::MARKDOWN => "Markdown",
         Lang::NOTEBOOK => "Jupyter notebook",

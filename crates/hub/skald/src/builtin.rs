@@ -256,13 +256,32 @@ fn pins_of<'a>(manifests: impl Iterator<Item = &'a Manifest>) -> Vec<(String, St
 }
 
 /// The set of this install, written once by [`open`]: a language added later is read by the next start of a program.
-static OPENED: OnceLock<Languages> = OnceLock::new();
+static OPENED: OnceLock<Arc<Languages>> = OnceLock::new();
 
-fn set() -> &'static Languages {
-    static FIRST: OnceLock<Languages> = OnceLock::new();
+fn set() -> &'static Arc<Languages> {
+    static FIRST: OnceLock<Arc<Languages>> = OnceLock::new();
     OPENED
         .get()
-        .unwrap_or_else(|| FIRST.get_or_init(Languages::first))
+        .unwrap_or_else(|| FIRST.get_or_init(|| Arc::new(Languages::first())))
+}
+
+/// The snapshot that this program opened.
+pub fn opened() -> Arc<Languages> {
+    set().clone()
+}
+
+/// The snapshot as the files have it now, for an owner that takes a new one after a change ([`read_set`]). A test build
+/// gives its compiled set.
+pub fn read_now(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+) -> Arc<Languages> {
+    if cfg!(feature = "test-grammars") {
+        return opened();
+    }
+    Arc::new(read_set(b, data, config, release))
 }
 
 /// The folder of the download with the texts of the languages: `share/extensions/adopt` beside `bin/` of the version
@@ -283,7 +302,7 @@ pub fn release_folder() -> Option<PathBuf> {
 /// record. A second call does nothing, and a test build keeps its compiled set.
 pub fn open(b: &saman::Blocking, data: &Path, config: &Path, release: Option<&Path>) {
     if !cfg!(feature = "test-grammars") {
-        OPENED.get_or_init(|| read_set(b, data, config, release));
+        OPENED.get_or_init(|| Arc::new(read_set(b, data, config, release)));
     }
 }
 

@@ -3,14 +3,17 @@
 //! Git is behind the [`Git`] trait (`GitCli` under the `host` feature), file bytes are read through `eitri` (pinned
 //! fds, bounded, never following a link), and the hub's deny-list check is the `allow` closure.
 
+use crate::chunk::Kinds;
 use crate::rules::{
     Admit, Allow, Decision, Kept, Layer, List, RuleSet, Rules, Verdict, builtin_rules,
 };
 use crate::unread::{Found, Unread, read_or_why};
+use skald::manifest::MAX_LANG_NAME;
 use std::collections::HashSet;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Files over this size are not indexed.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
@@ -29,9 +32,18 @@ pub enum Class {
 }
 
 /// A file's language: the name the index stores. A pack gives it (`[hrafn] lang`); Org, Markdown, notebooks and plain
-/// text are the core's own readers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Lang(&'static str);
+/// text are the core's own readers. The name is held in the value, so that it needs no snapshot of the languages.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Lang {
+    len: u8,
+    name: [u8; MAX_LANG_NAME],
+}
+
+impl std::fmt::Debug for Lang {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Lang({:?})", self.as_str())
+    }
+}
 
 impl Class {
     pub fn as_str(self) -> &'static str {
@@ -45,28 +57,41 @@ impl Class {
 
 impl Lang {
     /// The one language whose names drgnx resolves and whose code it moves.
-    pub const RUST: Lang = Lang("rust");
-    pub const ORG: Lang = Lang("org");
-    pub const MARKDOWN: Lang = Lang("markdown");
-    pub const NOTEBOOK: Lang = Lang("notebook");
-    pub const TEXT: Lang = Lang("text");
+    pub const RUST: Lang = Lang::named("rust");
+    pub const ORG: Lang = Lang::named("org");
+    pub const MARKDOWN: Lang = Lang::named("markdown");
+    pub const NOTEBOOK: Lang = Lang::named("notebook");
+    pub const TEXT: Lang = Lang::named("text");
 
-    pub fn as_str(self) -> &'static str {
-        self.0
+    /// A name of the core. One that is too long stops the build.
+    const fn named(name: &str) -> Lang {
+        let bytes = name.as_bytes();
+        assert!(bytes.len() <= MAX_LANG_NAME);
+        let mut held = [0; MAX_LANG_NAME];
+        let mut i = 0;
+        while i < bytes.len() {
+            held[i] = bytes[i];
+            i += 1;
+        }
+        Lang {
+            len: bytes.len() as u8,
+            name: held,
+        }
     }
 
-    /// The language a stored name (`as_str`) names; anything else is text.
+    pub fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.name[..usize::from(self.len)]).unwrap_or("text")
+    }
+
+    /// The language of the pack that gives this name (`[hrafn] lang`): only the registry calls it. None for a name
+    /// that is too long, which the reader of manifests refuses; a name is never cut.
+    pub(crate) fn of_pack(name: &str) -> Option<Lang> {
+        (name.len() <= MAX_LANG_NAME).then(|| Lang::named(name))
+    }
+
+    /// [`crate::chunk::Kinds::lang`] of the set that a test build has.
     pub fn parse(name: &str) -> Lang {
-        [Lang::ORG, Lang::MARKDOWN, Lang::NOTEBOOK]
-            .into_iter()
-            .chain(crate::chunk::registry::langs().iter().copied())
-            .find(|l| l.0 == name)
-            .unwrap_or(Lang::TEXT)
-    }
-
-    /// The language of the pack that gives this name (`[hrafn] lang`): only the registry calls it.
-    pub(crate) const fn of_pack(name: &'static str) -> Lang {
-        Lang(name)
+        crate::chunk::registry::Kinds::opened().lang(name)
     }
 }
 
@@ -692,31 +717,28 @@ pub(crate) fn visible_flags(flags: u8, include_ignored: bool, caller: Caller) ->
 /// Whether BYTES hold a secret: the file is not listed, whatever its name. The rule is [`stig::secret::content`].
 pub use stig::secret::content as secret_content;
 
-fn is_test(path: &str) -> bool {
+fn is_test(kinds: &Kinds, path: &str) -> bool {
     let mut comps: Vec<&str> = path.split('/').collect();
     let name = comps.pop().unwrap_or("");
-    comps.iter().any(|c| *c == "test" || *c == "tests")
-        || crate::chunk::registry::test_suffixes()
-            .iter()
-            .any(|s| name.ends_with(s))
+    comps.iter().any(|c| *c == "test" || *c == "tests") || kinds.is_test_name(name)
 }
 
-fn lang_of(path: &str, head: &[u8]) -> Lang {
+pub(crate) fn lang_of(kinds: &Kinds, path: &str, head: &[u8]) -> Lang {
     let name = path.rsplit('/').next().unwrap_or(path);
     match name.rsplit_once('.').map(|(_, e)| e) {
         Some("org") => Lang::ORG,
         Some("md" | "markdown") => Lang::MARKDOWN,
         Some("ipynb") => Lang::NOTEBOOK,
         Some(ext) => {
-            let lang = crate::chunk::registry::of_extension(ext);
+            let lang = kinds.of_extension(ext);
             // a `.h` is C's, unless its text is C++
             if ext == "h" && lang.as_str() == "c" && looks_cpp(head) {
-                Lang::parse("cpp")
+                kinds.lang("cpp")
             } else {
                 lang
             }
         }
-        None => shebang_lang(head),
+        None => shebang_lang(kinds, head),
     }
 }
 
@@ -791,25 +813,24 @@ pub const LANG_RULES: u32 = 4;
 const CPP_PROBE: usize = 64 * 1024;
 
 /// An extensionless file's language from its `#!` line: the first word whose base name a pack claims.
-fn shebang_lang(head: &[u8]) -> Lang {
+fn shebang_lang(kinds: &Kinds, head: &[u8]) -> Lang {
     if !head.starts_with(b"#!") {
         return Lang::TEXT;
     }
     let line = head.split(|b| *b == b'\n').next().unwrap_or(&[]);
     String::from_utf8_lossy(line)
         .split_whitespace()
-        .find_map(|w| crate::chunk::registry::of_interpreter(w.rsplit('/').next().unwrap_or(w)))
+        .find_map(|w| kinds.of_interpreter(w.rsplit('/').next().unwrap_or(w)))
         .unwrap_or(Lang::TEXT)
 }
 
-/// A path's language and class as the file list gives them; HEAD is the first bytes of the file (for a `#!` line).
+/// [`Kinds::classify`] of the set that a test build has.
 pub fn classify(path: &str, head: &[u8]) -> (Lang, Class) {
-    let lang = lang_of(path, head);
-    (lang, class_of(path, lang))
+    Kinds::opened().classify(path, head)
 }
 
-fn class_of(path: &str, lang: Lang) -> Class {
-    if is_test(path) {
+pub(crate) fn class_of(kinds: &Kinds, path: &str, lang: Lang) -> Class {
+    if is_test(kinds, path) {
         Class::Test
     } else if matches!(lang, Lang::ORG | Lang::MARKDOWN)
         || path.ends_with(".txt")
@@ -986,13 +1007,19 @@ pub(crate) fn probe(b: &saman::Blocking, root_fd: &eitri::Pinned, path: &str) ->
 }
 
 /// The listed row of an admitted file: its BLOB, BYTES and whether its chunks are embedded (EMBED).
-pub(crate) fn listed(path: String, blob: String, bytes: &[u8], embed: bool) -> Listed {
-    Read::of(&path, blob, bytes).row(path, embed)
+pub(crate) fn listed(
+    kinds: &Kinds,
+    path: String,
+    blob: String,
+    bytes: &[u8],
+    embed: bool,
+) -> Listed {
+    Read::of(kinds, &path, blob, bytes).row(kinds, path, embed)
 }
 
 /// The listed row of a file listed unparsed: its BLOB and SIZE.
-pub(crate) fn listed_unparsed(path: String, blob: String, size: u64) -> Listed {
-    Read::unparsed(&path, blob, size).row(path, false)
+pub(crate) fn listed_unparsed(kinds: &Kinds, path: String, blob: String, size: u64) -> Listed {
+    Read::unparsed(kinds, &path, blob, size).row(kinds, path, false)
 }
 
 /// The listed rows of FILES (a path and its bytes each), as the listing would give them for files git does not convert:
@@ -1030,6 +1057,7 @@ pub(crate) fn judge(
         let (path, bytes) = files[i];
         if !attr.contains(path) {
             out[i] = Some(listed(
+                Kinds::opened(),
                 path.to_string(),
                 crate::exact::blob_id(bytes),
                 bytes,
@@ -1054,23 +1082,24 @@ struct Read {
 
 impl Read {
     /// A file listed unparsed: its BLOB and SIZE, its language from its name alone; its bytes are not read.
-    fn unparsed(path: &str, blob: String, size: u64) -> Read {
+    fn unparsed(kinds: &Kinds, path: &str, blob: String, size: u64) -> Read {
         Read {
             blob,
-            lang: lang_of(path, &[]),
+            lang: lang_of(kinds, path, &[]),
             marked: false,
             size,
             digest: None,
         }
     }
 
-    fn of(path: &str, blob: String, bytes: &[u8]) -> Read {
+    fn of(kinds: &Kinds, path: &str, blob: String, bytes: &[u8]) -> Read {
         use sha2::Digest;
         Read {
             digest: Some(sha2::Sha256::digest(bytes).into()),
             blob,
             // a `.h` is judged on its text, the others on a `#!` line at most
             lang: lang_of(
+                kinds,
                 path,
                 &bytes[..bytes
                     .len()
@@ -1082,10 +1111,10 @@ impl Read {
     }
 
     /// Its listed row; EMBED: the rules want its chunks' vectors. A file whose bytes were not read is unparsed.
-    fn row(self, path: String, embed: bool) -> Listed {
+    fn row(self, kinds: &Kinds, path: String, embed: bool) -> Listed {
         let parsed = self.digest.is_some();
         Listed {
-            class: class_of(&path, self.lang),
+            class: class_of(kinds, &path, self.lang),
             generated: self.marked || generated_by_name(&path),
             embed: embed && parsed,
             lang: self.lang,
@@ -1110,6 +1139,8 @@ const RACY: std::time::Duration = std::time::Duration::from_secs(2);
 pub struct Snapshot {
     files: std::collections::HashMap<String, (eitri::Meta, Read)>,
     attributes: Vec<(String, Option<eitri::Meta>)>,
+    /// The kinds that the reads of `files` were made with: with another, each file is read again.
+    kinds: Option<Arc<Kinds>>,
 }
 
 /// What a listing read of a file now: its bytes, or, for a file listed unparsed, its size.
@@ -1228,7 +1259,8 @@ pub fn list(
     config: &Config,
     allow: &Allow<'_>,
 ) -> io::Result<Vec<Listed>> {
-    list_with(b, root, git, config, allow, &mut Snapshot::default()).map(|found| found.files)
+    let (kinds, snap) = (Kinds::opened(), &mut Snapshot::default());
+    list_with(b, root, git, config, allow, kinds, snap).map(|found| found.files)
 }
 
 /// [`list`], reusing what SNAP holds of an earlier listing of the same `root` and leaving this one's there: a file
@@ -1241,6 +1273,7 @@ pub fn list_with(
     git: &dyn Git,
     config: &Config,
     allow: &Allow<'_>,
+    kinds: &Arc<Kinds>,
     snap: &mut Snapshot,
 ) -> io::Result<Found> {
     let began = stund::wall()
@@ -1291,10 +1324,12 @@ pub fn list_with(
         .map(|p| (p.clone(), stat(p).ok()))
         .collect();
     let mut was = std::mem::take(&mut snap.files);
-    if attributes != snap.attributes {
+    let same = snap.kinds.as_ref().is_some_and(|k| Arc::ptr_eq(k, kinds));
+    if attributes != snap.attributes || !same {
         was.clear();
     }
     snap.attributes = attributes;
+    snap.kinds = Some(kinds.clone());
     // per admitted path: its status when it is not racy, and what an earlier listing read, or the bytes read now (none:
     // listed unparsed, of this size)
     type Cand = (String, Option<eitri::Meta>, Result<Read, Fresh>);
@@ -1370,8 +1405,8 @@ pub fn list_with(
                     io::Error::other("git hash-object answered a different count")
                 })?;
                 match fresh {
-                    Fresh::Bytes(bytes) => Read::of(&path, blob, &bytes),
-                    Fresh::Unparsed(size) => Read::unparsed(&path, blob, size),
+                    Fresh::Bytes(bytes) => Read::of(kinds, &path, blob, &bytes),
+                    Fresh::Unparsed(size) => Read::unparsed(kinds, &path, blob, size),
                 }
             }
         };
@@ -1379,7 +1414,7 @@ pub fn list_with(
             snap.files.insert(path.clone(), (m, read.clone()));
         }
         let embed = embedded.contains(&path);
-        out.push(read.row(path, embed));
+        out.push(read.row(kinds, path, embed));
     }
     out.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(Found { files: out, unread })
@@ -1404,10 +1439,11 @@ impl Listing {
         git: &dyn Git,
         config: &Config,
         allow: &Allow<'_>,
+        kinds: &Arc<Kinds>,
     ) -> io::Result<Found> {
         let _turn = self.step.enter(b);
         let mut snap = std::mem::take(&mut *saman::lock(&self.snap));
-        let listed = list_with(b, root, git, config, allow, &mut snap);
+        let listed = list_with(b, root, git, config, allow, kinds, &mut snap);
         *saman::lock(&self.snap) = snap;
         listed
     }

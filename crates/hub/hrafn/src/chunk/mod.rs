@@ -25,7 +25,7 @@ pub(crate) use parsers::on_parse_stack;
 pub use parsers::{ParserSet, Parsers, QueryFile, Replaced, Unavailable};
 pub(crate) use pool::Pool;
 pub use refs::{LINES as REF_LINES, Ref};
-pub use registry::hub_grammars;
+pub use registry::Kinds;
 
 /// The chunk budget, in non-whitespace characters (the eval tunes it).
 pub const BUDGET: usize = 1800;

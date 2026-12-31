@@ -489,12 +489,14 @@ async fn write(
         facts,
         base,
     } = settled;
+    // the diff is listed and chunked by one set
+    let set = cx.store.parsers().current();
     // the whole diff is one batch of the one writer, published at once with the tree's `seeded` (a seed or re-diff)
     let keys: Vec<(String, String)> = want
         .iter()
         .filter_map(|(p, w)| match w {
             Want::Row { blob, bytes } => {
-                let l = listed(p.clone(), blob.clone(), bytes, facts[p]);
+                let l = listed(set.kinds(), p.clone(), blob.clone(), bytes, facts[p]);
                 Some((p.clone(), row_of(&l).parse_key()?))
             }
             _ => None,
@@ -515,8 +517,6 @@ async fn write(
         .await?;
     let view = View::Tree(cx.tree);
     let counter = cx.store.token_count();
-    // the diff is chunked by one set
-    let set = cx.store.parsers().current();
     let mut writes: Vec<Write> = Vec::with_capacity(want.len());
     for (p, w) in want {
         writes.push(match w {
@@ -532,11 +532,11 @@ async fn write(
             }
             Want::Unparsed { blob, size } => {
                 out.rows += 1;
-                Write::Row(row_of(&listed_unparsed(p, blob, size)), None)
+                Write::Row(row_of(&listed_unparsed(set.kinds(), p, blob, size)), None)
             }
             Want::Row { blob, bytes } => {
                 out.rows += 1;
-                let l = listed(p.clone(), blob, &bytes, facts[&p]);
+                let l = listed(set.kinds(), p.clone(), blob, &bytes, facts[&p]);
                 if stored.contains(&p) {
                     Write::Row(row_of(&l), Some(bytes))
                 } else {
@@ -614,6 +614,7 @@ async fn write(
                 out.chunked += 1;
                 let bytes = bytes.take().unwrap_or_default();
                 let l = listed(
+                    set.kinds(),
                     row.path.clone(),
                     row.blob.clone().unwrap_or_default(),
                     &bytes,
