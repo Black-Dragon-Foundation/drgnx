@@ -988,12 +988,34 @@ pub fn load_with(
     env: &runstav::paths::Env,
     launch: Arc<dyn Launch>,
 ) -> villa::Result<hrafn::chunk::ParserSet> {
+    load_of(b, env, kinds_now(b, env), launch)
+}
+
+/// The languages as the record and the folders of ENV have them now.
+fn kinds_now(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<hrafn::chunk::Kinds> {
+    let release = skald::builtin::release_folder();
+    Arc::new(hrafn::chunk::Kinds::new(skald::builtin::read_now(
+        b,
+        &runstav::paths::data_dir(env),
+        &runstav::paths::config_dir(env),
+        release.as_deref(),
+    )))
+}
+
+/// [`load_with`] with the languages KINDS.
+pub fn load_of(
+    b: &saman::Blocking,
+    env: &runstav::paths::Env,
+    kinds: Arc<hrafn::chunk::Kinds>,
+    launch: Arc<dyn Launch>,
+) -> villa::Result<hrafn::chunk::ParserSet> {
     let (lock, grammars) = skald::registry::grammar_paths(
         &runstav::paths::config_dir(env),
         &runstav::paths::data_dir(env),
     );
     let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars)?;
-    Ok(hrafn::chunk::ParserSet::build(
+    Ok(hrafn::chunk::ParserSet::build_of(
+        kinds,
         loaded,
         fetched(b, env),
         launch,
@@ -1089,7 +1111,8 @@ pub fn load(
     } else {
         launcher(b, env)
     };
-    match load_with(b, env, launch) {
+    let kinds = kinds_now(b, env);
+    match load_of(b, env, kinds.clone(), launch) {
         Ok(set) => match std::env::current_exe() {
             Ok(exe) => set.isolate(Arc::new(BuiltIn {
                 sandbox: sandboxed(b, env).ok(),
@@ -1103,7 +1126,12 @@ pub fn load(
         },
         Err(e) => {
             tracing::warn!("no grammars ({e}): every file reads as text");
-            hrafn::chunk::ParserSet::text_only()
+            hrafn::chunk::ParserSet::build_of(
+                kinds,
+                Default::default(),
+                Vec::new(),
+                Arc::new(Unavailable("no grammars".into())),
+            )
         }
     }
 }

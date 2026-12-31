@@ -5,6 +5,7 @@
 use mynd::view::ViewModel;
 use mynd::{Obj, ScrollBy};
 use serde_json::{Value, json};
+use skald::builtin::Languages;
 use smidja::{GroupId, Origin, Parts, TabId, WinId};
 use tidindi::{DedupTag, Level, Notice};
 
@@ -29,7 +30,7 @@ pub(crate) struct FileStatus {
 
 impl FileStatus {
     /// The words that hold the room of a file at PATH that no window has shown words of yet.
-    pub(crate) fn unread(path: &std::path::Path) -> FileStatus {
+    pub(crate) fn unread(languages: &Languages, path: &std::path::Path) -> FileStatus {
         FileStatus {
             cursors: String::new(),
             outside: String::new(),
@@ -37,7 +38,8 @@ impl FileStatus {
             indent: String::new(),
             encoding: "UTF-8".to_owned(),
             eol: "LF".to_owned(),
-            language: language_name(skald::builtin::language_of(path).unwrap_or("text")).to_owned(),
+            language: language_name(languages, languages.language_of(path).unwrap_or("text"))
+                .to_owned(),
         }
     }
 }
@@ -55,10 +57,10 @@ pub(crate) fn cursor_words((all, outside): (usize, usize)) -> (String, String) {
 }
 
 /// The name the user reads for the language ID.
-fn language_name(id: &str) -> &str {
+fn language_name<'a>(languages: &'a Languages, id: &'a str) -> &'a str {
     match id {
         "text" => "Plain text",
-        other => skald::builtin::language_name(other).unwrap_or(other),
+        other => languages.language_name(other).unwrap_or(other),
     }
 }
 
@@ -115,6 +117,7 @@ impl App {
         let Some(doc) = self.doc_of_tab(tab) else {
             return FileStatus::default();
         };
+        let languages = self.languages().clone();
         let stopped = self.docs.documents().colour_stopped(doc);
         if let Some(why) = &stopped {
             // one notice for each file: the dedup tag holds it to one
@@ -150,8 +153,8 @@ impl App {
                 },
                 eol: eol_of(d.buffer()).to_owned(),
                 language: match stopped {
-                    Some(_) => format!("{}{NO_COLOUR}", language_name(&d.language.0)),
-                    None => language_name(&d.language.0).to_owned(),
+                    Some(_) => format!("{}{NO_COLOUR}", language_name(&languages, &d.language.0)),
+                    None => language_name(&languages, &d.language.0).to_owned(),
                 },
             })
             .unwrap_or_default()

@@ -251,7 +251,11 @@ fn the_languages_come_from_the_download_then_from_the_record() {
         let root = tempfile::tempdir().unwrap();
         let (from, config, data) = places(root.path());
         release(b, &from);
-        let read = || crate::builtin::read_set(b, &data, &config, Some(&from)).manifests;
+        let read = || {
+            crate::builtin::read_set(b, &data, &config, Some(&from))
+                .manifests()
+                .to_vec()
+        };
         let names = |m: Vec<crate::manifest::Manifest>| -> Vec<String> {
             m.into_iter().map(|m| m.pack).collect()
         };
@@ -267,7 +271,7 @@ fn the_languages_come_from_the_download_then_from_the_record() {
         assert!(!now.iter().any(|n| n == "lua" || n == "go"));
         assert!(
             crate::builtin::read_set(b, &data, &config, None)
-                .manifests
+                .manifests()
                 .is_empty()
         );
     })

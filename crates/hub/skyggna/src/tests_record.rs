@@ -483,7 +483,7 @@ fn a_run_is_recorded_against_the_files_that_ran() {
             json!({"expect": "launch", "args": {"program": path}, "ok": {}}),
             json!({"event": "initialized"}),
             json!({"expect": "setBreakpoints", "args": {"source": {"path": path},
-            "breakpoints": [{"line": 2, "logMessage": super::probes::log_message("debugpy", "p1", "shortfall")}]},
+            "breakpoints": [{"line": 2, "logMessage": super::probes::log_message(&super::probes::texts_opened("debugpy"), "p1", "shortfall")}]},
             "ok": {"breakpoints": [{"verified": true, "line": 2}]}}),
             json!({"expect": "configurationDone"}),
             hit("p1", "16"),

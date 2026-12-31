@@ -7,8 +7,9 @@
 
 use crate::manifest::Manifest;
 use crate::{adopt, dir, lock, store};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 /// The files of the folder of one extension: (name in the folder, text).
 #[cfg(any(test, feature = "test-grammars"))]
@@ -82,29 +83,34 @@ pub const FOLDERS: &[(&str, Folder)] = &[
 /// A file of the folder of a language is at most this long.
 const MAX_FILE: u64 = 1 << 20;
 
-/// The set of languages a process reads: the folders, their manifests, and the grammar pins of the release's texts.
-#[derive(Default)]
-pub(crate) struct Set {
+/// One snapshot of the languages: their texts, their manifests and the grammar pins of the release's texts, all from
+/// one read. It never changes; a change of the set is a new snapshot, which its [`Owner`] gives from then on.
+#[derive(Default, PartialEq)]
+pub struct Languages {
+    /// The languages whose parser and queries a process of drgnx runs itself ([`Languages::runs_here`]).
+    here: BTreeSet<String>,
     folders: Vec<(String, Vec<(String, String)>)>,
-    /// By pack name, as FOLDERS.
-    pub(crate) manifests: Vec<Manifest>,
+    /// The languages of the download by name, then the others by name: an ending of ours stays ours.
+    manifests: Vec<Manifest>,
     /// (name, commit) of each grammar that a text of the release pins: never from a folder the user can write.
     pins: Vec<(String, String)>,
+    /// (ending, language) for each ending of our list that the user gave another extension on its card.
+    given: Vec<(String, String)>,
 }
 
-impl Set {
+impl Languages {
     /// The set before [`open`]: empty in a release, `packs/` in a test build.
-    fn first() -> Set {
+    pub fn first() -> Languages {
         // one element in a test build, none in a release
         let compiled = [
             #[cfg(any(test, feature = "test-grammars"))]
-            Set::compiled(),
+            Languages::compiled(),
         ];
         compiled.into_iter().next().unwrap_or_default()
     }
 
     #[cfg(any(test, feature = "test-grammars"))]
-    fn compiled() -> Set {
+    fn compiled() -> Languages {
         let folders: Vec<(String, Vec<(String, String)>)> = FOLDERS
             .iter()
             .map(|(name, files)| {
@@ -124,11 +130,122 @@ impl Set {
             })
             .collect();
         let pins = pins_of(manifests.iter());
-        Set {
+        Languages {
+            here: folders.iter().map(|(name, _)| name.clone()).collect(),
             folders,
             manifests,
             pins,
+            given: Vec::new(),
         }
+    }
+
+    /// This set with the folders of foreign extensions added, (id, files), for the tests of its readers.
+    #[cfg(feature = "test-support")]
+    pub fn with_foreign(mut self, folders: &[(&str, &[(&str, String)])]) -> Languages {
+        for (id, files) in folders {
+            let files: Vec<(String, String)> = files
+                .iter()
+                .map(|(f, t)| ((*f).to_owned(), t.clone()))
+                .collect();
+            let text = |f| text_of(&files, f).unwrap_or_default().as_bytes();
+            self.manifests.push(
+                crate::manifest::read_extension(text("extension.toml"), text("pack.toml"))
+                    .unwrap_or_else(|e| panic!("the {id} folder: {e}")),
+            );
+            self.folders.push(((*id).to_owned(), files));
+        }
+        self
+    }
+
+    /// Whether a process of drgnx runs the parser and the queries of the language ID itself. It is so for a language
+    /// of the download, and for one whose installed folder a signed list that is kept here names with its hash. Every
+    /// other language is foreign: its code and its queries run only in the sandboxed worker. It asks for the language
+    /// and not for the grammar: a foreign extension can name a grammar of ours.
+    pub fn runs_here(&self, id: &str) -> bool {
+        self.here.contains(id)
+    }
+
+    /// The text of the file FILE in the folder of the language PACK.
+    pub fn file(&self, pack: &str, file: &str) -> Option<&str> {
+        let (_, files) = self.folders.iter().find(|(name, _)| name == pack)?;
+        text_of(files, file)
+    }
+
+    /// The text of the debugger's helper file NAME of the language PACK. A test holds that each `helpers` entry of a
+    /// manifest of `packs/` is there.
+    pub fn helper(&self, pack: &str, name: &str) -> &str {
+        self.file(pack, &format!("helpers/{name}"))
+            .unwrap_or_default()
+    }
+
+    /// Every manifest of the set.
+    pub fn manifests(&self) -> &[Manifest] {
+        &self.manifests
+    }
+
+    /// The manifest named NAME.
+    pub fn get(&self, name: &str) -> Option<&Manifest> {
+        self.manifests.iter().find(|m| m.pack == name)
+    }
+
+    /// Whether the grammar NAME at COMMIT is a pin of a text of this release, or of an earlier release. Only such a
+    /// library is opened outside a sandbox.
+    pub fn ships(&self, name: &str, commit: &str) -> bool {
+        self.pins.iter().any(|(n, c)| n == name && c == commit)
+            || EARLIER.iter().any(|(n, c, _)| *n == name && *c == commit)
+    }
+
+    /// The pinned grammars of the language PACK (none for a pack that pins none), or `None` when no pack has the name.
+    pub fn units(&self, pack: &str) -> Option<Vec<ShippedUnit>> {
+        self.get(pack).map(units_of)
+    }
+
+    /// Which language the file PATH is: by its exact name, then its extension (the one the user gave on a card, else a
+    /// pack's), then the part of its name before the first dot as a pack's name of a file (`Dockerfile.dev`), then a
+    /// language of no pack. The one answer to this question.
+    pub fn language_of(&self, path: &Path) -> Option<&str> {
+        let name = path.file_name()?.to_str()?;
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase);
+        self.named(name)
+            .or_else(|| {
+                let ext = ext.as_ref()?;
+                let given = self.given.iter().find(|(e, _)| e == ext);
+                given.map(|(_, pack)| pack.as_str()).or_else(|| {
+                    self.manifests
+                        .iter()
+                        .find(|m| m.files.extensions.contains(ext))
+                        .map(|m| m.pack.as_str())
+                })
+            })
+            .or_else(|| self.named(name.split_once('.')?.0))
+            .or_else(|| {
+                let ext = ext.as_deref()?;
+                NO_PACK
+                    .iter()
+                    .find(|(_, _, exts)| exts.contains(&ext))
+                    .map(|(id, _, _)| *id)
+            })
+    }
+
+    /// The pack that takes the file name NAME.
+    fn named(&self, name: &str) -> Option<&str> {
+        self.manifests
+            .iter()
+            .find(|m| m.files.names.iter().any(|n| n == name))
+            .map(|m| m.pack.as_str())
+    }
+
+    /// The name the user reads for the language ID, when one is known.
+    pub fn language_name(&self, id: &str) -> Option<&str> {
+        self.get(id).map(|m| m.name.as_str()).or_else(|| {
+            NO_PACK
+                .iter()
+                .find(|(i, _, _)| *i == id)
+                .map(|(_, name, _)| *name)
+        })
     }
 }
 
@@ -147,13 +264,32 @@ fn pins_of<'a>(manifests: impl Iterator<Item = &'a Manifest>) -> Vec<(String, St
 }
 
 /// The set of this install, written once by [`open`]: a language added later is read by the next start of a program.
-static OPENED: OnceLock<Set> = OnceLock::new();
+static OPENED: OnceLock<Arc<Languages>> = OnceLock::new();
 
-fn set() -> &'static Set {
-    static FIRST: OnceLock<Set> = OnceLock::new();
+fn set() -> &'static Arc<Languages> {
+    static FIRST: OnceLock<Arc<Languages>> = OnceLock::new();
     OPENED
         .get()
-        .unwrap_or_else(|| FIRST.get_or_init(Set::first))
+        .unwrap_or_else(|| FIRST.get_or_init(|| Arc::new(Languages::first())))
+}
+
+/// The snapshot that this program opened.
+pub fn opened() -> Arc<Languages> {
+    set().clone()
+}
+
+/// The snapshot as the files have it now, for an owner that takes a new one after a change ([`read_set`]). A test build
+/// gives its compiled set.
+pub fn read_now(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+) -> Arc<Languages> {
+    if cfg!(feature = "test-grammars") {
+        return opened();
+    }
+    Arc::new(read_set(b, data, config, release))
 }
 
 /// The folder of the download with the texts of the languages: `share/extensions/adopt` beside `bin/` of the version
@@ -174,21 +310,73 @@ pub fn release_folder() -> Option<PathBuf> {
 /// record. A second call does nothing, and a test build keeps its compiled set.
 pub fn open(b: &saman::Blocking, data: &Path, config: &Path, release: Option<&Path>) {
     if !cfg!(feature = "test-grammars") {
-        OPENED.get_or_init(|| read_set(b, data, config, release));
+        OPENED.get_or_init(|| Arc::new(read_set(b, data, config, release)));
     }
 }
 
 /// The set of this install. With no record yet (the hub has not run): the texts of the download, without the ones an
-/// older install removed. With a record: the folders it names for the languages of the download, so that a removed one
-/// stays away and a changed one is read as the user left it. (An extension of the list is not read here yet.)
-pub(crate) fn read_set(
+/// older install removed. With a record: the folders it names, so that a removed language
+/// stays away, a changed one is read as the user left it, and one of a later list or of an address is there too.
+pub fn read_set(
     b: &saman::Blocking,
     data: &Path,
     config: &Path,
     release: Option<&Path>,
-) -> Set {
+) -> Languages {
+    read_keyed(b, data, config, release, crate::signature::RELEASE_KEYS)
+}
+
+/// [`read_set`] with the keys of a test.
+#[cfg(feature = "test-support")]
+pub fn read_set_signed(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+    keys: &[crate::signature::PublicKey],
+) -> Languages {
+    read_keyed(b, data, config, release, keys)
+}
+
+/// (id, hash) of each row of each list with a good signature of KEYS that is kept here: the one of the release, the one
+/// that was taken, and the ones beside the parsers that the record names.
+fn listed(
+    b: &saman::Blocking,
+    data: &Path,
+    release: &Path,
+    record: &store::Store,
+    keys: &[crate::signature::PublicKey],
+) -> BTreeSet<(String, String)> {
+    let grammars = data.join("grammars");
+    let mut folders: BTreeSet<PathBuf> = record
+        .extensions
+        .iter()
+        .flat_map(|e| &e.parsers)
+        .filter_map(|p| {
+            let lib = crate::registry::lib_path(&grammars, &p.name, &p.commit);
+            lib.parent().map(Path::to_path_buf)
+        })
+        .collect();
+    folders.insert(release.to_path_buf());
+    folders.insert(data.join("extensions").join(crate::store::TAKEN));
+    folders
+        .iter()
+        .filter_map(|at| store::open_list(b, at, keys, crate::list::Seen::default()).ok())
+        .flat_map(|taken| taken.list.rows)
+        .map(|row| (row.id, row.hash))
+        .collect()
+}
+
+fn read_keyed(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+    keys: &[crate::signature::PublicKey],
+) -> Languages {
+    let list_folder = release;
     let Some(texts) = release.map(download_texts) else {
-        return Set::default();
+        return Languages::default();
     };
     let mut ids: Vec<(String, PathBuf)> = eitri::fs::read_dir(b, &texts)
         .into_iter()
@@ -214,10 +402,29 @@ pub(crate) fn read_set(
         .and_then(|bytes| lock::read(&bytes).ok())
         .map(|l| l.removed_packs)
         .unwrap_or_default();
-    let mut set = Set {
+    let mut set = Languages {
         pins,
-        ..Set::default()
+        ..Languages::default()
     };
+    let download: BTreeSet<String> = ids.iter().map(|(id, _)| id.clone()).collect();
+    let proven = match (&record, list_folder) {
+        (Some(r), Some(release)) => listed(b, data, release, r, keys),
+        _ => BTreeSet::new(),
+    };
+    if let Some(r) = &record {
+        let others: Vec<(String, PathBuf)> = r
+            .extensions
+            .iter()
+            .filter(|e| !ids.iter().any(|(id, _)| *id == e.id))
+            .map(|e| (e.id.clone(), PathBuf::new()))
+            .collect();
+        ids.extend(others);
+        set.given = r
+            .extensions
+            .iter()
+            .flat_map(|e| e.endings.iter().map(|end| (end.clone(), e.id.clone())))
+            .collect();
+    }
     for (id, from) in ids {
         let folder = match &record {
             Some(r) => match r.get(&id) {
@@ -227,10 +434,24 @@ pub(crate) fn read_set(
             None if removed.contains(&id) => continue,
             None => from,
         };
+        // the proof: our text (an entry with no address is from the download), or a signed list that names these bytes
+        let here = match record.as_ref().and_then(|r| r.get(&id)) {
+            None => download.contains(&id),
+            Some(e) => {
+                (download.contains(&id)
+                    && (e.address.is_empty()
+                        || crate::job::tree_hash(b, &texts.join(&id))
+                            .is_ok_and(|hash| hash == e.hash)))
+                    || proven.contains(&(id.clone(), e.hash.clone()))
+            }
+        };
         match dir::manifest_of(b, &folder) {
             Ok(m) if m.pack == id => {
                 let mut files = Vec::new();
                 files_of(b, &folder, "", &mut files);
+                if here {
+                    set.here.insert(id.clone());
+                }
                 set.folders.push((id, files));
                 set.manifests.push(m);
             }
@@ -263,24 +484,23 @@ fn files_of(b: &saman::Blocking, at: &Path, under: &str, into: &mut Vec<(String,
 
 /// The text of the file FILE in the folder of the language PACK.
 pub fn file(pack: &str, file: &str) -> Option<&'static str> {
-    let (_, files) = set().folders.iter().find(|(name, _)| name == pack)?;
-    text_of(files, file)
+    set().file(pack, file)
 }
 
 /// The text of the debugger's helper file NAME of the language PACK. A test holds that each `helpers` entry of a
 /// manifest of `packs/` is there.
 pub fn helper(pack: &str, name: &str) -> &'static str {
-    file(pack, &format!("helpers/{name}")).unwrap_or_default()
+    set().helper(pack, name)
 }
 
 /// Every manifest of the set, by name.
 pub fn manifests() -> &'static [Manifest] {
-    &set().manifests
+    set().manifests()
 }
 
 /// The manifest named NAME.
 pub fn get(name: &str) -> Option<&'static Manifest> {
-    manifests().iter().find(|m| m.pack == name)
+    set().get(name)
 }
 
 /// The grammar pins of earlier releases (name, commit, tree hash): a library built at one of them is still opened until
@@ -291,8 +511,7 @@ const EARLIER: &[(&str, &str, &str)] = &[];
 /// Whether the grammar NAME at COMMIT is a pin of a text of this release, or of an earlier release. Only such a
 /// library is opened outside a sandbox.
 pub fn ships(name: &str, commit: &str) -> bool {
-    set().pins.iter().any(|(n, c)| n == name && c == commit)
-        || EARLIER.iter().any(|(n, c, _)| *n == name && *c == commit)
+    set().ships(name, commit)
 }
 
 /// A grammar that a built-in pack pins, ready for the pack job: the one thing a `[[grammars]]` row of the lock is made
@@ -307,7 +526,7 @@ impl ShippedUnit {
 
 /// The pinned grammars of the language PACK (none for a pack that pins none), or `None` when no pack has the name.
 pub fn units(pack: &str) -> Option<Vec<ShippedUnit>> {
-    get(pack).map(units_of)
+    set().units(pack)
 }
 
 /// The pinned grammars of M. A library built from them is loaded only where a text of the release pins the same
@@ -350,43 +569,10 @@ const NO_PACK: &[(&str, &str, &[&str])] = &[];
 /// the first dot as a pack's name of a file (`Dockerfile.dev`), then a language of no pack. The one answer to this
 /// question.
 pub fn language_of(path: &Path) -> Option<&'static str> {
-    let name = path.file_name()?.to_str()?;
-    let ext = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_ascii_lowercase);
-    named(name)
-        .or_else(|| {
-            let ext = ext.as_ref()?;
-            manifests()
-                .iter()
-                .find(|m| m.files.extensions.contains(ext))
-                .map(|m| m.pack.as_str())
-        })
-        .or_else(|| named(name.split_once('.')?.0))
-        .or_else(|| {
-            let ext = ext.as_deref()?;
-            NO_PACK
-                .iter()
-                .find(|(_, _, exts)| exts.contains(&ext))
-                .map(|(id, _, _)| *id)
-        })
-}
-
-/// The pack that takes the file name NAME.
-fn named(name: &str) -> Option<&'static str> {
-    manifests()
-        .iter()
-        .find(|m| m.files.names.iter().any(|n| n == name))
-        .map(|m| m.pack.as_str())
+    set().language_of(path)
 }
 
 /// The name the user reads for the language ID, when one is known.
 pub fn language_name(id: &str) -> Option<&'static str> {
-    get(id).map(|m| m.name.as_str()).or_else(|| {
-        NO_PACK
-            .iter()
-            .find(|(i, _, _)| *i == id)
-            .map(|(_, name, _)| *name)
-    })
+    set().language_name(id)
 }

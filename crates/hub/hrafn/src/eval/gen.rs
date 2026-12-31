@@ -13,7 +13,7 @@
 
 use super::EvalRow;
 use crate::chunk::{BUDGET, chunk_file};
-use crate::files::{Class, Commit, Git, Lang, classify};
+use crate::files::{Class, Commit, Git, Lang};
 use crate::store::CodeStore;
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufRead};
@@ -65,7 +65,8 @@ async fn head_of(store: &CodeStore) -> Result<Head, String> {
                     "docs" => Class::Docs,
                     _ => Class::Code,
                 };
-                let lang = Lang::parse(&lang);
+                // a stored name is kept as it is, also of a language that is not in this set
+                let lang = Lang::of_pack(&lang).unwrap_or(Lang::TEXT);
                 files.insert(path, (class, lang));
             }
             let names = by_name.keys().cloned().collect();
@@ -180,7 +181,8 @@ fn targets_of(
         let Ok(bytes) = git.show(b, repo, &c.id, &ch.path) else {
             continue;
         };
-        let (lang, _) = classify(&ch.path, &bytes[..bytes.len().min(64 * 1024)]);
+        let first = &bytes[..bytes.len().min(64 * 1024)];
+        let (lang, _) = set.kinds().classify(&ch.path, first);
         let mut add = |t: (String, String)| {
             if !out.contains(&t) {
                 out.push(t);

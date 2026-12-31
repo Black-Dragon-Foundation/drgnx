@@ -169,6 +169,9 @@ impl hattr::host::Base for Fake {
 }
 
 impl Host for Fake {
+    fn languages(&self) -> Arc<skald::builtin::Languages> {
+        skald::builtin::opened()
+    }
     fn sandbox(&self) -> Boxed<'_, Result<Arc<crate::host::Sandboxing>, String>> {
         Box::pin(async { Err("a test starts no program".to_owned()) })
     }
@@ -226,8 +229,17 @@ impl Host for Fake {
     }
 }
 
+/// The id of the server that answers for rust.
+fn rust_server() -> String {
+    let languages = skald::builtin::opened();
+    server_for(&languages, "rust")
+        .expect("a pack's server")
+        .id
+        .clone()
+}
+
 fn service(script: Script) -> (Arc<Service<Fake>>, Arc<Script>) {
-    let id = server_for("rust").expect("a pack's server").id.clone();
+    let id = rust_server();
     let mut each = serde_json::Map::new();
     each.insert(id, json!({"command": ["/bin/server"]}));
     let reads = Values(BTreeMap::from([
@@ -261,6 +273,19 @@ fn question(path: &str, what: What) -> Ask {
         what,
         over: None,
     }
+}
+
+/// Whether the answer about PATH says that the server has not yet said anything of the text of now.
+async fn pending(service: &Service<Fake>, path: &str) -> bool {
+    let answer = service.ask(question(path, What::Diagnostics)).await;
+    answer.expect("an answer")["pending"] == json!(true)
+}
+
+/// What an agent gets when it asks about the problems of PATH.
+async fn to_agent(service: &Service<Fake>, path: &str) -> villa::Result<Value> {
+    let mut asked = question(path, What::Diagnostics);
+    asked.caller = Caller::Agent;
+    service.ask(asked).await
 }
 
 /// The messages of the problems that a person is shown of PATH.
@@ -358,6 +383,58 @@ fn what_a_server_answers_and_what_it_sends_show_together_and_once() {
 }
 
 #[test]
+fn a_new_text_is_not_known_until_the_server_reports_on_it() {
+    saman::block_on_paused(async move {
+        let (service, script) = service(Script::default());
+        assert!(pending(&service, FILE).await, "nothing was said yet");
+        script.publishes(FILE, json!(1), &[problem("old", "lint")]);
+        until("the report is kept", || {
+            !service.problems(Path::new(ROOT)).is_empty()
+        })
+        .await;
+        assert!(!pending(&service, FILE).await);
+        saman::lock(&service.host().texts).insert(FILE.into(), "two\n".to_owned());
+        assert!(
+            pending(&service, FILE).await,
+            "the report was of the text before"
+        );
+        // the first report of the new text has nothing in it: the windows hear of it, so they drop their marks
+        let before = heard_of(&service);
+        script.publishes(FILE, json!(2), &[]);
+        until("the windows hear of the report", || {
+            heard_of(&service) > before
+        })
+        .await;
+        assert!(!pending(&service, FILE).await);
+    })
+}
+
+#[test]
+fn a_report_with_no_version_of_a_changed_text_is_not_given_to_an_agent() {
+    saman::block_on_paused(async move {
+        let (service, script) = service(Script::default());
+        shown(&service, FILE).await;
+        saman::lock(&service.host().texts).insert(FILE.into(), "two\n".to_owned());
+        shown(&service, FILE).await;
+        // it can be of either text
+        script.publishes(FILE, Value::Null, &[problem("which", "lint")]);
+        until("the report is kept", || {
+            !service.problems(Path::new(ROOT)).is_empty()
+        })
+        .await;
+        assert_eq!(shown(&service, FILE).await, ["which"]);
+        assert!(to_agent(&service, FILE).await.is_err());
+        script.publishes(FILE, json!(2), &[problem("sure", "lint")]);
+        until("the report is kept", || {
+            service.problems(Path::new(ROOT))[0]["problems"][0]["message"] == "sure"
+        })
+        .await;
+        let answer = to_agent(&service, FILE).await.expect("an answer");
+        assert_eq!(answer["problems"][0]["message"], "sure");
+    })
+}
+
+#[test]
 fn no_report_of_an_old_text_marks_a_new_one() {
     saman::block_on_paused(async move {
         let (service, script) = service(Script::default());
@@ -406,7 +483,7 @@ fn the_marks_go_with_the_file_and_with_the_server() {
         .await;
         crate::clock::sleep(Duration::from_secs(1)).await;
         let before = heard_of(&service);
-        let id = server_for("rust").expect("a pack's server").id.clone();
+        let id = rust_server();
         service.stop(Path::new(ROOT), &id).expect("a server");
         until("the report is gone", || {
             service.problems(Path::new(ROOT)).is_empty()

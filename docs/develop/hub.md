@@ -376,11 +376,15 @@ one port to the hub (`holl::front::hosts`).
 - **The documents.** A file with no unsaved text is read again only when its length or its time of writing changed, and
   of the files that no view lies over only the last 32 asked about stay open (`view::KEPT`). A document is noted as the
   server has it when its step is queued, so what a stopped call did not send is sent by the next one.
-- **What a server says by itself** about a file is kept while the server has that text: it goes with the document, with
-  the file and with the server. A report that names no version is of the newest text that was sent. The answer about a
-  file's problems has those of the server's answer and those that it sent, each once; a server that offers no answer is
-  not asked, and its silence is no pass for an agent. Changes are told to the windows at most five times a second. A
-  server that stops because it is idle keeps its reports, so that no window starts it again.
+- **What a server says by itself** about a file is kept while the server has that text: it goes when the text changes,
+  and with the document, the file and the server. So the hub never gives a report of an old text as one of the new text.
+  While a server that offers no answer has said nothing of the text of now, the answer says `pending`, and the window
+  keeps the marks that it has: they move with the text until the next answer. A report that names no version is of the
+  newest text that was sent. Such a report can be one that was on its way when the text changed, so after a change an
+  agent is not given it. The answer about a file's problems has those of the server's answer and those that it sent,
+  each once; a server that offers no answer is not asked, and its silence is no pass for an agent. Changes are told to
+  the windows at most five times a second. A server that stops because it is idle keeps its reports, so that no window
+  starts it again.
 - **The newest question wins**, for one connection: a completion, hover, signature or references question ends the older
   one of its kind, at the server too.
 - **The process** runs in the full sandbox with no network and, on Linux, in its own scope with a hard memory limit.

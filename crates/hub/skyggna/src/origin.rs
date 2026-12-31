@@ -22,9 +22,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The tracer, written into the replay's tree.
-pub fn tracer() -> &'static str {
-    skald::builtin::helper("python", "debug-origin.py")
+/// The tracer of LANGUAGES, written into the replay's tree.
+pub fn tracer(languages: &skald::builtin::Languages) -> &str {
+    languages.helper("python", "debug-origin.py")
 }
 /// What turns it on at the interpreter's start (Python imports `sitecustomize` from the path).
 pub const SITECUSTOMIZE: &str = "import drgnx_origin\ndrgnx_origin.from_env()\n";
@@ -179,19 +179,23 @@ pub trait Replay: Send + Sync {
 }
 
 /// The tracer's files written into DIR (`<tree>/.drgnx-origin`): the folder to put first on `PYTHONPATH`.
-pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf> {
+pub fn write_tracer(
+    b: &saman::Blocking,
+    languages: &skald::builtin::Languages,
+    dir: &Path,
+) -> std::io::Result<PathBuf> {
     eitri::fs::create_dir_all(b, dir)?;
-    eitri::fs::write(b, dir.join("drgnx_origin.py"), tracer())?;
+    eitri::fs::write(b, dir.join("drgnx_origin.py"), tracer(languages))?;
     eitri::fs::write(b, dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
     Ok(dir.to_owned())
 }
 
 /// The tracer's files for a replay's tree (relative paths: `.drgnx-origin/…`).
-pub fn trace_files() -> Vec<(String, Vec<u8>)> {
+pub fn trace_files(languages: &skald::builtin::Languages) -> Vec<(String, Vec<u8>)> {
     vec![
         (
             format!("{DIR}/drgnx_origin.py"),
-            tracer().as_bytes().to_vec(),
+            tracer(languages).as_bytes().to_vec(),
         ),
         (
             format!("{DIR}/sitecustomize.py"),
@@ -270,8 +274,8 @@ pub async fn trail(
         depth,
     } = *ask;
     let files = sources();
-    if let Some(lang) = files.first().and_then(|(p, _)| lang_of(p))
-        && lang != hrafn::Lang::parse("python")
+    if let Some(lang) = files.first().and_then(|(p, _)| lang_of(set.kinds(), p))
+        && lang != set.kinds().lang("python")
     {
         return probed_trail(
             set, replay, run, stop, question, depth, lang, &files, on_level,
@@ -430,24 +434,28 @@ pub const PROBED: &str = "traced by logpoints: a store through another name, or 
 
 /// The language of PATH's code, by its extension: the built-in packs whose `:origin` says trails work in their language
 /// (a pack with no `:origin` has none: shell and Lisp are not traced).
-pub fn lang_of(path: &str) -> Option<hrafn::Lang> {
+pub fn lang_of(kinds: &hrafn::chunk::Kinds, path: &str) -> Option<hrafn::Lang> {
     let ext = Path::new(path).extension()?.to_str()?;
-    skald::builtin::manifests()
+    kinds
+        .languages()
+        .manifests()
         .iter()
         .filter(|m| m.origin.is_some())
         .find(|m| m.files.extensions.iter().any(|e| e == ext))
         .and_then(|m| m.hrafn.as_ref())
-        .map(|h| hrafn::Lang::parse(&h.lang))
+        .map(|h| kinds.lang(&h.lang))
 }
 
 /// The declaration templates of LANG's pack (`:origin :decls`, `{t}` the name asked about).
-fn decls_of(lang: hrafn::Lang) -> &'static [String] {
-    skald::builtin::manifests()
+fn decls_of(kinds: &hrafn::chunk::Kinds, lang: hrafn::Lang) -> &[String] {
+    kinds
+        .languages()
+        .manifests()
         .iter()
         .find(|m| {
             m.hrafn
                 .as_ref()
-                .is_some_and(|h| hrafn::Lang::parse(&h.lang) == lang)
+                .is_some_and(|h| kinds.lang(&h.lang) == lang)
         })
         .and_then(|m| m.origin.as_ref())
         .map_or(&[], |o| o.decls.as_slice())
@@ -537,7 +545,7 @@ pub fn stores(
         .map(|op| (format!("{target} {op} $V"), *op == "="))
         .collect();
     if attr.is_none() {
-        let decls = decls_of(lang);
+        let decls = decls_of(set.kinds(), lang);
         forms.extend(decls.iter().map(|d| (d.replace("{t}", question), true)));
     }
     // a language whose top level takes statements only (C#) needs the `;`: each form is also tried with one (a line a
@@ -693,7 +701,6 @@ pub fn candidates(
     files: &[(String, String)],
     question: &str,
 ) -> Vec<Link> {
-    use hrafn::Lang;
     use hrafn::structural::Pattern;
     let target = match question.rsplit_once('.') {
         Some((_, attr)) => format!("$O.{attr}"),
@@ -705,7 +712,7 @@ pub fn candidates(
             Pattern::new_isolated(
                 b,
                 set,
-                Lang::parse("python"),
+                set.kinds().lang("python"),
                 &format!("{target} {op} $V"),
                 None,
             )
@@ -715,7 +722,7 @@ pub fn candidates(
     let mut out: Vec<Link> = Vec::new();
     for (path, text) in files
         .iter()
-        .filter(|(_, t)| hrafn::structural::shaped(b, set, Lang::parse("python"), t))
+        .filter(|(_, t)| hrafn::structural::shaped(b, set, set.kinds().lang("python"), t))
     {
         let mut found: Vec<(u32, String)> = Vec::new();
         for p in &patterns {
@@ -870,6 +877,15 @@ pub fn rows(state: &Value) -> Vec<rodd::Row> {
 mod pack_tests {
     use super::*;
     use hrafn::Lang;
+    use hrafn::chunk::Kinds;
+
+    fn lang_of(path: &str) -> Option<Lang> {
+        super::lang_of(Kinds::opened(), path)
+    }
+
+    fn decls_of(lang: Lang) -> &'static [String] {
+        super::decls_of(Kinds::opened(), lang)
+    }
 
     #[test]
     fn the_extensions_and_declarations_are_the_ones_trails_had() {

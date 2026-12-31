@@ -958,7 +958,8 @@ impl App {
         let unread = tab.and_then(|t| self.first_read(t)).map(Path::to_path_buf);
         if let Some(path) = unread {
             let held = self.status_words.get(&os).cloned();
-            return (held.unwrap_or_else(|| FileStatus::unread(&path)), true);
+            let unread = || FileStatus::unread(self.languages(), &path);
+            return (held.unwrap_or_else(unread), true);
         }
         let file = tab.map(|t| self.file_status(t)).unwrap_or_default();
         if file.cursor.is_empty() {

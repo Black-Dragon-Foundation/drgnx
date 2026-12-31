@@ -20,6 +20,7 @@ use runstav::methods::debug::{
 use runstav::types::JsonObject;
 use runstav::wire::{Error, ErrorCode};
 use serde_json::{Value, json};
+use skald::builtin::Languages;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -227,15 +228,20 @@ pub(super) async fn task_steps(
 }
 
 /// The user's adapters (ADAPTERS, in the table's fields), then drgnx's.
-pub(super) fn table(user: &[JsonObject]) -> Result<Table, Error> {
+pub(super) fn table(languages: &Languages, user: &[JsonObject]) -> Result<Table, Error> {
     let mut all = Vec::with_capacity(user.len());
     for (i, a) in user.iter().enumerate() {
         let a: Adapter = serde_json::from_value(Value::Object(a.clone().into_inner()))
             .map_err(|e| bad(&format!("adapters/{i}"), e.to_string()))?;
         all.push(a);
     }
-    all.extend(Table::builtin().0);
+    all.extend(Table::of(languages).0);
     Ok(Table(all))
+}
+
+/// The languages that the hub's parser set has now.
+pub(super) fn languages(front: &dyn Host) -> Arc<Languages> {
+    front.parsers().current().kinds().languages().clone()
 }
 
 fn text(v: &Value, k: &str) -> String {
@@ -312,7 +318,10 @@ async fn configs(front: &dyn Host, p: DebugConfigs) -> Result<DebugConfigList, E
     let (file, error) = read_disk(&p.root).await?.launch;
     let mut out = vec![];
     // an adapter not found marks its rows (the picker offers its install); a table that does not read marks none
-    let env = table(&p.adapters).is_ok().then(|| adapter_env(front));
+    let languages = languages(front);
+    let env = table(&languages, &p.adapters)
+        .is_ok()
+        .then(|| adapter_env(front));
     // the rows whose adapter is looked for, with their configuration: one blocking pass sets `missing` after
     let mut marks: Vec<(usize, Value)> = vec![];
     if let Some(f) = &file {
@@ -340,7 +349,11 @@ async fn configs(front: &dyn Host, p: DebugConfigs) -> Result<DebugConfigList, E
         out.push(entry(format!("user:{i}"), "user", &c, needs_trust));
     }
     if let Some(lang) = &p.language {
-        for (i, c) in table(&p.adapters)?.defaults_for(lang).iter().enumerate() {
+        for (i, c) in table(&languages, &p.adapters)?
+            .defaults_for(lang)
+            .iter()
+            .enumerate()
+        {
             marks.push((out.len(), c.clone()));
             out.push(entry(format!("default:{i}"), "default", c, needs_trust));
         }
@@ -348,7 +361,7 @@ async fn configs(front: &dyn Host, p: DebugConfigs) -> Result<DebugConfigList, E
     if let Some(env) = env {
         let user = p.adapters.clone();
         let missing = crate::clock::blocking(move |b| {
-            let t = table(&user).ok()?;
+            let t = table(&languages, &user).ok()?;
             Some(
                 marks
                     .into_iter()
@@ -565,7 +578,7 @@ async fn start(front: &dyn Host, caller: &Caller, p: DebugStart) -> Result<Debug
         let n = n.to_owned();
         return Box::pin(start_compound(front, caller, p, &n)).await;
     }
-    let table = table(&p.adapters)?;
+    let table = table(&languages(front), &p.adapters)?;
     let disk = read_disk(&p.root).await?;
     let (config, inputs) = config_of(&p, &table, disk.launch)?;
     let config = launch::for_platform(&config, Os::this());
@@ -1255,7 +1268,7 @@ async fn source(front: &dyn Host, p: DebugSource) -> Result<DebugSourceText, Err
 
 /// Debug: Install Adapter: P's adapter from its `:install` entry, into the tools folder.
 async fn install_adapter(front: &dyn Host, p: DebugInstall) -> Result<String, Error> {
-    let table = table(&p.adapters)?;
+    let table = table(&languages(front), &p.adapters)?;
     let a = table
         .by_id(&p.adapter)
         .ok_or_else(|| bad("adapter", format!("no adapter {}", p.adapter)))?;

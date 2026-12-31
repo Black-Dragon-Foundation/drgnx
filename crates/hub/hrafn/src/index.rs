@@ -298,7 +298,7 @@ pub async fn unstored_chunks(
     bytes: &[u8],
     counter: Option<&dyn crate::tokens::TokenCount>,
 ) -> Result<Vec<Unstored>, StoreError> {
-    let (lang, class) = crate::files::classify(path, bytes);
+    let (lang, class) = set.kinds().classify(path, bytes);
     let listed = Listed {
         path: path.to_owned(),
         blob: String::new(),

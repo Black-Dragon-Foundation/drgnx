@@ -27,6 +27,7 @@
 use crate::columns;
 use crate::layout::Highlights;
 use mot::Token;
+use skald::builtin::Languages;
 use skald::registry::{Grammars, Loaded};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap};
@@ -54,6 +55,8 @@ pub enum HighlightOff {
     FetchedPack { language: String },
     /// The parse of this text ran past its time.
     TooCostly { language: String },
+    /// The language is not from our list: its parser and its queries never run in this program.
+    Foreign { language: String },
 }
 
 impl fmt::Display for HighlightOff {
@@ -74,6 +77,10 @@ impl fmt::Display for HighlightOff {
             HighlightOff::TooCostly { language } => write!(
                 f,
                 "The {language} grammar takes too long to read this text, so the file shows no colour. You can still change it."
+            ),
+            HighlightOff::Foreign { language } => write!(
+                f,
+                "The parser of {language} is not from our list and is not run, so the file shows no colour."
             ),
         }
     }
@@ -98,6 +105,7 @@ impl Told {
             HighlightOff::NoGrammar { language } => format!("no-grammar:{language}"),
             HighlightOff::FetchedPack { language } => format!("fetched-pack:{language}"),
             HighlightOff::TooCostly { language } => format!("too-costly:{language}"),
+            HighlightOff::Foreign { language } => format!("foreign:{language}"),
         };
         self.0.insert(key)
     }
@@ -130,7 +138,7 @@ struct Compiled {
 #[derive(Clone)]
 struct Inline {
     grammar: Arc<Loaded>,
-    source: &'static str,
+    source: Arc<str>,
     /// The longest paragraph or table cell that it reads, in bytes: the `part_bytes_most` of the grammar's row in the
     /// pack. A longer one has the colours of the first grammar only.
     most: usize,
@@ -249,7 +257,9 @@ pub fn segments(spans: &[(Range<usize>, Token)], len: usize) -> Vec<(Range<usize
 pub struct Highlighter {
     language: String,
     grammar: Option<Arc<Loaded>>,
-    source: &'static str,
+    /// The snapshot that this colours under: its texts and its parser go together.
+    languages: Arc<Languages>,
+    source: Arc<str>,
     inline: Option<Inline>,
     pool: saman::Handle,
     limit: u64,
@@ -305,15 +315,18 @@ impl Highlighter {
         limit: u64,
         wake: Option<Wake>,
     ) -> Highlighter {
-        Highlighter::start_guarded(buf, language, grammars, pool, limit, wake, None)
+        let languages = skald::builtin::opened();
+        Highlighter::start_guarded(buf, language, grammars, &languages, pool, limit, wake, None)
     }
 
-    /// [`Highlighter::start_waking`]: the job of the first parse has GUARD, and drops it when it ends. With no parse it is
-    /// dropped here.
+    /// [`Highlighter::start_waking`] under the snapshot LANGUAGES: the job of the first parse has GUARD, and drops it when
+    /// it ends. With no parse it is dropped here.
+    #[allow(clippy::too_many_arguments)]
     pub fn start_guarded(
         buf: &Buffer,
         language: &str,
         grammars: &Grammars,
+        languages: &Arc<Languages>,
         pool: &saman::Handle,
         limit: u64,
         wake: Option<Wake>,
@@ -322,7 +335,8 @@ impl Highlighter {
         let mut h = Highlighter {
             language: language.to_string(),
             grammar: None,
-            source: "",
+            languages: languages.clone(),
+            source: Arc::from(""),
             inline: None,
             pool: pool.clone(),
             limit,
@@ -347,26 +361,33 @@ impl Highlighter {
             h.sync(buf);
             return h;
         }
-        let Ok(grammar) = grammars.get(grammar_of(language)) else {
+        // before any library or query of it is touched: a foreign language can name a grammar of ours
+        if languages.get(language).is_some() && !languages.runs_here(language) {
+            h.off = Some(HighlightOff::Foreign {
+                language: language.to_string(),
+            });
+            return h;
+        }
+        let Ok(grammar) = grammars.get(grammar_of(languages, language)) else {
             h.off = Some(HighlightOff::NoGrammar {
                 language: language.to_string(),
             });
             return h;
         };
-        let Some((_, source)) = builtin_queries().into_iter().find(|(p, _)| *p == language) else {
+        let Some(source) = query_of(languages, language) else {
             h.off = Some(HighlightOff::FetchedPack {
                 language: language.to_string(),
             });
             return h;
         };
         h.grammar = Some(grammar);
-        h.source = source;
-        h.inline = inline_of(language).and_then(|(name, source)| {
+        h.source = Arc::from(source);
+        h.inline = inline_of(languages, language).and_then(|(name, source)| {
             let grammar = grammars.get(name).ok()?;
-            let most = part_bytes_most(language, name);
+            let most = part_bytes_most(languages, language, name);
             Some(Inline {
                 grammar,
-                source,
+                source: Arc::from(source),
                 most,
             })
         });
@@ -377,6 +398,29 @@ impl Highlighter {
         h
     }
 
+    /// Whether LANGUAGES colours this language as the snapshot of this does: the same queries for the same grammars,
+    /// and as much ours as before.
+    pub fn same_texts(&self, languages: &Languages) -> bool {
+        if self.table.is_some() {
+            return true;
+        }
+        let of = |l: &Languages| {
+            let language = self.language.as_str();
+            let inline = inline_of(l, language).map(|(name, source)| {
+                let most = part_bytes_most(l, language, name);
+                (name.to_owned(), source.to_owned(), most)
+            });
+            (
+                l.get(language).is_some(),
+                l.runs_here(language),
+                grammar_of(l, language).to_owned(),
+                query_of(l, language).map(str::to_owned),
+                inline,
+            )
+        };
+        of(&self.languages) == of(languages)
+    }
+
     /// Whether GRAMMARS has for this language the same libraries that this colours with, and none where it has none:
     /// then the colours stay as they are under GRAMMARS.
     pub fn same_grammars(&self, grammars: &Grammars) -> bool {
@@ -384,10 +428,15 @@ impl Highlighter {
             return true;
         }
         let hash = |g: &Arc<Loaded>| g.sha256().to_owned();
-        let second = inline_of(&self.language).and_then(|(name, _)| grammars.get(name).ok());
+        let second = inline_of(&self.languages, &self.language)
+            .and_then(|(name, _)| grammars.get(name).ok());
+        // a language with no colours under its snapshot: a library that came does not change that
+        if matches!(self.off, Some(HighlightOff::Foreign { .. })) {
+            return true;
+        }
         self.grammar.as_ref().map(hash)
             == grammars
-                .get(grammar_of(&self.language))
+                .get(grammar_of(&self.languages, &self.language))
                 .ok()
                 .as_ref()
                 .map(hash)
@@ -536,7 +585,7 @@ impl Highlighter {
         let version = buf.local_version();
         let rope = buf.rope().clone();
         let old = self.live.as_ref().map(|l| (l.tree.clone(), l.rope.clone()));
-        let (compiled, source) = (self.compiled.clone(), self.source);
+        let (compiled, source) = (self.compiled.clone(), self.source.clone());
         let inline = self.inline.clone();
         let wake = self.wake.clone();
         let stop = saman::Cancel::new();
@@ -559,7 +608,7 @@ impl Highlighter {
             if let Err(e) = watch {
                 tracing::warn!("a parse runs with no limit of time: {e}");
             }
-            let result = parse_job(&grammar, inline, compiled, source, old, text, &stopped)
+            let result = parse_job(&grammar, inline, compiled, &source, old, text, &stopped)
                 .map_err(|e| match late.load(Ordering::Relaxed) {
                     true => NoTree::Slow,
                     false => e,
@@ -642,7 +691,7 @@ fn parse_job(
         None => Arc::new(Compiled {
             block: Layer::of(grammar, source)?,
             inline: match &second {
-                Some(s) => Some(Layer::of(&s.grammar, s.source)?),
+                Some(s) => Some(Layer::of(&s.grammar, &s.source)?),
                 None => None,
             },
         }),
@@ -1086,26 +1135,34 @@ pub fn builtin_queries() -> Vec<(&'static str, &'static str)> {
         .collect()
 }
 
+/// The `highlights.scm` of the language PACK of LANGUAGES, when it is a pack and has one.
+fn query_of<'a>(languages: &'a Languages, pack: &str) -> Option<&'a str> {
+    languages.get(pack)?;
+    languages.file(pack, "queries/highlights.scm")
+}
+
 /// The grammar a pack's language is parsed with: the first its manifest names.
-pub fn grammar_of(pack: &str) -> &str {
-    skald::builtin::get(pack)
+pub fn grammar_of<'a>(languages: &'a Languages, pack: &'a str) -> &'a str {
+    languages
+        .get(pack)
         .and_then(|m| m.grammars.first())
         .map_or(pack, |g| g.name.as_str())
 }
 
 /// The second grammar of a pack's language, with its query, when it has one: `GRAMMAR-inline` and
 /// `queries/highlights-inline.scm`.
-pub fn inline_of(pack: &str) -> Option<(&'static str, &'static str)> {
-    let m = skald::builtin::get(pack)?;
+pub fn inline_of<'a>(languages: &'a Languages, pack: &str) -> Option<(&'a str, &'a str)> {
+    let m = languages.get(pack)?;
     let inline = format!("{}-inline", m.grammars.first()?.name);
     let name = m.grammars.iter().find(|g| g.name == inline)?.name.as_str();
-    let source = skald::builtin::file(pack, "queries/highlights-inline.scm")?;
+    let source = languages.file(pack, "queries/highlights-inline.scm")?;
     Some((name, source))
 }
 
 /// The longest inline part that the grammar GRAMMAR of PACK reads, in bytes; no bound when its row gives none.
-fn part_bytes_most(pack: &str, grammar: &str) -> usize {
-    skald::builtin::get(pack)
+fn part_bytes_most(languages: &Languages, pack: &str, grammar: &str) -> usize {
+    languages
+        .get(pack)
         .and_then(|m| m.grammars.iter().find(|g| g.name == grammar))
         .and_then(|g| g.part_bytes_most)
         .unwrap_or(usize::MAX)

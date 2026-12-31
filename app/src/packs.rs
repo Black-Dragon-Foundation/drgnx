@@ -200,7 +200,7 @@ impl App {
         let docs = self.docs.docs();
         let of = |d: &skjal::Document| (d.language.0.clone(), d.buffer().len_bytes() as u64);
         let (language, size) = docs.text_doc(doc, of).ok()?;
-        let manifest = skald::builtin::get(&language)?;
+        let manifest = self.languages().get(&language)?;
         if manifest.grammars.is_empty() {
             return None;
         }
@@ -232,7 +232,8 @@ impl App {
         let (tab, path, doc) = of.ok_or_else(|| villa::Error::invalid("No file is open."))?;
         let docs = self.docs.docs();
         let language = docs.text_doc(doc, |d| d.language.0.clone())?;
-        if skald::builtin::get(&language).is_none_or(|m| m.grammars.is_empty()) {
+        let manifest = self.languages().get(&language);
+        if manifest.is_none_or(|m| m.grammars.is_empty()) {
             return Err(villa::Error::invalid(
                 "drgnx has no language pack for this file.",
             ));

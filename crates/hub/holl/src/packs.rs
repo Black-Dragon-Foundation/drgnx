@@ -600,7 +600,15 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
             done
         }
         Params::ExtensionsPage(ShelfId { id }) => {
-            on_shelf(&packs, move |b, shelf| shelf.page(b, &id)).await
+            let parsers = f.search.parsers().current();
+            on_shelf(&packs, move |b, shelf| {
+                let mut page = shelf.page(b, &id)?;
+                if page.row.reason.is_none() {
+                    page.row.reason = parsers.query_fault(b, &id);
+                }
+                Ok(page)
+            })
+            .await
         }
         Params::ExtensionsBack(ShelfId { id }) => {
             let done = on_shelf(&packs, move |b, shelf| shelf.back(b, &id)).await;

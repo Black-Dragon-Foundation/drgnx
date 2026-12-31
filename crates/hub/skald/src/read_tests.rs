@@ -55,6 +55,94 @@ fn a_misspelt_pack_key_names_its_path_and_line() {
     assert!(read(b"(:pack \"x\")").is_err());
 }
 
+/// A language name has a fixed room: a longer one is refused with its key, and is never cut.
+#[test]
+fn a_language_name_that_is_too_long_is_refused() {
+    let top = builtin::file("rust", "extension.toml").unwrap().as_bytes();
+    let rust = builtin::file("rust", "pack.toml").unwrap();
+    let long = "x".repeat(crate::manifest::MAX_LANG_NAME + 1);
+    let part = rust.replace("lang = \"rust\"", &format!("lang = \"{long}\""));
+    assert_ne!(part, rust);
+    let e = read_extension(top, part.as_bytes()).expect_err("a long name");
+    assert_eq!(e.path.as_deref(), Some("hrafn.lang"), "{e:?}");
+}
+
+/// The proof decides who runs outside the sandbox: our own text and what a signed list names, and no foreign
+/// extension, also when it names a grammar of ours or a library stands in the grammars folder.
+#[test]
+fn a_foreign_language_is_known_by_its_proof() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (release, data, config) = (
+            dir.path().join("release"),
+            dir.path().join("data"),
+            dir.path().join("config"),
+        );
+        let folder = |at: std::path::PathBuf, id: &str| {
+            eitri::fs::create_dir_all(b, &at).unwrap();
+            let top = builtin::file("rust", "extension.toml")
+                .unwrap()
+                .replace("id = \"rust\"", &format!("id = \"{id}\""));
+            eitri::fs::write(b, at.join("extension.toml"), top).unwrap();
+            let part = builtin::file("rust", "pack.toml").unwrap();
+            eitri::fs::write(b, at.join("pack.toml"), part).unwrap();
+        };
+        let texts = builtin::download_texts(&release);
+        for id in ["rust", "go"] {
+            folder(texts.join(id), id);
+        }
+        let entry = |id: &str, hash: &str, address: &str| crate::store::Entry {
+            id: id.to_owned(),
+            version: "1".to_owned(),
+            hash: hash.to_owned(),
+            address: address.to_owned(),
+            commit: String::new(),
+            parsers: Vec::new(),
+            endings: Vec::new(),
+            previous: None,
+        };
+        let record = crate::store::Store {
+            schema: crate::store::SCHEMA,
+            extensions: vec![
+                // adopted from the download
+                entry("go", "h1", ""),
+                // a stranger's files under an id of ours
+                entry("rust", "h2", "https://example.invalid/r"),
+                entry("zzlisted", "h3", "https://example.invalid/l"),
+                entry("zzforeign", "h4", "https://example.invalid/f"),
+            ],
+            ..Default::default()
+        };
+        eitri::fs::create_dir_all(b, &config).unwrap();
+        crate::store::write(b, &config, &record).unwrap();
+        for e in &record.extensions {
+            folder(crate::store::folder(&data, &e.id, &e.hash), &e.id);
+        }
+        // a library in the grammars folder proves nothing
+        let lib = crate::registry::lib_path(&data.join("grammars"), "rust", "abc");
+        eitri::fs::create_dir_all(b, lib.parent().unwrap()).unwrap();
+        eitri::fs::write(b, &lib, "a library").unwrap();
+        let list = "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n\
+                    [[extension]]\nid = \"zzlisted\"\nhash = \"h3\"\n\
+                    [[extension]]\nid = \"zzforeign\"\nhash = \"other\"\n";
+        eitri::fs::write(b, release.join(crate::store::LIST), list).unwrap();
+        let signature = crate::signature::testkey::sign(list.as_bytes());
+        eitri::fs::write(b, release.join(crate::store::SIGNATURE), signature).unwrap();
+        let keys = [crate::signature::testkey::key()];
+        let set = builtin::read_set_signed(b, &data, &config, Some(&release), &keys);
+        for (id, here) in [
+            ("go", true),
+            ("zzlisted", true),
+            ("rust", false),
+            ("zzforeign", false),
+        ] {
+            assert!(set.get(id).is_some(), "{id} is read");
+            assert_eq!(set.runs_here(id), here, "{id}");
+        }
+    })
+    .unwrap();
+}
+
 fn a_lock() -> Lock {
     Lock {
         schema: 1,

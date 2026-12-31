@@ -230,6 +230,12 @@ pub fn report(
     running: Option<Running>,
     sandbox: &Check,
 ) -> Value {
+    let languages = skald::builtin::read_now(
+        b,
+        &paths::data_dir(env),
+        &paths::config_dir(env),
+        skald::builtin::release_folder().as_deref(),
+    );
     let socket = paths::socket_path(b, env);
     let mut v = json!({
         "binary": {
@@ -250,8 +256,8 @@ pub fn report(
         ),
         "packs": packs_section(b, env),
         "commands": commands_section(b, env),
-        "debug_adapters": debug_adapters_section(b, env),
-        "servers": servers_section(meminfo(b)),
+        "debug_adapters": debug_adapters_section(b, env, &languages),
+        "servers": servers_section(&languages, meminfo(b)),
         // the agent kit in your user files and in the folder doctor runs in (`ratatoskr agents setup`)
         "agents": crate::agents_kit::setup::report(
             b,
@@ -1129,12 +1135,13 @@ fn meminfo(b: &saman::Blocking) -> Option<(u64, u64)> {
 
 /// Each language server that a pack names, with the memory that the pack says it needs and whether that is free now
 /// (`[{server, pack, need, fits}]`).
-fn servers_section(memory: Option<(u64, u64)>) -> Value {
+fn servers_section(languages: &skald::builtin::Languages, memory: Option<(u64, u64)>) -> Value {
     let Some((total, free)) = memory else {
         return Value::Array(Vec::new());
     };
     Value::Array(
-        skald::builtin::manifests()
+        languages
+            .manifests()
             .iter()
             .flat_map(|m| m.servers.iter().map(move |s| (&m.pack, s)))
             .map(|(pack, s)| {
@@ -1163,10 +1170,14 @@ fn server_lines(servers: &Value) -> String {
 
 /// The adapters that live inside a language server, each with the downloads it needs: what the table pins and what is
 /// installed (`[{adapter, parts: [{part, pinned, installed}]}]`; `installed: null` is a part that is not there).
-fn debug_adapters_section(b: &saman::Blocking, env: &Env) -> Value {
+fn debug_adapters_section(
+    b: &saman::Blocking,
+    env: &Env,
+    languages: &skald::builtin::Languages,
+) -> Value {
     let tools = paths::data_dir(env).join("debug-adapters");
     Value::Array(
-        crate::debug::adapters::Table::builtin()
+        crate::debug::adapters::Table::of(languages)
             .0
             .iter()
             .filter(|a| a.start.as_ref().is_some_and(|s| s.lsp_command.is_some()))
@@ -2095,9 +2106,10 @@ mod tests {
 
     #[test]
     fn the_doctor_names_a_server_that_does_not_fit() {
-        let fits = servers_section(Some((64 * 1024, 32 * 1024)));
+        let languages = skald::builtin::opened();
+        let fits = servers_section(&languages, Some((64 * 1024, 32 * 1024)));
         assert_eq!(server_lines(&fits), "");
-        let tight = servers_section(Some((64 * 1024, 100)));
+        let tight = servers_section(&languages, Some((64 * 1024, 100)));
         assert!(
             server_lines(&tight).contains("rust-analyzer of the pack rust"),
             "{tight}"

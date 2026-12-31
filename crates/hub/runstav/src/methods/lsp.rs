@@ -229,6 +229,10 @@ pub struct LspAnswer {
     pub argument: Option<String>,
     #[serde(default)]
     pub problems: Vec<Problem>,
+    /// Of the problems: the server sends them by itself and has not yet said those of this text, so `problems` says
+    /// nothing.
+    #[serde(default)]
+    pub pending: bool,
     #[serde(default)]
     #[schemars(length(max = 100_000))]
     pub edits: Vec<TextEdit>,

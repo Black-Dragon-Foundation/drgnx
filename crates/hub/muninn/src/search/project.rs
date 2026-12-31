@@ -1811,12 +1811,14 @@ impl Inner {
 
     /// The file list (blocking: git and a read of every file).
     fn list(&self, b: &saman::Blocking) -> io::Result<Found> {
+        let set = self.store.parsers().current();
         self.listing.list(
             b,
             &self.base,
             &GitCli,
             &self.config,
             &|b: &saman::Blocking, p: &str| self.allowed(b, p),
+            set.kinds(),
         )
     }
 

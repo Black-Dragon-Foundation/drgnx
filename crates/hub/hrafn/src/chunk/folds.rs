@@ -207,9 +207,8 @@ mod tests {
         saman::entry(|b| {
             let set = super::super::parsers::set_from_env(b);
             let language = set.language(Lang::RUST).expect("the Rust grammar").clone();
-            let q =
-                FoldQuery::from_tags(&language, super::super::registry::tags_source(Lang::RUST))
-                    .unwrap();
+            let kinds = crate::chunk::Kinds::opened();
+            let q = FoldQuery::from_tags(&language, kinds.tags_source(Lang::RUST)).unwrap();
             let text = "struct A {\n    x: i32,\n}\n\nfn f() {\n    g();\n}\n";
             let mut parser = tree_sitter::Parser::new();
             parser.set_language(&language).unwrap();

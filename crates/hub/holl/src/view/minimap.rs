@@ -126,7 +126,7 @@ pub fn folds_of(set: &hrafn::chunk::ParserSet, path: &str, text: &str) -> Option
     if text.len() > LABELS_MAX {
         return None;
     }
-    let (lang, _) = hrafn::files::classify(path, text.as_bytes());
+    let (lang, _) = set.kinds().classify(path, text.as_bytes());
     let folds = hrafn::chunk::folds::of_file(set, path, lang, text)?;
     Some(Layer::Folds(
         folds

@@ -17,8 +17,22 @@ pub(super) fn wire_hunk(h: crate::search::history::HunkHit) -> w::CommitHunk {
         path: h.path,
         line_start: h.line_start,
         line_end: h.line_end,
-        text: h.text,
+        text: short_lines(&h.text),
     }
+}
+
+/// TEXT with each line cut as a search hit's line is: a changed line of some MB is not sent whole.
+fn short_lines(text: &str) -> String {
+    let lines = text.split_inclusive('\n').map(|line| {
+        let (body, end) = match line.strip_suffix('\n') {
+            Some(body) => (body, "\n"),
+            None => (line, ""),
+        };
+        let (shown, _, cut) = hrafn::exact::window(body.as_bytes(), 0);
+        let mark = if cut { "\u{2026}" } else { "" };
+        format!("{shown}{mark}{end}")
+    });
+    lines.collect()
 }
 
 impl Hub {

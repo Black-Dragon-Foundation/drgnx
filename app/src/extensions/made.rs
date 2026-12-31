@@ -245,7 +245,14 @@ impl App {
 
     /// The scenes of the list, of one page and of the card of a newer version.
     fn made_list(&mut self, os: u64, state: &str) -> villa::Result<()> {
-        self.made_rows(&listed());
+        let mut rows = listed();
+        if state == "foreign" {
+            // an added language with a parser: the hub and the editor do not run it
+            for row in rows.iter_mut().filter(|r| r["id"] == "zig") {
+                row["parser_missing"] = json!(true);
+            }
+        }
+        self.made_rows(&rows);
         if state == "gone" {
             // the list that Refresh took is not here any more: only what is installed has a row
             let said = json!({ "rows": [row("rust", "Rust", 0, "installed", here()), zig()], "gone": true });
@@ -280,7 +287,7 @@ impl App {
                     "Colours, folding and definitions.",
                 )),
             ),
-            "unchecked" => (
+            "unchecked" | "foreign" => (
                 "zig",
                 Some(page("zig", "Zig", false, "Colours and folding.")),
             ),
