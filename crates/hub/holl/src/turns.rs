@@ -42,20 +42,30 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         "term/open" => Some(Lane::Free),
         // the worker answers in the order it is asked
         "term/scroll" | "term/fetch" | "term/search" | "term/text-range" => turn("term", &["id"]),
-        // a repository's writes, one after the other; `git/commit` runs the user's hooks
-        "git/stage" | "git/unstage" | "git/discard" | "git/stage-hunk" | "git/undo-commit"
-        | "git/commit" | "git/checkout" | "git/stash" | "git/delete-branch" => {
-            turn("repo", &["root", "worktree"])
-        }
-        // they refuse each other with `busy` when they run together
-        "history/revert/hunk"
+        // Whatever writes a working tree or its repository: one after the other, all of them under one key. One tree has
+        // many names (a link, a linked worktree, a session of an agent), and the line cannot resolve them.
+        // `git/commit` runs the user's hooks
+        "git/stage"
+        | "git/unstage"
+        | "git/discard"
+        | "git/stage-hunk"
+        | "git/undo-commit"
+        | "git/commit"
+        | "git/checkout"
+        | "git/stash"
+        | "git/delete-branch"
+        | "history/revert/hunk"
         | "history/revert/apply"
         | "history/take"
         | "history/redo"
         | "history/fork"
-        | "history/fork/drop" => turn("tree", &["worktree", "root"]),
-        "review/keep" | "review/unkeep" | "review/undo" | "review/take-back" | "undo/start"
-        | "undo/continue" => turn("session", &["session"]),
+        | "history/fork/drop"
+        | "review/keep"
+        | "review/unkeep"
+        | "review/undo"
+        | "review/take-back"
+        | "undo/start"
+        | "undo/continue" => Some(Lane::Turn("write".to_owned())),
         "git/blame"
         | "git/blame/line"
         | "git/branches"
@@ -284,7 +294,17 @@ mod tests {
             assert_eq!(lane(stays, &params), None, "{stays}");
         }
         assert_eq!(lane("term/search", &params), Some(key("term:t1")));
-        assert_eq!(lane("git/commit", &params), Some(key("repo:/r")));
+        // Catches: two writers of one tree that run at once, because each names the tree in its own way
+        for (writes, named) in [
+            ("git/checkout", json!({ "root": "/r" })),
+            ("git/discard", json!({ "root": "/link/to/r/" })),
+            ("history/take", json!({ "worktree": "/r" })),
+            ("history/revert/apply", json!({ "worktree": "/r/linked" })),
+            ("review/undo", json!({ "session": "s" })),
+            ("undo/start", json!({ "session": "s" })),
+        ] {
+            assert_eq!(lane(writes, &named), Some(key("write")), "{writes}");
+        }
         assert_eq!(lane("git/branches", &params), Some(Lane::Free));
         assert_eq!(lane("term/open", &params), Some(Lane::Free));
     }
