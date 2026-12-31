@@ -30,6 +30,8 @@ pub(crate) struct Extensions {
     all: Vec<Language>,
     /// Which list this is, in words.
     source: String,
+    /// The hub said that the newer list is gone from this computer.
+    gone: bool,
     tab: Tab,
     picked: String,
     folded: BTreeSet<String>,
@@ -324,7 +326,9 @@ impl App {
                 // by name, as the user reads them; the hub's order is by id
                 x.all
                     .sort_by_cached_key(|l| (l.name.to_lowercase(), l.id.clone()));
+                x.gone = shelf.gone;
                 x.source = match &shelf.list {
+                    None if shelf.gone => "The list is gone from here: get it again.".to_owned(),
                     Some(l) if l.from_release => {
                         let day = live::list_day(&l.date, crate::edit::now_ms());
                         format!("List of {day}, came with drgnx")
@@ -526,7 +530,13 @@ impl App {
             }
             // with no project there is nothing to turn off
             let off = root.as_ref().and_then(|_| x.off.get(&key));
-            let rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
+            let mut rows = rows::list(&all, x.tab, &x.asked, &x.picked, &x.folded);
+            // with the list gone, "all are installed" would be false
+            if x.gone && x.asked.is_empty() {
+                for row in rows.iter_mut().filter(|r| r.kind == "none") {
+                    "The list is gone: get it again.".clone_into(&mut row.name);
+                }
+            }
             x.keys.extend(rows.iter().map(|r| (r.id, r.key.clone())));
             let rows: Vec<(u64, ExtensionRow)> = rows.into_iter().map(|r| (r.id, r)).collect();
             let lines = match &x.card {

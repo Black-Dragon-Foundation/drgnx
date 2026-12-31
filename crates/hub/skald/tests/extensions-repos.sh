@@ -184,6 +184,19 @@ printf '\n[[other]]\nid = "x"\nname = "0NE"\n' >>"$T/p/drgnx-extensions/list.tom
 commit_list
 check "stop: an announced row that reads like ours" stops "reads like one of ours" --previous "$T/p"
 
+# the words of the list repository: each goes when it is there
+mkdir "$T/tree/etc/extensions-list"
+echo readme >"$T/tree/etc/extensions-list/README.md"
+echo guide >"$T/tree/etc/extensions-list/AUTHORS.md"
+check "words: a first publication" run "$T/w"
+check "with the README and the guide" test -f "$T/w/drgnx-extensions/README.md" -a -f "$T/w/drgnx-extensions/AUTHORS.md"
+check "and no licence that is not there" test ! -e "$T/w/drgnx-extensions/LICENSE"
+echo licence >"$T/tree/etc/extensions-list/LICENSE"
+check "words alone: a run" run "$T/w2" --previous "$T/w"
+check "make no new list" says "no change"
+check "and are committed" test "$(git -C "$T/w2/drgnx-extensions" show HEAD:LICENSE)" = licence
+rm -r "$T/tree/etc/extensions-list"
+
 # hooks in the copied folders
 fresh
 for repo in drgnx-ext-one drgnx-extensions; do

@@ -310,6 +310,38 @@ fn an_announced_extension_is_not_in_our_list_and_shows_one_time() {
     .unwrap();
 }
 
+/// Catches: the list that Refresh took deleted at the next start with no record of it, more than the list's two
+/// files kept, or a list that is gone with no word of it.
+#[test]
+fn the_newer_list_stays_and_one_that_is_gone_is_said() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = shelf(b, root.path());
+        let later = root.path().join("later");
+        nine(b, &later);
+        let list = eitri::fs::read_to_string(b, later.join(store::LIST)).unwrap();
+        let list = list.replace("number = 1\n", "number = 2\n");
+        eitri::fs::write(b, later.join(store::LIST), &list).unwrap();
+        let signature = testkey::sign(list.as_bytes());
+        eitri::fs::write(b, later.join(store::SIGNATURE), signature).unwrap();
+        eitri::fs::write(b, later.join("README.md"), "words").unwrap();
+        shelf.take(b, &later).unwrap();
+        let kept = shelf.dirs().unwrap().taken();
+        assert!(!eitri::fs::present(b, kept.join("README.md")));
+        // a start clears the folders that the record does not name, as an install and a remove do
+        let shelf = reopened(b, root.path());
+        assert_eq!(shelf.shelf(b).unwrap().list.map(|l| l.number), Some(2));
+
+        eitri::fs::remove_dir_all(b, &kept).unwrap();
+        let said = shelf.shelf(b).unwrap();
+        assert_eq!((said.list, said.gone), (None, true));
+        shelf.take(b, &later).unwrap();
+        let said = shelf.shelf(b).unwrap();
+        assert_eq!((said.list.map(|l| l.number), said.gone), (Some(2), false));
+    })
+    .unwrap();
+}
+
 fn only(rows: Rows) -> ShelfRow {
     assert_eq!(rows.rows.len(), 1);
     rows.rows.into_iter().next().unwrap()

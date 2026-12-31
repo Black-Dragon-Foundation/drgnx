@@ -356,6 +356,7 @@ fn two_messages_to_conversations_that_end_at_once_are_both_kept(b) {
     open(&mut t, 1);
     typed(&mut t, 1, "for the first");
     t.press(1, "agent.back");
+    t.says("Codex");
     t.click(1, "Codex");
     t.press(1, "agent.open");
     field(&mut t, "c");
@@ -514,6 +515,7 @@ fn the_menu_of_a_tab_is_about_its_agent(b) {
     assert!(!of_tab.iter().any(|r| r == "Read the conversation"), "{of_tab:?}");
     t.choose("Stop");
     assert_eq!(t.asked("agents/stop")["params"]["id"], "a");
+    t.says("some words");
     t.click(1, "some words");
     t.key(named(Named::Menu));
     t.turn();

@@ -13,8 +13,8 @@
 # --number    the number of the new list, larger than the last one (else: the last one plus 1).
 # --withdrawn an extension of the last list that is not in packs/ any more.
 # The rows [[other]] of the last list (extensions of other people that it only announces) stay as they are, after ours;
-# a row that reads like one of ours stops the run. A change of them makes a new list too. README.md and AUTHORS.md of
-# etc/extensions-list/ go into the list repository.
+# a row that reads like one of ours stops the run. A change of them makes a new list too. README.md, AUTHORS.md and
+# LICENSE of etc/extensions-list/ go into the list repository, each when it is there.
 # A commit has the time of its run. Its author is user.name and user.email of the git settings of this tree.
 set -euo pipefail
 
@@ -102,10 +102,10 @@ others() { # LIST
 # folds to the same. drgnx folds the same way when it reads the list (skald/src/others.rs).
 folded() { tr 'A-Z' 'a-z' | sed 's/[ ._-]//g; s/0/o/g; s/[1i]/l/g; s/5/s/g; s/rn/m/g; s/vv/w/g'; }
 
-# The README and the guide for authors go into the list repository.
+# The README, the guide for authors and the licence go into the list repository.
 words() { # REPO
   local file
-  for file in README.md AUTHORS.md; do
+  for file in README.md AUTHORS.md LICENSE; do
     [ ! -f "$root/etc/extensions-list/$file" ] || cp "$root/etc/extensions-list/$file" "$1/"
   done
 }

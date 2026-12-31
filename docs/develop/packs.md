@@ -338,6 +338,10 @@ ended. A list with a lower number is refused, and also one whose number is more 
 of the spare wins over each list of the first key and ends that key (`skald/src/list.rs`). A build has no way to add
 a key.
 
+**The newer list** that Refresh took is kept in `<data>/extensions/.list` (`skald::store::TAKEN`, a folder that
+`store::clear` leaves). When it is gone and the record holds a higher number than the list of the download, the old
+list stays refused: `extensions/shelf` says `gone`, and the page asks to get the list again.
+
 **What is installed** is in `<config>/extensions.lock.toml` and `<data>/extensions/ID/HASH/`
 (`skald/src/store.rs`). The hub is the only writer (`holl/src/shelf.rs`). The files are copied, the hash of the copy
 must be the hash of the list, and only then the folder is put in place. A ready parser is read one time; the bytes

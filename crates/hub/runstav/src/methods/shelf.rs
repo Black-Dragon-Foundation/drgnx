@@ -244,6 +244,9 @@ pub struct Shelf {
     pub list: Option<ListFacts>,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub rows: Vec<ShelfRow>,
+    /// A newer list was taken, and it is not on this computer any more: `extensions/refresh` gets it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub gone: bool,
     /// The announced ones that are not installed.
     #[serde(default, deserialize_with = "null_as_empty")]
     pub other: Vec<ShelfOther>,
