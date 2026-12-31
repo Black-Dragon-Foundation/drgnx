@@ -439,6 +439,16 @@ fn and_end(mut kill: Box<dyn FnMut() + Send>, copies: Copies) -> Box<dyn FnMut()
     })
 }
 
+/// Whether STATUS is the end that a stop gives: at the end of its input, or by the signals of the stop (`bwrap` says a
+/// signal of its child as 128 and the number).
+fn stopped_by_us(status: std::process::ExitStatus) -> bool {
+    use std::os::unix::process::ExitStatusExt;
+    let ours = [libc::SIGTERM, libc::SIGKILL];
+    status.success()
+        || status.signal().is_some_and(|s| ours.contains(&s))
+        || status.code().is_some_and(|c| ours.contains(&(c - 128)))
+}
+
 /// A child that loads a fetched grammar, ready to start: its spawn spec, the status pipe's read end (to hold while the
 /// child runs) and its files (to end after it).
 struct Ready {
@@ -737,8 +747,11 @@ impl Launch for Sandboxed {
     }
 }
 
-/// The address space of a worker of colours: one text of a few MiB and its tree.
-const COLOURS_SPACE: u64 = 512 << 20;
+/// The data of a worker of colours (`RLIMIT_DATA`: heap and anonymous memory): one text of a few MiB and its tree. A
+/// limit of the address space cannot be this small: the worker is this binary, and the binary alone maps hundreds of
+/// MiB (about 300 in a release build, more in a test build), so under 512 MiB of address space it did not start. The
+/// address space keeps the limit of every worker ([`rlimits`]).
+const COLOURS_DATA: u64 = 512 << 20;
 
 impl Sandboxed {
     /// A parse worker for W. A worker of COLOURS has less memory, the hub keeps nothing of its stderr (it could hold
@@ -766,7 +779,7 @@ impl Sandboxed {
             },
             |spec| {
                 if colours && let Some(limits) = &mut spec.rlimits {
-                    limits.address_space = Some(COLOURS_SPACE);
+                    limits.data = Some(COLOURS_DATA);
                 }
             },
         )?;
@@ -851,12 +864,19 @@ impl Sandboxed {
                         &draugr::RealSignaller,
                     ));
                     let mut c = saman::lock(&ender);
-                    annall::done(
-                        runtime().drive(async {
-                            crate::clock::timeout(Duration::from_secs(5), c.wait()).await
-                        }),
-                        "runtime",
-                    );
+                    let ended = runtime().drive(async {
+                        crate::clock::timeout(Duration::from_secs(5), c.wait()).await
+                    });
+                    // a worker that ended before this stop (a limit, a fault of its grammar) is said once, with its
+                    // status and nothing of a text
+                    match ended {
+                        Ok(Ok(Some(status))) if !stopped_by_us(status) => {
+                            tracing::warn!("a parse worker ended by itself: {status}");
+                        }
+                        ended => {
+                            annall::done(ended, "runtime");
+                        }
+                    }
                 }),
                 stderr: if colours {
                     Box::new(String::new)

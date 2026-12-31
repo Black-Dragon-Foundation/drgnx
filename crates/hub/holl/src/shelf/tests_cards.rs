@@ -276,6 +276,20 @@ fn a_foreign_parser_has_its_own_folder() {
             ],
             1,
         );
+        // a colour process that does not start is said on the row, until one starts
+        let note = |hash: &str, started: bool| {
+            shelf.colour_started("far", hash, started);
+            let rows = shelf.shelf(b).unwrap().rows;
+            rows.into_iter()
+                .find(|r| r.id == "far")
+                .unwrap()
+                .note
+                .unwrap()
+        };
+        let no_start = "No colours: its closed process does not start.";
+        assert_eq!(note(&hash, false), no_start);
+        assert_ne!(note(&hash, true), no_start);
+        assert_ne!(note("another version", false), no_start);
         let fetched = crate::parse_worker::fetched(b, &env);
         assert_eq!(fetched.len(), 1);
         assert_eq!(fetched[0].spec.lib, at.join("parser.so"));

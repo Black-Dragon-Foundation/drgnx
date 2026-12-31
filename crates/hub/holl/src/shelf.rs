@@ -54,6 +54,8 @@ struct Held {
     asks: BTreeMap<String, (String, bool)>,
     /// By id: what the last build of a parser of its own said of this computer.
     note: BTreeMap<String, &'static str>,
+    /// By id: the hash of the version whose colour process did not start, the last time that one was asked for.
+    dead: BTreeMap<String, String>,
     /// The builds that are marked as at work and not started yet, by id and operation.
     pending: Vec<(String, u64)>,
 }
@@ -293,9 +295,14 @@ impl Shelf {
                     .and_then(|r| r.withdrawn.clone());
                 let working = held.working.get(id);
                 let own = foreign.get(id);
-                let note = own
-                    .filter(|_| working.is_none())
-                    .and_then(|f| held.note.get(id).copied().or_else(|| f.words()));
+                let note = own.filter(|_| working.is_none()).and_then(|f| {
+                    // a part that does not run is never said to run
+                    installed
+                        .is_some_and(|e| held.dead.get(id) == Some(&e.hash))
+                        .then_some(foreign::NO_START)
+                        .or_else(|| held.note.get(id).copied())
+                        .or_else(|| f.words())
+                });
                 // one that is not built and says nothing of this computer can be tried again
                 let unbuilt = own.is_some_and(|f| !f.built()) && note.is_none();
                 let failed = held

@@ -738,7 +738,8 @@ fn no_colour_process_lives_after_its_hub_is_killed() {
 }
 
 /// The memory that one colour process holds at rest, after a text of 2,000 lines and its rows: said as a number, and
-/// below the limit of the sandbox. No idle end: four of them can stay.
+/// below the limit of the sandbox. No idle end: four of them can stay. Its hard limits are the ones that the kernel
+/// holds it to: the data of 512 MiB, soft and hard alike, so that the process cannot raise it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn a_colour_process_at_rest_holds_little_memory() {
@@ -757,18 +758,36 @@ fn a_colour_process_at_rest_holds_little_memory() {
         leaves(b, std::process::id(), "rust", &mut found);
         assert_eq!(found.len(), 1, "{found:?}");
         let status = eitri::fs::read_to_string(b, format!("/proc/{}/status", found[0])).unwrap();
-        let kib: u64 = status
-            .lines()
-            .find_map(|l| {
-                l.strip_prefix("VmRSS:")?
-                    .split_whitespace()
-                    .next()?
-                    .parse()
-                    .ok()
-            })
-            .unwrap();
-        annall::out_line(&format!("W5 colour process at rest: {} MiB", kib / 1024));
-        assert!(kib / 1024 < 512, "{kib} KiB");
+        let field = |name: &str| -> u64 {
+            status
+                .lines()
+                .find_map(|l| {
+                    l.strip_prefix(name)?
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+                .unwrap()
+        };
+        let (kib, mapped, data) = (field("VmRSS:"), field("VmSize:"), field("VmData:"));
+        // the mapped size is of this build of the binary: it is why the limit is of the data, not of the address space
+        annall::out_line(&format!(
+            "W5 colour process at rest: {} MiB, mapped {} MiB, data {} MiB",
+            kib / 1024,
+            mapped / 1024,
+            data / 1024
+        ));
+        assert!(data / 1024 < 512, "{data} KiB");
+        let limits = eitri::fs::read_to_string(b, format!("/proc/{}/limits", found[0])).unwrap();
+        for (name, bytes) in [
+            ("Max data size", 512u64 << 20),
+            ("Max address space", 1 << 30),
+        ] {
+            let line = limits.lines().find_map(|l| l.strip_prefix(name)).unwrap();
+            let both: Vec<&str> = line.split_whitespace().take(2).collect();
+            assert_eq!(both, [bytes.to_string(), bytes.to_string()], "{name}");
+        }
     })
     .unwrap();
 }

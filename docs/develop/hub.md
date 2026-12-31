@@ -7448,6 +7448,10 @@ Tests: `extensions::catalog::` [D, one every-order test A], `extensions::rank::`
 (`holl/src/colours.rs`; the process is `drgnx hrafn-parse`, `hrafn::chunk::worker::colours`). They are for the user's own
 programs: a program of an agent is refused.
 
+- A process has a hard limit of 512 MiB of data (`RLIMIT_DATA`: heap and anonymous memory) and the 1 GiB of address
+  space of each parse worker. The binary alone maps hundreds of MiB, so a smaller limit of the address space stops it at
+  its start.
+- A process that does not start is logged once, and the row of its language says it.
 - One process for each open file of each connection, four in the hub. A fifth ends the one that was asked longest ago,
   which then answers `text_again`. They do not count in the limit of the index, and no file waits for another.
 - A text goes in parts of at most 128 KiB. The hub keeps no text.

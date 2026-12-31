@@ -18,7 +18,8 @@ Run **Extensions** from the command palette. It opens a page in a tab.
   see the card, as with **Add by address**, and nothing is installed before your yes.
 - An extension that is not drgnx's builds its parser on your computer, after your yes. That needs a C compiler
   and the closed process (the sandbox) of this computer. The parser stays in a folder of its own, and the editor
-  never opens it: it runs in a closed process. Its row says "Colours and definitions come from a closed process.",
+  never opens it: it runs in a closed process. Its row says "Colours and definitions come from a closed process." (when that process does not start, it says
+"No colours: its closed process does not start."),
   or what is missing. When the download or the build fails, the row says why and has **Try again**. An update
   builds the new version first, and the old parser serves until the new one is there. Its page shows under **Parts**
   what its parser does now: **on**, **building**, **failed**, **not built** or **off**.
