@@ -122,19 +122,35 @@ fn the_text_goes_once_the_edits_follow_and_a_file_that_becomes_private_closes() 
         assert_eq!(first["params"]["want"][0][0], 0);
         assert_eq!(first["params"]["edits"], json!([]));
         common::type_keys(&mut app, b, 1, "x");
-        let next = asked(b, &rt, &mut app, &mut stub, ROWS);
+        // the stub answers one row only, so the rows it left out can be asked for before the key is
+        let mut next = asked(b, &rt, &mut app, &mut stub, ROWS);
+        for _ in 0..20 {
+            if next["params"]["edits"] != json!([]) {
+                break;
+            }
+            next = asked(b, &rt, &mut app, &mut stub, ROWS);
+        }
         assert_eq!(next["params"]["edits"][0]["ins"], "x", "{next}");
         assert_eq!(stub.waiting(OPEN), 0, "the text went once");
 
         stub.answer("files/private", json!({ "files": ["ignored"] }));
         common::type_keys(&mut app, b, 1, "y");
         asked(b, &rt, &mut app, &mut stub, CLOSE);
+        for _ in 0..10 {
+            common::turn(&mut app, b, 1);
+            settle(b, &rt, &mut app);
+        }
+        // the ones that went before the file was private
+        while stub.waiting(ROWS) > 0 {
+            rt.drive(until(&mut stub, ROWS));
+        }
         common::type_keys(&mut app, b, 1, "z");
         for _ in 0..10 {
             common::turn(&mut app, b, 1);
             settle(b, &rt, &mut app);
         }
         assert_eq!(stub.waiting(ROWS), 0, "a private file asks for nothing");
+        assert_eq!(stub.waiting(OPEN), 0, "and its text does not go again");
         drop((stub, app, rt));
     })
     .unwrap();
@@ -147,6 +163,8 @@ fn an_updated_extension_opens_its_files_again_with_the_new_parser() {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let (mut stub, mut app) = opened(b, &rt, dir.path(), "normal");
+        let first = asked(b, &rt, &mut app, &mut stub, OPEN);
+        assert_eq!(first["params"]["hash"], "hash-demo");
         asked(b, &rt, &mut app, &mut stub, ROWS);
         foreign(&mut app, "hash-newer");
         common::draw(&mut app, b, 1);

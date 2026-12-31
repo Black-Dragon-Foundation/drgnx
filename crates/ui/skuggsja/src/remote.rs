@@ -315,7 +315,8 @@ mod tests {
             (0, 1, "", Some("bc")),
             (4, 0, "yy", Some("bc")),
             (6, 0, "_", Some("b_c")),
-            (6, 2, "", Some("")),
+            // "cd" goes: "b" is not new text, and keeps its colour
+            (6, 2, "", Some("b")),
             (7, 0, "!", Some("bc")),
         ] {
             let mut buf = Buffer::from_bytes(b"one\nabcd\n");

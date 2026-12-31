@@ -399,6 +399,7 @@ fn keys_before_the_draft_is_read_are_not_lost(b) {
     // as the editor does at its start: the text is read from its journal, and is there before its field is made
     t.app.keep_unsaved(b).unwrap();
     t.says("1 running");
+    let before = t.app.agents_draft("a");
     t.app.press(1, "agent.focus", None);
     t.app.press(1, "agent.open", None);
     for c in ['a', 'x'] {
@@ -406,7 +407,11 @@ fn keys_before_the_draft_is_read_are_not_lost(b) {
     }
     t.app.queue_key(1, named(Named::Backspace));
     t.app.queue_key(1, KeyEvent::ch('b'));
-    assert_eq!(t.app.agents_draft("a"), None, "its text is not read yet");
+    assert_eq!(
+        t.app.agents_draft("a"),
+        None,
+        "its text is not read yet; before the conversation was asked: {before:?}"
+    );
     t.turn();
     t.until("the field", |app| app.agents_draft("a").is_some_and(|d| !d.is_empty()));
     t.turn();
@@ -421,12 +426,17 @@ fn a_send_before_the_draft_is_read_sends_all_that_was_typed(b) {
     let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
     t.stub.hold("agents/send");
     t.says("1 running");
+    let before = t.app.agents_draft("a");
     t.app.press(1, "agent.focus", None);
     t.app.press(1, "agent.open", None);
     for key in [KeyEvent::ch('g'), KeyEvent::ch('o'), named(Named::Enter), KeyEvent::ch('x')] {
         t.app.queue_key(1, key);
     }
-    assert_eq!(t.app.agents_draft("a"), None, "its text is not read yet");
+    assert_eq!(
+        t.app.agents_draft("a"),
+        None,
+        "its text is not read yet; before the conversation was asked: {before:?}"
+    );
     assert_eq!(t.asked_later("agents/send")["params"]["text"], "go");
     t.until("the next message", |app| app.agents_draft("a").is_some_and(|d| d.ends_with('x')));
     assert_eq!(t.stub.waiting("agents/send"), 0);

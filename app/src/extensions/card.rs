@@ -70,20 +70,27 @@ fn parser_state(row: &Value) -> Option<(&'static str, String)> {
     if flag(row, "ours") {
         return None;
     }
-    let (note, missing) = (text(row, "note"), flag(row, "parser_missing"));
+    let (note, state) = (text(row, "note"), text(row, "state"));
     if text(row, "step") == "build" {
         let words = "Its parser is being built: this can take some minutes.";
         return Some(("building", words.to_owned()));
     }
-    if missing && !text(row, "reason").is_empty() {
-        return Some(("failed", String::new()));
+    let not_built = "Its parser is not built yet.";
+    if state == "failed" {
+        // a failure has its reason in the red line of the page
+        return Some(if text(row, "reason") == not_built {
+            ("not built", not_built.to_owned())
+        } else {
+            ("failed", String::new())
+        });
     }
     // words of this computer: nothing here builds or runs it
-    if note.contains("C compiler") || note.contains("closed process for it") {
+    let cannot = ["C compiler", "closed process for it", "does not start"];
+    if cannot.iter().any(|words| note.contains(words)) {
         return Some(("off", note));
     }
-    if missing {
-        return Some(("not built", "Its parser is not built yet.".to_owned()));
+    if state == "working" {
+        return Some(("not built", not_built.to_owned()));
     }
     (!note.is_empty()).then_some(("on", note))
 }
@@ -348,7 +355,7 @@ pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<ExtensionLine> {
         out.push(head("Versions"));
         out.extend(of.versions.iter().map(|v| {
             let words = if v.in_use {
-                "Runs now."
+                "In use."
             } else if v.kept {
                 "Kept on this machine."
             } else {

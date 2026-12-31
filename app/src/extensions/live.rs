@@ -127,11 +127,17 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
+    } else if !row.ours && stands == Stands::Working && row.step.as_deref() == Some("build") {
+        step_words("build").to_owned()
+    } else if !row.ours && stands == Stands::Failed && row.reason.is_some() {
+        // what it gives when it runs would be false here
+        row.reason.clone().unwrap_or_default()
     } else if let Some(note) = &row.note {
         note.clone()
     } else if row.parser_missing && !row.ours && stands == Stands::Working {
         step_words(row.step.as_deref().unwrap_or_default()).to_owned()
     } else if row.parser_missing && !row.ours {
+        // the hub says it of one with no parser of its own that it could build
         NOT_BUILT.to_owned()
     } else if row.parser_missing {
         "No parser yet: no colours or definitions.".to_owned()
