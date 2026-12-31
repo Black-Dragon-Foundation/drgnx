@@ -107,6 +107,8 @@ mod tests {
         ("muninn/src/search/engine.rs", "Fixed", 3),
         ("muninn/src/search/engine.rs", "Question", 1),
         ("muninn/src/search/engine/reranker.rs", "Fixed", 1),
+        // its test sends a fixed text to a stand-in engine
+        ("muninn/src/search/text_engine.rs", "Fixed", 1),
         ("muninn/src/search/worker.rs", "Question", 1),
     ];
 

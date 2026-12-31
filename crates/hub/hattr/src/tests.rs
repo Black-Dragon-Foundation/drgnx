@@ -186,8 +186,8 @@ fn defaults_parse() {
         assert_eq!(
             d.roles[0].chain,
             [ChainStep {
-                provider: "ollama".into(),
-                model: Some("qwen2.5-coder:1.5b".into())
+                provider: "llama".into(),
+                model: Some("qwen2.5-coder-1.5b-q8_0".into())
             }]
         );
         assert_eq!(d.roles[3].chain[0].model, None);
