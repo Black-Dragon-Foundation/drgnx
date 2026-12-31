@@ -53,7 +53,7 @@ fn a_set_through_a_link_keeps_the_link_and_changes_the_target() {
         s.read_files_with(Level::User, std::sync::Arc::new(skipan::read_own));
         s.reload(b).expect("reloads");
         assert!(s.get::<bool>("editor.wrap").expect("get"));
-        s.set(b, "editor.tab-width", json!(2), Level::User, None)
+        s.set(b, "editor.tab-width", json!(2), Level::User)
             .expect("set");
         let link = eitri::fs::symlink_metadata(b, &path).unwrap();
         assert!(link.file_type().is_symlink());
@@ -73,7 +73,7 @@ fn a_set_through_a_linked_folder_writes_in_the_target_folder() {
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
         s.read_files_with(Level::User, std::sync::Arc::new(skipan::read_own));
-        s.set(b, "editor.tab-width", json!(2), Level::User, None)
+        s.set(b, "editor.tab-width", json!(2), Level::User)
             .expect("set");
         assert!(text(b, &kept.join("settings.toml")).contains("tab-width = 2"));
     })
@@ -88,7 +88,7 @@ fn a_set_through_a_link_to_no_file_changes_nothing() {
         eitri::fs::symlink(b, sb.home().join("gone.toml"), &path).unwrap();
         let s = settings();
         s.attach(Level::User, &path).expect("attaches");
-        let refused = s.set(b, "editor.tab-width", json!(2), Level::User, None);
+        let refused = s.set(b, "editor.tab-width", json!(2), Level::User);
         assert!(refused.is_err());
         let link = eitri::fs::symlink_metadata(b, &path).unwrap();
         assert!(link.file_type().is_symlink());

@@ -751,6 +751,10 @@ command = "settings.open"
 keys = "C-c ,"
 
 [[bind]]
+command = "work.focus"
+keys = "C-c w"
+
+[[bind]]
 command = "settings.open"
 keys = "ctrl+,"
 

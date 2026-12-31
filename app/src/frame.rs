@@ -312,6 +312,7 @@ pub struct App {
     /// The pages of the rules of a project (`app::rules`).
     pub(crate) rules: crate::rules::Rules,
     pub(crate) setpages: crate::settings::view::Pages,
+    pub(crate) work: crate::work::Work,
     pub(crate) readings: crate::markdown::page::Readings,
     pub(crate) reviews: crate::review::Reviews,
     /// The History views (`app::history::view`).
@@ -633,6 +634,7 @@ impl App {
             forgets: Default::default(),
             rules: Default::default(),
             setpages: Default::default(),
+            work: Default::default(),
             readings: Default::default(),
             reviews: Default::default(),
             past: Default::default(),
@@ -772,6 +774,7 @@ impl App {
         self.scan_unsaved();
         self.open_explorer();
         self.open_agents();
+        self.open_work();
         self.sync_chrome();
         self.all_dirty()
     }
@@ -1088,6 +1091,7 @@ impl App {
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::SettingsPage(told) => shown |= self.settings_told(told),
+                Msg::Work(told) => shown |= self.work_told(told),
                 Msg::Listed(_) | Msg::Folders(_) | Msg::FoldersResync => {
                     shown |= self.explorer_told(m);
                     // the files that quick open shows from the Explorer are these
@@ -1363,6 +1367,7 @@ impl App {
         self.close_forgets(id);
         self.close_rules(id);
         self.close_settings(id);
+        self.close_work(id);
         self.close_reviews(id);
         self.close_pasts(id);
         self.unbind_agents(id);

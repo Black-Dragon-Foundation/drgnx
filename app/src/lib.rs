@@ -66,6 +66,7 @@ pub mod turn;
 pub mod unsaved;
 pub mod views;
 pub(crate) mod window_frame;
+mod work;
 pub mod workbench;
 pub mod zoom;
 

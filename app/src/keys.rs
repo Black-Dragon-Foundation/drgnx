@@ -528,6 +528,9 @@ impl App {
         if !listed && let Some(did) = self.settings_key(b, os, ev) {
             return did;
         }
+        if !listed && let Some(did) = self.work_key(b, os, ev) {
+            return did;
+        }
         if !listed && let Some(did) = self.past_key(b, os, ev) {
             return did;
         }
@@ -800,6 +803,7 @@ impl App {
             "agent.undo" => self.undo_command(os, &args),
             i if i.starts_with("agent.") => self.agents_command(os, i, None),
             i if crate::review::is_act(i) => self.review_act(os, i, None),
+            i if i.starts_with("work.") && i != "work.focus" => Ok(self.work_press(os, i, None)),
             i if i.starts_with("edit.") => self.edit_command(b, os, i),
             i if i.starts_with("zoom.") => self.command(b, os, i),
             i if i.starts_with("index.") => self.index_command(i),

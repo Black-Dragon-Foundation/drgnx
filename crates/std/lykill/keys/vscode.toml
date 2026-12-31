@@ -535,6 +535,10 @@ keys = "ctrl+k shift+v"
 command = "settings.open"
 keys = "ctrl+,"
 
+[[bind]]
+command = "work.focus"
+keys = "ctrl+shift+j"
+
 # The older changes of a file, or of the selected lines. The same keys again go to the next older one.
 [[bind]]
 command = "history.open"

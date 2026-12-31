@@ -56,6 +56,7 @@ pub(crate) mod kept {
     pub(crate) const CLIPBOARD: KeptKind = KeptKind("clipboard");
     pub(crate) const HISTORY: KeptKind = KeptKind("history");
     pub(crate) const REVIEW: KeptKind = KeptKind("review");
+    pub(crate) const WORK: KeptKind = KeptKind("work");
 }
 
 /// What a [`Token`] proves when its last copy is dropped.

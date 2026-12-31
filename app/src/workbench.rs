@@ -58,6 +58,24 @@ pub fn declarations() -> Vec<Decl> {
             urgent: true,
             keeps: Keeps::State(kept::AGENTS),
         }),
+        place(
+            crate::work::PLACE,
+            "circle-check",
+            "Work",
+            "work.focus",
+            crate::work::PLACE,
+            kept::WORK,
+        ),
+        Decl::PageKind {
+            kind: crate::work::PAGE.into(),
+            keyed: false,
+            title: "Work".into(),
+            icon: "circle-check".into(),
+            place: None,
+            selects: None,
+            view: None,
+            keeps: Keeps::Nothing("It reads the tasks of the project again."),
+        },
         // each window has its own, in a tab ([`crate::clipboard`])
         Decl::PageKind {
             kind: crate::clipboard::act::PAGE.into(),
@@ -503,6 +521,13 @@ impl App {
         if let Some(tab) = self.settings_at(os) {
             return Some((TabId(tab), true));
         }
+        if let Some(tab) = self
+            .work_tabs()
+            .into_iter()
+            .find(|t| self.has_work_keys(os, *t))
+        {
+            return Some((TabId(tab), true));
+        }
         if let Some(tab) = self.past_at(os) {
             return Some((TabId(tab), true));
         }
@@ -552,6 +577,9 @@ impl App {
         }
         if let Some(tab) = tab.filter(|t| self.settings_tabs().contains(&t.0)) {
             return self.keys_to_settings(os, tab);
+        }
+        if let Some(tab) = tab.filter(|t| self.work_tabs().contains(&t.0)) {
+            return self.keys_to_work(os, tab);
         }
         if let Some(tab) = tab.filter(|t| self.past.has(t.0)) {
             return self.keys_to_past(os, tab.0);
@@ -1266,6 +1294,7 @@ impl App {
             i if i.starts_with("forget.") => self.forget_press(os, i, arg),
             i if i.starts_with("rules.") => self.rules_press(os, i, arg),
             i if i.starts_with("settings.") => self.settings_press(os, i, arg),
+            i if i.starts_with("work.") && i != "work.focus" => self.work_press(os, i, arg),
             "view.as-page" => match self.as_page(os) {
                 Ok(()) => self.all_dirty(),
                 Err(e) => self.command_failed_in(os, id, &e),
