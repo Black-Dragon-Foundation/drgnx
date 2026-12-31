@@ -608,10 +608,10 @@ impl App {
         self.team.shelves.cores.push(s.core);
     }
 
-    /// Another project opens: the pages hold nothing of before.
-    pub(super) fn close_shelves(&mut self) {
+    /// Another project opens in the windows CHANGED: their pages hold nothing of before.
+    pub(super) fn close_shelves(&mut self, changed: &[u64]) {
         let mut all = std::mem::take(&mut self.team.shelves.all);
-        for s in all.values_mut() {
+        for (_, s) in all.iter_mut().filter(|(os, _)| changed.contains(os)) {
             self.clear_shelf(s);
         }
         self.team.shelves.all = all;

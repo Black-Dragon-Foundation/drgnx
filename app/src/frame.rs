@@ -836,7 +836,8 @@ impl App {
         }
         self.scan_unsaved();
         self.open_explorer();
-        self.open_agents();
+        let changed: Vec<u64> = inside.iter().map(|(os, _)| *os).collect();
+        self.open_agents(&changed);
         self.open_work();
         self.sync_chrome();
         self.all_dirty()

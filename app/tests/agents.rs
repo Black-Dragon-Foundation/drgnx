@@ -242,6 +242,17 @@ impl<'b> Bench<'b> {
         self.turn();
     }
 
+    /// Window OS goes to another project, the folder NAME beside the one of the start; it is there when this returns.
+    pub fn goes_to(&mut self, os: u64, name: &str) {
+        let root = self.dir.path().join(name);
+        eitri::fs::create_dir_all(self.b, &root).unwrap();
+        let root = eitri::fs::canonicalize(self.b, root).unwrap();
+        self.app.open_path(os, &root);
+        self.until("in the other project", |app| {
+            app.project_at(os).is_some_and(|p| p.root() == root)
+        });
+    }
+
     /// The secondary button goes down on what says WORDS in the panel of window 1, and up.
     pub fn secondary(&mut self, words: &str) {
         let at = place(&self.app, 1, words);
