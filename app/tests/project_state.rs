@@ -323,6 +323,26 @@ fn the_x_and_escape_take_the_question_away_and_the_installation_goes_on() {
         let status = common::middle(&mut app, 1, "Languages 0 of 2");
         common::click(&mut app, b, 1, status);
         says(&mut app, title);
+        // a page that is opened again asks what is lacking, and the answer leaves the question as it is
+        run(&mut app, "tab.close");
+        let shut = text(&mut app, b, 1);
+        assert!(!shut.contains(title), "{shut}");
+        run(&mut app, "extensions.open");
+        let lacking = |(id, name): (&str, &str)| MissingLanguage {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            files: 1,
+            size: 2_000_000,
+            needs_compiler: false,
+            servers: Vec::new(),
+            uses: Vec::new(),
+        };
+        let languages = [("mu", "Madeup"), ("nu", "Othery")].map(lacking).to_vec();
+        app.missing_came_for_test(&root, Missing { languages });
+        common::turn(&mut app, b, 1);
+        let again = text(&mut app, b, 1);
+        assert!(again.contains(title), "{again}");
+        assert!(!again.contains("Install the languages"), "{again}");
         let at = x_beside(&mut app, title);
         common::click(&mut app, b, 1, at);
         gone(&mut app);

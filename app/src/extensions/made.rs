@@ -173,10 +173,10 @@ fn offer(state: &str) -> Option<Offer> {
             lead: "drgnx got no answer from github.com. It does not try again by itself. Python and Go are ready. Nothing is half installed.".to_owned(),
             lines: vec![
                 late("Rust", "not downloaded", "1.1 MB"),
-                late("TypeScript", "stopped, starts again from zero", "2.9 MB"),
+                late("TypeScript", "stopped", "2.9 MB"),
                 late("C++, C, Java", "not downloaded", "4.5 MB"),
             ],
-            note: "You can edit, save and search text. The search for definitions tells you, and tells each agent, that it does not know these languages.".to_owned(),
+            note: "You can edit, save and search text. The search for definitions tells you, and tells each agent, that it does not know these languages. A download that stopped starts again from zero.".to_owned(),
             primary: "Try again".to_owned(),
             close: "Close".to_owned(),
         },
