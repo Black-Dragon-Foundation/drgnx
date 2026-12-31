@@ -94,6 +94,11 @@ pub(super) const PREVIEW_CHIP: u64 = 0xf7;
 /// The hairline round what a search found, and the corner of its tint, logical px.
 const MATCH: u64 = 0xf6;
 const MATCH_RADIUS: f32 = 2.0;
+/// A text at the end of a line that is no part of the document, and the room before each.
+const GHOST: u64 = 0xf4;
+const GHOST_GAP: f32 = 16.0;
+/// The most places of the find card that one frame marks.
+const MARKS_MOST: usize = 2_000;
 /// The edges of the row of a preview that is in the round corner of its card.
 pub(super) const PREVIEW_CORNER: u64 = 0xf5;
 /// The surface of the lines that came in from the disk (its sides in high contrast), and the bar where lines went away.
@@ -744,6 +749,17 @@ impl Emit<'_> {
         // a view of words is scrolled by its rows: a paragraph can be higher than the view
         p.down = p.down.min(total.saturating_sub(fit));
         let down = words.map(|_| p.down);
+        // a scroll by pixels stands between two rows: the rows are drawn that much higher. It holds while the view is
+        // as the scroll left it
+        if p.under.px > 0.0 {
+            let now = down.or_else(|| p.map.as_ref().map(|m| m.top_row(&view.scroll)));
+            let row_of = |c: usize| p.map.as_ref().map(|m| m.to_display(buf, c).row);
+            let onto = caret != p.under.head && caret.and_then(row_of) == now;
+            if now != Some(p.under.top) || onto {
+                p.under = super::Under::default();
+            }
+        }
+        let up = ((p.under.px * eff).round() as i32).clamp(0, lh - 1);
         let top_line = view.scroll.top_line;
         if let Some(lines) = nav::lines_from(buf, top_line) {
             let cursor = caret.map(|c| {
@@ -784,6 +800,7 @@ impl Emit<'_> {
             rows: fit,
             total,
             line_h: lh as f32 / eff,
+            up: up as f32 / eff,
             left: gutter as f32 / eff,
             x: r.x as f32 / eff,
             y: r.y as f32 / eff,
@@ -854,7 +871,8 @@ impl Emit<'_> {
         // the layout counts lines of code: the rows of words are asked for by their number
         let by_row = down.map(|down| {
             let (line, part) = map.line_of_row(down);
-            let rows = part as f32 + fit as f32 + 1.0;
+            // one row more when the first stands partly above the view
+            let rows = part as f32 + fit as f32 + if up > 0 { 2.0 } else { 1.0 };
             let scroll = skjal::Scroll {
                 top_line: line,
                 left_col: 0,
@@ -864,7 +882,7 @@ impl Emit<'_> {
         });
         let win = Window {
             scroll: by_row.as_ref().map_or(&view.scroll, |x| &x.0),
-            height: by_row.as_ref().map_or(Lp(r.h as f32 / eff), |x| x.1),
+            height: by_row.as_ref().map_or(Lp((r.h + up) as f32 / eff), |x| x.1),
             scale: s,
         };
         let vis = layout_visible(b, map, buf, &win, self.fonts, self.cache, hl)?;
@@ -878,15 +896,19 @@ impl Emit<'_> {
             line: lh,
             at: i64::try_from(top)
                 .unwrap_or(i64::MAX)
-                .saturating_mul(i64::from(lh)),
+                .saturating_mul(i64::from(lh))
+                .saturating_add(i64::from(up)),
         });
-        let y_of = |row: u64| row_y(r.y, row, top, lh);
+        // the rows are cut at the text's own top and bottom; the bars under them are not
+        let under_text = clip;
+        let clip = clip.intersect(&Rect::new(Px(whole.x), Px(r.y), Px(whole.w), Px(r.h)));
+        let y_of = |row: u64| row_y(r.y - up, row, top, lh);
         let shown = |row: u64| {
             let y = y_of(row);
             y + lh > r.y && y < r.y + r.h
         };
         // the rows that show, and the chars in them: a cursor or a selection beyond those is not drawn, however many are
-        let last_row = top + u64::try_from((r.h.max(1) - 1) / lh).unwrap_or(0);
+        let last_row = top + u64::try_from((r.h.max(1) - 1 + up) / lh).unwrap_or(0);
         let in_view = {
             let mut lines = vis.lines.iter().map(|l| &l.0).filter(|l| shown(l.row));
             let first = lines.next();
@@ -908,6 +930,30 @@ impl Emit<'_> {
                     to: from.max(to),
                     colour: colour_of(*deco),
                     obj: Some(x.obj),
+                });
+            }
+        }
+        // the places that the find card looks for, those that show: a long text has no list of them here
+        if let Some(found) = &p.found {
+            let line = |at: usize| buf.line_of_char(at.min(buf.len_chars()));
+            let places = (line(in_view.start)..=line(in_view.end))
+                .flat_map(|l| found.matcher.in_line(buf, l).unwrap_or_default());
+            let inside = |place: &std::ops::Range<usize>| {
+                let part = found.within.as_ref();
+                part.is_none_or(|w| w.start <= place.start && place.end <= w.end)
+            };
+            for place in places.filter(inside).take(MARKS_MOST) {
+                let current = found.current == Some(place.start);
+                backs.push(Back {
+                    deco: Deco::Match,
+                    from: place.start,
+                    to: place.end,
+                    colour: if current {
+                        Token::Sel
+                    } else {
+                        colour_of(Deco::Match)
+                    },
+                    obj: None,
                 });
             }
         }
@@ -1458,6 +1504,7 @@ impl Emit<'_> {
                 }
             }
         }
+        let ghosts = p.ghosts.by_line();
         // the rows' text (only the rows in the view are kept as drawn), each line's number on its first row
         let mut texts: Vec<(&skuggsja::DisplayLine, Rect, Option<String>, bool)> = Vec::new();
         for (line, _) in &vis.lines {
@@ -1529,6 +1576,18 @@ impl Emit<'_> {
             }
             look_marks.dedup();
         }
+        // where the texts after the end of a line start: on the row that has that end
+        let ghost_rows: HashMap<u64, i32> = texts
+            .iter()
+            .filter(|_| !ghosts.is_empty())
+            .filter_map(|(line, ..)| {
+                let end = ghosts
+                    .get(&line.buffer_line)
+                    .and_then(|_| buf.line_chars(line.buffer_line))?;
+                let end = map.to_display(buf, end.end);
+                (end.row == line.row).then(|| (line.row, x_of(end.row, end.col)))
+            })
+            .collect();
         p.rows = columns;
         if let Some(looks) = &looks {
             let area = whole.intersect(&clip);
@@ -1601,6 +1660,24 @@ impl Emit<'_> {
                     self.icon(id, "chevron-right", CHEVRON, at, Token::Muted);
                 }
             }
+            if let (Some(of), Some(end)) =
+                (ghosts.get(&line.buffer_line), ghost_rows.get(&line.row))
+            {
+                let mut x = r.x.saturating_add(*end);
+                for (i, (words, token)) in (0..).zip(of) {
+                    x = x.saturating_add(Lp(GHOST_GAP).to_px(s).0);
+                    let w = self
+                        .cache
+                        .get(b, self.fonts, letters, words, None, s)
+                        .width();
+                    let at = Rect::new(Px(x), Px(row_r.y), Px(w), Px(lh));
+                    let id = piece_id(name, line.row, GHOST, i);
+                    let inside = r.intersect(&clip);
+                    self.row_text(b, id, (words.as_str(), face), at, inside, *token)?;
+                    drawn.ghosts.push((words.clone(), self_lp(at, eff)));
+                    x = x.saturating_add(w);
+                }
+            }
             drawn
                 .rows
                 .push((line.row, line.words(), self_lp(*row_r, eff)));
@@ -1622,7 +1699,7 @@ impl Emit<'_> {
             self.push_content(Prim::Quad {
                 id: piece_id(name, BAR_ROW, 4, 0),
                 rect: Rect::new(Px(x), Px(r.y + r.h + inset), Px(long), Px(high - 2 * inset))
-                    .intersect(&clip),
+                    .intersect(&under_text),
                 radius: Lp(THUMB_RADIUS).to_px_f32(s),
                 fill: self.thumb_ink(),
             });

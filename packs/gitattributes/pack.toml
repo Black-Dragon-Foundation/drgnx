@@ -1,0 +1,21 @@
+# The language part of the Git attributes extension.
+schema = 1
+summary = "Git attributes support"
+
+[files]
+names = [".gitattributes"]
+
+[[grammars]]
+name = "gitattributes"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-gitattributes"
+commit = "7f48311d6b1a83c1a1f5a0c16f7b36e13002ca30"
+tree_sha256 = "cd5d3b3c545e53dcc3e844cee430f07ef2c6dfb3bfc672431bba77a525db395e"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

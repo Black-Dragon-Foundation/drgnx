@@ -475,8 +475,23 @@ pub fn drag(app: &mut App, b: &saman::Blocking, id: u64, from: (f32, f32), to: (
     turn(app, b, id);
 }
 
+/// The wheel for a test of where things are after it: a notch moves five lines at once, with no glide.
+pub fn jumping_wheel(app: &App, b: &saman::Blocking) {
+    for (key, value) in [
+        ("ui.scroll.wheel-lines", serde_json::json!(5)),
+        ("ui.scroll.glide", serde_json::json!(false)),
+    ] {
+        app.settings()
+            .set_override(b, key, value, None, "test")
+            .expect("the wheel's setting");
+    }
+}
+
 /// The pointer is at AT (device px) in window ID and the wheel turns: DY precise pixels, or V120 wheel steps; then the turn.
 pub fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), dy: f64, v120y: i32) {
+    if v120y != 0 {
+        jumping_wheel(app, b);
+    }
     let ev = PointerEv {
         x: f64::from(at.0),
         y: f64::from(at.1),

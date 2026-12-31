@@ -116,7 +116,7 @@ keys = "ctrl+shift+right"
 when = "fileView"
 
 [[bind]]
-command = "cursor.line-start"
+command = "cursor.line-home"
 keys = "home"
 when = "fileView"
 
@@ -126,7 +126,7 @@ keys = "end"
 when = "fileView"
 
 [[bind]]
-command = "select.line-start"
+command = "select.line-home"
 keys = "shift+home"
 when = "fileView"
 
@@ -400,8 +400,8 @@ keys = "alt+f3"
 when = "fileText"
 
 [[bind]]
-command = "cursor.each-line"
-keys = "ctrl+shift+l"
+command = "completion.open"
+keys = "ctrl+space"
 when = "fileText"
 
 [[bind]]
@@ -412,6 +412,62 @@ when = "fileText"
 [[bind]]
 command = "cursor.single"
 keys = "escape"
+when = "fileText"
+
+# Moves, selections and exchanges by the text.
+[[bind]]
+command = "select.line"
+keys = "ctrl+k l"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.bracket"
+keys = "ctrl+|"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.bracket"
+keys = "ctrl+k b"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.toggle"
+keys = "ctrl+k ctrl+l"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.all"
+keys = "ctrl+k ctrl+0"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.none"
+keys = "ctrl+k ctrl+j"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.close"
+keys = "ctrl+{"
+when = "fileOnly"
+
+[[bind]]
+command = "fold.open"
+keys = "ctrl+}"
+when = "fileOnly"
+
+[[bind]]
+command = "cursor.all-matches"
+keys = "ctrl+shift+l"
+when = "fileText"
+
+[[bind]]
+command = "cursor.each-line"
+keys = "alt+shift+i"
+when = "fileText"
+
+[[bind]]
+command = "edit.toggle-comment"
+keys = "ctrl+/"
 when = "fileText"
 
 # The Clipboard. The last row that applies wins, so its keys go before those of the text of a piece.
@@ -612,3 +668,99 @@ when = "agentAgain"
 command = "agent.again-project"
 keys = "down"
 when = "agentAgain"
+
+# Find in file. The rows of the card stand after the rows of the text: a later row wins.
+[[bind]]
+command = "find.open"
+keys = "ctrl+f"
+when = "fileText"
+
+[[bind]]
+command = "find.next"
+keys = "f3"
+when = "fileText"
+
+[[bind]]
+command = "find.previous"
+keys = "shift+f3"
+when = "fileText"
+
+[[bind]]
+command = "find.open"
+keys = "ctrl+f"
+when = "find"
+
+[[bind]]
+command = "find.next"
+keys = "f3"
+when = "find"
+
+[[bind]]
+command = "find.previous"
+keys = "shift+f3"
+when = "find"
+
+[[bind]]
+command = "find.next"
+keys = "enter"
+when = "find"
+
+[[bind]]
+command = "find.previous"
+keys = "shift+enter"
+when = "find"
+
+[[bind]]
+command = "find.close"
+keys = "escape"
+when = "find"
+
+[[bind]]
+command = "find.back"
+keys = "shift+escape"
+when = "find"
+
+[[bind]]
+command = "find.select-all"
+keys = "alt+enter"
+when = "find"
+
+[[bind]]
+command = "find.case"
+keys = "alt+c"
+when = "find"
+
+[[bind]]
+command = "find.word"
+keys = "alt+w"
+when = "find"
+
+[[bind]]
+command = "find.regex"
+keys = "alt+r"
+when = "find"
+
+[[bind]]
+command = "find.replace"
+keys = "ctrl+h"
+when = "fileText"
+
+[[bind]]
+command = "find.replace"
+keys = "ctrl+h"
+when = "find"
+
+[[bind]]
+command = "find.replace-one"
+keys = "enter"
+when = "findReplace"
+
+[[bind]]
+command = "find.replace-all"
+keys = "ctrl+alt+enter"
+when = "findReplace"
+
+[[bind]]
+command = "find.in-selection"
+keys = "alt+l"
+when = "find"

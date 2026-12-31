@@ -117,8 +117,66 @@ pub struct Completion {
     pub label: String,
     pub detail: Option<String>,
     pub insert: String,
+    /// What kind of thing it is, in words.
+    pub kind: Option<&'static str>,
+    /// The text that the typed part is compared with, and the one that the rows are ordered by, when not the label.
+    pub filter: Option<String>,
+    pub sort: Option<String>,
+    /// The server would mark this row.
+    pub preselect: bool,
+    pub deprecated: bool,
+    /// What `insert` takes the place of; none: the word before the cursor.
+    pub range: Option<Place>,
+    /// What it changes besides (an import), all or none.
+    pub edits: Vec<Edit>,
+    pub doc: Option<String>,
     /// What `lsp/resolve` takes back.
     pub resolve: Value,
+}
+
+/// The most rows of a completion.
+pub const ROWS_MOST: usize = 256;
+
+/// The word for a server's kind of a completion.
+fn kind_of(kind: u64) -> Option<&'static str> {
+    const KINDS: [&str; 25] = [
+        "text",
+        "method",
+        "function",
+        "constructor",
+        "field",
+        "variable",
+        "class",
+        "interface",
+        "module",
+        "property",
+        "unit",
+        "value",
+        "enum",
+        "keyword",
+        "snippet",
+        "color",
+        "file",
+        "reference",
+        "folder",
+        "enum member",
+        "constant",
+        "struct",
+        "event",
+        "operator",
+        "type parameter",
+    ];
+    let at = usize::try_from(kind.checked_sub(1)?).ok()?;
+    KINDS.get(at).copied()
+}
+
+/// Whether each letter of TYPED is in TEXT, in this order, in any case.
+fn goes_with(text: &str, typed: &str) -> bool {
+    let mut text = text.chars().flat_map(char::to_lowercase);
+    typed
+        .chars()
+        .flat_map(char::to_lowercase)
+        .all(|t| text.any(|c| c == t))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -126,7 +184,17 @@ pub struct Action {
     pub title: String,
     pub kind: Option<String>,
     pub edits: Vec<Edit>,
+    /// Why it has no edits: it is not to be applied.
+    pub refused: Option<String>,
 }
+
+/// The most edits of one list of an answer.
+pub const EDITS_MOST: usize = 100_000;
+// why a list of edits is not given: applied in part it would break the code
+const UNFIT: &str = "a change does not fit the text that the hub reads";
+const NO_FILE: &str = "a change is for something that is no file";
+const TOO_MANY: &str = "it has more than 100,000 changes";
+const OTHER_CHANGE: &str = "it also makes, renames or deletes a file, which drgnx does not do";
 
 /// The path of a `file:` URI; another scheme has none.
 pub fn path_of(uri: &str) -> Option<PathBuf> {
@@ -211,43 +279,119 @@ pub fn problems(items: &Value, path: &Path, over: &Over) -> Vec<Problem> {
         .collect()
 }
 
-/// `TextEdit[]` of the file PATH.
-pub fn edits(result: &Value, path: &Path, over: &Over) -> Vec<Edit> {
-    list(result)
-        .into_iter()
-        .filter_map(|e| {
+/// `TextEdit[]` of the file PATH: all of them, or why none.
+pub fn edits(result: &Value, path: &Path, over: &Over) -> villa::Result<Vec<Edit>> {
+    let all = list(result);
+    if all.len() > EDITS_MOST {
+        return Err(villa::Error::invalid(TOO_MANY));
+    }
+    all.into_iter()
+        .map(|e| {
             Some(Edit {
                 place: over.range(path.to_path_buf(), &e["range"])?,
                 text: e["newText"].as_str()?.to_string(),
             })
         })
-        .collect()
+        .collect::<Option<_>>()
+        .ok_or_else(|| villa::Error::invalid(UNFIT))
 }
 
-/// `CompletionList` or `CompletionItem[]`.
-pub fn completions(result: &Value) -> Vec<Completion> {
+/// All the edits of the `WorkspaceEdit` of an action.
+fn changes(edit: &Value, over: &Over) -> villa::Result<Vec<Edit>> {
+    let mut all = Vec::new();
+    let mut of = |uri: &str, list: &Value| {
+        let path = path_of(uri).ok_or_else(|| villa::Error::invalid(NO_FILE))?;
+        all.extend(edits(list, &path, over)?);
+        if all.len() > EDITS_MOST {
+            return Err(villa::Error::invalid(TOO_MANY));
+        }
+        Ok(())
+    };
+    if let Some(changes) = edit["changes"].as_object() {
+        for (uri, list) in changes {
+            of(uri, list)?;
+        }
+    }
+    for change in list(&edit["documentChanges"]) {
+        match change["textDocument"]["uri"].as_str() {
+            Some(uri) if change["kind"].is_null() => of(uri, &change["edits"])?,
+            _ => return Err(villa::Error::invalid(OTHER_CHANGE)),
+        }
+    }
+    Ok(all)
+}
+
+/// `CompletionList` or `CompletionItem[]` of the file PATH: the rows that go with TYPED, in the server's order of
+/// sorting, cut to [`ROWS_MOST`]; and whether the client has to ask again when more is typed.
+pub fn completions(
+    result: &Value,
+    path: &Path,
+    over: &Over,
+    typed: &str,
+) -> (Vec<Completion>, bool) {
     let items = if result.is_array() {
         result
     } else {
         &result["items"]
     };
-    list(items)
+    let text = |c: &Value, key: &str| c[key].as_str().map(str::to_string);
+    let mut rows: Vec<&Value> = list(items)
+        .into_iter()
+        .filter(|c| {
+            let compared = c["filterText"].as_str().or_else(|| c["label"].as_str());
+            compared.is_some_and(|t| goes_with(t, typed))
+        })
+        .collect();
+    // by the sort text, and where two have the same one as the server gave them
+    rows.sort_by(|a, b| {
+        let key = |c: &Value| {
+            c["sortText"]
+                .as_str()
+                .or_else(|| c["label"].as_str())
+                .map(str::to_string)
+        };
+        key(a).cmp(&key(b))
+    });
+    let cut = rows.len() > ROWS_MOST;
+    rows.truncate(ROWS_MOST);
+    let rows = rows
         .into_iter()
         .filter_map(|c| {
-            let label = c["label"].as_str()?.to_string();
-            let insert = c["textEdit"]["newText"]
+            let label = text(c, "label")?;
+            let edit = &c["textEdit"];
+            let insert = edit["newText"]
                 .as_str()
                 .or_else(|| c["insertText"].as_str())
                 .unwrap_or(&label)
                 .to_string();
+            // an edit that can replace or insert inserts: what stands after the cursor stays
+            let range = if edit["insert"].is_null() {
+                &edit["range"]
+            } else {
+                &edit["insert"]
+            };
+            let doc = &c["documentation"];
             Some(Completion {
-                detail: c["detail"].as_str().map(str::to_string),
+                detail: text(c, "detail"),
+                kind: c["kind"].as_u64().and_then(kind_of),
+                filter: text(c, "filterText"),
+                sort: text(c, "sortText"),
+                preselect: c["preselect"].as_bool().unwrap_or_default(),
+                deprecated: c["deprecated"].as_bool().unwrap_or_default(),
+                range: over.range(path.to_path_buf(), range),
+                edits: edits(&c["additionalTextEdits"], path, over).unwrap_or_default(),
+                doc: doc
+                    .as_str()
+                    .or_else(|| doc["value"].as_str())
+                    .map(str::to_string),
                 resolve: c.clone(),
                 label,
                 insert,
             })
         })
-        .collect()
+        .collect();
+    let incomplete = result["isIncomplete"].as_bool().unwrap_or_default();
+    (rows, cut || incomplete)
 }
 
 /// The labels of a `SignatureHelp`, and which one and which parameter are active.
@@ -268,21 +412,15 @@ pub fn actions(result: &Value, over: &Over) -> Vec<Action> {
     list(result)
         .into_iter()
         .filter_map(|a| {
-            let mut all = Vec::new();
-            if let Some(changes) = a["edit"]["changes"].as_object() {
-                for (uri, of) in changes {
-                    all.extend(edits(of, &path_of(uri)?, over));
-                }
-            }
-            for change in list(&a["edit"]["documentChanges"]) {
-                if let Some(uri) = change["textDocument"]["uri"].as_str() {
-                    all.extend(edits(&change["edits"], &path_of(uri)?, over));
-                }
-            }
+            let (edits, refused) = match changes(&a["edit"], over) {
+                Ok(all) => (all, None),
+                Err(why) => (Vec::new(), Some(why.to_string())),
+            };
             Some(Action {
                 title: a["title"].as_str()?.to_string(),
                 kind: a["kind"].as_str().map(str::to_string),
-                edits: all,
+                edits,
+                refused,
             })
         })
         .collect()
@@ -316,6 +454,58 @@ mod tests {
         );
         assert_eq!((found[0].column, found[0].end_column), (13, 14));
         assert_eq!(found[0].path, path);
+    }
+
+    #[test]
+    fn the_wanted_row_of_5000_is_not_cut() {
+        let over = Over {
+            columns: Columns::Utf8,
+            text: &text,
+        };
+        let items: Vec<Value> = (0..5000)
+            .map(|i| json!({"label": format!("name_{i:05}"), "kind": 3}))
+            .collect();
+        let list = json!({"items": items});
+        let path = Path::new("/w/a.rs");
+        let (rows, incomplete) = completions(&list, path, &over, "04000");
+        assert!(rows.iter().any(|r| r.label == "name_04000"));
+        assert_eq!((rows[0].kind, incomplete), (Some("function"), false));
+        let (rows, incomplete) = completions(&list, path, &over, "");
+        assert_eq!((rows.len(), incomplete), (ROWS_MOST, true));
+    }
+
+    #[test]
+    fn edits_come_all_or_none_and_say_why() {
+        let over = Over {
+            columns: Columns::Utf8,
+            text: &text,
+        };
+        let edit = |line: u64| {
+            json!({"newText": "y", "range": {
+                "start": {"line": line, "character": 0}, "end": {"line": line, "character": 1}
+            }})
+        };
+        let path = Path::new("/w/a.rs");
+        let many = Value::Array(vec![edit(0); 400]);
+        assert_eq!(edits(&many, path, &over).map(|e| e.len()), Ok(400));
+        assert_eq!(
+            edits(&json!([edit(0), edit(7)]), path, &over),
+            Err(villa::Error::invalid(UNFIT))
+        );
+        let action = |edit: Value| actions(&json!([{"title": "t", "edit": edit}]), &over);
+        let whole = action(json!({"changes": {"file:///w/a.rs": [edit(0), edit(7)]}}));
+        assert_eq!(
+            (whole[0].edits.len(), whole[0].refused.as_deref()),
+            (0, Some(UNFIT))
+        );
+        let made = action(json!({"documentChanges": [
+            {"textDocument": {"uri": "file:///w/a.rs"}, "edits": [edit(0)]},
+            {"kind": "create", "uri": "file:///w/b.rs"},
+        ]}));
+        assert_eq!(
+            (made[0].edits.len(), made[0].refused.as_deref()),
+            (0, Some(OTHER_CHANGE))
+        );
     }
 
     #[test]

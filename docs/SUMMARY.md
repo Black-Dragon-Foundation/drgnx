@@ -11,6 +11,7 @@
 - [The Explorer](guide/explorer.md)
 - [Read a file](guide/reading-files.md)
 - [Type in a file](guide/typing.md)
+- [Completion](guide/completion.md)
 - [The Clipboard](guide/clipboard.md)
 - [The history of your files](guide/history.md)
 - [Large files](guide/large-files.md)

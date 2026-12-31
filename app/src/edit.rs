@@ -127,6 +127,14 @@ impl App {
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         match id {
             "edit.undo-in-selection" => return self.undo_in_selection(os, view),
+            "edit.toggle-comment" => return self.toggle_comment(b, os, view),
+            "edit.kill-to-letter" => {
+                self.zap = Some(view);
+                let words = "Type the letter to delete up to";
+                self.said.insert(os, words.to_owned());
+                self.sync_chrome();
+                return Ok(self.dirty(os));
+            }
             "edit.paste-deleted" => return self.paste_deleted(b, os, view),
             "edit.delete-backward" => docs.erase(b, e, view, Erase::Back)?,
             "edit.delete-forward" => docs.erase(b, e, view, Erase::Forward)?,
@@ -169,6 +177,38 @@ impl App {
                 docs.edit_lines(b, e, view, op)?;
             }
         }
+        let changed = self.edited(os, view);
+        if id == "edit.delete-backward" {
+            self.complete_erased(b, os, view);
+        }
+        Ok(changed)
+    }
+
+    /// `edit.toggle-comment` in view VIEW, with the signs of the file's language; a notice when it has none.
+    fn toggle_comment(
+        &mut self,
+        b: &saman::Blocking,
+        os: u64,
+        view: Obj<ViewModel>,
+    ) -> villa::Result<Changed> {
+        let path = self.file_of_view(view).unwrap_or_default();
+        let signs = skald::builtin::language_of(&path)
+            .and_then(skald::builtin::get)
+            .and_then(|m| m.comments.as_ref());
+        let Some(signs) = signs else {
+            self.notices.post(Notice {
+                source: "editor".into(),
+                level: Level::Info,
+                title: "No comment sign".to_owned(),
+                text: "drgnx knows no comment sign for this kind of file.".to_owned(),
+                key: Some(DedupTag("edit:comment".to_owned())),
+                ..Notice::default()
+            });
+            return Ok(self.all_dirty());
+        };
+        let block = signs.block.as_ref().map(|[a, z]| (a.as_str(), z.as_str()));
+        let (docs, e) = (self.docs.documents(), &mut self.engine);
+        docs.toggle_comment(b, e, view, signs.line.as_deref(), block)?;
         Ok(self.edited(os, view))
     }
 
@@ -265,6 +305,16 @@ impl App {
         text: TextEv,
         composed: bool,
     ) -> Changed {
+        if let TextEv::Commit(t) = &text
+            && self.zap.take() == Some(view)
+            && let Some(to) = t.chars().next()
+        {
+            if let Err(e) = self.kill_in(b, os, view, Erase::Through(to)) {
+                let path = self.file_of_view(view).unwrap_or_default();
+                self.say_not_typed(&path, &e);
+            }
+            return self.edited(os, view);
+        }
         let (docs, e) = (self.docs.documents(), &mut self.engine);
         let done = match &text {
             TextEv::Commit(t) => docs.type_text(b, e, view, t, composed),
@@ -273,11 +323,19 @@ impl App {
             }
             TextEv::Preedit { .. } => Ok(()),
         };
+        let typed = done.is_ok();
         if let Err(e) = done {
             let path = self.file_of_view(view).unwrap_or_default();
             self.say_not_typed(&path, &e);
         }
-        self.edited(os, view)
+        let changed = self.edited(os, view);
+        match &text {
+            TextEv::Commit(t) if typed && !composed => self.complete_typed(b, os, view, t),
+            _ => {
+                self.complete_close(os);
+            }
+        }
+        changed
     }
 
     /// A text that the user typed in the file PATH did not go in, because of WHY: it is never lost without a word.
@@ -445,6 +503,46 @@ edit_command!(
     "edit.insert-line-above",
     "Insert a line above",
     "Start a new line above the line of the cursor, with its indent."
+);
+edit_command!(
+    "edit.toggle-comment",
+    "Comment or uncomment the lines",
+    "Make the lines of the cursor or the selection a comment, or take the comment signs away."
+);
+edit_command!(
+    "edit.swap-letters",
+    "Exchange the letters",
+    "Exchange the letter before the cursor with the one after it."
+);
+edit_command!(
+    "edit.swap-words",
+    "Exchange the words",
+    "Exchange the word before the cursor with the word after it."
+);
+edit_command!(
+    "edit.swap-lines",
+    "Exchange the lines",
+    "Exchange the line of the cursor with the line above it."
+);
+edit_command!(
+    "edit.upper",
+    "Upper case",
+    "Turn the selection, or the rest of the word, into capital letters."
+);
+edit_command!(
+    "edit.lower",
+    "Lower case",
+    "Turn the selection, or the rest of the word, into small letters."
+);
+edit_command!(
+    "edit.capital",
+    "Capital case",
+    "Give each word of the selection, or the rest of the word, a capital first letter."
+);
+edit_command!(
+    "edit.kill-to-letter",
+    "Delete up to a letter",
+    "Delete from the cursor up to and with the next letter that you type. The text goes to the older pieces."
 );
 edit_command!(
     "edit.undo",

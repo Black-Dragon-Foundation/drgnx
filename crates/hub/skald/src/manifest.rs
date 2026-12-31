@@ -43,10 +43,24 @@ pub struct Manifest {
     pub inline: Option<Inline>,
     #[serde(default)]
     pub requires: Requires,
+    /// The signs of a comment: what the command that comments lines puts in.
+    #[serde(default)]
+    pub comments: Option<Comments>,
     #[serde(default)]
     pub license: String,
     #[serde(default)]
     pub maintainers: Vec<String>,
+}
+
+/// `[comments]`: the sign that makes the rest of a line a comment, and the two signs round one, when the language has
+/// them.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Comments {
+    #[serde(default)]
+    pub line: Option<String>,
+    #[serde(default)]
+    pub block: Option<[String; 2]>,
 }
 
 /// `extension.toml`: what all parts of an extension share. A key stands in it or in a part's file, never in both.

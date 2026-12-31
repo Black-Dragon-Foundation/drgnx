@@ -24,9 +24,15 @@ keeps the tab.
 | go to a line | press `ctrl+g`, type the number, and press `Enter` |
 | put the cursor | click in the text |
 
-One notch of the wheel moves 5 lines. A touchpad moves the text 1.5 times as far as your fingers go. The settings
-`ui.scroll.wheel-lines` (1 to 30) and `ui.scroll.touchpad-speed` (0.1 to 10) change this for files, lists and all
-other views. A change works at once, in all windows.
+A file scrolls by single pixels. A notch of the wheel moves as far as in other programs of your desktop, and glides
+there in a short time. A touchpad follows your fingers as far as in those programs, and the text runs on after you
+lift them; a new touch, a click or a key stops it. These settings change this for files, lists and all other views,
+and a change works at once, in all windows:
+
+- `ui.scroll.wheel-lines` (0 to 30): the lines of a notch; 0 is the desktop's way.
+- `ui.scroll.touchpad-speed` (0.1 to 10): 1.0 is the desktop's way, 2.0 twice as far.
+- `ui.scroll.glide`: off makes a notch jump and the text stop with your fingers.
+- `ui.scroll.glide-time` (0 to 1000 ms): how long a notch glides.
 
 Press `shift` with any of these keys to select. You can also drag in the text. Click two times to select a word, and
 three times to select a line. `ctrl+a` selects all, and `ctrl+c` copies the selection. One copy takes at most 8 MiB.

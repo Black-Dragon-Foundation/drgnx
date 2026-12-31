@@ -28,6 +28,8 @@ pub enum Erase {
     LineEnd,
     /// The line of the cursor with its ending, also when a text is selected. The cursor is at the start of the next line.
     Line,
+    /// Up to and with the next place of this letter; nothing when it is not there.
+    Through(char),
 }
 
 /// The step that puts the text of PUT (by the cursor's place in the order of the text, and the selection) in place of its

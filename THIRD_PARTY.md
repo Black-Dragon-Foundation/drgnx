@@ -96,7 +96,8 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
 - URL: the grammar repositories below, each file taken from its `queries/highlights.scm` at the commit that the pack's
   grammar is pinned to (so a query meets the grammar it was written for). Kotlin, SQL, Swift and Zig had their files
   before (nvim-treesitter's, with their own `LICENSE-queries`).
-- Licence: MIT for every repository but two: tree-sitter-elixir and nvim-treesitter are Apache-2.0. Each pack keeps
+- Licence: MIT, but Apache-2.0 for tree-sitter-elixir, nvim-treesitter, tree-sitter-query, tree-sitter-ini,
+  tree-sitter-just and tree-sitter-wit. Each pack keeps
   the licence text of its source as `queries/LICENSE-queries`.
 - Changes: only the patterns inside the portable predicate subset are kept (`#eq?`, `#match?` with a portable regexp,
   `#any-of?`, `#not-eq?`, `#not-match?`: `skald::highlights::check`); a header comment of each file counts the patterns
@@ -122,6 +123,7 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - javascript: tree-sitter/tree-sitter-javascript@108b2d4d17a04356a340aea809e4dd5b801eb40d
   - json: tree-sitter/tree-sitter-json@4d770d31f732d50d3ec373865822fbe659e47c75
   - lua: tree-sitter-grammars/tree-sitter-lua@db16e76558122e834ee214c8dc755b4a3edc82a9
+  - luau: tree-sitter-grammars/tree-sitter-luau@8c7009de9cec5db2327ec70317104c3048027d2e
   - php: tree-sitter/tree-sitter-php@5b5627faaa290d89eb3d01b9bf47c3bb9e797dea
   - python: tree-sitter/tree-sitter-python@bffb65a8cfe4e46290331dfef0dbf0ef3679de11
   - ruby: tree-sitter/tree-sitter-ruby@71bd32fb7607035768799732addba884a37a6210
@@ -129,6 +131,24 @@ tarball; MIT OR Apache-2.0, accepted by `deny.toml`): `regex-lite` 0.1.6, no def
   - shell: tree-sitter/tree-sitter-bash@487734f87fd87118028a65a4599352fa99c9cde8
   - terraform: nvim-treesitter/nvim-treesitter@5cd21b87616e532f40c0dea11ec35b42e3301d17 (`runtime/queries/hcl/`; the
     pack pins no grammar, and the HCL repository has no queries)
+  - cmake: uyha/tree-sitter-cmake@5e38efc070e1c18c494b372cbca3472fc2595d7c
+  - csv and tsv: tree-sitter-grammars/tree-sitter-csv@8a3fa76c436c7774b65318ab3471678637169398
+  - diff: tree-sitter-grammars/tree-sitter-diff@3f1a49f4033c037654cae6c5826d0d4a447f53cc
+  - dotenv: pnx/tree-sitter-dotenv@a8c8c604a4a63f670199bd55c09cebb4b3f5a9b3
+  - gitattributes: tree-sitter-grammars/tree-sitter-gitattributes@7f48311d6b1a83c1a1f5a0c16f7b36e13002ca30
+  - gitcommit: gbprod/tree-sitter-gitcommit@55a265cf763ec15d6e2d96bb206e3f5e30d82bae
+  - gitconfig: the-mikedavis/tree-sitter-git-config@3a61756a81a86291a0f48e3eeeaa0692b9981aa9
+  - gitrebase: the-mikedavis/tree-sitter-git-rebase@32686d6b72980b36f876ae2d07719c9c3ed154e2
+  - graphql: written for drgnx (joowani/tree-sitter-graphql has no query)
+  - ini: justinmk/tree-sitter-ini@e4018b5176132b4f3c5d6e61cea383f42288d0f5
+  - just: casey/tree-sitter-just@5685543a6e64f66335e25518c9ae8ffa1dae3d01
+  - make: tree-sitter-grammars/tree-sitter-make@b96175ccd8f5419a1b781db4551b19bce7540f5a
+  - nix: nix-community/tree-sitter-nix@a122db16a4d7886c838f5ecc2183d38e35fdb921
+  - proto: coder3101/tree-sitter-proto@68a898a1715f1b0fce0d21ae6d1f4e24c60fcb2c
+  - query: tree-sitter-grammars/tree-sitter-query@c92c0dc9a685373e0e74cd81efc38dd19dd85199
+  - scss: simeonoff/tree-sitter-scss@db0072fc9af1a2b488b646b4e6360e96541f495d
+  - wit: bytecodealliance/tree-sitter-wit@da195e4e3a670187abdddee948a115dbe30ebc21
+  - xml: tree-sitter-grammars/tree-sitter-xml@e1c7ecca3858f3b014a5ac010eb297dea3d931f7
   - toml: tree-sitter-grammars/tree-sitter-toml@64b56832c2cffe41758f28e05c756a3a98d16f41
   - tsx and typescript: tree-sitter-javascript (as above) and
     tree-sitter/tree-sitter-typescript@8e13e1db35b941fc57f2bd2dd4628180448c17d5

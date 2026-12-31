@@ -44,3 +44,8 @@ find = { path = "vtsls" }
 ready = { rule = "initialized" }
 project_code = "the TypeScript plugins that the project names"
 memory = 2048
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "//"
+block = ["/*", "*/"]

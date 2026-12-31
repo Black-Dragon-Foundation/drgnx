@@ -1,0 +1,40 @@
+# The language part of the Luau extension.
+schema = 1
+summary = "Luau language support"
+
+[files]
+extensions = ["luau"]
+shebangs = ["^luau$"]
+mode_regexp = "\\.luau\\'"
+
+[[grammars]]
+name = "luau"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-luau"
+commit = "8c7009de9cec5db2327ec70317104c3048027d2e"
+tree_sha256 = "0d2b123dd228f067288839129ba40a5755a6c7cd2ad78cba611816f6b6e945ca"
+src = "src"
+required = true
+
+[mode]
+generic = true
+indent = [["block", 4], ["table_constructor", 4], ["object_type", 4]]
+
+[format]
+config_files = ["stylua.toml", ".stylua.toml"]
+
+[hrafn]
+lang = "luau"
+chunks = "queries/chunks.scm"
+docs = { line = "--" }
+sigil = "µ"
+tests = [".spec.luau", ".test.luau"]
+
+[inline]
+functions = ["function_declaration", "function_definition"]
+loops = ["for_statement", "while_statement", "repeat_statement"]
+names = ["identifier"]
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "--"
+block = ["--[[", "]]"]

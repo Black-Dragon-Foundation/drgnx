@@ -122,7 +122,7 @@ fn every_builtin_pack_has_highlights_that_compile() {
     saman::entry(|b| {
         let g = grammars(b);
         let all = builtin_queries();
-        assert_eq!(all.len(), 29, "every built-in pack");
+        assert_eq!(all.len(), 49, "every built-in pack");
         let mut compiled = Vec::new();
         for (pack, text) in &all {
             assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");

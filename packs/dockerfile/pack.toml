@@ -13,3 +13,7 @@ commit = "1df9124b22a72dde8683aab6f762ff4857acfeab"
 tree_sha256 = "f23487230f116b240b684911ea954e896688b77a5ec3ea7461da9eed234d03c5"
 src = "src"
 required = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

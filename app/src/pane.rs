@@ -81,6 +81,10 @@ tafl::model! {
         pub sentence: String,
         /// The file that a page of [`crate::restore::page`] is of.
         pub of: Keep<Of>,
+        /// The card of Find in file (`crate::find`): whether it is open and what it counts.
+        pub find: bool,
+        pub replace: bool,
+        pub count: String,
     }
 }
 
@@ -739,7 +743,7 @@ fn install(
     tab: u64,
     model: Obj<Source>,
     view: Rc<Cell<Option<Obj<ViewModel>>>>,
-    rows: tafl::List<CompareRow>,
+    (rows, words): (tafl::List<CompareRow>, FindWords),
 ) {
     docs.register(&source_name(tab), move |ui, _| {
         let view = view.clone();
@@ -759,7 +763,7 @@ fn install(
                         return;
                     }
                     let view = view.get();
-                    ui.column(move |ui| place(ui, status, model, view, rows))
+                    ui.column(move |ui| place(ui, status, model, view, (rows, words)))
                         // the look's `.code`: 4 px above the lines; at the bottom the last one is cut at the card's edge
                         .pad(mynd::Pad {
                             left: 0.0,
@@ -784,16 +788,25 @@ fn place(
     status: u64,
     model: Obj<Source>,
     view: Option<Obj<ViewModel>>,
-    rows: tafl::List<CompareRow>,
+    (rows, words): (tafl::List<CompareRow>, FindWords),
 ) {
     match (status, view) {
         (READY, Some(v)) => {
-            ui.view(v)
-                .line_numbers()
-                // the approved cursor does not blink, so an idle editor wakes for nothing
-                .steady()
-                .width(mynd::Size::Fill(1.0))
-                .height(mynd::Size::Fill(1.0));
+            // the find card lies over the text at its top right: no line moves when it opens
+            ui.stack(move |ui| {
+                ui.view(v)
+                    .line_numbers()
+                    // the approved cursor does not blink, so an idle editor wakes for nothing
+                    .steady()
+                    .width(mynd::Size::Fill(1.0))
+                    .height(mynd::Size::Fill(1.0));
+                ui.when(
+                    move |r| model.find(r),
+                    move |ui| find_card(ui, model, words),
+                );
+            })
+            .width(mynd::Size::Fill(1.0))
+            .height(mynd::Size::Fill(1.0));
         }
         (COMPARE, _) => {
             ui.column(move |ui| {
@@ -833,6 +846,93 @@ fn place(
         }
         _ => {}
     }
+}
+
+/// How wide the find card is (the design of 2026-12-30, section 3).
+const FIND_WIDE: f32 = 424.0;
+
+/// The texts of the card's two fields: what is looked for, and what takes its place.
+type FindWords = (tafl::State<String>, tafl::State<String>);
+
+/// The card of Find in file: a field, the count, previous, next and close; with Replace a second row.
+fn find_card(ui: &mut mynd::Ui, model: Obj<Source>, (words, with): FindWords) {
+    use mynd::{Icon, Level, Pad, Size};
+    ui.row(move |ui| {
+        ui.spacer();
+        ui.card(Level::Overlay, move |ui| {
+            ui.row(move |ui| {
+                ui.field_box(move |ui| {
+                    ui.input(words)
+                        .label("Find in this file")
+                        .hint("Find")
+                        .group(crate::find::FIELD)
+                        .tag(crate::find::FIELD)
+                        .plain()
+                        .width(Size::Fill(1.0));
+                })
+                .width(Size::Fill(1.0));
+                ui.text(move |r| model.count(r)).colour(mot::Token::Muted);
+                ui.icon_button(Icon("chevron-up"), "Previous match", "find.previous");
+                ui.icon_button(Icon("chevron-down"), "Next match", "find.next");
+                ui.icon_button(Icon("x"), "Close", "find.close");
+            })
+            .gap(Lp(mynd::kit::size::S1))
+            .centre()
+            .pad(Pad::xy(mynd::kit::size::S1, 4.0))
+            .width(Size::Fill(1.0));
+            // the options; the count says which are on
+            ui.row(move |ui| {
+                for (words, name, command) in [
+                    ("Aa", "Match case", "find.case"),
+                    ("Word", "Whole words", "find.word"),
+                    (".*", "Pattern", "find.regex"),
+                    ("Selection", "Only in the selection", "find.in-selection"),
+                    ("Replace", "Show the replace field", "find.replace"),
+                ] {
+                    ui.row(move |ui| {
+                        ui.text(move |_| words.to_owned()).colour(mot::Token::Muted);
+                    })
+                    .pad(Pad::xy(mynd::kit::size::S1, 0.0))
+                    .label(name)
+                    .press(command, None);
+                }
+            })
+            .gap(Lp(mynd::kit::size::S1))
+            .pad(Pad::xy(mynd::kit::size::S1, 2.0))
+            .width(Size::Fill(1.0));
+            ui.when(
+                move |r| model.replace(r),
+                move |ui| {
+                    ui.row(move |ui| {
+                        ui.field_box(move |ui| {
+                            ui.input(with)
+                                .label("Replace with")
+                                .hint("Replace")
+                                .group(crate::find::WITH)
+                                .tag(crate::find::WITH)
+                                .plain()
+                                .width(Size::Fill(1.0));
+                        })
+                        .width(Size::Fill(1.0));
+                        ui.button("find.replace-one", model);
+                        ui.button("find.replace-all", model);
+                    })
+                    .gap(Lp(mynd::kit::size::S1))
+                    .centre()
+                    .pad(Pad::xy(mynd::kit::size::S1, 4.0))
+                    .width(Size::Fill(1.0));
+                },
+            );
+        })
+        .width(Size::Fixed(Lp(FIND_WIDE)));
+    })
+    .pad(Pad {
+        left: 0.0,
+        top: 8.0,
+        right: mynd::kit::size::S2,
+        bottom: 0.0,
+    })
+    .width(Size::Fill(1.0));
 }
 
 /// The quiet line of a file that is still read, and its two words; nothing before the place knows its file.
@@ -984,6 +1084,11 @@ impl App {
         let path = self.panes.tabs.get(&tab.0)?.path.as_deref()?;
         let file = self.panes.files.get(path)?;
         (matches!(file.shows, Shows::Nothing) && !file.reads.is_empty()).then_some(path)
+    }
+
+    /// What tab TAB's place shows, for its find card.
+    pub(crate) fn find_model(&self, tab: u64) -> Option<Obj<Source>> {
+        self.panes.tabs.get(&tab).map(|t| t.model)
     }
 
     /// Where tab TAB's view is, once the tab has one.
@@ -1659,6 +1764,7 @@ impl App {
         self.view_goes(id, path.as_deref());
         self.end_past(id);
         self.restore.no_read(id);
+        self.finds.drop_tab(id);
         let Some(t) = self.panes.tabs.remove(&id) else {
             return;
         };
@@ -1861,13 +1967,26 @@ impl App {
                                 round: 0,
                                 sentence: String::new(),
                                 of: Keep(Of::default()),
+                                find: false,
+                                replace: false,
+                                count: String::new(),
                             })
                         });
                         (model, compare::Rows::new(&mut self.engine))
                     }
                 };
                 let view = Rc::new(Cell::new(None));
-                install(self.docs.documents(), id, model, view.clone(), rows.list);
+                let words = (
+                    self.finds.words(&mut self.engine, id),
+                    self.finds.with(&mut self.engine, id),
+                );
+                install(
+                    self.docs.documents(),
+                    id,
+                    model,
+                    view.clone(),
+                    (rows.list, words),
+                );
                 let tab = Tab {
                     path: path.clone(),
                     guide: None,
@@ -1955,6 +2074,8 @@ impl App {
                 s.round += 1;
                 s.sentence = String::new();
                 s.of = Keep(Of::default());
+                s.find = false;
+                s.count = String::new();
             });
         });
     }

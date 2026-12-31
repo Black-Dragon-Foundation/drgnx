@@ -10,17 +10,19 @@ use tafl::{Engine, Obj};
 use vefr::{Buffer, Edit};
 
 use super::ViewModel;
+use super::by_text;
 use super::edit::line_ending;
 use super::motion::Body;
 use super::rows::TAB;
 use crate::host::Documents;
+use crate::line::Case;
 use crate::store::Typed;
 
 /// How many lines from the top are looked at to tell the indent.
 pub(super) const LOOK: usize = 200;
 
 /// How many chars of a line are read at once.
-const PIECE: usize = 64;
+pub(super) const PIECE: usize = 64;
 
 /// How the lines of a text are indented.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -109,11 +111,18 @@ pub enum LineOp {
     /// A new line below, or above, and the cursor there.
     OpenBelow,
     OpenAbove,
+    /// Exchanges of the letters, the words or the lines at the cursors.
+    SwapLetters,
+    SwapWords,
+    SwapLines,
+    Upper,
+    Lower,
+    Capital,
 }
 
 impl LineOp {
     /// Each one with the command that does it.
-    const COMMANDS: [(&'static str, LineOp); 12] = [
+    const COMMANDS: [(&'static str, LineOp); 18] = [
         ("edit.tab", LineOp::Tab),
         ("edit.indent", LineOp::Indent),
         ("edit.outdent", LineOp::Outdent),
@@ -126,6 +135,12 @@ impl LineOp {
         ("edit.join-line-above", LineOp::JoinAbove),
         ("edit.insert-line-below", LineOp::OpenBelow),
         ("edit.insert-line-above", LineOp::OpenAbove),
+        ("edit.swap-letters", LineOp::SwapLetters),
+        ("edit.swap-words", LineOp::SwapWords),
+        ("edit.swap-lines", LineOp::SwapLines),
+        ("edit.upper", LineOp::Upper),
+        ("edit.lower", LineOp::Lower),
+        ("edit.capital", LineOp::Capital),
     ];
 
     /// What the command `id` does.
@@ -261,7 +276,7 @@ impl<'a> Moved<'a> {
 }
 
 /// A selection from START to END with its cursor at the side that S has it.
-fn turned(s: &Sel, start: usize, end: usize) -> Sel {
+pub(super) fn turned(s: &Sel, start: usize, end: usize) -> Sel {
     let (anchor, head) = if s.head < s.anchor {
         (end, start)
     } else {
@@ -270,7 +285,7 @@ fn turned(s: &Sel, start: usize, end: usize) -> Sel {
     Sel { anchor, head }
 }
 
-fn step(edits: Vec<Edit>, after: Vec<Sel>) -> Option<Typed> {
+pub(super) fn step(edits: Vec<Edit>, after: Vec<Sel>) -> Option<Typed> {
     (!edits.is_empty()).then_some(Typed {
         edits,
         after,
@@ -288,6 +303,84 @@ fn drop_chars(r: Range<usize>) -> Edit {
         at: r.start,
         del: r.len(),
         ins: String::new(),
+    }
+}
+
+/// The lines of SELS as comments, or with every one a comment already as text again. With the sign LINE it goes before
+/// each line that has text, at the smallest indent of them; with only the signs BLOCK they go round each block of lines.
+fn commented(
+    body: &Body<'_>,
+    sels: &[Sel],
+    line: Option<&str>,
+    block: Option<(&str, &str)>,
+) -> Option<Typed> {
+    let mut edits = Vec::new();
+    let blocks = body.blocks(sels, true);
+    // of each line with text: where its text starts, its end, and its indent
+    let text = |l: usize| {
+        let (start, end) = (body.range(l).start, body.end_of(l));
+        let at = body.text_from(start, end);
+        (at < end).then_some((at, end, at - start))
+    };
+    if let Some(sign) = line {
+        let lines: Vec<(usize, usize, usize)> = blocks
+            .iter()
+            .flat_map(|(a, b)| (*a..=*b).filter_map(text))
+            .collect();
+        let n = sign.chars().count();
+        let starts = |at: usize, end: usize| body.buf.slice(at..end.min(at + n)) == sign;
+        if lines.iter().all(|(at, end, _)| starts(*at, *end)) {
+            for (at, end, _) in lines {
+                let blank = at + n < end && body.buf.slice(at + n..at + n + 1) == " ";
+                edits.push(drop_chars(at..at + n + usize::from(blank)));
+            }
+        } else {
+            let indent = lines.iter().map(|l| l.2).min()?;
+            for (at, _, own) in lines {
+                edits.push(put(at - own + indent, format!("{sign} ")));
+            }
+        }
+    } else if let Some((open, close)) = block {
+        let (n, m) = (open.chars().count(), close.chars().count());
+        for (a, b) in blocks {
+            let lines: Vec<(usize, usize, usize)> = (a..=b).filter_map(text).collect();
+            let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+                continue;
+            };
+            let (from, to) = (first.0, last.1);
+            let inside = to >= from + n + m
+                && body.buf.slice(from..from + n) == open
+                && body.buf.slice(to - m..to) == close;
+            if inside {
+                let blank_in = body.buf.slice(from + n..from + n + 1) == " ";
+                let blank_out = to - m > from + n + 1 && body.buf.slice(to - m - 1..to - m) == " ";
+                edits.push(drop_chars(from..from + n + usize::from(blank_in)));
+                edits.push(drop_chars(to - m - usize::from(blank_out)..to));
+            } else {
+                edits.push(put(from, format!("{open} ")));
+                edits.push(put(to, format!(" {close}")));
+            }
+        }
+    }
+    let moved = Moved::by(&edits);
+    let after = sels.iter().map(|s| moved.sel(s)).collect();
+    step(edits, after)
+}
+
+impl Documents {
+    /// Comment the lines of view V's selections, or take their comment signs away: one step.
+    pub fn toggle_comment(
+        &mut self,
+        b: &saman::Blocking,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        line: Option<&str>,
+        block: Option<(&str, &str)>,
+    ) -> villa::Result<()> {
+        self.step_view(b, e, v, |d, sels| {
+            let typed = commented(&Body::of(d), sels, line, block)?;
+            Some(typed.made_as(Made::Command("edit.toggle-comment".to_owned())))
+        })
     }
 }
 
@@ -681,6 +774,12 @@ fn edit(d: &Document, sels: &[Sel], op: LineOp) -> Option<Typed> {
         LineOp::CopyUp | LineOp::CopyDown => copy(d, &body, sels, op == LineOp::CopyUp),
         LineOp::Join | LineOp::JoinAbove => join(&body, sels, op == LineOp::JoinAbove),
         LineOp::OpenBelow | LineOp::OpenAbove => open(d, &body, sels, op == LineOp::OpenAbove),
+        LineOp::SwapLetters => by_text::swap_letters(&body, sels),
+        LineOp::SwapWords => by_text::swap_words(&body, sels),
+        LineOp::SwapLines => shift(&body, sels, true),
+        LineOp::Upper => by_text::case(&body, sels, Case::Upper),
+        LineOp::Lower => by_text::case(&body, sels, Case::Lower),
+        LineOp::Capital => by_text::case(&body, sels, Case::Capital),
     }
 }
 

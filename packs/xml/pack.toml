@@ -1,0 +1,21 @@
+# The language part of the XML and SVG extension.
+schema = 1
+summary = "XML and SVG support"
+
+[files]
+extensions = ["xml", "svg", "xsd", "xsl", "xslt", "plist"]
+
+[[grammars]]
+name = "xml"
+repo = "https://github.com/tree-sitter-grammars/tree-sitter-xml"
+commit = "e1c7ecca3858f3b014a5ac010eb297dea3d931f7"
+tree_sha256 = "65be9d0678718bd54f3073f18fdad4cf18938d3241634a1039992a0ed1790059"
+src = "xml/src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+block = ["<!--", "-->"]

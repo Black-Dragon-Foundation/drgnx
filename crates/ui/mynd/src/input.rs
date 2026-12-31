@@ -174,10 +174,6 @@ impl Documents {
         match ev {
             PointerEv::Down { window, at, button } => {
                 let block = self.hit(window, at).map(|h| h.blocks[0]);
-                // a click in a field ends its selection; the right button keeps it for the menu
-                if let Some(b) = block.filter(|_| button == Button::Primary) {
-                    self.field_unselect(b);
-                }
                 self.inp.press = Some(Press {
                     window,
                     at,

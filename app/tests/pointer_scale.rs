@@ -219,7 +219,8 @@ fn a_touchpad_scroll_moves_the_text_by_the_way_of_the_fingers() {
                 ..ScrollEv::default()
             },
         );
-        let by = (5.5 * touchpad_speed(app)) as usize;
+        // 1.0 of the setting is what other programs do: two and a half times the way of the fingers
+        let by = (5.5 * 2.5 * touchpad_speed(app)) as usize;
         assert_eq!(top(app, 1), by, "{case:?}");
     });
 }
@@ -263,7 +264,8 @@ fn the_touchpad_speed_moves_a_file_by_the_factor() {
             ..ScrollEv::default()
         };
         scroll(app, b, 1, ev);
-        assert_eq!(top(app, 1), 16, "{case:?}");
+        // 5.5 lines of the fingers, times 3 of the setting and 2.5
+        assert_eq!(top(app, 1), 41, "{case:?}");
     });
 }
 
@@ -296,7 +298,7 @@ fn all_records_between_two_frames_move_the_text() {
             source: NHSHELL_SCROLL_FINGER,
             ..ScrollEv::default()
         };
-        let way = 31.0 * 7.0 * touchpad_speed(app) / 21.0;
+        let way = 31.0 * 7.0 * 2.5 * touchpad_speed(app) / 21.0;
         for _ in 0..31 {
             feed(app, 1, finger);
         }

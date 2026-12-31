@@ -1,0 +1,22 @@
+# The language part of the INI extension.
+schema = 1
+summary = "INI support"
+
+[files]
+extensions = ["ini", "service", "socket", "timer", "mount", "path", "target", "desktop"]
+names = [".editorconfig"]
+
+[[grammars]]
+name = "ini"
+repo = "https://github.com/justinmk/tree-sitter-ini"
+commit = "e4018b5176132b4f3c5d6e61cea383f42288d0f5"
+tree_sha256 = "f1c12976ee59fbc64bc098388eb765cc2ed05df6960e5c7153f7c682905af6ce"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"

@@ -24,6 +24,7 @@ pub(crate) fn file_of(
 ) -> (Wire, App, PathBuf) {
     let (stub, mut app, file) = started(b, rt, dir, ("long.txt", text.as_bytes(), false));
     read_done(b, rt, &mut app, &file);
+    crate::common::jumping_wheel(&app, b);
     (stub, app, file)
 }
 

@@ -12,11 +12,15 @@
 //! IME's preedit.
 
 mod a11y;
+mod by_text;
 mod columns;
+mod complete;
 mod deco;
 mod edit;
 mod excerpts;
 mod fit;
+mod found;
+mod ghost;
 mod ime;
 mod lines;
 mod many;
@@ -41,11 +45,15 @@ use skuggsja::highlight::{HighlightOff, Highlighter};
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
+pub use complete::{Before, Besides, is_word};
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
+pub use found::{FindAt, FindScan, Found, PLACES_MOST};
+pub use ghost::Ghost;
 pub use lines::{Indent, LineOp, indent_of};
 pub use many::{Look, LookPlace, Looked, Scan, Scanned, TooMany, cursors_word, thousands};
+pub(crate) use motion::class;
 pub use motion::{Grip, Motion, Pointed, Press, Taken};
 pub use nav::{BarGrab, ScrollBy};
 pub use paste::{PASTE_MAX, PastePlace};
@@ -83,8 +91,10 @@ pub(crate) struct Pane {
     pub rows: columns::Rows,
     /// The cursor is to show at the next frame: the column that was at the left edge when it moved.
     pub reveal: Option<usize>,
-    /// The part of a line that a touchpad's scroll has not moved yet.
-    pub wheel_rest: f32,
+    /// How far above the view's top the row at its top starts: a scroll by pixels stands between two rows.
+    pub under: Under,
+    /// Texts that show at the ends of lines and are no part of the document.
+    pub ghosts: ghost::Ghosts,
     /// What the last good draw stood on: what a text that is read again is found by.
     pub kept: Option<nav::Kept>,
     /// Where the view is to be, for what cannot be done yet. A scroll, a click or a jump of the user ends it.
@@ -108,6 +118,20 @@ pub(crate) struct Pane {
     pub down: u64,
     /// The part of a column that a sideways scroll has not moved yet.
     pub wheel_side: f32,
+    /// What the find card marks in this view.
+    pub found: Option<found::Found>,
+}
+
+/// The part of the row at a view's top that a scroll by pixels has put above the view. It holds only while the view is
+/// as that scroll left it: any other scroll, or a move of the main cursor onto that row, shows the row whole again (the
+/// keys go by whole lines).
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub(crate) struct Under {
+    /// Logical px, less than a row.
+    pub px: f32,
+    /// The row at the top when the scroll ended, and the char of the main cursor then.
+    pub top: u64,
+    pub head: Option<usize>,
 }
 
 /// Where a view goes when it can.
@@ -133,6 +157,8 @@ pub(crate) struct Seen {
     pub rows: u64,
     pub total: u64,
     pub line_h: f32,
+    /// How far above the view's top the first row was drawn, at a whole device px.
+    pub up: f32,
     /// How wide the room at the left of the text is.
     pub left: f32,
     /// The left edge of the text's first column, and the view's top.
@@ -185,6 +211,8 @@ pub(crate) struct Drawn {
     pub rows: Vec<(u64, String, LpRect)>,
     pub decos: Vec<(Deco, LpRect, Option<AnyObj>)>,
     pub tags: Vec<(String, LpRect)>,
+    /// The texts at the ends of lines that are no part of the document.
+    pub ghosts: Vec<(String, LpRect)>,
     pub caret: Option<LpRect>,
     pub carets: Vec<LpRect>,
     pub marks: Vec<LpRect>,
@@ -631,8 +659,10 @@ impl Documents {
                 seen: None,
                 rows: columns::Rows::default(),
                 reveal: None,
-                wheel_rest: 0.0,
+                under: Under::default(),
+                ghosts: ghost::Ghosts::default(),
                 wheel_side: 0.0,
+                found: None,
                 kept: None,
                 start: None,
                 goal: Vec::new(),

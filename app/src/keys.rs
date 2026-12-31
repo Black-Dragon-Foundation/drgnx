@@ -178,6 +178,7 @@ impl App {
             seen: self.agents_seen(os),
             held,
             review: self.review_seen(os),
+            list: self.completion_seen(os),
         };
         self.keys_in.push((os, Input::Key(ev, press)));
     }
@@ -376,7 +377,7 @@ impl App {
     }
 
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
-    /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
+    /// `fileText`, a text has them; `fileOnly`, the text of a file and no field; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
     /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
     /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
     /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel; `review`, the
@@ -403,6 +404,11 @@ impl App {
                 free && !docs.text_focused(os) && (text || !page) && (!agents || writes),
             )
             .with_flag("fileText", free && text)
+            // the keys that move by lines, folds and paragraphs are a file's alone: not a field's, not a page's
+            .with_flag("fileOnly", free && text && !writes && !page && !agents)
+            // the keys of a find card: its field has them, or the text under it
+            .with_flag("find", free && self.find_field_has_keys(os))
+            .with_flag("findReplace", free && self.find_with_has_keys(os))
             .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
             .with_flag("clipboardEdit", free && edit)
@@ -478,6 +484,10 @@ impl App {
         let ev = self.cancel_key(os, ev);
         // an open menu takes every key
         if let Some(did) = self.menu_key(b, os, ev) {
+            return did;
+        }
+        // the list of completions takes the keys that move in it and take from it
+        if let Some(did) = self.complete_key(b, os, ev) {
             return did;
         }
         let plain = !ev.ctrl && !ev.alt && !ev.sup;
@@ -651,6 +661,15 @@ impl App {
         if self.docs.docs().text_target(os).is_none() {
             return Changed::Nothing;
         }
+        // the letter that a cut in a one-line field waits for
+        if let TextEv::Commit(t) = &text
+            && let Some(field) = self.zap_field.take()
+            && self.keys_field(os) == Some(field)
+            && let Some(letter) = t.chars().next()
+        {
+            let cut = mynd::Tweak::CutTo(letter);
+            return self.change_field(os, |docs, e| docs.field_tweak(e, field, cut));
+        }
         // quick open's wait for an answer ends when the text changes
         if matches!(text, TextEv::Commit(_)) {
             self.quick.enter = false;
@@ -672,6 +691,10 @@ impl App {
         if let Some(field) = self.field_for(os, id) {
             self.hush(os);
             return self.field_command(os, field, id);
+        }
+        // any other command ends the list of completions; a letter erased filters it
+        if !id.starts_with("completion.") && id != "edit.delete-backward" && id != "menu.choose" {
+            self.complete_close(os);
         }
         // a new command ends the pick that waited for a file
         self.end_pick();
@@ -731,6 +754,8 @@ impl App {
         id: &str,
         args: Value,
     ) -> villa::Result<Changed> {
+        self.zap = None;
+        self.zap_field = None;
         match id {
             "palette.open" => Ok(self.palette_open(os, Mode::Commands)),
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
@@ -754,6 +779,8 @@ impl App {
             "chrome.reset" => self.chrome_command(b, id, args),
             "ui.show-markup" | "ui.why" => self.ui_command(b, os, id, args),
             i if i.starts_with("view.") => self.view_command(os, i, &args),
+            i if i.starts_with("find.") => self.find_command(b, os, i),
+            i if i.starts_with("completion.") => self.completion_command(b, os, i),
             i if i.starts_with("fold.") => {
                 let shown = self.shown_view(os);
                 let (_, view) = shown.ok_or_else(|| villa::Error::invalid("No file is open."))?;

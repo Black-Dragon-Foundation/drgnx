@@ -283,21 +283,88 @@ fn request_of(what: &What, path: &Path, over: &Over) -> villa::Result<(&'static 
 }
 
 /// The server's RESULT of WHAT about PATH in our types.
-fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> Value {
-    match what {
+fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> villa::Result<Value> {
+    Ok(match what {
         What::Definition(_) | What::References { .. } => {
             json!({"places": answers::places(result, over)})
         }
         What::Hover(_) => json!({"text": answers::hover(result)}),
-        What::Completion(_) => json!({"items": answers::completions(result)}),
-        What::Resolve(_) => json!({"items": answers::completions(&json!([result]))}),
+        What::Completion(at) => {
+            let typed = typed_before(path, *at, over);
+            let (items, incomplete) = answers::completions(result, path, over, &typed);
+            json!({"items": items, "incomplete": incomplete})
+        }
+        What::Resolve(_) => {
+            let (items, _) = answers::completions(&json!([result]), path, over, "");
+            json!({"items": items})
+        }
         What::Signature(_) => answers::signature(result),
         What::Diagnostics => {
             json!({"problems": answers::problems(&result["items"], path, over)})
         }
-        What::Format { .. } => json!({"edits": answers::edits(result, path, over)}),
+        What::Format { .. } => {
+            json!({"edits": answers::edits(result, path, over).map_err(|e| no_format(&e.to_string()))?})
+        }
         What::Actions { .. } => json!({"actions": answers::actions(result, over)}),
+    })
+}
+
+/// The letters of the word of PATH that stand before AT.
+fn typed_before(path: &Path, at: At, over: &Over) -> String {
+    let text = (over.text)(path).unwrap_or_default();
+    let line = usize::try_from(at.line)
+        .ok()
+        .and_then(|i| text.split('\n').nth(i))
+        .unwrap_or_default();
+    let before = usize::try_from(at.column)
+        .ok()
+        .and_then(|c| line.get(..c))
+        .unwrap_or_default();
+    let word = before
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_');
+    let mut word: Vec<char> = word.collect();
+    word.reverse();
+    word.into_iter().collect()
+}
+
+fn no_format(why: &str) -> villa::Error {
+    villa::Error::refused(format!("The format is not applied: {why}."))
+}
+
+/// A list of edits with one of a file of DENIED is taken out whole: a format fails, an action says why it has none.
+fn refuse_denied(answer: &mut Value, denied: &[PathBuf]) -> villa::Result<()> {
+    let has_denied = |edits: &Value| {
+        let mut found = false;
+        each_path(edits, &mut |p| found |= denied.iter().any(|d| d == p));
+        found
+    };
+    if answer.get("edits").is_some_and(&has_denied) {
+        return Err(no_format("the file is kept out"));
     }
+    for item in answer
+        .get_mut("items")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if has_denied(&item["edits"]) {
+            item["edits"] = json!([]);
+        }
+    }
+    for action in answer
+        .get_mut("actions")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if has_denied(&action["edits"]) {
+            action["edits"] = json!([]);
+            action["refused"] = json!("it changes a file that is kept out");
+        }
+    }
+    Ok(())
 }
 
 /// What the service holds of one server besides its state.
@@ -652,12 +719,16 @@ impl<H: Host> Service<H> {
         let key = self.key_of(&ask.root, &ask.path)?;
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
+        // a list of completions comes while the user types: it starts a server and does not wait for it
+        let listed = matches!(ask.what, What::Completion(_));
+        let start = if listed { Duration::ZERO } else { wait };
         let ready = tokio::select! {
-            ready = handle.ready(wait) => ready,
+            ready = handle.ready(start) => ready,
             () = stop.notified() => return Err(replaced()),
         };
         match ready {
             Some(Ok(Phase::Ready { .. } | Phase::Turn { .. })) => {}
+            Some(Err(_)) if listed => return Err(unavailable("the server is starting".into())),
             Some(Ok(Phase::Refused(refusal))) => return Err(unavailable(refusal.words())),
             Some(Ok(phase)) => {
                 return Err(unavailable(format!("the server is {}", phase.name())));
@@ -849,7 +920,7 @@ impl<H: Host> Service<H> {
             };
             answer_of(&what, &path, &result, &over)
         })
-        .await?;
+        .await??;
         // a file can be denied after the server's start: nothing of it leaves
         self.drop_denied(&mut answer).await?;
         let cut = cut_lists(&mut answer);
@@ -874,6 +945,7 @@ impl<H: Host> Service<H> {
             .filter_map(|(p, r)| r.map(|_| p))
             .collect();
         if !denied.is_empty() {
+            refuse_denied(answer, &denied)?;
             drop_paths(answer, &denied);
         }
         Ok(())
@@ -998,11 +1070,15 @@ impl<H: Host> Service<H> {
     }
 }
 
-/// Ends every list of V at [`LIST_MAX`]; whether one was cut.
+/// Ends every list of V at [`LIST_MAX`]; whether one was cut. A list of edits is never cut: a part of it would break
+/// the code ([`answers::EDITS_MOST`] is its limit).
 fn cut_lists(v: &mut Value) -> bool {
     match v {
         // `|`, not `any`: every list is ended, also after the first one that was cut
-        Value::Object(all) => all.values_mut().fold(false, |cut, v| cut | cut_lists(v)),
+        Value::Object(all) => all
+            .iter_mut()
+            .filter(|(key, _)| *key != "edits")
+            .fold(false, |cut, (_, v)| cut | cut_lists(v)),
         Value::Array(all) => {
             let long = all.len() > LIST_MAX;
             all.truncate(LIST_MAX);
@@ -1059,6 +1135,25 @@ mod tests {
         let on = configuration(entry, true, "/own");
         assert_ne!(off, on);
         assert!(!off.to_string().contains("{folder}"));
+    }
+
+    #[test]
+    fn a_list_of_edits_is_never_cut() {
+        let mut answer = json!({"edits": vec![0; 400], "places": vec![0; 400]});
+        assert!(cut_lists(&mut answer));
+        assert_eq!(answer["edits"].as_array().unwrap().len(), 400);
+        assert_eq!(answer["places"].as_array().unwrap().len(), LIST_MAX);
+    }
+
+    #[test]
+    fn one_edit_of_a_denied_file_refuses_the_whole_list() {
+        let denied = [PathBuf::from("/w/secret")];
+        let edits = json!([{"path": "/w/a.rs"}, {"path": "/w/secret"}]);
+        let mut answer = json!({"actions": [{"edits": edits}]});
+        refuse_denied(&mut answer, &denied).unwrap();
+        assert_eq!(answer["actions"][0]["edits"], json!([]));
+        assert!(answer["actions"][0]["refused"].is_string());
+        assert!(refuse_denied(&mut json!({"edits": edits}), &denied).is_err());
     }
 
     #[test]

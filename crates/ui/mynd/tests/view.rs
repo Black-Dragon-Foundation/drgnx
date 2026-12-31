@@ -17,7 +17,7 @@ use glitnir::prim::Prim;
 use greidi::accesskit::{NodeId, Role as AkRole, TreeId};
 use kvardi::Lp;
 use mot::Token;
-use mynd::view::{Deco, Motion, Ranged, TextPos, ViewModel};
+use mynd::view::{Deco, Ghost, Motion, Ranged, TextPos, ViewModel};
 use mynd::{
     Args, BlockId, Button, Commands, Documents, InstanceId, Obj, PointerEv, Present, Rd, ScrollBy,
     TextEv, Ui, Wheel, WindowFrame, WrapRule,
@@ -834,6 +834,41 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
 
 // Proves: the text of a part of a file has the file's numbers, and no cursor and no strong number while its view has not
 // the focus.
+#[test]
+fn a_text_at_the_end_of_a_line_is_shown_and_is_no_part_of_the_document() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd"));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, plain);
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let ghost = |line, text: &str| Ghost {
+            line,
+            text: text.to_owned(),
+            token: Token::Subtle,
+        };
+        assert!(docs.set_ghosts(v, "one", vec![ghost(0, "x = 1"), ghost(1, "y = 2")]));
+        assert!(docs.set_ghosts(v, "two", vec![ghost(0, "z")]));
+        assert!(!docs.set_ghosts(v, "two", vec![ghost(0, "z")]));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let drawn = docs.ghosts(view_block(&docs, i));
+        let words: Vec<&str> = drawn.iter().map(|g| g.0.as_str()).collect();
+        assert_eq!(words, ["x = 1", "z", "y = 2"]);
+        // one behind the other on the first line, and the second line's lower
+        assert!(
+            drawn[1].1.x.0 > drawn[0].1.x.0 + drawn[0].1.w.0,
+            "{drawn:?}"
+        );
+        assert!(drawn[2].1.y.0 > drawn[0].1.y.0, "{drawn:?}");
+        assert_eq!(text_of(&docs, doc), "ab\ncd");
+        assert!(docs.set_ghosts(v, "one", Vec::new()));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert_eq!(docs.ghosts(view_block(&docs, i)).len(), 1);
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_part_of_a_file_has_the_numbers_of_the_file() {
     saman::entry(|b2| {

@@ -16,6 +16,9 @@ use vefr::Buffer;
 pub enum FoldAction {
     /// Fold the block at the cursor with the blocks inside it, or unfold it with them when it is folded.
     Toggle,
+    /// Fold the block at the cursor, or unfold it: only the one way.
+    Close,
+    Open,
     /// Fold every block.
     All,
     /// Unfold every block.
@@ -26,6 +29,8 @@ impl FoldAction {
     fn value(self) -> Value {
         let what = match self {
             FoldAction::Toggle => "toggle",
+            FoldAction::Close => "close",
+            FoldAction::Open => "open",
             FoldAction::All => "all",
             FoldAction::None => "none",
         };
@@ -36,6 +41,8 @@ impl FoldAction {
     pub fn parse(v: &Value) -> villa::Result<FoldAction> {
         match v["fold"].as_str() {
             Some("toggle") => Ok(FoldAction::Toggle),
+            Some("close") => Ok(FoldAction::Close),
+            Some("open") => Ok(FoldAction::Open),
             Some("all") => Ok(FoldAction::All),
             Some("none") => Ok(FoldAction::None),
             _ => Err(villa::Error::invalid("A fold action names no fold.")),
@@ -75,14 +82,14 @@ pub fn apply(
                 fold_block(buf, view, &f);
             }
         }
-        FoldAction::Toggle => {
+        FoldAction::Toggle | FoldAction::Close | FoldAction::Open => {
             if let Some(f) = model.fold_at(b, at as u64) {
                 let head = head_end(buf, &f);
                 let folded = view.folds.ranges(buf)?.contains(&(head, f.end as usize));
-                if folded {
+                if folded && act != FoldAction::Close {
                     // the block and every block inside it
                     view.folds.remove_within(buf, head, f.end as usize)?;
-                } else {
+                } else if !folded && act != FoldAction::Open {
                     let mut inside: Vec<Fold> = model
                         .folds(b, f.beg, f.end)
                         .filter(|g| g.beg >= f.beg && g.end <= f.end)
@@ -144,6 +151,24 @@ bod::command! {
     args: bod::ArgSpec::NONE,
     exposure: bod::Exposure::KeyOnly,
     handler: |_cx, _args| action(FoldAction::Toggle),
+}
+
+bod::command! {
+    id: "fold.close",
+    title: "Fold the block",
+    doc: "Fold the block at the cursor with the blocks inside it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| action(FoldAction::Close),
+}
+
+bod::command! {
+    id: "fold.open",
+    title: "Unfold the block",
+    doc: "Unfold the block at the cursor with the blocks inside it.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| action(FoldAction::Open),
 }
 
 bod::command! {

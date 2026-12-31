@@ -1,0 +1,22 @@
+# The language part of the Git config extension.
+schema = 1
+summary = "Git config support"
+
+[files]
+extensions = ["gitconfig"]
+names = [".gitconfig", ".gitmodules"]
+
+[[grammars]]
+name = "git_config"
+repo = "https://github.com/the-mikedavis/tree-sitter-git-config"
+commit = "3a61756a81a86291a0f48e3eeeaa0692b9981aa9"
+tree_sha256 = "63146bfed8f023931cdc0e3ad59af6a88915c3d694a5b1a367c01f37c6a44d22"
+src = "src"
+required = true
+
+[mode]
+generic = true
+
+# the signs of a comment (the command that comments lines)
+[comments]
+line = "#"
