@@ -1085,6 +1085,10 @@ pub fn format_net(v: &Value) -> String {
 /// What stands in place of a size that the runner did not read yet.
 const MEASURED: &str = "is measured";
 
+/// What `runner disk` says of a runner that has less free than its `F_low` (docs/develop/sleipnir.md, "The disk guard").
+const BELOW_F_LOW: &str =
+    "under F_low: the cleaning goes before new jobs, and a job waits while drgnx frees space";
+
 /// `runner disk` as text of at most [`WIDTH`] columns: per runner its free space, what drgnx keeps, why a build there may start
 /// from an older result, the owner's quota and btrfs's unallocated space when there are any, the use per kind with what may go
 /// now, and every item with its size and state (`active`, `idle`, `evictable`, `pinned`).
@@ -1145,6 +1149,11 @@ pub fn format_disk(v: &Value) -> String {
                 gb(low),
                 gb(high)
             ));
+            if n("free") < low {
+                for l in wrap(BELOW_F_LOW, 2) {
+                    line(l);
+                }
+            }
         }
         if let Some(t) = m["budget"].as_u64() {
             line(format!("  keeps at most {}", gb(t)));

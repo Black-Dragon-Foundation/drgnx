@@ -2086,6 +2086,7 @@ no series, and a `telemetry-range` is answered with nothing, never an error).
   runs.
 - **The cleaning goes before new jobs.** A pass for the free space (`fpass::Why::cleans`: `Floor`, `Clean`) sets
   `DiskState::cleaning`. While it is set, `offers_go` answers no offer and pulls no job: the offers wait in the runner.
+  `runner disk` says so for a runner with less free than its `F_low` (`runner_cli.rs`, `BELOW_F_LOW`).
   It ends with the pass when no other pass or read is owed, and when an event's read gives no free-space reason. A pass
   for a budget holds nothing. An offer refused for disk
   starts the pass event and leaves its need in `Link::disk_waits`: the hub offers the job again only on a newer `state`
