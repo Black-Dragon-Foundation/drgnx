@@ -55,7 +55,8 @@ fn every_method_the_front_hands_on_has_an_arm_where_it_goes() {
             include_str!("../agent_core.rs"),
         ),
         (
-            "crate::graph::serve(",
+            // the graph store's call is in `front/graph_call.rs`
+            "self.graph_call(",
             include_str!("../../../stjorn/src/graph.rs"),
         ),
         ("coord::serve(&self.writer", include_str!("../coord.rs")),

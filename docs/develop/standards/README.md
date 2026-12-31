@@ -61,6 +61,10 @@ crate's own dev-dependencies (a test back-edge); the dev-dependencies of its dep
   `.elc` is refused wherever it is (`target`, `node_modules` and dot folders are skipped). Every data file is TOML with
   a `schema` number and one typed reader in its owner crate ([settings.md](../settings.md#data-files)). A name that
   only holds `.eld` (`corpus.eld.gz`) passes, and so does an eval corpus row (`.jsonl`) that names an old `.eld` path.
+- The shipped settings load (`[standards/setting-facts]`, a full run, and a `--changed` run with
+  `settings/defaults.toml` or `crates/hub/hattr/src/facts.rs`): every `[[setting]]` table has a title, a group, a reach, a
+  text and a default that fits; the rule reads the file with the product's own reader (`skipan::define_shipped`). And
+  each row of the hub's facts has a value in the file, unless the key is in the `UNSET` list of the facts.
 - Every page of `docs/` has an entry in the book's table of contents, `docs/SUMMARY.md` (`[standards/page-in-summary]`):
   a full run, and a `--changed` run with a file under `docs/`. `cargo xtask doc-summary` asks this rule alone, for the
   documentation book's workflow.
