@@ -71,7 +71,7 @@ fn show_again(b: &saman::Blocking, app: &mut App, theme: &mot::Theme, scene: &st
     let view = match scene.split('-').next() {
         Some("scm") => Some(crate::scm::DOC),
         Some("rundebug") => Some(crate::debug::DOC),
-        Some("explorer") => Some("explorer"),
+        Some("explorer") => Some(crate::workbench::FILES),
         _ => None,
     };
     if let Some(view) = view {
