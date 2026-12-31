@@ -477,6 +477,7 @@ pub fn render_words(
         for line in left_out_lines(&a.left_out).split_inclusive('\n') {
             add_once(&mut footers, line);
         }
+        add_once(&mut footers, &unmatched_line(&a.unmatched));
         let view = view_footer(&a.view);
         if !view.is_empty() {
             add_once(&mut footers, &format!("{view}\n"));
@@ -513,6 +514,18 @@ pub(super) fn left_out_lines(left_out: &[w::LeftOut]) -> String {
             }
         })
         .collect()
+}
+
+/// The line that names the alternatives of a path with no file, none when each has one: what was found is of the others.
+pub(super) fn unmatched_line(names: &[String]) -> String {
+    if names.is_empty() {
+        return String::new();
+    }
+    let names: Vec<String> = names.iter().map(|n| format!("`{n}`")).collect();
+    format!(
+        "no file of the index matches {}: not searched\n",
+        names.join(", ")
+    )
 }
 
 /// Adds LINE to OUT when OUT does not hold it.

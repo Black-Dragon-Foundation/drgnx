@@ -58,35 +58,78 @@ fn named_without_a_hit(q: &w::QueryParams, out: &w::QueryAnswer) -> Vec<String> 
         .collect()
 }
 
-/// Whether INCLUDE names files and no file of OF's view of P matches it, nor one of MORE (the paths of texts that are
-/// not on disk). An answer with nothing in it then says so: the text was not looked for.
-pub(super) async fn matches_no_file<'a>(
+/// The alternatives of INCLUDE that match no file of OF's view of P, nor one of MORE (the paths of texts that are not on
+/// disk), and whether those are all of them. A name and the folder of that name are one alternative. With FOUND (the
+/// answer has something) and one alternative nothing is read: what was found is of it.
+pub(super) async fn unmatched<'a>(
     p: &Project,
     of: &ViewOf,
     include: Option<&[String]>,
-    mut more: impl Iterator<Item = &'a str>,
-) -> Result<bool, hrafn::StoreError> {
-    let Some(include) = include.filter(|i| !i.is_empty()) else {
-        return Ok(false);
-    };
-    let paths = PathGlobs::new(include, &[]);
-    if more.any(|path| paths.allows(path)) {
-        return Ok(false);
+    more: impl Iterator<Item = &'a str>,
+    found: bool,
+) -> Result<(Vec<String>, bool), hrafn::StoreError> {
+    let mut all: Vec<(String, Vec<String>)> = Vec::new();
+    for glob in include
+        .into_iter()
+        .flatten()
+        .flat_map(|s| hrafn::files::globs_of(s))
+    {
+        let name = glob.trim_end_matches('/').to_owned();
+        match all.iter_mut().find(|(n, _)| *n == name) {
+            Some((_, forms)) => forms.push(glob),
+            None => all.push((name, vec![glob])),
+        }
     }
-    Ok(!hrafn::held::any_kept(p.store(), of.view, paths).await?)
+    if all.is_empty() || (found && all.len() == 1) {
+        return Ok((Vec::new(), false));
+    }
+    let each: Vec<PathGlobs> = all
+        .iter()
+        .map(|(_, forms)| PathGlobs::new(forms, &[]))
+        .collect();
+    let mut kept = hrafn::held::kept(p.store(), of.view, each.clone()).await?;
+    for path in more {
+        for (kept, globs) in kept.iter_mut().zip(&each) {
+            *kept = *kept || globs.allows(path);
+        }
+    }
+    let asked = all.len();
+    let missing: Vec<String> = all
+        .into_iter()
+        .zip(kept)
+        .filter(|(_, kept)| !kept)
+        .map(|((name, _), _)| name)
+        .collect();
+    let none = missing.len() == asked;
+    Ok((missing, none))
 }
 
-/// The error of a question about names whose globs match no file: an empty list would read as "not used, not defined".
-pub(super) fn no_file(include: &[String], key: &str) -> Error {
-    super::error(
-        ErrorCode::InvalidParams,
-        format!(
-            "no file of the index matches `{}`: nothing was searched (`why` on a path names the rule that leaves a \
-             file out)",
-            include.join(", ")
-        ),
-        Some(key),
-    )
+/// What a question about names says of its path (INCLUDE, the argument KEY): the alternatives that match no file, or an
+/// error when none matches and nothing was FOUND, for an empty list would read as "not used, not defined".
+pub(super) async fn of_names(
+    p: &Project,
+    of: &ViewOf,
+    (include, key): (&[String], &str),
+    live: &hrafn::live::Live,
+    found: bool,
+) -> Result<Vec<String>, Error> {
+    let held = live.files.iter().map(|f| f.path.as_str());
+    let (missing, none) = unmatched(p, of, Some(include), held, found)
+        .await
+        .map_err(super::internal)?;
+    match none {
+        true if !found => Err(super::error(
+            ErrorCode::InvalidParams,
+            format!(
+                "no file of the index matches `{}`: nothing was searched (`why` on a path names the rule that leaves \
+                 a file out)",
+                include.join(", ")
+            ),
+            Some(key),
+        )),
+        true => Ok(Vec::new()),
+        false => Ok(missing),
+    }
 }
 
 impl Hub {
@@ -102,21 +145,16 @@ impl Hub {
     ) {
         let nothing = out.hits.is_empty() && out.exact.is_empty();
         // with `include_ignored` files outside the index are searched too: nothing is claimed of them
-        let no_file = nothing
-            && q.include_ignored != Some(true)
-            && matches_no_file(
-                p,
-                of,
-                q.include.as_deref(),
-                asides.iter().map(|a| a.path.as_str()),
-            )
-            .await
-            .unwrap_or_else(|e| {
-                tracing::warn!("search: whether a file matches the path is not known: {e}");
-                false
-            });
-        if no_file {
-            out.left_out = vec![w::LeftOut::NoFile];
+        if q.include_ignored != Some(true) {
+            let texts = asides.iter().map(|a| a.path.as_str());
+            match unmatched(p, of, q.include.as_deref(), texts, !nothing).await {
+                Ok((_, true)) if nothing => out.left_out = vec![w::LeftOut::NoFile],
+                Ok((missing, false)) => out.unmatched = missing,
+                Ok(_) => {}
+                Err(e) => {
+                    tracing::warn!("search: whether a file matches the path is not known: {e}")
+                }
+            }
         }
         let named = named_without_a_hit(q, out);
         if !nothing && named.is_empty() {

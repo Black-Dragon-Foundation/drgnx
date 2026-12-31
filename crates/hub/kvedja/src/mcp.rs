@@ -543,6 +543,7 @@ fn render_marked(
         ));
     }
     out.push_str(&short::left_out_lines(&a.left_out));
+    out.push_str(&short::unmatched_line(&a.unmatched));
     if !a.exact.is_empty() && !a.hits.is_empty() {
         out.push('\n');
     }
@@ -883,6 +884,7 @@ fn symbols_text(a: &w::SymbolsAnswer, marks: Marks<'_>, full: bool) -> String {
             symbol_lines(&mut out, &a.symbols, marks, full);
         }
     }
+    out.push_str(&short::unmatched_line(&a.unmatched));
     short::end_structural(&mut out, &a.fresh, a.notice.as_deref(), full);
     out
 }
@@ -1283,6 +1285,7 @@ fn usages_text(name: &str, a: &w::UsagesAnswer, marks: Marks<'_>, full: bool) ->
     if let Some(next) = &a.next {
         out.push_str(&format!("more: cursor {}\n", next.as_str()));
     }
+    out.push_str(&short::unmatched_line(&a.unmatched));
     short::end_structural(&mut out, &a.fresh, a.notice.as_deref(), full);
     out
 }

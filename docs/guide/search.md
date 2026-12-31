@@ -87,7 +87,8 @@ folder name means the folder, not only a file of that name. `path` and `include`
 
 An answer never reads as "the text is not there" when `path` or `include` matches no file of the index: `search` says
 `no file of the index matches the path: nothing was searched`, and `symbols` and `usages` refuse the call with the same
-reason. For `commits`, `path` is one file: a path that no commit touched is refused.
+reason. For `commits`, `path` is one file: a path that no commit touched is refused. When some alternatives of a path
+match files and others match none, the answer ends with a line that names those: nothing was searched for them.
 
 `code op=status` and `code op=why` take `worktree` like the other ops: the answer is for that worktree's project, and
 `why` reads the file as that worktree has it.

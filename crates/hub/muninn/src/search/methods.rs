@@ -351,6 +351,7 @@ pub fn wire_answer(a: &hrafn::Answer, view: w::QueryView) -> w::QueryAnswer {
         exact: Vec::new(),
         moved: Vec::new(),
         left_out: Vec::new(),
+        unmatched: Vec::new(),
     }
 }
 
@@ -1898,19 +1899,11 @@ impl Hub {
             });
         }
         let fresh = self.fresh(&p, &of, &live, None).await?;
-        let include = a.path.as_slice();
-        if groups.iter().all(|g| g.symbols.is_empty())
-            && left_out::matches_no_file(
-                &p,
-                &of,
-                Some(include),
-                live.files.iter().map(|f| f.path.as_str()),
-            )
-            .await
-            .map_err(internal)?
-        {
-            return Err(left_out::no_file(include, "path"));
-        }
+        let (asked_path, found) = (
+            a.path.as_slice(),
+            groups.iter().any(|g| !g.symbols.is_empty()),
+        );
+        let unmatched = left_out::of_names(&p, &of, (asked_path, "path"), &live, found).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::SymbolsAnswer {
@@ -1919,6 +1912,7 @@ impl Hub {
                 by_name: None,
                 fresh,
                 notice: None,
+                unmatched,
             });
         }
         Ok(w::SymbolsAnswer {
@@ -1927,6 +1921,7 @@ impl Hub {
             by_name: Some(groups),
             fresh,
             notice: None,
+            unmatched,
         })
     }
 
@@ -2181,20 +2176,10 @@ impl Hub {
         overlay::line_texts(&p, &of, asides, &mut all).await?;
         let fresh = self.fresh(&p, &of, &live, None).await?;
         let include = a.include.as_deref().unwrap_or_default();
-        if groups
+        let found = groups
             .iter()
-            .all(|g| g.defined.is_empty() && g.usages.is_empty())
-            && left_out::matches_no_file(
-                &p,
-                &of,
-                Some(include),
-                live.files.iter().map(|f| f.path.as_str()),
-            )
-            .await
-            .map_err(internal)?
-        {
-            return Err(left_out::no_file(include, "include"));
-        }
+            .any(|g| !(g.defined.is_empty() && g.usages.is_empty()));
+        let unmatched = left_out::of_names(&p, &of, (include, "include"), &live, found).await?;
         if one {
             let g = groups.pop().expect("one name");
             return Ok(w::UsagesAnswer {
@@ -2204,6 +2189,7 @@ impl Hub {
                 fresh,
                 next,
                 notice: None,
+                unmatched,
             });
         }
         // each group holds its own `defined` and `usages`: a flat copy of them all would be a list with no page
@@ -2214,6 +2200,7 @@ impl Hub {
             fresh,
             next: None,
             notice: None,
+            unmatched,
         })
     }
 

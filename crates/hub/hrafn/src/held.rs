@@ -51,9 +51,13 @@ pub async fn held(store: &CodeStore, view: View, paths: Vec<String>) -> Result<H
         .await?)
 }
 
-/// Whether PATHS keep a file of VIEW, or one that waits for a pass. Also true for a view that has no file yet: of an
-/// index that is being built nothing is known. It reads the file rows until the first one that stays.
-pub async fn any_kept(store: &CodeStore, view: View, paths: PathGlobs) -> Result<bool, StoreError> {
+/// For each of EACH, whether it keeps a file of VIEW or one that waits for a pass. All true for a view that has no file
+/// yet: of an index that is being built nothing is known. It reads the file rows until each one has a file.
+pub async fn kept(
+    store: &CodeStore,
+    view: View,
+    each: Vec<PathGlobs>,
+) -> Result<Vec<bool>, StoreError> {
     Ok(store
         .handle()
         .read(move |c| {
@@ -62,23 +66,35 @@ pub async fn any_kept(store: &CodeStore, view: View, paths: PathGlobs) -> Result
                    and f.tree = (select max(o.tree) from file o where o.tree in (0, ?1) and o.path = f.path)",
             )?;
             let mut rows = st.query(params![view.tree()])?;
-            let mut any = false;
+            let (mut any, mut found) = (false, vec![false; each.len()]);
             while let Some(r) = rows.next()? {
                 any = true;
-                if paths.allows(&r.get::<_, String>(0)?) {
-                    return Ok(true);
+                if mark(&mut found, &each, &r.get::<_, String>(0)?) {
+                    return Ok(found);
                 }
             }
             let mut st = c.prepare("select path from dirty")?;
             let waiting = st.query_map([], |r| r.get::<_, String>(0))?;
             for path in waiting {
-                if paths.allows(&path?) {
-                    return Ok(true);
+                any = true;
+                if mark(&mut found, &each, &path?) {
+                    return Ok(found);
                 }
             }
-            Ok(!any)
+            if !any {
+                found.fill(true);
+            }
+            Ok(found)
         })
         .await?)
+}
+
+/// Marks in FOUND each of EACH that keeps PATH. Whether all are marked.
+fn mark(found: &mut [bool], each: &[PathGlobs], path: &str) -> bool {
+    for (found, globs) in found.iter_mut().zip(each) {
+        *found = *found || globs.allows(path);
+    }
+    found.iter().all(|f| *f)
 }
 
 /// Adds to OUT what VIEW holds of the paths FROM to TO, a range of the tables' keys: a question about one file reads one

@@ -384,6 +384,9 @@ pub struct QueryAnswer {
     /// file is named or counted, and a file on the deny list or with a secret-looking name is never one of them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub left_out: Vec<LeftOut>,
+    /// The alternatives of `include` that match no file of the index while others do: what was found is of the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched: Vec<String>,
 }
 
 /// A kind of files that a search did not read.
@@ -1873,6 +1876,9 @@ pub struct SymbolsAnswer {
     /// As [`SymbolAt::notice`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// The alternatives of `path` that match no file of the index while others do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unmatched: Vec<String>,
 }
 
 /// The definitions of one of `search/symbols`' NAMES.
@@ -2136,6 +2142,10 @@ pub struct UsagesAnswer {
     /// As [`SymbolAt::notice`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+    /// The alternatives of `include` that match no file of the index while others do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 256))]
+    pub unmatched: Vec<String>,
 }
 
 /// How many usages `search/usages` answers in a page when `limit` is not given.

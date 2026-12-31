@@ -1503,7 +1503,29 @@ fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
                 let (failed, got) = tool!(client, "search", at("hold-wait", path));
                 assert!(!failed, "{got}");
                 assert!(got.contains("(defun hold-wait"), "{path}: {got}");
+                // the one that matches no file is named, under what the others answered
+                let named = got.contains("no file of the index matches `nothing");
+                assert_eq!(named, path.contains("nothing"), "{path}: {got}");
             }
+            for tool in ["symbols", "find_usages"] {
+                let ask = json!({"name": "hold-wait", "path": "{core,nothing}/**"});
+                let (failed, got) = tool!(client, tool, ask);
+                assert!(!failed, "{tool}: {got}");
+                let line = "no file of the index matches `nothing/**`: not searched";
+                assert!(got.contains(line), "{tool}: {got}");
+            }
+            // `commits` takes one file: a path that no commit touched is refused, never "no commits"
+            let mut id = 900;
+            skuld::wait_until("the history is read", FAILED_AFTER.as_secs(), || {
+                id += 1;
+                let ask = json!({"root": dir, "path": "core/engine_hold.el"});
+                let a = call(&mut c, id, "search/commits", ask);
+                let commits = a["result"]["commits"].as_array();
+                commits.is_some_and(|c| !c.is_empty()).then_some(())
+            });
+            let (failed, got) = tool!(client, "commits", json!({"path": "{core,noise}"}));
+            assert!(failed, "{got}");
+            assert!(got.contains("no commit of the history touched"), "{got}");
             // a path that matches no file is said, never "no results"
             let (failed, got) = tool!(client, "search", at("hold-wait", "{nothing,other}/**"));
             assert!(!failed, "{got}");

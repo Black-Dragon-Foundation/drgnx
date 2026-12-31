@@ -140,6 +140,29 @@ fn pairs(v: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What is claimed of a path: a view with files says which globs keep none of them, a view with no file claims nothing.
+#[test]
+fn a_view_with_no_file_yet_claims_nothing_of_a_path() {
+    saman::block_on_current(async {
+        let globs = || {
+            ["src/", "nothing/"]
+                .map(|g| hrafn::files::PathGlobs::new(&[g.to_owned()], &[]))
+                .to_vec()
+        };
+        let (_d, s, _t) = store().await;
+        let kept = hrafn::held::kept(&s, View::Base, globs()).await.unwrap();
+        assert_eq!(kept, [true, false]);
+        let dir = tempfile::tempdir().unwrap();
+        let empty = crate::open_store_on(dir.path().join("code.db"))
+            .await
+            .unwrap();
+        let kept = hrafn::held::kept(&empty, View::Base, globs())
+            .await
+            .unwrap();
+        assert_eq!(kept, [true, true]);
+    })
+}
+
 #[test]
 fn exact_name_gives_lines_signature_and_doc() {
     saman::block_on_current(async {
