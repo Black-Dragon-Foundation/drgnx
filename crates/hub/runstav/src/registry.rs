@@ -316,7 +316,7 @@ fn sorted(v: Value) -> Value {
     }
 }
 
-/// The Markdown table of the registry, as `ratatoskr methods --markdown` prints it (the docs point to the command and
+/// The Markdown table of the registry, as `drgnx methods --markdown` prints it (the docs point to the command and
 /// keep no copy).  The schemas' keys are sorted first (as the JSON's are): a build where serde_json
 /// keeps insertion order (the ACP schema crate turns its `preserve_order` on in the hub's build) prints the same table.
 pub fn markdown_table() -> String {
@@ -864,15 +864,19 @@ mod tests {
     fn the_docs_table_has_no_home_column() {
         let t = markdown_table();
         assert!(
-            t.starts_with("| Method | Class | Params | Result | Writes |\n"),
+            t.starts_with(
+                "| Method | Class | From a program of an agent | Params | Result | Writes |\n"
+            ),
             "{t}"
         );
         assert!(
-            t.contains("| `cards/settle` | user | `{card: natnum, choice: Text}` | `{settled: boolean}` | yes |\n"),
+            t.contains("| `cards/settle` | user | answer | `{card: natnum, choice: Text}` | `{settled: boolean}` | yes |\n"),
             "{t}"
         );
         assert!(
-            t.contains("| `coord/notify` | user, agent, service | `{}` | `boolean` | no |\n"),
+            t.contains(
+                "| `coord/notify` | user, agent, service | free | `{}` | `boolean` | no |\n"
+            ),
             "{t}"
         );
     }
@@ -1263,11 +1267,11 @@ mod tests {
     fn the_table_spells_out_params() {
         let t = markdown_table();
         assert!(
-            t.contains("| `ping` | user, agent, service | `{}` | `{pid: natnum}` | no |\n"),
+            t.contains("| `ping` | user, agent, service | free | `{}` | `{pid: natnum}` | no |\n"),
             "{t}"
         );
         assert!(
-            t.contains("| `job/stop` | user | `{id: Id}` | `JobSummary` | yes |\n"),
+            t.contains("| `job/stop` | user | never | `{id: Id}` | `JobSummary` | yes |\n"),
             "{t}"
         );
         assert!(

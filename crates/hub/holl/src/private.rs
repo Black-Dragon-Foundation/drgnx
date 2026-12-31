@@ -117,12 +117,36 @@ pub(crate) async fn words_below(
 
 /// Whether the folder of PATH is gone: what was in it cannot be judged, so its file is not called normal. A folder below
 /// STANDING, the worktree that the asker works in, is one that is not there yet while STANDING is there: the deny list
-/// and git judge a path there by the folders that are.
+/// and git judge a path there by the folders that are. That is not so when the folder was there and had rules of its own
+/// ([`lost_its_rules`]).
 fn folder_gone(b: &saman::Blocking, path: &Path, standing: Option<&Path>) -> bool {
-    let missing = path
-        .parent()
-        .is_some_and(|dir| !dir.as_os_str().is_empty() && !eitri::fs::present(b, dir));
-    missing && !standing.is_some_and(|root| path.starts_with(root) && eitri::fs::present(b, root))
+    let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) else {
+        return false;
+    };
+    if eitri::fs::present(b, dir) {
+        return false;
+    }
+    if !standing.is_some_and(|root| path.starts_with(root) && eitri::fs::present(b, root)) {
+        return true;
+    }
+    names(b, path).map_or(true, |names| names.iter().any(|n| lost_its_rules(b, n)))
+}
+
+/// Whether PATH, in a folder that is not there, was below a `.gitignore` of its own, as far as the index of the
+/// repository above knows one. Of a submodule git itself gives no answer ([`git_says`]); of another repository in the
+/// folder, and of a `.gitignore` that git does not track, a removed folder leaves no trace.
+fn lost_its_rules(b: &saman::Blocking, path: &Path) -> bool {
+    let missing = path.ancestors().skip(1);
+    let Some(first) = missing.take_while(|d| !eitri::fs::present(b, d)).last() else {
+        return false;
+    };
+    let Some(top) = top_of(b, first) else {
+        return false;
+    };
+    let Ok(rel) = first.strip_prefix(top) else {
+        return false;
+    };
+    stofn::git::gitignore_below(b, top, rel).unwrap_or(true)
 }
 
 /// What git says of each of PATHS, one question for each repository: the one of the nearest folder above the file that

@@ -267,8 +267,9 @@ enum Field {
 }
 
 /// The agent file TEXT with only [`AGENT_FIELDS`] in its front matter, written new from what was read, its body
-/// unchanged; and the names of the fields left out.  `None`: the front matter holds more than plain `key: value`
-/// lines and simple lists (or there is none), so drgnx cannot know what Claude Code would read there.
+/// unchanged; and the names of the fields left out.  `None`: the front matter holds more than `key: value` lines,
+/// simple lists, block text ([`block_text`]) and comment lines (or there is none), so drgnx cannot know what Claude
+/// Code would read there.
 fn agent_file(text: &str) -> Option<(String, Vec<String>)> {
     let rest = text
         .strip_prefix("---\n")
@@ -276,20 +277,28 @@ fn agent_file(text: &str) -> Option<(String, Vec<String>)> {
     let mut fields: Vec<(&str, Field)> = Vec::new();
     let mut at = 0;
     let mut lines = rest.split_inclusive('\n');
+    // the block text of the last key, while its lines go on: whether it is folded, whether its end is cut, the lines
+    let mut block: Option<(bool, bool, Vec<&str>)> = None;
     let body = loop {
         let raw = lines.next()?;
         at += raw.len();
         let line = raw.strip_suffix('\n').unwrap_or(raw);
         let line = line.strip_suffix('\r').unwrap_or(line);
+        let goes_on = line.starts_with(' ') || line.is_empty();
+        if !goes_on && let Some((folded, cut, lines)) = block.take() {
+            fields.last_mut()?.1 = Field::One(block_text(folded, cut, &lines)?);
+        }
         if line == "---" {
             break &rest[at..];
         }
-        // a tab, another kind of line break, or a mark that ends a document for a looser reader
-        let odd = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}');
         if line.chars().any(odd) || line.contains("---") {
             return None;
         }
-        if line.trim().is_empty() {
+        if let Some((_, _, lines)) = &mut block {
+            lines.push(line);
+            continue;
+        }
+        if line.trim().is_empty() || line.trim_start_matches(' ').starts_with('#') {
             continue;
         }
         if let Some(item) = line.trim_start_matches(' ').strip_prefix("- ") {
@@ -309,7 +318,18 @@ fn agent_file(text: &str) -> Option<(String, Vec<String>)> {
         if !is_key || fields.iter().any(|(k, _)| *k == key) {
             return None;
         }
-        let field = if value.trim_matches(' ').is_empty() {
+        let indicator = match value.trim_matches(' ') {
+            "|" => Some((false, false)),
+            "|-" => Some((false, true)),
+            ">" => Some((true, false)),
+            ">-" => Some((true, true)),
+            _ => None,
+        };
+        let field = if let Some((folded, cut)) = indicator {
+            value.strip_prefix(' ')?;
+            block = Some((folded, cut, Vec::new()));
+            Field::Nothing
+        } else if value.trim_matches(' ').is_empty() {
             Field::Nothing
         } else {
             let value = value.strip_prefix(' ')?.trim_matches(' ');
@@ -350,15 +370,66 @@ fn agent_file(text: &str) -> Option<(String, Vec<String>)> {
     Some((out, dropped))
 }
 
-/// The one-line string VALUE stands for: quoted with nothing to unquote inside, or plain text that starts no other
-/// kind of YAML.
-fn plain(value: &str) -> Option<String> {
-    for quote in ['"', '\''] {
-        if let Some(v) = value.strip_prefix(quote) {
-            let v = v.strip_suffix(quote)?;
-            let odd = v.contains(quote) || (quote == '"' && v.contains('\\'));
-            return (!odd).then(|| v.to_string());
+/// A tab, another kind of line break, or a mark that ends a document for a looser reader.
+fn odd(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}' | '\u{feff}')
+}
+
+/// VALUE as it was decoded, when nothing in it could end the front matter for another reader. A line break is good,
+/// because the value is written again as a JSON string.
+fn decoded(value: String) -> Option<String> {
+    let bad = value.contains("---") || value.chars().any(|c| c != '\n' && odd(c));
+    (!bad).then_some(value)
+}
+
+/// The text of a block (`|`, or `>` when FOLDED; CUT: with no line break at its end) from its LINES, each with an
+/// indent of two spaces. `None` for another indent: YAML would read it another way.
+fn block_text(folded: bool, cut: bool, lines: &[&str]) -> Option<String> {
+    let full = lines.iter().rposition(|l| !l.trim().is_empty());
+    let lines = &lines[..full.map_or(0, |at| at + 1)];
+    let mut text = String::new();
+    let (mut first, mut after_words) = (true, false);
+    for line in lines {
+        if line.trim().is_empty() {
+            if line.len() > 2 {
+                return None;
+            }
+            text.push('\n');
+            after_words = false;
+            continue;
         }
+        let words = line.strip_prefix("  ")?;
+        // the first line sets the indent; in folded text a deeper line folds in another way
+        if (first || folded) && words.starts_with(' ') {
+            return None;
+        }
+        if folded && after_words {
+            text.push(' ');
+        }
+        text.push_str(words);
+        if !folded {
+            text.push('\n');
+        }
+        (first, after_words) = (false, true);
+    }
+    if !folded {
+        text.pop();
+    }
+    if !cut && !text.is_empty() {
+        text.push('\n');
+    }
+    decoded(text)
+}
+
+/// The string that VALUE, one line, stands for: in double quotes with the escapes of JSON, in single quotes with
+/// nothing to unquote inside, or plain text that starts no other kind of YAML.
+fn plain(value: &str) -> Option<String> {
+    if value.starts_with('"') {
+        return decoded(serde_json::from_str::<String>(value).ok()?);
+    }
+    if let Some(v) = value.strip_prefix('\'') {
+        let v = v.strip_suffix('\'')?;
+        return (!v.contains('\'')).then(|| v.to_string());
     }
     let starts_other = value.starts_with([
         '[', ']', '{', '}', '&', '*', '!', '|', '>', '%', '@', '`', '#', '?', ',', ':',

@@ -71,7 +71,7 @@ fn a_program_of_an_agent_approves_no_task() {
         assert!(
             a["error"]["message"]
                 .as_str()
-                .is_some_and(|m| m.contains("only the user approves")),
+                .is_some_and(|m| m.contains("Only you can approve a task")),
             "{a}"
         );
         hub.end(b);
@@ -108,7 +108,7 @@ fn a_program_of_an_agent_makes_no_rule() {
             assert!(
                 a["error"]["message"]
                     .as_str()
-                    .is_some_and(|m| m.contains("only the user")),
+                    .is_some_and(|m| m.contains("Only you can")),
                 "{method}: {a}"
             );
         }
