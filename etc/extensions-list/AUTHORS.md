@@ -15,6 +15,7 @@ java-properties/
   extension.toml
   pack.toml
   queries/highlights.scm
+  queries/LICENSE-queries
   README.md
   LICENSE
 ```
@@ -27,7 +28,7 @@ schema = 1
 id = "java-properties"
 name = "Java properties"
 version = "1"
-license = "MIT"
+license = "Apache-2.0"
 maintainers = ["Your name"]
 
 [parts]
@@ -63,6 +64,9 @@ line = "#"
 `queries/highlights.scm` says which text gets which colour:
 
 ```scheme
+; Adapted from queries/highlights.scm of tree-sitter-grammars/tree-sitter-properties.
+; Copyright (c) 2023 ObserverOfTime. MIT: see LICENSE-queries.
+
 ; In ( ) stands a node of the parser. After @ stands the kind of text that it is.
 (comment) @comment
 (key) @type
@@ -71,8 +75,10 @@ line = "#"
 ["=" ":"] @operator
 ```
 
-Those are the three files that drgnx needs. Write the README for people: what the extension gives, and from where the
-parser and the query come.
+Those are the three files that drgnx needs. This query is adapted from the one of the parser, so `queries/LICENSE-queries`
+has the licence of that one: its text is [at the end of this page](#the-licence-of-the-query).
+
+Write the README for people: what the extension gives, and from where the parser and the query come.
 
 ## 2. Put your language in
 
@@ -93,8 +99,9 @@ The last line that it prints is the version of the parser's interface (ABI). drg
 
 **The colours.** These kinds have a colour in the themes: `keyword`, `function`, `string`, `type`, `constant`, `number`,
 `boolean`, `comment`, `punctuation` and `operator`. A longer name gets the colour of its start, so `string.escape` is a
-`string`. Text of any other kind stays plain. Most parsers bring a `queries/highlights.scm` that you can start from. Keep
-its licence with it.
+`string`. Text of any other kind stays plain. Most parsers bring a `queries/highlights.scm` that you can start from.
+When you adapt one, do as the example does: name its source and its copyright at the top of your file, and put its
+licence beside it as `queries/LICENSE-queries`.
 
 In a query you can use the predicates `#eq?`, `#not-eq?`, `#any-of?`, `#match?` and `#not-match?`, and no others. A
 pattern of `#match?` is made of letters, `.`, classes such as `[A-Z0-9_]`, `^ $ * + ? |` and groups. `\d`, `{2,4}` and
@@ -225,3 +232,31 @@ another extension: they remove the old one first. So keep the old repository, wi
 **Take it back.** Open a pull request that removes the row. The next list does not have it. What people installed stays
 on their computers until they press **Remove**. If a version of yours harms people, tell them where they read you, and
 [report it](README.md#report-a-harmful-extension) too.
+
+## The licence of the query
+
+The query in step 1, `queries/highlights.scm`, is adapted from `queries/highlights.scm` of
+[tree-sitter-grammars/tree-sitter-properties](https://github.com/tree-sitter-grammars/tree-sitter-properties). It is under
+the MIT licence. When you copy the example, put this text into `queries/LICENSE-queries`:
+
+```
+Copyright (c) 2023 ObserverOfTime
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```

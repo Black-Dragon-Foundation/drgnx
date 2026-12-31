@@ -15,7 +15,13 @@ fn the_example_of_the_guide_is_an_extension_that_is_taken() {
         assert!(said.is_empty(), "{said:?}");
         skald::card::shown(&report.manifest.expect("a manifest")).unwrap();
         let guide = eitri::fs::read_to_string(b, list.join("AUTHORS.md")).unwrap();
-        for file in ["extension.toml", "pack.toml", "queries/highlights.scm"] {
+        // the three files of step 1, and the notice of the adapted query
+        for file in [
+            "extension.toml",
+            "pack.toml",
+            "queries/highlights.scm",
+            "queries/LICENSE-queries",
+        ] {
             let text = eitri::fs::read_to_string(b, example.join(file)).unwrap();
             assert!(
                 guide.contains(&format!("\n{}\n```", text.trim_end())),

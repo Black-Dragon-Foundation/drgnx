@@ -24,7 +24,6 @@ model {
   drgnx = system 'drgnx' {
     description 'An editor, and a hub that agents and people share.'
     editor = container 'Editor' {
-      #dev
       technology 'native Rust program'
       description 'The window: text, panels and views. It draws everything itself.'
       c_app = crate 'app' { description 'the editor program' }
@@ -150,7 +149,6 @@ model {
           c_saga = crate 'saga' { description 'The org folder’s record formats' }
         }
         history = component 'Edit history' {
-          #dev
           description 'Each edit as an event, undo for each writer, and git.'
           c_spor = crate 'spor' { description 'The trail: the hub’s streams of events' }
           c_bru = crate 'bru' { description 'The bridge: a stream out as git commits and the stream/<task> mirror' }
