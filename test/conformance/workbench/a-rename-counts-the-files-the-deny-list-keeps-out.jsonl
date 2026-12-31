@@ -6,7 +6,7 @@
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:1-kept", "def": "src/a.rs:1", "to": "assist"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["renamed `helper` to `assist`: 3 changes in 2 files", "keeps them out (deny list): 1 Rust file(s)"]}}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["renamed `helper` to `assist`: 3 changes in 2 files", "Not looked at, because they are private (the deny list, or a secret file's name): 1 Rust file(s). They can hold uses that are not changed."]}}}, "within_ms": 30000}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "printf '{' > $CONFIG/personal-notes-deny.json"], "expect_code": 0}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "change/rename", "params": {"root": "$ROOT/p", "session": "ext:test:2-kept", "def": "src/a.rs:1", "to": "assist"}}}
 {"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": true, "text": {"$text": ["personal-notes-deny.json", "no file is shown"]}}}, "within_ms": 30000}

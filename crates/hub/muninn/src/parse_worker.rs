@@ -299,7 +299,8 @@ fn copies_root(env: &runstav::paths::Env) -> PathBuf {
 /// end of the process, however it ends.
 const HELD: &str = "held";
 
-/// Removes the copies that an ended or killed process left in ROOT: a folder `PID-N` ([`Copies::make`]) whose lock can be
+/// Removes the copies that an ended or killed process left in ROOT: a folder `PID-N` ([`Copies::make`]), or `PID-N.new`
+/// while it was made, whose lock can be
 /// taken. A process id does not say who lives: two hubs may have other process numbers and one temporary folder. A folder
 /// with no lock file is of a program that took none: it goes when no process of its id lives. A ROOT or a folder that is
 /// not this user's own, a link, and a name of another form stay.
@@ -315,6 +316,7 @@ fn remove_left_copies(b: &saman::Blocking, root: &Path) {
         let Some((pid, n)) = name.to_str().and_then(|name| name.split_once('-')) else {
             continue;
         };
+        let n = n.strip_suffix(".new").unwrap_or(n);
         let (Ok(pid), Ok(_)) = (pid.parse::<i32>(), n.parse::<u64>()) else {
             continue;
         };
@@ -380,6 +382,12 @@ impl Copies {
                     "the grammar's files were not copied to {}: {e}",
                     copies.dir.display()
                 );
+                // a folder that never got its name: the lock or the rename failed
+                if let Err(e) = eitri::fs::remove_dir_all(b, copies.dir.with_extension("new"))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    tracing::warn!(error = %e, "could not remove the folder that was being made for copies");
+                }
                 copies.end(b);
                 Err(why)
             }
@@ -1478,17 +1486,25 @@ mod tests {
             // no system gives a process this id
             let elsewhere = root.join("2000000001-0");
             let ended = root.join(format!("{}-1", std::process::id()));
-            for d in [&elsewhere, &ended] {
+            // one that was being made when its maker ended, and one that is being made now
+            let half = root.join("2000000001-2.new");
+            let making = root.join("2000000001-3.new");
+            for d in [&elsewhere, &ended, &half, &making] {
                 runstav::paths::private_dir(b, d).unwrap();
             }
             let lock = held(b, &elsewhere).unwrap();
+            let made = held(b, &making).unwrap();
             drop(held(b, &ended).unwrap());
+            drop(held(b, &half).unwrap());
             remove_left_copies(b, &root);
             assert!(eitri::fs::present(b, &elsewhere), "its lock is held");
+            assert!(eitri::fs::present(b, &making), "its lock is held");
             assert!(!eitri::fs::present(b, &ended), "nobody holds its lock");
-            drop(lock);
+            assert!(!eitri::fs::present(b, &half), "nobody holds its lock");
+            drop((lock, made));
             remove_left_copies(b, &root);
             assert!(!eitri::fs::present(b, &elsewhere));
+            assert!(!eitri::fs::present(b, &making));
         })
         .unwrap();
     }
