@@ -48,11 +48,14 @@ use skald::{Claims, Source, check_dir};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum PacksCommand {
-    /// `sync --builtin OUT [PACK…]`: the grammars of the built-in packs (default: those the hub parses with), built
+    /// `sync --builtin OUT [PACK…]`: the grammars of the languages (default: those the hub parses with), built
     /// by the pack job into OUT/grammars with their lock in OUT/drgnx.lock.toml.
     SyncBuiltin {
         out: PathBuf,
         packs: Vec<String>,
+        /// `--packs DIR`: the language folders are read from DIR (a source tree's `packs/`), not from the installed
+        /// ones: a release binary has none before a hub took them.
+        from: Option<PathBuf>,
         /// `--sources DIR`: the grammars' checkouts are read from `DIR/NAME/COMMIT/` instead of fetched (no network).
         sources: Option<PathBuf>,
     },
@@ -112,20 +115,25 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> villa::Result<PacksCom
         Some(Word(v)) if v == "check" => {}
         Some(Word(v)) if v == "sync" => {
             let (mut builtin, mut packs, mut sources) = (None, Vec::new(), None);
+            let mut from = None;
             while let Some(arg) = p.next().map_err(e)? {
                 match arg {
                     Long("builtin") => builtin = Some(PathBuf::from(p.value().map_err(e)?)),
                     Long("sources") => sources = Some(PathBuf::from(p.value().map_err(e)?)),
+                    Long("packs") => from = Some(PathBuf::from(p.value().map_err(e)?)),
                     Word(v) if builtin.is_some() => packs.push(v.to_string_lossy().into_owned()),
                     other => return Err(villa::Error::invalid(other.unexpected().to_string())),
                 }
             }
             let out = builtin.ok_or_else(|| {
-                villa::Error::invalid("usage: packs sync --builtin OUT [--sources DIR] [PACK…]")
+                villa::Error::invalid(
+                    "usage: packs sync --builtin OUT [--packs DIR] [--sources DIR] [PACK…]",
+                )
             })?;
             return Ok(PacksCommand::SyncBuiltin {
                 out,
                 packs,
+                from,
                 sources,
             });
         }
@@ -333,8 +341,9 @@ pub fn run(b: &saman::Blocking, cmd: PacksCommand) -> i32 {
         PacksCommand::SyncBuiltin {
             out,
             packs,
+            from,
             sources,
-        } => return sync_builtin(b, &out, &packs, sources.as_deref()),
+        } => return sync_builtin(b, &out, &packs, from.as_deref(), sources.as_deref()),
         PacksCommand::Install { packs } => {
             let env = runstav::paths::Env::process();
             let hub =
@@ -476,8 +485,11 @@ fn load_check(
 /// The packs whose grammars `packs sync --builtin` builds when none is named: the ones the hub parses with, which the
 /// tests of every crate that parses code run against.
 fn hub_packs() -> impl Iterator<Item = &'static str> {
-    skald::builtin::manifests()
-        .iter()
+    hub_packs_of(skald::builtin::manifests())
+}
+
+fn hub_packs_of(all: &[skald::Manifest]) -> impl Iterator<Item = &str> {
+    all.iter()
         .filter(|m| m.hrafn.as_ref().is_some_and(|h| h.chunks.is_some()))
         .map(|m| m.pack.as_str())
 }
@@ -489,15 +501,33 @@ const USUAL_PACKS: [&str; 5] = ["toml", "yaml", "json", "markdown", "dockerfile"
 /// is named) with the pack job, lays them out as `OUT/grammars/NAME/COMMIT/` and writes `OUT/drgnx.lock.toml`, a lock
 /// whose `[[grammars]]` are what the hub's registry reads (`skald::registry`). The tests of every crate that parses
 /// code run against this; its key is the packs' pins (`test/packs/hub-grammars.sh`).
-fn sync_builtin(b: &saman::Blocking, out: &Path, packs: &[String], sources: Option<&Path>) -> i32 {
+fn sync_builtin(
+    b: &saman::Blocking,
+    out: &Path,
+    packs: &[String],
+    from: Option<&Path>,
+    sources: Option<&Path>,
+) -> i32 {
     let run = || -> villa::Result<()> {
+        let read;
+        let all: &[skald::Manifest] = match from {
+            Some(dir) => {
+                let cwd = std::env::current_dir().map_err(|e| {
+                    villa::Error::io(format!("the folder the command runs in: {e}"))
+                })?;
+                read = skald::builtin::manifests_in(b, &from_cwd(&cwd, dir))?;
+                &read
+            }
+            None => skald::builtin::manifests(),
+        };
         let names: Vec<String> = if packs.is_empty() {
-            hub_packs().map(str::to_owned).collect()
+            hub_packs_of(all).map(str::to_owned).collect()
         } else {
             packs.to_vec()
         };
         let rows = build_builtin(
             b,
+            all,
             &out.join("grammars"),
             &out.join("staging"),
             &names,
@@ -669,7 +699,14 @@ pub fn install_shipped(
             std::process::id(),
             names.join("-")
         ));
-        build_builtin(b, &grammars, &staging, names, None)
+        build_builtin(
+            b,
+            skald::builtin::manifests(),
+            &grammars,
+            &staging,
+            names,
+            None,
+        )
     })
     .map(drop)
 }
@@ -691,6 +728,7 @@ pub fn remove_shipped(b: &saman::Blocking, config: &Path, name: &str) -> villa::
 /// library out as `GRAMMARS/NAME/COMMIT/`. The answer is the lock's grammar rows.
 fn build_builtin(
     b: &saman::Blocking,
+    all: &[skald::Manifest],
     grammars: &Path,
     staging: &Path,
     names: &[String],
@@ -698,8 +736,11 @@ fn build_builtin(
 ) -> villa::Result<Vec<skald::lock::LockGrammar>> {
     let mut units: Vec<skald::builtin::ShippedUnit> = Vec::new();
     for n in names {
-        let pinned = skald::builtin::units(n)
-            .ok_or_else(|| villa::Error::not_found(format!("{n} is not a built-in pack")))?;
+        let pinned = all
+            .iter()
+            .find(|m| m.pack == *n)
+            .map(skald::builtin::units_of)
+            .ok_or_else(|| villa::Error::not_found(format!("{n} is not a language here")))?;
         for u in pinned {
             if units.iter().all(|have| have.unit().name != u.unit().name) {
                 units.push(u);
@@ -766,7 +807,14 @@ fn install(b2: &saman::Blocking, env: &runstav::paths::Env, packs: &[String]) ->
     let config = runstav::paths::config_dir(env);
     let installed = install_into(b2, &config, packs, |names| {
         let staging = grammars.join(format!(".staging-{}", std::process::id()));
-        build_builtin(b2, &grammars, &staging, names, None)
+        build_builtin(
+            b2,
+            skald::builtin::manifests(),
+            &grammars,
+            &staging,
+            names,
+            None,
+        )
     });
     match installed {
         Ok((n, lock)) => {
@@ -927,7 +975,17 @@ mod tests {
             Ok(PacksCommand::SyncBuiltin {
                 out: "/o".into(),
                 packs: vec!["rust".into()],
+                from: None,
                 sources: Some("/s".into())
+            })
+        );
+        assert_eq!(
+            parse(args(&["sync", "--builtin", "/o", "--packs", "/p"])),
+            Ok(PacksCommand::SyncBuiltin {
+                out: "/o".into(),
+                packs: vec![],
+                from: Some("/p".into()),
+                sources: None
             })
         );
         assert_eq!(
@@ -935,6 +993,7 @@ mod tests {
             Ok(PacksCommand::SyncBuiltin {
                 out: "/o".into(),
                 packs: vec![],
+                from: None,
                 sources: None
             })
         );
@@ -1149,7 +1208,8 @@ mod tests {
             let d = std::env::temp_dir().join(format!("packs-staging-{}", std::process::id()));
             let (grammars, none) = (d.join("grammars"), d.join("no-sources"));
             let staging = grammars.join(".staging-1");
-            let e = build_builtin(b, &grammars, &staging, &["rust".into()], Some(&none))
+            let all = skald::builtin::manifests();
+            let e = build_builtin(b, all, &grammars, &staging, &["rust".into()], Some(&none))
                 .expect_err("there are no sources");
             assert!(e.to_string().contains("there is no source"), "{e}");
             assert!(!eitri::fs::present(b, &staging));

@@ -18,7 +18,7 @@ if [ ! -d "$dir/grammars" ] && [ -x "$bin" ]; then
   mkdir -p "$cache"
   tmp="$(mktemp -d "$cache/.build.XXXXXX")"
   trap 'rm -rf -- "$tmp"' EXIT
-  if "$bin" packs sync --builtin "$tmp" python >&2; then
+  if "$bin" packs sync --builtin "$tmp" --packs "$here/packs" python >&2; then
     mv -T "$tmp" "$dir" 2>/dev/null || true     # a run that built the same key at the same time wins; ours is dropped
   fi
 fi
