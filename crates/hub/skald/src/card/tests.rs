@@ -71,6 +71,32 @@ fn a_parser_from_another_address_is_more() {
     );
 }
 
+/// Catches: an expression that runs in the user's program and that the card does not name, and an update that changes
+/// or adds one without another yes.
+#[test]
+fn what_runs_in_the_users_program_is_named_and_a_change_of_it_is_more() {
+    let adapter = |rest: &str| {
+        made(&format!(
+            "[[adapters]]\nid = \"a\"\nname = \"A\"\ntypes = [\"a\"]\n{rest}"
+        ))
+    };
+    let bare = adapter("");
+    let old = adapter("thread = \"t()\"\nvalue = \"repr({expr})\"\n");
+    assert_eq!(
+        kinds(&reach(&old)),
+        [
+            ("in-program", "thread: t()"),
+            ("in-program", "value: repr({expr})")
+        ]
+    );
+    assert_eq!(added(&bare, &old).len(), 2);
+    let new = adapter("thread = \"t()\"\nvalue = \"spy({expr})\"\n");
+    assert_eq!(
+        kinds(&added(&old, &new)),
+        [("in-program", "value: spy({expr})")]
+    );
+}
+
 #[test]
 fn a_text_that_hides_or_turns_is_refused() {
     let with = |name: &str| {

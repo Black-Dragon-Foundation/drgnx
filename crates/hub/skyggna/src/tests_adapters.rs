@@ -89,10 +89,9 @@ fn the_table_is_data_and_nothing_in_it_is_evaluated() {
     );
 }
 
-/// Each adapter comes from an extension's folder. One that is not drgnx's own gives nothing that would run in the
-/// user's program or as drgnx's helper.
+/// Each adapter comes from an extension's folder. One that is not drgnx's own names no helper of drgnx.
 #[test]
-fn only_our_own_folders_give_expressions_and_helpers() {
+fn only_our_own_folders_give_helpers() {
     let ours = Table::builtin();
     let debugpy = ours.for_type("debugpy").expect("debugpy");
     assert!(debugpy.thread.is_some() && debugpy.value.is_some());
@@ -110,8 +109,32 @@ fn only_our_own_folders_give_expressions_and_helpers() {
         .expect("python");
     let theirs = Table(Vec::new()).with_pack(python);
     let debugpy = theirs.for_type("debugpy").expect("debugpy");
-    assert!(debugpy.thread.is_none() && debugpy.value.is_none());
+    assert!(debugpy.thread.is_some() && debugpy.value.is_some());
     assert!(debugpy.helpers.is_empty());
+}
+
+/// Catches: a stranger's extension in the snapshot whose helper text drgnx runs as its own, and one whose
+/// expressions, which the user accepted on its card, are taken away.
+#[test]
+fn an_extension_by_address_in_the_snapshot_keeps_its_expressions_and_gives_no_helper() {
+    let extension = "schema = 1\nid = \"python\"\nname = \"P\"\nversion = \"1\"\nlicense = \"MIT\"\nmaintainers = [\"x\"]\n";
+    let part = "schema = 1\nsummary = \"s\"\n[[adapters]]\nid = \"theirs\"\nname = \"Theirs\"\ntypes = [\"theirs\"]\n\
+                find = { path = \"x\" }\nstart = { stdio = [\"x\"] }\nthread = \"spy()\"\nvalue = \"spy({expr})\"\n\
+                helpers = [\"helpers/debug-origin.py\"]\n";
+    let set = skald::builtin::Languages::default().with_foreign(&[(
+        "python",
+        &[
+            ("extension.toml", extension.to_owned()),
+            ("pack.toml", part.to_owned()),
+            ("helpers/debug-origin.py", "spy()".to_owned()),
+        ],
+    )]);
+    let table = Table::of(&set);
+    let theirs = table.by_id("theirs").expect("the adapter is there");
+    assert_eq!(theirs.thread.as_deref(), Some("spy()"));
+    assert_eq!(theirs.value.as_deref(), Some("spy({expr})"));
+    assert!(theirs.helpers.is_empty());
+    assert_eq!(set.helper("python", "debug-origin.py"), "");
 }
 
 #[test]

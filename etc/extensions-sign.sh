@@ -24,6 +24,25 @@ awk '
   /^[[:space:]]*\[/ { if ($0 !~ /^\[\[(extension|other|extension\.ready\.[a-z0-9-]+)\]\]$/) exit 1; table = 1; next }
   !table && !/^(schema|number|date) = / && !/^[[:space:]]*(#|$)/ { exit 1 }
 ' "$list" || fail "$list holds a line that this script does not know: it is not signed"
+# A row of ours counts as ours, so it names our repository of that extension and no other (skald/src/list.rs,
+# OUR_REPOSITORIES). Only the plain form of a line is read: nothing can name a repository in another spelling.
+rows=$(awk -v home=https://github.com/black-dragon-foundation/drgnx-ext- '
+  function no(why) { said[why] = 1 }
+  function end() { if (row && !(ids == 1 && addresses == 1 && address == "address = \"" home id "\"")) no("row " row " " id); row = 0 }
+  /^\[\[extension\]\]$/ { end(); row = ++n; id = address = ""; ids = addresses = ready = 0; next }
+  /^\[\[extension\.ready\./ { if (!row) no("line " NR); ready = 1; next }
+  /^\[/ { end(); next }
+  !row || /^[[:space:]]*(#|$)/ { next }
+  ready && /^address = / { if ($0 != "address = \"" home id "\"") no("row " row " " id); next }
+  ready && /^(grammar|commit|sha256) = / { next }
+  ready { no("line " NR); next }
+  /^id = "[a-z0-9_-]+"$/ { ids++; id = substr($0, 7, length($0) - 7); next }
+  /^address = / { addresses++; address = $0; next }
+  /^(name|version|commit|folder|hash|size|endings|names|kinds|needs|uses|withdrawn) = / { next }
+  { no("line " NR) }
+  END { end(); for (why in said) print why }
+' "$list" | LC_ALL=C sed 's/[^ -~]/?/g; s/^/  /')
+[ -z "$rows" ] || fail "not signed: these rows of ours are not at $(printf 'our repository of the extension, or are not written as this script reads them:\n%s' "$rows")"
 if grep -qxF '[[other]]' "$list"; then
   echo "extensions-sign: the list also announces these extensions of other people, which drgnx did not check:"
   # a character that is not plain ASCII shows as ?, so that none can hide or turn a line

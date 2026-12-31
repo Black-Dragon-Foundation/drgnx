@@ -193,6 +193,17 @@ pub fn open_list(
     let (bytes, armored) = (get(LIST)?, get(SIGNATURE)?);
     let key = signature::check(&bytes, &armored, keys).map_err(Untaken::Signature)?;
     let list = list::read(&bytes).map_err(Untaken::List)?;
+    // the script that signs refuses such a row too; a list can be signed without it
+    let foreign = list.rows.iter().find(|row| {
+        !keys.get(key).is_some_and(|key| {
+            row.addresses()
+                .all(|address| signature::our_repository(key, &row.id, address))
+        })
+    });
+    if let Some(row) = foreign {
+        let why = format!("the row {:?} names a repository that is not ours", row.id);
+        return Err(Untaken::List(list::Refused::Format(why)));
+    }
     let seen = list::accept(list.number, key, seen).map_err(Untaken::List)?;
     Ok(Taken { list, seen })
 }

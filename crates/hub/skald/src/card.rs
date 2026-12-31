@@ -9,7 +9,8 @@ use std::collections::BTreeSet;
 /// One line of what an extension reaches.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reach {
-    /// `program`, `settings`, `reads`, `download`, `project-code`, `debugger`, `parser`, `helper` or `files`.
+    /// `program`, `settings`, `reads`, `download`, `project-code`, `debugger`, `parser`, `helper`, `in-program` or
+    /// `files`.
     pub kind: &'static str,
     /// The server, adapter or grammar.
     pub name: String,
@@ -188,8 +189,12 @@ pub fn reach(manifest: &Manifest) -> Vec<Reach> {
         for helper in &adapter.helpers {
             add(&mut out, "helper", &adapter.id, helper.clone());
         }
-        for expression in [&adapter.thread, &adapter.value].into_iter().flatten() {
-            add(&mut out, "helper", &adapter.id, expression.clone());
+        // what the debugger has the user's own program evaluate: each with its name, so the yes is to this code
+        for (field, expression) in [("thread", &adapter.thread), ("value", &adapter.value)] {
+            if let Some(expression) = expression {
+                let value = format!("{field}: {expression}");
+                add(&mut out, "in-program", &adapter.id, value);
+            }
         }
     }
     for grammar in &manifest.grammars {

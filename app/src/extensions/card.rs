@@ -174,6 +174,7 @@ fn reach_words(kind: &str, name: &str) -> String {
         "debugger" => "Debugger",
         "parser" => "Parser",
         "helper" => "Helper",
+        "in-program" => "Runs in your program while you debug, for",
         // what an agent program takes needs no name of it: the card is that program's
         "agent" => return "Runs".to_owned(),
         "environment" => return "Sets".to_owned(),

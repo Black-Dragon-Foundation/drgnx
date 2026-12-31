@@ -45,7 +45,7 @@ fn newer(b: &saman::Blocking, at: &Path) {
     let hash = skald::job::tree_hash(b, &text).unwrap();
     let list = format!(
         "schema = 1\nnumber = 2\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
-             address = \"https://example.org/made-up\"\ncommit = \"{PARSER}\"\nhash = \"{hash}\"\nsize = 1\n\
+             address = \"https://example.org/drgnx-ext-made-up\"\ncommit = \"{PARSER}\"\nhash = \"{hash}\"\nsize = 1\n\
              endings = [\"mu\"]\n"
     );
     // what Refresh keeps in the data folder
@@ -86,7 +86,7 @@ fn nine(b: &saman::Blocking, at: &Path) {
     let mut list = "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n".to_owned();
     for n in 1..=9 {
         list.push_str(&format!(
-            "[[extension]]\nid = \"made-up-{n}\"\nversion = \"1\"\naddress = \"https://example.org/made-up-{n}\"\n\
+            "[[extension]]\nid = \"made-up-{n}\"\nversion = \"1\"\naddress = \"https://example.org/drgnx-ext-made-up-{n}\"\n\
              hash = \"0\"\nsize = {n}\nendings = [\"m{n}\"]\n"
         ));
     }
@@ -136,7 +136,7 @@ fn download(b: &saman::Blocking, root: &Path, platform: &str, hash: Option<&str>
     let hash = hash.map_or_else(|| skald::job::tree_hash(b, &text).unwrap(), str::to_owned);
     let list = format!(
         "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
-         address = \"https://example.org/made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\nkinds = [\"later\", \"definitions\"]\n\
+         address = \"https://example.org/drgnx-ext-made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\nkinds = [\"later\", \"definitions\"]\n\
          [[extension.ready.{platform}]]\ngrammar = \"made-up\"\ncommit = \"x\"\nsha256 = \"0\"\n"
     );
     eitri::fs::write(b, release.join(store::LIST), &list).unwrap();
@@ -205,7 +205,7 @@ fn offered_at(b: &saman::Blocking, root: &Path, commit: &str) -> Arc<Shelf> {
     let platform = store::platform().unwrap();
     let list = format!(
         "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\nversion = \"1\"\n\
-         address = \"https://example.org/made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\n\
+         address = \"https://example.org/drgnx-ext-made-up\"\nhash = \"{hash}\"\nendings = [\"mu\"]\n\
          [[extension.ready.{platform}]]\ngrammar = \"rust\"\ncommit = \"x\"\nsha256 = \"{sha256}\"\n"
     );
     eitri::fs::write(b, release.join(store::LIST), &list).unwrap();

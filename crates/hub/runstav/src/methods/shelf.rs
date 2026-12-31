@@ -112,7 +112,8 @@ pub struct ShelfOther {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Reach {
-    /// `program`, `settings`, `reads`, `download`, `project-code`, `debugger`, `parser`, `helper` or `files`.
+    /// `program`, `settings`, `reads`, `download`, `project-code`, `debugger`, `parser`, `helper`, `in-program` or
+    /// `files`.
     pub kind: String,
     /// The server, adapter or grammar.
     pub name: String,

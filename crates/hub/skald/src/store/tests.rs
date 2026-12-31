@@ -59,6 +59,40 @@ fn a_signed_list_is_taken_from_a_folder_and_a_changed_one_is_not() {
     .unwrap();
 }
 
+/// Catches: a signed list whose row, or ready library, names a repository that is not ours, which would count as one
+/// of our extensions.
+#[test]
+fn a_signed_row_at_a_repository_that_is_not_ours_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let row = |rest: &str| {
+        format!(
+            "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"made-up\"\n{rest}"
+        )
+    };
+    let ours = "address = \"https://example.org/drgnx-ext-made-up\"\n";
+    let ready = "[[extension.ready.linux-x64]]\ngrammar = \"g\"\ncommit = \"x\"\nsha256 = \"y\"\n";
+    saman::entry(|b| {
+        let open = |list: &str| {
+            eitri::fs::write(b, tmp.path().join(LIST), list).unwrap();
+            let signature = testkey::sign(list.as_bytes());
+            eitri::fs::write(b, tmp.path().join(SIGNATURE), signature).unwrap();
+            open_list(b, tmp.path(), &[testkey::key()], Seen::default()).map(|_| ())
+        };
+        assert_eq!(open(&row(ours)), Ok(()));
+        for rest in [
+            "address = \"https://example.org/someone/theirs\"\n".to_owned(),
+            format!("{ours}{ready}address = \"https://example.org/someone/theirs\"\n"),
+        ] {
+            let refused = open(&row(&rest)).unwrap_err().to_string();
+            assert!(
+                refused.contains("\"made-up\" names a repository that is not ours"),
+                "{refused}"
+            );
+        }
+    })
+    .unwrap();
+}
+
 /// The list that comes with the download (etc/extensions-list), when the tree has it: signed by one of our two keys,
 /// and each row of ours names the files that packs/ has.
 #[test]

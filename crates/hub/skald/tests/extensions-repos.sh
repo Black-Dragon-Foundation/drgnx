@@ -158,6 +158,35 @@ check "the signature is there" test -f "$T/sign/list.toml.sig"
 refused() { ! sign "$T/other" && says "is not one of" && [ ! -e "$T/sign/list.toml.sig" ]; }
 check "another key: refused, no signature stays" refused
 
+# a row of ours is at our repository of that extension, or nothing is signed
+cp "$T/sign/list.toml" "$T/good"
+foreign() { # ROW-LINES...
+  cp "$T/good" "$T/sign/list.toml"
+  printf '%s\n' "$@" >>"$T/sign/list.toml"
+  ! sign "$T/key" && says 'not at our repository' && says "$want" && [ ! -e "$T/sign/list.toml.sig" ]
+}
+home=https://github.com/black-dragon-foundation/drgnx-ext
+want='row 3 far'
+check "a row at another repository" foreign '' '[[extension]]' 'id = "far"' 'address = "https://github.com/someone/drgnx-ext-far"'
+check "a row at the repository of another extension" foreign '' '[[extension]]' 'id = "far"' "address = \"$home-one\""
+check "a row with no address" foreign '' '[[extension]]' 'id = "far"'
+check "a ready library at another repository" foreign '' '[[extension]]' 'id = "far"' "address = \"$home-far\"" \
+  '[[extension.ready.linux-x64]]' 'address = "https://github.com/someone/lib"'
+want='line '
+check "an address in another spelling" foreign '' '[[extension]]' 'id = "far"' "address = \"$home-far\"" \
+  '"\u0061ddress" = "https://github.com/someone/lib"'
+check "a ready library in one line" foreign '' '[[extension]]' 'id = "far"' "address = \"$home-far\"" \
+  'ready = { linux-x64 = [] }'
+cp "$T/good" "$T/sign/list.toml"
+
+# the list of the tree passes these checks, so that the user can sign the next one; a copy, a throwaway key
+mkdir "$T/real"
+cp "$root/etc/extensions-list/list.toml" "$T/real/"
+cp "$T/key.pub" "$T/real/keys.pub"
+real() { bash "$root/etc/extensions-sign.sh" "$T/key" "$T/real/list.toml" >"$T/log" 2>&1; }
+check "the list of the tree is signed" real
+check "with each of its rows" says "$(grep -cxF '[[extension]]' "$T/real/list.toml") extensions signed"
+
 # rows of other people: announced, kept after ours, shown to the person who signs
 fresh
 printf '\n[[other]]\nid = "their"\nname = "Their"\nsummary = "Words."\naddress = "https://example.org/their"\n' \

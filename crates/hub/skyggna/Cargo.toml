@@ -65,6 +65,7 @@ zbus = { version = "6.10", default-features = false, features = ["tokio", "proxy
 security-framework = "3.7"
 
 [dev-dependencies]
+skald = { path = "../skald", version = "0.1.0", features = ["test-support"] }  # a set with a stranger's extension
 stofn = { path = "../stofn", version = "0.1.0", features = ["test-support"] }  # exe::pin_exe_for_test
 eykt = { path = "../eykt", version = "0.1.0", features = ["test-support"] }  # the per-thread virtual clock of the unit tests
 vor = { path = "../vor", version = "0.1.0", features = ["mock"] }  # the mock adapter for the sessions' tests

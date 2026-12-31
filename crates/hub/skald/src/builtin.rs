@@ -191,9 +191,10 @@ impl Languages {
     }
 
     /// The text of the debugger's helper file NAME of the language PACK. A test holds that each `helpers` entry of a
-    /// manifest of `packs/` is there.
+    /// manifest of `packs/` is there. A helper is drgnx's own file: a folder that is not ours gives none.
     pub fn helper(&self, pack: &str, name: &str) -> &str {
         self.file(pack, &format!("helpers/{name}"))
+            .filter(|_| self.runs_here(pack))
             .unwrap_or_default()
     }
 

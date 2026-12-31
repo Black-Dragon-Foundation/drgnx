@@ -1174,7 +1174,7 @@ fn a_language_added_by_address_has_its_definitions_found_until_it_is_removed() {
         );
         let list = format!(
             "schema = 1\nnumber = 1\ndate = \"2026-12-31\"\n[[extension]]\nid = \"own\"\nversion = \"1\"\n\
-             address = \"https://example.org/own\"\ncommit = \"{commit}\"\nhash = \"{}\"\nsize = 1\n",
+             address = \"https://example.org/drgnx-ext-own\"\ncommit = \"{commit}\"\nhash = \"{}\"\nsize = 1\n",
             "0".repeat(64)
         );
         write(copy.join(skald::store::LIST), &list);

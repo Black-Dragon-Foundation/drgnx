@@ -105,7 +105,7 @@ fn a_list_is_refreshed_installed_from_and_updated_and_a_bad_one_is_not_taken() {
     saman::entry(|b| {
         let d = tempfile::tempdir().unwrap();
         let root = d.path();
-        let (repo, lists): (PathBuf, PathBuf) = (root.join("ext"), root.join("list"));
+        let (repo, lists): (PathBuf, PathBuf) = (root.join("drgnx-ext-made-up"), root.join("list"));
         for at in [&repo, &lists] {
             eitri::fs::create_dir_all(b, at).unwrap();
             git(b, at, &["init", "-q"]);

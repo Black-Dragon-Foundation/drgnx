@@ -28,7 +28,7 @@ fn write(b: &saman::Blocking, copy: &Path, id: &str, version: &str, command: &st
 fn list(b: &saman::Blocking, copy: &Path, number: u64, version: &str, hash: &str, more: &str) {
     let text = format!(
         "schema = 1\nnumber = {number}\ndate = \"2026-12-31\"\n[[extension]]\nid = \"own\"\n\
-         version = \"{version}\"\naddress = \"https://example.org/own\"\ncommit = \"{COMMIT}\"\n\
+         version = \"{version}\"\naddress = \"https://example.org/drgnx-ext-own\"\ncommit = \"{COMMIT}\"\n\
          hash = \"{hash}\"\nsize = 1\nendings = [\"m1\"]\n{more}"
     );
     eitri::fs::create_dir_all(b, copy).unwrap();

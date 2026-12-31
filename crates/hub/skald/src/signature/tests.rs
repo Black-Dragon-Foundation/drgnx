@@ -119,6 +119,24 @@ fn a_list_with_a_wrong_signature_is_refused() {
     assert_eq!(got(MESSAGE, &[b'A'; MAX_ARMORED + 1]), Err(Refused::Armor));
 }
 
+/// Catches: a release that takes a row of its list at a repository that is not our repository of that extension.
+#[test]
+fn a_release_lists_only_our_repository_of_the_id() {
+    let ours = |address: &str| our_repository(&RELEASE_KEYS[0], "zig", address);
+    assert!(ours(
+        "https://github.com/black-dragon-foundation/drgnx-ext-zig"
+    ));
+    for address in [
+        "",
+        "https://github.com/black-dragon-foundation/drgnx-ext-zig.git",
+        "https://github.com/black-dragon-foundation/drgnx-ext-rust",
+        "https://github.com/someone/drgnx-ext-zig",
+        "/somewhere/drgnx-ext-zig",
+    ] {
+        assert!(!ours(address), "{address}");
+    }
+}
+
 #[test]
 fn a_release_takes_only_our_two_keys() {
     assert_eq!(

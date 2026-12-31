@@ -145,6 +145,17 @@ pub fn read(bytes: &[u8]) -> Result<List, Refused> {
     Ok(list)
 }
 
+/// The repository of each of our extensions, without its id. `etc/extensions-sign.sh` holds the same words.
+pub const OUR_REPOSITORIES: &str = "https://github.com/black-dragon-foundation/drgnx-ext-";
+
+impl Row {
+    /// Each repository that the row names: its own, and that of each ready library that has one.
+    pub fn addresses(&self) -> impl Iterator<Item = &str> {
+        let ready = self.ready.values().flatten();
+        std::iter::once(self.address.as_str()).chain(ready.filter_map(|r| r.address.as_deref()))
+    }
+}
+
 /// An id is a folder name: lower case letters, digits, `-` and `_`.
 pub fn plain_id(id: &str) -> bool {
     !id.is_empty()

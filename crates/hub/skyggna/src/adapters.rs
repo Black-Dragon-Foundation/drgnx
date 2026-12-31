@@ -146,7 +146,7 @@ impl Table {
     pub fn of(languages: &skald::builtin::Languages) -> Table {
         let mut t = Table(Vec::new());
         for m in languages.manifests() {
-            t = t.with(m, true);
+            t = t.with(m, languages.runs_here(&m.pack));
         }
         t
     }
@@ -154,7 +154,8 @@ impl Table {
     /// This table and the adapters PACK's manifest names (an installed pack's, or a fixture's): a launch type another
     /// entry serves stays with the first.
     ///
-    /// It is not of drgnx's own: what of it would run in the user's program or as drgnx's helper is left out.
+    /// It is not of drgnx's own: it names no helper of drgnx. Its expressions (`thread`, `value`) stay: the user's yes
+    /// to the card, which names each of them, is their permission.
     pub fn with_pack(self, pack: &skald::Manifest) -> Table {
         self.with(pack, false)
     }
@@ -169,8 +170,6 @@ impl Table {
             {
                 let mut adapter = Adapter::from(a);
                 if !ours {
-                    adapter.thread = None;
-                    adapter.value = None;
                     adapter.helpers.clear();
                 }
                 self.0.push(adapter);

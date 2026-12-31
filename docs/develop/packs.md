@@ -354,8 +354,12 @@ is not of the two keys, or whose hashes are not those of `packs/`, fails the tes
 and so does a text of the download with no row. A release with no list says "no signed list in this build" in the log
 of its bundle.
 
-The name of a repository says nothing: drgnx reads no id and no trust from it. Our repositories are
-`drgnx-ext-NAME`; other people name theirs as they want.
+The name of a repository says nothing about other people's extensions: drgnx reads no id and no trust from it. Our
+repositories are `drgnx-ext-NAME`; other people name theirs as they want.
+
+A row of ours counts as ours, so each `[[extension]]` row names our repository of its id and no other, its ready
+libraries too. The script signs no list with another row, and names the row; drgnx takes no such list (the hub's read
+and the check of the list of the tree). Only the plain form of a line is read by the script.
 
 **The signature** is `ssh-keygen -Y sign -n drgnx-extensions` with an Ed25519 key (`skald/src/signature.rs`). drgnx
 has two public keys, the first and the spare. It keeps the highest number that it took and whether the first key
@@ -427,8 +431,11 @@ form that it does not know.
 
 Before a yes the hub gives a card (`skald/src/card.rs`): the parts, and one line for each thing that the extension
 makes drgnx run, read or get (a command line, the settings of a server, a folder, the host of a download, the
-repository of a parser, a helper of a debugger, a file ending). An update asks for more when it has a line that the
-installed version has not; the kind, the name and the value are compared.
+repository of a parser, a helper of a debugger, a file ending). An expression that a debugger has the user's program
+evaluate (`thread`, `value`) has a line of its own, "Runs in your program while you debug": the yes to the card is
+its permission, for an extension by address too. The helper files are drgnx's own: only an extension of ours names
+one. An update asks for more when it has a line that the installed version has not; the kind, the name and the value
+are compared.
 
 | Method | What it does |
 |---|---|

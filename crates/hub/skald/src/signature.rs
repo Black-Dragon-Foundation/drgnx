@@ -81,6 +81,19 @@ impl Hash {
 #[cfg(any(test, feature = "test-support"))]
 pub mod testkey;
 
+/// Whether a list that KEY signed may name ADDRESS as a repository of our extension ID. What a row of our list names
+/// counts as ours, so a release takes our repository of that extension only.
+pub fn our_repository(key: &PublicKey, id: &str, address: &str) -> bool {
+    // the made-up lists of the tests name folders and hosts that are not there
+    #[cfg(any(test, feature = "test-support"))]
+    if *key == testkey::key() || *key == testkey::spare() {
+        return address.is_empty() || address.ends_with(&format!("drgnx-ext-{id}"));
+    }
+    address
+        .strip_prefix(crate::list::OUR_REPOSITORIES)
+        .is_some_and(|rest| rest == id && RELEASE_KEYS.contains(key))
+}
+
 /// Which of KEYS signed MESSAGE (its place in KEYS), by the signature ARMORED; else why not.
 pub fn check(message: &[u8], armored: &[u8], keys: &[PublicKey]) -> Result<usize, Refused> {
     let envelope = read(armored)?;
