@@ -14,7 +14,7 @@ use super::refs;
 use super::registry::Kinds;
 use super::worker::{Fetched, FetchedPack, Init, Launch, Started, WorkerSpec};
 use crate::files::Lang;
-use skald::registry::{Grammars, Loaded, Missing};
+use skald::registry::{Grammars, Loaded, Missing, MissingWhy};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use tree_sitter::{Language, Query};
@@ -127,7 +127,14 @@ impl ParserSet {
                 spec: OnceLock::new(),
                 refs: OnceLock::new(),
                 folds: OnceLock::new(),
-                grammar: grammars.get(kinds.grammar_name(k)),
+                // a foreign language never takes a parser here, also when it names a grammar of ours
+                grammar: match kinds.languages().runs_here(kinds.pack_name(k)) {
+                    true => grammars.get(kinds.grammar_name(k)),
+                    false => Err(Missing {
+                        name: kinds.grammar_name(k).to_owned(),
+                        why: MissingWhy::NotShipped,
+                    }),
+                },
             })
             .collect();
         let fetched: Vec<FetchedPack> = fetched
@@ -431,9 +438,18 @@ impl ParserSet {
         out
     }
 
-    /// Why a query of the language PACK does not compile against its parser, its colour query too: what the page of
-    /// the language says. None when each compiles, and for a language with no parser here.
+    /// Why the language PACK shows no colour, as its page says it: its parser is not from our list, or one of its
+    /// queries, the colour query too, does not compile. None for a language with neither fault.
     pub fn query_fault(&self, b: &saman::Blocking, pack: &str) -> Option<String> {
+        let languages = self.kinds.languages();
+        let foreign = languages.get(pack).is_some_and(|m| !m.grammars.is_empty())
+            && !languages.runs_here(pack);
+        if foreign {
+            return Some(
+                "its parser is not from our list and is not run, so its files show no colour"
+                    .to_owned(),
+            );
+        }
         let refused = self.unavailable(b).into_iter().find_map(|(name, why)| {
             (name == pack && matches!(why, Unavailable::Query { .. })).then(|| why.to_string())
         });

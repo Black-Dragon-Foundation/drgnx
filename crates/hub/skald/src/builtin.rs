@@ -7,8 +7,9 @@
 
 use crate::manifest::Manifest;
 use crate::{adopt, dir, lock, store};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// The files of the folder of one extension: (name in the folder, text).
 #[cfg(any(test, feature = "test-grammars"))]
@@ -84,8 +85,10 @@ const MAX_FILE: u64 = 1 << 20;
 
 /// One snapshot of the languages: their texts, their manifests and the grammar pins of the release's texts, all from
 /// one read. It never changes; a change of the set is a new snapshot, which its [`Owner`] gives from then on.
-#[derive(Default)]
+#[derive(Default, PartialEq)]
 pub struct Languages {
+    /// The languages whose parser and queries a process of drgnx runs itself ([`Languages::runs_here`]).
+    here: BTreeSet<String>,
     folders: Vec<(String, Vec<(String, String)>)>,
     /// The languages of the download by name, then the others by name: an ending of ours stays ours.
     manifests: Vec<Manifest>,
@@ -93,28 +96,6 @@ pub struct Languages {
     pins: Vec<(String, String)>,
     /// (ending, language) for each ending of our list that the user gave another extension on its card.
     given: Vec<(String, String)>,
-}
-
-/// The one holder of the snapshot in use, in the hub and in the editor, each with one writer. Never in a static.
-#[derive(Default)]
-pub struct Owner(Mutex<Arc<Languages>>);
-
-impl Owner {
-    pub fn new(first: Languages) -> Owner {
-        Owner(Mutex::new(Arc::new(first)))
-    }
-
-    /// The snapshot in use now: one lock and an `Arc` clone.
-    pub fn current(&self) -> Arc<Languages> {
-        saman::lock(&self.0).clone()
-    }
-
-    /// NEXT is the snapshot from now on; the one before drops when its last reader lets go.
-    pub fn publish(&self, next: Languages) -> Arc<Languages> {
-        let next = Arc::new(next);
-        *saman::lock(&self.0) = next.clone();
-        next
-    }
 }
 
 impl Languages {
@@ -150,11 +131,38 @@ impl Languages {
             .collect();
         let pins = pins_of(manifests.iter());
         Languages {
+            here: folders.iter().map(|(name, _)| name.clone()).collect(),
             folders,
             manifests,
             pins,
             given: Vec::new(),
         }
+    }
+
+    /// This set with the folders of foreign extensions added, (id, files), for the tests of its readers.
+    #[cfg(feature = "test-support")]
+    pub fn with_foreign(mut self, folders: &[(&str, &[(&str, String)])]) -> Languages {
+        for (id, files) in folders {
+            let files: Vec<(String, String)> = files
+                .iter()
+                .map(|(f, t)| ((*f).to_owned(), t.clone()))
+                .collect();
+            let text = |f| text_of(&files, f).unwrap_or_default().as_bytes();
+            self.manifests.push(
+                crate::manifest::read_extension(text("extension.toml"), text("pack.toml"))
+                    .unwrap_or_else(|e| panic!("the {id} folder: {e}")),
+            );
+            self.folders.push(((*id).to_owned(), files));
+        }
+        self
+    }
+
+    /// Whether a process of drgnx runs the parser and the queries of the language ID itself. It is so for a language
+    /// of the download, and for one whose installed folder a signed list that is kept here names with its hash. Every
+    /// other language is foreign: its code and its queries run only in the sandboxed worker. It asks for the language
+    /// and not for the grammar: a foreign extension can name a grammar of ours.
+    pub fn runs_here(&self, id: &str) -> bool {
+        self.here.contains(id)
     }
 
     /// The text of the file FILE in the folder of the language PACK.
@@ -315,6 +323,58 @@ pub fn read_set(
     config: &Path,
     release: Option<&Path>,
 ) -> Languages {
+    read_keyed(b, data, config, release, crate::signature::RELEASE_KEYS)
+}
+
+/// [`read_set`] with the keys of a test.
+#[cfg(feature = "test-support")]
+pub fn read_set_signed(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+    keys: &[crate::signature::PublicKey],
+) -> Languages {
+    read_keyed(b, data, config, release, keys)
+}
+
+/// (id, hash) of each row of each list with a good signature of KEYS that is kept here: the one of the release, the one
+/// that was taken, and the ones beside the parsers that the record names.
+fn listed(
+    b: &saman::Blocking,
+    data: &Path,
+    release: &Path,
+    record: &store::Store,
+    keys: &[crate::signature::PublicKey],
+) -> BTreeSet<(String, String)> {
+    let grammars = data.join("grammars");
+    let mut folders: BTreeSet<PathBuf> = record
+        .extensions
+        .iter()
+        .flat_map(|e| &e.parsers)
+        .filter_map(|p| {
+            let lib = crate::registry::lib_path(&grammars, &p.name, &p.commit);
+            lib.parent().map(Path::to_path_buf)
+        })
+        .collect();
+    folders.insert(release.to_path_buf());
+    folders.insert(data.join("extensions").join(".list"));
+    folders
+        .iter()
+        .filter_map(|at| store::open_list(b, at, keys, crate::list::Seen::default()).ok())
+        .flat_map(|taken| taken.list.rows)
+        .map(|row| (row.id, row.hash))
+        .collect()
+}
+
+fn read_keyed(
+    b: &saman::Blocking,
+    data: &Path,
+    config: &Path,
+    release: Option<&Path>,
+    keys: &[crate::signature::PublicKey],
+) -> Languages {
+    let list_folder = release;
     let Some(texts) = release.map(download_texts) else {
         return Languages::default();
     };
@@ -346,6 +406,11 @@ pub fn read_set(
         pins,
         ..Languages::default()
     };
+    let download: BTreeSet<String> = ids.iter().map(|(id, _)| id.clone()).collect();
+    let proven = match (&record, list_folder) {
+        (Some(r), Some(release)) => listed(b, data, release, r, keys),
+        _ => BTreeSet::new(),
+    };
     if let Some(r) = &record {
         let others: Vec<(String, PathBuf)> = r
             .extensions
@@ -369,10 +434,24 @@ pub fn read_set(
             None if removed.contains(&id) => continue,
             None => from,
         };
+        // the proof: our text (an entry with no address is from the download), or a signed list that names these bytes
+        let here = match record.as_ref().and_then(|r| r.get(&id)) {
+            None => download.contains(&id),
+            Some(e) => {
+                (download.contains(&id)
+                    && (e.address.is_empty()
+                        || crate::job::tree_hash(b, &texts.join(&id))
+                            .is_ok_and(|hash| hash == e.hash)))
+                    || proven.contains(&(id.clone(), e.hash.clone()))
+            }
+        };
         match dir::manifest_of(b, &folder) {
             Ok(m) if m.pack == id => {
                 let mut files = Vec::new();
                 files_of(b, &folder, "", &mut files);
+                if here {
+                    set.here.insert(id.clone());
+                }
                 set.folders.push((id, files));
                 set.manifests.push(m);
             }

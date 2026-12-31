@@ -113,8 +113,9 @@ impl App {
         let tab = self.tab_of_view(view)?;
         let path = self.path_of_tab(tab)?;
         let root = self.debug_root_of(&path, self.window_of_view(view))?;
-        let language = skald::builtin::language_of(&path)?;
-        let mut adapters = skald::builtin::manifests().iter().flat_map(|m| &m.adapters);
+        let languages = self.languages().clone();
+        let language = languages.language_of(&path)?;
+        let mut adapters = languages.manifests().iter().flat_map(|m| &m.adapters);
         adapters
             .any(|a| a.languages.iter().any(|l| l == language))
             .then_some(())?;

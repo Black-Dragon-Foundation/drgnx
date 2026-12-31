@@ -757,7 +757,10 @@ impl Documents {
             .filter(|_| language != "text")
             .map(|c| {
                 let wake = Some(c.wake.clone());
-                Highlighter::start_waking(&code, language, &c.grammars, &c.pool, c.limit, wake)
+                let (grammars, languages) = (&c.grammars, &c.languages);
+                Highlighter::start_guarded(
+                    &code, language, grammars, languages, &c.pool, c.limit, wake, None,
+                )
             });
         let preview = Preview {
             place,

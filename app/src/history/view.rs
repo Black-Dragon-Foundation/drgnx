@@ -14,6 +14,7 @@ use mynd::view::ViewModel;
 use runstav::methods::agents::Sessions;
 use runstav::methods::files::Privacy;
 use runstav::methods::history::{MARKS_MAX_LIMIT, MarkKind, Marks, MarksParams};
+use skald::builtin::Languages;
 use skjal::{Document, LanguageId};
 use skra::places::{self, Kept};
 use skra::{DocId, WriterId};
@@ -329,11 +330,11 @@ impl View {
 }
 
 /// The text of the picture NO of the file PATH, which no other document has and nobody can change.
-fn made(no: u64, path: Option<&Path>, text: &str) -> Document {
+fn made(languages: &Languages, no: u64, path: Option<&Path>, text: &str) -> Document {
     let name = path.map_or_else(|| "text".to_owned(), name_of);
     let place = Path::new("history").join(no.to_string()).join(name);
     let mut doc = Document::made(&place, text);
-    let language = path.and_then(skald::builtin::language_of);
+    let language = path.and_then(|p| languages.language_of(p));
     doc.language = LanguageId(language.unwrap_or("text").to_owned());
     doc
 }
@@ -908,6 +909,7 @@ impl App {
         };
         let before = v.done.clone();
         let back = self.back_here();
+        let languages = self.languages().clone();
         let work = move |b: &saman::Blocking, job: Job| {
             job.run(b).map(|done| {
                 // with no row it is the text of the file that was asked
@@ -924,7 +926,8 @@ impl App {
                 // a large text is read into its document here
                 let doc = (!before.as_deref().is_some_and(same)).then(|| {
                     let path = path_of(&done);
-                    Box::new(made(number, path.as_deref(), &done.look.picture.text))
+                    let text = &done.look.picture.text;
+                    Box::new(made(&languages, number, path.as_deref(), text))
                 });
                 (done, doc)
             })

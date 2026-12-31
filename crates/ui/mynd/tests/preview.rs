@@ -460,6 +460,7 @@ fn a_preview_has_the_colours_of_its_language() {
             let (tx, rx) = std::sync::mpsc::channel();
             docs.set_highlighting(mynd::Highlighting {
                 grammars: Arc::new(grammars),
+                languages: skald::builtin::opened(),
                 pool: saman::Handle::current().expect("the test's runtime is the pool"),
                 limit: 1 << 20,
                 wake: Arc::new(move || {

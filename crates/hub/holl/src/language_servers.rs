@@ -47,10 +47,15 @@ fn service(f: &Front) -> villa::Result<Arc<Service<Front>>> {
 
 /// The language server of PATH in ROOT for an agent's change: its id, or why none can run here.
 pub(crate) async fn here(f: &Front, root: &Path, path: &Path) -> Result<String, String> {
-    let server = tulkr::service::language_of(path)
-        .and_then(tulkr::service::server_for)
-        .ok_or_else(|| "no pack names a language server for this file".to_owned())?;
     let service = service(f).map_err(|e| e.message().to_owned())?;
+    let me = f
+        .tool_hub
+        .front()
+        .ok_or_else(|| "the hub is starting".to_owned())?;
+    let languages = tulkr::host::Host::languages(&*me);
+    let server = tulkr::service::language_of(&languages, path)
+        .and_then(|l| tulkr::service::server_for(&languages, l))
+        .ok_or_else(|| "no pack names a language server for this file".to_owned())?;
     match service.cannot_run(root, path).await {
         Some(why) => Err(why),
         None => Ok(server.id.clone()),

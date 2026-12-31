@@ -103,6 +103,71 @@ async fn settle(h: &mut Highlighter, b: &Buffer, what: &str) {
 /// no other crate's change can shrink it. Its name ends in `.txt`: it is text to highlight, not code of this crate.
 const BIG_RUST_FILE: &[u8] = include_bytes!("fixtures/big.rs.txt");
 
+/// A language that is not from our list, of any shape, runs no parser here: its own grammar name, our grammar at our
+/// commit from another repository, our grammar by `from_pack`, a grammar whose library is on this computer.
+#[test]
+fn a_foreign_parser_never_opens_in_the_editor() {
+    const FORMS: [(&str, &str, &str); 4] = [
+        ("zza", "zza", ""),
+        ("zzb", "rust", ""),
+        ("zzc", "rust", "from_pack = \"rust\"\n"),
+        ("zzd", "python", ""),
+    ];
+    saman::entry(|tok| {
+        saman::block_on_current(async {
+            let commit = skald::builtin::get("rust").unwrap().grammars[0]
+                .commit
+                .clone()
+                .unwrap();
+            let texts: Vec<[(&str, String); 2]> = FORMS
+                .iter()
+                .map(|(id, grammar, more)| {
+                    let top = format!(
+                        "schema = 1\nid = \"{id}\"\nname = \"{id}\"\nversion = \"1\"\nlicense = \"MIT\"\n\
+                         maintainers = [\"test\"]\n[parts]\nlanguage = \"pack.toml\"\n"
+                    );
+                    let part = format!(
+                        "schema = 1\nsummary = \"{id}\"\n[[grammars]]\nname = \"{grammar}\"\n\
+                         repo = \"https://example.invalid/g\"\ncommit = \"{commit}\"\n{more}"
+                    );
+                    [("extension.toml", top), ("pack.toml", part)]
+                })
+                .collect();
+            let folders: Vec<(&str, &[(&str, String)])> = FORMS
+                .iter()
+                .zip(&texts)
+                .map(|((id, ..), files)| (*id, files.as_slice()))
+                .collect();
+            let languages = std::sync::Arc::new(
+                skald::builtin::Languages::first().with_foreign(&folders),
+            );
+            let g = grammars(tok);
+            let b = Buffer::from_bytes(SRC.as_bytes());
+            let start = |language: &str| {
+                Highlighter::start_guarded(
+                    &b,
+                    language,
+                    &g,
+                    &languages,
+                    &pool(),
+                    LIMIT,
+                    None,
+                    None,
+                )
+            };
+            for (id, ..) in FORMS {
+                let why = HighlightOff::Foreign {
+                    language: id.to_owned(),
+                };
+                assert_eq!(start(id).off(), Some(&why), "{id}");
+            }
+            // our own language beside them still runs
+            assert_eq!(start("rust").off(), None);
+        })
+    })
+    .expect("the test thread takes the token")
+}
+
 #[test]
 fn captures_map_to_theme_tokens_by_prefix() {
     assert_eq!(token_for("keyword"), Some(Token::Kw));
@@ -122,18 +187,19 @@ fn every_builtin_pack_has_highlights_that_compile() {
     saman::entry(|b| {
         let g = grammars(b);
         let all = builtin_queries();
+        let languages = skald::builtin::opened();
         assert_eq!(all.len(), 48, "every built-in pack with colours");
         let mut compiled = Vec::new();
         for (pack, text) in &all {
             assert!(!text.trim().is_empty(), "{pack}: empty highlights.scm");
             let why = skald::highlights::check(text);
             assert!(why.is_empty(), "{pack}: {why:?}");
-            if let Ok(loaded) = g.get(grammar_of(pack)) {
+            if let Ok(loaded) = g.get(grammar_of(&languages, pack)) {
                 tree_sitter::Query::new(loaded.language(), text)
                     .unwrap_or_else(|e| panic!("{pack}: the query does not compile: {e}"));
                 compiled.push(*pack);
             }
-            if let Some((name, second)) = inline_of(pack) {
+            if let Some((name, second)) = inline_of(&languages, pack) {
                 let why = skald::highlights::check(second);
                 assert!(why.is_empty(), "{pack}: {why:?}");
                 let loaded = g.get(name).expect("the second grammar is built");
@@ -166,7 +232,10 @@ fn colour(h: &Highlighter, b: &Buffer, needle: &str) -> Option<Token> {
 
 /// The tree of TEXT under the grammar of the pack PACK, read by itself.
 fn parsed(g: &Grammars, pack: &str, text: &str) -> tree_sitter::Tree {
-    let loaded = g.get(grammar_of(pack)).expect("the pack's grammar");
+    let languages = skald::builtin::opened();
+    let loaded = g
+        .get(grammar_of(&languages, pack))
+        .expect("the pack's grammar");
     let mut p = tree_sitter::Parser::new();
     p.set_language(loaded.language()).expect("the language");
     p.parse(text, None).expect("a tree")
