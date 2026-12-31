@@ -754,13 +754,15 @@ env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS
 # is /var/tmp/drgnx-hand-proof/target, and the machine that runs the two files puts `drgnx` in its `debug/`. A stage that
 # copies files back changes the tree: in no pipeline and not in `[gate]`. Run it with `--fresh`, or a pass of before
 # sends no file: `drgnx jobs check WORKTREE hand-proof --fresh --wait --out DIR` gives `DIR/hand-proof/hand-proof/`.
+# The two programs come back as one `programs.tar.zst` (`it` and `drgnx`, with their exec bits): as they are they are over
+# the 512 MiB that a job may return.
 [[stage]]
 name = "hand-proof"
 toolchain = "ci-rust"
 git = "ro"
 preset = "cargo"
 deps = true
-run = ["bash", "-c", 'set -euo pipefail; T=/var/tmp/drgnx-hand-proof/target; it=$(cargo test --locked -j {jobs} --target-dir "$T" -p ratatoskr --features ratatoskr/test-hooks --test it --no-run --message-format=json-render-diagnostics | jq -r "select(.reason == \"compiler-artifact\" and .target.name == \"it\") | .executable // empty"); mkdir -p hand-proof; cp "$it" hand-proof/it; cp "$T/debug/drgnx" hand-proof/drgnx']
+run = ["bash", "-c", 'set -euo pipefail; T=/var/tmp/drgnx-hand-proof/target; it=$(cargo test --locked -j {jobs} --target-dir "$T" -p ratatoskr --features ratatoskr/test-hooks --test it --no-run --message-format=json-render-diagnostics | jq -r "select(.reason == \"compiler-artifact\" and .target.name == \"it\") | .executable // empty"); mkdir -p hand-proof; cp "$it" "$T/it"; ZSTD_CLEVEL=10 ZSTD_NBTHREADS={jobs} tar --zstd -cf hand-proof/programs.tar.zst -C "$T" it -C "$T/debug" drgnx']
 parser = "exit"
 outputs = ["hand-proof/"]
 key-ignore = ["docs/**", "*.md", "crates/*/*.md"]

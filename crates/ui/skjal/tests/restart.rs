@@ -611,6 +611,24 @@ fn an_event_with_no_base_record_is_not_replayed() {
     .unwrap();
 }
 
+// Proves: a document that is closed and read again at once has all that was typed, also when the writer thread of the
+// journals has not written it yet.
+#[test]
+fn a_restore_waits_for_what_this_process_queued_for_the_journal() {
+    saman::entry(|b| {
+        let sb = raun::Sandbox::new();
+        let root = sb.home().join("journals");
+        let id = DocId(78);
+        let mut d = Document::restore(b, &root, id, None).expect("an empty one");
+        skra::hold_writes_until_flush().expect("the writer thread");
+        d.edit(b, ME, ins(0, "notes")).expect("typing");
+        drop(d);
+        let back = Document::restore(b, &root, id, None).expect("restores");
+        assert_eq!(text(&back), "notes");
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_untitled_document_replays_on_its_empty_text() {
     saman::entry(|b| {

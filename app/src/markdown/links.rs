@@ -24,9 +24,15 @@ fn words_of(block: &Block) -> String {
                 .collect();
             lines.join("\n")
         }
-        Block::Picture { alt, target } => format!("{alt}: {target}"),
+        Block::Picture { alt, target } => picture_words(alt, target),
         Block::Rule => "---".to_owned(),
     }
+}
+
+/// The words of the row of a picture that does not show: its name and its address.
+pub(super) fn picture_words(alt: &str, target: &str) -> String {
+    let name = if alt.is_empty() { "Picture" } else { alt };
+    format!("{name}: {target}")
 }
 
 /// The lines of the code block that starts in row AT, over all of its rows.
@@ -99,6 +105,13 @@ fn link_at(block: &Block, at: usize) -> Option<(&str, &str)> {
                 start += len + 1;
             }
             None
+        }
+        // the address of a picture of the web is a link
+        Block::Picture { alt, target } if matches!(goes(target), Goes::Web(_)) => {
+            let end = picture_words(alt, target).len();
+            (end - target.len()..end)
+                .contains(&at)
+                .then_some((target.as_str(), target.as_str()))
         }
         _ => None,
     }
@@ -609,5 +622,11 @@ mod tests {
         assert_eq!(link_at(&rows[0].block, 4), Some(("two", "t.md")));
         assert_eq!(link_at(&rows[0].block, 3), None);
         assert_eq!(link_at(&rows[0].block, 7), None);
+        // the address in the row of a picture of the web, and not its name
+        let web = "https://a.example/b.png";
+        let rows = super::super::rows(&format!("![a badge]({web})\n"));
+        assert_eq!(link_at(&rows[0].block, 9), Some((web, web)));
+        assert_eq!(link_at(&rows[0].block, 8), None);
+        assert_eq!(link_at(&rows[0].block, 9 + web.len()), None);
     }
 }

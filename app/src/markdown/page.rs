@@ -12,6 +12,7 @@ use mynd::{Ink, Obj, Pad, Role, Size, Style, Ui};
 use smidja::{Origin as By, TabId};
 use tafl::List;
 
+use super::links::{Goes, goes, picture_words};
 use super::pictures::Pic;
 use super::{Block, Cell, Row};
 use crate::frame::App;
@@ -277,9 +278,24 @@ fn block(ui: &mut Ui, it: Obj<PageRow>, block: &Block) {
         }
         Block::Html(html) => lines(ui, html),
         Block::Table(rows) => table(ui, rows),
+        // nothing of it is loaded: the address is a link that only a click opens
+        Block::Picture { alt, target } if matches!(goes(target), Goes::Web(_)) => {
+            let words = picture_words(alt, target);
+            let name = words[..words.len() - target.len()].to_owned();
+            let why = ". drgnx does not load pictures from the web.".to_owned();
+            ui.rich(&[
+                (Ink::Plain, name),
+                (Ink::Link, target.clone()),
+                (Ink::Plain, why),
+            ])
+            .style(Style::Small)
+            .width(Size::Fill(1.0))
+            .wrap()
+            .selectable(0);
+        }
         Block::Picture { alt, target } => {
             let name = if alt.is_empty() { "Picture" } else { alt }.to_owned();
-            let words = format!("{name}: {target}");
+            let words = picture_words(alt, target);
             ui.switch(
                 move |r| it.pic(r),
                 move |ui, Keep(pic)| {

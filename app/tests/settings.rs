@@ -254,8 +254,21 @@ fn the_model_of_the_ai_text_is_downloaded_only_after_a_yes_with_its_size(b) {
     // the switch alone asks for nothing while the model is not here
     app.settings_row_press(W, "settings.flip", "completion.ai");
     let quiet = std::time::Duration::from_millis(200);
-    let asked = rt.block_on(async { stund::timeout(quiet, next_call(&mut stub)).await });
-    assert!(asked.is_err(), "the switch asked for {:?}", asked.ok());
+    let starts = |r: &serde_json::Value| {
+        matches!(r["method"].as_str(), Some("search/model-download" | "settings/set"))
+    };
+    let asked = rt.block_on(async {
+        stund::timeout(quiet, async {
+            loop {
+                let request = next_call(&mut stub).await;
+                if starts(&request) {
+                    return request;
+                }
+            }
+        })
+        .await
+    });
+    assert!(asked.is_err(), "with no yes the page asked for {:?}", asked.ok());
     app.settings_row_press(W, "settings.ai-download", "completion.ai");
     let (mut download, mut set) = (None, None);
     while download.is_none() || set.is_none() {

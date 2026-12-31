@@ -370,6 +370,8 @@ impl Documents {
             return true;
         }
         let before = self.focused(window);
+        // a field in a row keeps the keys that its press gave it
+        let field = self.field_lies_at(window, at).then(|| h.blocks[0]);
         // a click ends what is selected in the words of a list
         let words = self.inp.words.len();
         self.inp.words.retain(|(w, _), _| *w != window);
@@ -379,7 +381,7 @@ impl Documents {
                 changed |= self.selection(e, list) != Some(key);
                 self.select(list, key);
                 let driven = before.is_some_and(|f| self.group_list(f) == Some(list));
-                if driven { None } else { Some(list) }
+                field.or_else(|| (!driven).then_some(list))
             }
             None => h.blocks.iter().copied().find(|b| self.focusable(*b)),
         };
