@@ -59,6 +59,9 @@ pub struct Row {
     /// The ready libraries for each platform (`linux-x64`, ...), one for each grammar.
     #[serde(default)]
     pub ready: BTreeMap<String, Vec<Ready>>,
+    /// The ids of the extensions that this one takes grammars from: the one question offers them too.
+    #[serde(default)]
+    pub uses: Vec<String>,
     /// Why this version must not be opened any more.
     #[serde(default)]
     pub withdrawn: Option<String>,

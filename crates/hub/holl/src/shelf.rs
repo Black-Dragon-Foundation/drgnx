@@ -238,6 +238,17 @@ impl Shelf {
                     size: r.size,
                     needs_compiler: platform.is_none_or(|p| !r.ready.contains_key(p)),
                     servers: Vec::new(),
+                    uses: r
+                        .uses
+                        .iter()
+                        .filter(|u| record.get(u).is_none())
+                        .filter(|u| {
+                            list.rows
+                                .iter()
+                                .any(|x| x.id == **u && x.withdrawn.is_none())
+                        })
+                        .cloned()
+                        .collect(),
                 })
             })
             .collect();

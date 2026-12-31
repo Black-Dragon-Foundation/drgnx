@@ -107,6 +107,10 @@ pub struct MissingLanguage {
     pub needs_compiler: bool,
     #[serde(default, deserialize_with = "null_as_empty")]
     pub servers: Vec<ServerAsk>,
+    /// Other extensions of the list that it uses (PHP uses HTML): each is offered as a row of its own, ticked, and
+    /// the user can leave it out. Installed ones are not named.
+    #[serde(default, deserialize_with = "null_as_empty")]
+    pub uses: Vec<String>,
 }
 
 /// `extensions/missing`'s answer: the one question of a project. The editor leaves out what `packs.do-not-ask` names.
