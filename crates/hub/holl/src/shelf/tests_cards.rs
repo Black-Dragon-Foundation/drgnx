@@ -9,8 +9,12 @@ const FAR: &str = "https://example.org/far";
 
 /// The extension ID with VERSION in the copy COPY, whose server runs COMMAND.
 fn write(b: &saman::Blocking, copy: &Path, id: &str, version: &str, command: &str) -> String {
-    let at = copy.join(id);
-    eitri::fs::create_dir_all(b, &at).unwrap();
+    write_in(b, &copy.join(id), id, version, command)
+}
+
+/// [`write`] in the folder AT: a repository of the list is named as the address of its row ends.
+fn write_in(b: &saman::Blocking, at: &Path, id: &str, version: &str, command: &str) -> String {
+    eitri::fs::create_dir_all(b, at).unwrap();
     let extension = format!(
         "schema = 1\nid = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\nlicense = \"MIT\"\n[parts]\n\
          language = \"pack.toml\"\n"
@@ -21,7 +25,7 @@ fn write(b: &saman::Blocking, copy: &Path, id: &str, version: &str, command: &st
          id = \"serve\"\nlanguages = [\"{id}\"]\ncommand = {command}\nfind = {{ path = \"serve\" }}\n"
     );
     eitri::fs::write(b, at.join("pack.toml"), pack).unwrap();
-    skald::job::tree_hash(b, &at).unwrap()
+    skald::job::tree_hash(b, at).unwrap()
 }
 
 /// The signed list NUMBER of COPY: `own` at VERSION with HASH, and MORE as lines of its row.
@@ -462,7 +466,8 @@ fn an_update_that_reaches_more_waits_for_its_hash_and_a_withdrawn_version_does_n
     saman::entry(|b| {
         let root = tempfile::tempdir().unwrap();
         let (shelf, folder, copy) = open(b, root.path());
-        let one = write(b, &copy, "own", "1", "[\"serve\"]");
+        let repository = copy.join("drgnx-ext-own");
+        let one = write_in(b, &repository, "own", "1", "[\"serve\"]");
         list(b, &copy, 1, "1", &one, "");
         let (row, op) = shelf
             .start(b, &["own".to_owned()], Some(copy.as_path()))
@@ -471,7 +476,7 @@ fn an_update_that_reaches_more_waits_for_its_hash_and_a_withdrawn_version_does_n
         shelf.place(b, &row, op, Some(copy.clone())).unwrap();
         saman::lock(&shelf.held).working.clear();
 
-        let two = write(b, &copy, "own", "2", "[\"serve\", \"--run\"]");
+        let two = write_in(b, &repository, "own", "2", "[\"serve\", \"--run\"]");
         list(b, &copy, 2, "2", &two, "");
         let update = |hash: Option<&str>| ShelfUpdate {
             id: "own".to_owned(),

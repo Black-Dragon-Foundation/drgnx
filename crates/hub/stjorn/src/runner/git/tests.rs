@@ -675,7 +675,7 @@ fn the_merge_takes_only_the_tip_the_gates_judged() {
 fn a_conflict_answers_file_names_and_no_line_of_them() {
     saman::block_on_current(async move {
         let e = env().await;
-        let h = hub(&e, TreeMode::Worktree, Policy::default(), None);
+        let (h, p) = shared(&e, TreeMode::Worktree, Policy::default(), None);
         let b = base(&e).await;
         let a = h.task_worktree(&e.repo, "r1", "a", &b).await.unwrap();
         let c = h.task_worktree(&e.repo, "r1", "c", &b).await.unwrap();
@@ -687,9 +687,13 @@ fn a_conflict_answers_file_names_and_no_line_of_them() {
         assert!(!format!("{r:?}").contains("Zq7Mark"), "{r:?}");
 
         let job = a.path.with_file_name("_job");
+        // a job's branch is made when the job starts; its tree only checks it out
+        sh(&e.home, &e.repo, &["branch", "job/x", &b]).await;
         h.branch_tree(&e.repo, "job/x", &job).await.unwrap();
         let mut said = Vec::new();
         for tree in [&a, &c] {
+            // the gate clears a tip only when its files are accepted
+            accept_all(&h, &e, tree, &p.marks).await;
             said.push(format!("{:?}", h.merge_gate(&e.repo, tree).await.unwrap()));
             let merged = h.merge_into(&job, tree, None, None).await.unwrap();
             said.push(format!("{merged:?}"));

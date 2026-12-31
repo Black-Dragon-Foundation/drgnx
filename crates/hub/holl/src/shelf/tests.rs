@@ -30,7 +30,8 @@ fn a_language_of_a_newer_list_is_ours_after_a_restart() {
 /// Under AT a release whose list has not `made-up`, and the newer list that Refresh keeps, which has it, with its text.
 fn newer(b: &saman::Blocking, at: &Path) {
     nine(b, &at.join("release"));
-    let text = at.join("folder").join("made-up");
+    // the folder is named as the address of its row ends
+    let text = at.join("folder").join("drgnx-ext-made-up");
     eitri::fs::create_dir_all(b, &text).unwrap();
     let write = |name: &str, what: &str| eitri::fs::write(b, text.join(name), what).unwrap();
     write(
