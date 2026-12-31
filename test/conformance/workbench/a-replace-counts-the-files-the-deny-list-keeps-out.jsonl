@@ -1,11 +1,11 @@
-{"scenario": "workbench/a-replace-counts-the-files-the-deny-list-keeps-out", "requires": ["v1"], "doc": "`change replace` with a glob that matches a file on the deny list: the other files are changed, and the answer says how many files were not looked at, with no name. A glob that matches only such a file is refused, and says so too."}
+{"scenario": "workbench/a-replace-counts-the-files-the-deny-list-keeps-out", "requires": ["v1"], "doc": "`change replace` with a glob that matches a file on the deny list: the other files are changed, and the answer says how many files were not looked at, with no name: the file of the list and one with the name of a secret. A glob that matches only such a file is refused, and says so too."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
-{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'old_name\\n' > src/a.rs && cp src/a.rs src/b.txt && cp src/a.rs src/mine.txt && git add -A && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
+{"do": "run", "bin": "/bin/sh", "args": ["-c", "mkdir -p $ROOT/p/src && cd $ROOT/p && git init -q -b main && printf 'old_name\\n' > src/a.rs && cp src/a.rs src/b.txt && cp src/a.rs src/mine.txt && cp src/a.rs src/secrets.env && git add -A -f && git -c user.name=t -c user.email=t@t commit -q -m init"], "expect_code": 0}
 {"do": "write_file", "path": "$CONFIG/personal-notes-deny.json", "json": {"version": 1, "entries": [{"kind": "file", "path": "$ROOT/p/src/mine.txt"}]}, "mode": "0600"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
 {"do": "send", "conn": "c", "json": {"id": 1, "method": "change/replace", "params": {"root": "$ROOT/p", "session": "ext:test:1-kept", "handles": ["src/*:all"], "old": "old_name", "new": "new_name"}}}
-{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["replaced 2 matches in 2 files", "(deny list): 1 file(s) that the globs match"]}}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 1, "result": {"text": {"$text": ["replaced 2 matches in 2 files", "Not looked at, because they are private (the deny list, or a secret file's name): 2 file(s) that the globs match."]}}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "change/replace", "params": {"root": "$ROOT/p", "session": "ext:test:2-kept", "handles": ["src/mine*:all"], "old": "old_name", "new": "new_name"}}}
-{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": true, "text": {"$text": ["src/mine*: no file matches", "(deny list): 1 file(s) that the globs match"]}}}, "within_ms": 30000}
+{"do": "expect", "conn": "c", "json": {"id": 2, "result": {"refused": true, "text": {"$text": ["src/mine*: no file matches", "Not looked at, because they are private (the deny list, or a secret file's name): 1 file(s) that the globs match."]}}}, "within_ms": 30000}

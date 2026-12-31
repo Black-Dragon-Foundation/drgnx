@@ -819,6 +819,17 @@ impl laekr::host::Host for Front {
                 .map_err(|e| villa::Error::unavailable(e.message))
         })
     }
+    fn agent_refusals<'a>(
+        &'a self,
+        paths: Vec<std::path::PathBuf>,
+    ) -> Boxed<'a, villa::Result<laekr::host::Refusals>> {
+        Box::pin(async move {
+            self.search
+                .agent_refusals(paths)
+                .await
+                .map_err(|e| villa::Error::unavailable(e.message))
+        })
+    }
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         self.search.deny_changes()
     }

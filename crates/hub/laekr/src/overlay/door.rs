@@ -90,7 +90,7 @@ pub(super) async fn paths(
         return Ok(());
     }
     let whys = f
-        .refusals(reached)
+        .agent_refusals(reached)
         .await
         .map_err(|e| e.message().to_owned())?;
     let denied = whys

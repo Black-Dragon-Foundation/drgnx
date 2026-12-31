@@ -23,12 +23,12 @@ const TEXT_MOST: u64 = 2 << 20;
 /// Whether each of PATHS stays out of a server and of an answer: a file of the user's deny list, or one with the name of
 /// a secret.
 async fn kept_out(f: &Front, paths: &[PathBuf]) -> villa::Result<Vec<bool>> {
-    let mut kept = Vec::with_capacity(paths.len());
-    for path in paths {
-        let why = einherjar::host::Host::why_private(f, path.clone()).await?;
-        kept.push(why.is_some());
-    }
-    Ok(kept)
+    let whys = f
+        .search
+        .agent_refusals(paths.to_vec())
+        .await
+        .map_err(|e| villa::Error::unavailable(e.message))?;
+    Ok(whys.iter().map(Option::is_some).collect())
 }
 
 /// The texts of the overlay that SESSION has in ROOT, as a server gets them.
@@ -194,8 +194,14 @@ pub(crate) async fn mark_usages(f: &Front, params: &Value, answer: &mut Value) {
         let at = (def.name.as_str(), def.from, def.to);
         match ask_at(f, &root, &path, &over, at, ServerWhat::References).await {
             Ok(said) => {
-                for place in said.places {
-                    if let Ok(rel) = place.path.strip_prefix(&root) {
+                // a place in a private file is a fact about it
+                let at: Vec<PathBuf> = said.places.iter().map(|p| p.path.clone()).collect();
+                let Ok(kept) = kept_out(f, &at).await else {
+                    none = Some("what is private is not known now".to_owned());
+                    continue;
+                };
+                for (place, kept) in said.places.into_iter().zip(kept) {
+                    if !kept && let Ok(rel) = place.path.strip_prefix(&root) {
                         lines.insert((rel.display().to_string(), place.line + 1));
                     }
                 }

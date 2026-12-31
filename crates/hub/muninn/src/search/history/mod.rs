@@ -778,7 +778,13 @@ fn rows_of(
     let raws = read::commits(b, repo, shas)?;
     let mut out = Vec::with_capacity(raws.len());
     for c in raws {
-        let mut treats: Vec<Treat> = c.files.iter().map(|f| filter.treat(b, &f.path)).collect();
+        // a file that was renamed keeps the word on its old name: its hunks hold the old file's lines
+        let mut treats: Vec<Treat> = (c.files.iter())
+            .map(|f| match &f.old_path {
+                Some(old) if filter.treat(b, old) == Treat::Names => Treat::Names,
+                _ => filter.treat(b, &f.path),
+            })
+            .collect();
         let cut = c.files.len() > WIDE_FILES;
         let keep = if cut { WIDE_KEEP } else { c.files.len() };
         // the files index's content rule, for the files whose hunks are read: a secret inside, under any name, keeps

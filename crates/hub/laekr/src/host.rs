@@ -101,6 +101,9 @@ pub trait Host: einherjar::host::Host + Shown {
     /// force. `None`: it is not. One look for all of them. An error says that nobody knows what the list keeps out now:
     /// then none of them is read or written, and none of them is called denied.
     fn refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>>;
+    /// [`Host::refusals`] for what an agent reads or writes: a file with the name of a secret is kept from it too
+    /// (`muninn::search::methods::agent_refusals`). The ops of an overlay ask this one, never the plain list.
+    fn agent_refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>>;
     /// Moves when another deny list is in force, the list got a problem or lost it, or a look at it has an answer again.
     /// None: this host has no word of it.
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>>;
@@ -177,6 +180,9 @@ impl<H: Host + ?Sized> Host for Arc<H> {
     }
     fn refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>> {
         (**self).refusals(paths)
+    }
+    fn agent_refusals<'a>(&'a self, paths: Vec<PathBuf>) -> Boxed<'a, villa::Result<Refusals>> {
+        (**self).agent_refusals(paths)
     }
     fn deny_changes(&self) -> Option<tokio::sync::watch::Receiver<u64>> {
         (**self).deny_changes()

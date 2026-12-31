@@ -695,7 +695,7 @@ impl Allowed {
         match self.kept_out.iter().filter(|f| globs.allows(f)).count() {
             0 => String::new(),
             n => format!(
-                "Not looked at, because the user keeps them out (deny list): {n} file(s) that the globs match.\n"
+                "Not looked at, because they are private (the deny list, or a secret file's name): {n} file(s) that the globs match.\n"
             ),
         }
     }
@@ -710,8 +710,8 @@ impl Allowed {
                 text.push('\n');
             }
             text.push_str(&format!(
-                "Not looked at, because the user keeps them out (deny list): {rust} Rust file(s). They can hold uses that \
-                 are not changed."
+                "Not looked at, because they are private (the deny list, or a secret file's name): {rust} Rust file(s). They \
+                 can hold uses that are not changed."
             ));
         }
         ok(text)
@@ -728,20 +728,20 @@ impl Allowed {
                 text.push('\n');
             }
             text.push_str(&format!(
-                "Not looked at, because the user keeps them out (deny list): {n} file(s) of this kind. They can hold \
-                 uses that are not changed."
+                "Not looked at, because they are private (the deny list, or a secret file's name): {n} file(s) of this kind. \
+                 They can hold uses that are not changed."
             ));
         }
         ok(text)
     }
 }
 
-/// The files of SEAT's worktree that an op may read for the agent, by one look at the deny list. An error while nobody
+/// The files of SEAT's worktree that an op may read for the agent, by one look at what is private. An error while nobody
 /// knows what the list keeps out: an op that then went on would leave files out and say nothing.
 async fn allowed_files(f: &dyn Host, svc: &Service, seat: &Seat) -> villa::Result<Allowed> {
     let listing = svc.overlay_listing(seat).await?;
     let paths = listing.iter().map(|path| seat.root.join(path)).collect();
-    let whys = f.refusals(paths).await?;
+    let whys = f.agent_refusals(paths).await?;
     let mut allowed = Allowed {
         files: Vec::with_capacity(listing.len()),
         kept_out: Vec::new(),
