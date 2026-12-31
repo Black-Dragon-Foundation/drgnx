@@ -19,8 +19,10 @@ use super::replace::{File, Hit, Place};
 use crate::host::{Host, Refusals, ServerAsk, ServerPlace, ServerSaid, ServerWhat};
 use crate::streams::Service;
 
+mod composed;
 mod lists;
-pub(super) use lists::{move_by_hand, signature};
+pub(super) use composed::composed as move_composed;
+pub(super) use lists::signature;
 
 #[cfg(test)]
 mod tests;
@@ -479,6 +481,40 @@ fn applied(
     Ok(out)
 }
 
+/// TEXT of the file REL after the import actions of its server over OVER, which takes the new text.
+async fn sourced<P: Prover + ?Sized>(
+    f: &P,
+    seat: &Seat,
+    rel: &str,
+    before: &str,
+    over: &mut BTreeMap<PathBuf, String>,
+) -> villa::Result<String> {
+    let target = seat.root.join(rel);
+    let mut now = before.to_owned();
+    for kind in IMPORT_KINDS.iter().chain([&ORGANIZE_KIND]) {
+        if *kind == ORGANIZE_KIND && now != before {
+            break;
+        }
+        let ask = ServerAsk {
+            root: seat.root.clone(),
+            path: target.clone(),
+            line: 0,
+            column: 0,
+            what: ServerWhat::Source((*kind).to_owned()),
+            texts: Arc::new(over.clone()),
+        };
+        let said = f.said(ask).await.map_err(|e| {
+            let why = format!("{rel}: {}. Nothing is changed", e.message());
+            villa::Error::new(e.kind(), why)
+        })?;
+        if !said.places.is_empty() {
+            now = applied(seat, (rel, &target), &now, &said.places)?;
+            over.insert(target.clone(), now.clone());
+        }
+    }
+    Ok(now)
+}
+
 /// The imports of each changed file of SEAT that is not Rust, as the source actions of its language server change them.
 /// Only what the server gives is written; a file whose server cannot run is named with why.
 pub(super) async fn prune<P: Prover + ?Sized>(
@@ -505,29 +541,8 @@ pub(super) async fn prune<P: Prover + ?Sized>(
         };
         let view = view(f, svc, seat, files, path, Some(&server)).await?;
         let before = view.texts.get(path).cloned().unwrap_or_default();
-        let mut now = before.clone();
         let mut over = (*view.over).clone();
-        for kind in IMPORT_KINDS.iter().chain([&ORGANIZE_KIND]) {
-            if *kind == ORGANIZE_KIND && now != before {
-                break;
-            }
-            let ask = ServerAsk {
-                root: seat.root.clone(),
-                path: target.clone(),
-                line: 0,
-                column: 0,
-                what: ServerWhat::Source((*kind).to_owned()),
-                texts: Arc::new(over.clone()),
-            };
-            let said = f.said(ask).await.map_err(|e| {
-                let why = format!("{path}: {}. Nothing is changed", e.message());
-                villa::Error::new(e.kind(), why)
-            })?;
-            if !said.places.is_empty() {
-                now = applied(seat, (path, &target), &now, &said.places)?;
-                over.insert(target.clone(), now.clone());
-            }
-        }
+        let now = sourced(f, seat, path, &before, &mut over).await?;
         if now == before {
             out.unpruned.push(format!(
                 "{path}: the language server {server} offers no change of its imports"

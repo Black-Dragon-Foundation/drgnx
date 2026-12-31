@@ -872,7 +872,7 @@ async fn move_item(
     let seen = f.seen(seat.key.clone()).await?;
     let at = (&moving.def, moving.name.as_deref());
     if !moving.def.path.ends_with(".rs") {
-        let said = super::proof::move_by_hand(f, svc, seat, at, &moving.to, &files, &seen).await?;
+        let said = super::proof::move_composed(f, svc, seat, &moving, &files, &seen).await?;
         return Ok(allowed.answer_of_server(said, &moving.def.path));
     }
     let proven = super::proof::sites(f, svc, seat, at, &files, &seen).await?;

@@ -1,13 +1,12 @@
-//! `change signature` and `change move` in a file that is not Rust, with the language server's references as the proof.
+//! `change signature` in a file that is not Rust, with the language server's references as the proof.
 //! The lists are the ones that the grammar names (`hrafn::chunk::parts`); a use that is no call and no import is left to
-//! the agent. No server moves one definition into a file that the caller chooses, so a move writes nothing and gives
-//! what it needs to be done with plain edits.
+//! the agent.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use hefill::ledger::Sent;
 use hrafn::chunk::parts::{Looked, Part, Want, of_file};
-use hrafn::resolve::{AmbiguousWhy, ParamEdit, Site, defs_in, parse_faults};
+use hrafn::resolve::{AmbiguousWhy, ParamEdit, Site, parse_faults};
 
 use super::super::imports::change_of;
 use super::super::rename::{Answered, answered, bad};
@@ -17,18 +16,18 @@ use super::{Def, Prover, View, ask, definition, open_places, view};
 use super::{Seat, Service};
 use crate::host::{ServerPlace, ServerWhat};
 
-/// What the two ops ask the server first: its id, the definition and every place that it gives for it.
-struct Proven {
-    server: String,
-    view: View,
-    def: Def,
+/// What a change of a signature and a move ask the server first: its id, the definition and every place that it gives for it.
+pub(super) struct Proven {
+    pub(super) server: String,
+    pub(super) view: View,
+    pub(super) def: Def,
     /// The places of the server, the definition's own left out: file, line and column from 1.
-    uses: Vec<(String, u32, u32)>,
+    pub(super) uses: Vec<(String, u32, u32)>,
     /// The places with the name that the server does not speak of, or cannot be asked about.
-    open: Vec<Site>,
+    pub(super) open: Vec<Site>,
 }
 
-async fn proven<P: Prover + ?Sized>(
+pub(super) async fn proven<P: Prover + ?Sized>(
     f: &P,
     svc: &Service,
     seat: &Seat,
@@ -97,7 +96,7 @@ async fn proven<P: Prover + ?Sized>(
 }
 
 /// What the grammar says at (LINE, COL) of TEXT, the file PATH.
-async fn look<P: Prover + ?Sized>(
+pub(super) async fn look<P: Prover + ?Sized>(
     f: &P,
     seat: &Seat,
     path: &str,
@@ -326,72 +325,4 @@ pub(in super::super) async fn signature<P: Prover + ?Sized>(
     f.door(&seat.root, paths).await.map_err(bad)?;
     svc.overlay_proven(seat, held, changes).await?;
     Ok(done)
-}
-
-/// `change move` of a definition that is not Rust: nothing is written, and the answer holds what a move by hand needs.
-pub(in super::super) async fn move_by_hand<P: Prover + ?Sized>(
-    f: &P,
-    svc: &Service,
-    seat: &Seat,
-    at: (&Place, Option<&str>),
-    to: &str,
-    files: &[String],
-    seen: &[Sent],
-) -> villa::Result<String> {
-    let proof = proven(f, svc, seat, at, files, seen).await?;
-    let Proven {
-        server,
-        view,
-        def,
-        uses,
-        open,
-    } = proof;
-    let path = at.0.path.clone();
-    let text = view.texts.get(&path).cloned().unwrap_or_default();
-    let (set, of, held, line, name) = (
-        f.parsers(),
-        path.clone(),
-        text.clone(),
-        def.line,
-        def.name.clone(),
-    );
-    let found = crate::clock::blocking(move |b| defs_in(b, &set, &of, &held, line, line)).await??;
-    let (start, end) = found
-        .iter()
-        .find(|d| d.name == name)
-        .map_or((def.line, def.line), |d| (d.start, d.end));
-    let body: Vec<&str> = text
-        .lines()
-        .skip(start.saturating_sub(1) as usize)
-        .take((end + 1 - start) as usize)
-        .collect();
-    let mut out = format!(
-        "Nothing is written: no language server moves one definition into a file that the caller chooses. Move `{}` \
-         into {to} with plain edits, then `tx check`.\nIts definition, {path}:{start}-{end}:\n{}\nThe places that name \
-         it, by the language server {server} (imports are among them):\n",
-        def.name,
-        body.join("\n")
-    );
-    let said = |rel: &str, line: u32| {
-        let text = view.texts.get(rel);
-        let text = text.and_then(|t| t.lines().nth(line.saturating_sub(1) as usize));
-        format!("{rel}:{line}: {}\n", text.unwrap_or_default().trim())
-    };
-    for (rel, line, _) in &uses {
-        out.push_str(&said(rel, *line));
-    }
-    let unsure: BTreeSet<(&str, u32)> = open
-        .iter()
-        .filter_map(|s| match s {
-            Site::Ambiguous { path, line, .. } => Some((path.as_str(), *line)),
-            Site::Proven { .. } => None,
-        })
-        .collect();
-    if !unsure.is_empty() {
-        out.push_str("Places with the name that the server does not prove, to look at:\n");
-        for (rel, line) in unsure {
-            out.push_str(&said(rel, line));
-        }
-    }
-    Ok(out)
 }

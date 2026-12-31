@@ -205,13 +205,18 @@ that drgnx runs): commit or discard that file first, with `paths`.
     says what turns it on. `signature` rewrites the lists that the grammar names `parameters` and `arguments` (Python,
     C, C++, JavaScript, TypeScript, Go, Java, C#, Luau among others); a use that is no call and no import is listed,
     and a call that names or spreads an argument, or that may pass the first parameter of a method as the value it is
-    called on, is refused. `move` writes nothing there: no server moves one definition into a chosen file, so the
-    answer gives the definition, each place that names it and the places that are not proven, to move by hand before
-    `tx check`.
+    called on, is refused.
+  - **`move` in another language** takes the top-level statement of the definition, with its comment and decorators, to
+    the end of `to` (an existing file), and runs the server's import actions on the files that change. It is written
+    only when each name in the moved text reaches the definition it reached before, each use reaches the new one, the
+    two files do not import each other, and no file has a new problem. Otherwise nothing is written and the answer says
+    why. It refuses a nested definition, a statement of more than one name, a target that already uses the name, and a
+    server that does not rewrite an old import. A string or document that names the old module stops the move: put each
+    listed place in `include` (rewritten) or `skip`. A comment or string with the bare name is only listed. The order
+    in which imports run is not proven.
     `tx check` adds what the server says of the changed lines; it stops no commit, and a server that loads is named and
     not waited for. Where the server of a changed file is off or cannot run, a line says which one and what turns it on:
     no problem listed is then no pass.
-  - A file on the deny list, and a link that leaves the worktree, are not read. The answer says how many Rust files the
     deny list kept out, without their names, because they can hold a use; `imports`, `signature` and `move` say it too.
     While the hub cannot tell what the deny list says, the whole call is refused.
 - **`change imports`** changes the `use` declarations at the top level of Rust files. `add` and `remove` are lists of

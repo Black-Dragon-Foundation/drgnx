@@ -13,6 +13,13 @@ use crate::files::Lang;
 pub enum Want {
     Params,
     Args,
+    /// The top-level statement that holds the name, with the comments right above it: its bytes, its names, and why
+    /// it cannot be taken out alone.
+    Unit,
+    /// The names and strings inside the imports of the whole text.
+    Imports,
+    /// The string or comment that holds the place, if one does.
+    Quiet,
 }
 
 /// A list of parameters or arguments, in bytes of the text.
@@ -45,16 +52,165 @@ const CALLEES: [&str; 5] = ["function", "name", "method", "constructor", "type"]
 /// How far above the name its definition or call stands at most.
 const UP_MOST: usize = 4;
 
-fn field_of(want: Want) -> &'static str {
-    match want {
-        Want::Params => "parameters",
-        Want::Args => "arguments",
+fn is_import(kind: &str) -> bool {
+    kind.contains("import")
+        || kind.starts_with("use_")
+        || kind.starts_with("using")
+        || kind == "preproc_include"
+}
+
+/// The named leaves of NODE that name something, and with STRINGS its strings.
+fn words(node: Node<'_>, strings: bool, out: &mut Vec<(usize, usize)>) {
+    let kind = node.kind();
+    if strings && node.is_named() && kind.contains("string") {
+        out.push((node.start_byte(), node.end_byte()));
+        return;
     }
+    if node.is_named() && node.named_child_count() == 0 {
+        if kind.contains("identifier") || kind == "name" || kind == "symbol" {
+            out.push((node.start_byte(), node.end_byte()));
+        }
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        words(child, strings, out);
+    }
+}
+
+fn imports_of(node: Node<'_>, out: &mut Vec<(usize, usize)>) {
+    if node.is_named() && is_import(node.kind()) {
+        words(node, true, out);
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        imports_of(child, out);
+    }
+}
+
+/// How many names the statement CORE declares: its own declarators, and its children that have a name.
+fn declared(core: Node<'_>) -> usize {
+    let mut cursor = core.walk();
+    let declarators = core
+        .children_by_field_name("declarator", &mut cursor)
+        .count();
+    let mut cursor = core.walk();
+    let named = core
+        .named_children(&mut cursor)
+        .filter(|c| c.child_by_field_name("name").is_some())
+        .count();
+    declarators.max(named + usize::from(core.child_by_field_name("name").is_some()))
+}
+
+/// [`Want::Unit`] for the name node NAME.
+fn unit(name: Node<'_>, text: &str) -> Part {
+    let mut top = name;
+    let mut nested = false;
+    while let Some(parent) = top.parent() {
+        if parent.parent().is_none() {
+            break;
+        }
+        nested |= parent.child_by_field_name("body") == Some(top);
+        top = parent;
+    }
+    let mut core = top;
+    while let Some(inner) = ["declaration", "definition"]
+        .iter()
+        .find_map(|f| core.child_by_field_name(f))
+    {
+        core = inner;
+    }
+    let mut first = top;
+    while let Some(above) = first.prev_sibling() {
+        if !above.kind().contains("comment") {
+            break;
+        }
+        let between = text
+            .get(above.end_byte()..first.start_byte())
+            .unwrap_or_default();
+        let held = text.get(above.byte_range()).unwrap_or_default();
+        let lines = between.matches('\n').count() + usize::from(held.ends_with('\n'));
+        if lines > 1 {
+            break;
+        }
+        first = above;
+    }
+    let start = text[..first.start_byte()].rfind('\n').map_or(0, |i| i + 1);
+    let last = text[..top.end_byte()].trim_end_matches('\n').len();
+    let end = text[last..].find('\n').map_or(text.len(), |i| last + i + 1);
+    let before = text[start..first.start_byte()].trim();
+    let after = text[last..end].trim();
+    let unfit = if nested {
+        Some("it is not at the top level of its file")
+    } else if declared(core) > 1 {
+        Some("its statement defines more than one name")
+    } else if !before.is_empty() || !matches!(after, "" | ";") {
+        Some("other text stands on its lines")
+    } else {
+        None
+    };
+    let mut items = Vec::new();
+    words(top, false, &mut items);
+    Part {
+        start,
+        end,
+        items,
+        member: false,
+        unfit: unfit.map(str::to_owned),
+    }
+}
+
+/// [`Want::Imports`] of the whole tree under ROOT.
+fn imports(language: &Language, root: Node<'_>, text: &str) -> Part {
+    let marked = (0..language.node_kind_count() as u16)
+        .filter(|&id| language.node_kind_is_named(id))
+        .any(|id| language.node_kind_for_id(id).is_some_and(is_import));
+    let mut items = Vec::new();
+    imports_of(root, &mut items);
+    Part {
+        start: 0,
+        end: text.len(),
+        items,
+        member: false,
+        unfit: (!marked).then(|| "its grammar names no import".to_owned()),
+    }
+}
+
+/// [`Want::Quiet`] of the node AT: none for code, also code that stands inside a string.
+fn quiet(at: Node<'_>) -> Option<Part> {
+    for node in std::iter::successors(Some(at), Node::parent) {
+        let kind = node.kind();
+        if kind.contains("interpolation") || kind.contains("substitution") {
+            return None;
+        }
+        if node.is_named() && (kind.contains("comment") || kind.contains("string")) {
+            return Some(Part {
+                start: node.start_byte(),
+                end: node.end_byte(),
+                items: Vec::new(),
+                member: kind.contains("comment"),
+                unfit: None,
+            });
+        }
+    }
+    None
 }
 
 /// What LANGUAGE says of the name at byte AT of TEXT, whose tree is TREE.
 pub fn of_tree(language: &Language, tree: &Tree, text: &str, at: usize, want: Want) -> Looked {
-    let field = field_of(want);
+    if want == Want::Imports {
+        return Looked {
+            part: Some(imports(language, tree.root_node(), text)),
+            named: true,
+            import: false,
+        };
+    }
+    let field = if want == Want::Params {
+        "parameters"
+    } else {
+        "arguments"
+    };
     let mut looked = Looked {
         named: language.field_id_for_name(field).is_some(),
         ..Looked::default()
@@ -62,26 +218,33 @@ pub fn of_tree(language: &Language, tree: &Tree, text: &str, at: usize, want: Wa
     let Some(name) = tree.root_node().named_descendant_for_byte_range(at, at + 1) else {
         return looked;
     };
-    looked.import = std::iter::successors(Some(name), Node::parent).any(|n| {
-        let kind = n.kind();
-        kind.contains("import") || kind.starts_with("use_") || kind == "preproc_include"
-    });
+    looked.import = std::iter::successors(Some(name), Node::parent).any(|n| is_import(n.kind()));
+    let found = match want {
+        Want::Unit => Some(unit(name, text)),
+        Want::Quiet => quiet(name),
+        _ => None,
+    };
+    if matches!(want, Want::Unit | Want::Quiet) {
+        looked.named = true;
+        looked.part = found;
+        return looked;
+    }
     let holds = |n: Node<'_>| n.start_byte() <= at && at < n.end_byte();
     let above = std::iter::successors(name.parent(), Node::parent);
     for node in above.take(UP_MOST) {
-        let fields: &[&str] = match want {
-            Want::Params => &DEF_NAMES,
-            Want::Args => &CALLEES,
+        let fields: &[&str] = if want == Want::Params {
+            &DEF_NAMES
+        } else {
+            &CALLEES
         };
         let mut held = fields.iter().filter_map(|f| node.child_by_field_name(f));
         let Some(head) = held.find(|n| holds(*n)) else {
             continue;
         };
         // `f = function(a) ...`: the list is the value's
-        let value = match want {
-            Want::Params => node.child_by_field_name("value"),
-            Want::Args => None,
-        };
+        let value = (want == Want::Params)
+            .then(|| node.child_by_field_name("value"))
+            .flatten();
         let list = [Some(node), value]
             .into_iter()
             .flatten()
@@ -89,15 +252,13 @@ pub fn of_tree(language: &Language, tree: &Tree, text: &str, at: usize, want: Wa
         let Some(list) = list else {
             continue;
         };
-        let member = match want {
-            Want::Params => std::iter::successors(node.parent(), Node::parent)
-                .any(|n| n.kind().contains("class")),
-            Want::Args => {
-                head != name
-                    || ["object", "receiver"]
-                        .iter()
-                        .any(|f| node.child_by_field_name(f).is_some())
-            }
+        let member = if want == Want::Params {
+            std::iter::successors(node.parent(), Node::parent).any(|n| n.kind().contains("class"))
+        } else {
+            head != name
+                || ["object", "receiver"]
+                    .iter()
+                    .any(|f| node.child_by_field_name(f).is_some())
         };
         looked.part = Some(part_of(list, text, member, want));
         break;
@@ -211,6 +372,42 @@ mod tests {
             for name in ["shell", "json", "yaml", "toml", "markdown", "dockerfile"] {
                 assert_eq!(has(name), (false, false), "{name}");
             }
+        })
+        .unwrap();
+    }
+
+    // Proves: a move takes a top-level definition with its comment and decorator, refuses a nested one and a statement
+    // of two names, and a grammar with no import node says so.
+    #[test]
+    fn the_unit_the_imports_and_the_quiet_places() {
+        saman::entry(|b| {
+            let set = crate::chunk::parsers::set_from_env(b);
+            let look = |path: &str, lang: &str, text: &str, at: &str, want| {
+                let at = text.find(at).unwrap();
+                let lang = (path, Lang::parse(lang));
+                of_file(b, &set, lang, text, at, want).unwrap().part
+            };
+            let py = "import os\n\n# the area\n@cached\ndef area(r):\n    return r\nclass A:\n    def f(self):\n        pass\n";
+            let unit = look("a.py", "python", py, "area(r", Want::Unit).unwrap();
+            assert_eq!(
+                &py[unit.start..unit.end],
+                "# the area\n@cached\ndef area(r):\n    return r\n"
+            );
+            assert_eq!(unit.unfit, None);
+            let nested = look("a.py", "python", py, "f(self", Want::Unit).unwrap();
+            assert!(nested.unfit.unwrap().contains("top level"));
+            let js = "const a = 1, b = 2;\nexport const c = 3, d = 4;\n";
+            for name in ["a =", "c ="] {
+                let two = look("a.js", "javascript", js, name, Want::Unit).unwrap();
+                assert!(two.unfit.unwrap().contains("more than one"), "{name}");
+            }
+            let held = look("a.py", "python", py, "os", Want::Imports).unwrap();
+            assert_eq!((held.items.len(), held.unfit), (1, None));
+            let shell = look("a.sh", "shell", "a=1\n", "a", Want::Imports).unwrap();
+            assert!(shell.unfit.is_some());
+            let s = "x = \"area\"\ny = f\"{area}\"\n";
+            assert!(look("a.py", "python", s, "area", Want::Quiet).is_some());
+            assert!(look("a.py", "python", s, "area}", Want::Quiet).is_none());
         })
         .unwrap();
     }

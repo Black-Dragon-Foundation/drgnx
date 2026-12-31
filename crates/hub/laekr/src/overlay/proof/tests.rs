@@ -585,27 +585,7 @@ fn a_signature_with_no_server_says_how_to_get_one() {
     });
 }
 
-#[test]
-fn a_move_by_hand_writes_nothing_and_gives_the_definition_and_its_places() {
-    let d = tempfile::tempdir().unwrap();
-    run(async {
-        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("b.py", USE)]).await;
-        let f = fake(Ok("pyright"), references).await;
-        let def = format!("a.py:1@{}", line_hash("def area(r):\n"));
-        let (def, _) = super::super::rename::def_arg(&serde_json::json!(def)).unwrap();
-        let said = move_by_hand(&f, &svc, &seat, (&def, None), "c.py", &all(), &[])
-            .await
-            .unwrap();
-        for part in [
-            "return r",
-            "b.py:1: from a import area",
-            "b.py:2: x = area(1)",
-        ] {
-            assert!(said.contains(part), "{part}: {said}");
-        }
-        assert_eq!(text_of(&svc, &seat, "a.py").await, None);
-    });
-}
+mod moved;
 
 #[test]
 fn a_problem_of_a_server_is_listed_on_a_changed_line_and_stops_no_commit() {
