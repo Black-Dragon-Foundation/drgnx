@@ -183,6 +183,13 @@ pub enum Request {
     Scan { id: u64, text: String, row: usize },
     /// The fold ranges of TEXT.
     Folds { id: u64, text: String },
+    /// The parameter or argument list of the name at byte AT of TEXT (`chunk::parts`).
+    Part {
+        id: u64,
+        text: String,
+        at: usize,
+        want: super::parts::Want,
+    },
 }
 
 impl Request {
@@ -193,7 +200,8 @@ impl Request {
             | Request::Find { text, .. }
             | Request::Probe { text, .. }
             | Request::Scan { text, .. }
-            | Request::Folds { text, .. } => text,
+            | Request::Folds { text, .. }
+            | Request::Part { text, .. } => text,
         }
     }
 
@@ -203,7 +211,8 @@ impl Request {
             | Request::Find { id, .. }
             | Request::Probe { id, .. }
             | Request::Scan { id, .. }
-            | Request::Folds { id, .. } => *id,
+            | Request::Folds { id, .. }
+            | Request::Part { id, .. } => *id,
         }
     }
 }
@@ -235,6 +244,10 @@ pub enum Reply {
     Folded {
         id: u64,
         folds: Vec<super::folds::Fold>,
+    },
+    Listed {
+        id: u64,
+        looked: super::parts::Looked,
     },
     /// The pattern is not valid in the grammar (the file and the worker are fine).
     BadPattern {
@@ -602,6 +615,28 @@ fn answer(
                 Some(tree) => Reply::Folded {
                     id,
                     folds: q.ranges(&tree, &text),
+                },
+                None => Reply::Failed {
+                    id,
+                    error: "the file did not parse".into(),
+                },
+            }
+        }
+        Request::Part { id, text, at, want } => {
+            if let Some(r) = too_big(id, &text) {
+                return r;
+            }
+            let mut parser = tree_sitter::Parser::new();
+            if parser.set_language(language).is_err() {
+                return Reply::Failed {
+                    id,
+                    error: "the grammar does not load into a parser".into(),
+                };
+            }
+            match parser.parse(&text, None) {
+                Some(tree) => Reply::Listed {
+                    id,
+                    looked: super::parts::of_tree(language, &tree, &text, at, want),
                 },
                 None => Reply::Failed {
                     id,
@@ -1367,6 +1402,40 @@ impl Worker {
         }
     }
 
+    /// The list of the name at byte AT of TEXT ([`Request::Part`]); each of its ranges a range of TEXT.
+    pub(crate) fn part(
+        &mut self,
+        b: &saman::Blocking,
+        text: &str,
+        at: usize,
+        want: super::parts::Want,
+    ) -> Result<super::parts::Looked, WorkerError> {
+        too_big(text)?;
+        let r = self.call(b, |id| Request::Part {
+            id,
+            text: text.to_owned(),
+            at,
+            want,
+        })?;
+        match r {
+            Reply::Listed { looked, .. } => {
+                let fits = |(from, to): (usize, usize)| {
+                    from <= to && text.is_char_boundary(from) && text.is_char_boundary(to)
+                };
+                if looked.part.as_ref().is_some_and(|p| {
+                    !fits((p.start, p.end))
+                        || p.items
+                            .iter()
+                            .any(|&(a, z)| !fits((a, z)) || a < p.start || z > p.end)
+                }) {
+                    return Err(self.fail_with(FailWhy::Refused("a list outside the text".into())));
+                }
+                Ok(looked)
+            }
+            other => Err(self.wrong_kind(&other)),
+        }
+    }
+
     /// The names (row, column, text) inline values show for a stop at ROW (from 0) of TEXT, by the pack's grammar.
     pub fn scan(
         &mut self,
@@ -1668,6 +1737,17 @@ impl FetchedPack {
         text: &str,
     ) -> Result<Vec<super::folds::Fold>, WorkerError> {
         self.in_turn(b, |w| w.folds(b, text))
+    }
+
+    /// The list of the name at byte AT of TEXT, by the pack's worker.
+    pub(crate) fn part(
+        &self,
+        b: &saman::Blocking,
+        text: &str,
+        at: usize,
+        want: super::parts::Want,
+    ) -> Result<super::parts::Looked, WorkerError> {
+        self.in_turn(b, |w| w.part(b, text, at, want))
     }
 
     /// The names inline values show for a stop at ROW (from 0) of TEXT, by the pack's worker.

@@ -532,6 +532,81 @@ fn a_server_with_no_import_change_is_said() {
     });
 }
 
+/// The references of `area`: the definition, the import and the call.
+fn references(ask: &ServerAsk) -> villa::Result<ServerSaid> {
+    Ok(match ask.what {
+        ServerWhat::References => ServerSaid {
+            places: vec![
+                place(&ask.root, "a.py", 0, 4, ""),
+                place(&ask.root, "b.py", 0, 14, ""),
+                place(&ask.root, "b.py", 1, 4, ""),
+            ],
+            ..ServerSaid::default()
+        },
+        _ => elsewhere(ask),
+    })
+}
+
+fn added() -> super::super::signature::Signature {
+    let def = format!("a.py:1@{}", line_hash("def area(r):\n"));
+    let edits = serde_json::json!([{"add": {"at": 1, "decl": "u=None", "value": "2"}}]);
+    super::super::signature::from_args(&serde_json::json!({"def": def, "edits": edits})).unwrap()
+}
+
+#[test]
+fn a_signature_changes_the_calls_that_the_server_lists() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("b.py", USE)]).await;
+        let f = fake(Ok("pyright"), references).await;
+        let done = signature(&f, &svc, &seat, &added(), &all(), &[])
+            .await
+            .unwrap();
+        assert_eq!(done.calls, 1);
+        let a = text_of(&svc, &seat, "a.py").await.unwrap();
+        assert_eq!(a, "def area(r, u=None):\n    return r\n");
+        let b = text_of(&svc, &seat, "b.py").await.unwrap();
+        assert_eq!(b, "from a import area\nx = area(1, 2)\ny = other.area\n");
+    });
+}
+
+#[test]
+fn a_signature_with_no_server_says_how_to_get_one() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF)]).await;
+        let why = "the language server pyright does not run: `drgnx servers allow`";
+        let f = fake(Err(why), |_| panic!("no server is asked")).await;
+        let err = signature(&f, &svc, &seat, &added(), &all(), &[])
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("drgnx servers allow"), "{err}");
+        assert!(!err.message().contains("only a Rust"), "{err}");
+    });
+}
+
+#[test]
+fn a_move_by_hand_writes_nothing_and_gives_the_definition_and_its_places() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat) = project(d.path(), &[("a.py", DEF), ("b.py", USE)]).await;
+        let f = fake(Ok("pyright"), references).await;
+        let def = format!("a.py:1@{}", line_hash("def area(r):\n"));
+        let (def, _) = super::super::rename::def_arg(&serde_json::json!(def)).unwrap();
+        let said = move_by_hand(&f, &svc, &seat, (&def, None), "c.py", &all(), &[])
+            .await
+            .unwrap();
+        for part in [
+            "return r",
+            "b.py:1: from a import area",
+            "b.py:2: x = area(1)",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+        assert_eq!(text_of(&svc, &seat, "a.py").await, None);
+    });
+}
+
 #[test]
 fn a_problem_of_a_server_is_listed_on_a_changed_line_and_stops_no_commit() {
     let d = tempfile::tempdir().unwrap();

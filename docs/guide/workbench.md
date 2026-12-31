@@ -200,7 +200,14 @@ that drgnx runs): commit or discard that file first, with `paths`.
     `include` or `skip`. A server that is not ready, has ended or answers with a part changes nothing, also for Rust: the
     built rules are only where no server can run. With no server, a file of another language lists each place as open.
     The call is refused while your overlay deletes a file of that language, because the server still reads it.
-    `signature` and `move` (Rust) take their uses from the server in the same way; for other languages they are refused.
+    `signature` and `move` of Rust take their uses from the server in the same way.
+  - **`signature` and `move` in another language** need the file's language server; with none that can run, the call
+    says what turns it on. `signature` rewrites the lists that the grammar names `parameters` and `arguments` (Python,
+    C, C++, JavaScript, TypeScript, Go, Java, C#, Luau among others); a use that is no call and no import is listed,
+    and a call that names or spreads an argument, or that may pass the first parameter of a method as the value it is
+    called on, is refused. `move` writes nothing there: no server moves one definition into a chosen file, so the
+    answer gives the definition, each place that names it and the places that are not proven, to move by hand before
+    `tx check`.
     `tx check` adds what the server says of the changed lines; it stops no commit, and a server that loads is named and
     not waited for. Where the server of a changed file is off or cannot run, a line says which one and what turns it on:
     no problem listed is then no pass.

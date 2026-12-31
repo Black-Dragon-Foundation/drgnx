@@ -11,6 +11,7 @@ pub mod folds;
 mod merge;
 mod outline;
 mod parsers;
+pub mod parts;
 mod pool;
 mod refs;
 pub(crate) mod registry;

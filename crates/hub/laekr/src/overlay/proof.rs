@@ -19,6 +19,9 @@ use super::replace::{File, Hit, Place};
 use crate::host::{Host, Refusals, ServerAsk, ServerPlace, ServerSaid, ServerWhat};
 use crate::streams::Service;
 
+mod lists;
+pub(super) use lists::{move_by_hand, signature};
+
 #[cfg(test)]
 mod tests;
 
@@ -336,7 +339,6 @@ fn hits_of(
 
 /// The uses of the Rust definition that PLACE names, as its language server knows them, with the server's id: its
 /// references, and each other place with the name as an open one. None: no server can run, so the built rules decide.
-/// Another language has no code here that writes a signature or a move.
 pub(super) async fn sites<P: Prover + ?Sized>(
     f: &P,
     svc: &Service,
@@ -346,9 +348,6 @@ pub(super) async fn sites<P: Prover + ?Sized>(
     seen: &[Sent],
 ) -> villa::Result<Option<(Vec<Site>, String)>> {
     let path = place.path.as_str();
-    if !path.ends_with(".rs") {
-        return Ok(None);
-    }
     let Ok(server) = f.here(&seat.root, &seat.root.join(path)).await else {
         return Ok(None);
     };
