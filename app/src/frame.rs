@@ -283,6 +283,8 @@ pub struct App {
     pub(crate) said: BTreeMap<u64, String>,
     /// The view whose next typed letter says how far a cut goes (`edit.kill-to-letter`); any command ends the wait.
     pub(crate) zap: Option<mynd::Obj<mynd::view::ViewModel>>,
+    /// The same wait in a one-line field.
+    pub(crate) zap_field: Option<mynd::BlockId>,
     /// The history of files (`app::history`); none in a test with no state folder.
     pub(crate) history: Option<skra::history::History>,
     /// The texts that the open list of kept texts shows (`app::kept`).
@@ -614,6 +616,7 @@ impl App {
             unsaved: Default::default(),
             said: Default::default(),
             zap: None,
+            zap_field: None,
             history: None,
             changed: Default::default(),
             kept: Default::default(),

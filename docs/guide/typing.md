@@ -117,7 +117,7 @@ A bracket is found by the text alone: a bracket in a comment or in quotes counts
 | delete from the cursor up to and with a letter that you type next | `edit.kill-to-letter` | `M-z` |
 
 With VS Code keys these commands are in the command palette. Case changes the selection; with none, the rest of the
-word. In a one-line field the exchanges and the case work too; `edit.kill-to-letter` does not yet.
+word. In a one-line field these work too. yet.
 
 ## Comment lines
 

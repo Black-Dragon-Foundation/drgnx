@@ -94,6 +94,8 @@ pub enum Tweak {
     SwapWords,
     SwapEnds,
     Case(Case),
+    /// Delete up to and with the next place of this letter; nothing when it is not there.
+    CutTo(char),
 }
 
 /// The first word from FROM: a run of letters and digits.
@@ -128,6 +130,12 @@ fn word_to(text: &str, at: usize) -> Option<Range<usize>> {
 pub fn tweaked(text: &str, cut: Cut, tweak: Tweak) -> Option<(String, Cut)> {
     let mut now = text.to_owned();
     let after = match tweak {
+        Tweak::CutTo(letter) => {
+            let from = cut.range().start;
+            let at = from + text[from..].find(letter)?;
+            now.replace_range(from..at + letter.len_utf8(), "");
+            Cut::at(from)
+        }
         Tweak::SwapEnds => Cut {
             anchor: cut.head,
             head: cut.anchor,

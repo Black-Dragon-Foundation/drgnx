@@ -25,6 +25,8 @@ enum Does {
     /// The selection, or with none what lies between the cursor and where the move would take it.
     Delete(Move),
     Tweak(Tweak),
+    /// Wait for the letter that says how far a cut goes.
+    Zap,
     Undo,
     Redo,
 }
@@ -65,6 +67,7 @@ fn does(id: &str) -> Option<Does> {
         "edit.upper" => Does::Tweak(Tweak::Case(Case::Upper)),
         "edit.lower" => Does::Tweak(Tweak::Case(Case::Lower)),
         "edit.capital" => Does::Tweak(Tweak::Case(Case::Capital)),
+        "edit.kill-to-letter" => Does::Zap,
         "edit.undo" => Does::Undo,
         "edit.redo" => Does::Redo,
         _ => return None,
@@ -122,9 +125,12 @@ impl App {
             return None;
         }
         let takes = match does {
-            Does::SelectAll | Does::Move(..) | Does::Delete(_) | Does::Tweak(_) | Does::Paste => {
-                true
-            }
+            Does::SelectAll
+            | Does::Move(..)
+            | Does::Delete(_)
+            | Does::Tweak(_)
+            | Does::Zap
+            | Does::Paste => true,
             Does::Copy | Does::Cut => docs.field_selected(&self.engine, field),
             Does::Undo => docs.field_can_undo(&self.engine, field),
             Does::Redo => docs.field_can_redo(&self.engine, field),
@@ -155,7 +161,15 @@ impl App {
         let Some(does) = does(id) else {
             return Changed::Nothing;
         };
+        self.zap_field = None;
         match does {
+            Does::Zap => {
+                self.zap_field = Some(field);
+                let words = "Type the letter to delete up to";
+                self.said.insert(os, words.to_owned());
+                self.sync_chrome();
+                self.dirty(os)
+            }
             // the turn asks the desktop for the text ([`App::turn`])
             Does::Paste => {
                 self.field_paste = Some(AskField { os, field });

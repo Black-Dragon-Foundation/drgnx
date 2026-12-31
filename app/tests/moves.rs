@@ -66,6 +66,17 @@ run!(
     }
 );
 
+run!(cut_to_letter_in_a_field, "text", |b, rt, app, file| {
+    app.use_profile("emacs").unwrap();
+    keys(&mut app, b, &["C-s"]);
+    common::type_keys(&mut app, b, 1, "one, two");
+    keys(&mut app, b, &["C-a", "M-z"]);
+    common::type_keys(&mut app, b, 1, ",");
+    common::turn(&mut app, b, 1);
+    assert!(app.window_text(1).contains("No match"));
+    assert_eq!(app.window_rows(1), ["text"]);
+});
+
 run!(teh_becomes_the, "teh", |b, rt, app, file| {
     app.use_profile("emacs").unwrap();
     keys(&mut app, b, &["C-e", "C-t"]);

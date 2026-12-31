@@ -880,6 +880,26 @@ fn find_card(ui: &mut mynd::Ui, model: Obj<Source>, (words, with): FindWords) {
             .centre()
             .pad(Pad::xy(mynd::kit::size::S1, 4.0))
             .width(Size::Fill(1.0));
+            // the options; the count says which are on
+            ui.row(move |ui| {
+                for (words, name, command) in [
+                    ("Aa", "Match case", "find.case"),
+                    ("Word", "Whole words", "find.word"),
+                    (".*", "Pattern", "find.regex"),
+                    ("Selection", "Only in the selection", "find.in-selection"),
+                    ("Replace", "Show the replace field", "find.replace"),
+                ] {
+                    ui.row(move |ui| {
+                        ui.text(move |_| words.to_owned()).colour(mot::Token::Muted);
+                    })
+                    .pad(Pad::xy(mynd::kit::size::S1, 0.0))
+                    .label(name)
+                    .press(command, None);
+                }
+            })
+            .gap(Lp(mynd::kit::size::S1))
+            .pad(Pad::xy(mynd::kit::size::S1, 2.0))
+            .width(Size::Fill(1.0));
             ui.when(
                 move |r| model.replace(r),
                 move |ui| {

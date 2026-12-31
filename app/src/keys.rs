@@ -376,7 +376,7 @@ impl App {
     }
 
     /// What the keymap's conditions read in window OS: `fileView`, no field and no list of a page takes the keys;
-    /// `fileText`, a text has them; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
+    /// `fileText`, a text has them; `fileOnly`, the text of a file and no field; `selection`, some of that text is selected; `clipboard`, a Clipboard view has them;
     /// `clipboardEdit`, in place of that, the text of a piece that is edited has them; `forget`, the page that deletes a
     /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
     /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel; `review`, the
@@ -403,6 +403,8 @@ impl App {
                 free && !docs.text_focused(os) && (text || !page) && (!agents || writes),
             )
             .with_flag("fileText", free && text)
+            // the keys that move by lines, folds and paragraphs are a file's alone: not a field's, not a page's
+            .with_flag("fileOnly", free && text && !writes && !page && !agents)
             // the keys of a find card: its field has them, or the text under it
             .with_flag("find", free && self.find_field_has_keys(os))
             .with_flag("findReplace", free && self.find_with_has_keys(os))
@@ -654,6 +656,15 @@ impl App {
         if self.docs.docs().text_target(os).is_none() {
             return Changed::Nothing;
         }
+        // the letter that a cut in a one-line field waits for
+        if let TextEv::Commit(t) = &text
+            && let Some(field) = self.zap_field.take()
+            && self.keys_field(os) == Some(field)
+            && let Some(letter) = t.chars().next()
+        {
+            let cut = mynd::Tweak::CutTo(letter);
+            return self.change_field(os, |docs, e| docs.field_tweak(e, field, cut));
+        }
         // quick open's wait for an answer ends when the text changes
         if matches!(text, TextEv::Commit(_)) {
             self.quick.enter = false;
@@ -735,6 +746,7 @@ impl App {
         args: Value,
     ) -> villa::Result<Changed> {
         self.zap = None;
+        self.zap_field = None;
         match id {
             "palette.open" => Ok(self.palette_open(os, Mode::Commands)),
             "palette.quick-open" => Ok(self.palette_open(os, Mode::Files)),
