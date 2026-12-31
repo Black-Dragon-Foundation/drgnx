@@ -98,9 +98,12 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         | "review/file"
         | "undo/state" => Some(Lane::Free),
         // what is asked while the user types: an older question has no reader any more
-        "lsp/completion" | "lsp/hover" | "lsp/signature" => Some(Lane::Newest(method.to_owned())),
-        "lsp/definition" | "lsp/references" | "lsp/resolve" | "lsp/diagnostics" | "lsp/format"
-        | "lsp/actions" => Some(Lane::Free),
+        "lsp/completion" | "lsp/hover" | "lsp/signature" | "lsp/references" => {
+            Some(Lane::Newest(method.to_owned()))
+        }
+        "lsp/definition" | "lsp/resolve" | "lsp/diagnostics" | "lsp/format" | "lsp/actions" => {
+            Some(Lane::Free)
+        }
         "notebook/interrupt" | "notebook/input" => None,
         "notebook/kernels" | "notebook/tail" | "notebook/output" | "notebook/log" => {
             Some(Lane::Free)

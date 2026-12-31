@@ -194,6 +194,15 @@ that drgnx runs): commit or discard that file first, with `paths`.
     type check finds it). A comment is not a use: the name changes in a code span or a doc link written as `` `name` ``
     (for a method only as `` `Type::name` ``), in the files where code changes. A link without backticks stays.
   - Run `tx check` and then your type check: they are the proof of the rename.
+  - **With a language server.** Where the server of the file's language can run (`servers.here`, a command in
+    `servers.each`, a trusted folder), it is the only proof, in every language that has one. Its edits are written; each
+    other place with the name gets a definition question, and a place about which the server says nothing is listed for
+    `include` or `skip`. A server that is not ready, has ended or answers with a part changes nothing, also for Rust: the
+    built rules are only where no server can run. With no server, a file of another language lists each place as open.
+    The call is refused while your overlay deletes a file of that language, because the server still reads it.
+    `signature` and `move` (Rust) take their uses from the server in the same way; for other languages they are refused.
+    `tx check` adds what the server says of the changed lines; it stops no commit, and a server that loads is named and
+    not waited for.
   - A file on the deny list, and a link that leaves the worktree, are not read. The answer says how many Rust files the
     deny list kept out, without their names, because they can hold a use; `imports`, `signature` and `move` say it too.
     While the hub cannot tell what the deny list says, the whole call is refused.

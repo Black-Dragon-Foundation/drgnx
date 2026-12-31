@@ -3,7 +3,7 @@
 
 use crate::answers::{self, Columns, Over};
 use crate::client::{Client, Limits, Owner, section};
-use crate::host::Host;
+use crate::host::{Host, Texts};
 use crate::notices::Notice;
 use crate::ready::Rule;
 use crate::server::actor::{Boxed, Running, World};
@@ -92,6 +92,9 @@ pub struct Ask {
     pub caller: Caller,
     pub kind: Kind,
     pub what: What,
+    /// The texts that lie over the disk for this caller, when the hub does not hold them for its connection: an
+    /// agent's overlay.
+    pub over: Option<Arc<BTreeMap<PathBuf, String>>>,
 }
 
 /// The entry of a server in the store [`STORE`].
@@ -588,6 +591,26 @@ impl<H: Host> Live<H> {
         })
     }
 
+    /// What a server said of a file is no longer so.
+    fn forget(&self, entry: &str) {
+        if saman::lock(&self.problems).remove(entry).is_some() {
+            self.changed(DIAGNOSTICS, entry.to_owned());
+        }
+    }
+
+    /// What the server of KEY said is of texts that it no longer has.
+    fn forget_server(&self, key: &ServerAt) {
+        let prefix = diagnostic_entry(key, Path::new(""));
+        let of_it: Vec<String> = saman::lock(&self.problems)
+            .keys()
+            .filter(|entry| entry.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for entry in of_it {
+            self.forget(&entry);
+        }
+    }
+
     /// The entry ENTRY of the store STORE changed.
     fn changed(&self, store: &str, entry: String) {
         let ids = BTreeSet::from([entry]);
@@ -652,7 +675,11 @@ impl<H: Host> World for Live<H> {
             text: &text,
         };
         let problems = answers::problems(&notice.params["diagnostics"], &path, &over);
-        let entry = format!("{}\u{1f}{}", entry_of(key), path.display());
+        let entry = diagnostic_entry(key, &path);
+        if problems.is_empty() {
+            self.forget(&entry);
+            return;
+        }
         saman::lock(&self.problems).insert(
             entry.clone(),
             json!({"root": key.root, "server": key.server, "path": path, "problems": problems}),
@@ -729,15 +756,33 @@ impl<H: Host> Service<H> {
     }
 
     /// The owner of KEY; its changes of state go to the bus.
+    /// Why no server can run for the file PATH of ROOT here: it is off, not installed, no pack names one, or the
+    /// folder is not trusted. None: one can, and a question to it that gets no answer is an error. A broken deny list is
+    /// such an error, not a reason here.
+    pub async fn cannot_run(&self, root: &Path, path: &Path) -> Option<String> {
+        let Ok(key) = self.key_of(root, path) else {
+            return Some("no pack names a language server for this file".to_owned());
+        };
+        match self.live.refused(&key).await {
+            Some(Refusal::DenyListBroken { .. } | Refusal::Failed { .. }) | None => None,
+            Some(refusal) => Some(refusal.words()),
+        }
+    }
+
     fn owner(&self, key: &ServerAt) -> Handle {
         let known = self.table.all().iter().any(|(k, _)| k == key);
         let handle = self.table.owner(key);
         if !known {
             let (mut phase, live, entry) =
                 (handle.watch(), Arc::downgrade(&self.live), entry_of(key));
+            let of = key.clone();
             crate::clock::spawn("servers:shown", async move {
                 while phase.changed().await.is_ok() {
+                    let ended = !phase.borrow_and_update().runs();
                     let Some(live) = live.upgrade() else { return };
+                    if ended {
+                        live.forget_server(&of);
+                    }
                     live.changed(STORE, entry.clone());
                 }
             });
@@ -780,7 +825,9 @@ impl<H: Host> Service<H> {
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
         // a list of completions comes while the user types: it starts a server and does not wait for it
-        let listed = matches!(ask.what, What::Completion(_));
+        // and `tx check` waits for none that loads
+        let listed = matches!(ask.what, What::Completion(_))
+            || (ask.caller == Caller::Agent && matches!(ask.what, What::Diagnostics));
         let start = if listed { Duration::ZERO } else { wait };
         let ready = tokio::select! {
             ready = handle.ready(start) => ready,
@@ -844,7 +891,13 @@ impl<H: Host> Service<H> {
         stop: &tokio::sync::Notify,
     ) -> villa::Result<Option<Value>> {
         let failed = |e: crate::client::Failure| villa::Error::unavailable(e.to_string());
-        let lies = self.live.host.texts(&ask.root, ask.conn, ask.kind).await?;
+        let lies = match &ask.over {
+            Some(over) => Texts {
+                texts: (**over).clone(),
+                unknown: Vec::new(),
+            },
+            None => self.live.host.texts(&ask.root, ask.conn, ask.kind).await?,
+        };
         let (want, unknown) = (lies.texts, lies.unknown);
         if unknown.contains(&ask.path) {
             return Err(villa::Error::unavailable(
@@ -864,6 +917,7 @@ impl<H: Host> Service<H> {
             if held.documents.0 != connection {
                 held.documents = (connection, BTreeMap::new());
                 held.reload = None;
+                self.live.forget_server(key);
             }
             (held.documents.1.clone(), held.columns, held.reload)
         };
@@ -874,6 +928,15 @@ impl<H: Host> Service<H> {
             .collect();
         let (steps, mut unseen, open, now) = crate::clock::blocking(move |b| {
             let disk = |path: &Path| eitri::fs::read_to_string(b, path).ok();
+            // a write of the last two seconds can have the time of the one before it: such a file has no stamp
+            let stamp = |path: &Path| {
+                let found = eitri::fs::metadata(b, path).ok()?;
+                let written = found.modified().ok()?;
+                let old = written
+                    .elapsed()
+                    .is_ok_and(|age| age > Duration::from_secs(2));
+                old.then_some((found.len(), written))
+            };
             // the server is told of a change in the files of the project when the next question comes
             let now: BTreeMap<PathBuf, String> = files
                 .into_iter()
@@ -882,7 +945,7 @@ impl<H: Host> Service<H> {
                     Some((f, text))
                 })
                 .collect();
-            let (steps, unseen) = view::steps(&mut open, &want, &asked, disk);
+            let (steps, unseen) = view::steps(&mut open, &want, &asked, stamp, disk);
             (steps, unseen, open, view::hash(Kind::Reads, &now))
         })
         .await?;
@@ -893,15 +956,36 @@ impl<H: Host> Service<H> {
         }
         unseen.extend(unknown);
         handle.tell(Event::TurnBegan(number));
-        // the documents and the steps that say them are not stopped half way: what is held is what the server got
+        // what is held is what the server got, also when this call is dropped or a step is over its limit: a document
+        // with no step is as the server has it, and one with a step is noted as its step goes
         {
+            let stepped: BTreeSet<&Path> = steps.iter().map(view::Send::path).collect();
             let mut held = saman::lock(&self.live.held);
             let held = held.entry(key.clone()).or_default();
-            held.documents.1.clone_from(&open);
-            held.reload = Some(now);
+            for (path, doc) in &open {
+                if !stepped.contains(path.as_path()) {
+                    held.documents.1.insert(path.clone(), doc.clone());
+                }
+            }
+        }
+        for gone in &unseen {
+            self.live.forget(&diagnostic_entry(key, gone));
         }
         for step in steps {
+            // `notify` queues the step before it first waits
+            {
+                let mut held = saman::lock(&self.live.held);
+                let held = held.entry(key.clone()).or_default();
+                view::note(&mut held.documents.1, &open, step.path());
+            }
             let (method, params) = match step {
+                view::Send::Close { path } => {
+                    self.live.forget(&diagnostic_entry(key, &path));
+                    (
+                        "textDocument/didClose",
+                        json!({"textDocument": {"uri": answers::uri_of(&path)}}),
+                    )
+                }
                 view::Send::Open {
                     path,
                     version,
@@ -937,6 +1021,11 @@ impl<H: Host> Service<H> {
                 .await
                 .map_err(failed)?;
         }
+        // noted after the server heard of it: else it is said again
+        saman::lock(&self.live.held)
+            .entry(key.clone())
+            .or_default()
+            .reload = Some(now);
         let (method, params) = {
             let text = |path: &Path| open.get(path).map(|d| d.text.clone());
             let over = Over {
@@ -1013,7 +1102,7 @@ impl<H: Host> Service<H> {
         })
         .await??;
         if matches!(ask.what, What::Rename { name: Some(_), .. }) {
-            self.check_writable(&ask.root, &answer).await?;
+            self.check_writable(&ask.root, ask.caller, &answer).await?;
         }
         // a file can be denied after the server's start: nothing of it leaves
         self.drop_denied(&mut answer).await?;
@@ -1026,7 +1115,12 @@ impl<H: Host> Service<H> {
     }
 
     /// Fails a change of files of ROOT whole, naming the first file that it may not write.
-    async fn check_writable(&self, root: &Path, answer: &Value) -> villa::Result<()> {
+    async fn check_writable(
+        &self,
+        root: &Path,
+        caller: Caller,
+        answer: &Value,
+    ) -> villa::Result<()> {
         let mut paths = BTreeSet::new();
         each_path(&answer["edits"], &mut |p| {
             paths.insert(p.to_path_buf());
@@ -1035,6 +1129,10 @@ impl<H: Host> Service<H> {
         let private = self.live.host.refusals(paths.clone()).await?;
         let other = self.live.host.unwritable(root, paths.clone()).await?;
         for ((path, private), other) in paths.iter().zip(private).zip(other) {
+            // an agent does not learn the name of a file that the user keeps out
+            if caller == Caller::Agent && private.is_some() {
+                return Err(no_rename("it changes a file that is kept out"));
+            }
             let why = private.map(|_| "the file is kept out".to_owned()).or(other);
             if let Some(why) = why {
                 let shown = path.strip_prefix(root).unwrap_or(path).display();
@@ -1181,6 +1279,11 @@ impl<H: Host> Service<H> {
             "servers": known,
         })
     }
+}
+
+/// The entry of the store [`DIAGNOSTICS`] for what the server of KEY says of PATH.
+fn diagnostic_entry(key: &ServerAt, path: &Path) -> String {
+    format!("{}\u{1f}{}", entry_of(key), path.display())
 }
 
 /// Ends every list of V at [`LIST_MAX`]; whether one was cut. A list of edits is never cut: a part of it would break

@@ -155,6 +155,7 @@ pub(super) fn plan(
     signature: &Signature,
     seen: &[Sent],
     checkout: &Checkout,
+    proven: Option<Vec<Site>>,
 ) -> villa::Result<(Vec<Change>, Signed)> {
     let path = &signature.def.path;
     let Some(text) = view.text(path)? else {
@@ -174,7 +175,12 @@ pub(super) fn plan(
 
     let mut texts: BTreeMap<String, String> = BTreeMap::from([(path.clone(), text)]);
     let mut sites = Vec::new();
-    for site in uses_of(b, set, view, &def)? {
+    // a language server's places are the proof where there is one
+    let found = match proven {
+        Some(sites) => sites,
+        None => uses_of(b, set, view, &def)?,
+    };
+    for site in found {
         let at = match &site {
             Site::Proven { path, .. } | Site::Ambiguous { path, .. } => path,
         };

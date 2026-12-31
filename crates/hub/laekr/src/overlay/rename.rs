@@ -47,6 +47,8 @@ pub struct Renamed {
     pub shown: Vec<Shown>,
     /// What the answer says of the files that are not Rust and hold the old name; empty when none does.
     pub others: String,
+    /// The language server that proved the places; none: the built rules.
+    pub by: Option<String>,
 }
 
 impl Renamed {
@@ -61,9 +63,14 @@ impl Renamed {
         );
         changed_lines(&self.shown, &mut out);
         out.push_str(&self.others);
-        out.push_str(
-            "The resolver reads no types: `tx check` with `paths`, then your type check, is the proof.\n",
-        );
+        match &self.by {
+            Some(server) => out.push_str(&format!(
+                "Proven by the language server {server}: `tx check` with `paths` shows its problems.\n"
+            )),
+            None => out.push_str(
+                "The resolver reads no types: `tx check` with `paths`, then your type check, is the proof.\n",
+            ),
+        }
         out
     }
 
@@ -257,7 +264,7 @@ pub(super) fn find(
 }
 
 /// The names that a line of TEXT declares (`fn a`, `struct A`, …).
-fn def_names(text: &str) -> BTreeSet<String> {
+pub(super) fn def_names(text: &str) -> BTreeSet<String> {
     const KEYS: [&str; 7] = ["fn", "struct", "enum", "union", "type", "trait", "const"];
     let mut out = BTreeSet::new();
     for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
@@ -285,11 +292,17 @@ fn why_of(why: &AmbiguousWhy) -> &'static str {
         AmbiguousWhy::Unproven => "not proven",
         AmbiguousWhy::MethodCall => "a method on a value: no types are read",
         AmbiguousWhy::AsValue => "used as a function value: change it by hand and put it in `skip`",
+        AmbiguousWhy::ServerSilent => "the language server says nothing about it",
+        AmbiguousWhy::NotRenamed => {
+            "the language server names this definition and did not rename it"
+        }
+        AmbiguousWhy::ServerLimit => "not asked: too many places",
+        AmbiguousWhy::NoServer => "no language server runs here",
     }
 }
 
 /// The columns (from 1, in bytes) where NAME stands as a word in LINE.
-fn words_at(line: &str, name: &str) -> Vec<u32> {
+pub(super) fn words_at(line: &str, name: &str) -> Vec<u32> {
     let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
     line.match_indices(name)
         .filter(|(i, _)| {
@@ -532,6 +545,7 @@ pub(super) fn plan(
         files: BTreeMap::new(),
         shown: Vec::new(),
         others,
+        by: None,
     };
     for (path, lines) in &mut at {
         let Some(text) = texts.get(path) else {

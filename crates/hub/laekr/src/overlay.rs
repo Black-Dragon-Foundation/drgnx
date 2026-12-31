@@ -17,6 +17,7 @@ pub mod commit;
 pub mod door;
 pub mod imports;
 pub mod moving;
+mod proof;
 pub mod rename;
 pub mod replace;
 pub mod serve;
@@ -1087,6 +1088,7 @@ impl Service {
         set: Arc<ParserSet>,
         seen: Vec<hefill::ledger::Sent>,
         files: Vec<String>,
+        proven: Option<Vec<Site>>,
     ) -> villa::Result<signature::Signed> {
         let words = self.words_of(&seat.root, files.iter().cloned()).await?;
         let (seat, now) = (seat.clone(), now_ms());
@@ -1102,7 +1104,7 @@ impl Service {
                 files: files.into_iter().collect(),
             };
             let (changes, done) =
-                signature::plan(b, &set, &view, &signature, &seen, &seat.checkout)?;
+                signature::plan(b, &set, &view, &signature, &seen, &seat.checkout, proven)?;
             let mut disk = BTreeMap::new();
             for path in &done.files {
                 disk.insert(path.clone(), view.text(path)?);
@@ -1134,6 +1136,7 @@ impl Service {
         set: Arc<ParserSet>,
         seen: Vec<hefill::ledger::Sent>,
         files: Vec<String>,
+        proven: Option<Vec<Site>>,
     ) -> villa::Result<moving::Done> {
         let words = self.words_of(&seat.root, files.iter().cloned()).await?;
         let (seat, now) = (seat.clone(), now_ms());
@@ -1154,7 +1157,8 @@ impl Service {
                     moving.to
                 )));
             }
-            let (changes, done) = moving::plan(b, &set, &view, &moving, &seen, &seat.checkout)?;
+            let (changes, done) =
+                moving::plan(b, &set, &view, &moving, &seen, &seat.checkout, proven)?;
             let mut disk = BTreeMap::new();
             for path in &done.files {
                 disk.insert(path.clone(), view.text(path)?);
@@ -1247,6 +1251,52 @@ impl Service {
     }
 
     /// Each file that the overlay of SEAT touched: its text on the disk when it was first touched, and its text now.
+    /// CHANGES of the texts HELD, which a language server proved, into the overlay of SEAT: refused whole when one of
+    /// those files has another text now.
+    async fn overlay_proven(
+        &self,
+        seat: &Seat,
+        held: BTreeMap<String, String>,
+        changes: Vec<Change>,
+    ) -> villa::Result<()> {
+        let words = self.words_of(&seat.root, held.keys().cloned()).await?;
+        let (seat, now) = (seat.clone(), now_ms());
+        self.call(move |b, st| -> villa::Result<()> {
+            let texts = check::texts_of(&files_in(b, st, &seat)?);
+            let view = DiskView {
+                b,
+                root: &seat.root,
+                texts: &texts,
+                read: RefCell::default(),
+            };
+            for (path, text) in &held {
+                if view.text(path)?.as_ref() != Some(text) {
+                    return Err(villa::Error::conflict(format!(
+                        "{path} changed while the language server was asked: call again. Nothing is changed"
+                    )));
+                }
+            }
+            let disk = held
+                .into_iter()
+                .map(|(path, text)| (path, Some(text)))
+                .collect();
+            made(
+                &edit_in(
+                    b,
+                    st,
+                    &seat,
+                    |_| Ok((changes, ())),
+                    (&disk, &words),
+                    now,
+                    Handles::Dropped,
+                )?
+                .0,
+                &seat.checkout,
+            )
+        })
+        .await?
+    }
+
     pub async fn overlay_files(&self, seat: &Seat) -> villa::Result<Vec<Changed>> {
         let seat = seat.clone();
         self.call(move |b, st| files_in(b, st, &seat)).await?

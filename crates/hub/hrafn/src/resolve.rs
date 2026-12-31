@@ -67,6 +67,14 @@ pub enum AmbiguousWhy {
     MethodCall,
     /// The function is used as a value: its calls are not at this place. Only `change signature` says so.
     AsValue,
+    /// A language server was asked about the name at this place and said nothing: silence proves nothing.
+    ServerSilent,
+    /// A language server names the definition for this place and did not rename it.
+    NotRenamed,
+    /// The language server was not asked: the call asks about at most so many places.
+    ServerLimit,
+    /// No language server runs for the file, and its language has no other rules.
+    NoServer,
 }
 
 /// The files of a view and their text.
