@@ -749,6 +749,25 @@ caches = ["sccache"]
 uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
 env = { CARGO_INCREMENTAL = "0", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
 
+# The test program of the one row that no runner can run (`agent-sandbox`, above), for a run by hand on a Fedora with
+# fusermount3 and bubblewrap. It only builds. The program names `drgnx` by the path it was built at, so the build folder
+# is /var/tmp/drgnx-hand-proof/target, and the machine that runs the two files puts `drgnx` in its `debug/`. A stage that
+# copies files back changes the tree: in no pipeline and not in `[gate]`. Run it with `--fresh`, or a pass of before
+# sends no file: `drgnx jobs check WORKTREE hand-proof --fresh --wait --out DIR` gives `DIR/hand-proof/hand-proof/`.
+[[stage]]
+name = "hand-proof"
+toolchain = "ci-rust"
+git = "ro"
+preset = "cargo"
+deps = true
+run = ["bash", "-c", 'set -euo pipefail; T=/var/tmp/drgnx-hand-proof/target; it=$(cargo test --locked -j {jobs} --target-dir "$T" -p ratatoskr --features ratatoskr/test-hooks --test it --no-run --message-format=json-render-diagnostics | jq -r "select(.reason == \"compiler-artifact\" and .target.name == \"it\") | .executable // empty"); mkdir -p hand-proof; cp "$it" hand-proof/it; cp "$T/debug/drgnx" hand-proof/drgnx']
+parser = "exit"
+outputs = ["hand-proof/"]
+key-ignore = ["docs/**", "*.md", "crates/*/*.md"]
+caches = ["sccache"]
+uses = [{ artifact = "ghostty-vt-tarballs", use = "ro" }]
+env = { CARGO_INCREMENTAL = "0", CARGO_PROFILE_DEV_DEBUG = "0", CARGO_PROFILE_DEV_STRIP = "symbols", CARGO_TERM_COLOR = "never", GHOSTTY_VT_TARBALLS = "{art:ghostty-vt-tarballs}" }
+
 # The stage of a debug job on a runner (docs/guide/debug-on-a-runner.md): it builds the workspace with full debug
 # information, then lldb-dap starts in the same container. `ptrace` is a `mine` runner's opt-in that the user turns on
 # for this project. In no pipeline and not in `[gate]`: only `drgnx jobs debug WORKTREE debug` starts it.
