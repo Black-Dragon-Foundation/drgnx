@@ -353,6 +353,8 @@ A role that names the `llama` provider with no URL is drgnx's own engine. The hu
 (`search/text-engine`): the search starts a second `llama-server` of the same build with the text model
 (`hrafn_embed::TEXT_MODEL`), with `--cache-ram 0`, and ends it after its idle time. `search/text-model` says its name, licence, source host, the bytes that a download fetches now, whether it is
 here and why the last download failed; with `seen` (a percent) it waits for the next percent of a running download.
+It also says `here` (the bytes of a download that did not end) and `runs` (`card`, `cpu` or `nothing`).
+`search/model-download-stop` ends the running download; what came stays, and the next download goes on from it.
 `search/model-download` of the
 model's id has its own consent and install row; it never starts the vectors engine, and no question downloads.
 The two engines share the GPU. The text engine starts only in the memory that is free; a vectors engine that has not

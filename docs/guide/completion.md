@@ -38,8 +38,9 @@ and for a snippet that drgnx cannot read, the row puts in plain text.
 
 The settings page shows the model under **AI text** before it is here: its name, its licence, its size and the
 host that it comes from. **Download ... and turn on** is your yes to that download; nothing is downloaded without
-it. The status bar says `AI on this computer`, how far the download is, or why there is no AI text
-(`AI off: on battery`).
+it. While it comes, **Stop** stands beside the bar; what came stays, and the next download goes on from it. The
+text of your files stays on this computer. The status bar says `AI on this computer`, how far the download is, or
+why there is no AI text (`AI off: on battery`).
 
 With the setting `completion.ai` on, a model on this computer offers the text that follows the cursor while you
 type. It is off until you turn it on. The text shows in the weak colour with a dotted line under it, and it is not

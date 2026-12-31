@@ -4,7 +4,7 @@
 
 use crate::frame::App;
 use crate::link::Msg;
-use runstav::methods::search::TextModelAnswer;
+use runstav::methods::search::{AiRuns, TextModelAnswer};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -24,15 +24,44 @@ pub(crate) struct AiModel {
 #[derive(Default, PartialEq, Eq, Debug)]
 pub(crate) struct Block {
     pub info: String,
+    /// Why the last download failed: shown in the colour of an error.
+    pub error: String,
     pub words: String,
-    /// The bytes that are here, of those that come, in thousandths; none while nothing comes.
+    /// The bytes that are here, of those that come, in thousandths; none when there are none to show.
     pub done: Option<u32>,
+    /// No download runs: the bar of what is here is grey.
+    pub still: bool,
     pub button: String,
+    /// The button stops the download.
+    pub stops: bool,
+    /// How the switch stands, where the model decides it; none: as the setting says.
+    pub on: Option<bool>,
+    /// The words beside the switch.
+    pub on_words: String,
 }
 
-/// BYTES as the user reads a download's size.
+/// BYTES as the user reads a download's size, rounded to a tenth of a GB.
 fn gb(bytes: u64) -> String {
-    format!("{}.{} GB", bytes / 1_000_000_000, bytes / 100_000_000 % 10)
+    let tenths = bytes.saturating_add(50_000_000) / 100_000_000;
+    format!("{}.{} GB", tenths / 10, tenths % 10)
+}
+
+/// The percent of a download, rounded, from the thousandths of its bar.
+fn percent(done: u32) -> u32 {
+    (done + 5) / 10
+}
+
+/// The memory that the model takes on RUNS.
+fn memory(runs: AiRuns) -> &'static str {
+    match runs {
+        AiRuns::Card => "Memory: about 2 to 3 GB of the graphics card, beside the search",
+        AiRuns::Cpu => {
+            "Memory: about 2 to 3 GB of the main memory, beside the search (drgnx can use no graphics card here)"
+        }
+        AiRuns::Nothing => {
+            "Memory: drgnx can use no graphics card of this machine, so no AI text comes here"
+        }
+    }
 }
 
 fn thousandths(have: u64, of: u64) -> u32 {
@@ -45,34 +74,44 @@ fn block_of(m: &TextModelAnswer) -> Block {
         return Block {
             words: format!("{} of {} from {}", gb(have), gb(m.bytes), m.source),
             done: Some(thousandths(have, m.bytes)),
+            button: "Stop".to_owned(),
+            stops: true,
+            on: Some(true),
+            on_words: "On, after the download".to_owned(),
             ..Block::default()
         };
     }
     if m.installed {
         return Block::default();
     }
-    let info = format!(
-        "Model: {} \u{00B7} {}\nDownload: {}, one time, from {}",
-        m.name,
-        m.licence,
-        gb(m.bytes),
-        m.source
-    );
-    let (words, button) = match &m.error {
-        Some(why) => (
-            format!("The download failed: {why}"),
-            "Try again".to_owned(),
-        ),
-        None => (
-            String::new(),
-            format!("Download {} and turn on", gb(m.bytes)),
-        ),
+    let here = m.here.map_or_else(String::new, |here| {
+        format!("{} of {} are here.", gb(here), gb(m.bytes))
+    });
+    let kept = Block {
+        words: here,
+        done: m.here.map(|here| thousandths(here, m.bytes)),
+        still: true,
+        on: Some(false),
+        ..Block::default()
     };
-    Block {
-        info,
-        words,
-        done: None,
-        button,
+    match &m.error {
+        Some(why) => Block {
+            error: why.clone(),
+            button: "Try again".to_owned(),
+            ..kept
+        },
+        None => Block {
+            info: format!(
+                "Model: {} \u{00B7} {}\nDownload: {}, one time, from {}\n{}",
+                m.name,
+                m.licence,
+                gb(m.bytes),
+                m.source,
+                memory(m.runs)
+            ),
+            button: format!("Download {} and turn on", gb(m.bytes)),
+            ..kept
+        },
     }
 }
 
@@ -81,7 +120,7 @@ fn word(m: Option<&TextModelAnswer>, on: bool, off: Option<&str>) -> String {
     if let Some(m) = m
         && let Some(have) = m.have
     {
-        return format!("AI: download {} %", thousandths(have, m.bytes) / 10);
+        return format!("AI: download {} %", percent(thousandths(have, m.bytes)));
     }
     if !on {
         return String::new();
@@ -179,6 +218,28 @@ impl App {
         .detach("a download is asked for once");
     }
 
+    /// The user stops the download: what came stays.
+    pub(crate) fn ai_model_stop(&mut self) {
+        let Some(m) = self.ai_model.told.as_ref() else {
+            return;
+        };
+        let params: Value = json!({ "model": m.model });
+        let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
+            return;
+        };
+        let pool = link.pool().clone();
+        pool.spawn("app:ai-stop", async move {
+            let call = link
+                .hub()
+                .call::<_, Value>("search/model-download-stop", &params, DEADLINE);
+            // the question that waits for the next percent answers when the download ends
+            if let Err(e) = call.await {
+                tracing::warn!("the download was not stopped: {e}");
+            }
+        })
+        .detach("a stop is asked for once");
+    }
+
     /// The pages and the status bar show TOLD as the hub's answer, for a picture.
     pub(crate) fn scene_ai(&mut self, told: TextModelAnswer) {
         self.ai_model.told = Some(told);
@@ -214,6 +275,8 @@ mod tests {
             installed,
             have,
             error: error.map(str::to_owned),
+            here: None,
+            runs: AiRuns::Card,
         }
     }
 
@@ -222,15 +285,23 @@ mod tests {
         let b = block_of(&model(false, None, None));
         assert_eq!(
             b.info,
-            "Model: M \u{00B7} Apache-2.0\nDownload: 1.6 GB, one time, from huggingface.co"
+            "Model: M \u{00B7} Apache-2.0\nDownload: 1.7 GB, one time, from huggingface.co\n\
+             Memory: about 2 to 3 GB of the graphics card, beside the search"
         );
-        assert_eq!(b.button, "Download 1.6 GB and turn on");
+        assert_eq!(b.button, "Download 1.7 GB and turn on");
+        assert_eq!(b.on, Some(false));
         let b = block_of(&model(false, Some(660_000_000), None));
-        assert_eq!((b.done, b.button.as_str()), (Some(400), ""));
-        assert_eq!(b.words, "0.6 GB of 1.6 GB from huggingface.co");
+        assert_eq!((b.done, b.stops, b.on), (Some(400), true, Some(true)));
+        assert_eq!(b.words, "0.7 GB of 1.7 GB from huggingface.co");
+        assert_eq!(b.on_words, "On, after the download");
+        let mut failed = model(false, None, Some("huggingface.co did not answer."));
+        failed.here = Some(660_000_000);
+        let b = block_of(&failed);
+        assert_eq!(b.error, "huggingface.co did not answer.");
+        assert_eq!(b.words, "0.7 GB of 1.7 GB are here.");
         assert_eq!(
-            block_of(&model(false, None, Some("no answer"))).button,
-            "Try again"
+            (b.button.as_str(), b.still, b.done),
+            ("Try again", true, Some(400))
         );
         assert_eq!(block_of(&model(true, None, None)), Block::default());
     }

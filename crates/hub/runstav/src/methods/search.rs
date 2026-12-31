@@ -1002,9 +1002,35 @@ pub struct TextModelAnswer {
     /// The bytes that are here, while a download runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub have: Option<u64>,
-    /// Why the last download failed.
+    /// Why the last download failed, as a sentence; a download that the user stopped is no failure.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The bytes of the model that are here, while it is not installed and no download runs: the next download goes on
+    /// from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub here: Option<u64>,
+    /// What the model would run on here.
+    pub runs: AiRuns,
+}
+
+/// What the model of the AI text runs on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AiRuns {
+    /// A graphics card.
+    #[default]
+    Card,
+    /// The processor, as the user chose for a machine with no card that can be used.
+    Cpu,
+    /// Nothing: no card can be used, and the processor was not chosen.
+    Nothing,
+}
+
+/// `search/model-download-stop`.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StopDownloadParams {
+    pub model: Id,
 }
 
 /// Which files a text search and the ranked file query look in (the setting `search.ignore-rules`).
@@ -2687,6 +2713,12 @@ fn of_the_search() -> Vec<Method> {
             size: Small,
             classes: [User], writes: true, program: Never,
             doc: "download the built-in model after the user agreed to its size; nothing downloads without this consent",
+        ),
+        method!(
+            "search/model-download-stop", SearchModelDownloadStop(StopDownloadParams) -> bool,
+            size: Small,
+            classes: [User], writes: true, program: Never,
+            doc: "stop the download of the model of the AI text; what came stays, and the next download goes on from it",
         ),
         method!(
             "search/model-import", SearchModelImport(ModelImportParams) -> ModelImportAnswer,

@@ -245,12 +245,17 @@ fn the_model_of_the_ai_text_is_downloaded_only_after_a_yes_with_its_size(b) {
     stub.answer("settings/list", list);
     stub.answer("search/text-model", json!({
         "model": "m", "name": "Made Coder", "licence": "Apache-2.0", "source": "models.example",
-        "bytes": 1_650_000_000u64, "installed": false}));
+        "bytes": 1_640_000_000u64, "installed": false, "runs": "card"}));
     stub.hold("search/model-download");
     stub.hold("settings/set");
     let mut app = open_page!(b, rt, stub, dir);
     rt.block_on(until_says(b, &mut app, "Download 1.6 GB and turn on"));
     assert!(app.window_text(W).contains("Made Coder"), "{}", app.window_text(W));
+    // the switch alone asks for nothing while the model is not here
+    app.settings_row_press(W, "settings.flip", "completion.ai");
+    let quiet = std::time::Duration::from_millis(200);
+    let asked = rt.block_on(async { stund::timeout(quiet, next_call(&mut stub)).await });
+    assert!(asked.is_err(), "the switch asked for {:?}", asked.ok());
     app.settings_row_press(W, "settings.ai-download", "completion.ai");
     let (mut download, mut set) = (None, None);
     while download.is_none() || set.is_none() {
@@ -263,7 +268,7 @@ fn the_model_of_the_ai_text_is_downloaded_only_after_a_yes_with_its_size(b) {
     }
     let (download, set) = (download.unwrap(), set.unwrap());
     assert_eq!(download["params"]["model"], "m");
-    assert_eq!(download["params"]["consent"]["bytes"], 1_650_000_000u64);
+    assert_eq!(download["params"]["consent"]["bytes"], 1_640_000_000u64);
     assert_eq!(set["params"]["key"], "completion.ai");
     assert_eq!(set["params"]["value"], true);
     (stub, app, rt)

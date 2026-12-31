@@ -134,6 +134,8 @@ pub struct Hub {
     download: Downloads,
     /// Sent after each change of a download of the text model: `search/text-model` waits on it.
     moved: Arc<tokio::sync::watch::Sender<()>>,
+    /// What ends the running download of a model, by model; only the model of the AI text can be stopped.
+    stops: Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>,
     /// Each server's probe in flight ([`Hub::probed`]): its answer when it comes (`Err` inside: why it did not answer).
     probes: Probes,
     /// The vector server (`embed/serve-start`), while it runs.
@@ -521,6 +523,7 @@ impl Hub {
             watches: Mutex::default(),
             download: Downloads::default(),
             moved: Arc::default(),
+            stops: Mutex::default(),
             probes: Probes::default(),
             serve: Mutex::new(None),
             shots: clock::Shots::new(tree, "search:shots"),
@@ -2882,6 +2885,7 @@ pub(crate) async fn answer(
         Params::SearchModelDownload(d) => {
             arm!(hub.model_download(host, d).await.map(|s| json!(s)))
         }
+        Params::SearchModelDownloadStop(p) => Ok(json!(hub.model_download_stop(&p))),
         Params::SearchModelImport(i) => arm!(hub.model_import(host, i).await.map(|s| json!(s))),
         Params::SearchTextModel(p) => arm!(hub.text_model(host, p).await.map(|s| json!(s))),
         Params::SearchTextEngine(t) => {
