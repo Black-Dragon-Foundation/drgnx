@@ -1672,6 +1672,7 @@ impl Front {
             | Params::SearchEmbedders(_)
             | Params::SearchEmbedRetry(_)
             | Params::SearchModelDownload(_)
+            | Params::SearchModelDownloadStop(_)
             | Params::SearchModelImport(_)
             | Params::SearchTextEngine(_)
             | Params::SearchTextModel(_)

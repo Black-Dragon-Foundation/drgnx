@@ -416,6 +416,7 @@
   "search/import": ["user", "never"],
   "search/index": ["user", "never"],
   "search/model-download": ["user", "never"],
+  "search/model-download-stop": ["user", "never"],
   "search/model-import": ["user", "never"],
   "search/text-engine": ["user", "never"],
   "search/text-model": ["user", "never"],

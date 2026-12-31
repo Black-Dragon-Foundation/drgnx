@@ -19,7 +19,8 @@ fn q(pattern: &str) -> ExactQuery {
     }
 }
 
-/// A repository of 40 files: one of them holds the rare word, thirty hold the common words, ten hold neither.
+/// A repository of 40 files, its index in one segment: one of them holds the rare word, thirty hold the common words,
+/// ten hold neither.
 async fn corpus(b2: &saman::Blocking) -> Repo {
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     for i in 0..30 {
@@ -42,7 +43,9 @@ async fn corpus(b2: &saman::Blocking) -> Repo {
         .iter()
         .map(|(p, b)| (p.as_str(), b.as_slice()))
         .collect();
-    Repo::new(b2, &refs).await
+    let r = Repo::new(b2, &refs).await;
+    crate::settle(&r.store).await;
+    r
 }
 
 /// Each gram a plan read: the blobs holding it, and the blobs there are.
@@ -191,6 +194,7 @@ fn a_folded_need_reads_the_wild_list() {
                 ],
             )
             .await;
+            crate::settle(&r.store).await;
             let n = r
                 .store
                 .snapshot_planned(View::Base, need(&q("kelvin")))

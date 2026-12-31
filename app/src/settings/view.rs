@@ -813,9 +813,24 @@ impl App {
                     self.set_value(tab, &r.id, json!(true));
                 }
             }
+            "settings.ai-stop" => {
+                if let Some(r) = at_row.filter(|r| r.id == AI) {
+                    self.ai_model_stop();
+                    self.set_value(tab, &r.id, json!(false));
+                }
+            }
             "settings.flip" => {
                 if let Some(r) = at_row {
-                    self.set_value(tab, &r.id, json!(!r.on));
+                    match r.id == AI && r.ai_stops {
+                        // off while the model comes: that is a stop
+                        true => {
+                            self.ai_model_stop();
+                            self.set_value(tab, &r.id, json!(false));
+                        }
+                        // with no model the switch asks for nothing: the offer under it says the size
+                        false if r.id == AI && !r.ai_button.is_empty() => {}
+                        false => self.set_value(tab, &r.id, json!(!r.on)),
+                    }
                 }
             }
             "settings.reset" => {
@@ -895,6 +910,9 @@ impl App {
                 let block = self.ai_block();
                 (row.ai_info, row.ai_words, row.ai_button) =
                     (block.info, block.words, block.button);
+                (row.ai_error, row.ai_on_words) = (block.error, block.on_words);
+                (row.ai_still, row.ai_stops) = (block.still, block.stops);
+                row.on = block.on.unwrap_or(row.on);
                 row.ai_comes = block.done.is_some();
                 row.ai_done = block.done.unwrap_or_default().into();
             }
@@ -999,6 +1017,26 @@ impl App {
         self.settings_press(os, id, arg)
     }
 
+    /// Where the keys of window OS are and what its settings page holds, for the words of a test that fails.
+    #[doc(hidden)]
+    pub fn settings_says(&self, os: u64) -> String {
+        let docs = self.docs.docs();
+        let at = docs.focused(os).map(|b| (b, docs.tag(b)));
+        let field = docs.focused_field(&self.engine, os);
+        let press = docs.focus_press(os).map(|(c, _)| c.0.to_string());
+        let mut said = format!("keys at {at:?}; typing goes to {field:?}; press {press:?}");
+        for v in self.setpages.open.values().filter(|v| v.os == os) {
+            let listed: Vec<_> = v.listed.iter().map(|r| (&r.key, &r.value)).collect();
+            let rows: Vec<_> = v.rows.iter().map(|r| (&r.id, &r.value)).collect();
+            let words = self.engine.peek(v.core.words);
+            said.push_str(&format!(
+                "; page: front {}, away {}, search {words:?}, hub said {listed:?}, rows {rows:?}",
+                v.front, v.away
+            ));
+        }
+        said
+    }
+
     /// What the page of window OS shows, for a test and a picture: the chosen place, the strip and each row's id and
     /// value.
     #[doc(hidden)]
@@ -1067,6 +1105,11 @@ settings_command!(
     "settings.ai-download",
     "Download the model of the AI text",
     "Download what the row of the AI text names, then turn it on."
+);
+settings_command!(
+    "settings.ai-stop",
+    "Stop the download of the model",
+    "Stop the download of the model of the AI text. What came stays."
 );
 settings_command!(
     "settings.group",

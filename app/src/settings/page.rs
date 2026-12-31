@@ -75,10 +75,14 @@ tafl::model! {
         /// Only of `completion.ai`, and empty when there is nothing to say: the model and its download, how far the
         /// download is (in words, and in thousandths while it runs), and the button that starts one.
         pub ai_info: String,
+        pub ai_error: String,
         pub ai_words: String,
         pub ai_comes: bool,
+        pub ai_still: bool,
         pub ai_done: u64,
         pub ai_button: String,
+        pub ai_stops: bool,
+        pub ai_on_words: String,
     }
 }
 
@@ -153,10 +157,14 @@ pub(super) fn blank_row() -> Row {
         refused: String::new(),
         open: false,
         ai_info: String::new(),
+        ai_error: String::new(),
         ai_words: String::new(),
         ai_comes: false,
+        ai_still: false,
         ai_done: 0,
         ai_button: String::new(),
+        ai_stops: false,
+        ai_on_words: String::new(),
     }
 }
 
@@ -444,6 +452,15 @@ fn control(ui: &mut Ui, it: Obj<Row>, shape: &Shape, id: &str, tag: &str) {
                 .cut();
         }
         Control::Switch => {
+            // only the AI text's row has words beside its switch
+            ui.switch(
+                move |r| it.ai_on_words(r),
+                |ui, words| {
+                    if !words.is_empty() {
+                        ui.label(words).style(Style::Small).colour(T::Muted);
+                    }
+                },
+            );
             ui.toggle_of(&shape.title, "settings.flip", arg, move |r| it.on(r));
         }
         Control::Choice => {
@@ -510,28 +527,45 @@ fn tag_of_text(tag: &str) -> String {
 fn ai_model(ui: &mut Ui, it: Obj<Row>, tag: &str) {
     let tag = tag.to_owned();
     ui.switch(
-        move |r| (it.ai_info(r), it.ai_words(r), it.ai_button(r)),
-        move |ui, (info, words, button)| {
+        move |r| {
+            let texts = (it.ai_info(r), it.ai_error(r), it.ai_words(r));
+            (texts, it.ai_button(r), it.ai_stops(r))
+        },
+        move |ui, ((info, error, words), button, stops)| {
             for line in info.lines() {
                 ui.label(line).style(Style::Small).wrap();
             }
             ui.switch(
-                move |r| (it.ai_comes(r), it.ai_done(r)),
-                |ui, (comes, done)| {
+                move |r| (it.ai_comes(r), it.ai_done(r), it.ai_still(r)),
+                |ui, (comes, done, still)| {
                     if *comes {
-                        ui.progress(u32::try_from(*done).unwrap_or(1000), 1000);
+                        let mut bar = ui.progress(u32::try_from(*done).unwrap_or(1000), 1000);
+                        if *still {
+                            bar.colour(T::Muted);
+                        }
                     }
                 },
             );
+            if !error.is_empty() {
+                ui.label(error)
+                    .style(Style::Small)
+                    .colour(T::Error)
+                    .role(Role::Alert)
+                    .wrap();
+            }
             if !words.is_empty() {
                 ui.label(words).style(Style::Small).colour(T::Muted).wrap();
             }
             if !button.is_empty() {
                 ui.row(|ui| {
-                    ui.button("settings.ai-download", it)
-                        .words(button)
-                        .primary()
-                        .tag(&tag);
+                    if *stops {
+                        ui.button("settings.ai-stop", it).words(button).tag(&tag);
+                    } else {
+                        ui.button("settings.ai-download", it)
+                            .words(button)
+                            .primary()
+                            .tag(&tag);
+                    }
                 })
                 .width(Size::Fill(1.0));
             }

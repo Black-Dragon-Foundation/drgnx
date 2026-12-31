@@ -143,6 +143,49 @@ fn a_save_is_found_by_the_next_query_with_no_pass() {
     .unwrap();
 }
 
+/// How many posting rows and fresh rows the index has.
+async fn index_rows(r: &Repo) -> (i64, i64) {
+    r.store
+        .handle()
+        .read(|c| {
+            let n = |sql: &str| c.query_row(sql, [], |r| r.get::<_, i64>(0));
+            Ok((
+                n("select count(*) from ngram_post")?,
+                n("select count(*) from ngram_fresh")?,
+            ))
+        })
+        .await
+        .unwrap()
+}
+
+/// A save writes one row of the index and no posting row, however many grams its text has.
+#[test]
+fn a_save_writes_one_row_of_the_index_whatever_its_grams() {
+    saman::entry(|b| {
+        saman::block_on_current(async {
+            let r = Repo::new(b, &files()).await;
+            let (post, fresh) = index_rows(&r).await;
+            let mut seed = 7u64;
+            let text: String = (0..6000)
+                .map(|_| {
+                    seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+                    char::from_digit(u32::try_from((seed >> 33) % 36).unwrap(), 36).unwrap()
+                })
+                .collect();
+            put_async(
+                &r.root,
+                "c/needle.md",
+                format!("zanzibar\n{text}\n").as_bytes(),
+            )
+            .await;
+            assert_eq!(save(&r, &[("c/needle.md", 1)]).await.fast, ["c/needle.md"]);
+            assert_eq!(index_rows(&r).await, (post, fresh + 1));
+            assert_eq!(both(&r, &q("zanzibar")).await.hits.len(), 1);
+        });
+    })
+    .unwrap();
+}
+
 /// A new tracked file and a deleted one are saves too.
 #[test]
 fn a_new_tracked_file_and_a_deleted_one_are_saves_too() {
@@ -481,6 +524,8 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                 .collect();
             let mut r = Repo::new(b2, &refs).await;
             r.store.set_fold_min(2);
+            // a few fresh blobs make a segment, so the run crosses flushes and merges
+            r.store.set_fresh_min(4);
             let mut seq = 0u64;
             let mut next_new = 0;
             for stepno in 0..40 {
@@ -538,6 +583,7 @@ fn the_index_answers_what_the_disk_holds_after_any_run_of_steps() {
                     }
                     _ => {
                         crate::restart_store(&mut r.store).await;
+                        r.store.set_fresh_min(4);
                         "restart"
                     }
                 };

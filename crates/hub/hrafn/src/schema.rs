@@ -25,12 +25,16 @@
 /// 16: `tree.state` is `seeding` or `seeded` alone: what the watcher missed is not a fact of the store (a restart begins
 /// with a doubt of every tree). `unreadable`: the files that are there and cannot be read (`unread.rs`).
 /// 17: `file_owed`: a question reads the files that wait for their parse from an index of them alone.
-pub const SCHEMA_VERSION: u32 = 17;
+/// 18: `ngram_fresh`: the grams of a new blob of a small write are one row until enough are there for a segment.
+pub const SCHEMA_VERSION: u32 = 18;
 
 /// The oldest version that a step brings up to date; an older store is made again.
 const BASE: u32 = 16;
 
 const STEP_17: &str = "create index file_owed on file(tree, path) where owed = 1;";
+
+const STEP_18: &str =
+    "create table ngram_fresh(id integer primary key, wild integer not null, grams blob not null);";
 
 /// The folder of the projects' stores under the hub's state: `<state>/code/<id>.db`.
 pub const CODE_DIR: &str = "code";
@@ -125,6 +129,8 @@ pub(crate) use new_instance;
 ///   delta-encoded blob ids per gram (with their count `n`; `wild` blobs are the gram `-1`), written by the one writer in
 ///   the transaction that writes the files' rows. A segment is `building` (a merge's, read by no query), `live` or
 ///   `dropped` (merged away, its rows deleted in later chunks); `meta` `ngram_total` is the writer's count of indexed blobs.
+/// - `ngram_fresh`: the new blobs that are in no segment yet (`ngram_blob.seg` 0), each one row with all its grams, so a
+///   save writes a few rows whatever its count of grams. A plan reads each of them; the merger writes them as a segment.
 /// - `file.seq`: the watcher's sequence of the save the row holds (a pass keeps it); `file.owed`: the row is a save's and
 ///   its chunks, symbols and references come with the next pass; `dev`, `ino`, `stat_size`, `mtime_ns`, `ctime_ns` and
 ///   `stat_at` are the file's status when the row's bytes were read and when (git's racy-clean rule, `exact.rs`).
@@ -274,6 +280,12 @@ create table ngram_post(
 ) without rowid;
 create index ngram_post_seg on ngram_post(seg, gram);
 
+create table ngram_fresh(
+  id integer primary key,
+  wild integer not null,
+  grams blob not null
+);
+
 create table gone(
   path text primary key,
   seq integer not null
@@ -324,11 +336,18 @@ pub static SCHEMA_CHAIN: urdr::Schema = urdr::Schema {
     class: urdr::schema::Class::Derived,
     base: BASE,
     create,
-    steps: &[urdr::schema::Step {
-        to: 17,
-        up: urdr::schema::Up::Sql(STEP_17),
-        foreign_keys_off: false,
-    }],
+    steps: &[
+        urdr::schema::Step {
+            to: 17,
+            up: urdr::schema::Up::Sql(STEP_17),
+            foreign_keys_off: false,
+        },
+        urdr::schema::Step {
+            to: 18,
+            up: urdr::schema::Up::Sql(STEP_18),
+            foreign_keys_off: false,
+        },
+    ],
     refill: urdr::schema::Refill::OwnerPass,
     commit: None,
 };

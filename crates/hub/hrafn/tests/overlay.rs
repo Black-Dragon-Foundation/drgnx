@@ -1356,6 +1356,7 @@ async fn live_tier_0(f: &Fixture) -> usize {
 /// segments (an overlay write adds one segment and merges nothing).
 async fn nine_overlay_writes(f: &Fixture) {
     overlay::seed(&f.cx(Arc::new(GitCli))).await.unwrap();
+    crate::settle(&f.store).await;
     for i in 0..9 {
         let name = format!("o{i}.txt");
         write_async(
@@ -1369,6 +1370,7 @@ async fn nine_overlay_writes(f: &Fixture) {
         overlay::recheck(&f.cx(Arc::new(GitCli)), &[name])
             .await
             .unwrap();
+        crate::settle(&f.store).await;
     }
     assert!(live_tier_0(f).await >= 9, "a write merges nothing");
 }

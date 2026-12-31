@@ -509,6 +509,7 @@ params! {
     SearchEmbedders(Empty),
     SearchEmbedRetry(Empty),
     SearchModelDownload(search::DownloadParams),
+    SearchModelDownloadStop(search::StopDownloadParams),
     SearchModelImport(search::ModelImportParams),
     SearchTextEngine(search::TextEngineParams),
     SearchTextModel(search::TextModelParams),

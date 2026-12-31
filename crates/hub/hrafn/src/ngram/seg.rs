@@ -259,13 +259,25 @@ pub(crate) fn plan(c: &Connection, need: &Need) -> urdr::Result<Planned> {
         reads: Vec::new(),
         counts: HashMap::new(),
     };
-    let ids = p.eval(need)?.filter(|ids| {
+    // the fresh blobs are in no segment: each of them is a candidate of every need
+    let ids = match p.eval(need)? {
+        Some(ids) => Some(union(&ids, &fresh_ids(c)?)),
+        None => None,
+    };
+    let ids = ids.filter(|ids| {
         (ids.len() as u64).saturating_mul(100) <= p.total.saturating_mul(SCAN_SHARE as u64)
     });
     Ok(Planned {
         ids,
         reads: p.reads,
     })
+}
+
+/// The ids of the blobs that are in no segment yet, ascending.
+fn fresh_ids(c: &Connection) -> urdr::Result<Vec<u32>> {
+    Ok(c.prepare("select id from ngram_fresh order by id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?)
 }
 
 /// The index id of the blob BLOB (none: it is not indexed).

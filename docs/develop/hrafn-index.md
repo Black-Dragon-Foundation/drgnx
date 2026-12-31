@@ -71,11 +71,15 @@ reads `search/status` for the rest.
 
 ## The index
 
-A sparse n-gram index over blobs: each blob (a git blob id) is indexed once, whatever paths hold it. Three tables, all
+A sparse n-gram index over blobs: each blob (a git blob id) is indexed once, whatever paths hold it. Four tables, all
 written by the one writer (`CodeStore::apply`, `snapshot/ngram.rs`) in the transaction that writes the files' rows:
 
 - `ngram_seg`: a segment, `live`, `building` (a merge's, read by no query) or `dropped` (merged away, its rows deleted
-  in later chunks). A pass writes one segment per batch; a save writes a one-row segment.
+  in later chunks). A write with 64 new blobs or more (a batch of a pass) is one segment.
+- `ngram_fresh`: a write with fewer new blobs (a save) keeps each as one row with all its grams, and no posting row, so
+  a save writes a few rows whatever its count of grams. A plan takes each fresh blob as a candidate, so it is read and
+  checked. When 64 are there, the merger drops those that no file names and, with 48 or more left, writes up to 96 of
+  them as one segment.
 - `ngram_blob`: each indexed blob and its id (autoincrement, so an id is never reused).
 - `ngram_post`: per gram and segment, the count `n` and the delta-encoded blob ids. Blobs that hold a code point a
   case-insensitive match may reach through another byte are the gram `-1` (`wild`), a list like any other.
@@ -237,7 +241,7 @@ differs is marked dirty.
 
 A watcher's `File` event of the main checkout becomes `save::saved`: the saver reads the file on the CPU (never in the
 store thread), takes its blob id and grams, and sends `Change::Saved` (one small commit for 32 saves at most): the
-row, its one-row segment, the dirty row and the **owed parse** in one transaction. The next query finds it with no
+row, its fresh row of the index, the dirty row and the **owed parse** in one transaction. The next query finds it with no
 pass; the parse modes (names, keywords, meaning) do not have it yet and say so (`pending`). The next pass writes the
 chunks, symbols and references and clears `owed`.
 
@@ -285,7 +289,9 @@ makes it `live` and the inputs `dropped`; later chunks delete the dropped rows. 
 the log stays below its limit. No epoch moves. A `building` segment a
 kill left is deleted at open.
 
-**Who runs the merge.** Every write adds one segment: a pass, a save, and each job of a worktree's overlay (seed, re-diff,
+The fresh blobs become a segment by the same steps: their `building` segment has no inputs.
+
+**Who runs the merge.** Every write adds to the index: a pass, a save, and each job of a worktree's overlay (seed, re-diff,
 re-check). So the owner runs `hrafn::maintain` as an effect after each of these commits. For an overlay job
 (`Project::start`) it runs in the job's task after the tree's job count fell to zero and the gate was told, not inside
 the job: a query's gate (`tree_gate`, `wait_idle`) waits for that count only, so a merge never makes an answer wait or
