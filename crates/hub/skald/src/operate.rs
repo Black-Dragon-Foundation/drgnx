@@ -514,7 +514,7 @@ mod tests {
         };
         assert_eq!(shipped_state(&lock(&[]), "rust"), State::Absent);
         assert_eq!(shipped_state(&lock(&["rust"]), "rust"), installed);
-        assert_eq!(shipped_state(&lock(&[]), "dart"), installed);
+        assert_eq!(shipped_state(&lock(&[]), "no-grammar"), installed);
         let without = without_pack(lock(&["rust", "go"]), "rust");
         assert_eq!(shipped_state(&without, "rust"), State::Removed);
         assert_eq!(shipped_state(&without, "go"), installed);

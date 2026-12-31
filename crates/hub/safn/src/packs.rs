@@ -123,7 +123,7 @@ mod tests {
             layers("pack:python"),
             ["grammar", "mode", "server", "format", "search", "debug"]
         );
-        assert_eq!(layers("pack:terraform"), ["mode", "format"]);
+        assert_eq!(layers("pack:terraform"), ["grammar", "mode", "format"]);
         assert_eq!(
             layers("pack:kotlin"),
             ["grammar", "mode", "server", "format"]
