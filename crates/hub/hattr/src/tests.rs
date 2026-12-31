@@ -409,7 +409,7 @@ layers = ["vscode"]
         assert_eq!(or.zdr, Some(true));
         assert_eq!(v.ai_roles[0].chain.len(), 2);
         // what is not a runtime setting has no place to go: RUNTIME is the whole list
-        assert_eq!(RUNTIME_NAMES.len(), 124);
+        assert_eq!(RUNTIME_NAMES.len(), 125);
         assert!(RUNTIME_NAMES.iter().all(|n| {
             [
                 "agents.",
@@ -854,7 +854,8 @@ fn served(b: &saman::Blocking) -> (Settings, tempfile::TempDir, tempfile::TempDi
 #[test]
 fn the_list_has_each_key_once_with_its_levels_file_and_line() {
     saman::entry(|b| {
-        let (s, dir, ..) = served(b);
+        // the store's folder lives as long as the settings: `..` would remove it here
+        let (s, dir, _db_dir, _store) = served(b);
         let folder = tempfile::tempdir().unwrap();
         let at = Some(folder.path());
         s.set_level(b, "ui.zoom", serde_json::json!(1.5), "user", None)
@@ -887,7 +888,7 @@ fn the_list_has_each_key_once_with_its_levels_file_and_line() {
 #[test]
 fn the_list_of_two_projects_gives_each_its_own_values() {
     saman::entry(|b| {
-        let (s, ..) = served(b);
+        let (s, _dir, _db_dir, _store) = served(b);
         let one = tempfile::tempdir().unwrap();
         let two = tempfile::tempdir().unwrap();
         s.set_level(

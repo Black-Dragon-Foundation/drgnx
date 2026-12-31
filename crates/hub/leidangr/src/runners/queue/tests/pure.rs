@@ -459,6 +459,7 @@ fn a_filled_jobs_db_at_15_keeps_its_queue_and_its_history() {
                      alter table job drop column submitted; alter table job drop column name; \
                      alter table job drop column project; alter table job drop column verdict; \
                      alter table job drop column stage; alter table job drop column stage_digest; \
+                     alter table rq_history drop column work; \
                      drop table rq_disk; \
                      update meta set value = '15' where key = 'schema'; \
                      insert into job_unit_pass(stage, unit, key, job, at, tests) values ('s', 'u', 'k', 'xp', 1, 5);",

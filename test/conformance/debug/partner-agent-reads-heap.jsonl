@@ -1,4 +1,4 @@
-{"scenario": "debug/partner-agent-reads-heap", "requires": ["v1", "test-hooks"], "doc": "The agent reads the heap graph of an expression in the user's stopped session (debug_read what=heap, gated by debug.read): the objects reached from it, each once, with the stop's epoch; nothing is recorded and the session stays stopped."}
+{"scenario": "debug/partner-agent-reads-heap", "requires": ["v1", "test-hooks"], "doc": "The agent reads the heap graph of an expression in the user's stopped session (debug_read what=heap): an expression runs code in the program, so it asks first as a live evaluate does (debug.live-eval: a card, the user allows it, the agent calls again): the objects reached from it, each once, with the stop's epoch; nothing is recorded and the session stays stopped."}
 {"do": "root"}
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "write_file", "path": "$CONFIG/settings.toml", "mode": "600", "text": "agents.profiles = { mock-claude = { command = [\"$MOCK\", \"acp\", \"--as\", \"claude\"], provider = \"claude\" } }\nagents.matrix = { preset = \"autonomous\" }\n"}
@@ -18,6 +18,11 @@
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"id": "$capture:a", "name": "$string"}}, "within_ms": 30000}
 {"do": "send", "conn": "c", "json": {"id": 102, "method": "agents/send", "params": {"id": "$a", "text": "call:debug op=read args={\"what\": \"heap\", \"debug_session\": \"$s\", \"expr\": \"ring\"}"}}}
 {"do": "expect", "conn": "c", "json": {"id": 102, "result": true}}
+{"do": "expect", "conn": "e", "json": {"event": "card", "data": {"id": "$capture:req", "kind": "matrix"}}, "within_ms": 30000}
+{"do": "send", "conn": "c", "json": {"id": 103, "method": "cards/settle", "params": {"card": "$req", "choice": "allow"}}}
+{"do": "expect", "conn": "c", "json": {"id": 103, "result": {"settled": true}}}
+{"do": "send", "conn": "c", "json": {"id": 104, "method": "agents/send", "params": {"id": "$a", "text": "call:debug op=read args={\"what\": \"heap\", \"debug_session\": \"$s\", \"expr\": \"ring\"}"}}}
+{"do": "expect", "conn": "c", "json": {"id": 104, "result": true}}
 {"do": "run", "bin": "/bin/sh", "args": ["-c", "grep -q 'call: {.*ring.next' $STATE/hub/transcripts/$a.jsonl && grep -q 'call: {.*epoch' $STATE/hub/transcripts/$a.jsonl || { grep -o 'call:[^\"]*' $STATE/hub/transcripts/$a.jsonl >&2; exit 1; }"], "expect_code": 0, "retry_ms": 30000}
 {"do": "send", "conn": "e", "json": {"id": 6, "method": "debug/control", "params": {"session": "$s", "op": "stop"}}}
 {"do": "expect", "conn": "e", "json": {"id": 6, "result": true}, "within_ms": 10000}

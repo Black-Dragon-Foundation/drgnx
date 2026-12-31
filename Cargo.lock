@@ -3360,6 +3360,7 @@ dependencies = [
  "stund",
  "vag",
  "villa",
+ "zune-jpeg",
 ]
 
 [[package]]

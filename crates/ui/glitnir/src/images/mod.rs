@@ -16,6 +16,7 @@
 pub mod anim;
 pub mod composite;
 pub mod gif;
+pub mod jpeg;
 pub mod png;
 pub mod webp;
 
@@ -33,6 +34,7 @@ pub const GLITNIR_E_ARG: i32 = -2;
 pub const GLITNIR_IMG_PNG: u32 = 0;
 pub const GLITNIR_IMG_GIF: u32 = 1;
 pub const GLITNIR_IMG_WEBP: u32 = 2;
+pub const GLITNIR_IMG_JPEG: u32 = 3;
 
 /// The data is not of the format (PNG: the signature is wrong).
 pub const GLITNIR_IMG_E_NOT_IMAGE: i32 = 1;
@@ -69,6 +71,8 @@ pub struct Params {
     /// The largest width and height; negative: no limit.
     pub limit_w: i64,
     pub limit_h: i64,
+    /// The most pixels (width times height); negative: no limit but [`MAX_PIXELS`].
+    pub max_pixels: i64,
     /// Non-zero: a real alpha channel is composited over `bg_*` (16 bits per channel).
     pub bg_set: u8,
     pub bg_r: u16,
@@ -92,6 +96,7 @@ impl Default for Params {
         Params {
             limit_w: -1,
             limit_h: -1,
+            max_pixels: -1,
             bg_set: 0,
             bg_r: 0,
             bg_g: 0,
@@ -351,7 +356,8 @@ pub fn size_ok(p: &Params, w: i64, h: i64) -> Result<(), Error> {
         && h <= i64::from(i32::MAX)
         && (p.limit_w < 0 || w <= p.limit_w)
         && (p.limit_h < 0 || h <= p.limit_h)
-        && w * h <= MAX_PIXELS;
+        && w * h <= MAX_PIXELS
+        && (p.max_pixels < 0 || w * h <= p.max_pixels);
     if ok { Ok(()) } else { Err(Error::Size) }
 }
 
@@ -365,8 +371,106 @@ fn decode(
         GLITNIR_IMG_PNG => png::decode(data, p).map_err(Some),
         GLITNIR_IMG_GIF => gif::decode(data, p, state).map_err(Some),
         GLITNIR_IMG_WEBP => webp::decode(data, p, state).map_err(Some),
+        GLITNIR_IMG_JPEG => jpeg::decode(data, p).map_err(Some),
         _ => Err(None),
     }
+}
+
+/// A picture that can be drawn: premultiplied ARGB, each pixel opaque or clear.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    pub argb: Vec<u32>,
+}
+
+/// Why a file gives no picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unshown {
+    Format,
+    TooLarge,
+    NoMemory,
+    Broken,
+}
+
+impl Unshown {
+    /// The sentence for the user.
+    pub fn sentence(self) -> &'static str {
+        match self {
+            Unshown::Format => "drgnx shows PNG, JPEG, GIF and WebP pictures.",
+            Unshown::TooLarge => "The picture has too many pixels.",
+            Unshown::NoMemory => "There is not enough memory for the picture.",
+            Unshown::Broken => "The file is broken.",
+        }
+    }
+}
+
+/// The first picture of DATA, a PNG, GIF, WebP or JPEG file by its first bytes, of at most MOST_PIXELS pixels: the size is
+/// checked from the header, before memory is taken for the pixels. An alpha channel is laid over BG (0x00RRGGBB).
+pub fn picture(data: &[u8], most_pixels: i64, bg: u32) -> Result<Picture, Unshown> {
+    let format = match data {
+        [0x89, b'P', b'N', b'G', ..] => GLITNIR_IMG_PNG,
+        [b'G', b'I', b'F', b'8', ..] => GLITNIR_IMG_GIF,
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => GLITNIR_IMG_WEBP,
+        _ if data.starts_with(&jpeg::SIGNATURE) => GLITNIR_IMG_JPEG,
+        _ => return Err(Unshown::Format),
+    };
+    let wide = |at: u32| (at >> 16 & 0xff) as u16 * 257;
+    let mut p = Params {
+        max_pixels: most_pixels,
+        bg_set: 1,
+        bg_r: wide(bg),
+        bg_g: wide(bg << 8),
+        bg_b: wide(bg << 16),
+        frame_index: 0,
+        ..Params::default()
+    };
+    let run = |p: &Params| catch_unwind(AssertUnwindSafe(|| decode(format, data, p, None)));
+    let mut done = run(&p);
+    // a PNG whose alpha goes through gamma tables: without the background it keeps its own mask
+    if matches!(done, Ok(Err(Some(Error::Host)))) {
+        p.bg_set = 0;
+        done = run(&p);
+    }
+    let image = match done {
+        Ok(Ok(image)) => image,
+        Ok(Err(Some(Error::Size))) => return Err(Unshown::TooLarge),
+        Ok(Err(Some(Error::NoMem))) => return Err(Unshown::NoMemory),
+        _ => return Err(Unshown::Broken),
+    };
+    let (width, height) = (image.width as u32, image.height as u32);
+    let mut argb: Vec<u32> = image
+        .pixels
+        .as_slice()
+        .iter()
+        .map(|v| v | 0xff00_0000)
+        .collect();
+    if let Some(mask) = &image.mask {
+        for (to, m) in argb.iter_mut().zip(mask.as_slice()) {
+            if *m == 0 {
+                *to = 0;
+            }
+        }
+    }
+    Ok(Picture {
+        width,
+        height,
+        argb,
+    })
 }
 
 /// Decode LEN bytes at DATA of FORMAT (`GLITNIR_IMG_*`) under PARAMS into OUT.

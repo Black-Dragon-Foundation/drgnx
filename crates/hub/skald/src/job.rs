@@ -61,7 +61,7 @@ pub struct CheckJob {
     pub min_abi: u32,
     /// The queries to compile against it: the file's name for an error, and where the text is.
     pub queries: Vec<(String, PathBuf)>,
-    /// A row of the parser test ([`STRESS_ROWS`]) that the child parses after the load, as `ROW`, or `ROW:MOST` for a
+    /// A row of the parser test ([`STRESS_ROWS`]) that the child parses after the load, as `ROW`, or `ROW@MOST` for a
     /// grammar with a bound on its texts.
     pub stress: Option<String>,
 }
@@ -89,9 +89,22 @@ const BROKEN: &str = "\"'`([{<<~\n/* --[[ <!-- \"\"\" ''' #| {{ $( ${ <?php \\\n
 /// the editor cancels one; a scanner that loops gives no call, and the deadline of the child ends it.
 const PARSE_WORK_MOST: u32 = 100_000;
 
+/// The word before a row's name for its short run: the same marks in 25 KB, asked for when our time limit ended the
+/// 200 KB. The parse then has to end by itself: a grammar whose time grows fast with the text passes, one that loops
+/// does not.
+const SHORT: &str = "short:";
+
+/// The most calls of the progress callback for one text of a short run. Measured at 25 KB: the grammars that pass make
+/// at most 3001 calls (markdown-inline), and this cap leaves three times that.
+const SHORT_CALLS_MOST: u32 = 10_000;
+
 /// The texts of the row ROW, each cut to at most MOST bytes when the grammar has such a bound, or none for a row that
 /// is not in [`STRESS_ROWS`].
 fn stress_texts(row: &str, most: Option<usize>) -> Option<Vec<String>> {
+    let (row, bytes, lines) = match row.strip_prefix(SHORT) {
+        Some(row) => (row, 25_000, 12_500),
+        None => (row, 200_000, 100_000),
+    };
     let (_, unit) = STRESS_ROWS.iter().find(|r| r.0 == row)?;
     let mut texts = match row {
         "broken" => vec![BROKEN.to_owned(), BROKEN.repeat(200)],
@@ -100,8 +113,8 @@ fn stress_texts(row: &str, most: Option<usize>) -> Option<Vec<String>> {
             .flat_map(|(at, _)| [BROKEN[..at].to_owned(), BROKEN[at..].to_owned()])
             .collect(),
         _ => vec![
-            unit.repeat(200_000 / unit.len()),
-            format!("{}\n", unit.trim_end()).repeat(100_000),
+            unit.repeat(bytes / unit.len()),
+            format!("{}\n", unit.trim_end()).repeat(lines),
         ],
     };
     if let Some(most) = most {
@@ -116,10 +129,11 @@ fn stress_texts(row: &str, most: Option<usize>) -> Option<Vec<String>> {
     Some(texts)
 }
 
-/// Parses the texts of the row ROW with LANGUAGE. It returns unless the grammar crashes or loops.
+/// Parses the texts of the row ROW with LANGUAGE. It returns unless the grammar crashes or loops; a short run also ends
+/// with an error when a text needs more than [`SHORT_CALLS_MOST`] calls.
 fn stress(language: &Language, row: &str) -> Result<(), JobError> {
-    // `ROW` or `ROW:MOST`, the bound of the grammar's parts
-    let (name, most) = match row.split_once(':') {
+    // `ROW` or `ROW@MOST`, the bound of the grammar's parts
+    let (name, most) = match row.split_once('@') {
         Some((name, most)) => (name, most.parse().ok()),
         None => (row, None),
     };
@@ -129,12 +143,18 @@ fn stress(language: &Language, row: &str) -> Result<(), JobError> {
     parser
         .set_language(language)
         .map_err(|e| JobError::Load(e.to_string()))?;
+    let short = row.starts_with(SHORT);
+    let most = if short {
+        SHORT_CALLS_MOST
+    } else {
+        PARSE_WORK_MOST
+    };
     for text in texts {
         let bytes = text.as_bytes();
         let mut calls = 0;
         let mut ask = |_: &tree_sitter::ParseState| {
             calls += 1;
-            if calls > PARSE_WORK_MOST {
+            if calls > most {
                 std::ops::ControlFlow::Break(())
             } else {
                 std::ops::ControlFlow::Continue(())
@@ -147,6 +167,11 @@ fn stress(language: &Language, row: &str) -> Result<(), JobError> {
         );
         // a cancelled parse is not gone on with
         parser.reset();
+        if short && calls > most {
+            return Err(JobError::Load(format!(
+                "at 25 KB the parse needs more than {most} calls of its progress callback"
+            )));
+        }
     }
     Ok(())
 }
@@ -936,18 +961,25 @@ fn child_check(
     };
     let abi = child_answer(b, job.clone(), opts)?;
     if opts.stress {
-        for (row, _) in STRESS_ROWS {
-            let row_and_most = match part_bytes_most {
-                Some(most) => format!("{row}:{most}"),
-                None => row.to_owned(),
+        for (row, unit) in STRESS_ROWS {
+            let of = |row: String| {
+                let row = match part_bytes_most {
+                    Some(most) => format!("{row}@{most}"),
+                    None => row,
+                };
+                let job = CheckJob {
+                    queries: Vec::new(),
+                    stress: Some(row),
+                    ..job.clone()
+                };
+                child_answer(b, job, opts)
             };
-            let job = CheckJob {
-                queries: Vec::new(),
-                stress: Some(row_and_most),
-                ..job.clone()
-            };
-            child_answer(b, job, opts)
-                .map_err(|e| JobError::Load(format!("{name}: the parser test, row {row}: {e}")))?;
+            let mut ran = of(row.to_owned());
+            // our own limit ended a long text: the same marks in 25 KB must end by themselves
+            if !unit.is_empty() && matches!(ran, Err(JobError::Late(_))) {
+                ran = of(format!("{SHORT}{row}"));
+            }
+            ran.map_err(|e| JobError::Load(format!("{name}: the parser test, row {row}: {e}")))?;
         }
     }
     Ok(abi)

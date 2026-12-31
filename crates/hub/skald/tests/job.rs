@@ -458,6 +458,34 @@ fn a_grammar_that_crashes_in_the_parser_test_is_named_with_its_row() {
     .unwrap();
 }
 
+// Proves: a row that our time limit ends passes when its short run ends, and fails with the row's name when the short
+// run does not end either.
+#[test]
+fn a_row_over_the_time_limit_passes_only_when_its_short_run_ends() {
+    saman::entry(|b| {
+        let d = tempfile::tempdir().unwrap();
+        let (repo, commit, tree) = fixture_repo(b, d.path());
+        let mut o = opts(d.path(), 14);
+        o.stress = true;
+        o.check_timeout = std::time::Duration::from_secs(5);
+        let slow = |b: &saman::Blocking, rows: &str| {
+            let body = format!("case \"$*\" in {rows}) exec sleep 60;; esac; echo ok 14");
+            plain_launch_for_tests(checker(b, d.path(), &body))
+        };
+        o.check_launch = slow(b, "*stress=open-square*");
+        let staged = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap();
+        assert_eq!(staged.len(), 1);
+
+        o.check_launch = slow(b, "*open-square*");
+        let e = run(b, &[unit(&repo, &commit, &tree)], &[], &o).unwrap_err();
+        assert!(
+            matches!(&e, JobError::Load(m) if m.contains("row open-square") && m.contains("did not finish")),
+            "{e}"
+        );
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_checker_that_never_returns_is_killed_at_the_deadline() {
     saman::entry(|b| {
