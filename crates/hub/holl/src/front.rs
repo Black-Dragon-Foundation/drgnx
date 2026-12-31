@@ -37,6 +37,7 @@ use stjorn::host::Host as _;
 use stofn::arm;
 use stofn::exit::Exit;
 
+mod beside;
 #[cfg(all(test, feature = "test-hooks"))]
 mod cut_tests;
 #[cfg(test)]
@@ -51,6 +52,8 @@ mod index_host_tests;
 #[cfg(test)]
 pub(crate) mod open_projects_tests;
 mod opens;
+#[cfg(test)]
+mod route_tests;
 mod rules;
 
 /// What `status` and the doctor say of agents: every session starts in the job sandbox (`agents::launch`), and a host
@@ -123,6 +126,9 @@ pub struct Front {
     pub notebooks: crate::notebook::rpc::Hub,
     /// The folders each connection watches for the Explorer ([`crate::explorer`]).
     pub explorer: crate::explorer::Dirs,
+    /// The calls that run beside their connection's line, and the front that they share.
+    turns: crate::turns::Turns,
+    me: std::sync::OnceLock<std::sync::Weak<Front>>,
     pub(crate) packs: Arc<crate::packs::Packs>,
     /// The language servers ([`crate::language_servers`]).
     pub(crate) language_servers: crate::language_servers::Held,
@@ -299,6 +305,8 @@ impl Front {
             debug: crate::debug::wire::Hub::default(),
             notebooks: crate::notebook::rpc::Hub::default(),
             explorer: crate::explorer::Dirs::publishing(bus.bus(), urdr::new_instance()),
+            turns: crate::turns::Turns::default(),
+            me: std::sync::OnceLock::new(),
             packs: crate::packs::Packs::publishing(bus.bus(), urdr::new_instance()),
             language_servers: Default::default(),
             ignore_shutdown: AtomicBool::new(false),
@@ -539,6 +547,7 @@ impl Front {
         self.extensions.gone(conn);
         self.notebooks.gone(conn);
         self.explorer.gone(conn);
+        self.turns.gone(conn);
         self.language_servers.gone(conn);
     }
 
@@ -1031,6 +1040,11 @@ impl Front {
                 return;
             }
         };
+        self.run(s, out, text, call).await;
+    }
+
+    /// The handler of CALL, and its answer.
+    async fn answer(&self, s: &mut Session, out: &Arc<Outbox>, call: Call) {
         let Call {
             id,
             method,
@@ -1237,7 +1251,7 @@ impl Front {
             }
             // the Explorer's listing of one folder, with its watch (crate::explorer::list)
             Params::ExplorerList(p) => arm!(
-                crate::explorer::list(self, &caller, p)
+                crate::explorer::list(self.explorer.clone(), caller.conn_id, p)
                     .await
                     .map(|r| json!(r))
             ),
@@ -1662,9 +1676,9 @@ impl Front {
             | Params::ServersStop(_)
             | Params::CompleteText(_)
             | Params::CompleteCancel(_)) => {
-                let conn = s.conn;
+                let (conn, replaced) = (s.conn, s.replaced.clone());
                 arm!(
-                    crate::language_servers::serve(self, conn, p)
+                    crate::language_servers::serve(self, conn, replaced, p)
                         .await
                         .unwrap_or_else(|_| unserved(method))
                 )
@@ -2190,7 +2204,7 @@ fn too_large_line(conn: u64, method: Option<&str>, id: Id, bytes: u64) -> Arc<st
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::hello::Socket;
     use runstav::registry::Class;
@@ -2283,7 +2297,7 @@ mod tests {
         })
     }
 
-    fn answers(out: &Outbox) -> Vec<Value> {
+    pub(super) fn answers(out: &Outbox) -> Vec<Value> {
         out.take_lines()
             .iter()
             .map(|l| serde_json::from_str(l).unwrap())
@@ -2800,82 +2814,6 @@ mod tests {
             f.end_now().await;
         })
     }
-
-    /// The `Params` variants `Front::line` (in FRONT, its source) hands to the handler it calls as CALL: the
-    /// `p @ (Params::A(_) | …)` group whose arm calls it.
-    fn routed<'a>(front: &'a str, call: &str) -> Vec<&'a str> {
-        let at = front
-            .find(call)
-            .unwrap_or_else(|| panic!("front.rs calls no {call}"));
-        let group = front[..at]
-            .rfind("p @ (")
-            .unwrap_or_else(|| panic!("no group before {call}"));
-        variants(&front[group..at])
-    }
-
-    /// Each `Params::NAME` TEXT names, in order.
-    fn variants(text: &str) -> Vec<&str> {
-        text.match_indices("Params::")
-            .map(|(i, m)| {
-                let rest = &text[i + m.len()..];
-                let end = rest
-                    .find(|c: char| !c.is_ascii_alphanumeric())
-                    .unwrap_or(rest.len());
-                &rest[..end]
-            })
-            .collect()
-    }
-
-    /// The variants of ROUTED that the `serve` in HANDLER (a module's source) has no arm for: they would reach no
-    /// handler at run time.
-    fn unarmed<'a>(routed: &[&'a str], handler: &str) -> Vec<&'a str> {
-        let start = handler
-            .find("pub async fn serve(")
-            .expect("the module has its serve");
-        let body = &handler[start..];
-        let body = &body[..body.find("\n}\n").unwrap_or(body.len())];
-        routed
-            .iter()
-            .copied()
-            .filter(|v| !body.contains(&format!("Params::{v}(")))
-            .collect()
-    }
-
-    #[test]
-    fn every_method_the_front_hands_on_has_an_arm_where_it_goes() {
-        let front = include_str!("front.rs");
-        let (front, _) = front
-            .split_once("#[cfg(test)]\nmod tests")
-            .expect("front.rs has its tests");
-        let handlers = [
-            ("crate::agent_core::serve(", include_str!("agent_core.rs")),
-            (
-                "crate::graph::serve(",
-                include_str!("../../stjorn/src/graph.rs"),
-            ),
-            ("coord::serve(&self.writer", include_str!("coord.rs")),
-        ];
-        let mut all = Vec::new();
-        for (call, src) in handlers {
-            let routed = routed(front, call);
-            assert!(routed.len() > 3, "{call}: {routed:?}");
-            assert_eq!(unarmed(&routed, src), Vec::<&str>::new(), "{call}");
-            all.extend(routed);
-        }
-        // every method of the registry decodes to a variant `line` names (its match is exhaustive: the compiler
-        // checks the rest)
-        for v in Params::VARIANTS {
-            assert!(
-                all.contains(v) || front.contains(&format!("Params::{v}(")),
-                "{v}"
-            );
-        }
-        // the check bites: a variant routed to a handler with no arm for it
-        let doctored =
-            "pub async fn serve(\n    Ok(match p {\n        Params::A(p) => 1,\n    })\n}\n";
-        assert_eq!(unarmed(&["A", "B"], doctored), ["B"]);
-    }
-
     /// [14a] an answer over the limit is the typed error `too-large` on its id: its size, the limit and the params of
     /// the method that ask for less; never `internal`, never a cut line
     #[test]

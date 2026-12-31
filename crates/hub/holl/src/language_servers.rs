@@ -40,6 +40,7 @@ fn path(p: &runstav::types::AbsPath) -> PathBuf {
 
 fn refused(e: villa::Error) -> Error {
     let code = match e.kind() {
+        villa::Kind::Cancelled if e.message() == tulkr::service::REPLACED => ErrorCode::Replaced,
         villa::Kind::Invalid => ErrorCode::InvalidParams,
         _ => ErrorCode::Unavailable,
     };
@@ -115,7 +116,12 @@ fn question(params: Params, conn: u64) -> Result<Ask, Box<Params>> {
 }
 
 /// The `lsp/*` and `servers/*` methods.
-pub async fn serve(f: &Front, conn: u64, params: Params) -> Asked {
+pub async fn serve(
+    f: &Front,
+    conn: u64,
+    replaced: Option<std::sync::Arc<tokio::sync::Notify>>,
+    params: Params,
+) -> Asked {
     // text at a cursor comes from a model's server, not from a language server
     let params = match params {
         p @ (Params::CompleteText(_) | Params::CompleteCancel(_)) => {
@@ -140,7 +146,8 @@ pub async fn serve(f: &Front, conn: u64, params: Params) -> Asked {
         Params::LspHold(p) => taken(service.hold(&path(&p.root), &path(&p.path), conn, p.on)),
         p => {
             let ask = question(p, conn)?;
-            service.ask(ask).await.map_err(refused)
+            let replaced = replaced.unwrap_or_default();
+            service.ask_until(ask, &replaced).await.map_err(refused)
         }
     })
 }

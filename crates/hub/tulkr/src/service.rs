@@ -41,6 +41,13 @@ const NAME_MAX: usize = 256;
 const NOT_SERVED: i64 = -32601;
 const NOT_HERE: &str = "This place cannot be renamed.";
 
+/// What a question that a newer one replaced ends with.
+pub const REPLACED: &str = "a newer question replaced this one";
+
+fn replaced() -> villa::Error {
+    villa::Error::cancelled(REPLACED)
+}
+
 /// What a question asks. Lines count from 0, columns are bytes of UTF-8.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
@@ -752,6 +759,12 @@ impl<H: Host> Service<H> {
     /// The answer of the server of ASK's file. It waits up to `servers.wait` for one that starts; an error says why
     /// there is no answer.
     pub async fn ask(&self, ask: Ask) -> villa::Result<Value> {
+        self.ask_until(ask, &tokio::sync::Notify::new()).await
+    }
+
+    /// [`Service::ask`] that ends with [`REPLACED`] when STOP is told while it waits for the server: never between
+    /// two documents that the server is told of.
+    pub async fn ask_until(&self, ask: Ask, stop: &tokio::sync::Notify) -> villa::Result<Value> {
         let unavailable = |why: String| villa::Error::unavailable(why);
         if !ask.path.starts_with(&ask.root) {
             return Err(villa::Error::invalid("the file is not in the folder"));
@@ -769,7 +782,11 @@ impl<H: Host> Service<H> {
         // a list of completions comes while the user types: it starts a server and does not wait for it
         let listed = matches!(ask.what, What::Completion(_));
         let start = if listed { Duration::ZERO } else { wait };
-        match handle.ready(start).await {
+        let ready = tokio::select! {
+            ready = handle.ready(start) => ready,
+            () = stop.notified() => return Err(replaced()),
+        };
+        match ready {
             Some(Ok(Phase::Ready { .. } | Phase::Turn { .. })) => {}
             Some(Err(_)) if listed => return Err(unavailable("the server is starting".into())),
             Some(Ok(Phase::Refused(refusal))) => return Err(unavailable(refusal.words())),
@@ -794,16 +811,18 @@ impl<H: Host> Service<H> {
             .turns
             .clone();
         loop {
-            let turn = turns
-                .take(ask.caller)
-                .await
-                .ok_or_else(|| unavailable("the hub ends".into()))?;
+            let turn = tokio::select! {
+                turn = turns.take(ask.caller) => {
+                    turn.ok_or_else(|| unavailable("the hub ends".into()))?
+                }
+                () = stop.notified() => return Err(replaced()),
+            };
             let client = handle
                 .client()
                 .await
                 .ok_or_else(|| unavailable("the server ended".into()))?;
             let answered = self
-                .in_turn(&key, &handle, &client, &ask, &turn, wait)
+                .in_turn(&key, (&handle, &client), &ask, &turn, wait, stop)
                 .await;
             handle.tell(Event::TurnEnded);
             // an agent's turn that a person stopped starts again
@@ -818,11 +837,11 @@ impl<H: Host> Service<H> {
     async fn in_turn(
         &self,
         key: &ServerAt,
-        handle: &Handle,
-        client: &Arc<Client>,
+        (handle, client): (&Handle, &Arc<Client>),
         ask: &Ask,
         turn: &Turn,
         wait: Duration,
+        stop: &tokio::sync::Notify,
     ) -> villa::Result<Option<Value>> {
         let failed = |e: crate::client::Failure| villa::Error::unavailable(e.to_string());
         let lies = self.live.host.texts(&ask.root, ask.conn, ask.kind).await?;
@@ -926,25 +945,24 @@ impl<H: Host> Service<H> {
             };
             request_of(&ask.what, &ask.path, &over)?
         };
+        // a dropped request is taken back from the server; only an agent's turn is ever stopped
         let request = |method: &'static str, params: Value| async move {
-            if ask.caller == Caller::Person {
-                return client.request(method, params, wait).await.map(Some);
-            }
-            // a dropped request is taken back from the server
             tokio::select! {
-                result = client.request(method, params, wait) => result.map(Some),
+                result = client.request(method, params, wait) => Ok(Some(result)),
                 () = turn.stopped() => Ok(None),
+                () = stop.notified() => Err(replaced()),
             }
         };
-        let prepared = request(method, params.clone()).await;
+        let Some(prepared) = request(method, params.clone()).await? else {
+            return Ok(None);
+        };
         let result = match (&ask.what, prepared) {
-            (_, Ok(None)) => return Ok(None),
             (What::Rename { name, .. }, prepared) => {
                 let prepared = match prepared {
-                    Ok(Some(range)) if range.is_null() => {
+                    Ok(range) if range.is_null() => {
                         return Err(villa::Error::refused(NOT_HERE));
                     }
-                    Ok(range) => range.unwrap_or_default(),
+                    Ok(range) => range,
                     // a server with no prepareRename says it when the rename itself is asked
                     Err(crate::client::Failure::Server { code, .. }) if code == NOT_SERVED => {
                         Value::Null
@@ -956,17 +974,14 @@ impl<H: Host> Service<H> {
                     Some(name) => {
                         let mut params = params;
                         params["newName"] = json!(name);
-                        match request("textDocument/rename", params)
-                            .await
-                            .map_err(failed)?
-                        {
-                            Some(edit) => edit,
+                        match request("textDocument/rename", params).await? {
+                            Some(edit) => edit.map_err(failed)?,
                             None => return Ok(None),
                         }
                     }
                 }
             }
-            (_, prepared) => prepared.map_err(failed)?.unwrap_or_default(),
+            (_, prepared) => prepared.map_err(failed)?,
         };
         let (what, path, root) = (ask.what.clone(), ask.path.clone(), ask.root.clone());
         let mut readable = self
