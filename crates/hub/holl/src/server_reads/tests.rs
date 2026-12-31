@@ -3,8 +3,8 @@
 //!
 //! test-pattern: real store (D). Nothing sleeps.
 
-use gleipnir::cap::Cap;
 use laekr::host::{Host, ServerAsk, ServerWhat};
+use runstav::proof::Cap;
 
 use super::*;
 
