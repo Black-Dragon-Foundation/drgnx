@@ -407,6 +407,8 @@ impl App {
             .with_flag("selection", free && selection)
             .with_flag("clipboard", free && clipboard)
             .with_flag("terminal", free && terminal)
+            // F10 opens the File menu, and steps over while a program is debugged
+            .with_flag("debugging", free && self.debugging())
             .with_flag("clipboardEdit", free && edit)
             .with_flag("forget", free && forget)
             .with_flag("history", free && history)

@@ -108,10 +108,9 @@ fn endless_output_holds_no_line_and_no_frame() {
                 Err(_) => None,
             }
         });
-        assert!(
-            h.running(),
-            "a question is answered while the program writes"
-        );
+        // a question is answered while the program writes: the wait in `running` fails when none comes. `exec` leaves
+        // no child, so the answer itself says that nothing runs
+        h.running();
         h.close(b);
     })
     .unwrap();

@@ -34,6 +34,8 @@ pub struct Card {
     pub(crate) reach: Vec<Reach>,
     /// What `reach` has that the installed version has not.
     pub(crate) added: Vec<Reach>,
+    /// The endings of files that it opens: `extensions/add` is asked for these.
+    pub(crate) endings: Vec<String>,
     /// Endings that stay with an extension of the signed list.
     pub(crate) taken: Vec<String>,
     /// Why it cannot be installed.
@@ -99,6 +101,9 @@ pub(super) fn card(of: &Value) -> Option<Card> {
             .collect(),
         reach: reach(of, "reach"),
         added: reach(of, "added"),
+        endings: many(of, "endings")
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
         taken: many(of, "taken")
             .filter_map(|v| v.as_str().map(str::to_owned))
             .collect(),

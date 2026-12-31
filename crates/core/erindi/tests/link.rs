@@ -170,6 +170,19 @@ async fn queued_calls_go_in_order_after_hello_keys_only_when_proven() {
     assert_eq!(order, ["one", "two", "three"]);
 }
 
+async fn a_call_too_large_for_the_wire_is_refused_and_the_link_stays() {
+    // Catches: one long paste closes the connection, and each call of the editor that waits is lost with it
+    let stub = Stub::start(false).await;
+    let hub = open(&stub, opts());
+    ready(&hub).await;
+    let big = json!({ "text": "x".repeat(runstav::line::MAX_CLIENT_LINE) });
+    let refused = hub.call::<_, Echo>("term/paste", &big, LONG).await;
+    assert_eq!(refused.map_err(|e| e.kind()), Err(villa::Kind::Refused));
+    let next = hub.call::<_, Echo>("next", &json!({}), LONG).await.unwrap();
+    assert_eq!(next["echo"], "next");
+    assert_eq!(stub.connections(), 1);
+}
+
 async fn with_no_hub_the_link_wakes_on_a_capped_timer_and_then_on_nothing() {
     // the idle editor on a machine whose hub is stopped: every wake is a redial's timer, the delays double to the cap of
     // 30 s, and when 600 s were waited the link gives up and waits on no timer at all (virtual time, no real wait)

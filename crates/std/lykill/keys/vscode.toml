@@ -726,6 +726,7 @@ keys = "f9"
 [[bind]]
 command = "debug.step-over"
 keys = "f10"
+when = "debugging"
 
 [[bind]]
 command = "debug.step-in"

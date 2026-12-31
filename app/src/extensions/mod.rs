@@ -562,7 +562,12 @@ impl App {
                 } else {
                     self.shelf_call(
                         "extensions/add",
-                        json!({ "address": c.address, "commit": c.commit, "hash": c.hash }),
+                        json!({
+                            "address": c.address,
+                            "commit": c.commit,
+                            "hash": c.hash,
+                            "endings": c.endings,
+                        }),
                     )?;
                 }
             }

@@ -641,6 +641,12 @@ impl App {
         Ok(())
     }
 
+    /// Whether a debug session of the project runs.
+    pub(crate) fn debugging(&self) -> bool {
+        let d = self.debugger.as_ref();
+        d.is_some_and(|d| d.data.session().is_some())
+    }
+
     fn debug_session(&self) -> villa::Result<String> {
         let session = self.debugger.as_ref().and_then(|d| d.data.session());
         session

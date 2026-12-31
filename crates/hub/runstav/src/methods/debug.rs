@@ -820,6 +820,7 @@ pub struct DebugChildren {
 /// `debug/children`' answer: the VARIABLES.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct DebugChildList {
+    #[schemars(length(max = 100))]
     pub variables: Vec<DebugChild>,
 }
 
@@ -1139,49 +1140,49 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "debug/state", DebugState(DebugStateOf) -> DebugStateList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "the debug sessions of a project with their stops, and its watch expressions: what a view that opens during a session shows",
         ),
         method!(
             "debug/processes", DebugProcesses(DebugProcessesOf) -> DebugProcessList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "the processes of this user that a session can attach to, newest first, at most 256",
         ),
         method!(
             "debug/stack", DebugStack(DebugStack) -> DebugStackPage,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "the next page of the stopped thread's frames",
         ),
         method!(
             "debug/children", DebugChildren(DebugChildren) -> DebugChildList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "the children of a variable or a scope in a stop, at most 100 from `start`",
         ),
         method!(
             "debug/console", DebugConsole(DebugConsole) -> DebugConsoleLines,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "the lines a session's console has, from a number on, at most 256",
         ),
         method!(
             "debug/evaluate", DebugEvaluate(DebugEvaluate) -> DebugEvaluated,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "evaluate an expression in a session's frame",
         ),
         method!(
             "debug/set-value", DebugSetValue(DebugSetValue) -> DebugValue,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "give a variable another value in a stopped program",
         ),
         method!(
             "debug/watch", DebugWatch(DebugWatch) -> DebugWatchList,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Run and Debug view",
             doc: "change the watch expressions of a project (add, edit, remove, move); answers the list",
         ),
         method!(

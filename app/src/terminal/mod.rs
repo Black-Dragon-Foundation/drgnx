@@ -533,6 +533,23 @@ impl App {
         true
     }
 
+    /// The link to the hub changed: once for each time that it is ready, the hub is asked which terminals wait.
+    pub(crate) fn terms_hub(&mut self) {
+        let ready = self
+            .link
+            .as_ref()
+            .is_some_and(|l| l.hub().state().is_ready());
+        if ready && !self.terms.asked {
+            let os = self.windows.keys().next().copied().unwrap_or_default();
+            self.term_ask(os, "term/list", json!({}), move |got| TermMsg::Listed {
+                os,
+                open: false,
+                got,
+            });
+        }
+        self.terms.asked = ready;
+    }
+
     /// What a command of the terminal does.
     pub(crate) fn term_command(&mut self, os: u64, id: &str) -> villa::Result<Changed> {
         match id {
@@ -728,15 +745,6 @@ impl App {
 
     /// Each page shows what is so now, and the hub hears of a new size or of the keys; whether something changed.
     pub(crate) fn sync_terms(&mut self, b: &saman::Blocking) -> bool {
-        if !self.terms.asked && self.link.is_some() {
-            self.terms.asked = true;
-            let os = self.windows.keys().next().copied().unwrap_or_default();
-            self.term_ask(os, "term/list", json!({}), move |got| TermMsg::Listed {
-                os,
-                open: false,
-                got,
-            });
-        }
         if self.terms.open.is_empty() {
             return false;
         }

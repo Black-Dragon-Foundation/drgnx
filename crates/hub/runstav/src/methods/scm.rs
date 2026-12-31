@@ -483,19 +483,19 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "git/changes", GitChanges(ChangesParams) -> Changes,
             size: Paged { default: CHANGES_DEFAULT_LIMIT, max: CHANGES_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Source Control view",
             doc: "a repository's changed files, staged and not staged apart, with its branch: a page at a time (limit, cursor; next and remaining in the answer). The Explorer's event of a watched root says when to ask again",
         ),
         method!(
             "git/log", GitLog(LogParams) -> Log,
             size: Paged { default: LOG_DEFAULT_LIMIT, max: LOG_MAX_LIMIT },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Source Control view",
             doc: "the commits of a repository's HEAD, newest first, a page at a time (limit, cursor; next in the answer)",
         ),
         method!(
             "git/blob", GitBlob(BlobParams) -> Blob,
             size: Ranged { default_bytes: BLOB_DEFAULT_BYTES },
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Never at "the Source Control view",
             doc: "the text of a file at HEAD, in the index, or at a side of its conflict (base, ours, theirs): a byte range of it (from_byte, max_bytes), its size and where the next read starts",
             check: check_blob,
         ),

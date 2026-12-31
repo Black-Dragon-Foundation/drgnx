@@ -1523,6 +1523,8 @@ name = "terminal.scrollback-lines"
 kind = "int"
 default = 10000
 min = 0
+# the engine counts them in 16 bits: with more, Find would not read the oldest
+max = 65535
 doc = "How many rows above the screen a terminal keeps."
 
 [[setting]]

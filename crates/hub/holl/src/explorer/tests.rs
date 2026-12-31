@@ -297,16 +297,19 @@ fn the_status_of_git_is_read_as_marks() {
         2 R. N... 100644 100644 100644 a b R100 src/new name.rs\0src/old.rs\0\
         ? new/\0! target/\0\
         u UU N... 1 2 3 4 a b c x y.rs\0";
-    assert_eq!(
-        marks::parse(out),
-        status(&[
-            ("src/a.rs", Mark::Modified),
-            ("src/new name.rs", Mark::Renamed),
-            ("new", Mark::Untracked),
-            ("target", Mark::Ignored),
-            ("x y.rs", Mark::Conflict),
-        ])
-    );
+    let got = marks::parse(out);
+    let want = status(&[
+        ("src/a.rs", Mark::Modified),
+        ("src/new name.rs", Mark::Renamed),
+        ("new", Mark::Untracked),
+        ("target", Mark::Ignored),
+        ("x y.rs", Mark::Conflict),
+    ]);
+    assert_eq!(got.marks, want.marks);
+    // Source Control's rows are the changed paths: the ignored folder is none
+    let rows: Vec<&str> = got.changes.iter().map(|c| c.path.as_str()).collect();
+    assert_eq!(rows, ["src/a.rs", "src/new name.rs", "new", "x y.rs"]);
+    assert_eq!(got.total, 4);
 }
 
 /// git's words for the branch: its name and the commits ahead and behind, a branch with no commit yet, one that follows

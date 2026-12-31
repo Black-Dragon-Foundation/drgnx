@@ -1060,6 +1060,7 @@ impl App {
                     shown |= self.explorer_hub();
                     shown |= self.agents_hub();
                     self.quick_hub();
+                    self.terms_hub();
                     self.ask_private();
                     self.ask_copies();
                     self.forget_typing();

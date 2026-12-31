@@ -534,6 +534,31 @@ fn decckm_arrows() {
 }
 
 #[test]
+fn many_bells_and_names_of_one_read_are_one_of_each() {
+    saman::entry(|b| {
+        let mut w = worker(b, 20, 4, 10);
+        w.take_out();
+        // Catches: a program that rings and renames without end sends the hub one message for each sequence
+        w.output(
+            b,
+            b"\x07\x07\x07\x1b]0;one\x07\x1b]0;two\x07\x1b]7;file:///a\x07\x1b]7;file:///b\x07",
+            0,
+        );
+        let out = w.take_out();
+        let bells = out.iter().filter(|o| matches!(o, Out::Bell)).count();
+        let titles: Vec<_> = out
+            .iter()
+            .filter(|o| matches!(o, Out::Title { .. }))
+            .map(|o| serde_json::to_string(o).unwrap())
+            .collect();
+        let folders = out.iter().filter(|o| matches!(o, Out::Cwd { .. })).count();
+        assert_eq!((bells, titles.len(), folders), (1, 1, 1));
+        assert!(titles[0].contains("two"), "{titles:?}");
+    })
+    .unwrap();
+}
+
+#[test]
 fn bracketed_paste_wraps() {
     saman::entry(|b| {
         let mut w = worker(b, 20, 4, 10);

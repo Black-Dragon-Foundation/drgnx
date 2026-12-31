@@ -746,13 +746,81 @@ fn a_run_write_that_waits_on_the_disk_holds_no_worker() {
     })
 }
 
+#[derive(Clone, Debug)]
+enum PinEv {
+    Pin,
+    Ended,
+}
+
+skuld::events!(PinEv { Pin, Ended });
+
+struct PinRun {
+    rec: Arc<record::Records>,
+    _dir: tempfile::TempDir,
+}
+
+impl skuld::Core for PinRun {
+    type Event = PinEv;
+    fn step(&mut self, b: &saman::Blocking, ev: PinEv) -> Vec<PinEv> {
+        match ev {
+            PinEv::Pin => self.rec.pin(b, "r1", true).unwrap(),
+            PinEv::Ended => self.rec.end(
+                b,
+                "s",
+                &super::session::End {
+                    reason: "exited".into(),
+                    exit_code: Some(0),
+                    restart: None,
+                },
+            ),
+        }
+        Vec::new()
+    }
+}
+
+/// Catches: a pin of a run that ends is lost, or takes the end away, in one of the two orders: the run that the user
+/// wanted to keep is deleted, or stays "recording" for ever.
+#[test]
+fn a_pin_and_the_end_of_a_run_keep_both_in_either_order() {
+    saman::entry(|b| {
+        let mut p = skuld::Partial::new();
+        p.source("user", vec![PinEv::Pin]);
+        p.source("adapter", vec![PinEv::Ended]);
+        let rt = saman::Executor::new(1).unwrap();
+        let make = || {
+            let dir = tempfile::tempdir().unwrap();
+            let opts = record::Opts::new(dir.path().to_path_buf(), None);
+            let sink = Arc::new(Events::default());
+            let rec = rt.drive(async { record::Records::new(opts, sink) });
+            let mut m = meta("r1", "/p", None, 0.0);
+            m.session = "s".into();
+            // not before the recorder was made: it is no run of a hub that stopped
+            m.started = crate::clock::wall_secs();
+            rec.live_for_test(b, m, super::runkey::random_key());
+            PinRun { rec, _dir: dir }
+        };
+        let report = skuld::every_order(b, &p, skuld::Bound::default(), make, |run, order| {
+            let m = run.rec.run_meta(b, "r1").ok_or("no record")?;
+            if !m.pinned || m.ended.is_none() {
+                return Err(format!(
+                    "{order:?}: pinned {}, ended {:?}",
+                    m.pinned, m.ended
+                ));
+            }
+            Ok(())
+        });
+        assert_eq!(report.orders, 2);
+    })
+    .unwrap();
+}
+
 /// Catches: a run of a hub that stopped stays "recording" for ever, and the disk engine never removes it.
 #[test]
 fn a_run_that_a_stopped_hub_left_gets_an_end() {
     saman::Executor::new(2).unwrap().block_on(async move {
         let dir = tempfile::tempdir().unwrap();
         let runs = dir.path().to_path_buf();
-        let left = r#"{"id":"r1-1","n":1,"session":"s","root":"/p","name":"a","adapter":"python","started":1.0,"start":"sealed"}"#;
+        let left = r#"{"id":"r1-1","n":1,"session":"s","root":"/p","name":"a","adapter_id":"python","request":"launch","started":1.0,"start":"sealed"}"#;
         eitri::fs::write_async(runs.join("r1-1.json"), left)
             .await
             .unwrap();

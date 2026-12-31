@@ -424,21 +424,6 @@ pub const CLASSES: &[(&str, Trust, &str)] = &[
         D,
         "lets a server run the project's code",
     ),
-    ("tiles.layouts", D, "the user's own windows"),
-    ("tiles.resize-step", A, "how far a key moves an edge"),
-    (
-        "terminal.scrollback-lines",
-        D,
-        "a resource limit of the machine",
-    ),
-    (
-        "terminal.clipboard-write",
-        D,
-        "lets a program write the user's clipboard",
-    ),
-    ("terminal.close-on-exit", A, "when a tab closes"),
-    ("terminal.editor-keys", D, "the user's own keys"),
-    ("scm.graph-commits", A, "how long a list is"),
 ];
 
 /// The settings a repository's file may not set, or only to a path inside the project (`TRUST_KEYS`).

@@ -1124,6 +1124,33 @@ impl Records {
         Ok(())
     }
 
+    /// [test] A run that is being recorded, with no debug session behind it: its file, its record and its place in
+    /// the live table.
+    #[cfg(test)]
+    pub(crate) fn live_for_test(&self, b: &saman::Blocking, meta: RunMeta, key: runkey::Key) {
+        let file = RunFile::create(b, &self.file(&meta.id, "drun"), self.opts.file_cap, &key)
+            .expect("the run's file");
+        *lock(&self.key) = Some(key);
+        self.write_meta(b, &meta);
+        lock(&self.sessions).insert(meta.session.clone(), meta.id.clone());
+        let id = meta.id.clone();
+        let live = Live {
+            meta,
+            writing: Arc::new(Writing {
+                turn: saman::Serial::new(),
+                file: Mutex::new(Some(file)),
+            }),
+            t0: stund::Pace::sent_at(crate::clock::now()),
+            seq: 0,
+            rate: Rate::new(None),
+            bp_hits: BTreeMap::new(),
+            steps: vec![],
+            seen: BTreeSet::new(),
+            last_stop: BTreeMap::new(),
+        };
+        lock(&self.live).insert(id, live);
+    }
+
     /// Run ID for the strip: its record, its stops FROM (0-based) up to COUNT, and the probes' lanes with the hits
     /// between the first and the last of those stops (all of them when the page reaches the run's end), at most
     /// LANE_MAX a probe (the newest).
@@ -1432,13 +1459,14 @@ mod tests {
 
     /// Records with run `r1` recording into a file under D, its session `s1` stopped at epoch 1 (stop 0).
     fn recording(b: &saman::Blocking, d: &Path) -> Arc<Records> {
-        let rec = Records::new(
-            Opts::new(
-                d.join("runs"),
-                Some(eykt::snapshot::Checkpoints::unguarded(d.join("cp"))),
-            ),
-            Arc::new(crate::tests_record::Events::default()),
+        let opts = Opts::new(
+            d.join("runs"),
+            Some(eykt::snapshot::Checkpoints::unguarded(d.join("cp"))),
         );
+        // made on a runtime: the recorder queues its first pass over the runs at its start
+        let rt = saman::Executor::new(1).unwrap();
+        let sink = Arc::new(crate::tests_record::Events::default());
+        let rec = rt.drive(async { Records::new(opts, sink) });
         let key = runkey::random_key();
         *lock(&rec.key) = Some(key.clone());
         let file = RunFile::create(b, &rec.file("r1", "drun"), runfile::CAP, &key).unwrap();
