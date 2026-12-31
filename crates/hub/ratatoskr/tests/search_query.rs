@@ -1437,6 +1437,9 @@ fn a_search_says_what_it_left_out_and_ranks_inside_a_path() {
             eitri::fs::write_async(dir.join("Cargo.lock"), "name = \"wgpu-hal\"\n")
                 .await
                 .unwrap();
+            // the pass for this write has ended: the hub answers with no lag, which before that it cannot (its gate
+            // proves that the watcher told of every write before the question)
+            base_built(&mut c, &dir, "hold-wait");
             for ask in [exact("wgpu-hal"), at("wgpu-hal", "Cargo.lock")] {
                 let (failed, got) = tool!(client, "search", ask.clone());
                 assert!(!failed, "{got}");
