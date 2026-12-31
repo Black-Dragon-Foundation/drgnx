@@ -692,7 +692,9 @@ fn measure(
     seen: usize,
     entries: impl FnOnce(&Path) -> Vec<Value>,
 ) {
-    let root = Root::new(b);
+    let mut root = Root::new(b);
+    // a case of the measurement holds its hub longer than a test of behaviour does
+    root.hung_after = std::time::Duration::from_secs(900);
     let proj = measured_project(b, &root, many, twice);
     let case = format!("{} files: {case}", many + CANDIDATES + LISTED);
     let list = root.dir.path().join("h/c/personal-notes-deny.json");
@@ -725,13 +727,22 @@ fn measure(
         format!("{} {}", answer["result"], answer["error"])
     };
     let count = json!({"query": "fn", "mode": "text", "answer": "count"});
-    let all = format!("{seen} lines in {seen} files");
+    // One word is answered with at most 10,000 lines (`ExactQuery::limit`), so the pass is waited for with words that
+    // each stand in fewer files. The timed count of `fn` is cut there too when there are more files.
+    let words = [
+        ("word_[0-9]*[02468][(]", many / 2),
+        ("word_[0-9]*[13579][(]", many / 2),
+        ("fn candidate_", CANDIDATES),
+        ("fn hidden", seen - many - CANDIDATES),
+    ];
+    let each = json!({"any": words.map(|w| w.0), "mode": "regex", "answer": "count"});
+    let all = words.map(|(word, n)| format!("{word}: {n} lines in {n} files"));
     let from = stund::Instant::now();
     let started = ask_hub(&mut c, 2, "search/index", json!({"root": proj}));
     assert_eq!(started["result"]["started"], true, "{started}");
     wait_with_hub(&hub, b, "the first pass has each file", 600, |last| {
-        *last = ask("search", count.clone());
-        last.contains(&all).then_some(())
+        *last = ask("search", each.clone());
+        all.iter().all(|line| last.contains(line)).then_some(())
     });
     annall::out_line(&format!("deny: {case}: first pass {:?}", from.elapsed()));
     for (what, op, args) in [
