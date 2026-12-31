@@ -217,6 +217,9 @@ pub struct Frozen {
     /// (`forseti::tree_bucket`).
     #[serde(default)]
     pub tree_bytes: u64,
+    /// The tree's `Cargo.toml` builds its own crates optimized in a dev or test build ([`optimizes`]).
+    #[serde(default)]
+    pub optimized: bool,
     /// The pack overlay's files (the project's `jobs-overlay` folder, `jobs.toml` and recipe files), frozen as an input
     /// tree beside the overlay. They are never committed, never in the mirror, a bundle or a push, and only a `mine`
     /// runner gets them ([`pack_overlay_for`]); they enter every artifact key that reads them.
@@ -427,6 +430,25 @@ fn capture_entry(e: &ManifestEntry) -> Entry {
     }
 }
 
+/// Whether the manifest TOML builds the workspace's own crates optimized in a dev or test build: `opt-level` above 0 in
+/// `[profile.dev]` or `[profile.test]` itself. The table of one package says nothing of the rest.
+fn optimizes(toml: &str) -> bool {
+    let mut of_profile = false;
+    toml.lines().map(str::trim).any(|line| {
+        if let Some(table) = line.strip_prefix('[') {
+            let name = table.split(']').next();
+            of_profile = matches!(name, Some("profile.dev" | "profile.test"));
+            return false;
+        }
+        let level = line
+            .split_once('=')
+            .filter(|(key, _)| key.trim() == "opt-level")
+            .and_then(|(_, value)| value.split('#').next())
+            .map(|value| value.trim().trim_matches('"'));
+        of_profile && level.is_some_and(|level| level != "0")
+    })
+}
+
 /// The bytes of the blobs of TREE in the repository of GIT (`git ls-tree -r -l`).
 fn tree_bytes(b2: &saman::Blocking, git: &Git, tree: &str) -> villa::Result<u64> {
     let out = git_out(
@@ -519,8 +541,11 @@ pub fn freeze(
         &inputs.tree,
     )
     .map_err(|e| villa::Error::invalid(e.to_string()))?;
+    let optimized = eitri::fs::read(b, top.join("Cargo.toml"))
+        .is_ok_and(|toml| optimizes(&String::from_utf8_lossy(&toml)));
     Ok(Frozen {
         tree_bytes,
+        optimized,
         worktree: top.to_path_buf(),
         repo: repo_id(b, top, origin.url.as_deref())
             .map_err(|e| villa::Error::invalid(e.to_string()))?,
@@ -1176,8 +1201,20 @@ mod tests {
             visibility,
             shared_overlay: false,
             tree_bytes: 0,
+            optimized: false,
             fetched: vec![],
         }
+    }
+
+    #[test]
+    fn a_build_is_optimized_by_the_profile_itself_and_not_by_one_package() {
+        assert!(optimizes(
+            "[profile.dev]\ndebug = false\nopt-level = 1 # for a measure\n"
+        ));
+        assert!(optimizes("[profile.test]\nopt-level = \"s\"\n"));
+        assert!(!optimizes("[profile.dev]\nopt-level = 0\n"));
+        assert!(!optimizes("[profile.dev.package.sha2]\nopt-level = 3\n"));
+        assert!(!optimizes("[profile.release]\nopt-level = 3\n"));
     }
 
     fn l(path: &str, blob: &str) -> (String, String) {

@@ -863,7 +863,7 @@ impl Queue {
                     st,
                     (name, r),
                     // with no time of a placing, no job is short enough for a kept room
-                    (job, eff, at.map_or(u64::MAX, |(now, _)| now)),
+                    (job, eff, at.unwrap_or(u64::MAX)),
                     q,
                 )
             {

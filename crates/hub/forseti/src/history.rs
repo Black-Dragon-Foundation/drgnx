@@ -210,6 +210,8 @@ pub fn history_key(spec: &JobSpec) -> String {
     if let Some(suite) = &spec.suite {
         let dialect = spec.derived.dialect.as_deref();
         let class = crate::dialect::class_of(dialect, spec.select.as_deref());
+        // an optimized build is other work: its class is its own, and another's runs size it only while it has none
+        let opt = if spec.derived.optimized { "+opt" } else { "" };
         let bucket = spec
             .derived
             .tree_bucket
@@ -217,7 +219,7 @@ pub fn history_key(spec: &JobSpec) -> String {
         let dialect = dialect.unwrap_or("");
         let start = if named_start(spec) { NAMED } else { "suite" };
         return format!(
-            "{kind}{SEP}{start}{SEP}{suite}{SEP}{dialect}{SEP}{class}{SEP}{bucket}{SEP}{project}"
+            "{kind}{SEP}{start}{SEP}{suite}{SEP}{dialect}{SEP}{class}{opt}{SEP}{bucket}{SEP}{project}"
         );
     }
     let tree = spec.tree.to_string_lossy();
