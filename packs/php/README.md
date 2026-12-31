@@ -8,6 +8,7 @@ The PHP language extension.
 - Parser `javascript`: the one of the `javascript` extension; its README names the origin and licence.
 - Parser `css`: the one of the `css` extension; its README names the origin and licence.
 - `queries/highlights.scm`: adapted from the parser's query (MIT; `queries/LICENSE-queries`)
+- `test/samples/`: a small sample for the check, written for drgnx.
 - Licence of the other files: GPL-3.0-or-later (`LICENSE`).
 
 Check the folder with `drgnx packs check .`.

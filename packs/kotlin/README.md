@@ -7,6 +7,7 @@ The Kotlin language extension.
 - `queries/highlights.scm`: adapted from the parser's query (MIT; `queries/LICENSE-queries`). That query says that it is
   based on the highlighting of nvim-treesitter (Apache-2.0)
 - `queries/tags.scm`: adapted from the parser's query (MIT; `queries/LICENSE-queries`)
+- `test/samples/`: a small sample for the check, written for drgnx.
 - Licence of the other files: GPL-3.0-or-later (`LICENSE`).
 
 Check the folder with `drgnx packs check .`.
