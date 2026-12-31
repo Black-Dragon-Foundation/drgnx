@@ -895,8 +895,12 @@ impl Queue {
             forseti::WarmMode::Cold { .. } => forseti::estimate::RunMode::Cold,
         };
         let swap = st.pause_swap_of(&machine);
+        let alike = basis
+            .estimate
+            .mem_p95_mib
+            .filter(|_| from == forseti::estimate::UsualFrom::Alike);
         let mut lines = vec![
-            why::estimate_line(&basis.estimate, run),
+            alike.map_or_else(|| why::estimate_line(&basis.estimate, run), why::alike_line),
             why::need_line(&basis.estimate, from, q.spec.mem_mib.min, swap),
         ];
         lines.extend(why::no_rows_line(&basis.estimate).map(String::from));

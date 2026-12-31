@@ -41,6 +41,7 @@ impl App {
     pub fn turn(&mut self, b: &saman::Blocking, desk: &mut dyn Desktop) -> villa::Result<Changed> {
         self.read_composed(desk);
         self.note_offer(desk);
+        self.find_select();
         let mut out = Changed::Nothing;
         loop {
             let mut did = vec![

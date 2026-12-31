@@ -90,6 +90,14 @@ pub fn estimate_line(e: &KeyEstimate, mode: RunMode) -> String {
     s
 }
 
+/// The estimate line of a key with no run, whose memory figure MEM_MIB is the one of the stages that do the same work.
+pub fn alike_line(mem_mib: u64) -> String {
+    format!(
+        "estimate: no run of this key yet; memory {}, the largest p95 of the stages of its preset and toolchain in this project",
+        mib(mem_mib)
+    )
+}
+
 /// The memory the job's grant reserves ([`reserve_mib`]) on a machine where a freeze may push PAUSE_SWAP_MIB to swap: the
 /// key's usual need, with the runs that it was read from (FROM), or its memory p95, and at least the MIN_MIB it declares.
 pub fn need_line(e: &KeyEstimate, from: UsualFrom, min_mib: u64, pause_swap_mib: u64) -> String {
@@ -106,8 +114,12 @@ pub fn need_line(e: &KeyEstimate, from: UsualFrom, min_mib: u64, pause_swap_mib:
         UsualFrom::Other => {
             "three of four runs of this stage stay under it, on another tree size or selection"
         }
+        UsualFrom::Alike => "that estimate",
     };
     match e.mem_p95_mib {
+        Some(p95) if need == p95 && from == UsualFrom::Alike => {
+            format!("need: {} ({runs})", mib(need))
+        }
         Some(p95) if need < p95 => {
             format!("need: about {} ({runs}), up to {}", mib(need), mib(p95))
         }

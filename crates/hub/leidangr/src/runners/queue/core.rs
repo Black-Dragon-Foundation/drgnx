@@ -839,6 +839,30 @@ impl Core {
             .unwrap_or_default()
     }
 
+    /// The largest memory p95 of the keys whose runs did the work of SPEC ([`forseti::history::work_of`]); none when
+    /// nothing says its work, or no key did it.
+    fn alike_p95(
+        &self,
+        spec: &JobSpec,
+        mode: forseti::estimate::RunMode,
+        shed: &forseti::estimate::ShedHistory,
+        settings: &forseti::SizingSettings,
+    ) -> Option<u64> {
+        let work = forseti::history::work_of(spec);
+        if work.is_empty() {
+            return None;
+        }
+        self.history
+            .values()
+            .filter(|m| m.values().flatten().any(|r| r.sz.work == work))
+            .filter_map(|m| {
+                let rows: Vec<HistRow> = m.values().flatten().cloned().collect();
+                forseti::estimate::of(&rows, mode, shed, settings.evict_max, &settings.history)
+                    .mem_p95_mib
+            })
+            .max()
+    }
+
     /// The usual need of SPEC's key on MACHINE in MODE, from its own runs and those of the same stage on trees of a near
     /// size there ([`forseti::estimate::usual_beside`]): for a key with too few runs of its own.
     fn usual_beside(
@@ -930,6 +954,18 @@ impl Core {
                 est.mem_usual_mib = est.mem_p95_mib.map(|p95| usual.min(p95));
                 from = runs;
             }
+        }
+        // a key with no run of its own or of its stage is not a small job: it may take what the same work takes
+        if est.mem_p95_mib.is_none()
+            && let Some(mib) = self.alike_p95(spec, mode, &shed, &settings)
+        {
+            let most = self
+                .runners
+                .get(machine)
+                .and_then(|r| r.ceiling_mib)
+                .map(|c| forseti::control::largest_admitted(c, settings.cache_margin_mib));
+            est.mem_p95_mib = Some(most.map_or(mib, |m| mib.min(m)));
+            from = UsualFrom::Alike;
         }
         // a job that ran out of memory starts again with an estimate that the machine admits when it is empty (the
         // history keeps the measured peak)

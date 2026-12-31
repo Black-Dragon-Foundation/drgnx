@@ -100,7 +100,8 @@ run!(
     &"a\n".repeat(101),
     |b, rt, app, file| {
         set(&mut app, b, "editor.cursor.most", json!(100));
-        keys(&mut app, b, &["ctrl+a", "ctrl+shift+l"]);
+        // a cursor at the end of each selected line
+        keys(&mut app, b, &["ctrl+a", "alt+shift+i"]);
         assert_eq!(
             titled(&app, "No cursors were added")[0].1,
             "This asks for 101 cursors. The limit is 100 cursors (editor.cursor.most)."

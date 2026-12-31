@@ -2,7 +2,7 @@
 //! socket (the stub hub of `erindi::stub`); the files are real ones in a temp folder, and the keys are queued keys.
 
 use crate::common;
-use crate::cursor::{at, copy, in_file, keys, start_of};
+use crate::cursor::{at, copied, copy, in_file, keys, start_of};
 use crate::explorer::pool;
 use crate::pane::read_done;
 use crate::thumb::views;
@@ -100,7 +100,7 @@ run!(
         app.use_profile("emacs").unwrap();
         keys(&mut app, b, &["C-S-e", "C-x", "C-u"]);
         assert_eq!(app.window_rows(1), ["STRASSE"]);
-        assert_eq!(copy(&mut app, b), ["STRASSE"]);
+        assert_eq!(copied(&mut app, b, "M-w"), ["STRASSE"]);
     }
 );
 

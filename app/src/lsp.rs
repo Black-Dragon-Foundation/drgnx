@@ -55,8 +55,9 @@ impl App {
         told: fn(u64) -> Msg,
         make: impl FnOnce(LspAnswer) -> T + Send + 'static,
     ) -> Option<Asked<T>> {
+        // a name that is not UTF-8 cannot be said to the hub
+        more["path"] = json!(path.to_str()?);
         more["root"] = json!(self.project_of(path));
-        more["path"] = json!(path);
         self.hub_ask(method, more, told, |v| lsp_answer(v).map(make))
     }
 
