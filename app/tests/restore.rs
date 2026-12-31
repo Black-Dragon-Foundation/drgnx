@@ -963,7 +963,7 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             });
         }
         "work" => {
-            // the view of the left panel: a tab of Work does not come back
+            // the view of the left panel; the tab has its own test (work.rs)
             command(app, b, "work.focus");
             until(b, rt, app, |app| there(app, kind));
             // the view has the keys from the frame after the one that shows it

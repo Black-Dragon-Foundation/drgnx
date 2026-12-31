@@ -75,6 +75,7 @@ mod start;
 mod strip;
 mod thumb;
 mod tiles;
+mod two_projects;
 mod typing;
 mod ui_scene_file;
 mod window_frame;

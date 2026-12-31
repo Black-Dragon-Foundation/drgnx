@@ -534,8 +534,9 @@ itself. The design is `spec:rec-aa232f789b33-12cc5f9a0c03`.
 
 The project's id comes with the rows of the Agents panel. Acts go to `tasks/write` (`create`, `set`, `move`, `note`,
 `reassign`); nothing shows before the hub wrote it. An act is taken back by the opposite act, and only while what it
-wrote is still there. The panel is one surface for all windows; each tab has its own. A tab of Work does not come back
-after a restart.
+wrote is still there. The panel is one surface for all windows; each tab has its own. A tab of Work comes back after a
+restart with what was kept of it: the board or the list, the selected task, the open branches. When the task that it
+showed is gone, or the folder of its project, it shows the board and says so.
 
 Not built yet: a menu of types, drag, several tasks at once, lanes, *New agent* for a task, the width rule for the
 depth of the tree.

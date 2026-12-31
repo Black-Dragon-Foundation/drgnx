@@ -416,6 +416,12 @@ impl App {
         })
     }
 
+    /// Whether window OS looked for its project's folder and did not get it.
+    pub(crate) fn has_no_folder(&self, os: u64) -> bool {
+        let looked = self.restore.projects.get(&os);
+        looked.is_some_and(|p| p.why.is_some())
+    }
+
     /// The name of the project of window OS; empty with none.
     pub(crate) fn root_name(&self, os: u64) -> String {
         self.root_at(os).map_or_else(String::new, root_name)

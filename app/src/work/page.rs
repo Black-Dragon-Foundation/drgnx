@@ -141,7 +141,7 @@ pub(super) fn install(docs: &mut mynd::Documents, name: &str, key: u64, core: Co
     docs.register(name, move |ui, _| {
         ui.room(&[BESIDE_FROM], &[], move |ui, now| {
             ui.switch(
-                move |r| now.get(r).0 > 0 && key != 0,
+                move |r| now.get(r).0 > 0 && !super::is_panel(key),
                 move |ui, wide| body(ui, core, key, *wide),
             );
         })
@@ -196,7 +196,8 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
         ui.switch(
             move |r| {
                 let Keep(h) = p.data(r);
-                (h.board && key != 0, h.detail && key != 0, h.note)
+                let tab = !super::is_panel(key);
+                (h.board && tab, h.detail && tab, h.note)
             },
             move |ui, (board, shown, note)| {
                 if !note.is_empty() {
@@ -210,11 +211,16 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
                     if *board {
                         columns(ui, core, key);
                     } else {
-                        ui.list(core.lines, line)
+                        let mut tasks = ui.list(core.lines, line);
+                        tasks
                             .label("Tasks")
                             .tag(&list(key))
                             .width(Size::Fill(1.0))
                             .height(Size::Fill(1.0));
+                        // the left panel's list is where "Focus Work" puts the keys: by the name of its view
+                        if super::is_panel(key) {
+                            tasks.group(super::PLACE);
+                        }
                     }
                     if *shown {
                         detail(ui, core, key, true);
@@ -233,7 +239,7 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
 fn head(ui: &mut Ui, core: Core, key: u64) {
     let p = core.head;
     ui.row(move |ui| {
-        if key != 0 {
+        if !super::is_panel(key) {
             ui.choice(
                 "List or board",
                 &[("work.list", "List"), ("work.board", "Board")],
@@ -248,7 +254,11 @@ fn head(ui: &mut Ui, core: Core, key: u64) {
             .tag(&filter(key))
             .width(Size::Fill(1.0));
         ui.command_button("work.new")
-            .words(if key == 0 { "New" } else { "New task" })
+            .words(if super::is_panel(key) {
+                "New"
+            } else {
+                "New task"
+            })
             .tag(&button(key));
     })
     .pad(Pad::xy(size::S2, size::S1))
