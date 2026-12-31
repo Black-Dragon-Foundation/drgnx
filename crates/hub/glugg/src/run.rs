@@ -95,6 +95,47 @@ pub fn run(
 /// The most bytes of the program's output that one turn of the loop takes.
 const READ_PER_TURN: usize = 256 * 1024;
 
+/// TAKE gets what the program wrote, read from FD until none waits or [`READ_PER_TURN`] bytes came: a program that
+/// writes without a stop must not keep the hub's lines and the frames waiting, and the rest is read in the next turn,
+/// which the poll starts at once. False: the program's side is closed.
+fn read_turn(fd: impl std::os::fd::AsFd, buf: &mut [u8], mut take: impl FnMut(&[u8])) -> bool {
+    let mut read = 0;
+    while read < READ_PER_TURN {
+        match rustix::io::read(&fd, &mut *buf) {
+            Ok(0) => return false,
+            Ok(n) => {
+                tracing::trace!(bytes = n, "program output");
+                read += n;
+                take(&buf[..n]);
+            }
+            Err(rustix::io::Errno::AGAIN) => break,
+            Err(rustix::io::Errno::INTR) => continue,
+            // EIO: the program's side closed
+            Err(_) => return false,
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches: a turn that does not end while the program writes without a stop.
+    #[test]
+    fn a_turn_ends_at_its_limit_when_the_output_has_no_end() {
+        use rustix::fs::{Mode, OFlags, open};
+        let zero = open("/dev/zero", OFlags::RDONLY, Mode::empty()).unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut read = 0;
+        let open = read_turn(&zero, &mut buf, |output| {
+            read += output.len();
+            assert!(read <= READ_PER_TURN, "the turn goes on");
+        });
+        assert_eq!((open, read), (true, READ_PER_TURN));
+    }
+}
+
 /// The loop of [`run`].
 fn serve(
     b2: &saman::Blocking,
@@ -202,35 +243,15 @@ fn serve(
             write_out(ctl.as_mut().expect("just set"), vec![hello()])?;
         }
         if pty_ready.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR) {
-            // a program that writes without a stop must not keep the hub's lines and the frames waiting: the rest is
-            // read in the next turn, which the poll starts at once
-            let mut read = 0;
-            while read < READ_PER_TURN {
-                match rustix::io::read(&pty.master, &mut buf) {
-                    Ok(0) => {
-                        pty_open = false;
-                        break;
-                    }
-                    Ok(n) => {
-                        tracing::trace!(bytes = n, "program output");
-                        read += n;
-                        worker.output(b2, &buf[..n], now());
-                        // lines from the hub that arrived while a clipboard read waited
-                        let stash = worker.take_ask_stash();
-                        if !stash.is_empty() {
-                            inbuf.extend_from_slice(&stash);
-                            stash_ready = true;
-                        }
-                    }
-                    Err(rustix::io::Errno::AGAIN) => break,
-                    Err(rustix::io::Errno::INTR) => continue,
-                    // EIO: the program's side closed
-                    Err(_) => {
-                        pty_open = false;
-                        break;
-                    }
+            pty_open = read_turn(&pty.master, &mut buf, |output| {
+                worker.output(b2, output, now());
+                // lines from the hub that arrived while a clipboard read waited
+                let stash = worker.take_ask_stash();
+                if !stash.is_empty() {
+                    inbuf.extend_from_slice(&stash);
+                    stash_ready = true;
                 }
-            }
+            });
             if !pty_open {
                 // what the program wrote last: the loop's next turn sends it, then ends
                 worker.flush(b2, now());

@@ -75,6 +75,31 @@ fn a_deny_list_that_cannot_be_read_is_an_error_of_the_read() {
     .unwrap();
 }
 
+/// Catches: a file that is named by its whole path and is not found as private.
+#[test]
+fn a_private_file_is_found_by_its_whole_path() {
+    saman::entry(|b| {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, config) = (dir.path().join("home"), dir.path().join("config"));
+        let project = dir.path().join("p");
+        for folder in [&home, &config, &project] {
+            eitri::fs::create_dir_all(b, folder).unwrap();
+        }
+        let (secret, plain) = (project.join(".env"), project.join("a.py"));
+        eitri::fs::write(b, &secret, "MADE_UP=1\n").unwrap();
+        eitri::fs::write(b, &plain, "pass\n").unwrap();
+        let deny = norn::deny::SharedDeny::new(norn::deny::DenyList::load(b, &home, &config));
+        let said = json!({"stop": {"path": secret}, "capture": {"path": plain}});
+        let found = saman::Executor::new(1).unwrap().drive(async {
+            let list = super::agent::private_list(Some(deny)).await?;
+            super::agent::private_in(list, &said).await
+        });
+        let want = secret.to_str().unwrap().to_owned();
+        assert_eq!(found.unwrap(), BTreeSet::from([want]));
+    })
+    .unwrap();
+}
+
 #[test]
 fn each_tool_is_gated_by_its_row() {
     let none = json!({});

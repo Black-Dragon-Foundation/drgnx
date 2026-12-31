@@ -63,6 +63,55 @@ fn get_the_list_is_a_button_under_the_message_and_says_that_it_runs() {
     .unwrap();
 }
 
+/// Catches: a Keep that removes the extension all the same.
+#[test]
+fn keep_sends_no_removal_to_the_hub() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app, _) = started(b, &rt, dir.path(), ("a.txt", b"text\n", false));
+        let row = json!({"id": "echo", "name": "Echo Agent", "ours": false, "state": "installed",
+            "version": "1.0", "size": 20000, "needs_compiler": false, "kinds": ["agent"]});
+        let list = json!({"number": 4, "date": "2026-12-31", "from_release": false});
+        stub.answer("extensions/shelf", json!({"list": list, "rows": [row]}));
+        let card = json!({"id": "echo", "name": "Echo Agent", "summary": "A made agent.", "version": "1.0",
+            "license": "MIT", "address": ADDRESS, "commit": "c1", "hash": "h1", "size": 10, "ours": false});
+        stub.answer("extensions/page", json!({"card": card, "versions": [], "keeps": true}));
+        command(&mut app, b, "extensions.open");
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1).contains("Echo Agent")
+        });
+        let row = app
+            .window_boxes(1)
+            .into_iter()
+            .find(|x| x.text == "Echo Agent")
+            .expect("the row")
+            .rect;
+        common::click(&mut app, b, 1, (row.x.0 + row.w.0 / 2.0, row.y.0 + row.h.0 / 2.0));
+        until_app(b, &rt, &mut app, |app| {
+            app.window_boxes(1).iter().any(|x| x.text == "Remove")
+        });
+        press(&mut app, b, "Remove");
+        until_app(b, &rt, &mut app, |app| {
+            app.window_boxes(1).iter().any(|x| x.text == "Keep")
+        });
+        let asked = called(&mut stub);
+        assert!(!asked.iter().any(|m| m == "extensions/remove"), "{asked:?}");
+
+        press(&mut app, b, "Keep");
+        // a call after it on the same line: a removal of Keep would be there before it
+        command(&mut app, b, "extensions.refresh");
+        let mut asked = Vec::new();
+        while asked.last().is_none_or(|m| m != "extensions/refresh") {
+            let call = rt.drive(stub.next()).expect("a call");
+            asked.extend(call["method"].as_str().map(str::to_owned));
+        }
+        assert!(!asked.iter().any(|m| m == "extensions/remove"), "{asked:?}");
+        drop((app, stub));
+    })
+    .unwrap();
+}
+
 /// Catches: an announced extension that is fetched before the press, installed by its id, or added before the yes to
 /// its card.
 #[test]
