@@ -8,6 +8,7 @@
 //! The crate defines no fold, wrap or scroll of its own: they are the view's. It draws nothing and emits no primitive;
 //! the `view` block of the UI reads [`Visible`].
 
+mod columns;
 mod counts;
 mod folds;
 pub mod highlight;

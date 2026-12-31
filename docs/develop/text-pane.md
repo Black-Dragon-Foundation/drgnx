@@ -238,6 +238,11 @@ The grammars come from the same files as the hub's (`skald::registry::grammar_pa
 and wakes the UI thread when it ends. A view draws the colours only of the text that the parse read
 (`Highlighter::sync` compares the buffer's `local_version`). A file above `view.highlight-above` shows no colour.
 
+A `csv` or `tsv` text takes no grammar (`skuggsja/src/columns.rs`): the highlighter keeps the text of the last version,
+and a layout reads the columns of its part from at most 16 KiB before it (a quoted field can hold line ends) and 4 KiB
+after it. So the cost does not grow with the file, and an edit shows in the same frame. The CSV pack still names its
+grammar, which the colours do not use.
+
 A row's text is one item for each piece of one colour (`skuggsja::highlight::segments`), with 254 pieces at most.
 
 In a high-contrast theme, selected text has the text's colour, because a colour of the code is not clear enough on the
