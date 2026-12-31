@@ -85,6 +85,42 @@ fn each_of_30_languages_keeps_its_server_and_adapter() {
     .unwrap();
 }
 
+/// The trial of an update, with a made-up install of 30 languages: after it the user changes one and removes one. The
+/// next comparison leaves the 28 others as they were, keeps the change and does not bring the removed one back.
+#[test]
+fn an_update_keeps_what_the_user_changed_and_removed() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (from, config, data) = places(root.path());
+        release(b, &from);
+        let rows: String = HAD
+            .iter()
+            .map(|n| format!("[[packs]]\nname = \"{n}\"\nwanted = true\n"))
+            .collect();
+        old_lock(b, &config, &rows);
+        compare(b, &data, &config, &from).unwrap();
+        let mut record = store::read(b, &config).unwrap();
+        assert_eq!(record.extensions.len(), HAD.len());
+        let mut changed = record.get("rust").unwrap().clone();
+        changed.endings = vec!["rsx".to_owned()];
+        record.put(changed.clone());
+        record.remove("lua");
+        store::write(b, &config, &record).unwrap();
+        // the older release writes its lock again, so the next start of the newer one compares
+        let more = "[[grammars]]\nname = \"c\"\ncommit = \"0\"\nlib_sha256 = \"0\"\n";
+        old_lock(b, &config, &format!("{rows}{more}"));
+        compare(b, &data, &config, &from).unwrap();
+        let after = store::read(b, &config).unwrap();
+        assert_eq!(after.get("rust"), Some(&changed));
+        assert_eq!(after.get("lua"), None);
+        assert_eq!(after.extensions.len(), HAD.len() - 1);
+        for id in HAD.iter().filter(|id| !matches!(**id, "rust" | "lua")) {
+            assert_eq!(after.get(id), record.get(id), "{id}");
+        }
+    })
+    .unwrap();
+}
+
 #[test]
 fn a_fresh_install_takes_nothing() {
     saman::entry(|b| {
