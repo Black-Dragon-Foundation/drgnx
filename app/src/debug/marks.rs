@@ -90,8 +90,65 @@ fn marks_of<'a>(
 }
 
 impl App {
+    /// The breakpoints of each open text go to the lines that they stand at now, and the hub gets those of a text that
+    /// its file has. Whether a line changed.
+    fn follow_breakpoints(&mut self) -> bool {
+        let texts: Vec<(String, DocId)> = self
+            .file_texts()
+            .map(|(path, doc)| (path_text::encode(path), doc))
+            .collect();
+        let docs = self.docs.docs();
+        let (mut moves, mut changed) = (Vec::new(), Vec::new());
+        for (root, d) in &mut self.debugger {
+            let (points, followed) = (&mut d.data.breakpoints, &mut d.followed);
+            let lines = |points: &[Point]| points.iter().map(|p| p.line).collect::<Vec<_>>();
+            let mut differs = false;
+            followed.retain(|path, file| {
+                let open = texts.iter().any(|(p, doc)| p == path && *doc == file.doc);
+                if let Some(list) = points.get_mut(path).filter(|_| !open) {
+                    let before = lines(list);
+                    file.release(list);
+                    differs |= before != lines(list);
+                }
+                open
+            });
+            for (path, doc) in &texts {
+                let Some(list) = points.get_mut(path) else {
+                    continue;
+                };
+                let file = followed
+                    .entry(path.clone())
+                    .or_insert_with(|| follow::File::new(*doc, false));
+                let before = lines(list);
+                let told = docs.text_doc(*doc, |t| {
+                    let above = u32::try_from(t.begins().line).unwrap_or(0);
+                    let saved = !crate::unsaved::is_unsaved(t.state());
+                    file.follow(t.buffer(), saved, above, list)
+                });
+                moves.extend(
+                    told.into_iter()
+                        .flatten()
+                        .map(|(id, line)| (root.clone(), id, line)),
+                );
+                differs |= before != lines(list);
+            }
+            if differs {
+                changed.push(root.clone());
+            }
+        }
+        for (root, id, line) in moves {
+            let op = serde_json::json!({ "op": "move", "id": id, "line": line });
+            self.debug_breakpoint(&root, op);
+        }
+        for root in &changed {
+            self.sync_debugger(root);
+        }
+        !changed.is_empty()
+    }
+
     /// Each turn: the gutters show what the debugger holds now. Whether something changed on the screen.
     pub(crate) fn sync_marks(&mut self) -> bool {
+        let moved = self.follow_breakpoints();
         let mut marks: HashMap<DocId, Marks> = HashMap::new();
         for d in self.debugger.values() {
             for (doc, of) in marks_of(&d.data, &d.root, &d.unbound, self.file_texts()) {
@@ -100,7 +157,7 @@ impl App {
                 held.stops.extend(of.stops);
             }
         }
-        self.docs.documents().set_marks(marks)
+        self.docs.documents().set_marks(marks) || moved
     }
 
     /// The file and the line (from 1) at AT of view VIEW, and whether a breakpoint stands there; none where no debugger
@@ -142,6 +199,18 @@ impl App {
             let list = d.data.breakpoints.get(&path)?;
             list.iter().find(|p| p.line == line).map(|p| p.id)
         });
+        if held.is_none() {
+            let doc = self
+                .file_texts()
+                .find(|(p, _)| *p == file)
+                .map(|(_, doc)| doc);
+            if let (Some(doc), Some(d)) = (doc, self.debugger.get_mut(&root)) {
+                // the one that comes is set on the text as it is now
+                d.followed
+                    .entry(path.clone())
+                    .or_insert_with(|| follow::File::new(doc, true));
+            }
+        }
         let op = match held {
             Some(id) => serde_json::json!({ "op": "remove", "id": id }),
             None => serde_json::json!({ "op": "add", "path": path, "line": line }),

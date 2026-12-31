@@ -11,6 +11,8 @@ The column of breakpoints is left of the line numbers. It shows in all files of 
 breakpoint or a debug session, and a press on it sets or removes a breakpoint. It goes when the last breakpoint is
 removed and no session runs.
 
+A breakpoint stays on its line when you type above it. The hub learns the new line when you save the file.
+
 ## Start a session
 
 The view lists the run configurations of the project: those of `launch.json`, your own (the setting

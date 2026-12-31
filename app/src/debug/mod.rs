@@ -3,6 +3,7 @@
 //! writer ([`App::debug_told`]), and makes the rows of it. It asks again when the hub's event says that a session or
 //! a file's breakpoints changed.
 
+mod follow;
 mod inline;
 mod marks;
 mod page;
@@ -153,6 +154,8 @@ pub(crate) struct Debugger {
     shown: Vec<(u64, Obj<DebugRow>)>,
     /// The breakpoints that the last list of their file said no program has taken.
     unbound: std::collections::HashSet<u64>,
+    /// The breakpoints of the open texts, by the file's path: where each stands now (`follow.rs`).
+    followed: std::collections::HashMap<String, follow::File>,
     configs: Configs,
 }
 
@@ -274,6 +277,7 @@ impl App {
             list,
             shown: Vec::new(),
             unbound: std::collections::HashSet::new(),
+            followed: std::collections::HashMap::new(),
             configs: Configs::Unread,
         });
         self.debugger.insert(root.clone(), debugger);

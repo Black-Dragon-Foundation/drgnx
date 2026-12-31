@@ -478,6 +478,15 @@ project has it while the project has a breakpoint or a session. A press in the c
 breakpoint that moves to the adapter's line, inline values and the exception card. The rest of this part of the page
 says what the classic editor did.
 
+### Breakpoints follow the text (the new editor)
+
+The store has the line of the saved file, since the program runs that file. While a text is open, an anchor before the
+first word of each breakpoint's line says where the line is now, and the gutter and the list show that
+(`app/src/debug/follow.rs`). When the file has the text (a save, a read after a change on disk), the editor sends
+`move` for each breakpoint whose line changed. A text that is back at what was saved (an undo, a discard) sends
+nothing. A breakpoint whose line was deleted goes to the line that took its place; it is not removed. **Limit:** a
+breakpoint that was already there when an unsaved text was first seen (after a restart) stays where the hub says.
+
 ### The stopped line (spec §5)
 
 The hub sends each `debug-frame` to every client:
