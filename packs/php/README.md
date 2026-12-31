@@ -8,7 +8,6 @@ The PHP language extension.
   `03bb10330704b0b371b044e937d5cc7cd40b4999`. drgnx fetches and builds it; this repository holds no copy.
 - Parser `html`: the one of the `html` extension; its README names the origin and licence.
 - Parser `javascript`: the one of the `javascript` extension; its README names the origin and licence.
-- Parser `jsdoc`: the one of the `javascript` extension; its README names the origin and licence.
 - Parser `css`: the one of the `css` extension; its README names the origin and licence.
 - `queries/highlights.scm`: adapted from the parser's query (MIT; `queries/LICENSE-queries`)
 - Licence of the other files: GPL-3.0-or-later (`LICENSE`).

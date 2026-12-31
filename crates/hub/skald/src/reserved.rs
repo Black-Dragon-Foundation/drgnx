@@ -124,7 +124,6 @@ pub const GRAMMARS: &[&str] = &[
     "html",
     "java",
     "javascript",
-    "jsdoc",
     "json",
     "lua",
     "python",

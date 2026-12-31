@@ -13,7 +13,7 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 cache=${1:?usage: hub-grammars.sh CACHE [SOURCES]}
 sources=${2:-}
-packs="rust c cpp shell python javascript typescript tsx go java csharp elisp toml yaml json markdown dockerfile"
+packs="rust c cpp shell python javascript typescript tsx go java csharp elisp dart luau toml yaml json markdown dockerfile"
 # fixtures5: the fixture grammars below are part of the folder, so a change to them is a new key
 # sha256sum on Linux, shasum on macOS
 sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum; else shasum -a 256; fi; }

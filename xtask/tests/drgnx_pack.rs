@@ -827,6 +827,8 @@ fn gitlinks_equal_the_packs_grammar_pins() {
         include_str!("../../packs/cpp/pack.toml"),
         include_str!("../../packs/csharp/pack.toml"),
         include_str!("../../packs/elisp/pack.toml"),
+        include_str!("../../packs/dart/pack.toml"),
+        include_str!("../../packs/luau/pack.toml"),
         include_str!("../../packs/go/pack.toml"),
         include_str!("../../packs/java/pack.toml"),
         include_str!("../../packs/javascript/pack.toml"),
@@ -889,6 +891,7 @@ fn drgnx_gate_lists_drgnx_greens_stages_and_workspaces() {
             "deny",
             "fmt",
             "nextest",
+            "packs-check",
             "ship",
             "workflows",
             "workspaces",
@@ -1747,7 +1750,7 @@ fn strs(c: &forseti::Canon, key: &str) -> Vec<String> {
 }
 
 /// [D] pure (proof run 2026-12-13: a runner's container refuses the parse worker's sandbox unless the job asked for the
-/// `sandbox` feature): only the `hub-grammars` artifact, the `fsmatrix` stage (with `fs-matrix`) and the `agent-sandbox`
+/// `sandbox` feature): only the `hub-grammars` artifact, the `packs-check` stage, the `fsmatrix` stage (with `fs-matrix`) and the `agent-sandbox`
 /// stage (real sandboxes and mounts; no pipeline and no gate starts it) of the pack ask for it.
 /// The `install-gate` stage asks only for the runner's own `installed-bundle` (the runner faults of 2026-12-20), and the
 /// `debug` stage, which no pipeline and no gate starts, for `ptrace`.
@@ -1757,7 +1760,7 @@ fn only_the_hub_grammars_artifact_and_the_fsmatrix_stage_ask_for_the_sandbox() {
     for e in p.artifacts.iter().chain(p.stages.iter()) {
         let asked = strs(&p.resolve(&e.name).unwrap(), "features");
         let want: &[&str] = match e.name.as_str() {
-            "hub-grammars" => &["sandbox"],
+            "hub-grammars" | "packs-check" => &["sandbox"],
             "fsmatrix" => &["sandbox", "fs-matrix"],
             "agent-sandbox" => &["sandbox", "fuse"],
             "debug" => &["ptrace"],
@@ -1839,7 +1842,7 @@ fn every_stage_has_the_inputs_and_arguments_its_command_needs() {
 #[test]
 fn a_preset_adds_only_the_look_for_its_programs_to_drgnxs_stages() {
     let p = pack();
-    assert_eq!(p.stages.len(), 37);
+    assert_eq!(p.stages.len(), 38);
     let without_preset = |c: forseti::Canon| match c {
         forseti::Canon::Plist(mut kv) => {
             kv.retain(|(k, _)| k != "preset");

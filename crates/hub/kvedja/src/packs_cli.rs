@@ -898,6 +898,20 @@ mod tests {
         assert!(parse(args(&["install", "--all"])).is_err());
     }
 
+    /// [D] The script that builds the tests' grammars names its packs by hand: each pack the hub parses with is there,
+    /// else the hub's tests have no grammar for it.
+    #[test]
+    fn the_grammar_script_names_every_pack_the_hub_parses_with() {
+        let named = include_str!("../../../../test/packs/hub-grammars.sh")
+            .lines()
+            .find_map(|l| l.strip_prefix("packs=\"")?.strip_suffix('"'))
+            .unwrap_or_default();
+        let missing: Vec<&str> = hub_packs()
+            .filter(|p| !named.split_whitespace().any(|n| n == *p))
+            .collect();
+        assert_eq!(missing, Vec::<&str>::new());
+    }
+
     /// [D] `sync --builtin OUT --sources DIR [PACK…]` reads the grammars' checkouts from DIR; without the flag it fetches
     #[test]
     fn sync_builtin_takes_a_sources_folder() {
