@@ -134,6 +134,10 @@ pub struct Grammar {
     pub required: bool,
     #[serde(default)]
     pub from_pack: Option<String>,
+    /// For the second grammar of a language (`NAME-inline`): the longest text of one inline part, in bytes, that it
+    /// reads. A longer part stays plain, and the colours of the first grammar stay.
+    #[serde(default)]
+    pub part_bytes_most: Option<usize>,
 }
 
 /// The Emacs side: `(:generic t)`, `(:ts MODE :builtin t [:classic MODE])`, `(:ts MODE :package PKG [:classic MODE])`,

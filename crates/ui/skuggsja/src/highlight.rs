@@ -15,7 +15,7 @@
 //!
 //! Markdown has a second layer: after the block tree, one tree of the inline grammar over each paragraph and table cell,
 //! whose spans paint over the block spans. A text above [`CARRIED`] bytes has the block colours only, and so has a
-//! paragraph above [`INLINE_MOST`] bytes.
+//! paragraph above the `part_bytes_most` of the second grammar.
 //!
 //! A parse that nobody waits for ends: dropping the [`Pending`] that would take its result (a newer version, a text read
 //! again, the document closed) cancels it.
@@ -128,6 +128,9 @@ struct Compiled {
 struct Inline {
     grammar: Arc<Loaded>,
     source: &'static str,
+    /// The longest paragraph or table cell that it reads, in bytes: the `part_bytes_most` of the grammar's row in the
+    /// pack. A longer one has the colours of the first grammar only.
+    most: usize,
 }
 
 /// The installed tree, with the text it was parsed from (a clone of the rope: shared, not copied).
@@ -150,14 +153,6 @@ struct Live {
 /// A text of at most this many bytes keeps its colours while it is parsed again (moving the tree reads both texts), and
 /// has the second layer of Markdown.
 const CARRIED: usize = 4 << 20;
-
-/// The second grammar of Markdown reads a paragraph or a table cell of at most this many bytes; a longer one has the
-/// block colours only. Marks that stay open cost this grammar more than linear time and deeper recursion with each byte
-/// (200,000 bytes of them overflow the stack of the pool's thread, 2 MiB). Measured on the runners with the parser's
-/// runtime not optimized, so the product is faster: the worst marks (`![*_[` repeated) take 26 ms for 1 KiB, 53 ms for
-/// 2 KiB, 120 ms for 4 KiB and 196 ms for 8 KiB; plain marked prose takes 33 ms for 8 KiB. 8 KiB of each kind of mark,
-/// and 16 KiB of stars, parse on a stack of 512 KiB, a quarter of that thread's. The hub does not run this grammar.
-const INLINE_MOST: usize = 2 << 10;
 
 /// The work one query may do before it is stopped, in the runtime's own count: one unit is 1000 steps of the query over
 /// the tree. It bounds the colours of any tree, in any language, by work and not by a clock.
@@ -357,7 +352,12 @@ impl Highlighter {
         h.source = source;
         h.inline = inline_of(language).and_then(|(name, source)| {
             let grammar = grammars.get(name).ok()?;
-            Some(Inline { grammar, source })
+            let most = part_bytes_most(language, name);
+            Some(Inline {
+                grammar,
+                source,
+                most,
+            })
         });
         h.guard = guard;
         h.sync(buf);
@@ -613,7 +613,7 @@ fn parse_job(
     let tree = parse_until(&mut parser, &bytes, old_tree.as_ref(), stop)
         .ok_or_else(|| "The parser gave no tree.".to_string())?;
     let inline = match &second {
-        Some(s) if bytes.len() <= CARRIED => inline_trees(&tree, &bytes, &s.grammar, stop)?,
+        Some(s) if bytes.len() <= CARRIED => inline_trees(&tree, &bytes, s, stop)?,
         _ => Vec::new(),
     };
     let compiled = match compiled {
@@ -827,18 +827,18 @@ fn parse_until(
     )
 }
 
-/// One tree of GRAMMAR for each `inline` and `pipe_table_cell` node of BLOCK of at most [`INLINE_MOST`] bytes, in the
+/// One tree of SECOND's grammar for each `inline` and `pipe_table_cell` node of BLOCK of at most its bound, in the
 /// order of the text. One per node, so that a mark left open in one paragraph does not reach the next. The walk calls
 /// itself nowhere: a text may nest deeply.
 fn inline_trees(
     block: &Tree,
     bytes: &[u8],
-    grammar: &Loaded,
+    second: &Inline,
     stop: &saman::Cancel,
 ) -> Result<Vec<Tree>, String> {
     let mut parser = Parser::new();
     parser
-        .set_language(grammar.language())
+        .set_language(second.grammar.language())
         .map_err(|e| format!("The grammar does not load: {e}"))?;
     let mut out = Vec::new();
     let mut cursor = block.walk();
@@ -847,7 +847,7 @@ fn inline_trees(
         if matches!(node.kind(), "inline" | "pipe_table_cell") {
             let ranges = cut(node);
             // no range at all would mean the whole text to the parser
-            if !ranges.is_empty() && node.byte_range().len() <= INLINE_MOST {
+            if !ranges.is_empty() && node.byte_range().len() <= second.most {
                 parser
                     .set_included_ranges(&ranges)
                     .map_err(|e| format!("The ranges of a paragraph are wrong: {e}"))?;
@@ -1067,6 +1067,14 @@ pub fn inline_of(pack: &str) -> Option<(&'static str, &'static str)> {
     let name = m.grammars.iter().find(|g| g.name == inline)?.name.as_str();
     let source = skald::builtin::file(pack, "queries/highlights-inline.scm")?;
     Some((name, source))
+}
+
+/// The longest inline part that the grammar GRAMMAR of PACK reads, in bytes; no bound when its row gives none.
+fn part_bytes_most(pack: &str, grammar: &str) -> usize {
+    skald::builtin::get(pack)
+        .and_then(|m| m.grammars.iter().find(|g| g.name == grammar))
+        .and_then(|g| g.part_bytes_most)
+        .unwrap_or(usize::MAX)
 }
 #[cfg(test)]
 mod tests {

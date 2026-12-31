@@ -8,8 +8,8 @@ extensions = ["hs"]
 [[grammars]]
 name = "haskell"
 repo = "https://github.com/tree-sitter/tree-sitter-haskell"
-commit = "c30d812bc90827f1a54106a25bc9a6307f5cdcec"
-tree_sha256 = "7c092ad50aa92ccc74a58723085899fd5740a2353aeb31dce9f95acace7d287a"
+commit = "97288e585b0bd44199720280d067fa35bacd81ff"
+tree_sha256 = "d904897a7fd6a351521a82da84233ef74f7a2a796512e13a403a6f5a456cb095"
 src = "src"
 required = true
 

@@ -86,6 +86,7 @@ fn unit(repo: &Path, commit: &str, tree: &str) -> Unit {
         commit: commit.into(),
         tree_sha256: tree.into(),
         src: "src".into(),
+        part_bytes_most: None,
     }
 }
 

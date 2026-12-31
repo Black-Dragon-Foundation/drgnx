@@ -105,8 +105,11 @@ thing: the inline-values query). The block grammar `markdown` parses the whole t
 paragraph does not reach the next. Its spans paint over the block spans. A text above 4 MiB has the block colours only,
 and so does one with no `markdown-inline` library. The editor's table of second grammars is `skuggsja::highlight::inline_of`.
 
-The second grammar also reads no paragraph above 2 KiB (`INLINE_MOST` in `skuggsja::highlight`, with the measured
-numbers): marks that stay open cost it more than linear time and deeper recursion with each byte. A parse that nobody
+The row of a second grammar may say `part_bytes_most`: the longest inline part, in bytes, that it reads. A longer
+part stays plain, and the colours of the first grammar stay. The editor reads it, and `packs check` gives that grammar
+no longer text in its parser test. No other grammar row may say it. `markdown-inline` says 16384: marks that stay
+open cost it more than linear time and deeper recursion with each byte (200,000 bytes of them overflow a stack of
+2 MiB; with the parser's runtime not optimized, the worst marks take 196 ms for 8 KiB). A parse that nobody
 waits for (a newer version, a text read again, a closed document) is cancelled through the parser's progress callback.
 
 The query of the colours runs on the UI thread, so it is bounded for every language, by work and not by a clock. A step
