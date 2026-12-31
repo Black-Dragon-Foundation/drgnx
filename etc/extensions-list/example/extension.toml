@@ -1,0 +1,10 @@
+# What every part of the extension shares.
+schema = 1
+id = "java-properties"
+name = "Java properties"
+version = "1"
+license = "MIT"
+maintainers = ["Your name"]
+
+[parts]
+language = "pack.toml"
