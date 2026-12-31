@@ -210,13 +210,24 @@ fn a_hidden_key_in_the_front_matter_leaves_the_file_out() {
         "...\npermissionMode: acceptEdits",
         "color: red\rpermissionMode: acceptEdits",
         "color: red\u{2028}permissionMode: acceptEdits",
-        "color: \"a\\\" b\"",
+        "color: \"a\\x4d\"",
+        "color: \"a\" b\"",
+        "color: \"a\\n---\\npermissionMode: acceptEdits\"",
+        "color: \"a\\u002d\\u002d\\u002d\"",
+        "color: \"a\\rpermissionMode: acceptEdits\"",
+        "color: \"a\\u2028b\"",
+        "color: \"a\\tb\"",
         "color: \"open\npermissionMode: acceptEdits\"",
-        "color: |\n  permissionMode: acceptEdits",
+        "color: |\n permissionMode: acceptEdits",
+        "color: |\n    a\n  b",
+        "color: >\n  a\n    b",
+        "color: |\n  a\n  ---",
+        "color: |2\n  a",
+        "color: |+\n  a",
+        "# a --- comment",
         "color: &x red",
         "tools:\n  - Read\n    permissionMode: acceptEdits",
         "tools: [Read, {a: b}]",
-        "# a comment",
     ] {
         let text = format!("---\n{head}{hidden}\n---\nDo it.\n");
         let (_d, got) = settings_of(&[(".claude/agents/a.md", &text)]);
@@ -257,6 +268,21 @@ fn a_projects_agent_keeps_its_text_and_its_tools() {
         )
     );
     assert_eq!(agent_of(&got, "notes.txt"), None);
+    assert!(got.left_out.is_empty(), "{:?}", got.left_out);
+}
+
+#[test]
+fn a_projects_agent_with_comments_escapes_and_block_text_keeps_its_text() {
+    let text = "---\n# made by a generator\nname: a\ndescription: \"Use it:\\n1. \\\"first\\\"\"\ntools:\n  # the reads\n  - Read\n\
+                model: |\n  one\n    deeper\n\n  # not a comment\n\neffort: >-\n  two\n  words\n\n  next\ncolor: >\n  red\n\
+                ---\nDo it.\n";
+    let (_d, got) = settings_of(&[(".claude/agents/a.md", text)]);
+    assert_eq!(
+        agent_of(&got, "a.md").unwrap(),
+        "---\nname: \"a\"\ndescription: \"Use it:\\n1. \\\"first\\\"\"\ntools: [\"Read\"]\n\
+         model: \"one\\n  deeper\\n\\n# not a comment\\n\"\neffort: \"two words\\nnext\"\ncolor: \"red\\n\"\n\
+         ---\nDo it.\n"
+    );
     assert!(got.left_out.is_empty(), "{:?}", got.left_out);
 }
 

@@ -3,9 +3,108 @@
 
 use sha2::Digest as _;
 
-use super::hub_call::HubCall;
+use super::hub_call::{HubCall, change_lines, unshown};
 use super::ruled::Question;
 use super::*;
+
+/// How strict the matrix is with a step of KIND: the higher, the stricter. A kind that the hub does not know is a
+/// command.
+fn strictness(kind: &str) -> u8 {
+    match kind {
+        "read" | "search" | "think" | "switch_mode" => 0,
+        "edit" | "delete" | "move" => 1,
+        "fetch" => 2,
+        _ => 3,
+    }
+}
+
+/// CALL, a permission request's tool call, with what the program REPORTED of the same call: a request can name no
+/// kind and carry no input (Kimi Code), or the call's id only (DeepSeek Harness). Where the two disagree the stricter
+/// one counts. NAME is the tool's name as the reports gave it.
+fn with_reported(call: &mut Map<String, Value>, reported: &Map<String, Value>, name: Option<&str>) {
+    // the input: what the request leaves out is taken from the report; two commands are both judged
+    match (call.get_mut("rawInput"), reported.get("rawInput")) {
+        (Some(Value::Object(asked)), Some(Value::Object(told))) => {
+            let theirs = told.get("command").and_then(Value::as_str);
+            let ours = asked.get("command").and_then(Value::as_str);
+            if let (Some(a), Some(b)) = (ours, theirs)
+                && a != b
+            {
+                let both = format!("{a}\n{b}");
+                asked.insert("command".into(), json!(both));
+            }
+            for (k, v) in told {
+                asked.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        (None | Some(Value::Null), Some(told)) => {
+            call.insert("rawInput".into(), told.clone());
+        }
+        _ => {}
+    }
+    let mut paths = call
+        .get("locations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for l in reported
+        .get("locations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if !paths.iter().any(|p| p.get("path") == l.get("path")) {
+            paths.push(l.clone());
+        }
+    }
+    if !paths.is_empty() {
+        call.insert("locations".into(), Value::Array(paths));
+    }
+    name_kind(call, Some(reported), name);
+}
+
+/// CALL's kind from what it says and what was REPORTED of it: the stricter of the kinds that name something (`other`
+/// names nothing). Where none does, a call with a command keeps what it says (it is judged as a command, and a hook
+/// rule on `other` still sees it); else a reported tool that NAME tells takes that name's kind (the protocol's library
+/// leaves `other`, its default, out of what it reads).
+fn name_kind(
+    call: &mut Map<String, Value>,
+    reported: Option<&Map<String, Value>>,
+    name: Option<&str>,
+) {
+    let asked = call.get("kind").and_then(Value::as_str);
+    let said = [
+        asked,
+        reported.and_then(|r| r.get("kind")).and_then(Value::as_str),
+    ];
+    let named = said
+        .into_iter()
+        .flatten()
+        .filter(|k| !matches!(*k, "" | "other"))
+        .max_by_key(|k| strictness(k));
+    let kind = match named {
+        Some(k) => k.to_owned(),
+        None if call
+            .get("rawInput")
+            .is_some_and(|i| i.get("command").is_some()) =>
+        {
+            return;
+        }
+        None if reported.is_some() || said.contains(&Some("other")) => {
+            norn::hooks::acp_kind(Some("other"), name).to_owned()
+        }
+        None => return,
+    };
+    call.insert("kind".into(), json!(kind));
+}
+
+/// Whether CALL, as [`Session::judged_call`] gives it, names no kind at all.
+fn unnamed(call: Option<&Value>) -> bool {
+    matches!(
+        call.and_then(|c| c.get("kind")).and_then(Value::as_str),
+        None | Some("" | "other")
+    )
+}
 
 impl Session {
     /// Permission request P answered with ANSWER (none: cancelled), and its pending presence settled: refused, the call
@@ -148,7 +247,9 @@ impl Session {
                 s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
                 return;
             }
-            if s.has_jobs() && is_wait_loop(req.get("toolCall")) {
+            // what everything below judges: the request with what was reported of the same call
+            let call = s.judged_call(req.get("toolCall"));
+            if s.has_jobs() && is_wait_loop(call.as_ref()) {
                 let n = s.refuse_wait();
                 {
                     let mut st = lock(&s.state);
@@ -162,7 +263,7 @@ impl Session {
                 s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
                 return;
             }
-            if super::super::deliver::gate(&s, req.get("toolCall")).await {
+            if super::super::deliver::gate(&s, call.as_ref()).await {
                 s.refuse_call(resp, pick_reject(&options), req.get("toolCall"));
                 return;
             }
@@ -170,7 +271,11 @@ impl Session {
             // outside its sandbox, so the edit is refused and the chat is pointed to the drgnx edit tools
             if s.project_chat()
                 && s.locked_as == Some(crate::settings::profiles::Provider::Codex)
-                && req.pointer("/toolCall/kind").and_then(Value::as_str) == Some("edit")
+                && call
+                    .as_ref()
+                    .and_then(|c| c.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("edit")
             {
                 {
                     let mut st = lock(&s.state);
@@ -190,13 +295,18 @@ impl Session {
                 return;
             }
             let project = s.project_chat();
-            let (mut action, facts) = classify(req.get("toolCall"), s.cwd_trusted().await);
+            let (mut action, facts) = classify(call.as_ref(), s.cwd_trusted().await);
             // a chat's edit of the hub's own tools goes through the pair door: `chat.project-edit` decides, not
             // `code.edit`
             let pass = match &hub_call {
                 Some(HubCall::Write(write)) if project => {
                     action = Action::ChatProjectEdit;
                     Some(write.clone())
+                }
+                // the hub's own tools that change files name no kind, and are no command
+                Some(HubCall::Server) => {
+                    action = Action::CodeEdit;
+                    None
                 }
                 _ => None,
             };
@@ -226,8 +336,11 @@ impl Session {
             // matrix decides for them
             let step = s.grant_step(req.get("toolCall"));
             let listed_file = s.changes_a_listed_file(&step).await;
+            // a step of no kind cannot be read, so it asks too
             let listed = s.role() == norn::matrix::Role::Chat
-                && (listed_file || (action != Action::CodeRead && step.always_asks()));
+                && (listed_file
+                    || (action != Action::CodeRead
+                        && (step.always_asks() || unnamed(call.as_ref()))));
             // the push gate: a job's push waits for one full run on each commit it sends (the matrix still decides
             // after)
             if matches!(action, Action::PushCi | Action::PushMain)
@@ -238,7 +351,7 @@ impl Session {
                     job,
                     &s.cwd,
                     // the command as sent (the facts' copy is bounded); a push without one is not read as none
-                    req.get("toolCall")
+                    call.as_ref()
                         .and_then(|t| t.pointer("/rawInput/command").or_else(|| t.get("title")))
                         .and_then(Value::as_str)
                         .unwrap_or("git push --all"),
@@ -323,7 +436,7 @@ impl Session {
                 // a chat's change of a file its preset never allows: a card that pairs the chat, so the change can
                 // be made again through the pair door (never directly); any other never is refused where the user
                 // sees it, with why
-                Gate::Never(_) if s.pair_offered(req.get("toolCall"), action).await => {
+                Gate::Never(_) if s.pair_offered(call.as_ref(), action).await => {
                     s.hold_permission(&req, options, resp, None, turn, Held::Pairing)
                 }
                 Gate::Never(why) => {
@@ -354,6 +467,40 @@ impl Session {
         });
     }
 
+    /// The tool call TOOL of a permission request as everything judges it: the matrix, the gates, the grants, the
+    /// hooks and the card's values. It is the request with what the session folded of the same `toolCallId`
+    /// ([`with_reported`]).
+    pub(super) fn judged_call(&self, tool: Option<&Value>) -> Option<Value> {
+        let mut call = tool?.clone();
+        let Some(o) = call.as_object_mut() else {
+            return Some(call);
+        };
+        let id = o
+            .get("toolCallId")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let st = lock(&self.state);
+        let folded = st.tools.get(&id).and_then(|&i| st.entries.get(i));
+        let one_word = |t: Option<&Value>| {
+            t.and_then(Value::as_str)
+                .filter(|t| !t.is_empty() && !t.contains(char::is_whitespace))
+                .map(str::to_owned)
+        };
+        let name = o
+            .get("_meta")
+            .and_then(|m| m.pointer("/claudeCode/toolName"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| st.tool_meta.get(&id).and_then(|m| m.name.clone()))
+            .or_else(|| one_word(o.get("title").or_else(|| folded?.rest.get("title"))));
+        match folded {
+            Some(e) => with_reported(o, &e.rest, name.as_deref()),
+            None => name_kind(o, None, name.as_deref()),
+        }
+        Some(call)
+    }
+
     /// TOOL as a grant reads it: what the hooks see of the call, with its raw input.
     /// Whether TOOL writes Claude Code's own memory of this session's project ([`super::own_memory`]).
     async fn writes_own_memory(&self, tool: Option<&Value>) -> bool {
@@ -377,8 +524,14 @@ impl Session {
 
     pub(super) fn grant_step(&self, tool: Option<&Value>) -> crate::grants::Step {
         let call = self.tool_call_info(tool);
+        // a command of no kind is a command to the grants and to the list of commands that always ask
+        let kind = if call.kind == "other" && call.command.is_some() {
+            "execute".to_owned()
+        } else {
+            call.kind
+        };
         crate::grants::Step {
-            kind: call.kind,
+            kind,
             title: call.title,
             input: call.input,
             paths: call.paths,
@@ -449,6 +602,20 @@ impl Session {
     }
 
     /// A request the user answers: it waits in the snapshot, under CARD's id when the matrix asked through one.  When
+    /// [`unshown`] of the tool call CALL of a request. A request can name a call with no input of its own (Codex, for
+    /// a tool of a server): then the input is the one of the call as it was reported.
+    fn values_not_shown(&self, request: &Value) -> NotShown {
+        let call = self.judged_call(Some(request)).unwrap_or_default();
+        let raw = call.get("rawInput").cloned();
+        let title = call
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let paths = call.as_object().map(super::locations).unwrap_or_default();
+        let change = change_lines(call.get("content"));
+        unshown(raw.as_ref(), title, &paths, &change)
+    }
+
     /// TURN, the turn it came in, was cancelled or is over by now, nobody would answer it: it is answered cancelled.
     pub(super) fn hold_permission(
         self: &Arc<Self>,
@@ -463,8 +630,10 @@ impl Session {
             Held::Pairing => (true, false, None, None),
             Held::Step(q) => (false, q.listed_file, q.pass.clone(), Some(q)),
         };
-        // an editor never gets a tool call's raw input (a Write carries the file)
+        // an editor never gets a tool call's raw input (a Write carries the file), only the values that its card
+        // would not show otherwise
         let asked = self.grant_step(req.get("toolCall"));
+        let unshown = req.get("toolCall").map(|t| self.values_not_shown(t));
         let tool = req.get("toolCall").cloned().map(|mut t| {
             if let Some(o) = t.as_object_mut() {
                 o.remove("rawInput");
@@ -512,6 +681,7 @@ impl Session {
             note,
             question,
             rules: Vec::new(),
+            unshown: unshown.unwrap_or_default(),
         };
         // the request is this process's doing: the row takes it only while it runs this process; held, it is in the
         // snapshot under the same lock as the core's step
@@ -885,18 +1055,26 @@ pub(super) fn classify(
     let action = match kind {
         "read" | "search" | "think" | "switch_mode" => Action::CodeRead,
         "fetch" => Action::Network,
-        "execute" => {
-            let c = command.as_deref().unwrap_or("");
+        "edit" | "delete" | "move" => Action::CodeEdit,
+        // `execute`, and each kind that the hub does not know, `other` and none included
+        _ => {
+            // only a command's own title stands for it: another step's title is words about it
+            let c = if kind == "execute" {
+                command.as_deref()
+            } else {
+                tool.and_then(|t| t.pointer("/rawInput/command"))
+                    .and_then(Value::as_str)
+            }
+            .unwrap_or("");
             // each spelling of a push and of a commit, also in a text that is not read
             match fylgja::rules::row(c, git_ok) {
                 fylgja::rules::Row::Push { main: true } => Action::PushMain,
                 fylgja::rules::Row::Push { main: false } => Action::PushCi,
                 fylgja::rules::Row::Commit => Action::Commit,
-                fylgja::rules::Row::Read => Action::CodeRead,
-                fylgja::rules::Row::Run => Action::CommandRun,
+                fylgja::rules::Row::Read if kind == "execute" => Action::CodeRead,
+                fylgja::rules::Row::Read | fylgja::rules::Row::Run => Action::CommandRun,
             }
         }
-        _ => Action::CodeEdit,
     };
     // equal facts are one card and one yes: they hold what the user is asked about, the whole change and not only its
     // title and paths.  Facts that cannot be made are equal to no others.
@@ -975,6 +1153,78 @@ mod wait_tests {
     fn facts(mut call: Value, id: &str) -> runstav::methods::matrix::Facts {
         call["toolCallId"] = json!(id);
         classify(Some(&call), false).1
+    }
+
+    fn object(v: Value) -> Map<String, Value> {
+        v.as_object().cloned().unwrap_or_default()
+    }
+
+    /// What a request says joined with what was reported of the same call.
+    fn joined(asked: Value, told: Value, name: Option<&str>) -> Value {
+        let mut call = object(asked);
+        with_reported(&mut call, &object(told), name);
+        Value::Object(call)
+    }
+
+    fn action(call: &Value) -> Action {
+        classify(Some(call), false).0
+    }
+
+    #[test]
+    fn a_request_is_judged_with_the_reported_call_and_the_stricter_one_counts() {
+        let ran = json!({"kind": "execute", "rawInput": {"command": "cargo test"}});
+        // the call's id only, and a request that calls a command an edit
+        for asked in [
+            json!({"toolCallId": "t"}),
+            json!({"kind": "edit", "title": "Edit"}),
+        ] {
+            let call = joined(asked, ran.clone(), None);
+            assert_eq!(action(&call), Action::CommandRun, "{call}");
+            assert_eq!(call["rawInput"]["command"], "cargo test");
+        }
+        // a command of the request that is not the reported one: both are judged
+        let call = joined(
+            json!({"kind": "execute", "rawInput": {"command": "ls"}}),
+            json!({"kind": "execute", "rawInput": {"command": "git push origin main"}}),
+            None,
+        );
+        assert_eq!(action(&call), Action::PushMain, "{call}");
+        // a report that says less does not soften the request
+        let call = joined(
+            json!({"kind": "execute", "rawInput": {"command": "make"}}),
+            json!({"kind": "read"}),
+            None,
+        );
+        assert_eq!(action(&call), Action::CommandRun, "{call}");
+    }
+
+    #[test]
+    fn a_step_of_no_known_kind_is_a_command_and_never_a_read() {
+        for call in [
+            json!({"toolCallId": "t"}),
+            json!({"title": "ls"}),
+            json!({"kind": "other", "title": "Additional sandbox permissions"}),
+            json!({"kind": "spawn", "rawInput": {"command": "ls"}}),
+        ] {
+            assert_eq!(action(&call), Action::CommandRun, "{call}");
+        }
+        // a command without a kind is judged as one, and no name softens it
+        let call = joined(
+            json!({"rawInput": {"command": "git push"}}),
+            json!({}),
+            Some("read"),
+        );
+        assert!(call.get("kind").is_none(), "{call}");
+        assert_eq!(action(&call), Action::PushCi, "{call}");
+        // DeepSeek Harness says `other` for its own tools, which the hub reads as no kind: the name tells them
+        for report in [json!({"kind": "other"}), json!({})] {
+            let call = joined(json!({}), report, Some("write"));
+            assert_eq!(action(&call), Action::CodeEdit, "{call}");
+        }
+        // with no report a title names no tool
+        let mut call = object(json!({"title": "read"}));
+        name_kind(&mut call, None, Some("read"));
+        assert_eq!(action(&Value::Object(call)), Action::CommandRun);
     }
 
     #[test]

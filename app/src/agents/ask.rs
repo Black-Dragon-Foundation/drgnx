@@ -17,6 +17,14 @@ const ABOVE: Pad = Pad {
     bottom: 0.0,
 };
 
+/// What stands below a line with an icon starts where the words of that line start.
+const UNDER_ICON: Pad = Pad {
+    left: size::CHEVRON + size::TREE_GAP,
+    top: 0.0,
+    right: 0.0,
+    bottom: 0.0,
+};
+
 /// The card of the question that is asked now. It is drawn again when a word of it changes, and never for another
 /// reason: the keys stay in it.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -27,6 +35,12 @@ pub(crate) struct Card {
     /// "1 of 2", when more than one waits.
     pub place: String,
     pub reason: String,
+    /// The line about the values that the card does not show; empty when it shows all.
+    pub more: String,
+    /// Those values show below that line.
+    pub all: bool,
+    /// The request asks to run outside its sandbox: what it says of that (none: it does not ask).
+    pub outside_sandbox: Option<Vec<(String, String)>>,
     /// The question after it.
     pub then: String,
     /// The keys of the card, each with what it does.
@@ -114,6 +128,66 @@ pub(super) fn draw(ui: &mut Ui, core: Core, card: &Card, os: u64) {
                 move |r| p.ask_keys(r),
                 list::code_line,
             );
+            if let Some(said) = &c.outside_sandbox {
+                ui.row(|ui| {
+                    ui.icon(|_| mynd::Icon("shield"))
+                        .width(Lp(size::CHEVRON))
+                        .height(Lp(size::KEY))
+                        .colour(T::Attention);
+                    ui.label("It asks to run outside its sandbox")
+                        .style(Style::LabelStrong)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                })
+                .gap(Lp(size::TREE_GAP));
+                if !said.is_empty() {
+                    ui.column(|ui| {
+                        for (name, text) in said {
+                            list::value_row(ui, name, text);
+                        }
+                    })
+                    .pad(UNDER_ICON)
+                    .width(Size::Fill(1.0));
+                }
+            }
+            if !c.more.is_empty() {
+                let state = if c.all { "open" } else { "closed" };
+                let icon = if c.all {
+                    "chevron-down"
+                } else {
+                    "chevron-right"
+                };
+                ui.row(|ui| {
+                    ui.icon(move |_| mynd::Icon(icon))
+                        .width(Lp(size::CHEVRON))
+                        .height(Lp(size::KEY))
+                        .colour(T::Muted);
+                    ui.label(&c.more)
+                        .style(Style::Label)
+                        .colour(T::Muted)
+                        .width(Size::Fill(1.0))
+                        .wrap();
+                })
+                .gap(Lp(size::TREE_GAP))
+                .width(Size::Fill(1.0))
+                .label(&format!("{}, {state}", c.more))
+                .press("agent.ask-values", None);
+                if c.all {
+                    let values = list::card_values(os);
+                    ui.column(|ui| {
+                        ui.code_reader(
+                            core.values,
+                            size::CODE_MOST / 2.0,
+                            ("The other values of the request", &values),
+                            ("agent.values-more", ""),
+                            |_| false,
+                            list::value_line,
+                        );
+                    })
+                    .pad(UNDER_ICON)
+                    .width(Size::Fill(1.0));
+                }
+            }
             if !c.reason.is_empty() {
                 ui.row(|ui| {
                     ui.icon(|_| mynd::Icon("shield"))
