@@ -277,9 +277,9 @@ pub fn plan(
     }
 }
 
-/// The Node preload, written into each session's tmp (the program reads it there, inside the sandbox).
-pub fn preload() -> &'static str {
-    skald::builtin::helper("javascript", "debug-node-preload.js")
+/// The Node preload of LANGUAGES, written into each session's tmp (the program reads it there, inside the sandbox).
+pub fn preload(languages: &skald::builtin::Languages) -> &str {
+    languages.helper("javascript", "debug-node-preload.js")
 }
 /// Its name in the session's tmp.
 pub const PRELOAD_NAME: &str = "drgnx-debug-preload.js";

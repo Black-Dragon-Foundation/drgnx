@@ -54,6 +54,7 @@ pub(super) fn forks(front: &dyn Host) -> villa::Result<&Forks> {
             runs,
             Arc::new(DirTrees::new(forks_root(&env), front.checkpoints(), deny)),
             Arc::new(Sealed {
+                parsers: front.parsers(),
                 env,
                 path,
                 tools: tools_dir(front),

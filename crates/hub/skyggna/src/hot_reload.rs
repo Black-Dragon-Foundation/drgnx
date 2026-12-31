@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use super::Debug;
 
-/// The program run in the debuggee.
-fn program() -> &'static str {
-    skald::builtin::helper("python", "debug-hot-reload.py")
+/// The program run in the debuggee, of LANGUAGES.
+pub(crate) fn program(languages: &skald::builtin::Languages) -> &str {
+    languages.helper("python", "debug-hot-reload.py")
 }
 
 /// The adapter types that can take it.
@@ -30,10 +30,11 @@ pub async fn hot_reload(d: &Debug, id: &str, path: &str) -> villa::Result<Value>
     let stop = d
         .stop_of(id)
         .ok_or_else(|| villa::Error::invalid("hot reload needs the program stopped"))?;
+    let languages = d.languages();
     let expression = format!(
         "(lambda g: (exec(compile({program}, '<drgnx-hot-reload>', 'exec'), g), \
          __import__('json').dumps(g['OUT']).encode().hex())[1])({{'PATH': {path}}})",
-        program = py_str(program()),
+        program = py_str(program(&languages)),
         path = py_str(path),
     );
     let b = h

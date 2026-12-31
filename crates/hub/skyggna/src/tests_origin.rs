@@ -43,7 +43,8 @@ impl Replay for Direct {
 }
 
 fn run_traced(b: &saman::Blocking, dir: &Path, script: &str, watch: &[String]) -> Vec<origin::Rec> {
-    let tracer = origin::write_tracer(b, &dir.join(origin::DIR)).unwrap();
+    let tracer =
+        origin::write_tracer(b, &skald::builtin::opened(), &dir.join(origin::DIR)).unwrap();
     annall::done(
         eitri::fs::remove_file(b, tracer.join(origin::OUT)),
         "std::fs::remove_file",

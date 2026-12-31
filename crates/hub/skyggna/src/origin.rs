@@ -22,9 +22,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// The tracer, written into the replay's tree.
-pub fn tracer() -> &'static str {
-    skald::builtin::helper("python", "debug-origin.py")
+/// The tracer of LANGUAGES, written into the replay's tree.
+pub fn tracer(languages: &skald::builtin::Languages) -> &str {
+    languages.helper("python", "debug-origin.py")
 }
 /// What turns it on at the interpreter's start (Python imports `sitecustomize` from the path).
 pub const SITECUSTOMIZE: &str = "import drgnx_origin\ndrgnx_origin.from_env()\n";
@@ -179,19 +179,23 @@ pub trait Replay: Send + Sync {
 }
 
 /// The tracer's files written into DIR (`<tree>/.drgnx-origin`): the folder to put first on `PYTHONPATH`.
-pub fn write_tracer(b: &saman::Blocking, dir: &Path) -> std::io::Result<PathBuf> {
+pub fn write_tracer(
+    b: &saman::Blocking,
+    languages: &skald::builtin::Languages,
+    dir: &Path,
+) -> std::io::Result<PathBuf> {
     eitri::fs::create_dir_all(b, dir)?;
-    eitri::fs::write(b, dir.join("drgnx_origin.py"), tracer())?;
+    eitri::fs::write(b, dir.join("drgnx_origin.py"), tracer(languages))?;
     eitri::fs::write(b, dir.join("sitecustomize.py"), SITECUSTOMIZE)?;
     Ok(dir.to_owned())
 }
 
 /// The tracer's files for a replay's tree (relative paths: `.drgnx-origin/…`).
-pub fn trace_files() -> Vec<(String, Vec<u8>)> {
+pub fn trace_files(languages: &skald::builtin::Languages) -> Vec<(String, Vec<u8>)> {
     vec![
         (
             format!("{DIR}/drgnx_origin.py"),
-            tracer().as_bytes().to_vec(),
+            tracer(languages).as_bytes().to_vec(),
         ),
         (
             format!("{DIR}/sitecustomize.py"),

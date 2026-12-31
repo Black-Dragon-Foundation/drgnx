@@ -16,19 +16,22 @@ fn the_marker_carries_the_probe_the_thread_and_the_value() {
 #[test]
 fn each_adapter_gets_its_own_thread_expression_and_value_text() {
     assert_eq!(
-        probes::log_message("debugpy", "p1", "shortfall"),
+        probes::log_message(&probes::texts_opened("debugpy"), "p1", "shortfall"),
         "\u{1e}drgnx:p1:{__import__('threading').get_ident()}:{repr(shortfall)}"
     );
     assert_eq!(
-        probes::thread_expr("python"),
+        probes::texts_opened("python").thread,
         "__import__('threading').get_ident()"
     );
     assert_eq!(
-        probes::log_message("pwa-node", "p1", "order.total"),
+        probes::log_message(&probes::texts_opened("pwa-node"), "p1", "order.total"),
         "\u{1e}drgnx:p1::{order.total}"
     );
-    assert_eq!(probes::log_message("go", "p2", "n"), "\u{1e}drgnx:p2::{n}");
-    assert_eq!(probes::thread_expr("lldb-dap"), "");
+    assert_eq!(
+        probes::log_message(&probes::texts_opened("go"), "p2", "n"),
+        "\u{1e}drgnx:p2::{n}"
+    );
+    assert_eq!(probes::texts_opened("lldb-dap").thread, "");
 }
 
 #[test]
@@ -136,19 +139,17 @@ fn the_table_adds_places_edits_and_saves_probes() {
         assert!(!again.list()[1].enabled);
         let caps = json!({"supportsLogPoints": true});
         // the disabled probe is not sent; a line the user's breakpoint takes is not either
-        assert_eq!(
-            again.source_bps("/p/stock.py", "debugpy", &caps, &[]).len(),
-            1
-        );
+        let texts = probes::texts_opened("debugpy");
+        assert_eq!(again.source_bps("/p/stock.py", &texts, &caps, &[]).len(), 1);
         assert!(
             again
-                .source_bps("/p/stock.py", "debugpy", &caps, &[3])
+                .source_bps("/p/stock.py", &texts, &caps, &[3])
                 .is_empty()
         );
         // no logpoints: no probes at all
         assert!(
             again
-                .source_bps("/p/stock.py", "debugpy", &json!({}), &[])
+                .source_bps("/p/stock.py", &texts, &json!({}), &[])
                 .is_empty()
         );
     })

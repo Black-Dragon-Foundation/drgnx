@@ -14,12 +14,15 @@
 //!   [`Forks::run_in`] runs the run's configuration in a tree of the caller's to the end, watching an exception or a
 //!   probe (D5's predicates).
 
+use super::adapters::Table;
 use super::compare::{self, Matched};
 use super::fork::{self, At, Change, Drive, End, Outcome, Refused, RunEnd, Until, Watch, Watched};
+use super::probes;
 use super::record::{RunHit, RunInfo, RunProbe, Runs, config_hash};
 use super::session::{Request, Start};
 use super::{BoxFut, Launcher, Sink};
 use serde_json::{Value, json};
+use skald::builtin::Languages;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -40,11 +43,16 @@ pub trait Trees: Send + Sync {
 
 /// The sealed adapter of a fork.
 pub trait Sealer: Send + Sync {
-    /// The launcher of ADAPTER (`debugpy`, `js-debug`) in TREE, TMP the sandbox's tmp, RUN's project's `.env`
-    /// files bound read-only; CONFIG is the resolved configuration, moved into the tree.
+    /// The snapshot of the languages in use now: the adapters and their helper scripts of one run come from one.
+    fn languages(&self) -> Arc<Languages>;
+
+    /// The launcher of ADAPTER (`debugpy`, `js-debug`) of LANGUAGES in TREE, TMP the sandbox's tmp, RUN's project's
+    /// `.env` files bound read-only; CONFIG is the resolved configuration, moved into the tree.
+    #[allow(clippy::too_many_arguments)]
     fn launcher(
         &self,
         b: &saman::Blocking,
+        languages: &Languages,
         adapter: &str,
         run: &RunInfo,
         tree: &Path,
@@ -240,6 +248,7 @@ impl Forks {
     /// The sealer's launcher of ADAPTER for a task ([`Sealer::launcher`]), made on a blocking thread.
     async fn launcher_on(
         &self,
+        languages: Arc<Languages>,
         adapter: &'static str,
         run: &RunInfo,
         tree: &Path,
@@ -253,8 +262,10 @@ impl Forks {
             config.clone(),
             tmp.to_owned(),
         );
-        crate::clock::blocking(move |b| sealer.launcher(b, adapter, &run, &tree, &config, &tmp))
-            .await?
+        crate::clock::blocking(move |b| {
+            sealer.launcher(b, &languages, adapter, &run, &tree, &config, &tmp)
+        })
+        .await?
     }
 
     /// The fork ASK makes: checked, its tree made and run in the background (`debug-fork` says how it goes).
@@ -428,7 +439,11 @@ impl Forks {
                 })
                 .await??;
             let r = async {
-                let launcher = me.launcher_on(adapter, &run, &tree, &config, &tmp).await?;
+                let languages = me.inner.sealer.languages();
+                let texts = probes::texts(&Table::of(&languages), &ty);
+                let launcher = me
+                    .launcher_on(languages, adapter, &run, &tree, &config, &tmp)
+                    .await?;
                 let mut start = Start {
                     name: format!("Run of {} in {}", run.id, tree.display()),
                     adapter_id: ty,
@@ -443,6 +458,7 @@ impl Forks {
                     launcher,
                     start,
                     adapter: adapter.to_owned(),
+                    texts,
                     watch: watch_t,
                     limit,
                     stop: me.stop_of(&run.root),
@@ -692,7 +708,11 @@ impl Forks {
             .parent()
             .ok_or_else(|| villa::Error::invalid("the fork's tree has no folder"))?
             .join("tmp");
-        let launcher = self.launcher_on(adapter, run, tree, &config, &tmp).await?;
+        let languages = self.inner.sealer.languages();
+        let texts = probes::texts(&Table::of(&languages), &ty);
+        let launcher = self
+            .launcher_on(languages, adapter, run, tree, &config, &tmp)
+            .await?;
         let into = |p: &str| fork::into_tree(p, root, tree);
         let mut target_t = target.clone();
         target_t.path = into(&target.path);
@@ -754,6 +774,7 @@ impl Forks {
             launcher,
             start,
             adapter: adapter.to_owned(),
+            texts,
             target: target_t,
             probes,
             change: ask.change.clone(),

@@ -20,18 +20,19 @@ use super::session::NoProc;
 use super::{BoxFut, Connected, Launcher};
 use gleipnir::{Bind, Layers, Mode, Net, Spec, Target, Trace};
 use serde_json::Value;
+use skald::builtin::Languages;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// debugpy's shim.
-fn shim_py() -> &'static str {
-    skald::builtin::helper("python", "debug-fork-shim.py")
+/// debugpy's shim of LANGUAGES.
+pub(crate) fn shim_py(languages: &Languages) -> &str {
+    languages.helper("python", "debug-fork-shim.py")
 }
-/// js-debug's shim.
-fn shim_js() -> &'static str {
-    skald::builtin::helper("javascript", "debug-fork-shim.js")
+/// js-debug's shim of LANGUAGES.
+pub(crate) fn shim_js(languages: &Languages) -> &str {
+    languages.helper("javascript", "debug-fork-shim.js")
 }
 /// How long the sandbox has to say it started.
 pub const STATUS_WITHIN: Duration = Duration::from_secs(10);
@@ -446,6 +447,8 @@ fn seatbelt(spec: Spec, ctx: gleipnir::Context) -> super::blocked::Seal {
 
 /// The hub's sealer: the adapters found as `debug/start` finds them (PATH, the tools folder).
 pub struct Sealed {
+    /// The hub's parser set holder: the owner of the languages in use now.
+    pub parsers: Arc<hrafn::chunk::Parsers>,
     pub env: runstav::paths::Env,
     pub path: Vec<PathBuf>,
     pub tools: PathBuf,
@@ -460,16 +463,21 @@ fn prefix_of(b: &saman::Blocking, program: &Path) -> Option<PathBuf> {
 }
 
 impl Sealer for Sealed {
+    fn languages(&self) -> Arc<Languages> {
+        self.parsers.current().kinds().languages().clone()
+    }
+
     fn launcher(
         &self,
         b: &saman::Blocking,
+        languages: &Languages,
         adapter: &str,
         run: &RunInfo,
         tree: &Path,
         config: &Value,
         tmp: &Path,
     ) -> villa::Result<Arc<dyn Launcher>> {
-        let table = Table::builtin();
+        let table = Table::of(languages);
         let a = table
             .0
             .iter()
@@ -487,7 +495,7 @@ impl Sealer for Sealed {
         let argv: Vec<String> = match (adapter, &found) {
             ("debugpy", Found::Python(py)) => {
                 let shim = tmp.join("drgnx-debug-fork-shim.py");
-                eitri::fs::write(b, &shim, shim_py())
+                eitri::fs::write(b, &shim, shim_py(languages))
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(b, py));
                 // the venv itself (its site-packages), besides the Python it links to
@@ -504,7 +512,7 @@ impl Sealer for Sealed {
                     .find(|p| eitri::fs::is_file(b, p))
                     .ok_or_else(|| villa::Error::invalid("node is not on PATH"))?;
                 let shim = tmp.join("drgnx-debug-fork-shim.js");
-                eitri::fs::write(b, &shim, shim_js())
+                eitri::fs::write(b, &shim, shim_js(languages))
                     .map_err(|e| villa::Error::io(format!("{}: {e}", shim.display())))?;
                 read.extend(prefix_of(b, &node));
                 // js-debug's whole release (src/ and its dependencies)
@@ -553,7 +561,7 @@ impl Sealer for Sealed {
                 path,
                 cwd,
             };
-            return self.in_block(b, a, &found, config, &shape);
+            return self.in_block(b, languages, a, &found, config, &shape);
         }
         // empty files for the binds to land on (the tree never holds their text)
         for (_, dst) in &env_files {
@@ -589,6 +597,7 @@ impl Sealed {
     fn in_block(
         &self,
         b: &saman::Blocking,
+        languages: &Languages,
         adapter: &adapters::Adapter,
         found: &Found,
         config: &Value,
@@ -597,7 +606,7 @@ impl Sealed {
         let block = super::ports::machine().claim(b)?;
         let ports = block.ports();
         let preload = shape.tmp.join(super::blocked::PRELOAD_NAME);
-        eitri::fs::write(b, &preload, super::blocked::preload())
+        eitri::fs::write(b, &preload, super::blocked::preload(languages))
             .map_err(|e| villa::Error::io(format!("{}: {e}", preload.display())))?;
         let env = adapters::Env {
             path: self.path.clone(),

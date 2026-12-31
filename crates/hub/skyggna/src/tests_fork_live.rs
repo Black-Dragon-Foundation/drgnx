@@ -265,6 +265,7 @@ async fn fixture_at(
             norn::deny::SharedDeny::empty(),
         )),
         Arc::new(Sealed {
+            parsers: Arc::new(hrafn::chunk::Parsers::text_only()),
             env,
             path: std::env::split_paths(&path_env).collect(),
             tools: tools_on(base.as_path()).await,
@@ -544,7 +545,7 @@ impl super::origin::Replay for Traces {
                     stop,
                     resolved,
                     move |tree: &Path| super::origin::trace_env(tree, &watch),
-                    super::origin::trace_files(),
+                    super::origin::trace_files(&skald::builtin::opened()),
                     vec![],
                 )
                 .await
@@ -990,6 +991,7 @@ fn a_recorded_python_run_is_forked_end_to_end() {
                     norn::deny::SharedDeny::empty(),
                 )),
                 Arc::new(Sealed {
+                    parsers: Arc::new(hrafn::chunk::Parsers::text_only()),
                     env,
                     path: std::env::split_paths(&path_env).collect(),
                     tools: tools_on(d.path()).await,
