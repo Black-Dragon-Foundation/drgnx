@@ -61,6 +61,15 @@ pub(crate) async fn here(f: &Front, root: &Path, path: &Path) -> Result<String, 
 /// An agent's question, over the texts of its session. An answer that is not whole is an error: a cut list, or a file
 /// that the server does not see as the session has it.
 pub(crate) async fn for_agent(f: &Front, asked: ServerAsk) -> villa::Result<ServerSaid> {
+    asked_as(f, asked, Kind::Changes).await
+}
+
+/// [`for_agent`] for a question that reads: it waits for no server that loads.
+pub(crate) async fn reading(f: &Front, asked: ServerAsk) -> villa::Result<ServerSaid> {
+    asked_as(f, asked, Kind::Reads).await
+}
+
+async fn asked_as(f: &Front, asked: ServerAsk, kind: Kind) -> villa::Result<ServerSaid> {
     let at = At {
         line: u64::from(asked.line),
         column: u64::from(asked.column),
@@ -84,7 +93,7 @@ pub(crate) async fn for_agent(f: &Front, asked: ServerAsk) -> villa::Result<Serv
             path: asked.path,
             conn: 0,
             caller: Caller::Agent,
-            kind: Kind::Changes,
+            kind,
             what,
             over: Some(asked.texts),
         })

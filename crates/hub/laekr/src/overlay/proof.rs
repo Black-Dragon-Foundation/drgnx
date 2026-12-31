@@ -13,7 +13,7 @@ use hrafn::chunk::ParserSet;
 use hrafn::resolve::{AmbiguousWhy, Site};
 
 use super::Seat;
-use super::check::{Problem, Verdict, changed_lines};
+use super::check::{Changed, Problem, Verdict, changed_lines};
 use super::rename::{Answered, Rename, Renamed, answered, bad, def_line, def_names, words_at};
 use super::replace::{File, Hit, Place};
 use crate::host::{Host, Refusals, ServerAsk, ServerPlace, ServerSaid, ServerWhat};
@@ -97,22 +97,20 @@ async fn view<P: Prover + ?Sized>(
     }
     let same = |p: &str| alike.get(&ext(p)) == Some(&true);
     let allowed: BTreeSet<&str> = files.iter().map(String::as_str).collect();
+    if let Some(path) = server.and(deleted(&overlay, &same)) {
+        return Err(bad(format!(
+            "your overlay deletes {path}, and the language server still reads it from the disk: `tx commit` it or \
+             discard it first"
+        )));
+    }
     let mut over = BTreeMap::new();
     let mut laid: BTreeMap<&str, &str> = BTreeMap::new();
     for c in &overlay {
-        match &c.after {
-            None if server.is_some() && same(&c.path) => {
-                return Err(bad(format!(
-                    "your overlay deletes {}, and the language server still reads it from the disk: `tx commit` it \
-                     or discard it first",
-                    c.path
-                )));
-            }
-            Some(text) if allowed.contains(c.path.as_str()) => {
-                laid.insert(&c.path, text);
-                over.insert(seat.root.join(&c.path), text.clone());
-            }
-            _ => {}
+        if let Some(text) = &c.after
+            && allowed.contains(c.path.as_str())
+        {
+            laid.insert(&c.path, text);
+            over.insert(seat.root.join(&c.path), text.clone());
         }
     }
     let wanted: Vec<String> = files.iter().filter(|p| same(p)).cloned().collect();
@@ -141,6 +139,12 @@ async fn view<P: Prover + ?Sized>(
         texts,
         over: Arc::new(over),
     })
+}
+
+/// The first file of the server's language (SAME) that OVERLAY deletes.
+fn deleted<'a>(overlay: &'a [Changed], same: &impl Fn(&str) -> bool) -> Option<&'a str> {
+    let gone = overlay.iter().find(|c| c.after.is_none() && same(&c.path));
+    gone.map(|c| c.path.as_str())
 }
 
 /// The file REL of VIEW, for its lines.
