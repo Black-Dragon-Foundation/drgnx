@@ -170,7 +170,7 @@ mod tests {
                     panic!("{p:?}");
                 };
                 let said: String = runs.iter().map(|(_, t)| t.as_str()).collect();
-                assert!(said.len() < LETTERS + 20);
+                assert!(said.len() < crate::markdown::LETTERS + 20);
                 assert!(said.split_whitespace().all(|w| w == "word"));
                 n += said.split_whitespace().count();
             }

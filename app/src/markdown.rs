@@ -9,7 +9,7 @@ use mynd::Ink;
 use pulldown_cmark::{BlockQuoteKind, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 /// The letters of a row at most, about: a longer paragraph goes on in the next row.
-const LETTERS: usize = 2000;
+pub(crate) const LETTERS: usize = 2000;
 
 /// The lines of code or of HTML in a row at most.
 const LINES: usize = 40;

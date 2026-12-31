@@ -21,7 +21,7 @@ use tafl::{Dyn, IntoDyn, Key, List, Model, Obj, Splice, Wr};
 
 /// A model field that a document does not read: a value of the workbench's own types, kept whole in its model. It is
 /// the store's data, not a copy of other data: the models hold it once. A reader by name (Luau, an agent) sees nil.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug, Hash)]
 pub struct Keep<T>(pub T);
 
 impl<T> IntoDyn for Keep<T> {
