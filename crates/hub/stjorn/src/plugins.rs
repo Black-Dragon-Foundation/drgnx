@@ -1036,13 +1036,8 @@ pub fn install(
         villa::Error::invalid(format!("{}: has no parent folder", root.display()))
     })?;
     let stage = parent.join(format!(".plugin-new-{name}-{}", std::process::id()));
-    let old = parent.join(format!(".plugin-old-{name}-{}", std::process::id()));
     annall::done(
         eitri::fs::remove_dir_all(b, &stage),
-        "std::fs::remove_dir_all",
-    );
-    annall::done(
-        eitri::fs::remove_dir_all(b, &old),
         "std::fs::remove_dir_all",
     );
     let made = (|| -> villa::Result<()> {
@@ -1053,29 +1048,29 @@ pub fn install(
             eitri::write_regular(b, pinned.fd.as_fd(), Path::new(file), bytes, 0o600)
                 .map_err(|e| villa::Error::io(format!("{file}: {e}")))?;
         }
-        if eitri::fs::symlink_metadata(b, &dest).is_ok() {
-            eitri::fs::rename(b, &dest, &old)
-                .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))?;
-        }
-        eitri::fs::rename(b, &stage, &dest)
-            .map_err(|e| villa::Error::io(format!("{}: {e}", dest.display())))
+        put_in_place(b, &stage, &dest)
     })();
+    // after a replace the stage holds the plugin that was there; after a failure, the new files
     annall::done(
-        eitri::fs::remove_dir_all(b, &old),
+        eitri::fs::remove_dir_all(b, &stage),
         "std::fs::remove_dir_all",
     );
-    if let Err(e) = made {
-        annall::done(
-            eitri::fs::remove_dir_all(b, &stage),
-            "std::fs::remove_dir_all",
-        );
-        return Err(e);
-    }
+    made?;
     Ok(Installation {
         name,
         version: manifest.version.clone(),
         hash: hex(&brokkr::plugin_hash(&manifest_bytes, &wasm)),
     })
+}
+
+/// The folder STAGE in the place of DEST. What was at DEST is in STAGE then. In one step, so that no look of the hub
+/// finds no plugin and drops its approval and its kept data; a failure leaves DEST as it was.
+fn put_in_place(b: &saman::Blocking, stage: &Path, dest: &Path) -> villa::Result<()> {
+    let failed = |e: &dyn std::fmt::Display| villa::Error::io(format!("{}: {e}", dest.display()));
+    if eitri::fs::symlink_metadata(b, dest).is_err() {
+        return eitri::fs::rename(b, stage, dest).map_err(|e| failed(&e));
+    }
+    eitri::exchange_folders(b, stage, dest).map_err(|e| failed(&e))
 }
 
 /// DIR made (with its parents) and set to 0700.
