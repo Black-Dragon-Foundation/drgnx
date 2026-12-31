@@ -27,6 +27,10 @@ pub struct List {
     pub date: String,
     #[serde(default, rename = "extension")]
     pub rows: Vec<Row>,
+    /// What the list announces of other people ([`crate::others`]). They are not in `rows`: nothing that asks whether
+    /// something is in our list reads them.
+    #[serde(skip)]
+    pub others: Vec<crate::others::Other>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
@@ -109,7 +113,7 @@ pub fn read(bytes: &[u8]) -> Result<List, Refused> {
         return Err(format("the list is too long"));
     }
     let text = std::str::from_utf8(bytes).map_err(|_| format("the list is not text"))?;
-    let list: List = toml::from_str(text).map_err(|e| Refused::Format(e.to_string()))?;
+    let mut list: List = toml::from_str(text).map_err(|e| Refused::Format(e.to_string()))?;
     if list.schema != SCHEMA {
         return Err(format("this list needs a newer drgnx"));
     }
@@ -136,6 +140,8 @@ pub fn read(bytes: &[u8]) -> Result<List, Refused> {
             )));
         }
     }
+    let whole: toml::Table = toml::from_str(text).map_err(|e| Refused::Format(e.to_string()))?;
+    list.others = crate::others::read(whole.get("other"), &list.rows);
     Ok(list)
 }
 

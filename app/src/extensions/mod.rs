@@ -148,6 +148,13 @@ fn head_of(x: &Extensions, all: &[Language], off: Option<&Vec<String>>) -> page:
         _ => String::new(),
     };
     head.trust = trust_words(l.signed);
+    if l.announced {
+        head.meta.clone_from(&l.gives);
+        "Not checked by drgnx. The list only names it. Nothing is fetched before you press Add."
+            .clone_into(&mut head.trust);
+        "announced".clone_into(&mut head.stands);
+        return head;
+    }
     head.stands = match l.stands {
         // no state that has a button
         Stands::Available | Stands::Failed if l.not_here => "",
@@ -304,6 +311,7 @@ impl App {
         match told {
             ExtMsg::Shelf(Ok((shelf, said))) => {
                 x.all = shelf.rows.iter().map(live::language).collect();
+                x.all.extend(shelf.other.iter().map(live::announced));
                 for l in &mut x.all {
                     let Some((asks, got)) = said.get(&l.id) else {
                         continue;
@@ -722,6 +730,17 @@ impl App {
             "extensions.install" | "extensions.update" | "extensions.remove" => {
                 if id_of.is_empty() {
                     return Err(villa::Error::invalid("Pick an extension first."));
+                }
+                // an announced one is added as Add by address does it: the press fetches its card, then the yes
+                if let Some(l) = x.all.iter().find(|l| l.id == id_of && l.announced) {
+                    let address = l.address.clone();
+                    if id == "extensions.install" {
+                        x.picked = id_of;
+                        x.card = None;
+                        self.inspect(json!({ "address": address }))?;
+                        self.draw_extensions();
+                    }
+                    return Ok(self.all_dirty());
                 }
                 match id {
                     "extensions.install" => {

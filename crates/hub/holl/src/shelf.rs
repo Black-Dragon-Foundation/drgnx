@@ -4,8 +4,8 @@
 //! that are not in place yet. Each change is one change of the bus store `packs`.
 
 use runstav::methods::shelf::{
-    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInspect, ShelfInstall, ShelfRow,
-    ShelfState, ShelfUpdate,
+    ListFacts, Missing, MissingLanguage, Shelf as Rows, ShelfInspect, ShelfInstall, ShelfOther,
+    ShelfRow, ShelfState, ShelfUpdate,
 };
 use runstav::paths::{self, Env};
 use runstav::wire::{Error, ErrorCode};
@@ -335,7 +335,26 @@ impl Shelf {
                 }
             })
             .collect();
+        // an announced one that is installed shows as the installed one, one time
+        let other = current
+            .iter()
+            .flat_map(|(list, _)| &list.others)
+            .filter(|o| {
+                !record
+                    .extensions
+                    .iter()
+                    .any(|e| e.id == o.id || skald::others::same_address(&e.address, &o.address))
+            })
+            .map(|o| ShelfOther {
+                id: o.id.clone(),
+                name: o.name.clone(),
+                summary: o.summary.clone(),
+                address: o.address.clone(),
+                kinds: o.kinds.clone(),
+            })
+            .collect();
         Ok(Rows {
+            other,
             list: current.map(|(list, from_release)| ListFacts {
                 number: list.number,
                 date: list.date,

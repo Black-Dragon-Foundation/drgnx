@@ -146,7 +146,7 @@ fn language(ui: &mut Ui, row: Obj<ExtensionRow>, picked: bool) {
             move |ui, words| {
                 let cmd = match words.as_str() {
                     "" => return,
-                    "Install" => "extensions.install",
+                    "Install" | "Add\u{2026}" => "extensions.install",
                     "Update" => "extensions.update",
                     "Review\u{2026}" => "extensions.review",
                     "Stop" => "extensions.stop",
@@ -333,6 +333,12 @@ fn buttons(ui: &mut Ui, h: Obj<Head>) {
                     }
                     "available" => {
                         ui.command_button("extensions.install").primary();
+                        return;
+                    }
+                    "announced" => {
+                        ui.command_button("extensions.install")
+                            .words("Add\u{2026}")
+                            .primary();
                         return;
                     }
                     "no-parser" => {

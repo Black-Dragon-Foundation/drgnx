@@ -158,6 +158,32 @@ check "the signature is there" test -f "$T/sign/list.toml.sig"
 refused() { ! sign "$T/other" && says "is not one of" && [ ! -e "$T/sign/list.toml.sig" ]; }
 check "another key: refused, no signature stays" refused
 
+# rows of other people: announced, kept after ours, shown to the person who signs
+fresh
+printf '\n[[other]]\nid = "their"\nname = "Their"\nsummary = "Words."\naddress = "https://example.org/their"\n' \
+  >>"$T/p/drgnx-extensions/list.toml"
+commit_list
+of_theirs() { awk '/^\[/ { on = ($0 == "[[other]]") } on && NF' "$1/drgnx-extensions/list.toml"; }
+check "a new announced row" run "$T/o" --previous "$T/p" --key "$T/key"
+check "makes a new list" test -f "$T/o/drgnx-extensions/list.toml.sig"
+check "the row stays as it is" test "$(of_theirs "$T/o")" = "$(of_theirs "$T/p")"
+check "and no clone of it" test ! -e "$T/o/drgnx-ext-their"
+check "a later run" run "$T/o2" --previous "$T/o" --key "$T/key"
+check "no change" says "no change"
+mkdir "$T/shown"
+cp "$T/o/drgnx-extensions/list.toml" "$T/shown/"
+cp "$T/key.pub" "$T/shown/keys.pub"
+shows() { bash "$root/etc/extensions-sign.sh" "$T/key" "$T/shown/list.toml" >"$T/log" 2>&1; }
+check "signed with an announced row" shows
+check "the signer sees its address" says 'address = "https://example.org/their"'
+printf '\n[[ other ]]\nid = "hidden"\n' >>"$T/shown/list.toml"
+unknown() { ! shows && says "does not know" && [ ! -e "$T/shown/list.toml.sig" ]; }
+check "a table in another form is not signed" unknown
+fresh
+printf '\n[[other]]\nid = "x"\nname = "0NE"\n' >>"$T/p/drgnx-extensions/list.toml"
+commit_list
+check "stop: an announced row that reads like ours" stops "reads like one of ours" --previous "$T/p"
+
 # hooks in the copied folders
 fresh
 for repo in drgnx-ext-one drgnx-extensions; do

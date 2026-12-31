@@ -261,6 +261,55 @@ fn a_new_pin_of_a_signed_list_loads_and_other_bytes_do_not() {
     .unwrap();
 }
 
+fn announced(id: &str) -> String {
+    format!(
+        "[[other]]\nid = \"{id}\"\nname = \"{id}\"\nsummary = \"Words.\"\n\
+         address = \"https://example.org/{id}\"\n"
+    )
+}
+
+/// Catches: an announced extension that counts as one of our list (a row, an update, an install by its id, a
+/// missing language), or that shows two times after it was added.
+#[test]
+fn an_announced_extension_is_not_in_our_list_and_shows_one_time() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let shelf = shelf(b, root.path());
+        let release = root.path().join("release");
+        let mut list = eitri::fs::read_to_string(b, release.join(store::LIST)).unwrap();
+        list.push_str(&announced("their"));
+        list.push_str(&announced("seen"));
+        eitri::fs::write(b, release.join(store::LIST), &list).unwrap();
+        let signature = testkey::sign(list.as_bytes());
+        eitri::fs::write(b, release.join(store::SIGNATURE), signature).unwrap();
+        // the second one was added by its address, under the id of its own file
+        let mut record = shelf.record(b).unwrap();
+        record.put(store::Entry {
+            id: "elsewhere".to_owned(),
+            version: "1".to_owned(),
+            hash: "0".to_owned(),
+            address: "https://example.org/seen.git".to_owned(),
+            commit: PARSER.to_owned(),
+            parsers: Vec::new(),
+            endings: Vec::new(),
+            previous: None,
+        });
+        store::write(b, &shelf.dirs().unwrap().config, &record).unwrap();
+
+        let said = shelf.shelf(b).unwrap();
+        let ids: Vec<&str> = said.other.iter().map(|o| o.id.as_str()).collect();
+        assert_eq!(ids, ["their"]);
+        assert_eq!(said.rows.len(), 10);
+        let added = said.rows.iter().find(|r| r.id == "elsewhere").unwrap();
+        assert_eq!((added.ours, added.update.as_deref()), (false, None));
+        assert!(said.rows.iter().all(|r| r.id != "their" && r.id != "seen"));
+        assert!(shelf.start(b, &["their".to_owned()], None).is_err());
+        let files = ["a.m1".to_owned()];
+        assert_eq!(shelf.missing(b, &files).unwrap().languages.len(), 1);
+    })
+    .unwrap();
+}
+
 fn only(rows: Rows) -> ShelfRow {
     assert_eq!(rows.rows.len(), 1);
     rows.rows.into_iter().next().unwrap()

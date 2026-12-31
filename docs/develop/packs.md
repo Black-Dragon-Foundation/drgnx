@@ -284,7 +284,7 @@ stay on the disk.
 ## The signed list
 
 An extension is a folder with `extension.toml` and its parts. Each extension has its own repository. One list
-repository, `drgnx-extensions`, holds only `list.toml` and `list.toml.sig`. The list says what may run in the editor:
+repository, `drgnx-extensions`, holds `list.toml`, `list.toml.sig` and its words (`README.md`, `AUTHORS.md`); the editor reads only the two. The list says what may run in the editor:
 
 ```toml
 schema = 1
@@ -364,6 +364,35 @@ of an agent. Nothing is fetched before the yes.
 
 The changes of the rows are events of the bus store `packs`. No program installs a language server yet:
 `extensions/missing` names none, and `install` refuses them.
+
+### Announced extensions
+
+The list can also name extensions of other people. Such a row is only an announcement: drgnx did not check the
+extension.
+
+```toml
+[[other]]
+id = "my-language"           # a-z, 0-9, - and _, at most 64
+name = "My Language"         # printable ASCII, at most 80
+summary = "One line."        # at most 300 characters; no line break, hidden or direction character
+address = "https://example.org/me/my-language"   # https, at most 300, ASCII with no space
+# kinds = ["colours"]        # colours, definitions, server, formatter, debugger
+```
+
+These rows are `List::others` (`skald/src/others.rs`), never `List::rows`, so nothing that asks whether something is
+in our list reads them: not the hashes, the ready parsers, `runs_here`, the owner of an id or a file ending, the
+updates, the withdrawn versions or the question about missing languages. A row is left out, with a warning in the
+log, when a text is over its limit, the address is not such an address or is one of ours, its id or address stands a
+second time, or its id or name is or reads like one of ours: the ids and names of our rows and the built-in names,
+compared without case, spaces, `-`, `_` and `.`, with `0` as `o`, `1` and `i` as `l`, `5` as `s`, `rn` as `m` and
+`vv` as `w`; a name with `drgnx` in it too. A bad row never stops the list. At most 1000 are read.
+
+`extensions/shelf` gives them as `other`, without those that are installed (same id or same address). The view adds
+one as **Add by address** does: `extensions/inspect` of its address after the press, then `extensions/add`.
+
+`etc/extensions-repos.sh` keeps these rows after ours and stops when one reads like ours; a change of them makes a
+new list. `etc/extensions-sign.sh` shows them before it asks for the password, and signs no list with a table in a
+form that it does not know.
 
 ### What the card says
 
