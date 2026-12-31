@@ -1177,15 +1177,17 @@ fn drgnx_build_and_clippy_write_the_list_of_units_they_used() {
             assert!(run.contains(want), "{name}: no {want} in {run}");
         }
     }
-    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings'), and the one
-    // report it asks cargo for is `probe-bin`'s, which reads the path of its binary there
+    // the script is the preset's: the pack's own text names none of it (its `pipefail` is the listings'), and the two
+    // reports it asks cargo for are `probe-bin`'s and `hand-proof`'s, which read the path of their binary there
     let raw = include_str!("../../.drgnx/jobs.toml");
     let asks: Vec<&str> = raw
         .lines()
         .filter(|l| l.contains("json-render-diagnostics"))
         .collect();
     assert!(
-        !raw.contains("used-units") && asks.iter().all(|l| l.contains("probe-out/einherjar-probe")),
+        !raw.contains("used-units")
+            && asks.iter().all(|l| l.contains("probe-out/einherjar-probe")
+                || l.contains("drgnx-hand-proof/target")),
         "the pack carries the report script: {asks:?}"
     );
     assert!(
