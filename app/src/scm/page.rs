@@ -266,12 +266,13 @@ fn head(ui: &mut mynd::Ui, h: Obj<Head>, message: State<String>) {
 
 pub(super) fn install(
     docs: &mut mynd::Documents,
+    name: &str,
     h: Obj<Head>,
     list: List<Row>,
     message: State<String>,
 ) {
     docs.present::<Row>();
-    docs.register(DOC, move |ui, _| {
+    docs.register(name, move |ui, _| {
         ui.column(move |ui| {
             head(ui, h, message);
             ui.when(

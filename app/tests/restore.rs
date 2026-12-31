@@ -963,9 +963,10 @@ fn touches(b: &saman::Blocking, rt: &saman::Executor, app: &mut App, kind: &str)
             });
         }
         "work" => {
-            command(app, b, "work.open");
+            // the view of the left panel: a tab of Work does not come back
+            command(app, b, "work.focus");
             until(b, rt, app, |app| there(app, kind));
-            // the tab has the keys from the frame after the one that shows it
+            // the view has the keys from the frame after the one that shows it
             common::turn(app, b, 1);
             command(app, b, "work.board");
         }
@@ -1000,7 +1001,8 @@ fn there(app: &mut App, kind: &str) -> bool {
         "agents" => app.agents_boxes(1).iter().any(|x| x.text == "Claude"),
         "clipboard" => app.window_text(1).contains("Copied from a.txt"),
         "review" => app.window_text(1).contains("second.rs"),
-        "work" => app.window_text(1).contains("New task"),
+        // the left panel: its list is read by the hub, or it says so
+        "work" => app.window_text(1).contains("The tasks are read"),
         "history" => app
             .past_rows(1)
             .is_some_and(|(rests, rows)| rests && !rows.is_empty()),

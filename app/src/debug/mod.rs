@@ -292,7 +292,7 @@ impl App {
             .debugger
             .as_ref()
             .is_some_and(|d| matches!(d.configs, Configs::Unread));
-        let shown = |os: &u64| self.views.left_view(*os).as_deref() == Some(DOC);
+        let shown = |os: &u64| self.views.left_view(*os) == Some(self.side_doc(*os, DOC));
         if unread && self.wins.keys().any(shown) {
             self.debug_read();
         }

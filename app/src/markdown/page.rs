@@ -87,6 +87,12 @@ fn blank() -> PageRow {
     }
 }
 
+/// The document of the page of tab TAB. It is not the name of the tab's text: a window builds a document once for its
+/// name, so a tab that changes its form has to change the name too (`app/chrome/window.luau`).
+pub(crate) fn name_of(tab: u64) -> String {
+    format!("page:{tab}")
+}
+
 fn install(docs: &mut mynd::Documents, name: &str, list: List<PageRow>) {
     let own = name.to_owned();
     docs.register(name, move |ui, _| {
@@ -338,7 +344,7 @@ impl App {
         self.keys_to(os, Some(tab));
         // a new page has no list before the next frame: the keys wait for it, not for the text under it
         if kind == KIND {
-            let list = crate::pane::source_name(tab.0);
+            let list = name_of(tab.0);
             self.docs.documents().want_list(os, &list);
         }
         Ok(())
@@ -440,6 +446,7 @@ impl App {
                 o.update(w, |m| *m = blank());
             }
         });
+        self.docs.documents().unregister(&v.name);
         self.readings
             .spare_rows
             .extend(v.own.into_iter().map(|o| o.1));

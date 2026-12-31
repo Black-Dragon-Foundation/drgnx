@@ -16,13 +16,14 @@ use lykill::{KeyCode, KeyEvent, Named};
 use runstav::methods::tasks::{OutlineAnswer, OutlineKind, TypeCount};
 use serde_json::{Value, json};
 use skra::places::{Kept, RANGES_MOST, WorkView};
-use smidja::{How, OpenOpts, Ref, TabId};
+use smidja::{How, OpenOpts, Ref, TabId, WinId};
 use straumr::Delivery;
 use tafl::{AnyObj, Obj};
 
 use crate::explorer::DEADLINE;
 use crate::frame::{App, Changed};
 use crate::link::{Link, Msg};
+use crate::side::SideView;
 use feed::{Ask, Feed, Taken};
 use page::{Card, Core, DetailData, HeadData, Line};
 use state::{COLUMNS, State, Tree};
@@ -32,7 +33,28 @@ pub(crate) const PLACE: &str = "work";
 pub(crate) const PAGE: &str = "work";
 
 /// The number of the surface of the left panel; a tab's surface has the tab's number.
+/// The panel of the first window; the panels of the others count down from the top ([`panel_key`]), so no tab has one of
+/// these numbers.
 const PANEL: u64 = 0;
+
+/// The surface of the left panel of the window at PLACE.
+fn panel_key(place: WinId) -> u64 {
+    let own = SideView::Work.own(place);
+    own.map_or(PANEL, |_| u64::MAX - place.0)
+}
+
+fn is_panel(key: u64) -> bool {
+    key == PANEL || key > u64::MAX / 2
+}
+
+/// The name of the document of the panel surface KEY.
+fn panel_doc(key: u64) -> String {
+    if key == PANEL {
+        PLACE.to_owned()
+    } else {
+        SideView::Work.doc(WinId(u64::MAX - key))
+    }
+}
 
 /// So many acts can be taken back.
 const UNDONE: usize = 20;
@@ -191,6 +213,8 @@ type Stamp = (u64, BTreeSet<String>, u64, String, Option<String>);
 struct Surface {
     /// The window of a tab.
     os: u64,
+    /// The folder of the project whose tasks it shows: the one of its window.
+    of: Option<PathBuf>,
     core: Core,
     open: BTreeSet<String>,
     /// The task that the list stands in ("go in").
@@ -219,6 +243,20 @@ struct Surface {
 }
 
 impl Surface {
+    /// It shows the tasks of the project at OF from now on: what was chosen in another one goes.
+    fn show_project(&mut self, of: Option<PathBuf>) {
+        if self.of == of {
+            return;
+        }
+        if self.of.is_some() {
+            (self.root, self.selected, self.detail, self.asking) = (None, None, false, None);
+            self.open.clear();
+            self.undo.clear();
+            self.version += 1;
+        }
+        self.of = of;
+    }
+
     /// What stays of it for the next start.
     fn kept(&self) -> WorkView {
         WorkView {
@@ -240,12 +278,23 @@ impl Surface {
     }
 }
 
+/// The tasks of one project.
+#[derive(Default)]
+struct Tasks {
+    feed: Option<Feed>,
+    /// The task that was read last with its links and notes.
+    entity: Option<(String, Value)>,
+    /// The ids of the tasks that are being read.
+    reading: BTreeSet<String>,
+    failed: String,
+}
+
 #[derive(Default)]
 pub(crate) struct Work {
-    feed: Option<Feed>,
+    /// The tasks of each project that a surface shows, by its folder.
+    projects: BTreeMap<PathBuf, Tasks>,
+    /// Follows the bus store of the tasks while there is a feed.
     watch: Option<saman::Task<()>>,
-    /// The folder of the project of the feed.
-    root: Option<PathBuf>,
     last: u64,
     surfaces: BTreeMap<u64, Surface>,
     spare: Vec<Core>,
@@ -253,11 +302,6 @@ pub(crate) struct Work {
     slab: Option<tafl::SlabId>,
     /// A picture put the tasks here: the view says nothing of the hub.
     pictured: bool,
-    /// The task that was read last with its links and notes.
-    entity: Option<(String, Value)>,
-    /// The ids of the tasks that are being read.
-    reading: BTreeSet<String>,
-    failed: String,
 }
 
 impl Work {
@@ -302,6 +346,7 @@ impl Work {
     fn surface(&mut self, e: &mut tafl::Engine, os: u64) -> Surface {
         Surface {
             os,
+            of: None,
             core: self.core(e),
             open: BTreeSet::new(),
             root: None,
@@ -407,23 +452,68 @@ fn card_of(
 }
 
 impl App {
-    /// The tasks of the project that is open now are read; those of the one before it go.
+    /// The tasks of the projects that are open are read; those of the ones before them go.
     pub(crate) fn open_work(&mut self) {
-        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        if self.work.root == root {
-            return;
+        let held: BTreeSet<PathBuf> = self.open_projects.roots().map(Path::to_path_buf).collect();
+        self.work.projects.retain(|root, _| held.contains(root));
+        if self.work.projects.is_empty() {
+            self.work.watch = None;
         }
-        self.work.root = root;
-        self.work.feed = None;
-        self.work.watch = None;
-        self.work.entity = None;
-        self.work.reading.clear();
-        self.work.failed.clear();
-        for s in self.work.surfaces.values_mut() {
-            (s.root, s.selected, s.detail, s.asking) = (None, None, false, None);
-            s.open.clear();
-            s.undo.clear();
-            s.version += 1;
+        self.work_targets();
+    }
+
+    /// Each surface shows the project of its window.
+    fn work_targets(&mut self) {
+        let surfaces = self.work.surfaces.iter();
+        let roots: Vec<(u64, Option<PathBuf>)> = surfaces
+            .map(|(key, s)| (*key, self.root_at(s.os).map(Path::to_path_buf)))
+            .collect();
+        for (key, root) in roots {
+            if let Some(s) = self.work.surfaces.get_mut(&key) {
+                s.show_project(root);
+            }
+        }
+    }
+
+    /// Each window has the surface of its left panel.
+    fn work_panels(&mut self) {
+        let mut places: Vec<(u64, WinId)> = self.wins.iter().map(|(os, w)| (*os, *w)).collect();
+        if places.is_empty() {
+            places.push((0, WinId(1)));
+        }
+        for (os, place) in places {
+            let key = panel_key(place);
+            if let Some(s) = self.work.surfaces.get_mut(&key) {
+                s.os = os;
+                continue;
+            }
+            let surface = self.work.surface(&mut self.engine, os);
+            let name = panel_doc(key);
+            page::install(self.docs.documents(), &name, key, surface.core);
+            self.work.surfaces.insert(key, surface);
+        }
+    }
+
+    /// The projects that the surfaces show get their feeds, once the hub's id of each is known.
+    fn work_feeds(&mut self) {
+        let Some(link) = self.link.clone() else {
+            return;
+        };
+        let surfaces = self.work.surfaces.values();
+        let roots: BTreeSet<PathBuf> = surfaces.filter_map(|s| s.of.clone()).collect();
+        for root in roots {
+            let has = self.work.projects.get(&root);
+            if has.is_some_and(|t| t.feed.is_some()) {
+                continue;
+            }
+            let Some(project) = self.agents_project(&root) else {
+                continue;
+            };
+            let feed = Feed::new(project, link.connection_of_a_call());
+            self.work.projects.entry(root).or_default().feed = Some(feed);
+            if self.work.watch.is_none() {
+                self.work.watch = Some(follow(&link));
+            }
         }
     }
 
@@ -437,7 +527,8 @@ impl App {
         board: bool,
     ) -> villa::Result<()> {
         self.work.pictured = true;
-        self.work.root = self.open_projects.shown().map(|p| p.root().to_path_buf());
+        self.work_targets();
+        let root = self.open_projects.shown().map(|p| p.root().to_path_buf());
         let mut feed = Feed::new("project:made".to_owned(), 0);
         for row in rows {
             let row = serde_json::from_value(row).map_err(|e| {
@@ -448,9 +539,14 @@ impl App {
         feed.read = true;
         feed.revision = 1;
         let open: BTreeSet<String> = feed.tree.rows.keys().cloned().collect();
-        self.work.feed = Some(feed);
         let detail = read.is_some();
-        self.work.entity = read.map(|v| (picked.to_owned(), v));
+        let tasks = self
+            .work
+            .projects
+            .entry(root.unwrap_or_default())
+            .or_default();
+        tasks.feed = Some(feed);
+        tasks.entity = read.map(|v| (picked.to_owned(), v));
         for s in self.work.surfaces.values_mut() {
             s.open.clone_from(&open);
             s.board = board;
@@ -468,41 +564,42 @@ impl App {
             return;
         };
         let work = &mut self.work;
-        let Some(feed) = work.feed.as_mut() else {
-            return;
-        };
-        let Some(Ask {
-            number,
-            ids,
-            cursor,
-        }) = feed.next(&mut work.last)
-        else {
-            return;
-        };
-        let mut params = json!({ "project": feed.project });
-        if let Some(ids) = ids {
-            params["ids"] = json!(ids);
+        for feed in work.projects.values_mut().filter_map(|t| t.feed.as_mut()) {
+            let Some(Ask {
+                number,
+                ids,
+                cursor,
+            }) = feed.next(&mut work.last)
+            else {
+                continue;
+            };
+            let mut params = json!({ "project": feed.project });
+            if let Some(ids) = ids {
+                params["ids"] = json!(ids);
+            }
+            if let Some(cursor) = cursor {
+                params["cursor"] = json!(cursor);
+            }
+            let call = link
+                .hub()
+                .call::<_, OutlineAnswer>("tasks/outline", &params, DEADLINE);
+            let link = link.clone();
+            let pool = link.pool().clone();
+            pool.spawn("app:work-outline", async move {
+                let answer = call.await.map_err(|e| e.to_string());
+                link.tell(Msg::Work(Box::new(Told(Got::Outline { number, answer }))));
+            })
+            .detach("a read of the tasks ends with the hub's answer");
         }
-        if let Some(cursor) = cursor {
-            params["cursor"] = json!(cursor);
-        }
-        let call = link
-            .hub()
-            .call::<_, OutlineAnswer>("tasks/outline", &params, DEADLINE);
-        let link = link.clone();
-        let pool = link.pool().clone();
-        pool.spawn("app:work-outline", async move {
-            let answer = call.await.map_err(|e| e.to_string());
-            link.tell(Msg::Work(Box::new(Told(Got::Outline { number, answer }))));
-        })
-        .detach("a read of the tasks ends with the hub's answer");
     }
 
-    fn read_task(&mut self, id: String) {
+    /// The task ID of the project at ROOT is read.
+    fn read_task(&mut self, root: &Path, id: String) {
         let Some(link) = self.link.as_ref().filter(|l| l.connection().is_some()) else {
             return;
         };
-        if !self.work.reading.insert(id.clone()) {
+        let tasks = self.work.projects.entry(root.to_path_buf()).or_default();
+        if !tasks.reading.insert(id.clone()) {
             return;
         }
         let params = json!({ "id": id, "include": ["links", "notes"] });
@@ -543,39 +640,55 @@ impl App {
     pub(crate) fn work_told(&mut self, told: &Told) -> bool {
         match &told.0 {
             Got::Changed(ids) => {
-                if let Some(feed) = self.work.feed.as_mut() {
-                    feed.changed(ids.iter().cloned());
+                let mut stale = Vec::new();
+                for (root, tasks) in &mut self.work.projects {
+                    if let Some(feed) = tasks.feed.as_mut() {
+                        feed.changed(ids.iter().cloned());
+                    }
+                    let read = tasks.entity.as_ref().map(|(id, _)| id);
+                    if let Some(id) = read.filter(|id| ids.contains(*id)) {
+                        stale.push((root.clone(), id.clone()));
+                    }
                 }
-                let read = self.work.entity.as_ref().map(|(id, _)| id.clone());
-                if let Some(id) = read.filter(|id| ids.contains(id)) {
-                    self.read_task(id);
+                for (root, id) in stale {
+                    self.read_task(&root, id);
                 }
                 self.ask_work();
                 false
             }
             Got::Resync => {
-                if let Some(feed) = self.work.feed.as_mut() {
-                    feed.all();
+                for tasks in self.work.projects.values_mut() {
+                    if let Some(feed) = tasks.feed.as_mut() {
+                        feed.all();
+                    }
                 }
                 self.ask_work();
                 false
             }
             Got::Outline { number, answer } => {
-                let taken = self.work.feed.as_mut().map(|f| f.answered(*number, answer));
-                match taken {
-                    Some(Taken::Rows) => self.work.failed.clear(),
-                    Some(Taken::Failed(why)) => self.work.failed = why,
-                    _ => {}
+                // the feed that asked takes it; the others say nothing
+                for tasks in self.work.projects.values_mut() {
+                    let Some(feed) = tasks.feed.as_mut() else {
+                        continue;
+                    };
+                    match feed.answered(*number, answer) {
+                        Taken::Rows => tasks.failed.clear(),
+                        Taken::Failed(why) => tasks.failed = why,
+                        _ => {}
+                    }
                 }
                 self.ask_work();
                 self.sync_work()
             }
             Got::Entity { id, answer } => {
-                self.work.reading.remove(id);
-                if let Ok(entity) = answer {
-                    self.work.entity = Some((id.clone(), entity.clone()));
-                    for s in self.work.surfaces.values_mut() {
-                        s.version += 1;
+                for tasks in self.work.projects.values_mut() {
+                    if tasks.reading.remove(id)
+                        && let Ok(entity) = answer
+                    {
+                        tasks.entity = Some((id.clone(), entity.clone()));
+                        for s in self.work.surfaces.values_mut() {
+                            s.version += 1;
+                        }
                     }
                 }
                 self.sync_work()
@@ -604,25 +717,17 @@ impl App {
 
     /// Each open surface shows what the feed and the agents say now. Whether something changed.
     pub(crate) fn sync_work(&mut self) -> bool {
-        if self.work.surfaces.is_empty() {
-            let os = self.wins.keys().next().copied().unwrap_or_default();
-            let surface = self.work.surface(&mut self.engine, os);
-            page::install(self.docs.documents(), PLACE, PANEL, surface.core);
-            self.work.surfaces.insert(PANEL, surface);
-        }
-        self.work_panel_comes();
-        let project = self.agents_project();
-        if self.work.root.is_some() && self.work.feed.is_none() {
-            let link = self.link.clone();
-            if let (Some(project), Some(link)) = (project, link) {
-                self.work.feed = Some(Feed::new(project, link.connection_of_a_call()));
-                self.work.watch = Some(follow(&link));
-                self.ask_work();
-            }
-        }
+        self.work_panels();
+        self.work_targets();
+        self.work_panels_come();
+        self.work_feeds();
         let now = self.link.as_ref().and_then(Link::connection);
-        if let (Some(now), Some(feed)) = (now, self.work.feed.as_mut()) {
-            feed.connected(now);
+        if let Some(now) = now {
+            for tasks in self.work.projects.values_mut() {
+                if let Some(feed) = tasks.feed.as_mut() {
+                    feed.connected(now);
+                }
+            }
         }
         self.ask_work();
         let asks = self.agents_asking();
@@ -641,7 +746,11 @@ impl App {
         };
         let words = self.engine.peek(s.core.words);
         let typed = s.asking.as_ref().map(|_| self.engine.peek(s.core.entry));
-        let revision = self.work.feed.as_ref().map_or(0, |f| f.revision);
+        let root = s.of.clone().unwrap_or_default();
+        let tasks = self.work.projects.get(&root);
+        let feed = tasks.and_then(|t| t.feed.as_ref());
+        let entity = tasks.and_then(|t| t.entity.as_ref());
+        let revision = feed.map_or(0, |f| f.revision);
         let stamp = (
             revision,
             asks.clone(),
@@ -649,14 +758,14 @@ impl App {
             words.clone(),
             typed.clone(),
         );
-        let failed = self.work.failed.clone();
+        let failed = tasks.map(|t| t.failed.clone()).unwrap_or_default();
         if s.made.as_ref() == Some(&stamp) && failed.is_empty() && !away {
             self.work.surfaces.insert(key, s);
             return false;
         }
         s.made = Some(stamp);
         let empty = Tree::default();
-        let tree = self.work.feed.as_ref().map_or(&empty, |f| &f.tree);
+        let tree = feed.map_or(&empty, |f| &f.tree);
         if s.selected
             .as_deref()
             .is_some_and(|id| tree.get(id).is_none())
@@ -717,18 +826,20 @@ impl App {
             })
             .unwrap_or_default();
         let read = s.selected.clone().filter(|_| s.detail);
-        let shown_task = read.as_ref().map(|id| self.detail_of(tree, id, asks));
+        let shown_task = read
+            .as_ref()
+            .map(|id| Self::detail_of(tree, entity, id, asks));
         let (detail, body) = shown_task.unzip();
         let need_read = read
             .clone()
-            .filter(|id| self.work.entity.as_ref().is_none_or(|(e, _)| e != id));
-        let note = if self.work.root.is_none() {
+            .filter(|id| entity.is_none_or(|(e, _)| e != id));
+        let note = if s.of.is_none() {
             "No project is open.".to_owned()
         } else if away {
             "The hub is away. What shows is what it last said.".to_owned()
         } else if !failed.is_empty() {
             format!("The tasks cannot be read: {failed}")
-        } else if self.work.feed.as_ref().is_none_or(|f| !f.read) {
+        } else if feed.is_none_or(|f| !f.read) {
             "The tasks are read\u{2026}".to_owned()
         } else if tree.rows.is_empty() {
             "No tasks yet. Agents make tasks here too.".to_owned()
@@ -737,7 +848,7 @@ impl App {
         } else {
             String::new()
         };
-        let types = self.work.feed.as_ref().map_or(&[][..], |f| &f.types);
+        let types = feed.map_or(&[][..], |f| &f.types);
         let offered = s.asking.as_ref().map_or_else(Vec::new, |asking| {
             // the words that the field opened with narrow nothing
             let typed = typed.as_deref().unwrap_or_default();
@@ -834,13 +945,18 @@ impl App {
         }
         self.work.surfaces.insert(key, s);
         if let Some(id) = need_read {
-            self.read_task(id);
+            self.read_task(&root, id);
         }
         changed
     }
 
     /// What the page of task ID shows: the row of the outline, and what `graph/entity` said of it.
-    fn detail_of(&self, tree: &Tree, id: &str, asks: &BTreeSet<String>) -> (DetailData, Vec<Card>) {
+    fn detail_of(
+        tree: &Tree,
+        entity: Option<&(String, Value)>,
+        id: &str,
+        asks: &BTreeSet<String>,
+    ) -> (DetailData, Vec<Card>) {
         let Some(r) = tree.get(id) else {
             return (DetailData::default(), Vec::new());
         };
@@ -851,8 +967,7 @@ impl App {
         meta.extend(r.holder.as_ref().map(|h| format!("held by {}", h.name)));
         meta.extend(r.priority.map(|p| format!("priority {p}")));
         meta.extend(r.labels.iter().cloned());
-        let entity = self.work.entity.as_ref().filter(|(e, _)| e == id);
-        let entity = entity.map(|(_, v)| v);
+        let entity = entity.filter(|(e, _)| e == id).map(|(_, v)| v);
         let (mut text, mut accept) = (String::new(), String::new());
         let (mut links, mut notes) = (Vec::new(), Vec::new());
         if let Some(v) = entity {
@@ -928,7 +1043,7 @@ impl App {
         let surface = self.work.surface(&mut self.engine, os);
         page::install(self.docs.documents(), name, tab, surface.core);
         self.work.surfaces.insert(tab, surface);
-        self.open_work();
+        self.work_targets();
         if let Some(Kept::Work(kept)) = self.page_comes(tab)
             && let Some(s) = self.work.surfaces.get_mut(&tab)
         {
@@ -972,44 +1087,49 @@ impl App {
             .work
             .surfaces
             .get(&tab)
-            .filter(|_| tab != PANEL)?
+            .filter(|_| !is_panel(tab))?
             .kept();
         (view != WorkView::default()).then_some(Kept::Work(view))
     }
 
-    /// What the Work view of the left panel keeps for a window with the project ROOT.
-    pub(crate) fn work_panel_kept(&self, root: Option<&Path>) -> Kept {
-        let mine = self.work.root.as_deref() == root;
-        let panel = self.work.surfaces.get(&PANEL).filter(|_| mine);
+    /// What the Work view of the left panel of window OS keeps for the project ROOT.
+    pub(crate) fn work_panel_kept(&self, os: u64, root: Option<&Path>) -> Kept {
+        let key = self.wins.get(&os).map_or(PANEL, |w| panel_key(*w));
+        let panel = self.work.surfaces.get(&key);
+        let panel = panel.filter(|s| s.of.as_deref() == root);
         match panel.map(Surface::kept) {
             Some(view) if view != WorkView::default() => Kept::Work(view),
             _ => Kept::Nothing,
         }
     }
 
-    /// The left panel gets back what a window of the open project had.
-    fn work_panel_comes(&mut self) {
-        let Some(root) = self.work.root.clone() else {
-            return;
-        };
-        if let Some(kept) = self.restore.work_for(&root)
-            && let Some(s) = self.work.surfaces.get_mut(&PANEL)
-        {
-            s.come_back(&kept);
+    /// Each left panel gets back what its window had.
+    fn work_panels_come(&mut self) {
+        let panels = self.work.surfaces.iter().filter(|(key, _)| is_panel(**key));
+        let panels: Vec<(u64, u64, PathBuf)> = panels
+            .filter_map(|(key, s)| Some((*key, s.os, s.of.clone()?)))
+            .collect();
+        for (key, os, root) in panels {
+            if let Some(kept) = self.restore.work_of(os, &root)
+                && let Some(s) = self.work.surfaces.get_mut(&key)
+            {
+                s.come_back(&kept);
+            }
         }
     }
 
     /// The tabs that have the view.
     pub(crate) fn work_tabs(&self) -> Vec<u64> {
         let tabs = self.work.surfaces.keys().copied();
-        tabs.filter(|k| *k != PANEL).collect()
+        tabs.filter(|k| !is_panel(*k)).collect()
     }
 
-    /// Window OS closes: its tabs' views go.
+    /// Window OS closes: its tabs' views go, and its own panel. The bare `work` document stays.
     pub(crate) fn close_work(&mut self, os: u64) {
-        for tab in self.work_tabs() {
-            if self.work.surfaces.get(&tab).is_some_and(|s| s.os == os) {
-                self.unbind_work(tab);
+        let keys: Vec<u64> = self.work.surfaces.keys().copied().collect();
+        for key in keys.into_iter().filter(|k| *k != PANEL) {
+            if self.work.surfaces.get(&key).is_some_and(|s| s.os == os) {
+                self.unbind_work(key);
             }
         }
     }
@@ -1017,8 +1137,8 @@ impl App {
     /// The documents were made again: each view is installed in the new ones.
     pub(crate) fn work_again(&mut self, name: impl Fn(u64) -> String) {
         for (key, s) in &self.work.surfaces {
-            let name = if *key == PANEL {
-                PLACE.to_owned()
+            let name = if is_panel(*key) {
+                panel_doc(*key)
             } else {
                 name(*key)
             };
@@ -1107,7 +1227,9 @@ impl App {
         };
         let target = picked.clone().or_else(|| s.selected.clone());
         let empty = Tree::default();
-        let tree = self.work.feed.as_ref().map_or(&empty, |f| &f.tree);
+        let tasks = s.of.as_ref().and_then(|r| self.work.projects.get(r));
+        let feed = tasks.and_then(|t| t.feed.as_ref());
+        let tree = feed.map_or(&empty, |f| &f.tree);
         let ver = |id: &str| tree.get(id).map_or(0, |r| r.ver);
         let mut write = None;
         let mut open_tab = false;
@@ -1117,7 +1239,7 @@ impl App {
                 let Some(task) = picked else {
                     return Ok(Changed::Nothing);
                 };
-                if key == PANEL {
+                if is_panel(key) {
                     open_tab = true;
                 } else {
                     s.detail = true;
@@ -1215,7 +1337,7 @@ impl App {
             "work.input-cancel" => s.asking = None,
             "work.choose" => {
                 if let (Some(value), Some(asking)) = (picked, s.asking.clone()) {
-                    match write_of(tree, &asking, &value, self.work.root.as_ref()) {
+                    match write_of(tree, &asking, &value, s.of.as_ref()) {
                         Ok(Some(w)) => {
                             write = Some(w);
                             s.asking = None;
@@ -1228,7 +1350,7 @@ impl App {
             "work.input-ok" => {
                 let typed = self.engine.peek(s.core.entry).trim().to_owned();
                 if let Some(asking) = s.asking.clone() {
-                    match write_of(tree, &asking, &typed, self.work.root.as_ref()) {
+                    match write_of(tree, &asking, &typed, s.of.as_ref()) {
                         Ok(Some(w)) => {
                             write = Some(w);
                             s.asking = None;
@@ -1313,6 +1435,8 @@ impl App {
         }
         let selected = s.selected.clone();
         s.version += 1;
+        // what the view keeps for the next start may have changed
+        self.mark_places(false);
         if let Some((params, undo)) = write {
             self.write_task(key, params, undo);
         }
@@ -1320,7 +1444,8 @@ impl App {
             let tab = self.open_work_tab(os)?;
             if let Some(t) = self.work.surfaces.get_mut(&tab) {
                 if let Some(task) = &selected {
-                    let tree = self.work.feed.as_ref().map(|f| &f.tree);
+                    let of = t.of.as_ref().and_then(|r| self.work.projects.get(r));
+                    let tree = of.and_then(|p| p.feed.as_ref()).map(|f| &f.tree);
                     let above = tree.map(|t| t.above(task));
                     let above = above.into_iter().flatten().map(str::to_owned);
                     t.open.extend(above.collect::<Vec<_>>());

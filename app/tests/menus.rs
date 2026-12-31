@@ -386,14 +386,15 @@ fn a_menu_of_window_1_takes_no_key_of_window_2() {
         common::click(&mut app, b, 2, start_of(view, 0));
         right_click(&mut app, b, 1, end_of(view, 1));
         keys(&mut app, b, &["down"]);
-        assert_eq!(marked(&app).as_deref(), Some("Cut"));
+        assert_eq!(marked(&app).as_deref(), Some("Go to definition"));
         common::type_keys(&mut app, b, 2, "p");
         assert_eq!(app.window_rows(2), ["psecond"]);
-        assert_eq!(marked(&app).as_deref(), Some("Cut"));
+        assert_eq!(marked(&app).as_deref(), Some("Go to definition"));
         assert_eq!(app.menu_rows(2), []);
         // a menu in the other window ends this one
         right_click(&mut app, b, 2, end_of(view, 0));
-        assert_eq!((app.menu_rows(1).len(), app.menu_rows(2).len()), (0, 7));
+        let rows = (app.menu_rows(1).len(), app.menu_rows(2).len());
+        assert_eq!(rows, (0, OF_TEXT.len()));
         drop((stub, app, rt));
     })
     .unwrap();

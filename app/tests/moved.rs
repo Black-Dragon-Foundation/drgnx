@@ -234,6 +234,11 @@ pub(crate) fn pointer_at(at: (f32, f32), scale: f64, state: u32) -> PointerEv {
 /// The wheel turns by NOTCHES over the point AT of window ID, whose scale is SCALE; no frame is drawn.
 fn wheel(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), scale: f64, notches: i32) {
     common::jumping_wheel(app, b);
+    notch(app, b, id, at, scale, notches);
+}
+
+/// [`wheel`] with the settings as they are: a new value of one draws every window.
+fn notch(app: &mut App, b: &saman::Blocking, id: u64, at: (f32, f32), scale: f64, notches: i32) {
     let scroll = ScrollEv {
         v120y: 120 * notches,
         ..ScrollEv::default()
@@ -587,13 +592,14 @@ fn a_scroll_moves_one_pane_of_one_window() {
         for (id, scale, nth) in [(1, 1.0, 0), (2, 2.0, 0), (1, 1.0, 1)] {
             let pane = views_of(&mut app, id)[nth];
             let rows = app.window_rows(id);
-            wheel(&mut app, b, id, inside(pane), scale, 1);
+            notch(&mut app, b, id, inside(pane), scale, 1);
             let got = p.settle(&mut app, b, &format!("window {id}, pane {nth}"));
             let now = app.window_rows(id);
+            let of: Vec<(u64, usize)> = got.iter().map(|g| (g.window, g.moves.len())).collect();
             assert_eq!(
                 got.len(),
                 1,
-                "window {id}, pane {nth} at {pane:?}: {rows:?} is now {now:?}"
+                "window {id}, pane {nth} at {pane:?}, frames {of:?}: {rows:?} is now {now:?}"
             );
             assert_eq!(got[0].window, id);
             let [Move { band, .. }] = got[0].moves[..] else {

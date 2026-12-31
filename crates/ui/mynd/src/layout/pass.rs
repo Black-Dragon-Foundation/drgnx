@@ -730,7 +730,15 @@ impl<'a> Pass<'a> {
                 if over <= 0.0 || hidden[i] || fill[i].is_some() || !sizings[i].cut {
                     continue;
                 }
-                let w = (size[i].0 - over).max(0.0);
+                // a block with room at its sides (a chip) keeps that and the room of one mark: it never shrinks to nothing
+                let pad = pad_of(tree, *k);
+                let sides = pad.left + pad.right;
+                let least = if sides > 0.0 {
+                    (sides + crate::kit::size::CHEVRON).min(size[i].0)
+                } else {
+                    0.0
+                };
+                let w = (size[i].0 - over).max(least);
                 over -= size[i].0 - w;
                 let h = cross(&sizings[i]);
                 size[i] = self.lay(b2, *k, Cons { w: Some(w), h });

@@ -262,6 +262,9 @@ fn proc_waits(b: &saman::Blocking, pid: u32) -> String {
 const FAILURE_DUMP: Duration = Duration::from_secs(5);
 /// How long a failure waits for a hub to name its services, at most.
 const FAILURE_SERVICES: Duration = Duration::from_secs(2);
+/// Between two states of a service at a hub's start. The hub itself gives a service 30 s for its hello, then says it is
+/// down: a shorter wait here fails a row for a slow disk that the hub bears.
+const SERVICE_STEP: Duration = Duration::from_secs(35);
 
 /// H's answer to `services/list`, asked on a connection of its own; the connect and the answer wait WITHIN each.
 fn ask_services(b: &saman::Blocking, h: &Hub, within: Duration) -> Result<Value, String> {
@@ -1327,7 +1330,7 @@ impl Runner<'_> {
             .unwrap_or(true)
         {
             hub.wait_ready(b, Duration::from_secs(10))
-                .and_then(|()| Self::services_run(b, &hub, sequenced, Duration::from_secs(10)))
+                .and_then(|()| Self::services_run(b, &hub, sequenced, SERVICE_STEP))
         } else {
             Ok(())
         };

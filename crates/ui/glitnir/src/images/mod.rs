@@ -397,7 +397,7 @@ impl Unshown {
     /// The sentence for the user.
     pub fn sentence(self) -> &'static str {
         match self {
-            Unshown::Format => "drgnx shows PNG, JPEG, GIF and WebP pictures.",
+            Unshown::Format => "Only PNG, JPEG, GIF and WebP pictures can be shown.",
             Unshown::TooLarge => "The picture has too many pixels.",
             Unshown::NoMemory => "There is not enough memory for the picture.",
             Unshown::Broken => "The file is broken.",

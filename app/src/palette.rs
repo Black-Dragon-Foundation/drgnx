@@ -609,7 +609,8 @@ impl App {
             return false;
         }
         let query = self.palette_query();
-        let root = self.open_projects.shown().map(|p| p.root());
+        let at = self.palette.at.and_then(|os| self.project_at(os));
+        let root = at.map(|p| p.root());
         // a line's row is made at once
         if query.starts_with(':') || self.quick.fresh(root, &query) {
             return false;
@@ -796,9 +797,9 @@ impl App {
             && let Some((id, os)) = self.palette.picking.take()
         {
             let path = self
-                .explorer
-                .as_ref()
-                .and_then(|x| x.row_of(&mut self.engine, file))
+                .explorers
+                .values()
+                .find_map(|x| x.row_of(&mut self.engine, file))
                 .filter(|f| f.kind == "file")
                 .map(|f| f.path);
             if let Some(path) = path {

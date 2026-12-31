@@ -44,9 +44,10 @@ impl Asked {
         }
     }
 
-    /// Whether the card is too new for a key to answer it.
-    pub(super) fn young(&self) -> bool {
-        self.since.elapsed() < GUARD
+    /// Whether the card is too new for a key to answer it: it was made or opened just now, or the screen (SHOWN) has
+    /// it only now.
+    pub(super) fn young(&self, shown: Option<stund::Instant>) -> bool {
+        self.since.elapsed() < GUARD || shown.is_some_and(|at| at.elapsed() < GUARD)
     }
 
     /// Whether "Allow again…" is open.
@@ -232,6 +233,7 @@ impl App {
         };
         let key = super::key_of(row, &request);
         let pressed = self.team.press.clone();
+        let shown = self.windows.get(&os).and_then(|w| w.ask_seen_at);
         if let Some(p) = &pressed
             && (p.held || p.seen.as_ref() != Some(&key))
         {
@@ -245,7 +247,7 @@ impl App {
         };
         // a key that gives something waits until the card is seen
         let gives = matches!(id, "agent.allow-again" | "agent.again-yes");
-        if pressed.is_some() && gives && asked.young() {
+        if pressed.is_some() && gives && asked.young(shown) {
             return Ok(());
         }
         let card = asked.facts.as_ref().and_then(|f| f.as_ref().ok());

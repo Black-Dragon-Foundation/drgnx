@@ -735,7 +735,7 @@ pub(super) fn explorer(app: &mut App, name: &str) {
     if name.starts_with("explorer-long") {
         folders[0].1.insert(3, item("target", true, "ignored"));
     }
-    if let Some(x) = app.explorer.as_mut() {
+    if let Some(x) = app.explorers.values_mut().next() {
         if empty {
             x.listed(root.clone(), Ok((Vec::new(), 0)));
         } else if name != "explorer-listing" {

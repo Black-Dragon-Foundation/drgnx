@@ -115,12 +115,22 @@ pub struct Win {
     /// The question of an agent in the same two frames: an answer is only for the one that is on the screen.
     pub(crate) ask_drawn: Option<crate::agents::AskKey>,
     pub(crate) ask_seen: Option<crate::agents::AskKey>,
+    /// When the screen first showed that question: a key right after that answers nothing.
+    pub(crate) ask_seen_at: Option<stund::Instant>,
     /// The number of what the reviews showed in the same two frames ([`crate::review`]).
     pub(crate) review_drawn: u64,
     pub(crate) review_seen: u64,
 }
 
 impl Win {
+    /// The screen has the drawn frame: the question of the card in it is seen from now on.
+    pub(crate) fn ask_shows(&mut self) {
+        if self.ask_seen != self.ask_drawn {
+            self.ask_seen.clone_from(&self.ask_drawn);
+            self.ask_seen_at = Some(stund::Instant::now());
+        }
+    }
+
     /// The compositor says it is maximised.
     pub fn maximised(&self) -> bool {
         self.states & NHSHELL_STATE_MAXIMIZED != 0
@@ -226,10 +236,12 @@ pub struct App {
     /// The task that follows the bus store `packs` ([`crate::packs`]).
     _packs_watch: Option<saman::Task<()>>,
     /// The open project's Explorer, and the task that follows the bus store `explorer` for it.
-    pub(crate) explorer: Option<crate::explorer::Explorer>,
+    pub(crate) explorers: std::collections::BTreeMap<u64, crate::explorer::Explorer>,
+    /// What the Explorers' commands wrote and the app has not taken.
+    pub(crate) explorer_raised: crate::explorer::Outbox,
     pub(crate) _explorer_watch: Option<saman::Task<()>>,
-    /// The open project's Source Control ([`crate::scm`]).
-    pub(crate) scm: Option<Box<crate::scm::Scm>>,
+    /// The Source Control of each held project, by its root ([`crate::scm`]).
+    pub(crate) scm: std::collections::BTreeMap<std::path::PathBuf, Box<crate::scm::Scm>>,
     /// The open project's Run and Debug ([`crate::debug`]).
     pub(crate) debugger: Option<Box<crate::debug::Debugger>>,
     /// The memory and machine code page of a debug session.
@@ -602,8 +614,9 @@ impl App {
             _hub_watch,
             _talk_watch,
             _packs_watch,
-            explorer: None,
-            scm: None,
+            explorers: Default::default(),
+            explorer_raised: Default::default(),
+            scm: Default::default(),
             debugger: None,
             debug_code: Default::default(),
             extensions: Default::default(),
@@ -1170,7 +1183,7 @@ impl App {
                 Msg::Agents(told) => shown |= self.agents_told(b, told),
                 Msg::Rules(told) => shown |= self.rules_told(told),
                 Msg::Term(told) => shown |= self.term_told(told),
-                Msg::Scm(told) => shown |= self.scm_told(told),
+                Msg::Scm(told) => shown |= self.scm_told(&told.0, &told.1),
                 Msg::Debug(told) => shown |= self.debug_told(told),
                 Msg::Extensions(told) => shown |= self.extensions_told(told),
                 Msg::SettingsPage(told) => shown |= self.settings_told(told),
@@ -1432,6 +1445,7 @@ impl App {
                 recent_seen: Vec::new(),
                 ask_drawn: None,
                 ask_seen: None,
+                ask_seen_at: None,
                 review_drawn: 0,
                 review_seen: 0,
                 commits: 0,
@@ -1449,8 +1463,9 @@ impl App {
             w.dirty = true;
         }
         self.show_unsaved();
-        // its first picture has its panel
+        // its first picture has its panel and its tasks
         self.sync_agents();
+        self.sync_work();
     }
 
     pub fn window(&self, id: u64) -> Option<&Win> {
@@ -1778,7 +1793,7 @@ impl App {
                     w.flight = Flight::Free;
                     let shown = w.commits;
                     w.recent_seen.clone_from(&w.recent_drawn);
-                    w.ask_seen.clone_from(&w.ask_drawn);
+                    w.ask_shows();
                     w.review_seen = w.review_drawn;
                     self.docs.documents().shown(ev.window);
                     self.restore.shown(ev.window, shown);
@@ -2088,7 +2103,7 @@ impl App {
             if !asked {
                 // nothing of the picture changed, so what it holds is on the screen already
                 w.recent_seen.clone_from(&w.recent_drawn);
-                w.ask_seen.clone_from(&w.ask_drawn);
+                w.ask_shows();
                 w.review_seen = w.review_drawn;
             }
         }

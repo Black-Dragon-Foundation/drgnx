@@ -865,7 +865,9 @@ impl App {
             };
             return Some((want, Some(rope)));
         }
-        let project = self.open_projects.shown().map(|p| p.root().to_path_buf());
+        let window = self.window_of_tab(tab);
+        let project = window.and_then(|os| self.project_at(os));
+        let project = project.map(|p| p.root().to_path_buf());
         let root = match (&v.file, project) {
             (_, Some(root)) if v.file.as_ref().is_none_or(|p| p.starts_with(&root)) => root,
             (Some(path), _) => self.project_of(path),
@@ -1025,7 +1027,7 @@ impl App {
             return;
         };
         v.hub_for = Some(disk);
-        let root = self.root_of(&path);
+        let root = self.project_of(&path);
         let back = self.back_here();
         let pool = link.pool().clone();
         pool.spawn("app:history-marks", async move {
@@ -1054,12 +1056,6 @@ impl App {
         .detach("a question ends with the hub's answer");
     }
 
-    /// The folder of the project that the file PATH is in.
-    fn root_of(&self, path: &Path) -> PathBuf {
-        let project = self.open_projects.shown().map(|p| p.root().to_path_buf());
-        project.unwrap_or_else(|| self.project_of(path))
-    }
-
     /// The hub is asked who the agents of V are that have no name yet, one time for each list of them.
     fn ask_names(&mut self, v: &mut View) {
         let Some((_, path)) = v.nameless.first().filter(|_| !v.names_asked) else {
@@ -1068,7 +1064,7 @@ impl App {
         let Some(link) = self.link.clone().filter(|l| l.connection().is_some()) else {
             return;
         };
-        let root = self.root_of(path);
+        let root = self.project_of(path);
         v.names_asked = true;
         let nameless = v.nameless.clone();
         let back = self.back_here();

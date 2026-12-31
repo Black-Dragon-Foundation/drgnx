@@ -278,7 +278,7 @@ impl App {
             return Err(villa::Error::unavailable("The hub is not connected."));
         }
         let session = self.session_at(place);
-        let row = session.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        let row = session.and_then(|s| self.team.row(&s));
         row.cloned()
             .ok_or_else(|| invalid("This conversation has ended."))
     }
@@ -293,7 +293,7 @@ impl App {
         }
         let v = self.team.views.get(&os);
         let pick = v.filter(|v| v.side == Side::List).and_then(|v| v.pick());
-        let row = match (pick, &self.team.feed) {
+        let row = match (pick, self.feed_at(os)) {
             (Some(Pick::Agent(id)), Some(feed)) => feed.row(id),
             _ => None,
         };
@@ -388,14 +388,13 @@ impl App {
     /// The agents that a window started or went on with, and that take a message now, are read there: while the keys of the
     /// window are still in the panel, or nowhere.
     pub(super) fn agents_expected(&mut self) {
-        let feed = self.team.feed.as_ref();
-        let here = |s: &str| {
-            let row = feed.and_then(|f| f.row(s));
+        let here = |os: u64, s: &str| {
+            let row = self.feed_at(os).and_then(|f| f.row(s));
             row.is_some_and(drafts::takes_text)
         };
         let all = self.team.expect.iter();
         let here: Vec<(u64, String)> = all
-            .filter(|(_, s)| here(s))
+            .filter(|(os, s)| here(**os, s))
             .map(|(os, s)| (*os, s.clone()))
             .collect();
         for (os, session) in here {
@@ -423,7 +422,7 @@ impl App {
             return self.start_sign(os).unwrap_or_default();
         }
         let row = self.session_at(place);
-        let row = row.and_then(|s| self.team.feed.as_ref()?.row(&s));
+        let row = row.and_then(|s| self.team.row(&s));
         row.map(|r| r.sign.clone()).unwrap_or_default()
     }
 
@@ -440,7 +439,7 @@ impl App {
     /// The next agent after the selected one that needs the user is selected, with the keys in its question; with none in
     /// this project, the project that has one opens.
     fn next_needs(&mut self, os: u64) -> villa::Result<Changed> {
-        let feed = self.team.feed.as_ref();
+        let feed = self.feed_at(os);
         let lines = rows::in_order(feed.into_iter().flat_map(|f| f.rows()));
         let need: Vec<&str> = lines
             .iter()
@@ -476,7 +475,7 @@ impl App {
 
     /// The other project that has the most agents that need the user opens in window OS, with the first of them selected.
     fn show_other(&mut self, os: u64) -> villa::Result<Changed> {
-        let others = self.team.feed.as_ref().map(|f| f.others());
+        let others = self.feed_at(os).map(|f| f.others());
         let other = others.and_then(|o| o.first().map(|o| o.folder.clone()));
         let Some(folder) = other else {
             return Err(invalid("No agent needs you."));
@@ -515,13 +514,15 @@ impl App {
     /// The rows of a project are here. When it is the one that [`App::show_other`] opened, the first agent of it that needs
     /// the user is selected; its question takes the keys only when they are free for it.
     pub(super) fn agents_hurry(&mut self) {
-        let root = self.team.feed.as_ref().map(|f| f.root());
-        let here = |h: &mut Hurry| h.root.as_deref().is_some_and(|r| Some(r) == root);
-        let Some(Hurry { os, .. }) = self.team.hurry.take_if(here) else {
+        let came = self.team.hurry.as_ref().is_some_and(|h| {
+            let shown = self.feed_at(h.os).map(|f| f.root());
+            h.root.is_some() && h.root.as_deref() == shown
+        });
+        let Some(Hurry { os, .. }) = self.team.hurry.take_if(|_| came) else {
             return;
         };
         self.sync_agents();
-        let feed = self.team.feed.as_ref();
+        let feed = self.feed_at(os);
         let lines = rows::in_order(feed.into_iter().flat_map(|f| f.rows()));
         let first = lines.iter().find(|l| l.group == Group::NeedYou);
         let Some(next) = first.map(|l| l.row.id.clone()) else {
@@ -643,7 +644,7 @@ impl App {
     /// ITEMS run with the chat of SESSION, which window OS wants to end: the user is asked when it would stop something.
     pub(crate) fn ask_before_end(&mut self, os: u64, session: &str, items: &[BackgroundItem]) {
         let now = self.agents_now();
-        let row = self.team.feed.as_ref().and_then(|f| f.row(session));
+        let row = self.team.row(session);
         let Some(row) = row.filter(|r| !matches!(r.life, RowLife::Ended { .. })) else {
             return;
         };
@@ -759,10 +760,11 @@ impl App {
             return Ok(());
         }
         // a key that answers waits until the card is seen
+        let shown = self.windows.get(&os).and_then(|w| w.ask_seen_at);
         let view = self.team.views.get(&os);
         let young = view
             .and_then(|v| v.asked.as_ref())
-            .is_some_and(super::again::Asked::young);
+            .is_some_and(|a| a.young(shown));
         if self.team.press.is_some() && young && id != "agent.deny" {
             return Ok(());
         }

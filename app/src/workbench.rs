@@ -25,6 +25,7 @@ use crate::models::workbench::Tab;
 use crate::nav::FileStatus;
 use crate::project::Wanted;
 use crate::restore::kept;
+use crate::side::SideView;
 
 /// What a file command says that the editor cannot do yet.
 fn not_yet() -> villa::Error {
@@ -457,6 +458,11 @@ impl App {
         .map_err(|r| villa::Error::internal(format!("A window could not start: {r}")))?;
         self.workbench.write(&mut self.engine, &snap, &changes);
         self.wins.insert(id, win);
+        self.install_scm();
+        // the window has its Explorer before its documents name it
+        if self.sync_explorers() {
+            self.explorer_step();
+        }
         self.mark_places(true);
         self.sync_chrome();
         self.open_docs(id, size)
@@ -481,11 +487,20 @@ impl App {
     /// OS window ID is gone: its documents, its view and its workbench window go.
     pub(crate) fn close_window_docs(&mut self, id: u64) {
         self.docs.close_window(&mut self.engine, id);
+        if let Some(&w) = self.wins.get(&id) {
+            for name in SideView::ALL.into_iter().filter_map(|k| k.own(w)) {
+                self.docs.documents().unregister(&name);
+            }
+        }
         self.views.close(&mut self.engine, id);
         self.chrome.close(id);
         // the layout forgets the window and its tabs; the places of the run have them already. The last one stays: the
         // editor ends
-        if let Some(w) = self.wins.remove(&id)
+        let place = self.wins.remove(&id);
+        if !self.wins.is_empty() {
+            self.sync_explorers();
+        }
+        if let Some(w) = place
             && !self.wins.is_empty()
         {
             let snap = self.workbench.snapshot(&mut self.engine);
@@ -749,10 +764,7 @@ impl App {
         self.mark_file_tabs();
         let (unsaved, gone) = (self.unsaved_paths(), self.gone_paths());
         let no_folder = self.folder_gone();
-        if let Some(x) = self.explorer.as_mut() {
-            x.set_folder_gone(&mut self.engine, no_folder);
-            x.set_marks(&mut self.engine, &unsaved, &gone);
-        }
+        self.explorer_says(no_folder, &unsaved, &gone);
         // `history.pause` stops the history of files with the Clipboard
         if let Some(history) = &self.history {
             history.pause(self.pieces.paused());
@@ -765,14 +777,16 @@ impl App {
         let draft = snap.read();
         // the start page: shown while the window has no project and no document of its own (a tab in a group), so it
         // never covers a document
-        let nothing_open = self.root_here().is_none();
         let empty = |w: WinId| {
             !draft
                 .groups(w)
                 .iter()
                 .any(|g| !draft.tabs_of(*g).is_empty())
         };
-        let start = nothing_open && (self.wins.is_empty() || self.wins.values().any(|w| empty(*w)));
+        let start = match self.wins.is_empty() {
+            true => self.root_here().is_none(),
+            false => (self.wins.iter()).any(|(os, w)| self.root_at(*os).is_none() && empty(*w)),
+        };
         // an app with no link has no hub to say anything of
         let away = self
             .link
@@ -814,6 +828,7 @@ impl App {
             };
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
+                let nothing_open = self.root_at(os).is_none();
                 spec.welcome = nothing_open && empty(w);
                 spec.bare = nothing_open;
                 if spec.welcome {
@@ -1001,7 +1016,7 @@ impl App {
                 ahead: on.ahead.into(),
                 behind: on.behind.into(),
                 cards: self.cards_waiting(),
-                changes: if empty { 0 } else { self.scm_changes() },
+                changes: if empty { 0 } else { self.scm_changes(os) },
                 hub: hub.to_owned(),
                 hub_tone: tone.to_owned(),
                 // a hub that is away says nothing about its index: what is held may be out of date
@@ -1078,7 +1093,8 @@ impl App {
 
     /// The folders of the file PATH under the project, and its name, as a breadcrumb has them.
     pub(crate) fn crumbs_of(&self, path: &Path) -> (String, String) {
-        let root = self.root_here();
+        let held = self.open_projects.holding(path).map(|p| p.root());
+        let root = held.or_else(|| self.root_here());
         let rel = root.and_then(|root| path.strip_prefix(root).ok());
         let rel = rel.unwrap_or(path).to_string_lossy();
         let mut parts: Vec<&str> = rel.split('/').filter(|s| !s.is_empty()).collect();

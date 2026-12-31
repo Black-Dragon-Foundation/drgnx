@@ -125,7 +125,7 @@ fn the_root_is_asked_for_at_once() {
     let mut e = engine();
     let mut x = Explorer::new(&mut e, PathBuf::from(ROOT));
     assert_eq!(x.take_wants(), vec![Want::List(PathBuf::from(ROOT))]);
-    assert_eq!(x.state(Path::new(ROOT)), Some(&Listed::Loading));
+    assert_eq!(x.state(Path::new(ROOT)), Some(Listed::Loading));
     x.sync(&mut e);
     assert_eq!(
         x.shown(&mut e).iter().map(File::line).collect::<Vec<_>>(),
@@ -565,13 +565,14 @@ fn the_state_of_the_folders_follows_every_sequence_of_steps() {
             }
             f.x.sync(&mut f.e);
             let x = &f.x;
+            let files = x.files.borrow();
             assert!(x.open.contains(&PathBuf::from(ROOT)), "{seq:?}");
             assert!(x.kept.len() <= KEPT, "{seq:?}");
             assert!(x.kept.iter().all(|k| !x.open.contains(k)), "{seq:?}");
             for d in x.open.iter().chain(x.kept.iter()) {
-                assert!(x.listed.contains_key(d), "{d:?} has no state: {seq:?}");
+                assert!(files.listed.contains_key(d), "{d:?} has no state: {seq:?}");
             }
-            for d in x.listed.keys() {
+            for d in files.listed.keys() {
                 assert!(
                     x.open.contains(d) || x.kept.contains(d),
                     "{d:?} is listed but neither open nor kept: {seq:?}"

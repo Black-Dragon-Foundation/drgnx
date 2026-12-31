@@ -28,8 +28,17 @@ fn a_page_takes_the_keys_and_asks_before_a_link_that_names_another_host() {
         made::state(b, &mut app, "markdown-page").unwrap();
         draw(b, &mut app, &theme, "markdown-page").unwrap();
         app.keep_outside();
+        let rows = app.page_lines(WINDOW);
+        let docs = app.docs.docs();
+        let focus = docs
+            .focused(WINDOW)
+            .and_then(|b| docs.tag(b))
+            .map(str::to_owned);
         let letter = app.page_key(WINDOW, lykill::KeyEvent::ch('z'));
-        assert!(letter.is_some(), "the letter went past the page");
+        assert!(
+            letter.is_some(),
+            "the letter went past the page: the keys are at {focus:?}, the rows are {rows:?}"
+        );
         app.page_link(WINDOW, "the site", "https://a.example/x");
         assert_eq!(app.asked_outside(), ["https://a.example/x"]);
         app.page_link(WINDOW, "https://a.example", "https://b.example/");
