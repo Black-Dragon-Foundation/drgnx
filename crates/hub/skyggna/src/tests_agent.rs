@@ -12,6 +12,20 @@ use serde_json::json;
 fn each_tool_is_gated_by_its_row() {
     let none = json!({});
     assert_eq!(action_of("debug_read", &none), Some(Action::DebugRead));
+    // an expression for a heap graph is evaluated in the program: a live evaluate, which asks
+    let heap = json!({"what": "heap", "debug_session": "d1", "expr": "open('x').read()"});
+    assert_eq!(action_of("debug_read", &heap), Some(Action::DebugLiveEval));
+    for plain in [
+        json!({"what": "heap", "debug_session": "d1"}),
+        json!({"what": "heap", "debug_session": "d1", "expr": null}),
+        json!({"what": "stop", "run": "r", "stop": 1, "expr": "x"}),
+    ] {
+        assert_eq!(
+            action_of("debug_read", &plain),
+            Some(Action::DebugRead),
+            "{plain}"
+        );
+    }
     assert_eq!(
         action_of("debug_hypothesis", &none),
         Some(Action::DebugRead)

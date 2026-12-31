@@ -225,16 +225,11 @@ fn an_agent_sessions_stdin_reaches_the_program_inside() {
 const BODY: &str =
     r#"{"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]}"#;
 
-/// `ratatoskr-mock llm` (domr's, built beside this binary: `cargo build -p domr`) on the conformance fixture's script,
+/// `ratatoskr-mock llm` (domr's, built when it is not there) on the conformance fixture's script,
 /// logging to the fixture's `llm.log`: the child, its port and the log.
 fn mock_llm(b: &saman::Blocking, fx: &Fx) -> (draugr::StdChild, u16, PathBuf) {
     use std::io::BufRead;
-    let mock = skuld::workspace_bin("ratatoskr-mock", None, None);
-    assert!(
-        eitri::fs::is_file(b, &mock),
-        "{} is not built: cargo build -p domr",
-        mock.display()
-    );
+    let mock = skuld::workspace_bin_built(b, "domr", "ratatoskr-mock", None);
     let script = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../../test/conformance/fixtures/llm-messages.json");
     let log = fx.p("llm.log");
@@ -493,8 +488,7 @@ fn hub_socket_identifies_its_session() {
 
 /// A sandboxed session reaches its provider through its own proxy: the hub's order (the launch makes the session dir,
 /// `agents::net::SessionNet` binds `proxy.sock` in it, then the spawn), and `curl` inside, tunnelling through
-/// `HTTPS_PROXY` (the relay port), reaches `ratatoskr-mock llm` under a pinned name.  The mock is domr's
-/// `ratatoskr-mock`, built beside this binary (`cargo build -p domr`).
+/// `HTTPS_PROXY` (the relay port), reaches `ratatoskr-mock llm` under a pinned name.
 #[test]
 #[ignore = "needs the real sandbox (bwrap with user namespaces): the sandbox lane"]
 fn a_session_reaches_its_provider_through_the_proxy() {

@@ -36,6 +36,13 @@ pub const FIX_LIMIT: Duration = Duration::from_secs(120);
 /// The matrix row that gates tool OP with ARGS.
 pub fn action_of(op: &str, args: &Value) -> Option<Action> {
     Some(match op {
+        // a heap graph of an expression evaluates it in the program: the same as `debug_live`'s evaluate
+        "debug_read"
+            if args.get("what").and_then(Value::as_str) == Some("heap")
+                && args.get("expr").is_some_and(|e| !e.is_null()) =>
+        {
+            Action::DebugLiveEval
+        }
         "debug_read" | "debug_hypothesis" => Action::DebugRead,
         "debug_start" => Action::DebugRun,
         "debug_probe" => Action::DebugProbe,
@@ -319,7 +326,7 @@ async fn read(f: &dyn Host, args: &Value) -> villa::Result<Value> {
                 d,
                 session,
                 frame,
-                Some(arg(args, "expr")?),
+                args.get("expr").and_then(Value::as_str),
                 Default::default(),
             )
             .await?;

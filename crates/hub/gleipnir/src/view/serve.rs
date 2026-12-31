@@ -1,13 +1,16 @@
 //! The private view as a mounted file system (FUSE, read-only): each request goes to [`View`] on the pool of the caller,
 //! and the answer goes back from there. Linux only.
 //!
-//! - **Nothing is kept by the kernel.** A name and its attributes live for no time and a file's text is dropped at each
-//!   open, so every open asks the view. When the rule changes, [`Mounted::rejudge`] drops the text of the open files too.
+//! - **The kernel keeps no permission.** Each open and each listing asks the view. A file's name and attributes live for
+//!   no time and its text is dropped at each open. Only a folder's name is kept, for [`A_FOLDER`]: that saves a lookup for
+//!   each part of a path, and opening or listing anything below it still asks. When the rule changes, [`Mounted::rejudge`]
+//!   drops the text of the open files too.
 //! - **An inode is a path.** A name that moves outside the view is another inode here; no number is used again.
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,11 +23,34 @@ use fuser::{
 
 use super::{Attr, Entry, Opened, Refused, Rule, View};
 
-/// How long the kernel may answer a name or its attributes by itself.
+/// How long the kernel may answer a file's name or its attributes by itself: its size must be the one of now.
 const NOT_AT_ALL: Duration = Duration::ZERO;
 
-/// The threads that read requests. The work of a request is done on the pool.
-const READERS: usize = 4;
+/// How long the kernel may keep a folder's name and attributes.
+const A_FOLDER: Duration = Duration::from_secs(1);
+
+/// The threads that read requests, each with its own queue. The work of a request is done on the pool.
+const READERS: usize = 8;
+
+/// The requests that the view counts, in the order of [`Mounted::counts`].
+const COUNTED: [&str; 6] = ["lookup", "getattr", "open", "read", "release", "readdir"];
+
+#[derive(Debug, Default)]
+struct Counts([AtomicU64; 6]);
+
+impl Counts {
+    fn add(&self, request: usize) {
+        self.0[request].fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+fn kept_for(kind: Entry) -> Duration {
+    if kind == Entry::Dir {
+        A_FOLDER
+    } else {
+        NOT_AT_ALL
+    }
+}
 
 /// The paths that the kernel knows by a number.
 #[derive(Debug)]
@@ -104,6 +130,7 @@ struct Served<R> {
     view: Arc<View<R>>,
     known: Arc<Mutex<Known>>,
     pool: saman::Handle,
+    counts: Arc<Counts>,
     /// The user that every name is shown as owned by.
     owner: (u32, u32),
 }
@@ -168,6 +195,7 @@ impl<R: Rule + 'static> Served<R> {
 
 impl<R: Rule + 'static> Filesystem for Served<R> {
     fn lookup(&self, _req: &Request, parent: INodeNo, name: &OsStr, reply: ReplyEntry) {
+        self.counts.add(0);
         let Some(parent) = self.path(parent) else {
             return reply.error(Errno::ENOENT);
         };
@@ -177,7 +205,11 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
             match view.attr(&rel).await {
                 Ok(attr) => {
                     let number = saman::lock(&known).inodes.told(&rel);
-                    reply.entry(&NOT_AT_ALL, &file_attr(number, attr, owner), Generation(0));
+                    reply.entry(
+                        &kept_for(attr.kind),
+                        &file_attr(number, attr, owner),
+                        Generation(0),
+                    );
                 }
                 Err(why) => reply.error(errno(why)),
             }
@@ -189,13 +221,14 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
     }
 
     fn getattr(&self, _req: &Request, ino: INodeNo, _fh: Option<FileHandle>, reply: ReplyAttr) {
+        self.counts.add(1);
         let Some(rel) = self.path(ino) else {
             return reply.error(Errno::ENOENT);
         };
         let (view, owner) = (self.view.clone(), self.owner);
         self.run(async move {
             match view.attr(&rel).await {
-                Ok(attr) => reply.attr(&NOT_AT_ALL, &file_attr(ino.0, attr, owner)),
+                Ok(attr) => reply.attr(&kept_for(attr.kind), &file_attr(ino.0, attr, owner)),
                 Err(why) => reply.error(errno(why)),
             }
         });
@@ -222,6 +255,7 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
         _kill_suid_gid: bool,
         reply: ReplyOpen,
     ) {
+        self.counts.add(2);
         let Some(rel) = self.path(ino) else {
             return reply.error(Errno::ENOENT);
         };
@@ -231,7 +265,8 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
                 Ok(opened) => {
                     let handle = saman::lock(&known).hold(Held::File(ino.0, Arc::new(opened)));
                     // no flag: the text of the last open is dropped, and a program may map the file
-                    reply.opened(handle, FopenFlags::empty());
+                    // a close asks nothing: the view has nothing to write
+                    reply.opened(handle, FopenFlags::FOPEN_NOFLUSH);
                 }
                 Err(why) => reply.error(errno(why)),
             }
@@ -249,6 +284,7 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
         _lock_owner: Option<LockOwner>,
         reply: ReplyData,
     ) {
+        self.counts.add(3);
         let Some(Held::File(_, opened)) = self.held(fh) else {
             return reply.error(Errno::EBADF);
         };
@@ -271,6 +307,7 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
         _flush: bool,
         reply: ReplyEmpty,
     ) {
+        self.counts.add(4);
         saman::lock(&self.known).open.remove(&fh.0);
         reply.ok();
     }
@@ -299,6 +336,7 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
         offset: u64,
         mut reply: ReplyDirectory,
     ) {
+        self.counts.add(5);
         let Some(Held::Folder(names)) = self.held(fh) else {
             return reply.error(Errno::EBADF);
         };
@@ -335,10 +373,16 @@ impl<R: Rule + 'static> Filesystem for Served<R> {
 pub struct Mounted {
     known: Arc<Mutex<Known>>,
     notify: Notifier,
+    counts: Arc<Counts>,
     _session: BackgroundSession,
 }
 
 impl Mounted {
+    /// How often the kernel asked each kind of request since the mount (a measurement's).
+    pub fn counts(&self) -> [(&'static str, u64); 6] {
+        std::array::from_fn(|i| (COUNTED[i], self.counts.0[i].load(Ordering::Relaxed)))
+    }
+
     /// The rule can answer otherwise now: what the kernel holds of each open file is dropped, so its next read asks.
     pub fn rejudge(&self) {
         let numbers: Vec<u64> = saman::lock(&self.known)
@@ -369,10 +413,12 @@ pub fn mount<R: Rule + 'static>(
         open: BTreeMap::new(),
         next_handle: 0,
     }));
+    let counts = Arc::new(Counts::default());
     let served = Served {
         view: Arc::new(view),
         known: known.clone(),
         pool,
+        counts: counts.clone(),
         owner: (
             rustix::process::getuid().as_raw(),
             rustix::process::getgid().as_raw(),
@@ -387,10 +433,12 @@ pub fn mount<R: Rule + 'static>(
         MountOption::FSName("drgnx-private".to_owned()),
     ];
     config.n_threads = Some(READERS);
+    config.clone_fd = true;
     let session = fuser::spawn_mount(served, at, &config)?;
     Ok(Mounted {
         known,
         notify: session.notifier(),
+        counts,
         _session: session,
     })
 }

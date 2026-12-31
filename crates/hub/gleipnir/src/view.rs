@@ -148,6 +148,16 @@ fn path_now(b: &saman::Blocking, fd: &impl std::os::fd::AsRawFd) -> Result<PathB
     )?)
 }
 
+/// The path that FILE has now; a file with no name has none to judge.
+fn named_path(b: &saman::Blocking, file: &File) -> Result<PathBuf, Refused> {
+    if rustix::fs::fstat(file)?.st_nlink == 0 {
+        return Err(Refused::Disk(
+            std::io::Error::from(std::io::ErrorKind::NotFound).into(),
+        ));
+    }
+    path_now(b, &file.as_fd())
+}
+
 fn attr_of(st: &rustix::fs::Stat) -> Attr {
     Attr {
         kind: Entry::of(FileType::from_raw_mode(st.st_mode)),
@@ -265,8 +275,14 @@ impl<R: Rule> View<R> {
         // before the judgement, so a change while it runs has the file judged again
         let judged = self.rule.number();
         let at = asked.clone();
-        let file = disk(move |b| Ok(Arc::new(eitri::open_read(b, &at)?))).await?;
-        self.judge_file(&file, &asked).await?;
+        // one step of disk work for the file and its path of now: each step is a hop to another thread
+        let (file, now) = disk(move |b| {
+            let file = Arc::new(eitri::open_read(b, &at)?);
+            let now = named_path(b, &file)?;
+            Ok((file, now))
+        })
+        .await?;
+        self.judge(&asked, now).await?;
         Ok(Opened {
             file,
             asked,
@@ -316,16 +332,7 @@ impl<R: Rule> View<R> {
 
     async fn judge_file(&self, file: &Arc<File>, asked: &Path) -> Result<(), Refused> {
         let file = file.clone();
-        let now = disk(move |b| {
-            // a file with no name has no path to judge
-            if rustix::fs::fstat(&*file)?.st_nlink == 0 {
-                return Err(Refused::Disk(
-                    std::io::Error::from(std::io::ErrorKind::NotFound).into(),
-                ));
-            }
-            path_now(b, &file.as_fd())
-        })
-        .await?;
+        let now = disk(move |b| named_path(b, &file)).await?;
         self.judge(asked, now).await
     }
 
