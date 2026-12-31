@@ -71,7 +71,7 @@ pub mod back;
 pub use value::Icon;
 pub use view::{
     Erase, FindAt, FindScan, Found, Grip, Highlighting, Indent, LineOp, Look, LookPlace, Looked,
-    Motion, PASTE_MAX, PLACES_MOST, PastePlace, Pointed, Press, Scan, Scanned, ScrollBy, Taken,
-    TooMany, WrapRule, cursors_word, indent_of, thousands,
+    MarkDot, MarkStop, Marks, Motion, PASTE_MAX, PLACES_MOST, PastePlace, Pointed, Press, Scan,
+    Scanned, ScrollBy, Taken, TooMany, WrapRule, cursors_word, indent_of, thousands,
 };
 pub use why::{Why, WhyLine};

@@ -832,6 +832,56 @@ fn a_view_with_line_numbers_numbers_each_line_and_moves_the_text_right() {
     .unwrap();
 }
 
+// Proves: a file with marks has a column of 18 px left of the change bar; a breakpoint and a stopped line are drawn in
+// it, and a press there, and nowhere else, gives its line.
+#[test]
+fn a_file_with_marks_has_a_column_that_gives_the_line_of_a_press() {
+    saman::entry(|b2| {
+        let (sb, mut e) = engine();
+        let mut w = win("dark");
+        let mut docs = Documents::new();
+        let doc = docs.open_text(document(b2, &sb, "a.txt", "ab\ncd\n"));
+        let (i, v) = editor(&mut docs, &mut e, doc, 800.0, 600.0, |ui, v| {
+            ui.view(v).line_numbers().width(Lp(800.0)).height(Lp(600.0));
+        });
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        let lh = line_h(b2, &w) as f32;
+        let at = |x: f32, row: f32| (Lp(x), Lp(row * lh + lh / 2.0));
+        assert!(docs.mark_at(1, at(5.0, 0.0)).is_none(), "no column yet");
+        let marks = mynd::Marks {
+            dots: [(1, mynd::MarkDot::Bound)].into(),
+            stops: [(2, mynd::MarkStop::Here)].into(),
+        };
+        assert!(docs.set_marks([(doc, marks.clone())].into()));
+        assert!(!docs.set_marks([(doc, marks)].into()), "the same marks");
+        let prims = content_prims(&frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]));
+        let red = w.theme.colour(Token::Error).to_argb();
+        let dot = prims
+            .iter()
+            .find_map(|p| match p {
+                Prim::Quad { rect, fill, .. } if *fill == red => Some(*rect),
+                _ => None,
+            })
+            .expect("the dot");
+        assert_eq!((dot.x, dot.w, dot.h), (4, 10, 10));
+        let band = w.theme.colour(Token::WarnTint).to_argb();
+        assert!(
+            prims
+                .iter()
+                .any(|p| matches!(p, Prim::Quad { fill, .. } if *fill == band)),
+            "the band of the stopped line"
+        );
+        assert_eq!(docs.mark_at(1, at(5.0, 0.0)), Some((v, 1)));
+        assert_eq!(docs.mark_at(1, at(17.0, 1.0)), Some((v, 2)));
+        assert!(docs.mark_at(1, at(18.0, 1.0)).is_none(), "the change bar");
+        // and the column goes with the marks
+        assert!(docs.set_marks(std::collections::HashMap::new()));
+        frame(b2, &mut docs, &mut e, &mut w, 1.0, &[i]);
+        assert!(docs.mark_at(1, at(5.0, 0.0)).is_none());
+    })
+    .unwrap();
+}
+
 // Proves: the text of a part of a file has the file's numbers, and no cursor and no strong number while its view has not
 // the focus.
 #[test]

@@ -49,6 +49,23 @@ what they refer to. A `+` marks a new object and a `*` a changed one since the l
 With no session, "Recorded Runs" lists the runs of the project. A press shows the stops of a run; a press on a stop
 shows its call stack and variables as they were. The pin keeps a run.
 
+## The gutter
+
+When the project has a breakpoint, or a program is in a debug session, each of its files has a column left of the line
+numbers. Click in the column to set a breakpoint on a line, and click again to remove it. `F9` does the same at the
+caret.
+
+| Mark | What it says |
+|---|---|
+| red dot | a breakpoint |
+| grey dot | the program that runs has not taken it |
+| red ring | disabled |
+| red dot with two bars | it has a condition or a hit count |
+| red diamond | a logpoint: it prints and does not stop |
+| amber arrow and band | the program is stopped on this line |
+| green outline and band | the line of the caller that you picked |
+| red arrow and band | the program stopped on an exception |
+
 ## Keys
 
 | Key | What it does |
