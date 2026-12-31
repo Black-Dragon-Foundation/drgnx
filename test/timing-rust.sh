@@ -30,7 +30,8 @@ if [ "$inside" = 0 ]; then
 fi
 
 command -v cargo >/dev/null 2>&1 || dnf -y -q install cargo rust gcc >/dev/null 2>&1 || { echo "timing-rust: no toolchain"; exit 0; }
-export CARGO_TARGET_DIR=/tmp/target CARGO_TERM_COLOR=never
+# a job of the runners names its build folder on the disk; /tmp is memory there and too small for both builds
+export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-/tmp/target} CARGO_TERM_COLOR=never
 out=$(mktemp)
 sed 's/#.*//' "$rows" | awk 'NF' | while read -r crate target test mode; do
   # a fleet row needs the fake fleet: test/runners/drills.sh --timing runs it
