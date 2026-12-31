@@ -273,6 +273,7 @@ impl Reply {
             | Reply::Scanned { id, .. }
             | Reply::Probed { id }
             | Reply::Folded { id, .. }
+            | Reply::Listed { id, .. }
             | Reply::BadPattern { id, .. }
             | Reply::Failed { id, .. } => Some(*id),
         }
