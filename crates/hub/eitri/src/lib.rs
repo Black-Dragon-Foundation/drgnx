@@ -55,6 +55,16 @@ mod write;
 pub use commit::{Commit, commit_way, fast_commit_of};
 pub use extents::{Extents, tree_extents, tree_extents_once};
 pub use tree::FilesSeen;
+
+/// What names a text that was read: its length and the FNV-1a of its bytes. Two programs get the same mark of the same
+/// text, so one can tell the other what it read, and the other can see a change since then.
+pub fn text_mark(text: &str) -> String {
+    let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    format!("{}-{hash:016x}", text.len())
+}
+
 /// The most bytes of a file that a part-wise copy holds at once.
 pub const PART: usize = 64 << 10;
 

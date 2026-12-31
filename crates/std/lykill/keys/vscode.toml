@@ -405,6 +405,41 @@ keys = "ctrl+space"
 when = "fileText"
 
 [[bind]]
+command = "code.definition"
+keys = "f12"
+when = "fileText"
+
+[[bind]]
+command = "code.references"
+keys = "shift+f12"
+when = "fileText"
+
+[[bind]]
+command = "code.hover"
+keys = "ctrl+k ctrl+i"
+when = "fileText"
+
+[[bind]]
+command = "code.rename"
+keys = "f2"
+when = "fileText"
+
+[[bind]]
+command = "code.format"
+keys = "shift+alt+f"
+when = "fileText"
+
+[[bind]]
+command = "code.fix"
+keys = "ctrl+."
+when = "fileText"
+
+[[bind]]
+command = "code.problems"
+keys = "ctrl+shift+m"
+when = "fileText"
+
+[[bind]]
 command = "cursor.undo"
 keys = "ctrl+u"
 when = "fileText"

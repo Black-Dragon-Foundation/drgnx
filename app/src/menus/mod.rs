@@ -20,7 +20,8 @@ use crate::chrome::LayerKind;
 use crate::frame::{App, Changed};
 use crate::models::{Keep, order};
 use at::Found;
-use place::{At, MOVED};
+pub(crate) use place::At;
+use place::MOVED;
 pub(crate) use rows::{NOTHING_SELECTED, READ_ONLY, Row, Target, nothing_to_compare, takes_tab};
 
 /// The document, the group of its rows, and the tag of its list.
@@ -360,7 +361,7 @@ impl App {
         b: &saman::Blocking,
         os: u64,
         rows: &[MenuRow],
-        caret: LpRect,
+        at: At,
         mark: Option<usize>,
         chosen: bool,
     ) -> bool {
@@ -368,7 +369,7 @@ impl App {
             return false;
         }
         let size = self.menu_size(b, os, rows);
-        let rect = place::place(At::Thing(caret), size, self.palette_area(os), &[]);
+        let rect = place::place(at, size, self.palette_area(os), &[]);
         self.menus.write(&mut self.engine, rows);
         self.menus.light_at(&mut self.engine, mark, chosen);
         self.docs.close_menu(&mut self.engine, os);
@@ -496,6 +497,7 @@ impl App {
     pub(crate) fn menu_pressed(&mut self, os: u64, at: WindowPos) -> Option<Changed> {
         self.menus.swallow = None;
         self.complete_pressed(os, at);
+        self.code_pressed(os, at);
         if !self.menu_over(os) {
             // a press in another window does there what it always does
             self.close_menu(Why::Left);

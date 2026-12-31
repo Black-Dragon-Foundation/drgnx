@@ -77,6 +77,14 @@ fn question(params: Params, conn: u64) -> Result<Ask, Box<Params>> {
                 declaration: p.declaration,
             },
         ),
+        Params::LspRename(p) => ask(
+            &p.root,
+            &p.path,
+            What::Rename {
+                at: at(p.line, p.column),
+                name: p.name,
+            },
+        ),
         Params::LspResolve(p) => ask(&p.root, &p.path, What::Resolve(p.item.into())),
         Params::LspDiagnostics(FileParams { root, path }) => ask(&root, &path, What::Diagnostics),
         // what would write is asked over the text of the disk, never the unsaved text

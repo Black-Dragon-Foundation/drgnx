@@ -486,6 +486,10 @@ impl App {
         if let Some(did) = self.menu_key(b, os, ev) {
             return did;
         }
+        // the list of places, fixes or problems
+        if let Some(did) = self.pick_key(b, os, ev) {
+            return did;
+        }
         // the list of completions takes the keys that move in it and take from it
         if let Some(did) = self.complete_key(b, os, ev) {
             return did;
@@ -781,6 +785,7 @@ impl App {
             i if i.starts_with("view.") => self.view_command(os, i, &args),
             i if i.starts_with("find.") => self.find_command(b, os, i),
             i if i.starts_with("completion.") => self.completion_command(b, os, i),
+            i if i.starts_with("code.") => self.code_command(b, os, i),
             i if i.starts_with("fold.") => {
                 let shown = self.shown_view(os);
                 let (_, view) = shown.ok_or_else(|| villa::Error::invalid("No file is open."))?;

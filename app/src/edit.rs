@@ -267,6 +267,7 @@ impl App {
             return Ok(self.all_dirty());
         }
         self.save_view(view)?;
+        self.format_after_save(os, view);
         Ok(self.edited(os, view))
     }
 
@@ -305,6 +306,12 @@ impl App {
         text: TextEv,
         composed: bool,
     ) -> Changed {
+        // text that an input method commits while the box of a new name is open is for the box
+        if let TextEv::Commit(t) = &text
+            && self.name_typed(b, os, t)
+        {
+            return self.all_dirty();
+        }
         if let TextEv::Commit(t) = &text
             && self.zap.take() == Some(view)
             && let Some(to) = t.chars().next()

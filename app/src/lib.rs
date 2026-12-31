@@ -7,6 +7,7 @@ pub mod background;
 pub mod chooser;
 pub mod chrome;
 pub mod clipboard;
+pub(crate) mod code;
 pub(crate) mod complete;
 pub(crate) mod cursor;
 pub mod displays;

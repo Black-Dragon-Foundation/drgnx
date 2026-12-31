@@ -78,6 +78,25 @@ pub struct ActionsParams {
     pub end_column: u32,
 }
 
+/// `lsp/rename`'s params. Without a `name`: whether the thing at the place can be renamed.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameParams {
+    pub root: AbsPath,
+    pub path: AbsPath,
+    pub line: u32,
+    pub column: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+/// A file that edits are for, and the mark of the text that the server read of it (`eitri::text_mark`).
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
+pub struct FileVersion {
+    pub path: String,
+    pub mark: String,
+}
+
 /// `lsp/hold`'s params: an open file keeps its server from ending for no use.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -215,6 +234,10 @@ pub struct LspAnswer {
     pub edits: Vec<TextEdit>,
     #[serde(default)]
     pub actions: Vec<Action>,
+    /// Of a rename: each file of `edits` as the server read it. One that changed since then takes no edit of any.
+    #[serde(default)]
+    #[schemars(length(max = 100_000))]
+    pub versions: Vec<FileVersion>,
 }
 
 /// A server that was asked for.
@@ -324,6 +347,12 @@ pub(crate) fn methods() -> Vec<Method> {
             size: Small,
             classes: [User], writes: false, program: Free,
             doc: "the server's actions for a range, each with its edits; nothing is written",
+        ),
+        method!(
+            "lsp/rename", LspRename(RenameParams) -> LspAnswer,
+            size: Small,
+            classes: [User], writes: false, program: Free,
+            doc: "the edits that would rename the thing at a place in every file, or none of them; nothing is written",
         ),
         method!(
             "lsp/hold", LspHold(HoldParams) -> Taken,

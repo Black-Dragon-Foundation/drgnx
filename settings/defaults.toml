@@ -458,6 +458,18 @@ max = 2.0
 doc = "The app's zoom: 1.0 is 100 %, up to 2.0."
 
 [[setting]]
+name = "format.on-save"
+kind = "bool"
+default = false
+doc = "Format a file with its language server after each save and save it again. A server that does not answer never holds the save back. A change works at once."
+
+[[setting]]
+name = "format.on-save-languages"
+kind = "list"
+default = []
+doc = "The languages that are formatted on save when `format.on-save` is off, by their pack names."
+
+[[setting]]
 name = "editor.wrap"
 kind = "bool"
 default = false

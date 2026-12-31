@@ -47,6 +47,12 @@ const CHIP_RADIUS: f32 = 4.0;
 const CHIP_RIGHT: f32 = 18.0;
 const CHIP_AFTER: f32 = 10.0;
 const WORD: &str = "Preview";
+/// The dotted line under an offered text, logical px: a dot, and from one dot to the next; and the most dots of a row.
+const DOT: f32 = 2.0;
+const DOT_STEP: f32 = 4.0;
+const DOTS_MOST: i32 = 512;
+// the pieces of a row that the dots are, after those of the tint
+const DOTS: u64 = 16;
 
 /// The start of a text, as far as a view can show it.
 struct Head {
@@ -179,6 +185,8 @@ pub(crate) struct Preview {
     touched: bool,
     /// The word on each text says which one it is.
     numbered: bool,
+    /// An offered text ([`Documents::show_offer`]): the words after it, which name the key that takes it.
+    offer: Option<String>,
 }
 
 /// The text of one cursor in the copy.
@@ -206,6 +214,7 @@ pub(crate) struct Through {
     pub buf: Buffer,
     pub map: DisplayMap,
     puts: Vec<Put>,
+    offer: Option<String>,
 }
 
 /// One row of a preview: its left and right edge from the left edge of the text (none: the edge of the row).
@@ -217,6 +226,8 @@ pub(super) struct Band {
     alone: bool,
     /// It is the first row: where the text of that row ends, and which of several texts it is.
     first: Option<(i32, Option<usize>)>,
+    /// Of an offered text: the words after it.
+    offer: Option<String>,
 }
 
 impl Preview {
@@ -225,6 +236,11 @@ impl Preview {
     fn renew(&mut self, buf: &Buffer) {
         self.touched |= self.place.touched(buf);
         self.place.stand(buf, |_| false);
+    }
+
+    /// Whether it is an offered text and no paste.
+    pub(super) fn is_offer(&self) -> bool {
+        self.offer.is_some()
     }
 
     /// Whether its colours are still on their way.
@@ -309,6 +325,7 @@ impl Preview {
             buf: copy,
             map: shown,
             puts,
+            offer: self.offer.clone(),
         })
     }
 
@@ -376,6 +393,9 @@ impl Through {
 
     /// The word on the text that starts in row ROW; none when no text does.
     pub fn word_in(&self, row: u64) -> Option<String> {
+        if self.offer.is_some() {
+            return None;
+        }
         let starts = |p: &&Put| self.map.to_display(&self.buf, p.now.start).row == row;
         self.puts.iter().find(starts).map(|p| word_of(p.number))
     }
@@ -383,7 +403,9 @@ impl Through {
     /// The room that the rows of the copy have between their letters: at which column of row ROW, and how much, logical px.
     pub fn room_in(&self, row: u64) -> Vec<(u32, f32)> {
         let mut out = Vec::new();
-        for p in &self.puts {
+        // an offered text is drawn as typed text is
+        let puts = self.offer.is_none().then_some(&self.puts);
+        for p in puts.into_iter().flatten() {
             let a = self.map.to_display(&self.buf, p.now.start);
             let z = self.map.to_display(&self.buf, p.now.end);
             if a.row == row && (a.col > 0 || a.row == z.row) {
@@ -414,12 +436,20 @@ impl Through {
                     continue;
                 }
                 let to = x_of(row, z.col);
+                let (left, right) = if self.offer.is_some() {
+                    let from = x_of(row, if starts { a.col } else { 0 });
+                    (Some(from), Some(if ends { to } else { end_of(row) }))
+                } else {
+                    let left = (starts && (alone || a.col > 0)).then(|| x_of(row, a.col));
+                    (left, (ends && (alone || to < end_of(row))).then_some(to))
+                };
                 out.push(Band {
                     row,
-                    left: (starts && (alone || a.col > 0)).then(|| x_of(row, a.col)),
-                    right: (ends && (alone || to < end_of(row))).then_some(to),
+                    left,
+                    right,
                     alone,
                     first: starts.then(|| (end_of(row), p.number)),
+                    offer: self.offer.clone(),
                 });
             }
         }
@@ -465,6 +495,10 @@ impl Highlights for Colours<'_> {
             for (now, from) in [(lines, Some(p.code.0)), (more, None), (last, Some(p.last))] {
                 let seen = now.start.max(chars.start)..now.end.min(chars.end);
                 if seen.is_empty() {
+                    continue;
+                }
+                if self.t.offer.is_some() {
+                    take(&Muted, seen.clone(), seen.start);
                     continue;
                 }
                 match (from, self.code) {
@@ -564,6 +598,24 @@ impl Emit<'_> {
         let quad = |x: i32, y: i32, w: i32| Rect::new(Px(x), Px(y), Px(w), Px(rows.high));
         for band in bands {
             let y = (rows.y_of)(band.row);
+            if band.offer.is_some() {
+                let from = rows.x + band.left.unwrap_or(0);
+                let to = rows.x + band.right.unwrap_or(0);
+                let (dot, step) = (px(DOT).max(1), px(DOT_STEP).max(2));
+                let low = y + rows.high - dot;
+                for i in 0..((to - from) / step).min(DOTS_MOST) {
+                    let at = Rect::new(Px(from + i * step), Px(low), Px(dot), Px(px(1.0).max(1)));
+                    self.push_content(Prim::Quad {
+                        id: piece_id(name, band.row, PREVIEW, DOTS + u64::from(i.unsigned_abs())),
+                        rect: at.intersect(&rows.clip),
+                        radius: 0.0,
+                        fill: self.theme.colour(Token::Muted).to_argb(),
+                    });
+                }
+                let seen = quad(from, y, (to - from).max(0)).intersect(&rows.clip);
+                drawn.preview.push(self_lp(seen, s.effective()));
+                continue;
+            }
             // one that starts in a line is cut where the text of the view is
             let (bar, from) = match band.left {
                 Some(x) => (rows.x + x + px(ROOM_BEFORE - 2.0 * BAR), rows.x),
@@ -632,6 +684,15 @@ impl Emit<'_> {
             let Some((text_end, number)) = band.first else {
                 continue;
             };
+            if let Some(words) = &band.offer {
+                let run = self.cache.get(b, self.fonts, Role::Tag, words, None, s);
+                let x = rows.x + text_end + px(CHIP_AFTER);
+                let y = (rows.y_of)(band.row);
+                let at = Rect::new(Px(x), Px(y), Px(run.width()), Px(rows.high));
+                let id = piece_id(name, band.row, PREVIEW_CHIP, 2);
+                self.place_role(b, id, (&run, Role::Tag), at, rows.clip, Token::Muted)?;
+                continue;
+            }
             let word = word_of(number);
             let run = self.cache.get(b, self.fonts, Role::Tag, &word, None, s);
             let (last, w) = word_at(rows.whole, run.width(), s);
@@ -705,11 +766,29 @@ impl Documents {
             colours,
             touched: false,
             numbered: false,
+            offer: None,
         };
         if let Some(p) = self.text.panes.get_mut(&v.key()) {
             p.preview = Some(preview);
         }
         e.write(Origin::User, |w| v.update(w, |m| m.cursors += 1));
+        Ok(())
+    }
+
+    /// View V shows TEXT at the user's cursors as a text that they can take, and changes nothing: in the weak colour,
+    /// with a dotted line under it and WORDS after it. [`Documents::end_preview`] ends it.
+    pub fn show_offer(
+        &mut self,
+        e: &mut Engine,
+        v: Obj<ViewModel>,
+        text: &str,
+        words: &str,
+    ) -> villa::Result<()> {
+        self.show_preview(e, v, (text, None), "text")?;
+        let pane = self.text.panes.get_mut(&v.key());
+        if let Some(preview) = pane.and_then(|p| p.preview.as_mut()) {
+            preview.offer = Some(words.to_owned());
+        }
         Ok(())
     }
 
@@ -826,6 +905,7 @@ mod tests {
             buf,
             map,
             puts: vec![p],
+            offer: None,
         };
         (0..lines).map(|l| t.number(&base, l)).collect()
     }
@@ -862,6 +942,7 @@ mod tests {
             )
             .expect("the map"),
             puts: vec![put(2..4, 2..7, false), put(6..6, 9..10, false)],
+            offer: None,
         };
         let at = [0, 2, 3, 6, 7, 8, 9, 10, 12].map(|c| t.base_of(c));
         assert_eq!(at, [0, 2, 2, 2, 4, 5, 6, 6, 8]);

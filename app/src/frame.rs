@@ -195,8 +195,8 @@ pub struct App {
     pub(crate) hub_state: models::hub::Link,
     /// The window of the notices that the chrome shows (`tidindi::Notices` stays the one store).
     pub(crate) rows: models::notices::Rows,
-    /// The errors and warnings that the status bar counts. No source writes them yet (language servers will); a made
-    /// state does ([`App::made_counts`]).
+    /// The errors and warnings that the status bar counts: `code` writes them from what the language servers report,
+    /// and a made state does ([`App::made_counts`]).
     pub(crate) counts: (u64, u64),
     /// The file words that each window's status bar showed last: the room that a file that is read keeps.
     /// [`App::status_of`] is its writer.
@@ -302,6 +302,8 @@ pub struct App {
     /// The look through a large file that runs (`app::matches`).
     pub(crate) matches: crate::matches::Matches,
     pub(crate) completion: crate::complete::Completion,
+    /// The questions about the code, their list and the problems (`code`).
+    pub(crate) code: crate::code::Code,
     /// The cards of Find in file (`app::find`).
     pub(crate) finds: crate::find::Finds,
     /// The clipboard's pieces (`app::clipboard`).
@@ -629,6 +631,7 @@ impl App {
             later: Default::default(),
             matches: Default::default(),
             completion: Default::default(),
+            code: Default::default(),
             finds: Default::default(),
             pieces,
             clip: Default::default(),
@@ -967,8 +970,13 @@ impl App {
                 // packs is read from the hub, which reads the project's files too
                 Msg::Settings => self.read_packs(),
                 Msg::Notice | Msg::Called => {}
+                Msg::Code(number) => {
+                    shown |= self.code_came(b, *number) != Changed::Nothing;
+                }
+                Msg::Problems => self.code_stale(),
                 Msg::Saved => {
                     self.save_ended();
+                    self.code_stale();
                     shown = true;
                 }
                 // the chrome says it (`App::say_trouble`)

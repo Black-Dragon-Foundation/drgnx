@@ -13,6 +13,7 @@
 
 mod a11y;
 mod by_text;
+mod code;
 mod columns;
 mod complete;
 mod deco;
@@ -45,7 +46,8 @@ use skuggsja::highlight::{HighlightOff, Highlighter};
 use tafl::{AnyList, AnyObj, Engine, Formula, Key, List, Obj, Origin, SlabId, Stage, State};
 use vefr::Edit;
 
-pub use complete::{Before, Besides, is_word};
+pub use code::{Mark, Spot};
+pub use complete::{Before, Besides, Held, is_word};
 pub use deco::{Deco, Ranged, TextPos};
 pub(crate) use deco::{RangeFn, range_fn};
 pub use edit::Erase;
@@ -120,6 +122,8 @@ pub(crate) struct Pane {
     pub wheel_side: f32,
     /// What the find card marks in this view.
     pub found: Option<found::Found>,
+    /// The lines under the places of the text that have a problem (`code::Documents::set_problems`).
+    pub(crate) problems: Vec<code::Marked>,
 }
 
 /// The part of the row at a view's top that a scroll by pixels has put above the view. It holds only while the view is
@@ -663,6 +667,7 @@ impl Documents {
                 ghosts: ghost::Ghosts::default(),
                 wheel_side: 0.0,
                 found: None,
+                problems: Vec::new(),
                 kept: None,
                 start: None,
                 goal: Vec::new(),

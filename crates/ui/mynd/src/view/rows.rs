@@ -957,6 +957,20 @@ impl Emit<'_> {
                 });
             }
         }
+        for m in &p.problems {
+            let (Ok(from), Ok(to)) = (buf.resolve(&m.from), buf.resolve(&m.to)) else {
+                continue;
+            };
+            if touches(from, to.max(from)) {
+                backs.push(Back {
+                    deco: Deco::Problem,
+                    from,
+                    to: to.max(from),
+                    colour: m.colour,
+                    obj: None,
+                });
+            }
+        }
         let writers = view.cursors.writers();
         let mut carets: Vec<(WriterId, usize)> = Vec::new();
         for w in &writers {
@@ -1274,7 +1288,7 @@ impl Emit<'_> {
                 // a surface of a whole line goes on under the strip of the bar, the text's ranges do not
                 let whole_line = matches!(
                     bk.deco,
-                    Deco::CurrentLine | Deco::Link | Deco::Added | Deco::Removed
+                    Deco::CurrentLine | Deco::Link | Deco::Added | Deco::Removed | Deco::Problem
                 );
                 let parts = if whole_line {
                     vec![(0, r.w + bar)]
@@ -1319,7 +1333,7 @@ impl Emit<'_> {
                     } else {
                         radius
                     };
-                    let q = if bk.deco == Deco::Presented {
+                    let q = if matches!(bk.deco, Deco::Presented | Deco::Problem) {
                         let line = Lp(1.0).to_px(s).0.max(1);
                         Prim::Quad {
                             id: row_id(name, row, 0),
@@ -2026,6 +2040,7 @@ fn colour_of(d: Deco) -> Token {
         Deco::Added => Token::AddBg,
         Deco::Removed => Token::DelBg,
         Deco::Cursor | Deco::Presented => Token::Accent,
+        Deco::Problem => Token::Error,
     }
 }
 

@@ -19,6 +19,7 @@ use serde_json::json;
 
 use crate::frame::{App, Changed};
 use crate::link::Msg;
+use crate::menus::At;
 use words::Source;
 
 /// The rows that show at once.
@@ -254,6 +255,7 @@ impl App {
         view: Obj<ViewModel>,
         text: &str,
     ) {
+        self.pick_close(os);
         let before = self.docs.docs().before_cursor(view);
         let Some(before) = before.filter(|_| text.chars().count() == 1) else {
             self.complete_close(os);
@@ -591,7 +593,7 @@ impl App {
             ..row(foot)
         });
         let mark = s.mark.and_then(|m| m.checked_sub(s.top));
-        if !self.show_list(b, os, &rows, at, mark, chosen) {
+        if !self.show_list(b, os, &rows, At::Thing(at), mark, chosen) {
             self.completion.open = None;
         }
     }

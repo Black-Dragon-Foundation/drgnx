@@ -14,6 +14,7 @@ mod card;
 mod chrome;
 mod chrome_overrides;
 mod clipboard;
+mod code;
 mod completion;
 mod displays;
 mod embedder;

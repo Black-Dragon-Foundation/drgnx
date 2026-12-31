@@ -8,7 +8,7 @@ use serde_json::json;
 use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, ShellEvent};
 
 use crate::common;
-use crate::explorer::{pool, until};
+use crate::explorer::pool;
 use crate::pane::until_app;
 use crate::thumb::{button, file_of, motion, pointer, press_at, views};
 
@@ -106,7 +106,7 @@ fn the_rows_of_the_server_stand_before_the_words_and_bring_their_import() {
         button(&mut app, 1, at, false);
         common::draw(&mut app, b, 1);
         typed(&mut app, b, "ne");
-        let asked = rt.drive(until(&mut stub, "lsp/completion"));
+        let asked = rt.drive(crate::code::requested(&mut stub, "lsp/completion"));
         let place = |line, column| json!({"path": file, "line": line, "column": column,
             "end_line": line, "end_column": column});
         let item = json!({"label": "nearest", "detail": null, "insert": "nearest", "kind": "function",

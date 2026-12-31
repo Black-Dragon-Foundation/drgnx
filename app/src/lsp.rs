@@ -14,6 +14,16 @@ use crate::link::Msg;
 
 static ASKED: AtomicU64 = AtomicU64::new(0);
 
+/// An answer that is not of its method's shape.
+pub(crate) fn unread(e: serde_json::Error) -> villa::Error {
+    villa::Error::invalid(e.to_string())
+}
+
+/// The answer of an `lsp/*` method.
+pub(crate) fn lsp_answer(v: Value) -> villa::Result<LspAnswer> {
+    serde_json::from_value(v).map_err(unread)
+}
+
 /// A question that has no answer yet.
 pub(crate) struct Asked<T> {
     pub number: u64,
@@ -45,21 +55,27 @@ impl App {
         told: fn(u64) -> Msg,
         make: impl FnOnce(LspAnswer) -> T + Send + 'static,
     ) -> Option<Asked<T>> {
-        let root = self.project_of(path);
-        let link = self.link.as_ref().filter(|l| l.connection().is_some())?;
-        more["root"] = json!(root);
+        more["root"] = json!(self.project_of(path));
         more["path"] = json!(path);
+        self.hub_ask(method, more, told, |v| lsp_answer(v).map(make))
+    }
+
+    /// The hub is asked METHOD with PARAMS, as [`App::lsp_ask`] does; READ makes T of the answer's JSON.
+    pub(crate) fn hub_ask<T: Send + 'static>(
+        &mut self,
+        method: &'static str,
+        more: Value,
+        told: fn(u64) -> Msg,
+        read: impl FnOnce(Value) -> villa::Result<T> + Send + 'static,
+    ) -> Option<Asked<T>> {
+        let link = self.link.as_ref().filter(|l| l.connection().is_some())?;
         let number = ASKED.fetch_add(1, Ordering::Relaxed);
         let call = link.hub().call::<_, Value>(method, &more, DEADLINE);
         let (tx, got) = mpsc::channel();
         let link = link.clone();
         let pool = link.pool().clone();
         pool.spawn("app:lsp", async move {
-            let answer = call.await.and_then(|v| {
-                serde_json::from_value::<LspAnswer>(v)
-                    .map_err(|e| villa::Error::invalid(e.to_string()))
-            });
-            if tx.send(answer.map(make)).is_ok() {
+            if tx.send(call.await.and_then(read)).is_ok() {
                 link.tell(told(number));
             }
         })

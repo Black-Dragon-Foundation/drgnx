@@ -81,7 +81,7 @@ impl Over<'_> {
         (column <= text.len() as u64).then_some((line, column))
     }
 
-    fn range(&self, path: PathBuf, range: &Value) -> Option<Place> {
+    pub(crate) fn range(&self, path: PathBuf, range: &Value) -> Option<Place> {
         let (line, column) = self.place(&path, &range["start"])?;
         let (end_line, end_column) = self.place(&path, &range["end"])?;
         Some(Place {
@@ -307,7 +307,7 @@ pub fn edits(result: &Value, path: &Path, over: &Over) -> villa::Result<Vec<Edit
 }
 
 /// All the edits of the `WorkspaceEdit` of an action.
-fn changes(edit: &Value, over: &Over) -> villa::Result<Vec<Edit>> {
+pub(crate) fn changes(edit: &Value, over: &Over) -> villa::Result<Vec<Edit>> {
     let mut all = Vec::new();
     let mut of = |uri: &str, list: &Value| {
         let path = path_of(uri).ok_or_else(|| villa::Error::invalid(NO_FILE))?;
@@ -329,6 +329,19 @@ fn changes(edit: &Value, over: &Over) -> villa::Result<Vec<Edit>> {
         }
     }
     Ok(all)
+}
+
+/// The first file of a `WorkspaceEdit` that the hub does not read: one outside all that the server reads.
+pub(crate) fn unread_of(edit: &Value, over: &Over) -> Option<PathBuf> {
+    let keys = edit["changes"]
+        .as_object()
+        .into_iter()
+        .flat_map(|c| c.keys());
+    let documents = list(&edit["documentChanges"]).into_iter();
+    keys.map(String::as_str)
+        .chain(documents.filter_map(|c| c["textDocument"]["uri"].as_str()))
+        .filter_map(path_of)
+        .find(|p| (over.text)(p).is_none())
 }
 
 /// `CompletionList` or `CompletionItem[]` of the file PATH: the rows that go with TYPED, in the server's order of

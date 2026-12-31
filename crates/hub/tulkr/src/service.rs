@@ -35,19 +35,38 @@ const RESTART_WINDOW_MS: u64 = 10 * 60 * 1000;
 const STOP_DEADLINE_MS: u64 = 5_000;
 // fixed: the cap of each list of an answer, as the wire's types declare it
 const LIST_MAX: usize = 256;
+// fixed: the most bytes of a new name; a longer one is no name
+const NAME_MAX: usize = 256;
+// fixed: protocol — JSON-RPC's "method not found"
+const NOT_SERVED: i64 = -32601;
+const NOT_HERE: &str = "This place cannot be renamed.";
 
 /// What a question asks. Lines count from 0, columns are bytes of UTF-8.
 #[derive(Clone, Debug, PartialEq)]
 pub enum What {
     Definition(At),
-    References { at: At, declaration: bool },
+    References {
+        at: At,
+        declaration: bool,
+    },
     Hover(At),
     Completion(At),
     Resolve(Value),
     Signature(At),
     Diagnostics,
-    Format { tab_size: u64, spaces: bool },
-    Actions { from: At, to: At },
+    Format {
+        tab_size: u64,
+        spaces: bool,
+    },
+    Actions {
+        from: At,
+        to: At,
+    },
+    /// Without a name: whether the thing at the place can be renamed, and its name.
+    Rename {
+        at: At,
+        name: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -174,6 +193,7 @@ fn initialize(entry: &Server, root: &Path, settings: &Value) -> Value {
             "diagnostic": {},
             "publishDiagnostics": {"versionSupport": true},
             "formatting": {},
+            "rename": {"prepareSupport": true},
             "codeAction": {"codeActionLiteralSupport": {
                 "codeActionKind": {"valueSet": ["quickfix", "refactor", "source"]},
             }},
@@ -265,6 +285,8 @@ fn request_of(what: &What, path: &Path, over: &Over) -> villa::Result<(&'static 
                 "options": {"tabSize": tab_size, "insertSpaces": spaces},
             }),
         ),
+        // the first request of a rename: the rename itself comes after the server has said that there is one
+        What::Rename { at: p, .. } => ("textDocument/prepareRename", at(*p)?),
         What::Actions { from, to } => (
             "textDocument/codeAction",
             json!({
@@ -301,6 +323,31 @@ fn answer_of(what: &What, path: &Path, result: &Value, over: &Over) -> villa::Re
             json!({"edits": answers::edits(result, path, over).map_err(|e| no_format(&e.to_string()))?})
         }
         What::Actions { .. } => json!({"actions": answers::actions(result, over)}),
+        What::Rename { name: None, .. } => {
+            let range = if result["range"].is_null() {
+                result
+            } else {
+                &result["range"]
+            };
+            let places: Vec<_> = over.range(path.to_path_buf(), range).into_iter().collect();
+            json!({"places": places, "text": result["placeholder"].as_str()})
+        }
+        What::Rename { name: Some(_), .. } => {
+            let edits = answers::changes(result, over).map_err(|e| {
+                match answers::unread_of(result, over) {
+                    Some(p) => no_rename(&format!("{}: it is outside the project", p.display())),
+                    None => no_rename(&e.to_string()),
+                }
+            })?;
+            let paths: BTreeSet<&Path> = edits.iter().map(|e| e.place.path.as_path()).collect();
+            let versions = paths.into_iter().map(|p| {
+                let text = (over.text)(p)
+                    .ok_or_else(|| no_rename(&format!("{} cannot be read", p.display())))?;
+                Ok(json!({"path": p, "mark": eitri::text_mark(&text)}))
+            });
+            let versions = versions.collect::<villa::Result<Vec<Value>>>()?;
+            json!({"edits": edits, "versions": versions})
+        }
     })
 }
 
@@ -326,6 +373,10 @@ fn typed_before(path: &Path, at: At, over: &Over) -> String {
 
 fn no_format(why: &str) -> villa::Error {
     villa::Error::refused(format!("The format is not applied: {why}."))
+}
+
+fn no_rename(why: &str) -> villa::Error {
+    villa::Error::refused(format!("The rename is not done: {why}."))
 }
 
 /// A list of edits with one of a file of DENIED is taken out whole: a format fails, an action says why it has none.
@@ -705,6 +756,13 @@ impl<H: Host> Service<H> {
         if !ask.path.starts_with(&ask.root) {
             return Err(villa::Error::invalid("the file is not in the folder"));
         }
+        if let What::Rename {
+            name: Some(name), ..
+        } = &ask.what
+            && (name.is_empty() || name.len() > NAME_MAX || name.chars().any(char::is_control))
+        {
+            return Err(villa::Error::invalid("that is no name"));
+        }
         let key = self.key_of(&ask.root, &ask.path)?;
         let handle = self.owner(&key);
         let wait = Duration::from_secs(settings_of(&*self.live.host).wait);
@@ -868,16 +926,48 @@ impl<H: Host> Service<H> {
             };
             request_of(&ask.what, &ask.path, &over)?
         };
-        let result = if ask.caller == Caller::Person {
-            client.request(method, params, wait).await
-        } else {
+        let request = |method: &'static str, params: Value| async move {
+            if ask.caller == Caller::Person {
+                return client.request(method, params, wait).await.map(Some);
+            }
             // a dropped request is taken back from the server
             tokio::select! {
-                result = client.request(method, params, wait) => result,
-                () = turn.stopped() => return Ok(None),
+                result = client.request(method, params, wait) => result.map(Some),
+                () = turn.stopped() => Ok(None),
             }
-        }
-        .map_err(failed)?;
+        };
+        let prepared = request(method, params.clone()).await;
+        let result = match (&ask.what, prepared) {
+            (_, Ok(None)) => return Ok(None),
+            (What::Rename { name, .. }, prepared) => {
+                let prepared = match prepared {
+                    Ok(Some(range)) if range.is_null() => {
+                        return Err(villa::Error::refused(NOT_HERE));
+                    }
+                    Ok(range) => range.unwrap_or_default(),
+                    // a server with no prepareRename says it when the rename itself is asked
+                    Err(crate::client::Failure::Server { code, .. }) if code == NOT_SERVED => {
+                        Value::Null
+                    }
+                    Err(e) => return Err(failed(e)),
+                };
+                match name {
+                    None => prepared,
+                    Some(name) => {
+                        let mut params = params;
+                        params["newName"] = json!(name);
+                        match request("textDocument/rename", params)
+                            .await
+                            .map_err(failed)?
+                        {
+                            Some(edit) => edit,
+                            None => return Ok(None),
+                        }
+                    }
+                }
+            }
+            (_, prepared) => prepared.map_err(failed)?.unwrap_or_default(),
+        };
         let (what, path, root) = (ask.what.clone(), ask.path.clone(), ask.root.clone());
         let mut readable = self
             .live
@@ -907,6 +997,9 @@ impl<H: Host> Service<H> {
             answer_of(&what, &path, &result, &over)
         })
         .await??;
+        if matches!(ask.what, What::Rename { name: Some(_), .. }) {
+            self.check_writable(&ask.root, &answer).await?;
+        }
         // a file can be denied after the server's start: nothing of it leaves
         self.drop_denied(&mut answer).await?;
         let cut = cut_lists(&mut answer);
@@ -915,6 +1008,25 @@ impl<H: Host> Service<H> {
         answer["not_seen"] = json!(unseen);
         answer["cut"] = json!(cut);
         Ok(Some(answer))
+    }
+
+    /// Fails a change of files of ROOT whole, naming the first file that it may not write.
+    async fn check_writable(&self, root: &Path, answer: &Value) -> villa::Result<()> {
+        let mut paths = BTreeSet::new();
+        each_path(&answer["edits"], &mut |p| {
+            paths.insert(p.to_path_buf());
+        });
+        let paths: Vec<PathBuf> = paths.into_iter().collect();
+        let private = self.live.host.refusals(paths.clone()).await?;
+        let other = self.live.host.unwritable(root, paths.clone()).await?;
+        for ((path, private), other) in paths.iter().zip(private).zip(other) {
+            let why = private.map(|_| "the file is kept out".to_owned()).or(other);
+            if let Some(why) = why {
+                let shown = path.strip_prefix(root).unwrap_or(path).display();
+                return Err(no_rename(&format!("{shown}: {why}")));
+            }
+        }
+        Ok(())
     }
 
     /// Takes out of ANSWER every place and edit of a file that the user keeps out.
@@ -1063,7 +1175,7 @@ fn cut_lists(v: &mut Value) -> bool {
         // `|`, not `any`: every list is ended, also after the first one that was cut
         Value::Object(all) => all
             .iter_mut()
-            .filter(|(key, _)| *key != "edits")
+            .filter(|(key, _)| !matches!(key.as_str(), "edits" | "versions"))
             .fold(false, |cut, (_, v)| cut | cut_lists(v)),
         Value::Array(all) => {
             let long = all.len() > LIST_MAX;

@@ -1,12 +1,14 @@
 //! What the list of completions asks of a view: the word before the main cursor, the text near it, where it is drawn,
 //! and the accept of a row at all cursors.
 
+use std::ops::Range;
+
 use mot::Token;
 use skjal::{How, Sel};
 use skra::Made;
 use skuggsja::Highlights;
 use tafl::{Engine, Obj};
-use vefr::{Buffer, Edit};
+use vefr::{Anchor, Bias, Buffer, Edit};
 
 use super::ViewModel;
 use super::edit::at_each;
@@ -46,7 +48,7 @@ pub struct Besides {
 }
 
 /// The char of BUF at byte COLUMN of LINE; none when the line is not there or the byte is inside a letter.
-fn char_at(buf: &Buffer, line: usize, column: usize) -> Option<usize> {
+pub(super) fn char_at(buf: &Buffer, line: usize, column: usize) -> Option<usize> {
     let range = buf.line_chars(line)?;
     let text = buf.slice(range.clone());
     Some(range.start + text.get(..column)?.chars().count())
@@ -86,6 +88,13 @@ fn and_besides(mut step: Typed, buf: &Buffer, sels: &[Sel], besides: &[Besides])
     }
     step.edits = all;
     step
+}
+
+/// A range of a text that follows the edits of it: what is typed at its end goes into it.
+#[derive(Clone, Copy, Debug)]
+pub struct Held {
+    from: Anchor,
+    to: Anchor,
 }
 
 /// Whether C is a part of a word.
@@ -177,6 +186,30 @@ impl Documents {
             .iter()
             .filter(|(b, _)| self.view_at_block(**b) == Some(v))
             .find_map(|(_, d)| d.caret.or_else(|| d.carets.first().copied()))
+    }
+
+    /// The RANGES of view V's text, in characters, held so that they follow its edits.
+    pub fn hold(&self, v: Obj<ViewModel>, ranges: &[Range<usize>]) -> Option<Vec<Held>> {
+        let p = self.text.panes.get(&v.key())?;
+        let st = self.text.store.state();
+        let buf = st.docs.get(st.view(p.n).ok()?.doc).ok()?.buffer();
+        let held = ranges.iter().map(|r| Held {
+            from: buf.anchor(r.start, Bias::Left),
+            to: buf.anchor(r.end, Bias::Right),
+        });
+        Some(held.collect())
+    }
+
+    /// Where HELD ranges of view V are now; none when the text no longer knows.
+    pub fn held(&self, v: Obj<ViewModel>, held: &[Held]) -> Option<Vec<Range<usize>>> {
+        let p = self.text.panes.get(&v.key())?;
+        let st = self.text.store.state();
+        let buf = st.docs.get(st.view(p.n).ok()?.doc).ok()?.buffer();
+        let now = held.iter().map(|h| {
+            let from = buf.resolve(&h.from).ok()?;
+            Some(from..buf.resolve(&h.to).ok()?.max(from))
+        });
+        now.collect()
     }
 
     /// TEXT takes the place of TYPED before each cursor of view V that has it there, and goes in at the others, as one

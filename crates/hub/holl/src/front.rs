@@ -1655,6 +1655,7 @@ impl Front {
             | Params::LspDiagnostics(_)
             | Params::LspFormat(_)
             | Params::LspActions(_)
+            | Params::LspRename(_)
             | Params::LspHold(_)
             | Params::ServersList(_)
             | Params::ServersStart(_)

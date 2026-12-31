@@ -10,6 +10,7 @@ pub mod agent_talk;
 pub mod agents;
 pub mod bus;
 pub mod comments;
+pub mod complete;
 pub mod config;
 pub mod coord;
 pub mod debug;
@@ -32,7 +33,6 @@ pub mod hub;
 pub mod jobs;
 pub mod jobs_q;
 pub mod lanes;
-pub mod complete;
 pub mod lsp;
 pub mod matrix;
 pub mod mcp;
@@ -594,9 +594,10 @@ params! {
     LspDiagnostics(lsp::FileParams),
     LspFormat(lsp::FormatParams),
     LspActions(lsp::ActionsParams),
-    LspHold(lsp::HoldParams),
+    LspRename(lsp::RenameParams),
     CompleteText(complete::TextParams),
     CompleteCancel(Empty),
+    LspHold(lsp::HoldParams),
     ServersList(Empty),
     ServersStart(lsp::ServerParams),
     ServersStop(lsp::ServerParams),
