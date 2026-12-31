@@ -211,6 +211,9 @@ that drgnx runs): commit or discard that file first, with `paths`.
   `{"path": …, "item": …}`, with the item as written after `use` (`a::b::C`, `a::b::C as D`; `remove` also takes the
   name the file uses). An added import joins the declaration of its module when there is one. `prune: true` removes the
   unused imports of the files that the overlay has changed.
+  - In another language `prune` asks the file's language server for its own actions that add missing imports and remove
+    unused ones (or organize them, which can also reorder them), and writes only their edits to that file. A server that
+    cannot run, or offers no such change, is named; `add` and `remove` are for Rust.
   - A removal of an import that is not there changes nothing at all.
 **A large read is folded.** A range of more than 12,000 bytes that covers several definitions answers the signatures,
 the first doc line, the small items, and one line for each long body and each further run of doc lines (its lines and

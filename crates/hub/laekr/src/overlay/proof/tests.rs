@@ -449,6 +449,89 @@ fn a_check_says_which_server_does_not_run_and_what_turns_it_on() {
     });
 }
 
+/// A project whose `b.py` has a changed line, and what [`prune`] makes of it with ANSWER.
+async fn pruned(
+    dir: &Path,
+    answer: impl Fn(&ServerAsk) -> villa::Result<ServerSaid> + Send + Sync + 'static,
+) -> (
+    Service,
+    Seat,
+    villa::Result<super::super::imports::Imported>,
+) {
+    let (svc, seat) = project(dir, &[("b.py", "import os\nx = 1\n")]).await;
+    let change = hefill::apply::Change {
+        at: hefill::apply::Target::Range {
+            path: "b.py".to_owned(),
+            start: 2,
+            end: 2,
+        },
+        new: "x = 2\n".to_owned(),
+    };
+    svc.overlay_edit(&seat, vec![change]).await.unwrap();
+    let f = fake(Ok("pyright"), answer).await;
+    let mut done = super::super::imports::Imported::default();
+    let made = match prune(&f, &svc, &seat, &["b.py".to_owned()]).await {
+        Ok(p) => p.write(&f, &svc, &seat, &mut done).await.map(|()| done),
+        Err(e) => Err(e),
+    };
+    (svc, seat, made)
+}
+
+/// The server that takes the unused import of line 1 out, of the file REL.
+fn takes_out(
+    rel: &'static str,
+) -> impl Fn(&ServerAsk) -> villa::Result<ServerSaid> + Send + Sync + 'static {
+    move |ask: &ServerAsk| {
+        let places = match &ask.what {
+            ServerWhat::Source(kind) if kind == "source.removeUnusedImports" => vec![ServerPlace {
+                path: ask.root.join(rel),
+                line: 0,
+                column: 0,
+                end_line: 1,
+                end_column: 0,
+                text: String::new(),
+            }],
+            _ => Vec::new(),
+        };
+        Ok(ServerSaid {
+            places,
+            ..ServerSaid::default()
+        })
+    }
+}
+
+#[test]
+fn prune_writes_what_the_server_takes_out() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat, done) = pruned(d.path(), takes_out("b.py")).await;
+        assert!(done.unwrap().text().contains("pyright"));
+        assert_eq!(text_of(&svc, &seat, "b.py").await.unwrap(), "x = 2\n");
+    });
+}
+
+#[test]
+fn an_import_change_of_another_file_changes_nothing() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (svc, seat, done) = pruned(d.path(), takes_out("c.py")).await;
+        let err = done.unwrap_err();
+        assert!(err.message().contains("another file"), "{err}");
+        let text = text_of(&svc, &seat, "b.py").await.unwrap();
+        assert_eq!(text, "import os\nx = 2\n");
+    });
+}
+
+#[test]
+fn a_server_with_no_import_change_is_said() {
+    let d = tempfile::tempdir().unwrap();
+    run(async {
+        let (_svc, _seat, done) = pruned(d.path(), |_| Ok(ServerSaid::default())).await;
+        let text = done.unwrap().text();
+        assert!(text.contains("offers no change"), "{text}");
+    });
+}
+
 #[test]
 fn a_problem_of_a_server_is_listed_on_a_changed_line_and_stops_no_commit() {
     let d = tempfile::tempdir().unwrap();

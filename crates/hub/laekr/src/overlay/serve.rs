@@ -813,9 +813,15 @@ async fn imports(
         return Ok(refused(why));
     }
     let allowed = allowed_files(f, svc, seat).await?;
-    let done = svc
+    // the language servers answer before anything is written: one that does not answer changes nothing
+    let by_server = match imports.prune {
+        true => super::proof::prune(f, svc, seat, &allowed.files).await?,
+        false => super::proof::Pruned::default(),
+    };
+    let mut done = svc
         .overlay_imports(seat, imports, f.parser_set(), allowed.files.clone())
         .await?;
+    by_server.write(f, svc, seat, &mut done).await?;
     Ok(allowed.answer(done.text()))
 }
 

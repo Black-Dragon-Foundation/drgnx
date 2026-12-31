@@ -403,6 +403,146 @@ pub(super) async fn sites<P: Prover + ?Sized>(
     Ok(Some((sites, server)))
 }
 
+/// The kinds of a server's actions that put missing imports in and take unused ones out. A server with neither (gopls)
+/// does both in the last.
+const IMPORT_KINDS: [&str; 2] = ["source.addMissingImports", "source.removeUnusedImports"];
+const ORGANIZE_KIND: &str = "source.organizeImports";
+
+/// What the language servers do to the imports of the changed files that are not Rust, ready to be written.
+#[derive(Default)]
+pub(super) struct Pruned {
+    /// The text of each file that the servers saw.
+    held: BTreeMap<String, String>,
+    changes: Vec<hefill::apply::Change>,
+    /// The server of each changed file.
+    by: BTreeMap<String, String>,
+    unpruned: Vec<String>,
+}
+
+impl Pruned {
+    /// Writes the changes into the overlay of SEAT and says them in DONE.
+    pub(super) async fn write<P: Prover + ?Sized>(
+        self,
+        f: &P,
+        svc: &Service,
+        seat: &Seat,
+        done: &mut super::imports::Imported,
+    ) -> villa::Result<()> {
+        done.unpruned.extend(self.unpruned);
+        if self.changes.is_empty() {
+            return Ok(());
+        }
+        let paths: Vec<String> = self.held.keys().cloned().collect();
+        f.door(&seat.root, paths).await.map_err(bad)?;
+        svc.overlay_proven(seat, self.held, self.changes).await?;
+        for (path, server) in self.by {
+            let what = format!("imports changed by the language server {server}");
+            done.files.entry(path).or_default().push(what);
+        }
+        Ok(())
+    }
+}
+
+/// TEXT of the file REL with the EDITS of a server, which must all be in that file (TARGET) and not overlap.
+fn applied(
+    seat: &Seat,
+    (rel, target): (&str, &Path),
+    text: &str,
+    edits: &[ServerPlace],
+) -> villa::Result<String> {
+    let file = File::new(rel, text, &seat.checkout);
+    let mut at = Vec::new();
+    for p in edits {
+        if p.path != target {
+            return Err(bad(format!(
+                "{rel}: the language server's import change writes another file"
+            )));
+        }
+        let from = file.start_of(p.line as usize + 1) + p.column as usize;
+        let to = file.start_of(p.end_line as usize + 1) + p.end_column as usize;
+        at.push((from, to, p.text.as_str()));
+    }
+    at.sort_by_key(|e| (e.0, e.1));
+    let mut out = String::new();
+    let mut done = 0;
+    for (from, to, new) in at {
+        let part = (from >= done && to >= from).then(|| text.get(done..from));
+        let Some(part) = part.flatten().filter(|_| text.is_char_boundary(to)) else {
+            return Err(bad(format!(
+                "{rel}: the language server's import changes do not fit the text"
+            )));
+        };
+        out.push_str(part);
+        out.push_str(new);
+        done = to;
+    }
+    out.push_str(text.get(done..).unwrap_or_default());
+    Ok(out)
+}
+
+/// The imports of each changed file of SEAT that is not Rust, as the source actions of its language server change them.
+/// Only what the server gives is written; a file whose server cannot run is named with why.
+pub(super) async fn prune<P: Prover + ?Sized>(
+    f: &P,
+    svc: &Service,
+    seat: &Seat,
+    files: &[String],
+) -> villa::Result<Pruned> {
+    let mut out = Pruned::default();
+    for c in svc.overlay_files(seat).await? {
+        let path = c.path.as_str();
+        if c.after.is_none() || path.ends_with(".rs") || !files.contains(&c.path) {
+            continue;
+        }
+        let target = seat.root.join(path);
+        let server = match f.here(&seat.root, &target).await {
+            Ok(server) => server,
+            Err(why) => {
+                if !why.is_empty() {
+                    out.unpruned.push(format!("{path}: {why}"));
+                }
+                continue;
+            }
+        };
+        let view = view(f, svc, seat, files, path, Some(&server)).await?;
+        let before = view.texts.get(path).cloned().unwrap_or_default();
+        let mut now = before.clone();
+        let mut over = (*view.over).clone();
+        for kind in IMPORT_KINDS.iter().chain([&ORGANIZE_KIND]) {
+            if *kind == ORGANIZE_KIND && now != before {
+                break;
+            }
+            let ask = ServerAsk {
+                root: seat.root.clone(),
+                path: target.clone(),
+                line: 0,
+                column: 0,
+                what: ServerWhat::Source((*kind).to_owned()),
+                texts: Arc::new(over.clone()),
+            };
+            let said = f.said(ask).await.map_err(|e| {
+                let why = format!("{path}: {}. Nothing is changed", e.message());
+                villa::Error::new(e.kind(), why)
+            })?;
+            if !said.places.is_empty() {
+                now = applied(seat, (path, &target), &now, &said.places)?;
+                over.insert(target.clone(), now.clone());
+            }
+        }
+        if now == before {
+            out.unpruned.push(format!(
+                "{path}: the language server {server} offers no change of its imports"
+            ));
+            continue;
+        }
+        out.changes
+            .push(super::imports::change_of(path, &before, &now));
+        out.by.insert(path.to_owned(), server);
+        out.held.insert(path.to_owned(), before);
+    }
+    Ok(out)
+}
+
 /// What the language servers say of the changed lines of the files of VERDICT, added to its problems. A server that
 /// gives no whole answer now is said in one line: its silence is no pass, and no check waits for one that loads.
 pub(super) async fn problems<P: Prover + ?Sized>(
