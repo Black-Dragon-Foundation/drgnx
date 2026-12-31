@@ -489,7 +489,8 @@ impl App {
             return;
         };
         let rows = rows_of(&[], &words, &before.word);
-        if offers_nothing(&rows, &before.word) {
+        // a list that was asked for also shows the one word that is complete
+        if rows.is_empty() || (!asked && offers_nothing(&rows, &before.word)) {
             return;
         }
         let complete = words.contains_key(&before.word) && !asked;

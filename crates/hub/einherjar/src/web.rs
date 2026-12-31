@@ -370,6 +370,8 @@ impl Asker {
             ProxyEvent::Denied { target, .. } => {
                 tracing::info!(sid = %self.sid, host = %target, "the web proxy denied a host");
             }
+            // the proxy writes it to the log itself
+            ProxyEvent::Failed { .. } => {}
         }
     }
 

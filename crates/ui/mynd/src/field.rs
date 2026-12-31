@@ -61,7 +61,8 @@ impl FieldEdits {
     fn note(&mut self, before: (String, Cut), after: (String, Cut), kind: Change) {
         self.undone.clear();
         match self.steps.last_mut() {
-            Some(s) if s.after.0 == before.0 && s.kind == kind && kind != Change::Other => {
+            // one run ends where the cursor is moved: the next edit starts where the last one left it
+            Some(s) if s.after == before && s.kind == kind && kind != Change::Other => {
                 s.after = after;
             }
             Some(s) if s.after.0 != before.0 => {
@@ -152,7 +153,7 @@ impl Documents {
 
     /// TEXT goes into field B at the cursor, or in place of the selection, as one step.
     pub fn field_insert(&mut self, e: &mut Engine, b: BlockId, text: &str) {
-        self.field_put(e, b, text, Change::Other);
+        self.field_put(e, b, text, Change::Other, None);
     }
 
     /// Exchange or recase the text of field B, as one step.
@@ -181,7 +182,7 @@ impl Documents {
         if !self.field_selected(e, b) {
             return false;
         }
-        self.field_put(e, b, "", Change::Other);
+        self.field_put(e, b, "", Change::Other, None);
         true
     }
 
@@ -194,8 +195,10 @@ impl Documents {
             Move::Left | Move::Right => Change::Erased,
             _ => Change::Other,
         };
+        // the move selects what goes; an undo leaves the cursor where it was, with nothing selected
+        let was = self.field_cut(e, b);
         if self.field_move(e, b, what, true) {
-            self.field_put(e, b, "", kind);
+            self.field_put(e, b, "", kind, was);
         }
     }
 
@@ -250,7 +253,15 @@ impl Documents {
     }
 
     /// The one writer of a field's value for what the user does: TEXT in place of the selection.
-    fn field_put(&mut self, e: &mut Engine, b: BlockId, text: &str, kind: Change) {
+    /// An undo puts back the selection WAS, or with none the one that TEXT took the place of.
+    fn field_put(
+        &mut self,
+        e: &mut Engine,
+        b: BlockId,
+        text: &str,
+        kind: Change,
+        was: Option<Cut>,
+    ) {
         let Some((state, before)) = self.field_state(b).zip(self.field_value(e, b)) else {
             return;
         };
@@ -260,10 +271,11 @@ impl Documents {
         if value == before {
             return;
         }
-        let kind = if cut.is_empty() { kind } else { Change::Other };
+        let was = was.unwrap_or(cut);
+        let kind = if was.is_empty() { kind } else { Change::Other };
         let after = Cut::at(cut.range().start + text.len());
         let x = self.inp.edits.entry(b).or_default();
-        x.note((before, cut), (value.clone(), after), kind);
+        x.note((before, was), (value.clone(), after), kind);
         x.put_cut(&value, after);
         e.write(Origin::User, |w| state.set(w, value));
     }
@@ -416,7 +428,7 @@ impl Documents {
             }
             TextEv::Commit(t) => {
                 self.inp.preedit.remove(&b);
-                self.field_put(e, b, &t, Change::Typed);
+                self.field_put(e, b, &t, Change::Typed, None);
             }
             TextEv::DeleteSurrounding { before, after } => {
                 let Some((s, cut)) = self.field_value(e, b).zip(self.field_cut(e, b)) else {
@@ -441,7 +453,7 @@ impl Documents {
                         head: end,
                     },
                 );
-                self.field_put(e, b, "", Change::Erased);
+                self.field_put(e, b, "", Change::Erased, Some(cut));
             }
         }
         Handled::Yes

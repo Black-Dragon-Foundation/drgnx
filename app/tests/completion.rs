@@ -10,7 +10,20 @@ use skel::event::{NHSHELL_BUTTON_PRESSED, PointerEv, ShellEvent};
 use crate::common;
 use crate::explorer::pool;
 use crate::pane::{read_done, started, until_app};
-use crate::thumb::{button, file_of, motion, pointer, press_at, views};
+use crate::thumb::{button, motion, pointer, press_at, views};
+
+/// An editor on a Rust file that holds TEXT: in plain text the list opens only with its key.
+fn code_file(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &std::path::Path,
+    text: &str,
+) -> (crate::explorer::Wire, App, std::path::PathBuf) {
+    let (stub, mut app, file) = started(b, rt, dir, ("main.rs", text.as_bytes(), false));
+    read_done(b, rt, &mut app, &file);
+    common::jumping_wheel(&app, b);
+    (stub, app, file)
+}
 
 /// Runs TEST on an editor whose file has the two lines of TEXT, with the cursor in an empty third line.
 fn on_a_file(test: impl Fn(&saman::Blocking, &mut App)) {
@@ -18,7 +31,7 @@ fn on_a_file(test: impl Fn(&saman::Blocking, &mut App)) {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
         let text = "next_wait newest\nNextWave\n";
-        let (stub, mut app, file) = file_of(b, &rt, dir.path(), text);
+        let (stub, mut app, file) = code_file(b, &rt, dir.path(), text);
         let view = views(&mut app)[0];
         // under the last line
         let at = (view.x.0 + 200.0, view.y.0 + 300.0);
@@ -98,7 +111,7 @@ fn the_rows_of_the_server_stand_before_the_words_and_bring_their_import() {
     saman::entry(|b| {
         let rt = pool();
         let dir = tempfile::tempdir().unwrap();
-        let (mut stub, mut app, file) = file_of(b, &rt, dir.path(), "next_wait\n\n");
+        let (mut stub, mut app, file) = code_file(b, &rt, dir.path(), "next_wait\n\n");
         let view = views(&mut app)[0];
         let at = (view.x.0 + 200.0, view.y.0 + 300.0);
         motion(&mut app, 1, at);

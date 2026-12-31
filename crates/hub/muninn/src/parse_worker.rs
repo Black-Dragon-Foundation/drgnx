@@ -19,7 +19,8 @@
 //! files and the network) the launcher refuses, and the pack's files read as text with a doctor line saying why.
 
 use gleipnir::net::proxy::{
-    Listener, ProxyConfig, ProxyEvent, RefuseWhy, SystemResolver, Upstream, UpstreamFailure,
+    FailWhy, Listener, ProxyConfig, ProxyEvent, RefuseWhy, SystemResolver, Upstream,
+    UpstreamFailure,
 };
 use hrafn::chunk::worker::{Launch, Started, WorkerSpec};
 use std::io::{Read, Write};
@@ -182,6 +183,7 @@ fn why_stopped(
     over_limit: bool,
     private: bool,
     upstream: Option<UpstreamFailure>,
+    unreached: Option<(String, FailWhy)>,
 ) -> Option<String> {
     if over_limit {
         return Some(format!(
@@ -194,7 +196,9 @@ fn why_stopped(
             "{host}: the host is on a private address; only a public host is fetched"
         ));
     }
-    upstream.map(|why| format!("{host}: {why} (https_proxy)"))
+    upstream
+        .map(|why| format!("{host}: {why} (https_proxy)"))
+        .or_else(|| unreached.map(|(host, why)| format!("{host}: {why}")))
 }
 
 /// `https_proxy` and `no_proxy` as ENV says them, the lower case names first (curl's).
@@ -536,17 +540,24 @@ impl Sandboxed {
             end: Box::new(move |b| {
                 drop(status);
                 let mut private = false;
+                let mut unreached = None;
                 while let Ok(event) = said.try_recv() {
-                    private |= matches!(
-                        event,
+                    match event {
                         ProxyEvent::Refused {
                             why: RefuseWhy::Private,
                             ..
-                        }
-                    );
+                        } => private = true,
+                        ProxyEvent::Failed { host, why, .. } => unreached = Some((host, why)),
+                        _ => {}
+                    }
                 }
-                let mut why =
-                    why_stopped(&host, proxy.over_limit(), private, proxy.upstream_failure());
+                let mut why = why_stopped(
+                    &host,
+                    proxy.over_limit(),
+                    private,
+                    proxy.upstream_failure(),
+                    unreached,
+                );
                 drop(proxy);
                 // a fetch that failed leaves no tree, or a part of one: the job says so
                 if why.is_none()
@@ -1176,7 +1187,12 @@ mod tests {
     /// Why a fetch was stopped is told in words: the size limit first, then the address, then the user's proxy.
     #[test]
     fn a_stopped_fetch_says_why() {
-        let why = |over, private, up| why_stopped("h.test", over, private, up);
+        let why = |over, private, up| why_stopped("h.test", over, private, up, None);
+        let lost = Some(("h.test".to_owned(), FailWhy::LookupFailed));
+        assert_eq!(
+            why_stopped("h.test", false, false, None, lost).as_deref(),
+            Some("h.test: the name lookup failed")
+        );
         assert_eq!(why(false, false, None), None);
         assert!(why(true, true, None).is_some_and(|w| w.contains("size limit")));
         assert!(why(false, true, None).is_some_and(|w| w.contains("private address")));

@@ -125,6 +125,9 @@ fn is_other(r: &Value) -> bool {
         "git/changes",
         "git/log",
         "term/list",
+        // the debugger's launch files and the extensions that a project misses
+        "debug/configs",
+        "extensions/missing",
     ];
     others.iter().any(|m| r["method"] == *m)
 }

@@ -1171,13 +1171,20 @@ it looks only at the request line, never at `Host:`:
 | another method, a malformed line or target, a head over `max_head` (8192) or slower than `head_timeout` (10 s) | 400 | `Refused { BadRequest }` |
 | a first byte of `0x04` or `0x05` (a SOCKS greeting) | closed, no answer | — |
 | a connection over `max_conns` (64, across all listeners) | 403 | — |
-| listed, but it does not resolve or no address connects (each attempt within `connect_timeout`, 10 s; a slower one counts as that address failing) | 502 | — |
+| listed, but it does not resolve or no address connects, after one more try (below) | 502 | `Failed { host, why }` |
 
 Each event is sent once per target per tag, before the client is answered (it never waits for the reader: when the
 events channel is full the event is dropped and counted, `ProxyHandle::dropped_events`, so a reader that stopped
 draining cannot hold refused clients and their places); the tag tells the caller which session
 asked. Only `Denied` may become a question to the user: a private address, a wildcard or a malformed request is never
 offered. A refused request's `target` is shown with every byte outside printable ASCII escaped.
+
+**One more try before a 502.** A name lookup that fails or gives no address is asked once more; both asks are under one
+`connect_timeout` (10 s). Each address has one `connect_timeout`; when none connects, each one that failed before that
+time was over is tried once more in what is left of it. The second answer of a lookup passes the same checks as the
+first, and a refusal (403) is never tried again. `why` is one of `LookupFailed`, `LookupEmpty`, `ConnectFailed` and
+`ConnectTimedOut`; the proxy also writes a warning with the host, the port and the reason to the log. A fetch of a
+language's parser that ends so says the host and the reason.
 
 Under the web policy the same parsing and the same 400s, 502s, SOCKS and connection rules apply, and the policy
 decides the rest:
