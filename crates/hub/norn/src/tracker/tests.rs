@@ -10,6 +10,8 @@ use urdr::Connection;
 use urdr::graph::entity::{self, Changes, Ent, EntityNew, Lease, Origin};
 use urdr::graph::{Class, Tx, TxMeta, WriteError};
 
+mod many;
+
 use super::*;
 use crate::grants::{self, Access, What, Who};
 use crate::scope::Caller;
@@ -128,7 +130,7 @@ impl Fx {
     }
 
     /// ID's lease runs out (the hub's clock moved on).
-    fn expire(&mut self, id: &str) {
+    pub(crate) fn expire(&mut self, id: &str) {
         let e = self.ent(id);
         self.write(TxMeta::new("hub", Class::System, "test"), |tx| {
             entity::update(

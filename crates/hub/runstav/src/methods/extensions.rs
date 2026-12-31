@@ -404,7 +404,7 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "extensions/search", ExtensionsSearch(SearchParams) -> SearchResult,
             size: Paged { default: LIMIT_DEFAULT, max: LIMIT_MAX },
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, program: Free,
             doc: "rows of the extensions catalog (packages, modules) matching words, filters and an order, a page at a time (limit, cursor; next and remaining in the answer); reads the refresh job's catalog, the lock and the modules, never the network",
             check: |p| {
                 if p.query.chars().count() > QUERY_MAX {
@@ -419,19 +419,19 @@ pub(crate) fn methods() -> Vec<Method> {
         method!(
             "extensions/details", ExtensionsDetails(DetailsParams) -> DetailsResult,
             size: Small,
-            classes: [User, Agent], writes: false,
+            classes: [User, Agent], writes: false, program: Free,
             doc: "one row with its requirements, who needs it, where it comes from and its cached readme",
         ),
         method!(
             "extensions/modules", ExtensionsModules(ModulesParams) -> Empty,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the editor's module table (name, doc, packages, flags, state), held in memory so the list can show modules; replaces the last table",
         ),
         method!(
             "extensions/recommended", ExtensionsRecommended(RecommendedParams) -> Empty,
             size: Small,
-            classes: [User], writes: false,
+            classes: [User], writes: false, program: Free,
             doc: "the editor's Recommended set (ids) at a version, held in memory for this connection and replaced by each call; a search names it by its version (`filters.recommended`) instead of sending the ids",
             check: |p| {
                 if p.ids.len() > RECOMMENDED_MAX {

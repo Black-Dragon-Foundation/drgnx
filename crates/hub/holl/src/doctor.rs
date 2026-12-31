@@ -922,6 +922,9 @@ fn summary(v: &Value) -> String {
         out.push_str(&format!("\n{}: {}", text(&d["part"]), text(&d["why"])));
     }
     out.push_str(&format!("\njob agents: {}", text(&v["job_agents"])));
+    if let Some(origin) = v["origin"].as_str() {
+        out.push_str(&format!("\nthis command is, for the hub: {origin}"));
+    }
     out
 }
 

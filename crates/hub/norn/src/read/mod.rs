@@ -9,6 +9,7 @@ pub mod evidence;
 pub mod exec;
 pub mod jobs;
 pub mod messages;
+pub mod outline;
 pub mod review;
 pub mod runners;
 pub mod spend;

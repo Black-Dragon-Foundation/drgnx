@@ -50,7 +50,7 @@ pub(crate) fn methods() -> Vec<Method> {
     vec![method!(
         "files/private", FilesPrivate(PrivateParams) -> PrivateAnswer,
         size: Small,
-        classes: [User], writes: false,
+        classes: [User], writes: false, program: Never,
         doc: "whether each path is private now: denied (the user's deny list, or a secret's name), ignored (git), normal, or not-known when the deny list or git gives no answer; asked fresh at each call, no file is read",
         check: check_private,
     )]

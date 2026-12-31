@@ -2,6 +2,8 @@
 //! `access_request`, `hello`'s brief and `record_decision`'s `about`, against a schema-7 store.
 
 mod tools {
+    mod many;
+
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
