@@ -245,7 +245,19 @@ impl App {
 
     /// The scenes of the list, of one page and of the card of a newer version.
     fn made_list(&mut self, os: u64, state: &str) -> villa::Result<()> {
-        self.made_rows(&listed());
+        let mut rows = listed();
+        if state == "foreign" {
+            // an added language with a parser: the hub and the editor do not run it
+            for row in rows.iter_mut().filter(|r| r["id"] == "zig") {
+                row["parser_missing"] = json!(true);
+            }
+        }
+        self.made_rows(&rows);
+        if state == "gone" {
+            // the list that Refresh took is not here any more: only what is installed has a row
+            let said = json!({ "rows": [row("rust", "Rust", 0, "installed", here()), zig()], "gone": true });
+            self.extensions_told(&ExtMsg::Shelf(shelf_of(said)));
+        }
         if state == "others" || state == "announced" {
             let list = json!({ "number": 4, "date": "2026-12-28", "from_release": false });
             let said = json!({ "rows": listed(), "list": list, "other": announced() });
@@ -261,7 +273,7 @@ impl App {
             self.extensions_press(os, "extensions.sheet-hide", None);
         }
         self.extensions.tab = match state {
-            "available" | "others" | "announced" => Tab::Available,
+            "available" | "others" | "announced" | "gone" => Tab::Available,
             "updates" => Tab::Updates,
             _ => Tab::Installed,
         };
@@ -275,7 +287,7 @@ impl App {
                     "Colours, folding and definitions.",
                 )),
             ),
-            "unchecked" => (
+            "unchecked" | "foreign" => (
                 "zig",
                 Some(page("zig", "Zig", false, "Colours and folding.")),
             ),

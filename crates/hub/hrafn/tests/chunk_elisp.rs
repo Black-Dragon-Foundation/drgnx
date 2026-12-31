@@ -6,7 +6,7 @@
 //! test-pattern: pure (D).
 
 use hrafn::Lang;
-use hrafn::chunk::{BUDGET, Chunk, ParserSet, Symbol, chunk_file, hub_grammars};
+use hrafn::chunk::{BUDGET, Chunk, Kinds, ParserSet, Symbol, chunk_file};
 use std::path::PathBuf;
 
 fn fixture(b: &saman::Blocking, name: &str) -> (String, PathBuf) {
@@ -51,11 +51,8 @@ fn named<'a>(syms: &'a [Symbol], name: &str) -> &'a Symbol {
 /// the registry's list and the set holds it, with its queries compiled against the grammar.
 #[test]
 fn the_elisp_pack_is_one_the_hub_parses_with() {
-    assert!(
-        hub_grammars().contains(&("elisp", "elisp")),
-        "{:?}",
-        hub_grammars()
-    );
+    let grammars = Kinds::opened().hub_grammars();
+    assert!(grammars.contains(&("elisp", "elisp")), "{grammars:?}");
     saman::entry(|b| {
         let set = crate::set(b);
         let pack = set

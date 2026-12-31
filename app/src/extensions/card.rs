@@ -56,6 +56,8 @@ pub(crate) struct Version {
 pub struct PageOf {
     pub(crate) card: Option<Card>,
     pub(crate) versions: Vec<Version>,
+    /// The reason that the hub gives on the page: a query that does not compile.
+    pub(crate) reason: String,
 }
 
 fn text(of: &Value, key: &str) -> String {
@@ -122,6 +124,9 @@ pub(super) fn page(of: &Value) -> PageOf {
                 kept: flag(v, "kept"),
             })
             .collect(),
+        reason: of
+            .get("row")
+            .map_or_else(String::new, |row| text(row, "reason")),
     }
 }
 

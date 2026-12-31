@@ -42,6 +42,8 @@ pub trait Host: hattr::host::Base + 'static {
     fn memory(&self) -> Boxed<'_, Memory>;
     /// The folder that the server ID of ROOT may write, made when it is not there.
     fn server_dir<'a>(&'a self, root: &'a Path, id: &'a str) -> Boxed<'a, villa::Result<PathBuf>>;
+    /// The snapshot of the languages that the hub's parser set has now: the servers that they name.
+    fn languages(&self) -> Arc<skald::builtin::Languages>;
     /// The user's home folder: what a pack's `read` starts at.
     fn home(&self) -> Option<PathBuf>;
     /// The texts that lie over the disk of ROOT, for the person of connection CONN: the overlay, and for a question

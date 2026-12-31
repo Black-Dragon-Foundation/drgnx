@@ -107,6 +107,9 @@ fn step_words(step: &str) -> &'static str {
     }
 }
 
+/// Why a language that is not of our list has no colours: its parser is a stranger's program.
+const NOT_RUN: &str = "Its parser is not from our list and is not run: no colours or definitions.";
+
 /// The language of the view that ROW says.
 pub(super) fn language(row: &ShelfRow) -> Language {
     let stands = match row.state {
@@ -124,6 +127,10 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "A newer one comes with the download. Yours stays.".to_owned()
     } else if row.needs_compiler {
         "Not for this computer yet.".to_owned()
+    } else if let Some(note) = &row.note {
+        note.clone()
+    } else if row.parser_missing && !row.ours {
+        NOT_RUN.to_owned()
     } else if row.parser_missing {
         "No parser yet: no colours or definitions.".to_owned()
     } else if stands == Stands::Available && !size.is_empty() {
@@ -158,7 +165,11 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .as_deref()
             .map(|s| step_words(s).to_owned())
             .unwrap_or_default(),
-        reason: row.reason.clone().unwrap_or_default(),
+        reason: match &row.reason {
+            Some(why) => why.clone(),
+            None if row.parser_missing && !row.ours => NOT_RUN.to_owned(),
+            None => String::new(),
+        },
         ..Language::default()
     }
 }
@@ -513,6 +524,7 @@ mod tests {
             size: 2_900_000,
             needs_compiler: false,
             parser_missing: false,
+            note: None,
             reason: (state == ShelfState::Failed).then(|| "no answer".to_owned()),
             address: None,
             asks_more: None,

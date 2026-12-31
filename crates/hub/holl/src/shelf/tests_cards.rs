@@ -1,7 +1,8 @@
 use super::*;
-use runstav::methods::shelf::{ShelfAdd, ShelfInspect, ShelfUpdate};
+use runstav::methods::shelf::{ShelfAdd, ShelfInspect, ShelfState, ShelfUpdate};
 use runstav::types::AbsPath;
 use skald::signature::testkey;
+use std::sync::Mutex;
 
 const COMMIT: &str = "0123456789012345678901234567890123456789";
 const FAR: &str = "https://example.org/far";
@@ -102,6 +103,189 @@ fn a_changed_language_of_the_download_says_that_a_newer_one_exists() {
     .unwrap();
 }
 
+/// `far` VERSION in COPY with the grammar `rust` at our commit, from another repository.
+fn write_parser(b: &saman::Blocking, copy: &Path, version: &str) -> String {
+    write(b, copy, "far", version, "[\"serve\"]");
+    let at = copy.join("far");
+    let commit = &skald::builtin::get("rust").unwrap().grammars[0].commit;
+    let commit = commit.as_deref().unwrap();
+    let pack = format!(
+        "schema = 1\nsummary = \"s\"\n[files]\nextensions = [\"m1\", \"farx\"]\n[[grammars]]\nname = \"rust\"\n\
+         repo = \"https://example.org/their-rust\"\ncommit = \"{commit}\"\ntree_sha256 = \"{}\"\n\
+         [hrafn]\nlang = \"far\"\nchunks = \"queries/chunks.scm\"\n",
+        "0".repeat(64)
+    );
+    eitri::fs::write(b, at.join("pack.toml"), pack).unwrap();
+    eitri::fs::create_dir_all(b, at.join("queries")).unwrap();
+    for file in ["chunks.scm", "highlights.scm"] {
+        eitri::fs::write(b, at.join("queries").join(file), "(identifier) @container").unwrap();
+    }
+    skald::job::tree_hash(b, &at).unwrap()
+}
+
+/// A stand-in for the jobs in the sandbox: a file for each unit, or the error that SAYS gives.
+fn compiles(shelf: &Shelf, says: Arc<Mutex<Option<skald::job::JobError>>>) {
+    let made: super::foreign::Compile = Arc::new(move |b, _, staging, _, units, _| {
+        if let Some(e) = saman::lock(&says).take() {
+            return Err(e);
+        }
+        eitri::fs::create_dir_all(b, staging).unwrap();
+        Ok(units
+            .iter()
+            .map(|u| {
+                let lib = staging.join(&u.name);
+                eitri::fs::write(b, &lib, b"a library").unwrap();
+                skald::job::Staged {
+                    name: u.name.clone(),
+                    commit: u.commit.clone(),
+                    tree_sha256: u.tree_sha256.clone(),
+                    lib,
+                    lib_sha256: skald::job::sha256(b"a library"),
+                    abi: 15,
+                }
+            })
+            .collect())
+    });
+    assert!(shelf.compile.set(made).is_ok());
+}
+
+/// The builds that wait, run here.
+fn build(b: &saman::Blocking, shelf: &Shelf) {
+    let pending = std::mem::take(&mut saman::lock(&shelf.held).pending);
+    for (id, op) in pending {
+        let done = shelf.build_foreign(b, &id, op);
+        shelf.foreign_done(&id, op, done);
+    }
+}
+
+fn add_far(folder: &AbsPath, hash: &str) -> ShelfAdd {
+    ShelfAdd {
+        address: FAR.to_owned(),
+        commit: COMMIT.to_owned(),
+        hash: hash.to_owned(),
+        endings: Vec::new(),
+        folder: Some(folder.clone()),
+    }
+}
+
+/// A stranger names our grammar and our commit: his library never comes where the editor opens one.
+#[test]
+fn a_foreign_parser_has_its_own_folder() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (shelf, folder, copy) = open(b, root.path());
+        let own = write(b, &copy, "own", "1", "[\"serve\"]");
+        list(b, &copy, 1, "1", &own, "");
+        let hash = write_parser(b, &copy, "1");
+        let says = Arc::default();
+        compiles(&shelf, Arc::clone(&says));
+        shelf.add(b, add_far(&folder, &hash)).unwrap();
+        build(b, &shelf);
+        let data = root.path().join("data");
+        assert!(!eitri::fs::exists(b, data.join("grammars")).unwrap());
+        assert!(
+            shelf
+                .record(b)
+                .unwrap()
+                .get("far")
+                .unwrap()
+                .parsers
+                .is_empty()
+        );
+        let at = skald::foreign::folder(&data, "far", &hash).join("rust");
+        assert!(eitri::fs::is_file(b, at.join("parser.so")));
+        assert!(eitri::fs::is_file(b, at.join("built.toml")));
+        let row = shelf
+            .shelf(b)
+            .unwrap()
+            .rows
+            .into_iter()
+            .find(|r| r.id == "far");
+        let row = row.unwrap();
+        assert_eq!(row.state, ShelfState::Installed);
+        assert!(!row.parser_missing);
+        assert_eq!(
+            row.note.as_deref(),
+            Some("Colours and definitions come from a closed process.")
+        );
+        // the search worker reads it from there, so that definitions work
+        let env = Env::new(
+            &[
+                ("DRGNX_DATA_DIR", data.to_str().unwrap()),
+                (
+                    "DRGNX_CONFIG_DIR",
+                    root.path().join("config").to_str().unwrap(),
+                ),
+            ],
+            1,
+        );
+        let fetched = crate::parse_worker::fetched(b, &env);
+        assert_eq!(fetched.len(), 1);
+        assert_eq!(fetched[0].spec.lib, at.join("parser.so"));
+        shelf.remove(b, "far").unwrap();
+        assert!(!eitri::fs::exists(b, data.join("foreign-parsers").join("far")).unwrap());
+    })
+    .unwrap();
+}
+
+/// No compiler says its words and is no error; a build that fails can be tried again; a stop leaves no half parser;
+/// and an update keeps the old parser until the new one is there.
+#[test]
+fn a_foreign_parser_that_is_not_built_says_why_and_leaves_no_half() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (shelf, folder, copy) = open(b, root.path());
+        let hash = write_parser(b, &copy, "1");
+        let says: Arc<Mutex<Option<skald::job::JobError>>> = Arc::default();
+        compiles(&shelf, Arc::clone(&says));
+        let data = root.path().join("data");
+        let built = |hash: &str| !skald::foreign::built(b, &data, "far", hash).is_empty();
+        let row = || {
+            let rows = shelf.shelf(b).unwrap().rows;
+            rows.into_iter().find(|r| r.id == "far").unwrap()
+        };
+        let compiler = skald::job::JobError::Build("rust: no C compiler in /usr/bin".into());
+        *saman::lock(&says) = Some(compiler);
+        shelf.add(b, add_far(&folder, &hash)).unwrap();
+        build(b, &shelf);
+        assert_eq!(row().state, ShelfState::Installed);
+        assert_eq!(
+            row().note.as_deref(),
+            Some("Needs a C compiler on this computer.")
+        );
+        *saman::lock(&says) = Some(skald::job::JobError::Build("rust: cc failed".into()));
+        shelf.start_foreign("far");
+        build(b, &shelf);
+        assert_eq!(row().state, ShelfState::Failed);
+        assert_eq!(row().reason.as_deref(), Some("Its parser did not compile."));
+        assert!(!built(&hash));
+        shelf.start_foreign("far");
+        shelf.stop(b).unwrap();
+        build(b, &shelf);
+        assert!(!built(&hash));
+        assert_eq!(row().state, ShelfState::Failed);
+        shelf.start_foreign("far");
+        build(b, &shelf);
+        assert!(built(&hash));
+
+        let two = write_parser(b, &copy, "2");
+        let card = shelf
+            .inspect(b, inspect(&folder, Some("far"), None))
+            .unwrap();
+        assert_eq!(card.hash, two);
+        let update = ShelfUpdate {
+            id: "far".to_owned(),
+            hash: Some(two.clone()),
+            folder: Some(folder.clone()),
+        };
+        assert!(shelf.may_update(b, &update).unwrap().is_empty());
+        assert!(built(&hash) && !built(&two));
+        build(b, &shelf);
+        assert!(built(&two));
+    })
+    .unwrap();
+}
+
 #[test]
 fn an_address_is_added_only_for_the_hash_of_its_card_and_takes_no_ending_of_ours() {
     saman::entry(|b| {
@@ -134,6 +318,60 @@ fn an_address_is_added_only_for_the_hash_of_its_card_and_takes_no_ending_of_ours
         // an address with letters that look like others, and one that is not https, are not read
         for bad in ["https://ex\u{430}mple.org/far", "file:///tmp/far"] {
             assert!(shelf.inspect(b, inspect(&folder, None, Some(bad))).is_err());
+        }
+    })
+    .unwrap();
+}
+
+struct Never;
+
+impl hrafn::chunk::worker::Launch for Never {
+    fn start(
+        &self,
+        _b: &saman::Blocking,
+        _: &hrafn::chunk::worker::WorkerSpec,
+    ) -> Result<hrafn::chunk::worker::Started, String> {
+        Err("no worker in this test".to_owned())
+    }
+}
+
+/// A language from an address is read with its name and its server, at once and after a restart; its parser is not
+/// run, and its page says so.
+#[test]
+fn a_language_of_an_address_works_without_colours_and_says_why() {
+    saman::entry(|b| {
+        let root = tempfile::tempdir().unwrap();
+        let (shelf, folder, copy) = open(b, root.path());
+        let own = write(b, &copy, "own", "1", "[\"serve\"]");
+        list(b, &copy, 1, "1", &own, "");
+        write(b, &copy, "far", "1", "[\"serve\"]");
+        let pack = copy.join("far").join("pack.toml");
+        let mut text = eitri::fs::read_to_string(b, &pack).unwrap();
+        text.push_str(&format!(
+            "[[grammars]]\nname = \"rust\"\nrepo = \"https://example.org/g\"\ncommit = \"{COMMIT}\"\n"
+        ));
+        eitri::fs::write(b, &pack, text).unwrap();
+        let card = shelf.inspect(b, inspect(&folder, None, Some(FAR))).unwrap();
+        let yes = ShelfAdd {
+            address: FAR.to_owned(),
+            commit: COMMIT.to_owned(),
+            hash: card.hash.clone(),
+            endings: Vec::new(),
+            folder: Some(folder.clone()),
+        };
+        shelf.add(b, yes).unwrap();
+        // the hub reads the set after the yes, and a hub that starts reads the same
+        let (data, config) = (root.path().join("data"), root.path().join("config"));
+        for _ in 0..2 {
+            let read = skald::builtin::read_set(b, &data, &config, None);
+            let far = read.get("far").expect("the language is there");
+            assert!(far.servers.iter().any(|s| s.id == "serve"));
+            assert!(!read.runs_here("far"));
+            let kinds = Arc::new(hrafn::chunk::Kinds::new(Arc::new(read)));
+            let grammars = skald::registry::Grammars::default();
+            let set = hrafn::chunk::ParserSet::build_of(kinds, grammars, Vec::new(), Arc::new(Never));
+            let why = set.query_fault(b, "far").expect("the page says it");
+            assert!(why.contains("not from our list"), "{why}");
         }
     })
     .unwrap();

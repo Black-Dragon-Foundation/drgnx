@@ -128,6 +128,9 @@ pub struct Init {
     /// of the pack.
     #[serde(default)]
     pub builtin: Option<String>,
+    /// The cut helpers that a built-in pack asks for, of those that are code of the worker.
+    #[serde(default)]
+    pub helpers: Vec<skald::manifest::Helper>,
 }
 
 impl Init {
@@ -153,6 +156,7 @@ impl Init {
                 .and_then(|s| s.chars().next()),
             folds_scm: None,
             builtin: None,
+            helpers: Vec::new(),
         }
     }
 }
@@ -382,10 +386,7 @@ fn serve_inner(
         },
         None => None,
     };
-    let helpers = init
-        .builtin
-        .as_deref()
-        .map_or(&[][..], |l| registry::helpers(crate::files::Lang::parse(l)));
+    let helpers = init.helpers.as_slice();
     // a fold query that does not build costs the folds only (the editor folds by indentation), never the worker
     let folds = match (&init.folds_scm, &init.tags_scm) {
         (Some(f), _) => {

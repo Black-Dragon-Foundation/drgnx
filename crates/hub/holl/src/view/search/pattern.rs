@@ -19,7 +19,7 @@ pub(super) struct Find {
 
 /// LANG, a name of Hrafn's (`rust`, `elisp`, …) as a language with a grammar; `Err` says why not.
 pub(super) fn lang_of(set: &hrafn::chunk::ParserSet, name: &str) -> Result<Lang, String> {
-    let l = Lang::parse(name);
+    let l = set.kinds().lang(name);
     if l.as_str() != name || structural::Grammar::of(set, l).is_none() {
         return Err(format!("no grammar for {name}"));
     }

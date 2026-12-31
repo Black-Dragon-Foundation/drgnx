@@ -54,12 +54,13 @@ impl Replay for ForkReplay {
                 .await?
                 .map(|i| PathBuf::from(i.root))
                 .ok_or_else(no_run)?;
+            let languages = super::wire::languages(&*front);
             let tree = super::fork_wire::trace(
                 front,
                 run,
                 stop,
                 move |t: &Path| origin::trace_env(t, &watch),
-                origin::trace_files(),
+                origin::trace_files(&languages),
                 vec![],
             )
             .await?;

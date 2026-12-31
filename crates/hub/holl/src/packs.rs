@@ -593,12 +593,22 @@ pub async fn serve(f: &Front, p: Params) -> Asked {
         }
         Params::ExtensionsInspect(p) => on_shelf(&packs, move |b, shelf| shelf.inspect(b, p)).await,
         Params::ExtensionsAdd(p) => {
+            packs.shelf.reaches(f.search.owned());
             let done = on_shelf(&packs, move |b, shelf| shelf.add(b, p)).await;
+            packs.shelf.build_pending();
             reload(&*f.search.owned()).await;
             done
         }
         Params::ExtensionsPage(ShelfId { id }) => {
-            on_shelf(&packs, move |b, shelf| shelf.page(b, &id)).await
+            let parsers = f.search.parsers().current();
+            on_shelf(&packs, move |b, shelf| {
+                let mut page = shelf.page(b, &id)?;
+                if page.row.reason.is_none() {
+                    page.row.reason = parsers.query_fault(b, &id);
+                }
+                Ok(page)
+            })
+            .await
         }
         Params::ExtensionsBack(ShelfId { id }) => {
             let done = on_shelf(&packs, move |b, shelf| shelf.back(b, &id)).await;

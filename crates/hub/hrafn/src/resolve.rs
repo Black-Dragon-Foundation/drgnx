@@ -458,7 +458,7 @@ fn rust(
     path: &str,
     text: &str,
 ) -> villa::Result<Result<Parsed, &'static str>> {
-    if crate::files::classify(path, text.as_bytes()).0 != Lang::RUST {
+    if set.kinds().classify(path, text.as_bytes()).0 != Lang::RUST {
         return Ok(Err("only a Rust definition can be resolved"));
     }
     Ok(Parsed::of(b, set, path, text)?.ok_or("no Rust grammar is installed"))
@@ -529,7 +529,7 @@ pub fn defs_in(
     start: u32,
     end: u32,
 ) -> villa::Result<Vec<Defined>> {
-    let lang = crate::files::classify(path, text.as_bytes()).0;
+    let lang = set.kinds().classify(path, text.as_bytes()).0;
     if lang != Lang::RUST {
         return listed_defs(b, set, (path, lang), text, (start, end));
     }
@@ -779,7 +779,7 @@ pub fn uses_of(
         if !contains_word(&text, &def.name) {
             continue;
         }
-        let (lang, _) = crate::files::classify(path, text.as_bytes());
+        let (lang, _) = set.kinds().classify(path, text.as_bytes());
         if lang == Lang::RUST {
             if let Some(p) = Parsed::of(b, set, path, &text)? {
                 parsed.push((path.clone(), p));
@@ -1194,7 +1194,7 @@ pub fn unresolved(
     path: &str,
     text: &str,
 ) -> villa::Result<Vec<(u32, String)>> {
-    let (lang, _) = crate::files::classify(path, text.as_bytes());
+    let (lang, _) = set.kinds().classify(path, text.as_bytes());
     if lang != Lang::RUST {
         return Ok(Vec::new());
     }

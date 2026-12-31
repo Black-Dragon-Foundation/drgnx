@@ -1381,7 +1381,8 @@ impl Hub {
         let eq = overlay::exact_query(q, mode, cut);
         let pattern = if mode == w::QueryMode::Pattern {
             let name = q.lang.as_deref().unwrap_or("");
-            let lang = hrafn::Lang::parse(name);
+            let set = self.parsers().current();
+            let lang = set.kinds().lang(name);
             if lang == hrafn::Lang::TEXT {
                 return Err(error(
                     ErrorCode::InvalidParams,
@@ -1389,7 +1390,6 @@ impl Hub {
                     Some("lang"),
                 ));
             }
-            let set = self.parsers().current();
             Some(
                 crate::clock::blocking(move |b| {
                     hrafn::structural::Pattern::new_isolated(b, &set, lang, &text, None)
@@ -2169,9 +2169,12 @@ impl Hub {
                     .collect(),
             });
         }
-        let mut all: Vec<&mut w::Usage> = groups
+        let mut all: Vec<(&str, &mut w::Usage)> = groups
             .iter_mut()
-            .flat_map(|g| g.usages.iter_mut())
+            .flat_map(|g| {
+                let w::UsagesOfName { name, usages, .. } = g;
+                usages.iter_mut().map(|u| (name.as_str(), u))
+            })
             .collect();
         overlay::line_texts(&p, &of, asides, &mut all).await?;
         let fresh = self.fresh(&p, &of, &live, None).await?;

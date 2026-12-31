@@ -684,8 +684,10 @@ fn libraries(
 /// The folder of `<data>/extensions` with the newest signed list that was taken: the hub writes it.
 pub const TAKEN: &str = ".list";
 
-/// Removes each folder of `<data>/extensions` that STORE does not name. An open library stays in memory.
+/// Removes each folder of `<data>/extensions` and of `<data>/foreign-parsers` that STORE does not name. An open
+/// library stays in memory.
 pub fn clear(b: &saman::Blocking, data: &Path, store: &Store) {
+    crate::foreign::clear(b, data, store);
     let under = |dir: &Path| {
         eitri::fs::read_dir(b, dir)
             .into_iter()

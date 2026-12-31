@@ -46,6 +46,7 @@ fn found(b: &saman::Blocking, r: &Repo) -> Found {
         &GitCli,
         &Config::default(),
         &|_: &saman::Blocking, _: &str| true,
+        hrafn::chunk::Kinds::opened(),
         &mut Default::default(),
     )
     .unwrap()

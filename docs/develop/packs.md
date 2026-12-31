@@ -436,6 +436,19 @@ signed list beside its library (`skald::registry::keep_list`), and it also loads
 and names the bytes for this computer, so a later list can bring a new pin. A test build (feature `test-grammars`) has `packs/` compiled in
 and reads no folder.
 
+In the hub, the parser set holds one snapshot of the languages: their texts, names, queries, servers and debuggers from
+one read, with the parsers that load then (`hrafn::chunk::Kinds`, `ParserSet::build_of`). A change makes a new set
+(`search/packs-reload`), and each reader takes the set that it parses with, so no reader sees a part of the old and a
+part of the new. So a language that a later list brings, or that the user adds, is there with no restart: the index,
+search, the outline, the language servers and the debug adapters read it from the set. A test build keeps its compiled
+set.
+
+The parser of an extension that is not on the signed list is not built and never runs: the language has its name, its
+servers and its debuggers, and its row says why it has no colours and no definitions. The page of a language says so
+when one of its queries does not compile against its parser (`ParserSet::query_fault`); the other languages work. A
+language name (`[hrafn] lang`) has at most 31 bytes (`MAX_LANG_NAME`); a longer one is refused where the manifest is
+read.
+
 ### The move of an existing install
 
 At each start the hub compares the texts of the download and the lock of an older release with the record

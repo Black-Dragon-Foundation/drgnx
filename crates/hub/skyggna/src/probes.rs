@@ -8,11 +8,10 @@
 //! - [`Rate`]: the per-adapter rate cap and its thinning (none in forks). delve and lldb-dap stop, evaluate and resume
 //!   at every hit, so their cap is lower and the lane says so ([`stops_to_probe`]).
 
-use crate::adapters::{Adapter, Table};
+use crate::adapters::Table;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::path::PathBuf;
-use std::sync::LazyLock;
 use std::time::Duration;
 
 /// What starts a probe's output.
@@ -39,18 +38,31 @@ pub fn lang(adapter_id: &str) -> Lang {
     }
 }
 
-/// The adapter that the folders name for the launch type TY.
-fn named(ty: &str) -> Option<&'static Adapter> {
-    static TABLE: LazyLock<Table> = LazyLock::new(Table::builtin);
-    TABLE.for_type(ty).ok()
+/// What a probe of one launch type asks its adapter, from one snapshot of the languages: a session keeps what it
+/// started with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Texts {
+    /// The expression for the current thread, or "" where there is none (the hit's thread is then unknown).
+    pub thread: String,
+    /// The text of a value with `{expr}` for the expression; none: the adapter's own text of the value.
+    pub value: Option<String>,
 }
 
-/// The expression for the current thread in ADAPTER_ID's language, or "" where there is none (the hit's thread is
-/// then unknown).
-pub fn thread_expr(adapter_id: &str) -> &'static str {
-    named(adapter_id)
-        .and_then(|a| a.thread.as_deref())
-        .unwrap_or_default()
+/// The texts that TABLE's adapter for the launch type ADAPTER_ID names.
+pub fn texts(table: &Table, adapter_id: &str) -> Texts {
+    let Ok(a) = table.for_type(adapter_id) else {
+        return Texts::default();
+    };
+    Texts {
+        thread: a.thread.clone().unwrap_or_default(),
+        value: a.value.clone(),
+    }
+}
+
+/// [`texts`] of the adapters of the set that this program opened, for the tests.
+#[cfg(test)]
+pub(crate) fn texts_opened(adapter_id: &str) -> Texts {
+    texts(&Table::builtin(), adapter_id)
 }
 
 /// PROBE's marker message with THREAD_EXPR (may be empty) and EXPR, each interpolated by the adapter (`{…}`).
@@ -63,14 +75,14 @@ pub fn marker(probe: &str, thread_expr: &str, expr: &str) -> String {
     format!("{MARK}{probe}:{thread}:{{{expr}}}")
 }
 
-/// The `logMessage` of PROBE recording EXPR for ADAPTER_ID: the value text of its folder (Python's `repr`), else
-/// the adapter's own text of the value (js-debug's preview, delve's and lldb's summaries).
-pub fn log_message(adapter_id: &str, probe: &str, expr: &str) -> String {
-    let value = match named(adapter_id).and_then(|a| a.value.as_deref()) {
+/// The `logMessage` of PROBE recording EXPR with TEXTS: the value text of the language's folder (Python's `repr`),
+/// else the adapter's own text of the value (js-debug's preview, delve's and lldb's summaries).
+pub fn log_message(texts: &Texts, probe: &str, expr: &str) -> String {
+    let value = match &texts.value {
         Some(text) => text.replace("{expr}", expr),
         None => expr.to_owned(),
     };
-    marker(probe, thread_expr(adapter_id), &value)
+    marker(probe, &texts.thread, &value)
 }
 
 /// A probe's hit out of one line of output: (probe, thread, value); the thread is "" when the language has none.
@@ -437,15 +449,9 @@ impl Probes {
         v
     }
 
-    /// PATH's enabled probes as `SourceBreakpoint`s for ADAPTER_ID, leaving out a line in TAKEN (a breakpoint of the
-    /// user's is there: it wins). None when the adapter has no logpoints (CAPS).
-    pub fn source_bps(
-        &self,
-        path: &str,
-        adapter_id: &str,
-        caps: &Value,
-        taken: &[u32],
-    ) -> Vec<Value> {
+    /// PATH's enabled probes as `SourceBreakpoint`s of an adapter with TEXTS, leaving out a line in TAKEN (a breakpoint
+    /// of the user's is there: it wins). None when the adapter has no logpoints (CAPS).
+    pub fn source_bps(&self, path: &str, texts: &Texts, caps: &Value, taken: &[u32]) -> Vec<Value> {
         if caps.get("supportsLogPoints").and_then(Value::as_bool) != Some(true) {
             return vec![];
         }
@@ -457,7 +463,7 @@ impl Probes {
             .map(|p| {
                 (
                     p.line,
-                    json!({"line": p.line, "logMessage": log_message(adapter_id, &p.id, &p.expr)}),
+                    json!({"line": p.line, "logMessage": log_message(texts, &p.id, &p.expr)}),
                 )
             })
             .collect();

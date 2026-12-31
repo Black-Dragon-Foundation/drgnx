@@ -145,9 +145,14 @@ impl Launcher for OneMock {
 }
 
 impl Sealer for MockSealer {
+    fn languages(&self) -> Arc<skald::builtin::Languages> {
+        skald::builtin::opened()
+    }
+
     fn launcher(
         &self,
         _b: &saman::Blocking,
+        _: &skald::builtin::Languages,
         adapter: &str,
         _: &RunInfo,
         tree: &Path,

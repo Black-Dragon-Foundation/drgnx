@@ -371,7 +371,6 @@ pub fn scan_pattern_texts(
     q: &ExactQuery,
     asides: &Asides,
 ) -> Vec<ExactHit> {
-    let lang = pattern.lang();
     let mut out: Vec<ExactHit> = Vec::new();
     for aside in asides.iter() {
         let Body::Text(bytes) = &aside.body else {
@@ -383,7 +382,7 @@ pub fn scan_pattern_texts(
         }
         if !visible_name(path, q.include_ignored, q.caller)
             || q.paths.as_ref().is_some_and(|g| !g.allows(path))
-            || crate::files::classify(path, b"").0 != lang
+            || !pattern.takes(path)
         {
             continue;
         }
@@ -447,7 +446,7 @@ pub fn scan_pattern(
     let lang = pattern.lang();
     let of_lang = |path: &str, e: Option<&crate::snapshot::Entry>| match e {
         Some(e) => e.lang == lang.as_str(),
-        None => crate::files::classify(path, b"").0 == lang,
+        None => pattern.takes(path),
     };
     let answer = over(b, reads, q, &of_lang, &|b, path, blob, bytes, room| {
         let found = match pattern.find_isolated(b, bytes) {
@@ -485,7 +484,7 @@ fn line_of<'a>(last: &mut Option<(usize, usize)>, bytes: &'a [u8], at: usize) ->
 
 /// The text of LINE (lossy where it is not UTF-8) around its byte AT, the byte of that text where AT stands, and whether
 /// the text is not the whole line: at most [`LINE_WINDOW`] bytes, cut between characters, a quarter of them before AT.
-fn window(line: &[u8], at: usize) -> (String, u32, bool) {
+pub fn window(line: &[u8], at: usize) -> (String, u32, bool) {
     if line.len() <= LINE_WINDOW {
         return (String::from_utf8_lossy(line).into_owned(), at as u32, false);
     }

@@ -807,7 +807,69 @@ pub fn fetched(
             extensions: m.files.extensions.clone(),
         });
     }
+    foreign(b2, env, &mut out);
     out
+}
+
+/// The extensions that are not of our list and have a parser in their own folder, into OUT. While a newer version is
+/// being built, the parser of the version before and its queries serve.
+fn foreign(
+    b2: &saman::Blocking,
+    env: &runstav::paths::Env,
+    out: &mut Vec<hrafn::chunk::worker::Fetched>,
+) {
+    use hrafn::chunk::worker::{Fetched, Init};
+    let data = runstav::paths::data_dir(env);
+    let record = match skald::store::read(b2, &runstav::paths::config_dir(env)) {
+        Ok(record) => record,
+        Err(e) => {
+            tracing::warn!("the parsers of the extensions: {e}");
+            return;
+        }
+    };
+    for entry in &record.extensions {
+        let versions = [Some(entry), entry.previous.as_deref()];
+        let Some((hash, built)) = versions.into_iter().flatten().find_map(|e| {
+            let built = skald::foreign::built(b2, &data, &entry.id, &e.hash);
+            (!built.is_empty()).then_some((&e.hash, built))
+        }) else {
+            continue;
+        };
+        let dir = skald::store::folder(&data, &entry.id, hash);
+        let Ok(m) = skald::dir::manifest_of(b2, &dir) else {
+            continue;
+        };
+        let (Some(h), Some(g)) = (&m.hrafn, m.grammars.first()) else {
+            continue;
+        };
+        let Some(chunks) = h.chunks.as_deref() else {
+            continue;
+        };
+        let Some((parser, lib)) = built.iter().find(|(p, _)| p.grammar == g.name) else {
+            continue;
+        };
+        let Ok(chunks_scm) = eitri::fs::read_to_string(b2, dir.join(chunks)) else {
+            continue;
+        };
+        let tags = h.tags.as_deref().unwrap_or("queries/tags.scm");
+        out.push(Fetched {
+            spec: hrafn::chunk::worker::WorkerSpec {
+                pack: entry.id.clone(),
+                lib: lib.clone(),
+                grammar: g.name.clone(),
+                sha256: parser.lib_sha256.clone(),
+            },
+            init: Init {
+                folds_scm: eitri::fs::read_to_string(b2, dir.join("queries/folds.scm")).ok(),
+                ..Init::from_manifest(
+                    &m,
+                    chunks_scm,
+                    eitri::fs::read_to_string(b2, dir.join(tags)).ok(),
+                )
+            },
+            extensions: m.files.extensions.clone(),
+        });
+    }
 }
 
 /// A launcher that never starts one, saying why: the hub has no usable sandbox.
@@ -926,12 +988,34 @@ pub fn load_with(
     env: &runstav::paths::Env,
     launch: Arc<dyn Launch>,
 ) -> villa::Result<hrafn::chunk::ParserSet> {
+    load_of(b, env, kinds_now(b, env), launch)
+}
+
+/// The languages as the record and the folders of ENV have them now.
+fn kinds_now(b: &saman::Blocking, env: &runstav::paths::Env) -> Arc<hrafn::chunk::Kinds> {
+    let release = skald::builtin::release_folder();
+    Arc::new(hrafn::chunk::Kinds::new(skald::builtin::read_now(
+        b,
+        &runstav::paths::data_dir(env),
+        &runstav::paths::config_dir(env),
+        release.as_deref(),
+    )))
+}
+
+/// [`load_with`] with the languages KINDS.
+pub fn load_of(
+    b: &saman::Blocking,
+    env: &runstav::paths::Env,
+    kinds: Arc<hrafn::chunk::Kinds>,
+    launch: Arc<dyn Launch>,
+) -> villa::Result<hrafn::chunk::ParserSet> {
     let (lock, grammars) = skald::registry::grammar_paths(
         &runstav::paths::config_dir(env),
         &runstav::paths::data_dir(env),
     );
     let loaded = skald::registry::Grammars::load_lock(b, &lock, &grammars)?;
-    Ok(hrafn::chunk::ParserSet::build(
+    Ok(hrafn::chunk::ParserSet::build_of(
+        kinds,
         loaded,
         fetched(b, env),
         launch,
@@ -1027,7 +1111,8 @@ pub fn load(
     } else {
         launcher(b, env)
     };
-    match load_with(b, env, launch) {
+    let kinds = kinds_now(b, env);
+    match load_of(b, env, kinds.clone(), launch) {
         Ok(set) => match std::env::current_exe() {
             Ok(exe) => set.isolate(Arc::new(BuiltIn {
                 sandbox: sandboxed(b, env).ok(),
@@ -1041,7 +1126,12 @@ pub fn load(
         },
         Err(e) => {
             tracing::warn!("no grammars ({e}): every file reads as text");
-            hrafn::chunk::ParserSet::text_only()
+            hrafn::chunk::ParserSet::build_of(
+                kinds,
+                Default::default(),
+                Vec::new(),
+                Arc::new(Unavailable("no grammars".into())),
+            )
         }
     }
 }

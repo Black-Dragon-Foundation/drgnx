@@ -5,7 +5,7 @@
 //!
 //! test-pattern: pure (D).
 
-use hrafn::chunk::hub_grammars;
+use hrafn::chunk::Kinds;
 use hrafn::{Class, Lang, classify};
 
 #[test]
@@ -33,7 +33,7 @@ fn the_stored_names_do_not_change() {
     assert_eq!(Lang::parse("bash"), Lang::TEXT);
     assert_eq!(Lang::parse("toml"), Lang::TEXT);
 
-    let mut grammars = hub_grammars();
+    let mut grammars = Kinds::opened().hub_grammars();
     grammars.sort_unstable();
     assert_eq!(
         grammars,
@@ -59,7 +59,7 @@ fn the_stored_names_do_not_change() {
 /// Each file goes to the language it went to before the packs gave the endings.
 #[test]
 fn a_files_language_does_not_change() {
-    let of = |path: &str, head: &str| classify(path, head.as_bytes()).0.as_str();
+    let of = |path: &str, head: &str| classify(path, head.as_bytes()).0.as_str().to_owned();
     for (path, lang) in [
         ("a.el", "elisp"),
         ("a.rs", "rust"),

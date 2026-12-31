@@ -9,6 +9,9 @@ pub const SCHEMA: i64 = 1;
 /// The most a manifest may hold, in bytes.
 const MAX_BYTES: usize = 256 * 1024;
 
+/// The longest `[hrafn] lang`, in bytes: the index keeps the name of a language in this room.
+pub const MAX_LANG_NAME: usize = 31;
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -407,7 +410,7 @@ pub enum DocMember {
 }
 
 /// The closed set of named Rust helpers (design §4.2); a new one is a Rust change with a review.
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Helper {
     JsCallbackBody,
@@ -695,6 +698,16 @@ fn checked(m: Manifest) -> Result<Manifest, PackError> {
         return Err(PackError {
             path: Some("schema".into()),
             message: format!("format {} is not one this drgnx reads ({SCHEMA})", m.schema),
+        });
+    }
+    // a name has a fixed room where Hrafn holds it, and it is never cut
+    if m.hrafn
+        .as_ref()
+        .is_some_and(|h| h.lang.len() > MAX_LANG_NAME)
+    {
+        return Err(PackError {
+            path: Some("hrafn.lang".into()),
+            message: format!("the language name is longer than {MAX_LANG_NAME} bytes"),
         });
     }
     // files of the pack's own folder: every reader (Hrafn's loader, the worker's launcher) reads them under it

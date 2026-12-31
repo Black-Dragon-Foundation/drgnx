@@ -15,6 +15,7 @@ use crate::turn::{Caller, Turn, Turns};
 use crate::view::{self, Doc, Kind};
 use hattr::servers::Servers;
 use serde_json::{Map, Value, json};
+use skald::builtin::Languages;
 use skald::manifest::{Ready, Server};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -108,13 +109,13 @@ pub fn entry_of(key: &ServerAt) -> String {
 }
 
 /// The language of PATH: the name of the pack whose files it is.
-pub fn language_of(path: &Path) -> Option<&'static str> {
+pub fn language_of<'a>(languages: &'a Languages, path: &Path) -> Option<&'a str> {
     let name = path.file_name()?.to_str()?;
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_default();
-    skald::builtin::manifests().iter().find_map(|m| {
+    languages.manifests().iter().find_map(|m| {
         let is =
             m.files.extensions.iter().any(|e| e == ext) || m.files.names.iter().any(|f| f == name);
         is.then_some(m.pack.as_str())
@@ -122,16 +123,18 @@ pub fn language_of(path: &Path) -> Option<&'static str> {
 }
 
 /// The server that answers for LANGUAGE, from the first pack that names one.
-pub fn server_for(language: &str) -> Option<&'static Server> {
-    skald::builtin::manifests()
+pub fn server_for<'a>(languages: &'a Languages, language: &str) -> Option<&'a Server> {
+    languages
+        .manifests()
         .iter()
         .flat_map(|m| &m.servers)
         .find(|s| s.languages.iter().any(|l| l == language))
 }
 
 /// The server ID, and the pack that names it.
-pub fn server(id: &str) -> Option<(&'static str, &'static Server)> {
-    skald::builtin::manifests()
+pub fn server<'a>(languages: &'a Languages, id: &str) -> Option<(&'a str, &'a Server)> {
+    languages
+        .manifests()
         .iter()
         .flat_map(|m| m.servers.iter().map(|s| (m.pack.as_str(), s)))
         .find(|(_, s)| s.id == id)
@@ -477,6 +480,10 @@ struct Held {
     documents: (usize, BTreeMap<PathBuf, Doc>),
     /// What the files that make the server read the project again said when the server last heard of them.
     reload: Option<u64>,
+    /// The documents whose text of now the server reported on by itself, and whether the report can be of no other
+    /// text: it named the version, or the text never changed. A report with no version can be one that was on its way
+    /// when the text changed.
+    reported: BTreeMap<PathBuf, bool>,
     turns: Turns,
 }
 
@@ -502,8 +509,10 @@ struct Live<H: Host> {
 }
 
 impl<H: Host> Live<H> {
-    fn entry_for(&self, key: &ServerAt) -> Option<(&'static str, &'static Server)> {
-        server(&key.server)
+    /// The server of KEY and the pack that names it, as the languages have them now.
+    fn entry_for(&self, key: &ServerAt) -> Option<(String, Server)> {
+        server(&self.host.languages(), &key.server)
+            .map(|(pack, server)| (pack.to_owned(), server.clone()))
     }
 
     /// What the server needs now, in MiB.
@@ -595,7 +604,7 @@ impl<H: Host> Live<H> {
             command,
             root: key.root.clone(),
             own: own.clone(),
-            caches: caches(entry, self.host.home().as_deref()),
+            caches: caches(&entry, self.host.home().as_deref()),
             hidden,
         };
         let (spec, status, runner) = crate::clock::blocking(move |b| {
@@ -626,8 +635,8 @@ impl<H: Host> Live<H> {
             .await
             .map_err(|e| failed(e.to_string()))?;
         let project_code = Self::project_code(&servers, &key.root);
-        let settings = configuration(entry, project_code, &own.display().to_string());
-        let initialize = initialize(entry, &key.root, &settings);
+        let settings = configuration(&entry, project_code, &own.display().to_string());
+        let initialize = initialize(&entry, &key.root, &settings);
         Ok(Running {
             reader: process.reader,
             writer: process.writer,
@@ -784,15 +793,28 @@ impl<H: Host> World for Live<H> {
         };
         let problems = answers::problems(&notice.params["diagnostics"], &path, &over);
         let entry = diagnostic_entry(key, &path);
-        if problems.is_empty() {
-            self.forget(&entry);
-            return;
-        }
-        let said =
-            json!({"root": key.root, "server": key.server, "path": path, "problems": problems});
-        let before = saman::lock(&self.problems).insert(entry.clone(), said.clone());
-        // the same report again says nothing: the windows ask, and some servers then send it once more
-        if before != Some(said) {
+        let changed = {
+            // held until the report is kept: a new text takes it away only after it is here
+            let mut held = saman::lock(&self.held);
+            let Some(held) = held.get_mut(key) else {
+                return;
+            };
+            if held.documents.1.get(&path).map(|d| d.version) != Some(document.version) {
+                return;
+            }
+            let sure = !version.is_null() || document.version == 1;
+            // the windows that wait for this text hear of its first report, also of one with nothing in it
+            let first = held.reported.insert(path.clone(), sure).is_none();
+            let mut kept = saman::lock(&self.problems);
+            if problems.is_empty() {
+                kept.remove(&entry).is_some() || first
+            } else {
+                let said = json!({"root": key.root, "server": key.server, "path": path, "problems": problems});
+                // the same report again says nothing: the windows ask, and some servers then send it once more
+                kept.insert(entry.clone(), said.clone()) != Some(said) || first
+            }
+        };
+        if changed {
             self.changed(DIAGNOSTICS, entry);
         }
     }
@@ -918,8 +940,9 @@ impl<H: Host> Service<H> {
     }
 
     fn key_of(&self, root: &Path, path: &Path) -> villa::Result<ServerAt> {
-        let server = language_of(path)
-            .and_then(server_for)
+        let languages = self.live.host.languages();
+        let server = language_of(&languages, path)
+            .and_then(|language| server_for(&languages, language))
             .ok_or_else(|| villa::Error::unavailable(Refusal::NoServer.words()))?;
         Ok(ServerAt {
             root: root.to_path_buf(),
@@ -1029,10 +1052,7 @@ impl<H: Host> Service<H> {
             ));
         }
         let number = view::hash(ask.kind, &want);
-        let reload = self
-            .live
-            .entry_for(key)
-            .and_then(|(_, entry)| entry.reload.clone());
+        let reload = self.live.entry_for(key).and_then(|(_, entry)| entry.reload);
         let (mut open, columns, pulls, heard) = {
             let mut held = saman::lock(&self.live.held);
             let held = held.entry(key.clone()).or_default();
@@ -1040,6 +1060,7 @@ impl<H: Host> Service<H> {
             // a server that started again has no document
             if held.documents.0 != connection {
                 held.documents = (connection, BTreeMap::new());
+                held.reported.clear();
                 held.reload = None;
                 self.live.forget_server(key);
             }
@@ -1106,15 +1127,15 @@ impl<H: Host> Service<H> {
                 let mut held = saman::lock(&self.live.held);
                 let held = held.entry(key.clone()).or_default();
                 view::note(&mut held.documents.1, &open, step.path());
+                held.reported.remove(step.path());
             }
+            // what the server said of the text before is of another text
+            self.live.forget(&diagnostic_entry(key, step.path()));
             let (method, params) = match step {
-                view::Send::Close { path } => {
-                    self.live.forget(&diagnostic_entry(key, &path));
-                    (
-                        "textDocument/didClose",
-                        json!({"textDocument": {"uri": answers::uri_of(&path)}}),
-                    )
-                }
+                view::Send::Close { path } => (
+                    "textDocument/didClose",
+                    json!({"textDocument": {"uri": answers::uri_of(&path)}}),
+                ),
                 view::Send::Open {
                     path,
                     version,
@@ -1123,7 +1144,7 @@ impl<H: Host> Service<H> {
                     "textDocument/didOpen",
                     json!({"textDocument": {
                         "uri": answers::uri_of(&path),
-                        "languageId": language_of(&path).unwrap_or_default(),
+                        "languageId": language_of(&self.live.host.languages(), &path).unwrap_or_default(),
                         "version": version,
                         "text": text,
                     }}),
@@ -1214,7 +1235,7 @@ impl<H: Host> Service<H> {
         let mut readable = self
             .live
             .entry_for(key)
-            .map(|(_, entry)| caches(entry, self.live.host.home().as_deref()))
+            .map(|(_, entry)| caches(&entry, self.live.host.home().as_deref()))
             .unwrap_or_default();
         readable.extend([root, PathBuf::from("/usr")]);
         let mut answer = crate::clock::blocking(move |b| {
@@ -1244,10 +1265,24 @@ impl<H: Host> Service<H> {
         }
         if matches!(ask.what, What::Diagnostics) {
             let entry = diagnostic_entry(key, &ask.path);
-            let pushed = saman::lock(&self.live.problems)
-                .get(&entry)
+            let sure = saman::lock(&self.live.held)
+                .get(key)
+                .and_then(|h| h.reported.get(&ask.path).copied());
+            // a person is shown a report that can be of the text before; an agent never is
+            let pushed = match sure {
+                Some(true) => true,
+                Some(false) => ask.caller == Caller::Person,
+                None => false,
+            };
+            let pushed = pushed
+                .then(|| saman::lock(&self.live.problems).get(&entry).cloned())
+                .flatten()
                 .and_then(|said| said["problems"].as_array().cloned())
                 .unwrap_or_default();
+            // nothing is known yet of this text: the window keeps the marks that it has
+            if silent && sure.is_none() {
+                answer["pending"] = json!(true);
+            }
             // for an agent, silence is no pass
             if join_pushed(&mut answer, &pushed) == 0 && silent && ask.caller == Caller::Agent {
                 return Err(villa::Error::unavailable(
@@ -1356,7 +1391,7 @@ impl<H: Host> Service<H> {
     }
 
     fn key(&self, root: &Path, id: &str) -> villa::Result<ServerAt> {
-        server(id)
+        server(&self.live.host.languages(), id)
             .ok_or_else(|| villa::Error::invalid(format!("no pack names a server {id:?}")))?;
         Ok(ServerAt {
             root: root.to_path_buf(),
@@ -1393,7 +1428,9 @@ impl<H: Host> Service<H> {
                 json!({"root": key.root, "server": key.server, "state": phase.name(), "why": why})
             })
             .collect();
-        let known: Vec<Value> = skald::builtin::manifests()
+        let languages = self.live.host.languages();
+        let known: Vec<Value> = languages
+            .manifests()
             .iter()
             .flat_map(|m| m.servers.iter().map(move |s| (&m.pack, s)))
             .map(|(pack, s)| {
@@ -1488,14 +1525,16 @@ mod tests {
 
     #[test]
     fn a_file_has_the_server_of_its_language() {
-        assert_eq!(language_of(Path::new("/w/a.rs")), Some("rust"));
-        assert!(server_for("rust").is_some());
-        assert_eq!(language_of(Path::new("/w/a.unknown")), None);
+        let all = skald::builtin::opened();
+        assert_eq!(language_of(&all, Path::new("/w/a.rs")), Some("rust"));
+        assert!(server_for(&all, "rust").is_some());
+        assert_eq!(language_of(&all, Path::new("/w/a.unknown")), None);
     }
 
     #[test]
     fn the_folder_and_the_project_code_go_into_the_settings_only_as_the_user_allows() {
-        let entry = server_for("rust").expect("the pack");
+        let all = skald::builtin::opened();
+        let entry = server_for(&all, "rust").expect("the pack");
         let off = configuration(entry, false, "/own");
         let on = configuration(entry, true, "/own");
         assert_ne!(off, on);

@@ -208,7 +208,7 @@ pub(crate) fn click_tab(app: &mut App, b: &saman::Blocking, window: u64, name: &
 }
 
 /// Clicks the text WORD as window WINDOW draws it now.
-fn click_word(app: &mut App, b: &saman::Blocking, window: u64, word: &str) {
+pub(crate) fn click_word(app: &mut App, b: &saman::Blocking, window: u64, word: &str) {
     common::draw(app, b, window);
     let at = app
         .window_boxes(window)

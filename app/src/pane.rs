@@ -31,6 +31,7 @@ use std::time::Duration;
 use kvardi::Lp;
 use mynd::view::ViewModel;
 use runstav::path_text;
+use skald::builtin::Languages;
 use skald::registry::Grammars;
 use skjal::head::{git_dir, with_git};
 use skjal::{DocState, Found, OnDisk, ReadOnlyWhy, Unread, Unreadable, WhyUnread};
@@ -202,8 +203,8 @@ enum Read {
         stat: Option<(u64, u64)>,
     },
     Changed(PathBuf),
-    /// The grammars, of the read with this number.
-    Grammars(u64, Box<Grammars>),
+    /// The languages and their grammars, of the read with this number.
+    Grammars(u64, Arc<Languages>, Box<Grammars>),
     /// The read of the grammars with this number failed.
     NoGrammars(u64),
     /// A work off the UI thread ended: what the app does then ([`App::work_then`]).
@@ -227,6 +228,11 @@ pub(crate) struct Panes {
     parsers: Option<Arc<saman::Executor>>,
     /// The lock and the folder that the grammars are read from, once [`App::load_grammars`] ran.
     grammar_files: Option<(PathBuf, PathBuf)>,
+    /// The data and config folders that the languages are read from with the grammars; none in a test that names its
+    /// own grammars.
+    language_dirs: Option<(PathBuf, PathBuf)>,
+    /// The snapshot of the languages of this editor: one owner (this table), one writer (the read of the grammars).
+    languages: Arc<Languages>,
     /// The number of the last read of the grammars that was started: an older one that ends later is dropped.
     loads: u64,
     /// The last read of the grammars failed: no text is parsed.
@@ -256,6 +262,8 @@ impl Panes {
             hold: None,
             parsers: None,
             grammar_files: None,
+            language_dirs: None,
+            languages: skald::builtin::opened(),
             loads: 0,
             no_colours: false,
             highlighting: None,
@@ -311,14 +319,6 @@ fn reason(err: &villa::Error) -> String {
         }
         _ => err.message().to_owned(),
     }
-}
-
-/// DOC with the language that its file's name says: the packs' manifests answer.
-fn named(mut doc: skjal::Document) -> skjal::Document {
-    if let Some(id) = doc.binding.as_deref().and_then(skald::builtin::language_of) {
-        doc.language = skjal::LanguageId(id.to_owned());
-    }
-    doc
 }
 
 /// Whether a file whose first bytes are HEAD is text.
@@ -608,7 +608,7 @@ fn read_file(
     if want.first
         && let Ok(start) = start(from.map(|f| f.at))
     {
-        answer_head(named(start));
+        answer_head(start);
     }
     skjal::Document::view_file(b, path, &real, stop)
 }
@@ -628,7 +628,7 @@ fn look_at(
     let clean = !is_unsaved(&store.doc_state(shown.doc)?);
     if clean && let Found::Unreadable { why, .. } = &found {
         return match view {
-            Some(view) => Ok(Answer::Text(Box::new(named(view)))),
+            Some(view) => Ok(Answer::Text(Box::new(view))),
             None => Err(no_text(why)),
         };
     }
@@ -930,7 +930,50 @@ impl App {
     /// after they came.
     pub fn load_grammars(&mut self, env: &runstav::paths::Env) -> villa::Result<()> {
         let (lock, grammars) = grammar_paths(env);
+        let dirs = (
+            runstav::paths::data_dir(env),
+            runstav::paths::config_dir(env),
+        );
+        self.panes.language_dirs = Some(dirs);
         self.load_grammars_from(lock, grammars)
+    }
+
+    /// The snapshot of the languages that the editor has now.
+    pub(crate) fn languages(&self) -> &Arc<Languages> {
+        &self.panes.languages
+    }
+
+    /// DOC with the language that its file's name says.
+    fn named(&self, mut doc: skjal::Document) -> skjal::Document {
+        let language = doc
+            .binding
+            .as_deref()
+            .and_then(|p| self.panes.languages.language_of(p));
+        if let Some(id) = language {
+            doc.language = skjal::LanguageId(id.to_owned());
+        }
+        doc
+    }
+
+    /// The languages are LANGUAGES from now on: an open file whose language they name anew, or no more, changes.
+    fn take_languages(&mut self, languages: Arc<Languages>) {
+        self.panes.languages = languages;
+        let open: Vec<(DocId, String)> = self
+            .panes
+            .files
+            .iter()
+            .filter_map(|(path, f)| match f.shows {
+                Shows::Text(doc) => {
+                    let name = self.panes.languages.language_of(path);
+                    Some((doc, name.unwrap_or("text").to_owned()))
+                }
+                Shows::Nothing | Shows::Why(_) => None,
+            })
+            .collect();
+        for (doc, name) in open {
+            let docs = self.docs.documents();
+            docs.set_language(doc, skjal::LanguageId(name));
+        }
     }
 
     /// [`App::load_grammars`] from the lock LOCK and the libraries under GRAMMARS; a test names its own.
@@ -960,13 +1003,22 @@ impl App {
         self.panes.loads += 1;
         let number = self.panes.loads;
         let (tx, post) = (self.panes.tx.clone(), self.post.clone());
+        let dirs = self.panes.language_dirs.clone();
         drop(saman::spawn_thread("app:grammars", move |b| {
             let _token = token;
             if let Some(gate) = gate {
                 gate.wait();
             }
+            // one read for the texts and the parsers: they change together
+            let languages = match &dirs {
+                Some((data, config)) => {
+                    let release = skald::builtin::release_folder();
+                    skald::builtin::read_now(b, data, config, release.as_deref())
+                }
+                None => skald::builtin::opened(),
+            };
             let read = match Grammars::load_lock(b, &lock, &grammars) {
-                Ok(g) => Read::Grammars(number, Box::new(g)),
+                Ok(g) => Read::Grammars(number, languages, Box::new(g)),
                 Err(e) => {
                     tracing::warn!("the grammars were not loaded, so text has no colour: {e}");
                     Read::NoGrammars(number)
@@ -987,8 +1039,16 @@ impl App {
         wake: mynd::view::Wake,
     ) -> villa::Result<bool> {
         let (lock, grammars) = grammar_paths(env);
+        let release = skald::builtin::release_folder();
+        let languages = skald::builtin::read_now(
+            b,
+            &runstav::paths::data_dir(env),
+            &runstav::paths::config_dir(env),
+            release.as_deref(),
+        );
         match Grammars::load_lock(b, &lock, &grammars) {
             Ok(g) => {
+                self.take_languages(languages);
                 self.panes.parsers = Some(parser_pool()?);
                 self.colour_with(g, wake);
                 Ok(true)
@@ -1002,13 +1062,15 @@ impl App {
 
     /// The table holds DOC as the file PATH, with no read: a made-up state of a picture, put in before its tab opens.
     pub(crate) fn hold_made(&mut self, path: PathBuf, doc: skjal::Document) {
-        let id = self.docs.documents().open_text(named(doc));
+        let doc = self.named(doc);
+        let id = self.docs.documents().open_text(doc);
         self.hold(path, Shows::Text(id), false);
     }
 
     /// [`App::hold_made`] for a file that was deleted while its text showed: the notice says so.
     pub(crate) fn hold_made_deleted(&mut self, path: PathBuf, doc: skjal::Document) {
-        let id = self.docs.documents().open_text(named(doc));
+        let doc = self.named(doc);
+        let id = self.docs.documents().open_text(doc);
         self.say_deleted(&path);
         self.hold(path, Shows::Text(id), true);
         self.sync_chrome();
@@ -2182,7 +2244,7 @@ impl App {
                         hold.wait();
                     }
                 })
-                .map(|doc| Answer::Text(Box::new(named(doc)))),
+                .map(|doc| Answer::Text(Box::new(doc))),
             };
             let read = read.map(|mut got| {
                 if let Answer::Text(doc) = &mut got {
@@ -2523,7 +2585,7 @@ impl App {
                 again = true;
             }
             Ok(Answer::Text(doc)) => {
-                let doc = *doc;
+                let doc = self.named(*doc);
                 if let Some(file) = self.panes.files.get_mut(&path) {
                     file.tries = 0;
                 }
@@ -2706,11 +2768,15 @@ impl App {
     pub(crate) fn take_read(&mut self) {
         while let Ok(read) = self.panes.rx.try_recv() {
             match read {
-                Read::Grammars(number, g) => {
+                Read::Grammars(number, languages, g) => {
                     // only the newest read counts, and only when it changes what colours
                     if number == self.panes.loads {
                         self.panes.no_colours = false;
-                        if self.colours_change(&g) {
+                        let changed = languages != self.panes.languages;
+                        if changed {
+                            self.take_languages(languages);
+                        }
+                        if changed || self.colours_change(&g) {
                             let post = self.post.clone();
                             self.colour_with(*g, Arc::new(move || post.send(Msg::Pane)));
                         }
@@ -2777,6 +2843,7 @@ impl App {
     ) {
         let h = mynd::Highlighting {
             grammars: Arc::new(grammars),
+            languages: self.panes.languages.clone(),
             pool,
             limit,
             wake,
@@ -2846,11 +2913,11 @@ mod tests {
             app.colour_now(g, 1).expect("colours");
             let now = app.grammar_names();
             app.panes.loads = 2;
-            let old = Read::Grammars(1, Box::default());
+            let old = Read::Grammars(1, skald::builtin::opened(), Box::default());
             saman::delivered(app.panes.tx.send(old), "the old read");
             app.take_read();
             assert_eq!(app.grammar_names(), now, "an older read is dropped");
-            let new = Read::Grammars(2, Box::default());
+            let new = Read::Grammars(2, skald::builtin::opened(), Box::default());
             saman::delivered(app.panes.tx.send(new), "the new read");
             app.take_read();
             assert_eq!(app.grammar_names(), Some(Vec::new()));

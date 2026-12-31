@@ -8,14 +8,15 @@ use crate::files::Lang;
 use std::collections::BTreeMap;
 
 /// The pack language a notebook's language name means.
-fn lang_of(name: &str) -> Lang {
-    match name {
-        "python" | "python3" | "ipython" => Lang::parse("python"),
-        "c++" | "cpp" => Lang::parse("cpp"),
-        "c#" | "csharp" => Lang::parse("csharp"),
-        "bash" | "sh" | "shell" => Lang::parse("shell"),
-        other => Lang::parse(other),
-    }
+fn lang_of(set: &ParserSet, name: &str) -> Lang {
+    let name = match name {
+        "python3" | "ipython" => "python",
+        "c++" => "cpp",
+        "c#" => "csharp",
+        "bash" | "sh" => "shell",
+        other => other,
+    };
+    set.kinds().lang(name)
 }
 
 /// PATH's notebook TEXT chunked cell by cell; none when TEXT is not a notebook.
@@ -34,7 +35,10 @@ pub fn chunk(
     })
     .ok()?;
     let view = nb.view();
-    let notebook_lang = nb.language().map(|l| lang_of(&l)).unwrap_or(Lang::TEXT);
+    let notebook_lang = nb
+        .language()
+        .map(|l| lang_of(set, &l))
+        .unwrap_or(Lang::TEXT);
     let (mut chunks, mut symbols) = (Vec::<Chunk>::new(), Vec::<Symbol>::new());
     let mut refs: BTreeMap<String, (u32, Vec<u32>)> = BTreeMap::new();
     for (cell, at) in nb.cells().iter().zip(&view.cells) {

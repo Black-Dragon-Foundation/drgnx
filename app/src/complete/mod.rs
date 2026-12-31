@@ -210,7 +210,7 @@ impl App {
         let Some(path) = self.file_of_view(view) else {
             return true;
         };
-        let language = skald::builtin::language_of(&path);
+        let language = self.languages().language_of(&path);
         let prose = ["markdown", "text", "rst", "asciidoc", "org", "gitcommit"];
         language.is_none_or(|l| prose.contains(&l))
     }
