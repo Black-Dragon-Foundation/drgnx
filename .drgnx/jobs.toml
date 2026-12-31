@@ -749,7 +749,11 @@ deps = true
 features = ["sandbox", "fuse"]
 run = ["bash", "-c", '''
 rc=0
-eval "$(bash test/packs/hub-grammars.sh "$0" | grep "^export ")" || exit 1
+set -o pipefail
+vars=$(bash test/packs/hub-grammars.sh "$0" | grep "^export ") && [ -n "$vars" ] || { echo "hub-grammars.sh gave no variables" >&2; exit 1; }
+eval "$vars"
+# a test that cannot run here is a failure in this stage, not a pass
+export DRGNX_TEST_SANDBOX_LANE=1
 ns="unshare --user --map-root-user --mount"
 view="-p gleipnir --test view_mounted --run-ignored all"
 $ns cargo nextest run --locked --build-jobs "$1" $view -E "not test(speed)" || rc=1
@@ -762,7 +766,8 @@ alone="--ignored --test-threads 1"
 sandbox "$1" $hub launch_sandboxed:: -- $alone --skip a_chat_searches_the_whole_project_and_gets_no_private_text || rc=1
 sandbox "$1" $hub hrafn_parse_sandbox:: -- $alone --skip the_times_of_the_way_through_the_parse_worker || rc=1
 sandbox "$1" $hub browser_sandboxed:: -- $alone || rc=1
-sandbox "$1" $hub sandbox_inner:: -- $alone || rc=1
+# all of its tests, also those that nextest runs: there one without its Landlock version passes without a proof
+sandbox "$1" $hub sandbox_inner:: -- --include-ignored --test-threads 1 || rc=1
 sandbox "$1" -p laekr --lib undo::tree::sandboxed:: -- $alone || rc=1
 sandbox "$1" -p dromi --lib tests:: -- $alone || rc=1
 sandbox "$1" -p leidangr --lib exec::tests:: -- $alone || rc=1
