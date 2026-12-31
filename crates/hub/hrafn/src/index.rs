@@ -464,6 +464,8 @@ pub(crate) async fn pass(
 ) -> Result<(Refresh, Vec<String>), StoreError> {
     let before = store.pass_cache(TIER1_CACHE_KIB).await?;
     let set = store.parsers().current();
+    // a fetched pack's worker is stopped once at the pass's end, not after each of its files
+    let _at_work = set.at_work();
     let out = refresh_files(store, found, read, caches, pass).await;
     // the pass has ended, well or not: its parse workers end with it (the call does not wait for them)
     set.rest();

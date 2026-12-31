@@ -211,6 +211,74 @@ fn pack_with(
     (FetchedPack::new(fetched, launch), starts)
 }
 
+/// [`Stub`] with each stop and continue written down.
+struct Stopping {
+    inner: Stub,
+    stills: Arc<Mutex<Vec<bool>>>,
+}
+
+impl Launch for Stopping {
+    fn start(&self, b: &saman::Blocking, spec: &WorkerSpec) -> Result<Started, String> {
+        let mut started = self.inner.start(b, spec)?;
+        let stills = self.stills.clone();
+        started.still = Box::new(move |_, still| {
+            saman::lock(&stills).push(still);
+            Ok(())
+        });
+        Ok(started)
+    }
+}
+
+/// Catches: a fetched pack's worker that runs on between two requests, one that is stopped and continued for each file
+/// of a pass, or one that is written to while it stands still.
+#[test]
+fn a_fetched_packs_worker_stands_still_between_requests_and_one_time_for_a_pass() {
+    saman::entry(|b| {
+        let stills: Arc<Mutex<Vec<bool>>> = Arc::default();
+        let launch = Arc::new(Stopping {
+            inner: Stub {
+                script: Arc::new(|r, w| {
+                    if !ready(r, w) {
+                        return;
+                    }
+                    while let Some(id) = id_of(r) {
+                        if send(w, &empty_chunked(id)).is_err() {
+                            return;
+                        }
+                    }
+                }),
+                starts: Arc::new(AtomicUsize::new(0)),
+                kills: Arc::new(AtomicUsize::new(0)),
+            },
+            stills: stills.clone(),
+        });
+        let fetched = Fetched {
+            spec: fixture_spec(),
+            init: Init::default(),
+            extensions: vec!["x".into()],
+        };
+        let set = crate::chunk::ParserSet::build(Default::default(), vec![fetched], launch);
+        let pack = set.claims("a.x").unwrap();
+        let ask = |text: &str| {
+            pack.chunk(b, "a.x", false, text, 100).unwrap();
+        };
+        let said = || std::mem::take(&mut *saman::lock(&stills));
+        ask("a");
+        assert_eq!(said(), [true]);
+        ask("b");
+        assert_eq!(said(), [false, true]);
+        let pass = set.at_work();
+        ask("c");
+        ask("d");
+        assert_eq!(said(), [false]);
+        drop(pass);
+        skuld::wait_until("the stop at the pass's end", 10, || {
+            (*saman::lock(&stills) == [true]).then_some(())
+        });
+    })
+    .unwrap();
+}
+
 /// A built-in pack's worker: each file that ends it is lost alone and not tried again until its text changes, and
 /// however many do, the next file is chunked. Catches a count of crashes that takes the language from every file,
 /// and a file that starts a worker again at each pass.

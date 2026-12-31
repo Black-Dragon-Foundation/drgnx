@@ -7,8 +7,8 @@
 //! - **writes** nothing: no write root, no home, no session dir, no socket;
 //! - **no network**: `Net::None`, a network namespace with nothing in it and every TCP port denied;
 //! - **stdin and stdout** are the whole interface: the framed protocol of `hrafn::chunk::worker`; stderr is kept (its
-//!   tail goes into the reason of a failure), except of a worker of colours, which also stands still between two requests
-//!   (`stops_the_leaf_of`);
+//!   tail goes into the reason of a failure), except of a worker of colours;
+//! - **stands still** between two requests (`stops_the_leaf_of`): a worker of colours and a fetched pack's;
 //! - **no process**: the worker refuses a new process or program for itself before it loads the library;
 //! - time is capped by the hub (the request deadline kills the process group) and memory by an address-space limit of 1 GiB
 //!   (Linux; macOS refuses the field, so a macOS worker has the deadline alone), with 64 open files and no core dump.
@@ -743,11 +743,11 @@ impl Sandboxed {
 
 impl Launch for Sandboxed {
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
-        self.worker(b, w, false)
+        self.worker(b, w, false, true)
     }
 
     fn start_colours(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
-        self.worker(b, w, true)
+        self.worker(b, w, true, true)
     }
 }
 
@@ -759,12 +759,13 @@ const COLOURS_DATA: u64 = 512 << 20;
 
 impl Sandboxed {
     /// A parse worker for W. A worker of COLOURS has less memory, the hub keeps nothing of its stderr (it could hold
-    /// the text), and it stands still between two requests.
+    /// the text). A worker that STANDS can be stopped between two requests (a stranger's library).
     fn worker(
         &self,
         b: &saman::Blocking,
         w: &WorkerSpec,
         colours: bool,
+        stands: bool,
     ) -> Result<Started, String> {
         // one file and nothing else: the library (the worker is this binary)
         let ready = self.prepared(
@@ -794,7 +795,9 @@ impl Sandboxed {
         } = ready;
         // the worker's stdin is the protocol's request end (a sandboxed one-shot reads /dev/null)
         dspec.stdin_null = false;
-        match Self::spawned(dspec, status, colours) {
+        // only Linux runs a fetched grammar in a way that a stop reaches
+        let stands = colours || (stands && cfg!(target_os = "linux"));
+        match Self::spawned(dspec, status, colours, stands) {
             Ok(mut started) => {
                 started.kill = and_end(started.kill, copies);
                 Ok(started)
@@ -813,6 +816,7 @@ impl Sandboxed {
         dspec: draugr::Spec,
         status: Option<OwnedFd>,
         colours: bool,
+        stands: bool,
     ) -> Result<Started, String> {
         runtime().drive(async move {
             let mut child = draugr::spawn_pinned(dspec)
@@ -862,11 +866,13 @@ impl Sandboxed {
                 kill: Box::new(move || {
                     // the group: the worker and anything it started; then reap it
 
-                    runtime().drive(draugr::kill_group(
-                        pid,
-                        draugr::reap::GRACE,
-                        &draugr::RealSignaller,
-                    ));
+                    // a stopped process does not take SIGTERM: SIGKILL at once ends it
+                    let grace = if stands {
+                        Duration::ZERO
+                    } else {
+                        draugr::reap::GRACE
+                    };
+                    runtime().drive(draugr::kill_group(pid, grace, &draugr::RealSignaller));
                     let mut c = saman::lock(&ender);
                     let ended = runtime().drive(async {
                         crate::clock::timeout(Duration::from_secs(5), c.wait()).await
@@ -887,7 +893,7 @@ impl Sandboxed {
                 } else {
                     Box::new(move || saman::lock(&tail).stderr_tail())
                 },
-                still: if colours {
+                still: if stands {
                     stops_the_leaf_of(pid)
                 } else {
                     Box::new(|_, _| Ok(()))
@@ -1284,7 +1290,8 @@ impl Launch for BuiltIn {
 
     fn start(&self, b: &saman::Blocking, w: &WorkerSpec) -> Result<Started, String> {
         if let Some(s) = &self.sandbox {
-            match s.start(b, w) {
+            // a built-in grammar is shipped code: its worker ends with its pass and is not stopped
+            match s.worker(b, w, false, false) {
                 Ok(started) => return Ok(started),
                 Err(e) => tracing::warn!("a parse worker starts with no sandbox: {e}"),
             }
@@ -1312,6 +1319,7 @@ impl Launch for BuiltIn {
                 new_session: false,
             },
             None,
+            false,
             false,
         )
     }

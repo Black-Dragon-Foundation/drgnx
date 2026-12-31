@@ -14,7 +14,7 @@ use gleipnir::{Sandbox, Tier};
 use holl::parse_worker::Sandboxed;
 use hrafn::Lang;
 use hrafn::chunk::worker::colours::{Colours, Edit, Row};
-use hrafn::chunk::worker::{Init, Launch, Worker, WorkerError, WorkerSpec};
+use hrafn::chunk::worker::{Fetched, Init, Launch, Worker, WorkerError, WorkerSpec};
 use hrafn::chunk::{BUDGET, chunk_file_refs};
 use runstav::paths::Env;
 use std::path::{Path, PathBuf};
@@ -617,6 +617,85 @@ fn leaves(b: &saman::Blocking, pid: u32, word: &str, into: &mut Vec<u32>) {
     }
 }
 
+/// Each thread of the worker PID is stopped and it uses no processor time while this process uses its own; the time that
+/// it has used.
+fn stands_still(b: &saman::Blocking, pid: u32, when: &str) -> u64 {
+    let threads: Vec<PathBuf> = eitri::fs::read_dir(b, format!("/proc/{pid}/task"))
+        .unwrap()
+        .flatten()
+        .map(|t| t.path().join("stat"))
+        .collect();
+    assert!(
+        threads.len() > 1,
+        "{when}: the library's thread is not there"
+    );
+    // a stop signal is taken by each thread when the kernel next runs it: the answer can be here first
+    skuld::wait_until("each thread of the worker is stopped", 10, || {
+        threads.iter().all(|t| stat(b, t).0 == 'T').then_some(())
+    });
+    let used = stat(b, format!("/proc/{pid}/stat")).1;
+    use_own_time(b, 50);
+    assert_eq!(
+        stat(b, format!("/proc/{pid}/stat")).1,
+        used,
+        "{when}: it used the processor"
+    );
+    used
+}
+
+/// Waits for the end of the process PID: gone, or a zombie that the system has not taken yet.
+fn ends(b: &saman::Blocking, pid: u32) {
+    let path = format!("/proc/{pid}/stat");
+    skuld::wait_until("the end of a stopped worker", 60, || {
+        eitri::fs::read_to_string(b, &path)
+            .map_or(true, |s| {
+                s.rsplit_once(')')
+                    .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
+            })
+            .then_some(())
+    });
+}
+
+/// A set with the `burn` library as a fetched pack that claims `.burn`, its worker under the sandbox of FX.
+fn burn_set(b: &saman::Blocking, fx: &Fx) -> hrafn::chunk::ParserSet {
+    let fetched = Fetched {
+        spec: spec(b, "burn", "burn", "fixture:burn"),
+        init: probe_init(),
+        extensions: vec!["burn".into()],
+    };
+    let launch = Arc::new(launcher(b, fx));
+    hrafn::chunk::ParserSet::build(Default::default(), vec![fetched], launch)
+}
+
+/// One file cut by the worker of [`burn_set`].
+fn burn_cut(b: &saman::Blocking, set: &hrafn::chunk::ParserSet) {
+    let pack = set.claims("a.burn").expect("the pack");
+    pack.chunk(b, "a.burn", false, "{\"a\": 1}", BUDGET)
+        .unwrap_or_else(|e| panic!("{e}"));
+}
+
+// Fault: a fetched pack's worker goes on using the processor between two requests, does not go on for the next one, or
+// outlives the set that was replaced.
+#[test]
+#[ignore = "the sandbox lane: a real Gleipnir child"]
+fn a_fetched_packs_worker_stands_still_between_two_requests_and_ends_with_its_set() {
+    saman::entry(|b| {
+        let fx = Fx::new(b);
+        let set = burn_set(b, &fx);
+        burn_cut(b, &set);
+        let mut found = Vec::new();
+        leaves(b, std::process::id(), "burn", &mut found);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let pid = found[0];
+        stands_still(b, pid, "after the first request");
+        burn_cut(b, &set);
+        stands_still(b, pid, "after the second request");
+        drop(set);
+        ends(b, pid);
+    })
+    .unwrap();
+}
+
 // Fault: a thread that a stranger's library starts goes on using the processor between two requests (the process is not
 // stopped, or the wrong one is), or the worker does not go on for the next request.
 #[test]
@@ -633,29 +712,7 @@ fn a_thread_of_the_library_stands_still_between_two_answers() {
         leaves(b, std::process::id(), "burn", &mut found);
         assert_eq!(found.len(), 1, "{found:?}");
         let pid = found[0];
-        let still = |when: &str| {
-            let threads: Vec<PathBuf> = eitri::fs::read_dir(b, format!("/proc/{pid}/task"))
-                .unwrap()
-                .flatten()
-                .map(|t| t.path().join("stat"))
-                .collect();
-            assert!(
-                threads.len() > 1,
-                "{when}: the library's thread is not there"
-            );
-            // a stop signal is taken by each thread when the kernel next runs it: the answer can be here first
-            skuld::wait_until("each thread of the worker is stopped", 10, || {
-                threads.iter().all(|t| stat(b, t).0 == 'T').then_some(())
-            });
-            let used = stat(b, format!("/proc/{pid}/stat")).1;
-            use_own_time(b, 50);
-            assert_eq!(
-                stat(b, format!("/proc/{pid}/stat")).1,
-                used,
-                "{when}: it used the processor"
-            );
-            used
-        };
+        let still = |when: &str| stands_still(b, pid, when);
         let first = still("after the text");
         let mut last = first;
         // the thread runs only while a request is answered, so it gets a little time with each
@@ -689,6 +746,9 @@ fn a_hub_that_holds_a_colour_process() {
             .unwrap()
             .expect("the query compiles");
         worker.text(b, "{\"a\": 1}", true).unwrap();
+        // and a stopped worker of a search beside it
+        let set = burn_set(b, &fx);
+        burn_cut(b, &set);
         eitri::replace_file(b, &dir.join("ready"), b"ready").unwrap();
         let mut rest = Vec::new();
         std::io::Read::read_to_end(&mut std::io::stdin(), &mut rest).unwrap();
@@ -696,7 +756,8 @@ fn a_hub_that_holds_a_colour_process() {
     .unwrap();
 }
 
-// Fault: a colour process (stopped between two requests) lives on after its hub is killed with no chance to end it.
+// Fault: a worker stopped between two requests, of colours or of a search, lives on after its hub is killed with no
+// chance to end it.
 #[test]
 #[ignore = "the sandbox lane: a real Gleipnir child"]
 fn no_colour_process_lives_after_its_hub_is_killed() {
@@ -721,19 +782,12 @@ fn no_colour_process_lives_after_its_hub_is_killed() {
         });
         let mut found = Vec::new();
         leaves(b, hub.id(), "burn", &mut found);
-        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found.len(), 2, "{found:?}");
         hub.kill().unwrap();
         hub.wait().unwrap();
-        let path = format!("/proc/{}/stat", found[0]);
-        skuld::wait_until("the end of the colour process", wait, || {
-            // gone, or a zombie that the system has not taken yet
-            eitri::fs::read_to_string(b, &path)
-                .map_or(true, |s| {
-                    s.rsplit_once(')')
-                        .is_some_and(|(_, r)| r.trim_start().starts_with('Z'))
-                })
-                .then_some(())
-        });
+        for pid in found {
+            ends(b, pid);
+        }
     })
     .unwrap();
 }
