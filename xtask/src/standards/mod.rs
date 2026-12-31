@@ -32,6 +32,7 @@ mod records;
 mod reopen;
 mod scan;
 mod schema;
+mod settings;
 mod state;
 mod state_types;
 mod stores;
@@ -162,11 +163,12 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
         .as_deref()
         .is_none_or(|c| c.iter().any(|p| p.starts_with("docs")));
     if !scope.tables && !scope.rust {
-        let findings = if pages && a.commit_msg.is_none() {
+        let mut findings = if pages && a.commit_msg.is_none() {
             summary::check(b, &a.root)
         } else {
             Vec::new()
         };
+        findings.extend(settings::check(b, &a.root, a.changed.as_deref()));
         return Ok(report(&table, findings, &BTreeMap::new(), false));
     }
     let members = table::members(b, &a.root)?;
@@ -192,6 +194,7 @@ pub fn run(b: &saman::Blocking, args: Vec<String>) -> villa::Result<ExitCode> {
     if pages {
         findings = summary::check(b, &a.root);
     }
+    findings.extend(settings::check(b, &a.root, a.changed.as_deref()));
     if scope.tables {
         findings.extend(table::check(b, &a.root, &table, &members, &separate));
         findings.extend(table::check_separate(b, &a.root, &table, &separate));

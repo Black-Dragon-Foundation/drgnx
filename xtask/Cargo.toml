@@ -15,6 +15,8 @@ villa.workspace = true
 annall.workspace = true
 stofn = { path = "../crates/hub/stofn", version = "0.1.0" }
 eitri = { path = "../crates/hub/eitri", version = "0.1.0" }
+# the reader of the shipped settings: the rule `setting-facts` loads them as the product does
+skipan = { path = "../crates/std/skipan", version = "0.1.0" }
 # the `&Blocking` token the file and process calls take
 saman.workspace = true
 stund.workspace = true
