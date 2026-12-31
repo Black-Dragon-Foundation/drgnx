@@ -43,6 +43,8 @@ tafl::model! {
         pub right_header: Obj<DockHeader>,
         /// The window has no project: its centre is the start page, not the groups.
         pub welcome: bool,
+        /// No project is open, with or without a tab: the docks of a project have no card.
+        pub bare: bool,
         /// The start page's recent row whose project the window opens now (its place from 1; 0: none).
         pub opening_row: u64,
         /// What the window opens now that is no recent row, for the start page's "Open folder…" (empty: nothing).
@@ -100,6 +102,8 @@ pub struct ViewSpec {
     pub left_gen: u64,
     /// The window has no project (set by the caller of [`Views::sync`]; the draft does not hold it).
     pub welcome: bool,
+    /// No project is open (set by the caller of [`Views::sync`]; the draft does not hold it).
+    pub bare: bool,
     /// The folder of the recent row that the window opens now (none: none, or what is no row), and the start page's
     /// recent folders in their order: the places in [`WindowView`] come from these (set by the caller of
     /// [`Views::sync`]).
@@ -203,6 +207,7 @@ pub fn spec_of(draft: &Draft, w: WinId) -> Option<ViewSpec> {
         },
         left_gen: 0,
         welcome: false,
+        bare: false,
         opening_root: None,
         recent: Vec::new(),
         opening: String::new(),
@@ -338,6 +343,7 @@ impl Views {
             status: objs.status,
             start: objs.start,
             welcome: spec.welcome,
+            bare: spec.bare,
             opening_row: place(&spec.recent, spec.opening_root.as_deref()),
             opening: spec.opening.clone(),
             back_row: back.0,

@@ -250,6 +250,7 @@ fn field(ui: &mut mynd::Ui, text: State<String>, label: &'static str, tag: &'sta
     ui.column(move |ui| {
         ui.field_box(move |ui| {
             ui.input(text)
+                .hint(label)
                 .label(label)
                 .tag(tag)
                 .plain()

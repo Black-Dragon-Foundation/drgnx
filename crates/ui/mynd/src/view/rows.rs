@@ -649,6 +649,7 @@ impl Emit<'_> {
             colour,
             highlights,
             guards,
+            marks,
             ..
         } = &mut *self.text;
         let (me, names) = (st.me, &*names);
@@ -671,11 +672,22 @@ impl Emit<'_> {
         } else {
             (NUMBER_GAP, NUMBER_WIDTH, 0.0)
         };
+        // the debugger's column is left of the change bar, in a whole file only
+        let debug_marks = marks
+            .get(&view.doc)
+            .filter(|_| numbers && gutter_of == Gutter::File)
+            .cloned();
+        let column = if debug_marks.is_some() {
+            super::marks::COLUMN
+        } else {
+            0.0
+        };
+        let column_px = Lp(column).to_px(s).0;
         let gutter = if numbers {
             let last = buf.lines() + first_number - 1;
             let digits = last.to_string().len() as f32;
             let number = (digits * cell_px).ceil() as i32 + Lp(number_gap).to_px(s).0;
-            let before = Lp(GUTTER_BAR + chevrons).to_px(s).0;
+            let before = Lp(column + GUTTER_BAR + chevrons).to_px(s).0;
             (before + number.max(Lp(number_least).to_px(s).0)).min(r.w)
         } else {
             0
@@ -1204,6 +1216,21 @@ impl Emit<'_> {
                 });
             }
         }
+        // a stopped line has its band over the caret's
+        if let Some(marks) = &debug_marks {
+            for (line, _) in vis.lines.iter().filter(|l| shown(l.0.row)) {
+                let Some(stop) = marks.stops.get(&(line.buffer_line + first_number)) else {
+                    continue;
+                };
+                let band = Rect::new(Px(whole.x), Px(y_of(line.row)), Px(whole.w), Px(lh));
+                quads.push(Prim::Quad {
+                    id: piece_id(name, line.row, super::marks::BAND, 0),
+                    rect: band.intersect(&clip),
+                    radius: 0.0,
+                    fill: self.theme.colour(stop.band()).to_argb(),
+                });
+            }
+        }
         let line_px = Lp(1.0).to_px(s).0.max(1);
         for c in &came {
             let info = self.theme.colour(Token::Info).to_argb();
@@ -1216,7 +1243,7 @@ impl Emit<'_> {
                 };
                 let high = Lp(WENT_BAR.1).to_px(s).0.max(1);
                 let at = Rect::new(
-                    Px(whole.x),
+                    Px(whole.x + column_px),
                     Px((y - high / 2).max(whole.y)),
                     Px(Lp(WENT_BAR.0).to_px(s).0.min(whole.w)),
                     Px(high),
@@ -1630,7 +1657,10 @@ impl Emit<'_> {
                 let at = Rect::new(Px(right - w), Px(row_r.y), Px(w), Px(lh));
                 let id = piece_id(name, line.row, NUMBER, 1);
                 // the number of the caret's line is the strong one
-                let ink = if current == Some(line.row) {
+                let stopped = debug_marks
+                    .as_ref()
+                    .is_some_and(|m| m.stops.contains_key(&(line.buffer_line + first_number)));
+                let ink = if current == Some(line.row) || stopped {
                     Token::Fg
                 } else if is_from_disk(line.buffer_line)
                     || looks
@@ -1643,6 +1673,18 @@ impl Emit<'_> {
                 };
                 let words = (number.as_str(), face);
                 self.row_text(b, id, words, at, whole.intersect(&clip), ink)?;
+                // the marks are at the first row of their line, which has the number
+                if let Some(marks) = &debug_marks {
+                    let line_no = line.buffer_line + first_number;
+                    let of = (
+                        marks.dots.get(&line_no).copied(),
+                        marks.stops.get(&line_no).copied(),
+                    );
+                    let cell = Rect::new(Px(whole.x), Px(row_r.y), Px(column_px), Px(lh));
+                    if of != (None, None) && cell.intersect(&whole.intersect(&clip)) == cell {
+                        self.draw_marks(name, line.row, cell, of);
+                    }
+                }
             }
             let selected = picked.get(&line.row).map_or(&[][..], Vec::as_slice);
             let inside = r.intersect(&clip);
@@ -1665,7 +1707,7 @@ impl Emit<'_> {
             if let Some(mark) = folded.get(&line.row) {
                 self.draw_fold(b, name, (line.row, mark), (*row_r, inside), selected)?;
                 let at = Rect::new(
-                    Px(whole.x + Lp(GUTTER_BAR).to_px(s).0),
+                    Px(whole.x + column_px + Lp(GUTTER_BAR).to_px(s).0),
                     Px(row_r.y),
                     Px(Lp(CHEVRON_WIDTH).to_px(s).0),
                     Px(lh),

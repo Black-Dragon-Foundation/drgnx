@@ -108,7 +108,8 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
     left_only(app)?;
     app.open_debugger(Some(PathBuf::from(ROOT)));
     app.go_to_view(WINDOW, crate::debug::DOC, false)?;
-    let file = format!("{ROOT}/src/orbit/solver.rs");
+    // the file that shows, so that the picture has the column of breakpoints and the stopped line
+    let file = format!("{ROOT}/src/main.rs");
     let frame = |id: i64, name: &str, line: u32| json!({"id": id, "name": name, "path": file, "line": line, "instruction": "0x55d0"});
     let got = serde_json::from_value(json!({
         "sessions": [{
@@ -116,7 +117,7 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
             "stop": {
                 "epoch": 1, "thread": 1, "reason": "breakpoint", "frame": 1,
                 "threads": [{"id": 1, "name": "main"}],
-                "frames": [frame(1, "orbit::solve", 42), frame(2, "main", 11)],
+                "frames": [frame(1, "orbit::solve", 5), frame(2, "main", 9)],
                 "scopes": [{"name": "Locals", "reference": 100, "expensive": false, "variables": [
                     {"name": "step", "value": "128"},
                     {"name": "body", "value": "Body {..}", "reference": 5, "memory": "0x7ffd10"},
@@ -126,8 +127,8 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
         }],
         "watches": ["body.mass"],
         "breakpoints": [{"path": file, "points": [
-            {"id": 1, "line": 42, "enabled": true, "condition": "step > 100"},
-            {"id": 2, "line": 57, "enabled": true, "log": "error {error}"},
+            {"id": 1, "line": 5, "enabled": true, "condition": "step > 100"},
+            {"id": 2, "line": 7, "enabled": true, "log": "error {error}"},
         ]}],
         "functions": [{"name": "orbit::reset"}],
         "filters": [{"adapter": "lldb", "filter": "rust_panic", "label": "Rust: on panic", "on": true}],
@@ -140,6 +141,8 @@ fn run_and_debug(app: &mut App) -> villa::Result<()> {
         watch: true,
         got: Ok(got),
     });
+    // a turn of the run loop does this; a picture has none
+    app.sync_marks();
     Ok(())
 }
 

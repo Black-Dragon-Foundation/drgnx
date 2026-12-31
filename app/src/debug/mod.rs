@@ -3,6 +3,7 @@
 //! writer ([`App::debug_told`]), and makes the rows of it. It asks again when the hub's event says that a session or
 //! a file's breakpoints changed.
 
+mod marks;
 mod page;
 mod rows;
 
@@ -139,6 +140,8 @@ pub(crate) struct Debugger {
     editing: Option<(i64, String)>,
     list: List<Row>,
     shown: Vec<(u64, Obj<Row>)>,
+    /// The breakpoints that the last list of their file said no program has taken.
+    unbound: std::collections::HashSet<u64>,
     configs: Configs,
 }
 
@@ -257,6 +260,7 @@ impl App {
             editing: None,
             list,
             shown: Vec::new(),
+            unbound: std::collections::HashSet::new(),
             configs: Configs::Unread,
         }));
         self.install_debugger();
@@ -498,6 +502,7 @@ impl App {
                 // a change of a breakpoint answers the file's list
                 match answer["path"].as_str() {
                     Some(path) => {
+                        marks::note_bound(&mut d.unbound, &answer["breakpoints"]);
                         set_points(&mut d.data, path, points(&answer["breakpoints"]));
                     }
                     None => reread = answer.get("breakpoints").is_some(),
@@ -592,6 +597,7 @@ impl App {
                 if let Some(path) = data["path"].as_str()
                     && Path::new(&path_text::decode(path)).starts_with(&d.root)
                 {
+                    marks::note_bound(&mut d.unbound, &data["breakpoints"]);
                     set_points(&mut d.data, path, points(&data["breakpoints"]));
                 }
             }
@@ -861,14 +867,7 @@ impl App {
             "debug.restart" => self.debug_control("restart")?,
             "debug.toggle-breakpoint" => {
                 let (path, line) = self.debug_caret(os)?;
-                let held = self.debugger.as_ref().and_then(|d| {
-                    let list = d.data.breakpoints.get(&path)?;
-                    list.iter().find(|p| p.line == line).map(|p| p.id)
-                });
-                self.debug_breakpoint(match held {
-                    Some(id) => json!({ "op": "remove", "id": id }),
-                    None => json!({ "op": "add", "path": path, "line": line }),
-                });
+                self.toggle_breakpoint(Path::new(&path_text::decode(&path)), line);
             }
             "debug.run-to-cursor" => {
                 let session = self.debug_session()?;

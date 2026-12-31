@@ -815,6 +815,7 @@ impl App {
             if let Some(mut spec) = spec_of(&draft, w) {
                 spec.left_gen = self.views.left_gen();
                 spec.welcome = nothing_open && empty(w);
+                spec.bare = nothing_open;
                 if spec.welcome {
                     spec.recent = self.welcome.roots().to_vec();
                     (spec.opening_root, spec.opening) = self.start_opening(os);

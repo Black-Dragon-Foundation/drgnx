@@ -78,8 +78,9 @@ ui.doc("window", function(ui, v)
   ui.column({ fill = "gap", width = "fill", height = "fill", label = "Window" }, function(ui)
     ui.show(ui.field(v, "title"))
     ui.row({ width = "fill", height = "fill", gap = GAP, pad = { x = GAP } }, function(ui)
-      -- with no project (the start page) a dock with no view of its own is not shown: never a blank card
-      ui.switch(function() return v.left and not (v.welcome and v.left_view == "") and v.left_width or 0 end, function(ui, w)
+      -- with no project, on the start page or beside a tab, a dock with nothing of a project is not shown: never a
+      -- blank card
+      ui.switch(function() return v.left and not (v.bare and v.left_view == "") and v.left_width or 0 end, function(ui, w)
         if tonumber(w) > 0 then
           dock(ui, "left", ui.field(v, "left_header"), tonumber(w), ui.field(v, "left_focus"), function() return v.left_view .. "|" .. v.left_gen end)
         end
@@ -90,7 +91,7 @@ ui.doc("window", function(ui, v)
           centre(ui, root, nil, v, key:find("+start", 1, true) ~= nil)
         end)
       end)
-      ui.switch(function() return v.right and not v.welcome and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
+      ui.switch(function() return v.right and not v.bare and (v.right_folded and 44 or v.right_width) or 0 end, function(ui, w)
         -- the folded dock has a view of its own: a strip with one button
         if tonumber(w) > 0 then
           dock(ui, "right", ui.field(v, "right_header"), tonumber(w), ui.field(v, "right_focus"), function() return v.right_view .. "|" end)

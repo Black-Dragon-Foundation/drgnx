@@ -39,8 +39,6 @@ pub struct Obs {
     pub max_repeat: u32,
     /// Tokens the finished turns used.
     pub tokens: u64,
-    /// Waits refused in this turn.
-    pub refusals: u32,
     /// Share of the context window used.
     pub context: Option<f64>,
     /// Tokens of the context window used.
@@ -76,7 +74,6 @@ pub struct Thresholds {
     pub silent_brainstorm: u64,
     pub repeat: u32,
     pub tokens_per_line: u64,
-    pub refusals: u32,
     pub manager_context: f64,
     /// One lease interval: a task not beating for two of them is lost.
     pub lease_secs: f64,
@@ -89,7 +86,6 @@ impl Default for Thresholds {
             silent_brainstorm: 1800,
             repeat: 3,
             tokens_per_line: 20_000,
-            refusals: 3,
             manager_context: 0.7,
             lease_secs: norn::write::tasks::LEASE_SECS,
         }
@@ -111,7 +107,6 @@ impl Thresholds {
             silent_brainstorm: silent("brainstorm", d.silent_brainstorm),
             repeat: v.agents_repeat_limit,
             tokens_per_line: v.agents_no_progress_tokens,
-            refusals: v.agents_wait_refusals,
             manager_context: v.agents_manager_context,
             lease_secs: d.lease_secs,
         }
@@ -185,12 +180,6 @@ pub fn judge(o: &Obs, f: &Facts, t: &Thresholds, now: f64) -> Vec<(Rule, String)
             format!("its task lease ran out {} s ago", (now - until) as u64),
         ));
     }
-    if t.refusals > 0 && o.refusals >= t.refusals {
-        out.push((
-            Rule::Refusals,
-            format!("{} refused waits in one turn", o.refusals),
-        ));
-    }
     if f.unrecorded {
         out.push((
             Rule::Unrecorded,
@@ -248,7 +237,7 @@ pub fn next_due(o: &Obs, f: &Facts, t: &Thresholds, now: f64) -> Option<f64> {
 pub fn fixes(rule: Rule) -> Vec<&'static str> {
     match rule {
         Rule::Silent | Rule::NoProgress => vec!["restart", "raise-time-box", "move-model"],
-        Rule::Repeat | Rule::Refusals => vec!["restart", "move-model"],
+        Rule::Repeat => vec!["restart", "move-model"],
         Rule::DeadWait | Rule::Lease => vec!["restart", "kill-process"],
         Rule::Unrecorded => vec!["restart"],
         Rule::ManagerContext | Rule::Context => vec!["rotate"],
@@ -511,7 +500,6 @@ mod tests {
             busy_elsewhere: false,
             max_repeat: 0,
             tokens: 0,
-            refusals: 0,
             context: None,
             context_tokens: None,
             jobs: vec![],
@@ -586,17 +574,15 @@ mod tests {
     }
 
     #[test]
-    fn repeat_refusals_and_manager_context_hold_at_their_limits() {
+    fn repeat_and_manager_context_hold_at_their_limits() {
         let f = Facts::default();
         let o = Obs {
             max_repeat: 3,
-            refusals: 3,
             ..obs()
         };
-        assert_eq!(rules(&o, &f, 1000.0), vec![Rule::Repeat, Rule::Refusals]);
+        assert_eq!(rules(&o, &f, 1000.0), vec![Rule::Repeat]);
         let o = Obs {
             max_repeat: 2,
-            refusals: 2,
             ..obs()
         };
         assert!(rules(&o, &f, 1000.0).is_empty());

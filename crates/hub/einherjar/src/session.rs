@@ -1817,7 +1817,6 @@ impl Session {
             busy_elsewhere: !st.permissions.is_empty(),
             max_repeat: st.max_repeat,
             tokens: st.tokens,
-            refusals: self.wait_refusals.load(Ordering::Relaxed),
             context: st
                 .usage
                 .as_ref()
@@ -2149,7 +2148,8 @@ impl Session {
     }
 
     /// The agent waited on a running job (a `job_result` or `job_log` of it, a sleep loop): refused.  After
-    /// `agents-wait-refusals` of them in one turn the turn is cancelled by the hub's own Stop ([`TurnEvent::HubStop`]):
+    /// `agents-wait-refusals` of them in one turn the turn is cancelled by the hub's own Stop ([`TurnEvent::HubStop`],
+    /// the one owner of this limit: the supervisor has no rule for it, as its pause only the user could lift):
     /// the queue is held for the hub until the job's result (the wake) lifts it and prompts the session again.
     pub fn refuse_wait(self: &Arc<Self>) -> u32 {
         let n = self.wait_refusals.fetch_add(1, Ordering::Relaxed) + 1;

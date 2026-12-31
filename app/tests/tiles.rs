@@ -9,7 +9,7 @@ use drgnx::settings::Files;
 use lykill::{KeyCode, KeyEvent, Named};
 use skel::event::{DndEv, NHSHELL_BUTTON_PRESSED, PointerEv, Record, ShellEvent};
 
-use crate::common::{acts, draw, key, middle, turn};
+use crate::common::{acts, configure, draw, key, middle, turn};
 
 const A: u64 = 1;
 const B: u64 = 2;
@@ -20,6 +20,8 @@ fn two_windows(b: &saman::Blocking, ex: &saman::Executor, d: &Path) -> App {
     let mut app = App::open(b, &Files::in_dir(d), hub, pool).expect("the app");
     for id in [A, B] {
         app.add_window(id, (1400, 900), 120);
+        // a window that no compositor configured is never drawn
+        configure(&mut app, id, (1400, 900));
         draw(&mut app, b, id);
     }
     app
@@ -75,6 +77,8 @@ fn a_tab_let_go_outside_the_only_window_gets_its_own() {
         let hub = erindi::Hub::open_at(d.path().join("none.sock"), erindi::Opts::default(), &pool);
         let mut app = App::open(b, &Files::in_dir(d.path()), hub, pool).expect("the app");
         app.add_window(A, (1400, 900), 120);
+        configure(&mut app, A, (1400, 900));
+        draw(&mut app, b, A);
         open(&mut app, b, d.path(), A, "one.txt");
         carry_out(&mut app, b, "one.txt");
         key(
