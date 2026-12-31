@@ -158,10 +158,11 @@ pub async fn status<H: Host>(f: &H, c: &Caller, p: JobsStatusParams) -> Result<J
 }
 
 /// `jobs/why`.
-pub async fn why<H: Host>(f: &H, _: &Caller, p: ById) -> Result<Why, Error> {
+pub async fn why<H: Host>(f: &H, c: &Caller, p: ById) -> Result<Why, Error> {
     let q = crate::exec::queue(f)?;
     let now = crate::clock::wall_secs() as u64;
-    Ok(Why {
+    let stall = q.stall_lines(c.conn_id, p.id.as_str(), now).await;
+    let mut why = Why {
         steps: q.why(p.id.as_str()).await.map_err(owner_error)?,
         end: f.exec().job_end(p.id.as_str()).await,
         quiet_since: q
@@ -173,7 +174,9 @@ pub async fn why<H: Host>(f: &H, _: &Caller, p: ById) -> Result<Why, Error> {
             .wait_lines(p.id.as_str(), now)
             .await
             .map_err(owner_error)?,
-    })
+    };
+    why.lines.extend(stall);
+    Ok(why)
 }
 
 /// `jobs/reads`: what job ID's recording gave for each passed unit: a record, or why it has none.

@@ -1050,6 +1050,9 @@ impl Queue {
                 notes.extend(taken.map(|who| sleipnir::serve::account::taken_text(name, who)));
             }
             notes.extend(notes_of(name));
+            let over = disks.iter().find(|d| d.machine == name);
+            let over = over.and_then(super::super::stall::limit_of);
+            notes.extend(over.and_then(super::super::stall::over_line));
             let rd = r.and_then(|r| r.ready.as_ref());
             if let (Some(waiting), Some(limit)) = (
                 waiters.get(name),
