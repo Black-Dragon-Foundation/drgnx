@@ -299,6 +299,7 @@ fn the_write_back_stages_say_what_comes_back() {
         ("fix", "fix-report.json"),
         ("scenes", "scene-out/"),
         ("xtask-bin", "xtask-out/"),
+        ("probe-bin", "probe-out/"),
     ] {
         let o = canon(stage, "outputs");
         assert!(o.contains(outputs), "{stage}: outputs {o}");
@@ -334,7 +335,7 @@ fn the_write_back_stages_say_what_comes_back() {
         );
     }
     let gate = p.gate.as_ref().unwrap();
-    for stage in ["fix", "lock", "schema", "scenes", "xtask-bin"] {
+    for stage in ["fix", "lock", "schema", "scenes", "xtask-bin", "probe-bin"] {
         assert!(
             !gate.stages.iter().any(|s| s == stage),
             "{stage} is in the gate"
