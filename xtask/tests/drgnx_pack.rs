@@ -1789,9 +1789,10 @@ fn sources(b: &saman::Blocking, dir: &std::path::Path, out: &mut Vec<std::path::
 }
 
 /// Catches: a test that needs the real sandbox and runs in no stage (the proof that a stranger's parser cannot write,
-/// read a secret or connect ran on no runner until 2026-12-31). Each module with a test of "the sandbox lane" is named
-/// in the `agent-sandbox` stage, the one stage with the real sandbox: a file of `tests/` by its name, a module of a
-/// library by its path.
+/// read a secret or connect ran on no runner until 2026-12-31), or that passes without running. Each module with a test
+/// of "the sandbox lane", or with a test that returns early for a missing layer (`stig::layer_missing`), is named in
+/// the `agent-sandbox` stage, the one stage with the real sandbox: a file of `tests/` by its name, a module of a
+/// library by its path. A test that says "SKIP" calls that function.
 #[test]
 fn each_module_of_the_sandbox_lane_runs_in_the_agent_sandbox_stage() {
     let run = strs(&pack().resolve("agent-sandbox").unwrap(), "run").join("\n");
@@ -1800,14 +1801,22 @@ fn each_module_of_the_sandbox_lane_runs_in_the_agent_sandbox_stage() {
         let l = l.trim_start();
         l.starts_with("#[ignore = \"") && l.contains("the sandbox lane")
     };
+    // `out_line` is a program's own report, not a test that gives up
+    let says_skip =
+        |l: &str| (l.contains("\"SKIP ") || l.contains("\"SKIP:")) && !l.contains("out_line(");
     let mut missing = Vec::new();
+    let mut unsaid = Vec::new();
     let mut seen = 0;
     saman::entry(|b| {
         let mut files = Vec::new();
         sources(b, &crates, &mut files);
         for file in files {
             let text = eitri::fs::read_to_string(b, &file).unwrap_or_default();
-            if !text.lines().any(lane) {
+            let gives_up = text.contains("layer_missing(");
+            if !gives_up && text.contains("#[test]") && text.lines().any(says_skip) {
+                unsaid.push(file.clone());
+            }
+            if !gives_up && !text.lines().any(lane) {
                 continue;
             }
             seen += 1;
@@ -1831,6 +1840,10 @@ fn each_module_of_the_sandbox_lane_runs_in_the_agent_sandbox_stage() {
         "only {seen} modules of the sandbox lane were found"
     );
     assert!(missing.is_empty(), "in no stage: {missing:?}");
+    assert!(
+        unsaid.is_empty(),
+        "a test says SKIP without stig::layer_missing: {unsaid:?}"
+    );
 }
 
 /// [D] pure (the switch proof run of 2026-12-11: conformance ran without the pack grammars that nextest got, and `deny` got
