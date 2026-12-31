@@ -283,6 +283,10 @@ pub enum SplitMode {
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize, JsonSchema)]
 pub struct WriteParams {
     pub op: Op,
+    /// A request key (1 to 64 of A-Za-z0-9._-). A write that is sent again with the key of one that was applied
+    /// gets that one's answer and changes nothing: for a caller that did not get the answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub req: Option<Bounded<String, 64>>,
     /// The task (every op but create, link and unlink).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<EntityId>,
@@ -376,6 +380,12 @@ fn check_write(p: &WriteParams) -> Result<(), Error> {
             ))
         }
     };
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+    if let Some(req) = &p.req
+        && (req.as_str().is_empty() || !req.as_str().chars().all(plain))
+    {
+        return Err(invalid("req", "1 to 64 of A-Za-z0-9._-".to_owned()));
+    }
     match p.op {
         Op::Create => need(p.title.is_some(), "title"),
         Op::Update | Op::Reassign | Op::Split => {

@@ -2745,15 +2745,26 @@ async fn tasks_write(
         _ => None,
     };
     let name = p.project.as_ref().map(|x| x.to_string());
+    let mut meta = coord::tx_meta(caller, "tasks/write");
+    // The writer answers a key that it has applied with that write's answer (`tx_req`); the prefix keeps these keys
+    // apart from those of the tools' `task_write`.
+    meta.req = p.req.as_ref().map(|r| format!("tasks:{}", r.as_str()));
+    let writer = (w.db.graph_writer()).ok_or_else(|| internal("work.db is not open yet"))?;
     let op = task_op(p);
     // a conflict or a lost lease rolls the request back (no empty tx row) and answers from here
     let kept = Arc::new(Mutex::new(None));
     let k2 = kept.clone();
-    let written = w
-        .write(caller, "tasks/write", move |tx| {
+    let written = writer
+        .write(meta, move |tx| {
             let mut who = StoreCaller::user();
             who.project = match (&name, &found) {
-                (Some(name), _) => Some(named_project(tx.sql(), name)?),
+                (Some(name), _) => {
+                    let n = named_project(tx.sql(), name).map_err(|e| match e {
+                        CoordError::Refused(why) => WriteError::Refused(why),
+                        e => WriteError::Sql(e.to_string()),
+                    })?;
+                    Some(n)
+                }
                 (None, Some(p)) => Some(p.n),
                 (None, None) => None,
             };
@@ -2764,13 +2775,17 @@ async fn tasks_write(
         })
         .await;
     let (answer, at) = match written {
-        Ok((answer, at)) => {
-            w.signals.notify_soon();
+        Ok(written) => {
+            if !written.replayed {
+                w.signals.wrote();
+                w.signals.notify_soon();
+            }
+            let (answer, at) = written.value;
             (answer, Some(at))
         }
         Err(e) => match saman::lock(&kept).take() {
             Some(answer) => (answer, None),
-            None => return Err(coord::fail(e)),
+            None => return Err(coord::fail(e.into())),
         },
     };
     let mut out = match answer {

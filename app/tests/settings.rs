@@ -185,6 +185,27 @@ async fn until(b: &saman::Blocking, app: &mut App, done: impl Fn(&App) -> bool) 
 }
 
 tests! {
+// Proves: a write of the page while the hub is gone says on the row that nothing was changed.
+fn a_write_while_the_hub_is_gone_says_that_nothing_was_changed(b) {
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    // a value of the user's own, which Reset takes back
+    let mut listed = listed_switch();
+    listed["settings"][0]["layers"] =
+        json!([{"level": "user", "value": true}, {"level": "default", "value": true}]);
+    stub.answer("settings/list", listed);
+    let mut app = open_page!(b, rt, stub, dir);
+    drop(stub);
+    rt.block_on(until(b, &mut app, |a| !a.hub_state().is_some_and(|s| s.is_ready())));
+    app.settings_row_press(W, "settings.reset", "editor.line-numbers");
+    crate::common::turn(&mut app, b, W);
+    crate::common::draw(&mut app, b, W);
+    let text = app.window_text(W);
+    assert!(text.contains("The hub is away, so nothing was changed."), "{text}");
+    (app, rt)
+}
+
 fn the_page_shows_the_hubs_row_and_the_new_value_only_when_the_hub_wrote_it(b) {
     let rt = pool();
     let dir = tempfile::tempdir().unwrap();

@@ -186,6 +186,96 @@ fn a_note_stays_in_its_field_while_the_hub_is_away() {
     .unwrap();
 }
 
+// Proves: the answer to a note is lost. Enter sends the same write again with the same `req`, so the hub applies it once;
+// other words are another write with another `req`.
+#[test]
+fn a_note_whose_answer_is_lost_is_sent_again_as_the_same_write() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        t.stub.hold("tasks/write");
+        note_typed(&mut t);
+        t.key(named(Named::Enter));
+        let first = t.asked_later("tasks/write");
+        assert!(first["params"]["req"].is_string(), "{first}");
+        let lost = json!({ "code": "internal", "message": "no answer came" });
+        t.stub.push(&json!({ "id": first["id"], "error": lost }));
+        t.until("the reason", |app| {
+            app.window_text(1).contains("no answer came")
+        });
+        t.key(named(Named::Enter));
+        let again = t.asked_later("tasks/write");
+        assert_eq!(again["params"], first["params"]);
+        t.stub.push(&json!({ "id": again["id"], "error": lost }));
+        t.until("the reason", |app| {
+            app.window_text(1).contains("no answer came")
+        });
+        common::type_keys(&mut t.app, t.b, 1, " not");
+        t.key(named(Named::Enter));
+        let other = t.asked_later("tasks/write");
+        assert_eq!(other["params"]["note"], "why not");
+        assert_ne!(other["params"]["req"], first["params"]["req"]);
+    })
+    .unwrap();
+}
+
+// Proves: the window goes to another project while a note is not answered, and the hub then refuses it: the field and
+// its words are there with the reason when the window comes back.
+#[test]
+fn a_note_refused_while_the_window_is_in_another_project_is_there_on_its_return() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        t.stub.hold("tasks/write");
+        note_typed(&mut t);
+        t.key(named(Named::Enter));
+        let sent = t.asked_later("tasks/write");
+        t.goes_to(1, "other");
+        t.until("the field to go", |app| {
+            !app.window_text(1).contains("Cancel")
+        });
+        t.stub
+            .push(&json!({ "id": sent["id"], "result": { "conflict": {} } }));
+        t.goes_to(1, "proj");
+        t.press(1, "work.open");
+        t.until("the reason", |app| {
+            app.window_text(1).contains("Somebody changed it since")
+        });
+        let text = t.app.window_text(1);
+        assert!(text.contains("why") && text.contains("Cancel"), "{text}");
+    })
+    .unwrap();
+}
+
+// Proves: a window closes while its note is not answered, and the hub then refuses it: the Work view of another window
+// on the project has the field, its words and the reason.
+#[test]
+fn a_note_of_a_closed_window_comes_to_the_next_work_view_of_its_project() {
+    saman::entry(|b| {
+        let mut t = Bench::start(b, WIDE, &[]);
+        t.stub.hold("tasks/write");
+        hub_tasks(&mut t, "task:a", "Release two");
+        t.second_window();
+        t.goes_to(2, "proj");
+        t.press(2, "work.open");
+        t.until("the task", |app| app.window_text(2).contains("Release two"));
+        t.press(2, "work.next");
+        t.press(2, "work.note");
+        common::type_keys(&mut t.app, t.b, 2, "why");
+        common::key(&mut t.app, t.b, 2, named(Named::Enter));
+        let sent = t.asked_later("tasks/write");
+        t.windows.retain(|w| *w != 2);
+        t.app.window_closed(2);
+        t.stub
+            .push(&json!({ "id": sent["id"], "result": { "conflict": {} } }));
+        t.press(1, "work.open");
+        t.until("the reason", |app| {
+            app.window_text(1).contains("Somebody changed it since")
+        });
+        let text = t.app.window_text(1);
+        assert!(text.contains("why") && text.contains("Cancel"), "{text}");
+    })
+    .unwrap();
+}
+
 fn outline(title: &str) -> serde_json::Value {
     let answer = OutlineAnswer {
         version: 1,

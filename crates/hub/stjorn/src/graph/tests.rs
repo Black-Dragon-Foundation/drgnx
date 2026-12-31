@@ -785,6 +785,28 @@ fn tasks_write_answers_the_new_title_and_a_conflict_commits_no_tx_row() {
     })
 }
 
+#[test]
+fn a_tasks_write_sent_again_with_its_key_is_applied_once_and_answers_the_same() {
+    saman::block_on_current(async move {
+        let (_dir, w, _, _) = fixture().await;
+        let create = json!({"op": "create", "title": "once", "project": MINE, "req": "r-1"});
+        let made = task_write(&w, create.clone()).await;
+        let note =
+            json!({"op": "note", "id": made["id"], "note": "seen", "project": MINE, "req": "r-2"});
+        let noted = task_write(&w, note.clone()).await;
+        // the answers were lost: both come again
+        assert_eq!(task_write(&w, create).await, made);
+        assert_eq!(task_write(&w, note).await, noted);
+        let tasks = "select count(*) from entity where kind = 'task'";
+        let notes = "select count(*) from entity where kind = 'note'";
+        assert_eq!(count(&w, tasks).await, 1);
+        assert_eq!(count(&w, notes).await, 1);
+        // another key is another write
+        let again = json!({"op": "create", "title": "once", "project": MINE, "req": "r-3"});
+        assert_ne!(task_write(&w, again).await["id"], made["id"]);
+    })
+}
+
 /// The registry's class door stops an agent's `graph/grants` first (the row `grants/an-agent-cannot-grant-itself`);
 /// this one holds without it.
 #[test]
