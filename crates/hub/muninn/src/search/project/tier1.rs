@@ -170,8 +170,48 @@ impl Inner {
         let wrote = self.write_events(&taken, at).await;
         if wrote.is_err() {
             *saman::lock(&self.untaken) = taken;
+        } else if !taken.is_empty() {
+            self.settle();
         }
         wrote
+    }
+
+    /// The records say something new of the rows. An answer that named a lag of the pass is told by one change of the
+    /// store, after the records: the batches publish before the records say that they are in, so the last of them is no
+    /// sign of the end.
+    pub(super) fn settle(self: &Arc<Self>) {
+        self.settles
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.tell_lag();
+    }
+
+    /// An answer names a lag of the pass that it read when [`Inner::settle`] had run SETTLES times: when it ran since,
+    /// no other call tells this answer.
+    pub(super) fn lag_said(self: &Arc<Self>, settles: u64) {
+        self.lag_told
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if self.settles.load(std::sync::atomic::Ordering::SeqCst) != settles {
+            self.tell_lag();
+        }
+    }
+
+    /// The change that an answer with a lag waits for, when there is one. As a job: no caller waits for the writer.
+    fn tell_lag(self: &Arc<Self>) {
+        if !self
+            .lag_told
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        let me = self.clone();
+        self.job(clock::spawn("search:lag-end", async move {
+            if let Err(e) = me.store.tell().await {
+                tracing::warn!(
+                    "search: the end of a pass of {} could not be told: {e}",
+                    me.root.display()
+                );
+            }
+        }));
     }
 
     /// The events out of their queue, behind what the last step gave back, and the step's number in the count of the
@@ -466,7 +506,18 @@ impl Inner {
     ) -> Result<Option<Refresh>, ProjectError> {
         let me = self.clone();
         self.tier1
-            .run(self.in_turn(async move { me.refreshed_once(turn).await }))
+            .run(self.in_turn(async move {
+                let ran = me.refreshed_once(turn).await;
+                // a failure that repeats is told once: an asker would else start the failing pass again at each change
+                let failed = ran.is_err();
+                let was = me
+                    .turn_failed
+                    .swap(failed, std::sync::atomic::Ordering::SeqCst);
+                if !(was && failed) {
+                    me.settle();
+                }
+                ran
+            }))
             .await
             .map_err(io::Error::other)?
     }
@@ -493,6 +544,13 @@ impl Inner {
         let r = crate::clock::blocking(move |_b| rt.block_on(job.refresh(cause, seen)))
             .await
             .map_err(io::Error::other)??;
+        #[cfg(feature = "test-hooks")]
+        {
+            let hold = saman::lock(&self.pass_end_hold).take();
+            if let Some(hold) = hold {
+                hold.pass().await;
+            }
+        }
         self.tracks.listed(hrafn::MAIN_TREE, at);
         // what the pass wrote made n-gram segments: the merger looks for merges after the pass has ended, never in it
         self.merge_soon();

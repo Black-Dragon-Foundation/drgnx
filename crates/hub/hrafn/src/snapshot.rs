@@ -128,6 +128,8 @@ pub enum Change {
     BeginPass(Pass),
     /// Tier 1's: a pass ended.
     EndPass(Pass),
+    /// No row: the epoch alone moves, so a follower of the store hears of what its rows do not hold ([`CodeStore::tell`]).
+    Told,
     /// A worktree's saves of PATHS, re-checked into TREE's rows, are an edit at AT.
     EditStamp {
         tree: TreeId,
@@ -351,6 +353,13 @@ impl CodeStore {
             )
             .await?;
         Ok(applied)
+    }
+
+    /// One change of this store that moves no file: what an answer said of its pass is no longer so, and a follower that
+    /// waits for the next change asks again.
+    pub async fn tell(&self) -> Result<(), StoreError> {
+        self.apply(vec![Change::Told]).await?.outcomes()?;
+        Ok(())
     }
 
     /// `VACUUM` (outside a transaction). Chunk ids are `INTEGER PRIMARY KEY` rowids, so they survive, and so does the
@@ -1029,6 +1038,10 @@ fn change(
                 "delete from gone where seq <= ?1",
                 [i64::try_from(pass.mark).unwrap_or(i64::MAX)],
             )?;
+            Ok(Outcome::Done)
+        }
+        Change::Told => {
+            ctx.fx.moved = true;
             Ok(Outcome::Done)
         }
         Change::EditStamp { tree, paths, at } => {

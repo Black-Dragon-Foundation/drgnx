@@ -601,6 +601,15 @@ struct Inner {
     /// Test-hooks: holds the next listing of a query's gate before its turn of tier 1 ([`Project::hold_listing`]).
     #[cfg(feature = "test-hooks")]
     listing_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// Test-hooks: holds the next pass of tier 1 between its last batch and its end ([`Project::hold_pass_end`]).
+    #[cfg(feature = "test-hooks")]
+    pass_end_hold: Mutex<Option<Arc<RoundHold>>>,
+    /// An answer named a lag of the pass, and no change of the store has told its end since ([`Inner::settle`]).
+    lag_told: std::sync::atomic::AtomicBool,
+    /// How often [`Inner::settle`] ran: an answer whose lag was read before the last one is told at once.
+    settles: std::sync::atomic::AtomicU64,
+    /// The last turn of tier 1 failed: a failure that repeats is told once.
+    turn_failed: std::sync::atomic::AtomicBool,
     /// Test-hooks: holds the next drop of a worktree between its choice and its turn ([`Project::hold_drop`]).
     #[cfg(feature = "test-hooks")]
     drop_hold: Mutex<Option<Arc<RoundHold>>>,
@@ -911,6 +920,11 @@ impl Project {
                 pass_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
                 listing_hold: Mutex::new(None),
+                #[cfg(feature = "test-hooks")]
+                pass_end_hold: Mutex::new(None),
+                lag_told: false.into(),
+                settles: 0.into(),
+                turn_failed: false.into(),
                 #[cfg(feature = "test-hooks")]
                 drop_hold: Mutex::new(None),
                 #[cfg(feature = "test-hooks")]
@@ -1499,6 +1513,18 @@ impl Project {
             go: tokio::sync::Semaphore::new(0),
         });
         *saman::lock(&self.inner.pass_hold) = Some(hold.clone());
+        hold
+    }
+
+    /// Test-hooks: the next pass of tier 1, and no later one, stops after its last batch and before its end is in the
+    /// records, until the test lets it go ([`RoundHold`]).
+    #[cfg(feature = "test-hooks")]
+    pub fn hold_pass_end(&self) -> Arc<RoundHold> {
+        let hold = Arc::new(RoundHold {
+            reached: watch::channel(0).0,
+            go: tokio::sync::Semaphore::new(0),
+        });
+        *saman::lock(&self.inner.pass_end_hold) = Some(hold.clone());
         hold
     }
 

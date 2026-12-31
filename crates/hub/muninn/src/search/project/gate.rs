@@ -134,6 +134,8 @@ impl Project {
                 Ok(None) | Err(stund::Elapsed) => unlisted = whole,
             }
         }
+        // before the reads that say what lags: a change of the records after this tells the answer
+        let settles = inner.settles.load(std::sync::atomic::Ordering::SeqCst);
         let owed = parts::part("owed", inner.store.owed_paths()).await?;
         if lags.is_empty() {
             // what the rows lack now: the events that no step has written, and what still waits for a pass (one that did not
@@ -174,6 +176,9 @@ impl Project {
             lags.push(Lagging::with_files(LagWhy::Owed, owed));
         }
         lags.extend(inner.unread_lag(hrafn::View::Base).await?);
+        if lags.iter().any(|l| l.why == LagWhy::BasePass) {
+            inner.lag_said(settles);
+        }
         let built = inner.store.meta_get(hrafn::index::META_BUILT_FROM).await?;
         Ok((
             ran,

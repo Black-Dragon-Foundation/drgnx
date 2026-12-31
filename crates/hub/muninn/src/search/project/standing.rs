@@ -112,12 +112,14 @@ impl Project {
         root: &Path,
     ) -> Result<(hrafn::View, Vec<Lagging>, Option<hrafn::TreeSpec>), ProjectError> {
         let inner = &self.inner;
+        let settles = inner.settles.load(std::sync::atomic::Ordering::SeqCst);
         let mut lags = Vec::new();
         if hrafn::state::index_state(&inner.store).await? != hrafn::state::IndexState::Idle
             || hrafn::index::langs_stale(&inner.store).await?
             || !inner.tracks.settled(hrafn::MAIN_TREE)
         {
             lags.push(Lagging::of(LagWhy::BasePass));
+            inner.lag_said(settles);
         }
         let (given, main) = (root.to_path_buf(), inner.base.clone());
         let found = clock::blocking(move |b| {

@@ -270,6 +270,11 @@ A step that fails keeps what it took in memory (past the queue's cap, as one ove
 it first, or the driver after 30 s; until then each answer lags. After a restart the pass that each open makes due finds
 those files.
 
+**The end of a pass is told.** The batches of a pass or of a step publish before the records say that they are in
+(`Tracks::listed`, `Tracks::took`), so a question in between names `base-pass` although no batch is left to come. After
+the records, one change with no file (`CodeStore::tell`) goes out on `hrafn/<id>` when an answer named that lag
+(`Inner::settle`). A pass that fails is told the same way, once for a run of failures.
+
 **Order.** The watcher's sequence is the save's `seq`, kept in the row (`file.seq`). A save no newer than the row's is
 refused, and a pass carries the sequence its listing began at (`Pass::mark`, `Change::Guard`): a row whose save is
 newer is left as the save wrote it. A row whose parse is owed keeps its dirty row until the pass writes it.

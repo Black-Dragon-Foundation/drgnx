@@ -1479,6 +1479,38 @@ fn pass(fx: &Arc<Fx>) -> clock::Spawned<()> {
     })
 }
 
+/// A question between a pass's last batch and its end names the lag. No batch is left to tell of the end, so the end is
+/// told as a change of the index, after the records have it: a caller that waits for the next change asks again and is
+/// answered.
+#[test]
+fn the_end_of_a_pass_is_a_change_after_a_question_was_told_of_the_lag() {
+    saman::entry(|b| {
+        on_hub_runtime(async {
+            let fx = Arc::new(fixture(b, Vec::new(), Path::new("/nonexistent"), 0).await);
+            let bus = straumr::Bus::new(straumr::Limits::default());
+            fx.p.publish_to(bus.clone()).await.unwrap();
+            let store = straumr::StoreId::from(format!("hrafn/{}", fx.p.id()).as_str());
+            append(b, &fx.root, "core/alpha.el", SUITCASE);
+            let hold = fx.p.hold_pass_end();
+            // no watcher: the question lists the files, and its pass stops at the hold
+            let asked = query(&fx);
+            unheld("the pass", hold.reached(1)).await;
+            let fresh = limited(asked).await;
+            assert!(
+                fresh.lags.iter().any(|l| l.why == hrafn::LagWhy::BasePass),
+                "{fresh:?}"
+            );
+            let mut sub = bus.subscribe([bus.head(&store).expect("the index publishes")]);
+            assert!(sub.try_next().is_none(), "the last batch is out already");
+            hold.let_go();
+            let told = unheld("the change of the pass's end", sub.next()).await;
+            assert!(matches!(told, straumr::Delivery::Change(_)), "{told:?}");
+            answers_with_the_save(&fx).await;
+        })
+    })
+    .unwrap()
+}
+
 /// A pass takes away only what its listing can have seen. The driver takes a save while a pass has listed and not written:
 /// the save's dirty row stays for the next pass (the pass read its stamp after the listing, deleted it, and every later
 /// answer was of the old rows and exact). The save is of a new file: a listed one that changed is read again by the pass.
