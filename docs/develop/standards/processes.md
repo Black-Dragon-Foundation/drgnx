@@ -1,6 +1,6 @@
 # Processes
 
-**The rule.** A child process is started by `draugr::spawn` (or `spawn_pinned` for a sandboxed one), never by
+**The rule.** A child process is started by `draugr` (`spawn`, or `spawn_direct` for a caller that blocks), never by
 `std::process::Command` or `tokio::process::Command`.
 
 **Doing it right.**
@@ -39,12 +39,13 @@ let status = child.wait_deadline(Duration::from_secs(30)).await?;
   the runner bundle's static `sleipnir` starts its children with the fork, which closes the descriptors in the child).
 - Every wait of a start has a deadline (`START_DEADLINE`, 90 s): the start thread's queue and the start, the spawner
   thread's queue, the registration of the group. A missed deadline is an error that names the program.
-- `spawn` and `spawn_with` start the child on a thread of saman's `PROC` blocking class, never on the runtime's worker:
-  the start waits until the child reaches `exec`, which a loaded machine can delay by seconds. `PROC` has 8 threads
-  because each wait is short, and its queue of 1024 holds a burst of starts. A caller that stops waiting leaves no child
-  (the group of one already started is ended, at any point until `spawn`, `spawn_with` or `spawn_pinned` gives the
-  `Child` back: `Unowned` holds it until then). `spawn_now` takes the `&Blocking` token, so it runs on a blocking thread
-  already. A child dropped before its wait is reaped by a task of its runtime.
+- **Every start runs on one long-lived thread, `draugr-spawner`** (`draugr-nice<N>` for a niceness), also `spawn_now`
+  and `spawn_direct`, which wait for it. Two reasons. A start waits until the child reaches `exec`, which a loaded
+  machine can delay by seconds, so it is never on a runtime's worker. And a parent-death signal (bwrap's
+  `--die-with-parent`, `PR_SET_PDEATHSIG`) fires when the thread that started the child ends: a runtime ends an idle
+  thread of its pool after 10 s, so a child started there was killed 10 s later. No caller has to choose. A caller
+  that stops waiting leaves no child (the group of one already started is ended, at any point until the `Child` comes
+  back: `Unowned` holds it until then). A child dropped before its wait is reaped by a task of its runtime.
 - The environment is explicit: the child gets exactly `env`, built from the names you allow.
 - The child leads its own process group. `wait_deadline` kills the whole group (grandchildren too) once the deadline
   passes on the installed clock; `kill_group` and `reap` end a group by hand.

@@ -428,7 +428,7 @@ pub fn matrix_card_declined(
     let want = question(&ask.data);
     let mut st = tx.sql().prepare(
         "select id, data, settled_at from card where kind = 'matrix' and state = 'settled' \
-         and coalesce(choice, '') <> 'allow' and data like '%\"change\"%' order by id desc",
+         and coalesce(choice, '') <> 'allow' and (data like '%\"change\"%' or data like '%\"question\"%') order by id desc",
     )?;
     let rows = st.query_map([], |r| {
         Ok((
