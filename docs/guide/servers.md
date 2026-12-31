@@ -1,8 +1,8 @@
 # Language servers
 
 The hub runs language servers and gives their answers to the editor: go to a definition, find references, hover,
-completion, signature help, problems, formatting and code actions. A language pack says how its server runs. In this
-version the editor has no view for the answers yet.
+completion, signature help, problems, formatting and code actions. A language pack says how its server runs. What the
+editor does with the answers is in [questions about the code](code.md) and [completion](completion.md).
 
 ## Turn them on
 

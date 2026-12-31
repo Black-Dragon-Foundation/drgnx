@@ -100,5 +100,6 @@ of ours, and with its author when it is not.
 
 ## Licence
 
-The files of this repository have the licence in [LICENSE](LICENSE). Each extension has a licence of its own, in its own
-repository.
+The files of this repository are under the Apache License 2.0 ([LICENSE](LICENSE)), with one exception: the query in
+[AUTHORS.md](AUTHORS.md#the-licence-of-the-query) is adapted from another project and is under the MIT licence, which
+stands there. Each extension has a licence of its own, in its own repository.
