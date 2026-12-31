@@ -265,6 +265,54 @@ A shipped pack with no grammar is installed from the start. A removal of a shipp
 `removed_packs` and drops the rows of its grammars, except of a grammar that another installed pack has too; the libraries
 stay on the disk.
 
+## The signed list
+
+An extension is a folder with `extension.toml` and its parts. Each extension has its own repository. One list
+repository, `drgnx-extensions`, holds only `list.toml` and `list.toml.sig`. The list says what may run in the editor:
+
+```toml
+schema = 1
+number = 12
+date = "2026-12-31"
+
+[[extension]]
+id = "rust"                  # the short name, as in extension.toml
+name = "Rust"
+version = "1"
+address = "https://github.com/black-dragon-foundation/drgnx-ext-rust"
+commit = "0123..."
+# folder = "sub/folder"      # if the extension is not at the root
+hash = "4567..."             # over all files of the folder: the yes is for it
+size = 24000
+endings = ["rs"]
+
+[[extension.ready.linux-x64]]
+grammar = "rust"
+commit = "89ab..."           # a commit with one file, on a ref of the repository
+sha256 = "cdef..."
+```
+
+The name of a repository says nothing: drgnx reads no id and no trust from it. Our repositories are
+`drgnx-ext-NAME`; other people name theirs as they want.
+
+**The signature** is `ssh-keygen -Y sign -n drgnx-extensions` with an Ed25519 key (`skald/src/signature.rs`). drgnx
+has two public keys, the first and the spare. It keeps the highest number that it took and whether the first key
+ended. A list with a lower number is refused, and also one whose number is more than 1,000 higher. The first good list
+of the spare wins over each list of the first key and ends that key (`skald/src/list.rs`). A build has no way to add
+a key.
+
+**What is installed** is in `<config>/extensions.lock.toml` and `<data>/extensions/ID/HASH/`
+(`skald/src/store.rs`). The hub is the only writer (`holl/src/shelf.rs`). The files are copied, the hash of the copy
+must be the hash of the list, and only then the folder is put in place. A ready parser is read one time; the bytes
+with the hash of the list are the bytes that are written.
+
+**Install from a folder** takes a folder with the list (`drgnx-extensions/`, or the two files), one checkout for each
+repository under the last part of its address, and each ready parser as `ready/SHA256`. The signature check is the
+same.
+
+The methods are `extensions/*` (`runstav/src/methods/shelf.rs`). Install, update and remove are never for a program
+of an agent. Nothing is fetched before the yes.
+
 ## The editor
 
 The editor reads the grammars itself, from the lock and the folder of libraries, on a thread of its own

@@ -7398,6 +7398,7 @@ dependencies = [
  "libloading",
  "proptest",
  "regex",
+ "ring",
  "saman",
  "serde",
  "serde_json",
