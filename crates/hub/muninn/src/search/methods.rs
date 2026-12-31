@@ -2756,7 +2756,14 @@ async fn files(hub: &Hub, host: &dyn Host, p: w::FilesParams) -> Result<w::Files
             &said.config.user,
             real.strip_prefix(top).unwrap_or(Path::new("")),
         );
-        let mut list = hrafn::rank::names(b, &root, false, hrafn::files::Caller::Agent, &[])
+        // a worktree of a repository that is listed whole, below a folder that is no repository: no name in it says so
+        let folders = deny
+            .user_entries()
+            .iter()
+            .any(|e| e.kind == norn::deny::EntryKind::Folder);
+        let mut enter = |at: &Path| !folders || deny.check(b, at) == norn::deny::Verdict::Allowed;
+        let caller = hrafn::files::Caller::Agent;
+        let mut list = hrafn::rank::names_entering(b, &root, false, caller, &[], &mut enter)
             .map_err(internal)?;
         // out before the ranking, so a name that is kept out takes no place of another one
         let crosses = deny.crosses(b, &real);

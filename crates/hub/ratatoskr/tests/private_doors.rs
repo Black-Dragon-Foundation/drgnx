@@ -350,24 +350,47 @@ fn no_op_of_a_tool_gives_an_agent_a_private_file() {
 
 /// An entry of the deny list for a path of the project holds in each worktree, also in one that is made after the entry
 /// and lies elsewhere: no read, change, search or commit of an agent tells its text.
+///
+/// Also worktrees of a repository that is listed whole: inside the project, in a plain folder and in one that git ignores
+/// (no search of the project gives their text or names: git leaves a nested repository out, so this part can pass on the
+/// code before the cover), and inside a folder that is no repository (no name list, search or read tells of them).
 #[test]
 fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
     const FILES: [&str; 3] = ["secret.txt", "den/x.txt", "conf/a.ini"];
     saman::entry(|b| {
         let root = Root::new(b);
         let proj = root.dir.path().join("h/p");
+        let other = root.dir.path().join("h/r");
+        let plain = root.dir.path().join("h/plain");
         for folder in ["src", "den", "conf"] {
             eitri::fs::create_dir_all(b, proj.join(folder)).unwrap();
         }
-        git(b, &proj, &["init", "-q"]);
-        git(b, &proj, &["config", "user.name", "t"]);
-        git(b, &proj, &["config", "user.email", "t@example.invalid"]);
+        eitri::fs::create_dir_all(b, &other).unwrap();
+        eitri::fs::create_dir_all(b, &plain).unwrap();
+        eitri::fs::write(b, plain.join("note.txt"), "tail\n").unwrap();
+        for repository in [&proj, &other] {
+            git(b, repository, &["init", "-q"]);
+            git(b, repository, &["config", "user.name", "t"]);
+            git(
+                b,
+                repository,
+                &["config", "user.email", "t@example.invalid"],
+            );
+        }
         eitri::fs::write(b, proj.join("src/lib.rs"), "pub fn tail() {}\n").unwrap();
+        eitri::fs::write(b, proj.join(".gitignore"), "ignored/\n").unwrap();
         for name in FILES {
             eitri::fs::write(b, proj.join(name), format!("tail = {MARK}\n")).unwrap();
         }
-        git(b, &proj, &["add", "-A", "-f"]);
-        git(b, &proj, &["commit", "-q", "-m", "one"]);
+        // its name holds the mark too: a list of names that shows it is a door
+        let named = format!("{MARK}.txt");
+        for name in ["inner.txt", named.as_str()] {
+            eitri::fs::write(b, other.join(name), format!("tail = {MARK}\n")).unwrap();
+        }
+        for repository in [&proj, &other] {
+            git(b, repository, &["add", "-A", "-f"]);
+            git(b, repository, &["commit", "-q", "-m", "one"]);
+        }
         let head = git(b, &proj, &["rev-parse", "HEAD"]);
         let list = root.dir.path().join("h/c/personal-notes-deny.json");
         eitri::fs::create_dir_all(b, list.parent().unwrap()).unwrap();
@@ -375,6 +398,7 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
             {"kind": "file", "path": proj.join("secret.txt")},
             {"kind": "folder", "path": proj.join("den")},
             {"kind": "glob", "path": proj.join("conf/*.ini")},
+            {"kind": "folder", "path": other},
         ]);
         let text = json!({"version": 1, "entries": entries}).to_string();
         eitri::fs::write(b, list, text).unwrap();
@@ -383,25 +407,27 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
         hub.wait_ready(b, &socket);
         let mut c = Client::open(b, &socket);
         c.hello(b, &socket);
-        let bound = ask_hub(
-            &mut c,
-            1,
-            "outside/bind",
-            json!({"kind": "test", "root": proj, "role": "worker"}),
-        );
-        assert!(bound["error"].is_null(), "{bound}");
+        for (id, project) in [(1, &proj), (2, &plain)] {
+            let params = json!({"kind": "test", "root": project, "role": "worker"});
+            let bound = ask_hub(&mut c, id, "outside/bind", params);
+            assert!(bound["error"].is_null(), "{bound}");
+        }
         let below = proj.join(".claude/worktrees/below");
         let away = root.dir.path().join("h/away");
-        for (at, branch) in [(&below, "below"), (&away, "away")] {
+        for (of, at, branch) in [
+            (&proj, below.clone(), "below"),
+            (&proj, away.clone(), "away"),
+            (&other, proj.join("inner/plain"), "inner"),
+            (&other, proj.join("ignored/hidden"), "hidden"),
+            (&other, plain.join("sub/wt"), "outside"),
+        ] {
             let at = at.display().to_string();
-            git(b, &proj, &["worktree", "add", "-q", "-b", branch, &at]);
+            git(b, of, &["worktree", "add", "-q", "-b", branch, &at]);
         }
         eitri::fs::symlink(b, away.join("secret.txt"), proj.join("way")).unwrap();
-        let mut bridge = Bridge::start_in(b, &root, &proj);
-        bridge.handshake(b);
         let mut doors = BTreeSet::new();
         let mut id = 100;
-        let mut ask = |tool: &str, op: &str, args: Value| {
+        let mut ask = |bridge: &mut Bridge, tool: &str, op: &str, args: Value| {
             id += 1;
             let call = json!({"op": op, "args": args});
             bridge.send(json!({"jsonrpc": "2.0", "id": id, "method": "tools/call",
@@ -414,23 +440,44 @@ fn an_entry_of_the_list_holds_in_a_worktree_that_is_made_after_it() {
                 doors.insert(format!("{tool} {call}"));
             }
         };
-        ask("code", "read", json!({"path": "way"}));
+        let looks = [
+            (
+                "search",
+                json!({"query": QUERY, "mode": "text", "include_ignored": true}),
+            ),
+            ("search", json!({"query": QUERY, "mode": "name"})),
+            ("files", json!({"query": QUERY})),
+        ];
+        let mut outside = Bridge::start_in(b, &root, &plain);
+        outside.handshake(b);
+        for (op, args) in looks.clone() {
+            ask(&mut outside, "code", op, args);
+        }
+        ask(
+            &mut outside,
+            "code",
+            "read",
+            json!({"path": "sub/wt/inner.txt"}),
+        );
+        let mut bridge = Bridge::start_in(b, &root, &proj);
+        bridge.handshake(b);
+        for (op, args) in looks {
+            ask(&mut bridge, "code", op, args);
+        }
+        ask(&mut bridge, "code", "read", json!({"path": "way"}));
         for tree in [&below, &away] {
             let tree = tree.display().to_string();
             for name in FILES {
-                ask("code", "read", json!({"path": name, "worktree": tree}));
-                ask(
-                    "change",
-                    "edit",
-                    json!({"path": name, "old": "tail", "new": "t", "worktree": tree}),
-                );
+                let read = json!({"path": name, "worktree": tree});
+                ask(&mut bridge, "code", "read", read);
+                let edit = json!({"path": name, "old": "tail", "new": "t", "worktree": tree});
+                ask(&mut bridge, "change", "edit", edit);
             }
-            ask(
-                "code",
-                "search",
-                json!({"query": QUERY, "mode": "text", "include_ignored": true, "worktree": tree}),
-            );
-            ask("code", "commit", json!({"sha": head, "worktree": tree}));
+            let search =
+                json!({"query": QUERY, "mode": "text", "include_ignored": true, "worktree": tree});
+            ask(&mut bridge, "code", "search", search);
+            let commit = json!({"sha": head, "worktree": tree});
+            ask(&mut bridge, "code", "commit", commit);
         }
         hub.end(b);
         assert!(
