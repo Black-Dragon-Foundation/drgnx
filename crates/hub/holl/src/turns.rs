@@ -1,13 +1,13 @@
 //! The calls that run off their connection's line (docs/develop/hub.md, "Calls that run beside the line"). The line
 //! reads one call after the other, so a handler that waits for a program, a disk or a long read would hold every
 //! other call of the editor. [`lane`] is the one place that says which methods run beside the line, and which of them
-//! wait for each other.
+//! wait for each other: a call runs in order with those of its key, beside all others, or the newest of its kind wins.
 
 use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 /// How many calls may wait for one key of one connection, and how many of one connection may be beside its line.
 pub(crate) const WAITING_PER_KEY: usize = 32;
@@ -20,6 +20,8 @@ pub(crate) enum Lane {
     Free,
     /// After the calls of the same key that were read before it.
     Turn(String),
+    /// Beside all others, and it replaces the call of the same key that still runs: its handler is told.
+    Newest(String),
 }
 
 /// The lane of METHOD with PARAMS; none: the call stays on the line.
@@ -85,8 +87,10 @@ pub(crate) fn lane(method: &str, params: &Value) -> Option<Lane> {
         | "review/files"
         | "review/file"
         | "undo/state" => Some(Lane::Free),
-        "lsp/definition" | "lsp/references" | "lsp/hover" | "lsp/completion" | "lsp/resolve"
-        | "lsp/signature" | "lsp/diagnostics" | "lsp/format" | "lsp/actions" => Some(Lane::Free),
+        // what is asked while the user types: an older question has no reader any more
+        "lsp/completion" | "lsp/hover" | "lsp/signature" => Some(Lane::Newest(method.to_owned())),
+        "lsp/definition" | "lsp/references" | "lsp/resolve" | "lsp/diagnostics" | "lsp/format"
+        | "lsp/actions" => Some(Lane::Free),
         "notebook/interrupt" | "notebook/input" => None,
         "notebook/kernels" | "notebook/tail" | "notebook/output" | "notebook/log" => {
             Some(Lane::Free)
@@ -122,6 +126,8 @@ struct Held {
     no: u64,
     /// Each key's last turn (its number, and what ends when it ends) and how many of its turns have not ended.
     keys: HashMap<Key, (u64, Option<oneshot::Receiver<()>>, usize)>,
+    /// The newest call of each key where the newest wins: its number, and what tells it that it is replaced.
+    newest: HashMap<Key, (u64, Arc<Notify>)>,
     /// Each connection's calls beside its line, and whether it is gone.
     conns: HashMap<u64, (usize, Arc<AtomicBool>)>,
 }
@@ -138,6 +144,8 @@ pub(crate) struct Turn {
     before: Option<oneshot::Receiver<()>>,
     conn: u64,
     key: Option<(Key, u64)>,
+    newest: Option<(Key, u64)>,
+    replaced: Arc<Notify>,
     gone: Arc<AtomicBool>,
     /// Its drop ends the wait of the next turn.
     _done: oneshot::Sender<()>,
@@ -156,8 +164,20 @@ impl Turns {
         {
             return Err(Full);
         }
+        let replaced = Arc::new(Notify::new());
+        let mut newest = None;
         let (before, key) = match lane {
             Lane::Free => (None, None),
+            Lane::Newest(key) => {
+                let key = (conn, key.clone());
+                held.no += 1;
+                let no = held.no;
+                if let Some((_, older)) = held.newest.insert(key.clone(), (no, replaced.clone())) {
+                    older.notify_one();
+                }
+                newest = Some((key, no));
+                (None, None)
+            }
             Lane::Turn(key) => {
                 let key = (conn, key.clone());
                 if held.keys.get(&key).is_some_and(|k| k.2 >= WAITING_PER_KEY) {
@@ -179,6 +199,8 @@ impl Turns {
             before,
             conn,
             key,
+            newest,
+            replaced,
             gone,
             _done: done,
             turns: self.clone(),
@@ -203,6 +225,11 @@ impl Turn {
         self
     }
 
+    /// Told (one permit) when a newer call of the same key replaces this one.
+    pub(crate) fn replaced(&self) -> Arc<Notify> {
+        self.replaced.clone()
+    }
+
     /// Whether the connection that asked is gone.
     pub(crate) fn gone(&self) -> bool {
         self.gone.load(Ordering::Acquire)
@@ -219,6 +246,11 @@ impl Drop for Turn {
             if k.2 == 0 {
                 held.keys.remove(key);
             }
+        }
+        if let Some((key, no)) = &self.newest
+            && held.newest.get(key).is_some_and(|k| k.0 == *no)
+        {
+            held.newest.remove(key);
         }
         if let Some(c) = held.conns.get_mut(&self.conn) {
             c.0 -= 1;
@@ -237,6 +269,33 @@ mod tests {
 
     fn key(name: &str) -> Lane {
         Lane::Turn(name.to_owned())
+    }
+
+    /// Proves: the call that the newest replaces is told, and no other one.
+    #[test]
+    fn the_newest_of_a_kind_replaces_the_one_before() {
+        saman::block_on_current(async move {
+            let turns = Turns::default();
+            let newest = |name: &str| Lane::Newest(name.to_owned());
+            let first = turns.take(1, &newest("hover")).expect("room");
+            let other = turns.take(1, &newest("completion")).expect("room");
+            let far = turns.take(2, &newest("hover")).expect("room");
+            let second = turns.take(1, &newest("hover")).expect("room");
+            let told = |t: &Turn| {
+                let replaced = t.replaced();
+                async move {
+                    tokio::select! {
+                        biased;
+                        () = replaced.notified() => true,
+                        () = std::future::ready(()) => false,
+                    }
+                }
+            };
+            assert!(told(&first).await);
+            assert!(!told(&other).await && !told(&far).await && !told(&second).await);
+            drop((first, second, other, far));
+            assert!(saman::lock(&turns.0).newest.is_empty());
+        })
     }
 
     /// Proves: a call waits for the one before it of the same key, and not for one of another key or a free one.

@@ -1644,9 +1644,9 @@ impl Front {
             | Params::ServersStart(_)
             | Params::ServersStop(_)) => {
                 // the arm's future takes what it names: the number, not the session
-                let conn = s.conn;
+                let (conn, replaced) = (s.conn, s.replaced.clone());
                 arm!(
-                    crate::language_servers::serve(self, conn, p)
+                    crate::language_servers::serve(self, conn, replaced, p)
                         .await
                         .unwrap_or_else(|_| unserved(method))
                 )

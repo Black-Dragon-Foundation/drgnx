@@ -19,6 +19,7 @@ impl Front {
         match self.turns.take(s.conn, &lane) {
             Ok(turn) => {
                 let (mut s, out) = (s.aside(), out.clone());
+                s.replaced = Some(turn.replaced());
                 crate::clock::spawn("front:beside", async move {
                     let turn = turn.wait().await;
                     // a listing whose connection is gone would leave a watch that nothing ends

@@ -42,6 +42,8 @@ pub struct Session {
     /// Set by `mcp/attach` once answered: the connection carries MCP from its next byte, as this identity, holding
     /// its place among the attached bridges ([`crate::outside::Bound`]).
     pub attach: Option<crate::outside::Attached>,
+    /// Told when a newer call replaces the one that this copy of the session answers ([`crate::turns`]).
+    pub(crate) replaced: Option<std::sync::Arc<tokio::sync::Notify>>,
 }
 
 /// What a connection is handed on as, once an attach has been answered ([`Session::take_handoff`]).
@@ -66,6 +68,7 @@ impl Session {
             peer_pid: None,
             cwd: None,
             attach: None,
+            replaced: None,
         }
     }
 
@@ -88,6 +91,7 @@ impl Session {
             peer_pid: self.peer_pid,
             cwd: self.cwd.clone(),
             attach: None,
+            replaced: None,
         }
     }
 
