@@ -311,6 +311,8 @@ pub struct Options {
     pub sources: Option<PathBuf>,
     /// Whether each library also takes the parser test ([`STRESS_ROWS`]), as the check of an extension folder asks.
     pub stress: bool,
+    /// Ends a fetch or a compile that runs: the caller keeps a clone and says stop.
+    pub stop: draugr::run::Stop,
 }
 
 impl fmt::Debug for Options {
@@ -343,6 +345,7 @@ impl Options {
             build_timeout: Duration::from_secs(600),
             sources: None,
             stress: false,
+            stop: draugr::run::Stop::default(),
         }
     }
 }
@@ -645,7 +648,7 @@ fn child_build(b: &saman::Blocking, job: &BuildJob, opts: &Options) -> Result<()
     let start = (opts.build_launch)(b, job)
         .map_err(|why| fail(format!("cannot run the compiler: {why}")))?;
     let prog = start.spec.program.clone();
-    let ran = draugr::run(b, start.spec, opts.build_timeout);
+    let ran = draugr::run::run_until(b, start.spec, opts.build_timeout, &opts.stop);
     if let Some(why) = (start.end)(b) {
         return Err(fail(why));
     }
@@ -685,7 +688,7 @@ fn child_build(b: &saman::Blocking, job: &BuildJob, opts: &Options) -> Result<()
 fn child_fetch(b: &saman::Blocking, job: &FetchJob, opts: &Options) -> Result<String, JobError> {
     let start = (opts.fetch_launch)(b, job)
         .map_err(|why| JobError::Fetch(format!("cannot run git: {why}")))?;
-    let ran = draugr::run(b, start.spec, fetch::GIT_DEADLINE);
+    let ran = draugr::run::run_until(b, start.spec, fetch::GIT_DEADLINE, &opts.stop);
     if let Some(why) = (start.end)(b) {
         return Err(JobError::Fetch(why));
     }

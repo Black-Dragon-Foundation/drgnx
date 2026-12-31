@@ -57,7 +57,7 @@ impl Over<'_> {
             .map(|l| l.trim_end_matches('\r').to_string())
     }
 
-    /// Our place (LINE, COLUMN) of PATH as the server's position. `None`: the view has no such line.
+    /// The indent of LINE of PATH.
     pub fn indent(&self, path: &Path, line: u64) -> String {
         let line = self.line(path, line).unwrap_or_default();
         line.chars()
@@ -72,18 +72,27 @@ impl Over<'_> {
         Some(json!({"line": line, "character": character}))
     }
 
-    /// The server's position in PATH as our (line, column). `None`: it does not fit the view.
-    fn place(&self, path: &Path, position: &Value) -> Option<(u64, u64)> {
+    /// The server's position in LINES as our (line, column). `None`: it does not fit the text.
+    fn place(&self, lines: &[&str], position: &Value) -> Option<(u64, u64)> {
         let line = position["line"].as_u64()?;
         let character = position["character"].as_u64()?;
-        let text = self.line(path, line)?;
-        let column = to_bytes(self.columns, &text, character);
+        let text = lines
+            .get(usize::try_from(line).ok()?)?
+            .trim_end_matches('\r');
+        let column = to_bytes(self.columns, text, character);
         (column <= text.len() as u64).then_some((line, column))
     }
 
+    /// One range. A list of them takes the text once and asks [`Over::range_in`].
     pub(crate) fn range(&self, path: PathBuf, range: &Value) -> Option<Place> {
-        let (line, column) = self.place(&path, &range["start"])?;
-        let (end_line, end_column) = self.place(&path, &range["end"])?;
+        let text = (self.text)(&path)?;
+        let lines: Vec<&str> = text.split('\n').collect();
+        self.range_in(&lines, path, range)
+    }
+
+    fn range_in(&self, lines: &[&str], path: PathBuf, range: &Value) -> Option<Place> {
+        let (line, column) = self.place(lines, &range["start"])?;
+        let (end_line, end_column) = self.place(lines, &range["end"])?;
         Some(Place {
             path,
             line,
@@ -271,11 +280,15 @@ pub fn hover(result: &Value) -> Option<String> {
 
 /// The items of a diagnostics report or of a `publishDiagnostics`, all of the file PATH.
 pub fn problems(items: &Value, path: &Path, over: &Over) -> Vec<Problem> {
+    let Some(text) = (over.text)(path) else {
+        return Vec::new();
+    };
+    let lines: Vec<&str> = text.split('\n').collect();
     list(items)
         .into_iter()
         .filter_map(|d| {
             Some(Problem {
-                place: over.range(path.to_path_buf(), &d["range"])?,
+                place: over.range_in(&lines, path.to_path_buf(), &d["range"])?,
                 severity: match d["severity"].as_u64() {
                     Some(2) => "warning",
                     Some(3) => "information",
@@ -295,10 +308,15 @@ pub fn edits(result: &Value, path: &Path, over: &Over) -> villa::Result<Vec<Edit
     if all.len() > EDITS_MOST {
         return Err(villa::Error::invalid(TOO_MANY));
     }
+    if all.is_empty() {
+        return Ok(Vec::new());
+    }
+    let text = (over.text)(path).ok_or_else(|| villa::Error::invalid(UNFIT))?;
+    let lines: Vec<&str> = text.split('\n').collect();
     all.into_iter()
         .map(|e| {
             Some(Edit {
-                place: over.range(path.to_path_buf(), &e["range"])?,
+                place: over.range_in(&lines, path.to_path_buf(), &e["range"])?,
                 text: e["newText"].as_str()?.to_string(),
             })
         })
@@ -522,6 +540,49 @@ mod tests {
         assert_eq!((rows[0].kind, incomplete), (Some("function"), false));
         let (rows, incomplete) = completions(&list, path, &over, "", "");
         assert_eq!((rows.len(), incomplete), (ROWS_MOST, true));
+    }
+
+    #[test]
+    fn a_row_keeps_the_range_that_it_replaces_and_its_import() {
+        let over = Over {
+            columns: Columns::Utf8,
+            text: &text,
+        };
+        let at = |from: u64, to: u64| json!({"start": {"line": 0, "character": from}, "end": {"line": 0, "character": to}});
+        let list = json!([{
+            "label": "name",
+            "textEdit": {"newText": "?.name", "range": at(1, 2)},
+            "additionalTextEdits": [{"newText": "use a;\n", "range": at(0, 0)}],
+        }]);
+        let (rows, _) = completions(&list, Path::new("/w/a.rs"), &over, "", "");
+        let range = rows[0].range.as_ref().map(|p| (p.column, p.end_column));
+        assert_eq!((range, rows[0].insert.as_str()), (Some((1, 2)), "?.name"));
+        assert_eq!(rows[0].edits[0].text, "use a;\n");
+    }
+
+    #[test]
+    fn two_thousand_problems_of_a_file_of_a_megabyte_take_its_text_once() {
+        let file = "0123456789012345678901234567890123456789\n".repeat(25_000);
+        let taken = std::cell::Cell::new(0);
+        let read = |_: &Path| {
+            taken.set(taken.get() + 1);
+            Some(file.clone())
+        };
+        let over = Over {
+            columns: Columns::Utf8,
+            text: &read,
+        };
+        let items: Vec<Value> = (0..2_000)
+            .map(|i| {
+                let line = 20_000 + i;
+                json!({"message": "m", "range": {
+                    "start": {"line": line, "character": 0}, "end": {"line": line, "character": 4}
+                }})
+            })
+            .collect();
+        let found = problems(&Value::Array(items), Path::new("/w/a.rs"), &over);
+        assert_eq!((found.len(), taken.get()), (2_000, 1));
+        assert_eq!(found[1_999].place.line, 21_999);
     }
 
     #[test]

@@ -9,6 +9,49 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::spawn::{Spec, spawn};
 
+/// A word that a run is not wanted any more, the same for each clone: [`run_until`] ends the child's process group at
+/// once, and starts no child after it.
+#[derive(Clone, Debug, Default)]
+pub struct Stop(std::sync::Arc<tokio::sync::watch::Sender<bool>>);
+
+impl Stop {
+    pub fn stop(&self) {
+        self.0.send_replace(true);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        *self.0.borrow()
+    }
+
+    async fn stopped(&self) {
+        // the sender is this value's own: the wait ends by a stop alone
+        let mut seen = self.0.subscribe();
+        if seen.wait_for(|stop| *stop).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+fn stopped_error() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "the run was stopped")
+}
+
+/// [`run`] that STOP ends from another thread: [`io::ErrorKind::Interrupted`] then.
+#[track_caller]
+pub fn run_until(
+    b: &saman::Blocking,
+    spec: Spec,
+    deadline: Duration,
+    stop: &Stop,
+) -> io::Result<Output> {
+    saman::plane::check("draugr::run");
+    let stop = stop.clone();
+    saman::apart(b, "draugr-run", async move {
+        run_stoppable(spec, Vec::new(), deadline, &stop).await
+    })
+    .map_err(io::Error::other)?
+}
+
 /// What a child printed and how it ended.
 #[derive(Debug)]
 pub struct Output {
@@ -156,6 +199,18 @@ pub async fn run_with_input_async(
     input: Vec<u8>,
     deadline: Duration,
 ) -> io::Result<Output> {
+    run_stoppable(spec, input, deadline, &Stop::default()).await
+}
+
+async fn run_stoppable(
+    spec: Spec,
+    input: Vec<u8>,
+    deadline: Duration,
+    stop: &Stop,
+) -> io::Result<Output> {
+    if stop.is_stopped() {
+        return Err(stopped_error());
+    }
     {
         let mut child = spawn(spec).await?;
         let mut stdout = child.take_stdout();
@@ -178,7 +233,14 @@ pub async fn run_with_input_async(
             Ok::<_, io::Error>(bytes)
         };
         // the window is spent by the time this wait ran: a host that froze the process does not end the child's run
-        let joined = stund::within(deadline, async { tokio::join!(write, read) }).await;
+        let joined = tokio::select! {
+            joined = stund::within(deadline, async { tokio::join!(write, read) }) => joined,
+            () = stop.stopped() => {
+                // the child's group is ended and reaped
+                child.wait_deadline(Duration::ZERO).await?;
+                return Err(stopped_error());
+            }
+        };
         let (written, bytes) = match joined {
             Ok(done) => done,
             Err(over) => {
@@ -443,6 +505,32 @@ mod tests {
             assert_eq!(out.status.code(), Some(0));
         })
         .unwrap();
+    }
+
+    /// A stop ends a child that runs, long before its deadline; after a stop no child is started.
+    #[test]
+    fn a_stop_ends_a_running_child_at_once() {
+        const DEADLINE: Duration = Duration::from_secs(3600);
+        let clock = stund::Manual::default();
+        let _on = clock.on_this_thread();
+        let stop = Stop::default();
+        let e = saman::block_on_current(async {
+            let run = run_stoppable(sh("sleep 600"), Vec::new(), DEADLINE, &stop);
+            let steps = async {
+                // the wait for the child is armed: it runs
+                while clock.next_due() != Some(DEADLINE) {
+                    tokio::task::yield_now().await;
+                }
+                stop.stop();
+            };
+            tokio::join!(run, steps).0
+        })
+        .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
+        let e = saman::entry(|b| run_until(b, sh("echo late"), DEADLINE, &stop))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::Interrupted);
     }
 
     #[test]

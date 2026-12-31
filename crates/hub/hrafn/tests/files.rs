@@ -130,6 +130,23 @@ fn path_globs_include_exclude_and_comma_lists() {
     let list = PathGlobs::new(&s(&["core/*.el, tests/"]), &[]);
     assert!(list.allows("core/hub.el") && list.allows("tests/x/y.rs"));
     assert!(!list.allows("core/sub/hub.el"), "* stays in one component");
+    // braces are alternatives, with `**` and without, and their commas separate no globs
+    let two = PathGlobs::new(&s(&["{crates,docs}/**"]), &[]);
+    assert!(two.allows("crates/a.rs") && two.allows("docs/x/b.md"));
+    assert!(!two.allows("test/a.rs"));
+    let three = PathGlobs::new(&s(&["{crates,test,docs}/**"]), &[]);
+    assert!(three.allows("crates/a.rs") && three.allows("test/a.rs") && three.allows("docs/b.md"));
+    let names = PathGlobs::new(
+        &s(&["docs/{develop,guide,nothing}.md, {app/**,crates/ui/**}"]),
+        &[],
+    );
+    assert!(names.allows("docs/develop.md") && names.allows("docs/guide.md"));
+    assert!(names.allows("app/src/a.rs") && names.allows("crates/ui/b.rs"));
+    assert!(!names.allows("docs/other.md") && !names.allows("crates/hub/c.rs"));
+    assert_eq!(
+        hrafn::files::globs_of("a/{b,c{d,e}}/{f}, g"),
+        ["a/b/{f}", "a/cd/{f}", "a/ce/{f}", "g"]
+    );
     // only an exclude: everything else stays
     let ex = PathGlobs::new(&[], &s(&["tests/"]));
     assert!(ex.allows("src/a.rs") && !ex.allows("tests/a.rs"));

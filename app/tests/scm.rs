@@ -155,10 +155,13 @@ fn a_commit_message_is_there_after_a_restart() {
         common::turn(&mut app, b, 1);
         app.keep_unsaved(b).unwrap();
         drop(app);
+        // the repository is not read this time: the words are there all the same
+        stub.hold("git/changes");
         let mut app = app_at(b, &rt, dir.path(), stub.socket());
         app.keep_unsaved(b).unwrap();
         shown(&mut app, b);
         until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
             app.window_text(1).contains("kept words")
         });
         drop((stub, app, rt));
@@ -211,8 +214,13 @@ fn a_commit_that_ends_after_its_project_was_left_is_not_lost() {
         let sent = rt.drive(until(&mut stub, "git/commit"));
         shows(&mut app, b, &other);
         assert_eq!(app.scm_held(), 2, "kept for the answer");
-        stub.push(&json!({ "id": sent["id"], "result": {} }));
-        until_app(b, &rt, &mut app, |app| app.scm_held() == 1);
+        stub.push(&json!({ "id": sent["id"], "result": { "sha": "7310cfb0" } }));
+        // a turn lets the Source Control of the left project go, as the run loop's does
+        let let_go = |app: &mut App| {
+            common::turn(app, b, 1);
+            app.scm_held() == 1
+        };
+        until_app(b, &rt, &mut app, let_go);
         shows(&mut app, b, &root);
         common::turn(&mut app, b, 1);
         assert_eq!(app.scm_message(1).as_deref(), Some(""));
@@ -225,9 +233,10 @@ fn a_commit_that_ends_after_its_project_was_left_is_not_lost() {
         until_app(b, &rt, &mut app, |app| {
             notices(app).iter().any(|(t, x)| format!("{t} {x}").contains("hook said no"))
         });
-        until_app(b, &rt, &mut app, |app| app.scm_held() == 1);
+        until_app(b, &rt, &mut app, let_go);
         shows(&mut app, b, &root);
         until_app(b, &rt, &mut app, |app| {
+            common::turn(app, b, 1);
             app.scm_message(1).as_deref() == Some("refused words")
         });
         drop((stub, app, rt));

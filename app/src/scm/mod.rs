@@ -878,6 +878,10 @@ impl App {
                 if message.trim().is_empty() {
                     return Err(villa::Error::invalid("Type a commit message first."));
                 }
+                // "all" is what the user saw: with no list read, they saw none
+                if !s.read || !s.none.is_empty() {
+                    return Err(villa::Error::invalid("The repository is not read yet."));
+                }
                 // as the button says; the hub asks git again and refuses "all" when something is staged
                 let all = s.staged() == 0;
                 let params = s.params(json!({ "message": message, "all": all }));

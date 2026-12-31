@@ -38,10 +38,18 @@ fn internal(message: impl ToString) -> Error {
     Error::new(ErrorCode::Internal, message.to_string())
 }
 
+/// The operation at work on one extension.
+struct At {
+    op: u64,
+    step: &'static str,
+    /// Ends its download.
+    stop: draugr::run::Stop,
+}
+
 #[derive(Default)]
 struct Held {
-    /// By id: the operation at work on it, and its step.
-    working: BTreeMap<String, (u64, &'static str)>,
+    /// By id: the operation at work on it.
+    working: BTreeMap<String, At>,
     failed: BTreeMap<String, String>,
     /// By id: the bytes on the disk of one that is at work.
     got: BTreeMap<String, u64>,
@@ -301,7 +309,7 @@ impl Shelf {
                         .unwrap_or_else(|| id.to_owned()),
                     ours: row.is_some(),
                     state,
-                    step: working.map(|(_, step)| (*step).to_owned()),
+                    step: working.map(|at| at.step.to_owned()),
                     version: installed.map(|e| e.version.clone()),
                     update,
                     listed: row.map(|r| r.version.clone()),
@@ -494,7 +502,13 @@ impl Shelf {
                     }
                     let op = self.ops.fetch_add(1, Ordering::Relaxed);
                     held.failed.remove(&row.id);
-                    held.working.insert(row.id.clone(), (op, "wait"));
+                    let stop = draugr::run::Stop::default();
+                    let at = At {
+                        op,
+                        step: "wait",
+                        stop,
+                    };
+                    held.working.insert(row.id.clone(), at);
                     held.got.remove(&row.id);
                     Some((row, op))
                 })
@@ -515,7 +529,7 @@ impl Shelf {
         saman::lock(&self.held)
             .working
             .get(id)
-            .is_some_and(|(of, _)| *of == op)
+            .is_some_and(|at| at.op == op)
     }
 
     async fn run(self: Arc<Self>, row: Row, op: u64, folder: Option<PathBuf>) {
@@ -526,7 +540,7 @@ impl Shelf {
             return;
         }
         if let Some(at) = saman::lock(&self.held).working.get_mut(&row.id) {
-            at.1 = "fetch";
+            at.step = "fetch";
         }
         (self.told)(BTreeSet::from([row.id.clone()]));
         let (this, id, size) = (self.clone(), row.id.clone(), row.size);
@@ -560,7 +574,7 @@ impl Shelf {
         }
         {
             let mut held = saman::lock(&self.held);
-            if held.working.get(&id).is_none_or(|(of, _)| *of != op) {
+            if held.working.get(&id).is_none_or(|at| at.op != op) {
                 return;
             }
             held.working.remove(&id);
@@ -582,7 +596,17 @@ impl Shelf {
     ) -> Result<(), String> {
         let dirs = self.dirs().map_err(|e| e.message)?;
         let staging = dirs.staging(op);
-        let options = kvedja::packs_cli::job_options(b, &dirs.env, &staging.join("job"));
+        let mut options = kvedja::packs_cli::job_options(b, &dirs.env, &staging.join("job"));
+        let stop = saman::lock(&self.held)
+            .working
+            .get(&row.id)
+            .filter(|at| at.op == op)
+            .map(|at| at.stop.clone());
+        // stopped before its turn came: nothing is fetched
+        let Some(stop) = stop else {
+            return Ok(());
+        };
+        options.stop = stop;
         let (from_folder, from_git);
         let source: &dyn Source = match folder {
             Some(folder) => {
@@ -637,7 +661,9 @@ impl Shelf {
         let dirs = self.dirs()?;
         {
             let mut held = saman::lock(&self.held);
-            held.working.remove(id);
+            if let Some(at) = held.working.remove(id) {
+                at.stop.stop();
+            }
             held.failed.remove(id);
         }
         {
@@ -654,11 +680,17 @@ impl Shelf {
         self.shelf(b)
     }
 
-    /// `extensions/stop`: nothing that is not in place yet goes on. What is ready stays.
+    /// `extensions/stop`: nothing that is not in place yet goes on, and a download that runs ends. What is ready stays.
     pub fn stop(&self, b: &saman::Blocking) -> Result<Rows, Error> {
         let stopped: BTreeSet<String> = {
             let mut held = saman::lock(&self.held);
-            std::mem::take(&mut held.working).into_keys().collect()
+            std::mem::take(&mut held.working)
+                .into_iter()
+                .map(|(id, at)| {
+                    at.stop.stop();
+                    id
+                })
+                .collect()
         };
         (self.told)(stopped);
         self.shelf(b)

@@ -275,6 +275,16 @@ fn grammar_paths(env: &runstav::paths::Env) -> (PathBuf, PathBuf) {
     )
 }
 
+/// The threads that parse for the colours. A parse holds its thread until it ends or its time does
+/// (`skuggsja::highlight::parse_time`), so a file that runs that long holds one, and the other files have the rest.
+// fixed: that many files at their time limit at once hold the colours of the others
+const PARSER_THREADS: usize = 4;
+
+/// A pool that parses for the colours.
+fn parser_pool() -> villa::Result<Arc<saman::Executor>> {
+    Ok(Arc::new(saman::Executor::new(PARSER_THREADS)?))
+}
+
 /// Each grammar that GRAMMARS opened, with the hash of its library.
 fn set_of(grammars: &Grammars) -> Vec<(String, String)> {
     let open = |name: &str| {
@@ -926,7 +936,7 @@ impl App {
     /// [`App::load_grammars`] from the lock LOCK and the libraries under GRAMMARS; a test names its own.
     #[doc(hidden)]
     pub fn load_grammars_from(&mut self, lock: PathBuf, grammars: PathBuf) -> villa::Result<()> {
-        self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
+        self.panes.parsers = Some(parser_pool()?);
         self.panes.grammar_files = Some((lock, grammars));
         self.read_grammars()
     }
@@ -979,7 +989,7 @@ impl App {
         let (lock, grammars) = grammar_paths(env);
         match Grammars::load_lock(b, &lock, &grammars) {
             Ok(g) => {
-                self.panes.parsers = Some(Arc::new(saman::Executor::new(1)?));
+                self.panes.parsers = Some(parser_pool()?);
                 self.colour_with(g, wake);
                 Ok(true)
             }
@@ -2749,7 +2759,7 @@ impl App {
     pub fn colour_now(&mut self, grammars: Grammars, limit: u64) -> villa::Result<()> {
         let parsers = match &self.panes.parsers {
             Some(parsers) => parsers.clone(),
-            None => Arc::new(saman::Executor::new(1)?),
+            None => parser_pool()?,
         };
         let pool = parsers.handle();
         self.panes.parsers = Some(parsers);
@@ -2845,6 +2855,35 @@ mod tests {
             assert_eq!(app.grammar_names(), Some(Vec::new()));
         })
         .expect("the test's thread");
+    }
+
+    /// Proves: a parse that holds its thread until its time ends does not hold the parse of another file.
+    #[test]
+    fn a_parse_that_holds_a_thread_does_not_hold_the_next_one() {
+        let parsers = parser_pool().expect("a pool");
+        let ended = saman::Cancel::new();
+        let until = ended.clone();
+        let (started, began) = mpsc::channel();
+        let slow = parsers.spawn("test:slow-parse", async move {
+            saman::delivered(started.send(()), "the test");
+            // as a parse does: in one poll, until it is stopped
+            while !until.is_cancelled() {
+                std::thread::yield_now();
+            }
+        });
+        let (done, next) = mpsc::channel();
+        saman::entry(|b| {
+            saman::recv_timeout(b, &began, Duration::from_secs(10)).expect("the first starts");
+            let fast = parsers.spawn("test:fast-parse", async move {
+                saman::delivered(done.send(()), "the test");
+            });
+            let ran = saman::recv_timeout(b, &next, Duration::from_secs(10));
+            ended.cancel();
+            drop(fast);
+            ran.expect("the next one runs while the first one holds its thread");
+        })
+        .expect("the test's thread");
+        drop(slow);
     }
 
     /// A value that says on which thread it is dropped.
