@@ -3,7 +3,7 @@
 {"do": "sqlite", "path": "$DATA/work.db", "sql_file": "$SCENARIOS/../fixtures/work-db.sql"}
 {"do": "start", "hub": "h"}
 {"do": "connect", "conn": "c", "hub": "h"}
-{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"action": "browser.private", "who": {"role": "worker"}, "session": "s1", "plan": "plan:aaaaaaaaaaaa", "facts": {"target": {"host_port": "printer.local:631"}, "addr": "192.168.1.20:631", "class": "lan"}}}}
+{"do": "send", "conn": "c", "json": {"id": 1, "method": "__test_matrix_ask", "params": {"locked": true, "action": "browser.private", "who": {"role": "worker"}, "session": "s1", "plan": "plan:aaaaaaaaaaaa", "facts": {"target": {"host_port": "printer.local:631"}, "addr": "192.168.1.20:631", "class": "lan"}}}}
 {"do": "expect", "conn": "c", "json": {"id": 1, "result": {"gate": "ask", "card": "$capture:c1"}}}
 {"do": "sql_expect", "path": "$DATA/work.db", "sql": "select title, (select group_concat(json_extract(value, '$.id'), ' ') from json_each(card.data, '$.choices')) from card where id = $c1", "rows": [["s1 wants to open printer.local:631 → 192.168.1.20:631 (your LAN)", "once session plan refuse"]]}
 {"do": "send", "conn": "c", "json": {"id": 2, "method": "__test_matrix_ask", "params": {"action": "browser.private", "who": {"role": "worker"}, "session": "s1", "facts": {"target": {"host_port": "host.drgnx.internal:5173"}, "addr": "127.0.0.1:5173", "class": "loopback"}}}}

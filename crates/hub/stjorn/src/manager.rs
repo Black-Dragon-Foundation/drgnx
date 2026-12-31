@@ -812,6 +812,46 @@ pub async fn restore_delegation(f: &dyn Host, sid: &str) {
     lose_delegation(f, sid).await;
 }
 
+/// At the hub's start, before it serves: what each start recorded of its lock (`asession.enforced`) given to the gate,
+/// so a session that this hub did not start is judged as it was. A manager's worker gets its delegation back with it;
+/// one whose delegation is not there stays chat only until its next start says so ([`restore_delegation`]). A session
+/// with no such record stays chat only.
+pub async fn restore_locks(f: &dyn Host) {
+    let Some(db) = f.agents().db() else { return };
+    let rows = db
+        .read(|c| {
+            let mut q = c.prepare(
+                "select a.sid, a.parent, d.cells from asession a left join delegation d on d.sid = a.sid \
+                 where a.enforced = 1",
+            )?;
+            let it = q.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            Ok(it.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await;
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(e) => {
+            tracing::warn!("the sessions' recorded locks were not read: {e}");
+            return;
+        }
+    };
+    for (sid, parent, cells) in rows {
+        if parent.is_some() {
+            let Some(d) = cells.as_deref().and_then(cells_from) else {
+                continue;
+            };
+            f.matrix().set_delegated(&sid, d);
+        }
+        f.matrix().set_cap(&sid, false);
+    }
+}
+
 /// Worker SID never started: its delegation goes, in memory and in runtime.db.
 async fn forget_delegation(f: &dyn Host, sid: &str) {
     f.matrix().drop_delegation(sid);

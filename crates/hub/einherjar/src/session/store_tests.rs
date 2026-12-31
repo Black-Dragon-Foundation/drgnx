@@ -414,7 +414,7 @@ fn the_list_keeps_names_apart_and_loses_no_row_over_random_events_and_restarts()
                             task: None,
                             job: None,
                             acp: String::new(),
-                            enforced: false,
+                            locked: false,
                             parent: None,
                             at: next as f64,
                         };

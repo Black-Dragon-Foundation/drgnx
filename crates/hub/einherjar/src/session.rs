@@ -785,7 +785,7 @@ async fn insert_row(db: &urdr::Handle, s: &Session) {
             task: s.task.clone(),
             job: s.job.clone(),
             acp: s.acp.0.to_string(),
-            enforced: s.enforced,
+            locked: s.lock_held,
             parent: s.parent.clone(),
             at: s.started,
         },

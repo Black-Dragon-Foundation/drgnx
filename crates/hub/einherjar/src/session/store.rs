@@ -195,7 +195,9 @@ pub struct Record {
     pub task: Option<String>,
     pub job: Option<String>,
     pub acp: String,
-    pub enforced: bool,
+    /// drgnx held the agent's lock at this start (the column `enforced`): what the permissions gate reads at a hub's
+    /// next start for a session it did not start itself. False until the launch is done.
+    pub locked: bool,
     pub parent: Option<String>,
     pub at: f64,
 }
@@ -219,7 +221,7 @@ pub async fn record(db: &urdr::Handle, rec: Record) -> Result<(), urdr::Error> {
                 rec.task,
                 rec.job,
                 rec.acp,
-                i64::from(rec.enforced),
+                i64::from(rec.locked),
                 rec.parent,
                 rec.at,
             ),
@@ -243,7 +245,7 @@ pub async fn record_first(
         c.execute(
             "insert into asession(sid, name, profile, role, cwd, task, job, acp, enforced, parent, at) \
              values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) on conflict(sid) do update set \
-             profile = excluded.profile, role = excluded.role, cwd = excluded.cwd",
+             profile = excluded.profile, role = excluded.role, cwd = excluded.cwd, enforced = excluded.enforced",
             (
                 rec.sid,
                 rec.name,
@@ -253,7 +255,7 @@ pub async fn record_first(
                 rec.task,
                 rec.job,
                 rec.acp,
-                i64::from(rec.enforced),
+                i64::from(rec.locked),
                 rec.parent,
                 rec.at,
             ),

@@ -1041,7 +1041,7 @@ pub async fn open_with(
                 task: p.task.as_ref().map(|t| t.as_str().to_string()),
                 job: p.job.as_ref().map(|j| j.as_str().to_string()),
                 acp: String::new(),
-                enforced: false,
+                locked: false,
                 parent: parent.clone(),
                 at: now(),
             };
