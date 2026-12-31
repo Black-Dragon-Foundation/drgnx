@@ -1,13 +1,12 @@
-//! The Source Control view (`scm/subscribe`, `scm/set`) and the git commands it runs (`git/stage`, `git/commit`, …;
-//! docs/develop/hub.md, "The Source Control view").
+//! The Source Control view (`scm/subscribe`, `scm/set`; docs/develop/hub.md, "The Source Control view"). The git
+//! commands (`git/stage`, `git/commit`, …) are `laekr::git_actions`.
 //!
 //! A view lists the repositories under the workspace's folders ([`repos::find`], on a thread), reads each one's status
 //! (and, its graph unfolded, its history) on a thread, and sends its rows ([`rows::rows`]); the store diffs them, so a
 //! later read patches only what changed. While the view lives, one thread per view watches every repository's git
 //! dir (a commit, a stage or a checkout made anywhere) and reads the shown ones again every [`POLL`] for files changed
-//! outside git; the editor asks again after a save and when its frame takes the focus. Every git command runs on a
-//! blocking thread with a deadline ([`run::LOCAL`], [`run::COMMIT`]), and a remote one ([`remote`]) answers at once
-//! and ends with the event `scm-remote`, so the editor never waits on git.
+//! outside git; the editor asks again after a save and when its frame takes the focus. Every git command of the view
+//! runs on a thread with a deadline ([`run::LOCAL`]), so the editor never waits on git.
 
 pub mod graph;
 pub mod repos;
@@ -24,16 +23,11 @@ use crate::dispatch::Caller;
 use crate::front::Front;
 use repos::Found;
 use run::{As, GitError, LOCAL};
-use runstav::methods::scm::{
-    Branch, Branches, Checkout, Commit, Committed, DeleteBranch, Paths, Remote, RemoteEvent,
-    RemoteId, RemoteOp, Root, Set, Stash, StashOp, Subscribe, ViewAs, ViewId,
-};
+use runstav::methods::scm::{Set, Subscribe, ViewAs, ViewId};
 use runstav::methods::view::Display;
 use runstav::wire::{Error, ErrorCode};
-use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -120,13 +114,11 @@ impl ViewState {
     }
 }
 
-/// Every Source Control view, by (connection, view), the watch of each, and the remote commands running.
+/// Every Source Control view, by (connection, view), and the watch of each.
 #[derive(Default)]
 pub struct Scms {
     views: Mutex<BTreeMap<(u64, String), ViewState>>,
     watches: Mutex<BTreeMap<(u64, String), Sender<Heard>>>,
-    remotes: Mutex<BTreeMap<u64, Arc<AtomicBool>>>,
-    next: AtomicU64,
 }
 
 impl Scms {
@@ -147,23 +139,10 @@ impl Scms {
             *c != conn
         });
     }
-
-    /// The views showing the repository at ROOT.
-    fn showing(&self, root: &Path) -> Vec<(u64, String)> {
-        lock(&self.views)
-            .iter()
-            .filter(|(_, v)| v.repos.iter().any(|r| r.found.root == root))
-            .map(|(k, _)| k.clone())
-            .collect()
-    }
 }
 
 fn invalid(path: &str, message: &str) -> Error {
     Error::new(ErrorCode::InvalidParams, message).with_path(path)
-}
-
-fn failed(message: String) -> Error {
-    Error::new(ErrorCode::Internal, message)
 }
 
 impl Views {
@@ -298,21 +277,6 @@ fn reread(f: &Front, conn: u64, view: &str, roots: Option<&[PathBuf]>) {
     if changed {
         f.core.views.scm_publish(f, conn, view);
     }
-}
-
-/// Every view showing ROOT reads it again (after a command ran in it), on a thread.
-fn reread_everywhere(f: &Front, root: &Path) {
-    let Some(front) = f.core.views.front_weak() else {
-        return;
-    };
-    let root = root.to_path_buf();
-    saman::spawn_thread("ratatoskr:scm", move || {
-        let Some(f) = front.upgrade() else { return };
-        for (conn, view) in f.core.views.scms.showing(&root) {
-            reread(&f, conn, &view, Some(std::slice::from_ref(&root)));
-        }
-    })
-    .unwrap();
 }
 
 /// Scan CONN's VIEW's folders (generation GENERATION), read every repository, then watch them, on this thread.
@@ -527,355 +491,5 @@ pub fn set(f: &Front, c: &Caller, p: Set) -> Result<bool, Error> {
 /// `scm/close`.
 pub fn close(f: &Front, c: &Caller, p: ViewId) -> Result<bool, Error> {
     f.core.views.scms.stop(c.conn_id, &p.view);
-    Ok(true)
-}
-
-/// ROOT as a folder that is a repository's top.
-fn repo_root(root: &str) -> Result<PathBuf, Error> {
-    let p = PathBuf::from(root);
-    if !p.join(".git").exists() {
-        return Err(invalid("root", "the top folder of a git repository"));
-    }
-    Ok(p)
-}
-
-/// Run git ARGS in ROOT as WHO on a blocking thread (STDIN, DEADLINE); no view reads the repository again.
-async fn git_quiet(
-    root: &Path,
-    who: As,
-    args: Vec<String>,
-    stdin: Option<Vec<u8>>,
-    deadline: Duration,
-) -> Result<Vec<u8>, Error> {
-    let r = root.to_path_buf();
-    crate::clock::blocking(move || {
-        let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        run::git(&r, who, &args, stdin.as_deref(), Some(deadline), None)
-    })
-    .await
-    .map_err(|e| failed(e.to_string()))?
-    .map_err(|e| failed(e.message().to_owned()))
-}
-
-/// Run the user's git ARGS in ROOT on a blocking thread (STDIN, DEADLINE), then have the views showing it read it.
-async fn user_git(
-    f: &Front,
-    root: PathBuf,
-    args: Vec<String>,
-    stdin: Option<Vec<u8>>,
-    deadline: Duration,
-) -> Result<Vec<u8>, Error> {
-    let out = git_quiet(&root, As::User, args, stdin, deadline).await;
-    reread_everywhere(f, &root);
-    out
-}
-
-fn with_paths(head: &[&str], paths: &[String]) -> Vec<String> {
-    head.iter()
-        .map(|s| (*s).to_owned())
-        .chain(std::iter::once("--".to_owned()))
-        .chain(paths.iter().cloned())
-        .collect()
-}
-
-/// Whether ROOT has a commit yet.
-async fn has_head(root: &Path) -> bool {
-    let r = root.to_path_buf();
-    crate::clock::blocking(move || {
-        run::git(
-            &r,
-            As::Reader,
-            &["rev-parse", "--verify", "-q", "HEAD"],
-            None,
-            Some(LOCAL),
-            None,
-        )
-        .is_ok()
-    })
-    .await
-    .unwrap_or(false)
-}
-
-/// `git/stage`.
-pub async fn stage(f: &Front, p: Paths) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    user_git(f, root, with_paths(&["add", "-A"], &p.paths), None, LOCAL).await?;
-    Ok(true)
-}
-
-/// `git/unstage`: `restore --staged`, or before the first commit `rm --cached`.
-pub async fn unstage(f: &Front, p: Paths) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let head: &[&str] = if has_head(&root).await {
-        &["restore", "--staged"]
-    } else {
-        &["rm", "--cached", "-r", "-q"]
-    };
-    user_git(f, root, with_paths(head, &p.paths), None, LOCAL).await?;
-    Ok(true)
-}
-
-/// `git/discard`: the unstaged changes of tracked paths, back to the index's text.
-pub async fn discard(f: &Front, p: Paths) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    user_git(
-        f,
-        root.clone(),
-        with_paths(&["restore", "--worktree"], &p.paths),
-        None,
-        LOCAL,
-    )
-    .await?;
-    laekr::streams::merged::restored(f, &root, &p.paths).await;
-    Ok(true)
-}
-
-/// `git/commit`.  The views read the repository once, after the commit and the read of its sha (each `user_git` would
-/// make them read it, and the status is read per repository: the second read only repeated the first).
-pub async fn commit(f: &Front, p: Commit) -> Result<Committed, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let done = commit_quiet(&root, &p).await;
-    reread_everywhere(f, &root);
-    done
-}
-
-async fn commit_quiet(root: &Path, p: &Commit) -> Result<Committed, Error> {
-    if p.all {
-        git_quiet(root, As::User, vec!["add".into(), "-A".into()], None, LOCAL).await?;
-    }
-    let mut args: Vec<String> = vec!["commit".into(), "-q".into()];
-    if p.amend {
-        args.push("--amend".into());
-        if p.message.trim().is_empty() {
-            args.push("--no-edit".into());
-        }
-    }
-    let stdin = (!p.message.trim().is_empty()).then(|| p.message.clone().into_bytes());
-    if stdin.is_some() {
-        args.extend(["-F".into(), "-".into()]);
-    }
-    git_quiet(root, As::User, args, stdin, run::COMMIT).await?;
-    let sha = git_quiet(
-        root,
-        As::Reader,
-        vec!["rev-parse".into(), "HEAD".into()],
-        None,
-        LOCAL,
-    )
-    .await?;
-    Ok(Committed {
-        sha: String::from_utf8_lossy(&sha).trim().to_owned(),
-    })
-}
-
-/// `git/undo-commit`.
-pub async fn undo_commit(f: &Front, p: Root) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let args = ["reset", "--soft", "HEAD~1"].map(String::from).to_vec();
-    user_git(f, root, args, None, LOCAL).await?;
-    Ok(true)
-}
-
-/// The remote a branch with no upstream is published to: `origin`, else the only one.
-fn publish_remote(root: &Path) -> String {
-    let out = run::git(root, As::Reader, &["remote"], None, Some(LOCAL), None).unwrap_or_default();
-    let names: Vec<String> = String::from_utf8_lossy(&out)
-        .lines()
-        .map(str::to_owned)
-        .collect();
-    if names.len() == 1 && names[0] != "origin" {
-        names[0].clone()
-    } else {
-        "origin".to_owned()
-    }
-}
-
-/// `git/remote`: answers its id at once; a thread runs OP and sends `scm-remote` when it starts and ends.
-pub fn remote(f: &Front, c: &Caller, p: Remote) -> Result<RemoteId, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let scms = &f.core.views.scms;
-    let id = scms.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let cancel = Arc::new(AtomicBool::new(false));
-    lock(&scms.remotes).insert(id, cancel.clone());
-    let Some(front) = f.core.views.front_weak() else {
-        return Err(invalid("root", "the hub is starting"));
-    };
-    let (conn, op) = (c.conn_id, p.op);
-    let root2 = root.clone();
-    let event = move |f: &Front, state: &str, error: Option<String>| {
-        let e = RemoteEvent {
-            id,
-            root: root_string(&root),
-            op,
-            state: state.to_owned(),
-            error,
-        };
-        f.send_to(conn, "scm-remote", json!(e));
-    };
-    saman::spawn_thread("scm-remote", move || {
-        if let Some(f) = front.upgrade() {
-            event(&f, "running", None);
-        }
-        let steps: Vec<Vec<String>> = match op {
-            RemoteOp::Push => vec![vec!["push".into()]],
-            RemoteOp::Pull => vec![vec!["pull".into()]],
-            RemoteOp::Fetch => vec![vec!["fetch".into()]],
-            RemoteOp::Sync => vec![vec!["pull".into()], vec!["push".into()]],
-            RemoteOp::Publish => {
-                vec![vec![
-                    "push".into(),
-                    "-u".into(),
-                    publish_remote(&root2),
-                    "HEAD".into(),
-                ]]
-            }
-        };
-        let mut result = Ok(Vec::new());
-        for s in steps {
-            let args: Vec<&str> = s.iter().map(String::as_str).collect();
-            result = run::git(&root2, As::User, &args, None, None, Some(&cancel));
-            if result.is_err() {
-                break;
-            }
-        }
-        let Some(f) = front.upgrade() else { return };
-        lock(&f.core.views.scms.remotes).remove(&id);
-        match result {
-            Ok(_) => event(&f, "done", None),
-            Err(e) if e.kind() == villa::Kind::Cancelled => event(&f, "stopped", None),
-            Err(e) => event(&f, "failed", Some(e.message().to_owned())),
-        }
-        reread_everywhere(&f, &root2);
-    })
-    .map_err(|e| invalid("root", &e.to_string()))?;
-    Ok(RemoteId { id })
-}
-
-fn root_string(p: &Path) -> String {
-    p.to_string_lossy().into_owned()
-}
-
-/// `git/remote-stop`: false when ID is not running.
-pub fn remote_stop(f: &Front, p: RemoteId) -> Result<bool, Error> {
-    Ok(match lock(&f.core.views.scms.remotes).get(&p.id) {
-        Some(c) => {
-            c.store(true, Ordering::Relaxed);
-            true
-        }
-        None => false,
-    })
-}
-
-/// `git for-each-ref` OUTPUT (`%(refname)NUL%(committerdate:unix)NUL%(HEAD)` per line) as the picker lists it: local
-/// branches, then remote ones (not `*/HEAD`), each newest first (git sorted them).
-pub fn parse_branches(output: &[u8]) -> Vec<Branch> {
-    let mut local = Vec::new();
-    let mut remote = Vec::new();
-    for l in String::from_utf8_lossy(output).lines() {
-        let mut it = l.split('\0');
-        let (Some(name), Some(time), head) = (it.next(), it.next(), it.next()) else {
-            continue;
-        };
-        let time = time.parse().unwrap_or(0);
-        let current = head == Some("*");
-        if let Some(n) = name.strip_prefix("refs/heads/") {
-            local.push(Branch {
-                name: n.to_owned(),
-                remote: false,
-                current,
-                time,
-            });
-        } else if let Some(n) = name.strip_prefix("refs/remotes/")
-            && !n.ends_with("/HEAD")
-        {
-            remote.push(Branch {
-                name: n.to_owned(),
-                remote: true,
-                current: false,
-                time,
-            });
-        }
-    }
-    local.extend(remote);
-    local
-}
-
-/// `git/branches`.
-pub async fn branches(p: Root) -> Result<Branches, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let out = crate::clock::blocking(move || {
-        let args = [
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname)%00%(committerdate:unix)%00%(HEAD)",
-            "refs/heads",
-            "refs/remotes",
-        ];
-        run::git(&root, As::Reader, &args, None, Some(LOCAL), None)
-    })
-    .await
-    .map_err(|e| failed(e.to_string()))?
-    .map_err(|e| failed(e.message().to_owned()))?;
-    Ok(Branches {
-        branches: parse_branches(&out),
-    })
-}
-
-/// `git/checkout`: a new branch (CREATE), a remote one as a local branch tracking it, else the branch.
-pub async fn checkout(f: &Front, p: Checkout) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let b = p.branch.clone();
-    let r = root.clone();
-    let remote_only = !p.create
-        && crate::clock::blocking(move || {
-            let is = |r#ref: &str| {
-                run::git(
-                    &r,
-                    As::Reader,
-                    &["show-ref", "--verify", "-q", r#ref],
-                    None,
-                    Some(LOCAL),
-                    None,
-                )
-                .is_ok()
-            };
-            !is(&format!("refs/heads/{b}")) && is(&format!("refs/remotes/{b}"))
-        })
-        .await
-        .unwrap_or(false);
-    let args: Vec<String> = if p.create {
-        vec!["switch".into(), "-c".into(), p.branch]
-    } else if remote_only {
-        vec!["switch".into(), "--track".into(), p.branch]
-    } else {
-        vec!["switch".into(), p.branch]
-    };
-    user_git(f, root, args, None, LOCAL).await?;
-    Ok(true)
-}
-
-/// `git/delete-branch`.
-pub async fn delete_branch(f: &Front, p: DeleteBranch) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let flag = if p.force { "-D" } else { "-d" };
-    user_git(
-        f,
-        root,
-        vec!["branch".into(), flag.into(), p.branch],
-        None,
-        LOCAL,
-    )
-    .await?;
-    Ok(true)
-}
-
-/// `git/stash`.
-pub async fn stash(f: &Front, p: Stash) -> Result<bool, Error> {
-    let root = repo_root(p.root.as_str())?;
-    let args: Vec<String> = match p.op {
-        StashOp::Push => vec!["stash".into(), "push".into(), "--include-untracked".into()],
-        StashOp::Pop => vec!["stash".into(), "pop".into()],
-    };
-    user_git(f, root, args, None, LOCAL).await?;
     Ok(true)
 }

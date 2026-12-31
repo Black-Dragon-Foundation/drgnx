@@ -241,6 +241,81 @@ fn a_commit_of_a_shell_that_cannot_be_asked_says_so() {
     })
 }
 
+/// A repository whose branch `main` has a merge of `side` that stopped on a conflict in a.txt.
+fn conflicted(b: &saman::Blocking, tmp: &Path) -> PathBuf {
+    let r = repo(b, tmp, "app");
+    sh(
+        b,
+        &r,
+        "git checkout -q -b side && printf 'side\\n' > a.txt && git commit -q -am side \
+         && git checkout -q main && printf 'main\\n' > a.txt && git commit -q -am main \
+         && ! git merge -q side",
+    );
+    r
+}
+
+/// What git says in R.
+async fn says(r: &Path, args: &'static [&'static str]) -> String {
+    let r = r.to_owned();
+    let out =
+        crate::clock::blocking(move |b| run::git(b, &r, As::Reader, args, None, Some(LOCAL), None))
+            .await
+            .unwrap()
+            .unwrap();
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+// Proves: a commit of every change is refused while a file has a conflict: the refusal names it, no commit is made and
+// the file keeps its conflict.
+#[test]
+fn a_commit_of_all_is_refused_while_a_file_has_a_conflict() {
+    saman::block_on_current(async move {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().to_owned();
+        let (r, shell) = crate::clock::blocking(move |b| {
+            (conflicted(b, &at), login(b, &at, "exec /bin/sh -c \"$4\""))
+        })
+        .await
+        .unwrap();
+        let p: Commit = serde_json::from_value(serde_json::json!({
+            "root": r.to_string_lossy(), "message": "m", "all": true
+        }))
+        .unwrap();
+        let head = says(&r, &["rev-parse", "HEAD"]).await;
+        let e = commit_quiet(&shell, &r, &p).await.unwrap_err();
+        assert!(e.message.contains("conflict: a.txt"), "{}", e.message);
+        assert_eq!(says(&r, &["rev-parse", "HEAD"]).await, head);
+        let open = says(&r, &["diff", "--name-only", "--diff-filter=U"]).await;
+        assert_eq!(open.trim(), "a.txt", "the file was marked as resolved");
+    })
+}
+
+// Proves: the undo of a merge commit is refused, and the merge commit stays the last one.
+#[test]
+fn the_undo_of_a_merge_commit_is_refused() {
+    saman::block_on_current(async move {
+        let tmp = tempfile::tempdir().unwrap();
+        let at = tmp.path().to_owned();
+        let (r, shell) = crate::clock::blocking(move |b| {
+            let r = conflicted(b, &at);
+            sh(
+                b,
+                &r,
+                "printf 'both\\n' > a.txt && git commit -q -am merged",
+            );
+            (r, login(b, &at, "exec /bin/sh -c \"$4\""))
+        })
+        .await
+        .unwrap();
+        let p: Root =
+            serde_json::from_value(serde_json::json!({ "root": r.to_string_lossy() })).unwrap();
+        let head = says(&r, &["rev-parse", "HEAD"]).await;
+        let e = undo_commit(&shell, p).await.unwrap_err();
+        assert!(e.message.contains("is a merge"), "{}", e.message);
+        assert_eq!(says(&r, &["rev-parse", "HEAD"]).await, head);
+    })
+}
+
 /// A shell that does not start: nothing is staged and nothing is committed.
 #[test]
 fn a_commit_is_refused_before_anything_when_the_shell_does_not_start() {

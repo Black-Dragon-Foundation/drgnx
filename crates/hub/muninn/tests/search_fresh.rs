@@ -94,6 +94,8 @@ struct Meaning {
     ident: Identity,
     calls: AtomicUsize,
     texts: Mutex<Vec<String>>,
+    /// Each embed call: when, on the test's clock, and whether it was refused.
+    log: Mutex<Vec<(stund::Instant, bool)>>,
     /// While set, every call fails (a server that does not answer).
     down: std::sync::atomic::AtomicBool,
     /// While set, a request with a text that holds it fails.
@@ -112,6 +114,7 @@ impl Meaning {
             ident,
             calls: AtomicUsize::new(0),
             texts: Mutex::new(Vec::new()),
+            log: Mutex::new(Vec::new()),
             down: false.into(),
             refuses: Mutex::new(None),
         })
@@ -155,7 +158,9 @@ impl Source for Meaning {
         Box::pin(async move {
             let _permit = gate.may().await.map_err(|held| EmbedError(held.0))?;
             self.calls.fetch_add(1, Ordering::SeqCst);
-            if self.down.load(Ordering::SeqCst) {
+            let down = self.down.load(Ordering::SeqCst);
+            saman::lock(&self.log).push((clock::now(), down));
+            if down {
                 return Err(EmbedError("meaning does not answer".into()));
             }
             if !self.delay.is_zero() {
@@ -416,14 +421,40 @@ async fn dirty(p: &Project) -> Vec<String> {
 
 /// Until F holds, the clock moved 10 ms at a time (a failure bound of real time).
 async fn until(what: &str, f: impl Fn() -> bool) {
-    let got = real_bound(BOUND, async {
+    assert!(reached(f).await, "never: {what}");
+}
+
+/// [`until`] for a test that says more than the name of what never came.
+async fn reached(f: impl Fn() -> bool) -> bool {
+    real_bound(BOUND, async {
         while !f() {
             clock::advance(Duration::from_millis(10)).await;
             stund::real::sleep(Duration::from_millis(5)).await;
         }
     })
-    .await;
-    assert!(got.is_some(), "never: {what}");
+    .await
+    .is_some()
+}
+
+/// What tier 2 and its source did, for a wait that never ended: each call's age on the test's clock and whether it was
+/// refused (a source's backoff runs from its refused call), the loop, the status, the chains, the rows and the disks.
+async fn tier2_said(p: &Project, m: &Meaning) -> String {
+    let now = clock::now();
+    let calls: Vec<(Duration, bool)> = saman::lock(&m.log)
+        .iter()
+        .map(|(at, down)| (now.saturating_duration_since(*at), *down))
+        .collect();
+    let status = p.status().borrow().clone();
+    format!(
+        "calls (age, refused): {calls:?}\nanswered texts: {}\nloop: {:?}\nstatus: {status:?}\nchains: {:?}\n\
+         dirty: {:?}\nlacking: {:?}\nstores: {:?}",
+        m.texts().len(),
+        p.tier2_loop(),
+        p.chains(),
+        dirty(p).await,
+        lacking(p).await,
+        p.store_pressures().await,
+    )
 }
 
 /// REL with TEXT appended.
@@ -1836,10 +1867,13 @@ fn f1c_an_edit_stays_fresh_when_its_pass_fills_nothing() {
             .await;
             m.down.store(false, Ordering::SeqCst);
             clock::advance(muninn::embed::BACKOFF[0]).await;
-            until("the edit was embedded once the source was back", || {
-                m.texts().iter().any(|t| t.contains("pack-the-suitcase"))
-            })
-            .await;
+            let embedded =
+                reached(|| m.texts().iter().any(|t| t.contains("pack-the-suitcase"))).await;
+            assert!(
+                embedded,
+                "never: the edit was embedded once the source was back\n{}",
+                tier2_said(&fx.p, &m).await
+            );
             let left = lacking(&fx.p).await;
             assert!(
                 left.iter().any(|t| t.contains("beta-run")),

@@ -62,7 +62,11 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
         json!({"path": "src/orbit/tables.rs", "staged": "A"}),
         json!({"path": "notes/next.md", "unstaged": "?"}),
     ];
-    if name.starts_with("scm-conflict") {
+    // a file in conflict: `*marks*` also asks about the marks that are left in it, and `*refused*` shows the hub's
+    // refusal of a commit of everything
+    let marks = name.contains("marks");
+    let refused = name.contains("refused");
+    if name.contains("conflict") || marks || refused {
         changes.insert(
             0,
             json!({"path": "Cargo.toml", "unstaged": "M", "conflict": true}),
@@ -85,6 +89,35 @@ fn source_control(app: &mut App, name: &str) -> villa::Result<()> {
             got: Box::new(Ok(got)),
         },
     );
+    if marks {
+        // `*marks-all*`: the question of the stage of every file
+        let (path, marked): (&str, &[&str]) = if name.contains("marks-all") {
+            ("", &["Cargo.toml", "src/orbit/solver.rs"])
+        } else {
+            ("Cargo.toml", &["Cargo.toml"])
+        };
+        app.scm_told(
+            Path::new(ROOT),
+            &ScmMsg::Marks {
+                os: WINDOW,
+                ask: ("merge".to_owned(), path.to_owned()),
+                marked: marked.iter().map(|m| (*m).to_owned()).collect(),
+            },
+        );
+    }
+    if refused {
+        let why = "nothing is committed: these files have a conflict: Cargo.toml, src/orbit/solver.rs. Repair each \
+                   one, mark it as resolved, then commit";
+        app.scm_told(
+            Path::new(ROOT),
+            &ScmMsg::Done {
+                id: "scm.commit",
+                os: WINDOW,
+                got: Box::new(Err((villa::Kind::Internal, why.to_owned()))),
+                message: None,
+            },
+        );
+    }
     let commit = |sha: &str, subject: &str, time: i64, refs: &str| json!({"sha": sha, "parents": [], "author": "Ada", "time": time, "subject": subject, "refs": refs});
     let got = serde_json::from_value(json!({"commits": [
         commit("4f2a91c", "Keep a tab's place when it moves", 1_760_000_000, "HEAD -> feature/windows"),

@@ -256,6 +256,9 @@ async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Commi
         )));
     }
     let notice = env.notice();
+    if p.all {
+        refuse_conflicts(root).await?;
+    }
     // what the user staged by hand comes back when the commit of all is refused
     let mut staged = None;
     if p.all {
@@ -297,9 +300,48 @@ async fn commit_quiet(shell: &ShellEnv, root: &Path, p: &Commit) -> Result<Commi
     })
 }
 
-/// `git/undo-commit`.
+/// How many files a refusal names.
+const NAMED: usize = 10;
+
+/// A commit of every change is refused while a file has a conflict: `git add -A` would mark it as resolved and commit
+/// git's marks with it.
+async fn refuse_conflicts(root: &Path) -> Result<(), Error> {
+    let args = ["diff", "--name-only", "--diff-filter=U", "-z"]
+        .map(String::from)
+        .to_vec();
+    let out = git_quiet(root, As::Reader, args, None, Some(LOCAL)).await?;
+    let files: Vec<String> = out
+        .split(|b| *b == 0)
+        .filter(|p| !p.is_empty())
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect();
+    if files.is_empty() {
+        return Ok(());
+    }
+    let mut names = files[..files.len().min(NAMED)].join(", ");
+    if files.len() > NAMED {
+        names = format!("{names} and {} more", files.len() - NAMED);
+    }
+    Err(failed(format!(
+        "nothing is committed: these files have a conflict: {names}. Repair each one, mark it as resolved, then commit"
+    )))
+}
+
+/// `git/undo-commit`. A merge commit stays: one parent only would be left, and the merge would be lost.
 pub async fn undo_commit(shell: &ShellEnv, p: Root) -> Result<bool, Error> {
     let root = repo_root(p.root.as_str()).await?;
+    let second = ["rev-parse", "--verify", "-q", "HEAD^2"]
+        .map(String::from)
+        .to_vec();
+    if git_quiet(&root, As::Reader, second, None, Some(LOCAL))
+        .await
+        .is_ok()
+    {
+        return Err(failed(
+            "nothing is undone: the last commit is a merge, and to undo it would lose the merge"
+                .to_owned(),
+        ));
+    }
     let args = ["reset", "--soft", "HEAD~1"].map(String::from).to_vec();
     user_git(shell, root, args, None).await?;
     Ok(true)

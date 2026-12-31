@@ -1,4 +1,5 @@
 use super::*;
+use std::sync::atomic::AtomicBool;
 
 /// Run the shell SCRIPT in DIR (a fresh repository's git config names its author), panicking on failure.
 fn sh(dir: &Path, script: &str) {
@@ -435,27 +436,6 @@ fn lanes_of_a_merge() {
     assert_eq!(graph::lanes(&commits), ["●╮", "●│", "│●", "●╯"]);
 }
 
-/// [D] The branch picker's list: local branches first (the current one marked), then remote ones without
-/// `origin/HEAD`.
-#[test]
-fn branches_local_then_remote() {
-    let out = "refs/heads/main\x001700\x00*\nrefs/remotes/origin/HEAD\x001700\x00 \n\
-               refs/remotes/origin/main\x001600\x00 \nrefs/heads/dev\x001500\x00 \n";
-    let b = parse_branches(out.as_bytes());
-    let names: Vec<(&str, bool, bool)> = b
-        .iter()
-        .map(|b| (b.name.as_str(), b.remote, b.current))
-        .collect();
-    assert_eq!(
-        names,
-        [
-            ("main", false, true),
-            ("dev", false, false),
-            ("origin/main", true, false)
-        ]
-    );
-}
-
 /// [D] Ages as the graph writes them.
 #[test]
 fn ages() {
@@ -463,31 +443,4 @@ fn ages() {
     assert_eq!(graph::age(0, 3 * 3600), "3h");
     assert_eq!(graph::age(0, 2 * 86_400), "2d");
     assert_eq!(graph::age(0, 400 * 86_400), "1y");
-}
-
-/// [D] A commit answers its sha from the same pass as the commit (one read of the repository by the views after it, not
-/// one per git command), with the message on stdin and `all` staging first.
-#[test]
-fn commit_answers_the_sha_of_the_commit_it_made() {
-    saman::block_on_current(async move {
-        let tmp = tempfile::tempdir().unwrap();
-        let r = repo(tmp.path(), "app");
-        sh(&r, "printf 'edited\\n' > a.txt");
-        let p: Commit = serde_json::from_value(serde_json::json!({
-            "root": r.to_string_lossy(), "message": "edit a", "all": true
-        }))
-        .unwrap();
-        let done = commit_quiet(&r, &p).await.unwrap();
-        let head = run::git(
-            &r,
-            As::Reader,
-            &["rev-parse", "HEAD"],
-            None,
-            Some(LOCAL),
-            None,
-        )
-        .unwrap();
-        assert_eq!(done.sha, String::from_utf8_lossy(&head).trim());
-        assert!(status_of(&r).changes.is_empty());
-    })
 }

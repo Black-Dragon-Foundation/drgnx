@@ -5,7 +5,8 @@
 //!   shows, and the document looks at the file as at any other time ([`Document::look`]): changes on other lines come in,
 //!   and for the rest the user chooses.
 //! - The steps take each other back: nothing is unsaved, and the file's text shows.
-//! - A journal that does not say what text its events stand on: they are replayed on none, and stay in the journal.
+//! - A journal that does not say what text its events stand on: they are replayed on none, and stay in the journal. The
+//!   file's text shows, then and at each later open: a journal that holds only set aside events gives no text of its own.
 
 use std::path::{Path, PathBuf};
 
@@ -467,13 +468,17 @@ fn restored(
     // what the file had when the document last read or wrote it, when that is not the text that the steps stand on
     let taken = unsaved.disk.last().map(|t| t.file);
     let proved = loaded.is_some() && unsaved.base == loaded && taken.is_none();
+    // only events that are set aside: the journal holds no text of the user to show in place of the file's
+    let nothing_on_it = unsaved.events.is_empty() && unsaved.over.is_none() && taken.is_none();
     let stands = if proved {
         now.take()
+    } else if nothing_on_it && now.is_some() {
+        None
     } else {
         journal_text(&unsaved)?
     };
     let Some(stands) = stands else {
-        // no text to replay them on: what is typed next stands on the file's text, and the journal's open writes that,
+        // nothing to replay, or no text to replay it on: what is typed next stands on the file's text, and the journal's open writes that,
         // which sets the events before it aside for good
         let mut d = fresh(now.ok_or_else(gone)?, None);
         d.found(&unsaved, at)?;

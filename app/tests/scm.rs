@@ -1,0 +1,114 @@
+//! Source Control and a merge (docs/guide/source-control.md): text with git's conflict marks is staged only after a
+//! question. test-pattern: real socket (the stub hub of `erindi::stub`); the files are real ones in a temp folder.
+
+use std::future::Future as _;
+use std::task::Poll;
+use std::time::Duration;
+
+use drgnx::frame::App;
+use serde_json::json;
+
+use crate::common;
+use crate::explorer::{Wire, app_at, pool, until, woken};
+use crate::pane::until_app;
+
+const MARKED: &str = "<<<<<<< ours\nmain\n=======\nside\n>>>>>>> theirs\n";
+
+/// The editor on a project whose file a.txt has TEXT and is in conflict for git, with Source Control shown.
+fn merging(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    dir: &std::path::Path,
+    text: &str,
+) -> (Wire, App) {
+    let stub = Wire::start(rt);
+    stub.hold("explorer/list");
+    stub.answer(
+        "git/changes",
+        json!({ "branch": "main", "changes": [{ "path": "a.txt", "conflict": true }], "total": 1 }),
+    );
+    let root = dir.join("proj");
+    eitri::fs::create_dir_all(b, &root).unwrap();
+    let root = eitri::fs::canonicalize(b, root).unwrap();
+    eitri::fs::write(b, root.join("a.txt"), text).unwrap();
+    let mut app = app_at(b, rt, dir, stub.socket());
+    common::configure(&mut app, 1, (1440, 900));
+    app.open_now(b, &root).unwrap();
+    common::press(&mut app, b, 1, "scm.focus", None);
+    until_app(b, rt, &mut app, |app| {
+        app.window_text(1).contains("Merge Changes")
+    });
+    (stub, app)
+}
+
+/// Takes what the app's own work tells until STUB holds a request of METHOD: the app reads files off its thread before
+/// it sends it, so both ends are waited for. One bound for the whole wait.
+fn takes_until_asked(
+    b: &saman::Blocking,
+    rt: &saman::Executor,
+    app: &mut App,
+    stub: &mut Wire,
+    method: &str,
+) {
+    let bound = stund::Instant::now() + Duration::from_secs(10);
+    while stub.waiting(method) == 0 {
+        common::turn(app, b, 1);
+        let left = bound.saturating_duration_since(stund::Instant::now());
+        let came = {
+            let (app, stub) = (&*app, &mut *stub);
+            rt.drive(async move {
+                let mut told = std::pin::pin!(woken(app));
+                let mut asked = std::pin::pin!(stub.arrives());
+                let either = std::future::poll_fn(|cx| {
+                    if told.as_mut().poll(cx).is_ready() || asked.as_mut().poll(cx).is_ready() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                });
+                stund::timeout(left, either).await
+            })
+        };
+        assert!(came.is_ok(), "the hub never got {method}");
+        app.poll_hub(b).expect("what the link told");
+    }
+}
+
+// Proves: "stage all" with a file that still has git's marks asks first, and stages only after the user's word.
+#[test]
+fn a_file_with_conflict_marks_is_staged_only_after_a_question() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app) = merging(b, &rt, dir.path(), MARKED);
+        common::press(&mut app, b, 1, "scm.stage-all", None);
+        until_app(b, &rt, &mut app, |app| {
+            app.window_text(1)
+                .contains("Conflict marks are left in a.txt. Stage all?")
+        });
+        assert_eq!(stub.waiting("git/stage"), 0, "staged before the answer");
+        let at = common::middle(&mut app, 1, "Stage anyway");
+        common::click(&mut app, b, 1, at);
+        let sent = rt.drive(until(&mut stub, "git/stage"));
+        assert_eq!(sent["params"]["paths"], json!(["."]));
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}
+
+// Proves: a file in conflict whose marks are gone is staged with no question.
+#[test]
+fn a_repaired_file_is_staged_with_no_question() {
+    saman::entry(|b| {
+        let rt = pool();
+        let dir = tempfile::tempdir().unwrap();
+        let (mut stub, mut app) = merging(b, &rt, dir.path(), "both\n");
+        common::press(&mut app, b, 1, "scm.stage-all", None);
+        takes_until_asked(b, &rt, &mut app, &mut stub, "git/stage");
+        let sent = rt.drive(until(&mut stub, "git/stage"));
+        assert_eq!(sent["params"]["paths"], json!(["."]));
+        assert!(!app.window_text(1).contains("Conflict marks"));
+        drop((stub, app, rt));
+    })
+    .unwrap();
+}

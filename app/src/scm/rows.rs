@@ -24,6 +24,8 @@ tafl::model! {
         pub open: bool,
         /// The row waits for the user's word on a discard.
         pub asking: bool,
+        /// The question that the row asks before text with git's conflict marks is staged; empty: none.
+        pub marks: String,
         /// The branch that is checked out.
         pub current: bool,
     }
@@ -46,6 +48,8 @@ pub struct Data {
     pub folded: BTreeSet<String>,
     /// The file (or the whole section) whose discard waits for the user's word: (side, path; path empty: all).
     pub asking: Option<(String, String)>,
+    /// The file (or all) whose stage waits for the user's word: (side, path as `asking` has them, the question).
+    pub marks: Option<(String, String, String)>,
 }
 
 fn row(kind: &str, side: &str, path: &str) -> Row {
@@ -62,6 +66,7 @@ fn row(kind: &str, side: &str, path: &str) -> Row {
         end: String::new(),
         open: true,
         asking: false,
+        marks: String::new(),
         current: false,
     }
 }
@@ -80,7 +85,17 @@ fn file(data: &Data, side: &str, change: &ChangeRow, letter: &str) -> Row {
         .asking
         .as_ref()
         .is_some_and(|(s, p)| s == side && *p == change.path);
+    r.marks = question(data, side, &change.path);
     r
+}
+
+/// The question of the row at PATH of SIDE (empty PATH: its section); empty: none.
+fn question(data: &Data, side: &str, path: &str) -> String {
+    data.marks
+        .as_ref()
+        .filter(|(s, p, _)| s == side && p == path)
+        .map(|(_, _, words)| words.clone())
+        .unwrap_or_default()
 }
 
 /// A section's head, and its rows when it is open.
@@ -96,6 +111,7 @@ fn section(data: &Data, out: &mut Vec<Row>, side: &str, title: &str, files: Vec<
         .asking
         .as_ref()
         .is_some_and(|(s, p)| s == side && p.is_empty());
+    head.marks = question(data, side, "");
     let open = head.open;
     out.push(head);
     if open {

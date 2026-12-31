@@ -238,6 +238,12 @@ fn body(ui: &mut Ui, core: Core, key: u64, wide: bool) {
 
 fn head(ui: &mut Ui, core: Core, key: u64) {
     let p = core.head;
+    // a view of the left panel has the title that opens the list of the views
+    if super::is_panel(key) {
+        ui.view_head(|ui| {
+            ui.view_title(|_| "Work".to_owned());
+        });
+    }
     ui.row(move |ui| {
         if !super::is_panel(key) {
             ui.choice(
