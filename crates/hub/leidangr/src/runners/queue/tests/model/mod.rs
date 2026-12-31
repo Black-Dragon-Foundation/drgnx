@@ -21,10 +21,15 @@ use world::World;
 /// The calm suffix's bound, seconds: the largest protocol bound the D2 ops reach (the link's lost bound) plus a grace.
 const CALM_S: u64 = 45 + 60;
 
+/// The time of day at which each case starts: any fixed one.
+const WALL: std::time::Duration = std::time::Duration::from_secs(1_800_000_000);
+
 /// One case: a fresh world, OPS with I1, I7 and I8 after each, the calm suffix, then every invariant. Returns the trace.
 fn run(ops: &[Op]) -> Vec<String> {
     saman::entry(|b| {
-        let clock = stund::Manual::default();
+        // the time of day is the model's too: `serve` reads the disk at each whole minute of it, and with the real one a
+        // minute that ended between two runs of the same ops gave one of them an event more
+        let clock = stund::Manual::with_wall(std::time::UNIX_EPOCH + WALL);
         let _on = clock.on_this_thread();
         // I5: a blocking call on `serve`'s loop (or the queue owner) fails with its name
         saman::plane::strict(true);
