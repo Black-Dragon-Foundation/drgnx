@@ -47,7 +47,11 @@ fn restarts(t: Bench<'_>, opens: bool) -> Bench<'_> {
     let b = t.b;
     let root = eitri::fs::canonicalize(b, t.dir.path().join("proj")).unwrap();
     let Bench {
-        app, stub, rt, dir, ..
+        mut app,
+        stub,
+        rt,
+        dir,
+        ..
     } = t;
     app.end_places(b);
     drop(app);
