@@ -195,6 +195,8 @@ impl App {
             docs.recenter(view);
         } else if id == "view.toggle-wrap" {
             docs.toggle_wrap(view);
+        } else if id == "view.colours-again" {
+            self.colours_again();
         } else if id == "view.keep" {
             self.intent(os, |d, _| d.pin(tab, Origin::User).map(|_| ()))
                 .map_err(|r| villa::Error::refused(r.to_string()))?;
@@ -310,6 +312,15 @@ bod::command! {
     exposure: bod::Exposure::Palette,
     group: bod::Group::at(bod::Menu::View, 3, 4),
     handler: |_cx, _args| Ok(json!({ "view": "toggle-wrap" })),
+}
+
+bod::command! {
+    id: "view.colours-again",
+    title: "Try colours again",
+    doc: "Ask once more for the colours of a file whose closed process gave none.",
+    args: bod::ArgSpec::NONE,
+    exposure: bod::Exposure::Palette,
+    handler: |_cx, _args| Ok(json!({ "view": "colours-again" })),
 }
 
 bod::command! {

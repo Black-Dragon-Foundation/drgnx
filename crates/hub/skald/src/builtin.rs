@@ -96,6 +96,8 @@ pub struct Languages {
     pins: Vec<(String, String)>,
     /// (ending, language) for each ending of our list that the user gave another extension on its card.
     given: Vec<(String, String)>,
+    /// (language, hash of its installed version) for each foreign one: what a closed process is asked for.
+    hashes: Vec<(String, String)>,
 }
 
 impl Languages {
@@ -136,6 +138,7 @@ impl Languages {
             manifests,
             pins,
             given: Vec::new(),
+            hashes: Vec::new(),
         }
     }
 
@@ -153,8 +156,15 @@ impl Languages {
                     .unwrap_or_else(|e| panic!("the {id} folder: {e}")),
             );
             self.folders.push(((*id).to_owned(), files));
+            self.hashes.push(((*id).to_owned(), format!("hash-{id}")));
         }
         self
+    }
+
+    /// The hash of the installed version of the foreign language ID, as the record has it.
+    pub fn hash_of(&self, id: &str) -> Option<&str> {
+        let (_, hash) = self.hashes.iter().find(|(name, _)| name == id)?;
+        Some(hash)
     }
 
     /// Whether a process of drgnx runs the parser and the queries of the language ID itself. It is so for a language
@@ -451,6 +461,8 @@ fn read_keyed(
                 files_of(b, &folder, "", &mut files);
                 if here {
                     set.here.insert(id.clone());
+                } else if let Some(e) = record.as_ref().and_then(|r| r.get(&id)) {
+                    set.hashes.push((id.clone(), e.hash.clone()));
                 }
                 set.folders.push((id, files));
                 set.manifests.push(m);

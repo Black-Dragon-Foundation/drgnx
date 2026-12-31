@@ -60,6 +60,32 @@ pub struct PageOf {
     pub(crate) reason: String,
     /// Its agent program has a folder with something in it: a removal asks first.
     pub(crate) keeps: bool,
+    /// What the grammar of one that is not ours does now: the word of its state and a sentence.
+    pub(crate) parser: Option<(&'static str, String)>,
+}
+
+/// The one state of the parser of an extension that is not of our list, as ROW of the shelf says it. None for one
+/// of ours, and for one with no parser. The value under Parts follows it: never `on` for a part that does not run.
+fn parser_state(row: &Value) -> Option<(&'static str, String)> {
+    if flag(row, "ours") {
+        return None;
+    }
+    let (note, missing) = (text(row, "note"), flag(row, "parser_missing"));
+    if text(row, "step") == "build" {
+        let words = "Its parser is being built: this can take some minutes.";
+        return Some(("building", words.to_owned()));
+    }
+    if missing && !text(row, "reason").is_empty() {
+        return Some(("failed", String::new()));
+    }
+    // words of this computer: nothing here builds or runs it
+    if note.contains("C compiler") || note.contains("closed process for it") {
+        return Some(("off", note));
+    }
+    if missing {
+        return Some(("not built", "Its parser is not built yet.".to_owned()));
+    }
+    (!note.is_empty()).then_some(("on", note))
 }
 
 fn text(of: &Value, key: &str) -> String {
@@ -130,6 +156,7 @@ pub(super) fn page(of: &Value) -> PageOf {
             .get("row")
             .map_or_else(String::new, |row| text(row, "reason")),
         keeps: flag(of, "keeps"),
+        parser: of.get("row").and_then(parser_state),
     }
 }
 
@@ -195,8 +222,28 @@ fn head(name: &str) -> ExtensionLine {
     }
 }
 
-/// A line for each part that gives something, with STATE; the colours and the definitions are one grammar.
-fn part_lines(parts: &[(String, String)], state: &str) -> Vec<ExtensionLine> {
+/// What a grammar of KINDS gives. A text that a closed process colours has no folds: the editor has no tree of it.
+fn grammar_words(kinds: &[String], ours: bool) -> String {
+    if ours {
+        return gives(kinds);
+    }
+    let colours = kinds.iter().any(|k| k == "colours");
+    let definitions = kinds.iter().any(|k| k == "definitions");
+    match (colours, definitions) {
+        (true, true) => "Colours and the search for definitions.".to_owned(),
+        (true, false) => "Colours.".to_owned(),
+        _ => gives(kinds),
+    }
+}
+
+/// A line for each part that gives something, with STATE; the colours and the definitions are one grammar. PARSER is
+/// the state of the parser of one that is not ours.
+fn part_lines(
+    parts: &[(String, String)],
+    state: &str,
+    ours: bool,
+    parser: Option<&(&'static str, String)>,
+) -> Vec<ExtensionLine> {
     let mut out = Vec::new();
     let grammar: Vec<String> = parts
         .iter()
@@ -204,7 +251,18 @@ fn part_lines(parts: &[(String, String)], state: &str) -> Vec<ExtensionLine> {
         .map(|(kind, _)| kind.clone())
         .collect();
     if !grammar.is_empty() {
-        out.push(line("Grammar", &gives(&grammar), state));
+        let mut words = grammar_words(&grammar, ours);
+        let mut said = state;
+        // turned off in this project stands before what the parser does
+        if let Some((now, sentence)) = parser.filter(|_| state == "on") {
+            said = now;
+            match *now {
+                "on" | "off" => words.clone_from(sentence),
+                _ if !sentence.is_empty() => words = format!("{words} {sentence}"),
+                _ => {}
+            }
+        }
+        out.push(line("Grammar", &words, said));
     }
     for (kind, name) in parts {
         let title = match kind.as_str() {
@@ -221,7 +279,7 @@ fn part_lines(parts: &[(String, String)], state: &str) -> Vec<ExtensionLine> {
 /// The boxes of a card: its parts, what it can reach with what is new marked, and the endings that it does not get.
 pub(super) fn card_lines(c: &Card) -> Vec<ExtensionLine> {
     let mut out = Vec::new();
-    let parts = part_lines(&c.parts, "");
+    let parts = part_lines(&c.parts, "", c.ours, None);
     if !parts.is_empty() {
         out.push(head("Parts"));
         out.extend(parts);
@@ -268,7 +326,8 @@ pub(super) fn card_lines(c: &Card) -> Vec<ExtensionLine> {
 pub(super) fn page_lines(of: &PageOf, on: bool) -> Vec<ExtensionLine> {
     let mut out = Vec::new();
     if let Some(c) = &of.card {
-        let parts = part_lines(&c.parts, if on { "on" } else { "off" });
+        let state = if on { "on" } else { "off" };
+        let parts = part_lines(&c.parts, state, c.ours, of.parser.as_ref());
         if !parts.is_empty() {
             out.push(head("Parts"));
             out.extend(parts);

@@ -81,6 +81,8 @@ pub enum Msg {
     AiModel(Box<Option<runstav::methods::search::TextModelAnswer>>),
     /// The hub answered the question of this number about the code (`app::code`).
     Code(u64),
+    /// An answer about the colours of a file came ([`crate::closed_colours`]); the turn takes it.
+    Colours,
     /// A language server reported problems by itself (a bus change of `diagnostics`).
     Problems,
     /// The look of this number for a find card ended (`app::find`).

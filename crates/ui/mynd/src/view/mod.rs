@@ -678,10 +678,36 @@ impl Documents {
         }
     }
 
-    /// Why document DOC shows no colour, when its parse ran past its time.
+    /// Why document DOC shows no colour, when its parse ran past its time, or the closed process gives it none.
     pub fn colour_stopped(&self, doc: DocId) -> Option<HighlightOff> {
         let off = self.text.highlights.get(&doc)?.off()?;
-        matches!(off, HighlightOff::TooCostly { .. }).then(|| off.clone())
+        matches!(
+            off,
+            HighlightOff::TooCostly { .. } | HighlightOff::Private | HighlightOff::Closed { .. }
+        )
+        .then(|| off.clone())
+    }
+
+    /// The documents that were drawn and that a closed process colours.
+    pub fn closed_texts(&mut self) -> Vec<DocId> {
+        let drawn = self.text.highlights.iter_mut();
+        drawn
+            .filter_map(|(id, h)| h.remote().is_some().then_some(*id))
+            .collect()
+    }
+
+    /// ACT on the colours of document DOC, brought to its text as it is now.
+    pub fn with_colours<T>(
+        &mut self,
+        doc: DocId,
+        act: impl FnOnce(&mut Highlighter, &vefr::Buffer) -> T,
+    ) -> Option<T> {
+        let store = self.text.store.clone();
+        let state = store.state();
+        let buf = state.docs.get(doc).ok()?.buffer();
+        let colours = self.text.highlights.get_mut(&doc)?;
+        colours.sync(buf);
+        Some(act(colours, buf))
     }
 
     /// Whether the colours of a text or of a preview are still on their way: the wake of [`Highlighting`] says when they

@@ -439,17 +439,13 @@ impl ParserSet {
         out
     }
 
-    /// Why the language PACK shows no colour, as its page says it: its parser is not from our list, or one of its
-    /// queries, the colour query too, does not compile. None for a language with neither fault.
+    /// Why the language PACK shows no colour, as its page says it: one of its queries, the colour query too, does not
+    /// compile. None for a language with no such fault, and for one that is not ours: nothing of it runs here, and the
+    /// build of its own parser says what failed ([`Languages::runs_here`]).
     pub fn query_fault(&self, b: &saman::Blocking, pack: &str) -> Option<String> {
         let languages = self.kinds.languages();
-        let foreign = languages.get(pack).is_some_and(|m| !m.grammars.is_empty())
-            && !languages.runs_here(pack);
-        if foreign {
-            return Some(
-                "Its parser is not from our list and is not run: no colours or definitions."
-                    .to_owned(),
-            );
+        if languages.get(pack).is_some() && !languages.runs_here(pack) {
+            return None;
         }
         let refused = self.unavailable(b).into_iter().find_map(|(name, why)| {
             (name == pack && matches!(why, Unavailable::Query { .. })).then(|| why.to_string())

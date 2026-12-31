@@ -107,8 +107,8 @@ fn step_words(step: &str) -> &'static str {
     }
 }
 
-/// Why a language that is not of our list has no colours: its parser is a stranger's program.
-const NOT_RUN: &str = "Its parser is not from our list and is not run: no colours or definitions.";
+/// A language that is not of our list, whose parser is not there: the hub says no more of it.
+const NOT_BUILT: &str = "Its parser is not built yet.";
 
 /// The language of the view that ROW says.
 pub(super) fn language(row: &ShelfRow) -> Language {
@@ -129,8 +129,10 @@ pub(super) fn language(row: &ShelfRow) -> Language {
         "Not for this computer yet.".to_owned()
     } else if let Some(note) = &row.note {
         note.clone()
+    } else if row.parser_missing && !row.ours && stands == Stands::Working {
+        step_words(row.step.as_deref().unwrap_or_default()).to_owned()
     } else if row.parser_missing && !row.ours {
-        NOT_RUN.to_owned()
+        NOT_BUILT.to_owned()
     } else if row.parser_missing {
         "No parser yet: no colours or definitions.".to_owned()
     } else if stands == Stands::Available && !size.is_empty() {
@@ -166,11 +168,8 @@ pub(super) fn language(row: &ShelfRow) -> Language {
             .as_deref()
             .map(|s| step_words(s).to_owned())
             .unwrap_or_default(),
-        reason: match &row.reason {
-            Some(why) => why.clone(),
-            None if row.parser_missing && !row.ours => NOT_RUN.to_owned(),
-            None => String::new(),
-        },
+        // a red line is for a fault: the origin and the state of a parser are said elsewhere
+        reason: row.reason.clone().unwrap_or_default(),
         ..Language::default()
     }
 }

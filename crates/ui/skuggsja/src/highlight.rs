@@ -23,9 +23,13 @@
 //! Spans are tokens, not colours: another theme gives the same spans other colours, with no new parse.
 //!
 //! A CSV or TSV text has no grammar and no parse: its columns are read from the text as it is when a part is asked for.
+//!
+//! A language whose parser is not ours has no parse here either: a text with a wake keeps the pieces that a closed
+//! process of the hub makes ([`crate::remote::Remote`]), and the owner of the text asks for them.
 
 use crate::columns;
 use crate::layout::Highlights;
+use crate::remote::Remote;
 use mot::Token;
 use skald::builtin::Languages;
 use skald::paint::{Colour, Layer, heavy, input_edit, parse_until, row_work};
@@ -53,8 +57,13 @@ pub enum HighlightOff {
     FetchedPack { language: String },
     /// The parse of this text ran past its time.
     TooCostly { language: String },
-    /// The language is not from our list: its parser and its queries never run in this program.
+    /// The language is not from our list: its parser and its queries never run in this program, and nothing asks a
+    /// closed process for this text (a preview).
     Foreign { language: String },
+    /// The text of a private file goes to no closed process.
+    Private,
+    /// The closed process gives no colours for this text, and why, in words.
+    Closed { why: String },
 }
 
 impl fmt::Display for HighlightOff {
@@ -78,8 +87,12 @@ impl fmt::Display for HighlightOff {
             ),
             HighlightOff::Foreign { language } => write!(
                 f,
-                "The parser of {language} is not from our list and is not run, so the file shows no colour."
+                "The colours of {language} come from a closed process, and this text has none."
             ),
+            HighlightOff::Private => {
+                f.write_str("Private: its text does not go to this extension.")
+            }
+            HighlightOff::Closed { why } => f.write_str(why),
         }
     }
 }
@@ -104,6 +117,8 @@ impl Told {
             HighlightOff::FetchedPack { language } => format!("fetched-pack:{language}"),
             HighlightOff::TooCostly { language } => format!("too-costly:{language}"),
             HighlightOff::Foreign { language } => format!("foreign:{language}"),
+            HighlightOff::Private => "private".to_string(),
+            HighlightOff::Closed { why } => format!("closed:{why}"),
         };
         self.0.insert(key)
     }
@@ -156,6 +171,9 @@ struct Live {
 /// A text of at most this many bytes keeps its colours while it is parsed again (moving the tree reads both texts), and
 /// has the second layer of Markdown.
 const CARRIED: usize = 4 << 20;
+
+/// The longest text that a closed process takes (the worker's own limit).
+const CLOSED_MOST: u64 = 4 << 20;
 
 /// The work of the queries of one frame, after which a row waits for the next one. One more query can pass it.
 const FRAME_WORK_MOST: u64 = 200;
@@ -261,6 +279,8 @@ pub struct Highlighter {
     kept: RefCell<HashMap<(usize, usize), Spans>>,
     /// A text that is coloured by its columns: how they are read, and the text of `seen`.
     table: Option<(columns::Dialect, Rope)>,
+    /// The pieces of a text that a closed process colours.
+    remote: Option<Remote>,
 }
 
 /// What its owner wants to have dropped when the first parse of a text ended, or was refused: a parse that ends the process
@@ -329,6 +349,7 @@ impl Highlighter {
             owed: Cell::new(false),
             kept: RefCell::default(),
             table: None,
+            remote: None,
         };
         if let Some(dialect) = columns::dialect(language) {
             h.table = Some((dialect, buf.rope().clone()));
@@ -337,9 +358,18 @@ impl Highlighter {
         }
         // before any library or query of it is touched: a foreign language can name a grammar of ours
         if languages.get(language).is_some() && !languages.runs_here(language) {
-            h.off = Some(HighlightOff::Foreign {
-                language: language.to_string(),
-            });
+            match h.wake.clone() {
+                Some(wake) => {
+                    h.limit = h.limit.min(CLOSED_MOST);
+                    h.remote = Some(Remote::new(buf, wake));
+                    h.sync(buf);
+                }
+                None => {
+                    h.off = Some(HighlightOff::Foreign {
+                        language: language.to_string(),
+                    });
+                }
+            }
             return h;
         }
         let Ok(grammar) = grammars.get(grammar_of(languages, language)) else {
@@ -387,6 +417,7 @@ impl Highlighter {
             (
                 l.get(language).is_some(),
                 l.runs_here(language),
+                l.hash_of(language).map(str::to_owned),
                 grammar_of(l, language).to_owned(),
                 query_of(l, language).map(str::to_owned),
                 inline,
@@ -405,7 +436,7 @@ impl Highlighter {
         let second = inline_of(&self.languages, &self.language)
             .and_then(|(name, _)| grammars.get(name).ok());
         // a language with no colours under its snapshot: a library that came does not change that
-        if matches!(self.off, Some(HighlightOff::Foreign { .. })) {
+        if self.remote.is_some() || matches!(self.off, Some(HighlightOff::Foreign { .. })) {
             return true;
         }
         self.grammar.as_ref().map(hash)
@@ -430,6 +461,14 @@ impl Highlighter {
             .live
             .as_ref()
             .and_then(|l| buf.edits_since(l.version).ok());
+        if let Some(remote) = &mut self.remote {
+            remote.sync(buf);
+            let above = HighlightOff::above_limit(buf.len_bytes() as u64, self.limit);
+            if above.is_some() || matches!(self.off, Some(HighlightOff::AboveLimit { .. })) {
+                self.off = above;
+            }
+            return;
+        }
         if let Some((_, rope)) = &mut self.table {
             *rope = buf.rope().clone();
             self.off = HighlightOff::above_limit(buf.len_bytes() as u64, self.limit);
@@ -618,6 +657,24 @@ impl Highlighter {
 
     pub fn off(&self) -> Option<&HighlightOff> {
         self.off.as_ref()
+    }
+
+    /// The pieces of a text that a closed process colours, for the one that asks for them.
+    pub fn remote(&mut self) -> Option<&mut Remote> {
+        self.remote.as_mut()
+    }
+
+    /// The language that this colours.
+    pub fn language(&self) -> &str {
+        &self.language
+    }
+
+    /// Says of a text that a closed process colours why it has no colours (none: it has them). A text that is too
+    /// large keeps that word.
+    pub fn set_closed_off(&mut self, why: Option<HighlightOff>) {
+        if self.remote.is_some() && !matches!(self.off, Some(HighlightOff::AboveLimit { .. })) {
+            self.off = why;
+        }
     }
 
     pub fn stats(&self) -> HlStats {
@@ -865,6 +922,13 @@ impl Highlights for Highlighter {
     /// While the text after an edit is parsed, the tree before it colours it: a span goes with its text, and what is typed
     /// at the end of a span belongs to it.
     fn spans(&self, chars: Range<usize>) -> Vec<(Range<usize>, Token)> {
+        if let Some(remote) = &self.remote {
+            // one that is off draws no piece and asks for none
+            if self.off.is_some() {
+                return Vec::new();
+            }
+            return remote.spans(chars);
+        }
         if let Some((dialect, rope)) = &self.table {
             if self.off.is_some() {
                 return Vec::new();
