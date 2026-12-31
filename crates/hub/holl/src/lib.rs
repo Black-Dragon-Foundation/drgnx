@@ -174,6 +174,7 @@ pub use muninn::parse_worker;
 pub use spegill as recording;
 pub use stjorn::plugins;
 pub use stofn::peer;
+mod extension_agents;
 pub mod records;
 pub mod retention;
 pub mod runner;

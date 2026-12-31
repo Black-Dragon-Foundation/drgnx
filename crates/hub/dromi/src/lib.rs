@@ -121,6 +121,8 @@ pub fn context_for(b: &saman::Blocking, env: &Env, helper: Option<&Path>) -> Con
             [
                 runs_root(env),
                 paths::data_dir(env).join("browsers"),
+                // the homes of extensions' agent programs: a session binds its own one only
+                paths::data_dir(env).join(las::AGENT_HOMES),
                 // the hub-owned homes of Kimi Code, DeepSeek Harness and a gateway Codex: drgnx's own sessions of those
                 // CLIs, and nothing else of `<state>/agents` (their lock files are bound read-only over empty files in it)
                 hub_cli_home(env, las::KIMI_HOME),
@@ -1730,6 +1732,7 @@ pub fn session_spec(
         write.extend(g.write);
         login_binds = g.binds;
     }
+    write.extend(plan.own_home.clone());
     let path = env
         .vars
         .get("PATH")
@@ -1778,7 +1781,11 @@ pub fn session_spec(
         ("PATH".into(), path),
         (
             stig::HOME_VAR.into(),
-            ctx.home.to_string_lossy().into_owned(),
+            plan.own_home
+                .as_ref()
+                .unwrap_or(&ctx.home)
+                .to_string_lossy()
+                .into_owned(),
         ),
         ("TMPDIR".into(), tmp.to_string_lossy().into_owned()),
     ];

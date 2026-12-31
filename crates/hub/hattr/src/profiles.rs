@@ -71,6 +71,18 @@ pub struct AgentProfile {
     /// chats only; a job refuses it.  None: a Codex profile with an `ai` chain signs in through the hub's gateway.
     #[serde(default)]
     pub login: Option<Login>,
+    /// The agent program of an extension, made from the extension's record at each read; no setting writes it. Such
+    /// a profile has no provider: it gets no lock, no login folder and no job.
+    #[serde(skip)]
+    pub extension: Option<ExtensionAgent>,
+}
+
+/// Whose extension an agent profile is, and what it may reach.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExtensionAgent {
+    pub id: String,
+    /// `name:443`, the only hosts its sessions reach.
+    pub hosts: Vec<String>,
 }
 
 /// Whose sign-in a Codex profile runs on (`:login`).
@@ -104,6 +116,10 @@ impl AgentProfile {
     /// the command contains (the Lisp's `drgnx-agents--command-agent`); none for anything else (no lock, "not
     /// enforced").
     pub fn provider(&self) -> Option<Provider> {
+        // a program of an extension is what its card says and nothing else, whatever its file is called
+        if self.extension.is_some() {
+            return None;
+        }
         self.provider.or_else(|| {
             self.command.iter().find_map(|a| {
                 let name = std::path::Path::new(a)
@@ -193,6 +209,7 @@ mod tests {
             doc: None,
             provider: None,
             job_safe: false,
+            extension: None,
             acp_v2: None,
             login: None,
         };

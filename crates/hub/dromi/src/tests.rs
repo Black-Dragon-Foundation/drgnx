@@ -456,6 +456,7 @@ fn browser_plan(env: Vec<(String, String)>) -> las::LaunchPlan {
         gateway_url_env: Vec::new(),
         secrets_bus: false,
         starts_apart: false,
+        own_home: None,
     }
 }
 
@@ -572,6 +573,7 @@ fn a_claude_session_starts_apart_from_its_project() {
             doc: None,
             provider: Some(hattr::profiles::Provider::Claude),
             job_safe: false,
+            extension: None,
             acp_v2: None,
             login: None,
         };
@@ -637,6 +639,7 @@ fn the_spec_of_a_project_chat_does_not_read_the_project_itself() {
             gateway_url_env: Vec::new(),
             secrets_bus: false,
             starts_apart: false,
+            own_home: None,
         };
         let (tier, target) = (Tier::Full, Target::LinuxBwrap);
         let on = crate::On { b, tier, target };
@@ -695,6 +698,7 @@ fn an_antigravity_session_never_gets_the_users_session_bus() {
             doc: None,
             provider: Some(hattr::profiles::Provider::Agy),
             job_safe: false,
+            extension: None,
             acp_v2: None,
             login: None,
         };

@@ -139,6 +139,11 @@ fn reach_words(kind: &str, name: &str) -> String {
         "debugger" => "Debugger",
         "parser" => "Parser",
         "helper" => "Helper",
+        "agent" => "Runs the agent program of",
+        "environment" => "Sets for the agent of",
+        "install" => "To get it, its author says (drgnx does not run this) for",
+        "host" => "The agent can reach, for",
+        "agent-refused" => "The agent program is not used, for",
         _ => kind,
     };
     format!("{what} {name}").trim_end().to_owned()
@@ -200,6 +205,24 @@ pub(super) fn card_lines(c: &Card) -> Vec<ExtensionLine> {
         let new = if c.added.contains(r) { "new" } else { "" };
         line(&reach_words(&r.kind, &r.name), &r.value, new)
     }));
+    if c.reach.iter().any(|r| r.kind == "agent") {
+        let hosts: Vec<&str> = c
+            .reach
+            .iter()
+            .filter(|r| r.kind == "host")
+            .map(|r| r.value.as_str())
+            .collect();
+        let to = if hosts.is_empty() {
+            "It can reach no host, so it cannot send them.".to_owned()
+        } else {
+            format!("It can send them to: {}.", hosts.join(", "))
+        };
+        out.push(line(
+            "What it sees",
+            &format!("This program sees what you write to it and the files of the project that a chat may read. {to}"),
+            "",
+        ));
+    }
     if !c.taken.is_empty() {
         out.push(head("It does not get"));
         out.push(line(

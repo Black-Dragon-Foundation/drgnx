@@ -15,6 +15,7 @@
 //! - `dir`: a pack folder, checked (`ratatoskr packs check`).
 
 pub mod adopt;
+pub mod agent;
 pub mod builtin;
 pub mod card;
 pub mod check;

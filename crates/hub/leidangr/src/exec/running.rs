@@ -423,6 +423,7 @@ impl Inner {
                     gateway_url_env: Vec::new(),
                     secrets_bus: false,
                     starts_apart: false,
+                    own_home: None,
                 };
                 // the protected files the launch makes empty to pin them go at the job's end (`finish`), before its
                 // tree's key is read again: they were never the agent's

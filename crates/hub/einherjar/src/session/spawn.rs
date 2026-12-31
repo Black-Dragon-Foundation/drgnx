@@ -691,6 +691,29 @@ pub(crate) async fn prepare(
     }
     // the spec relays a port to the session's gateway.sock and points ANTHROPIC_BASE_URL at it
     plan.gateway = relayed;
+    if let Some(of) = &profile.extension {
+        // a chat is all it does, and only where a chat keeps private files from it
+        if role != Role::Chat || cfg!(not(target_os = "linux")) {
+            return Err(refuse(&format!(
+                "{} comes from an extension: it can only chat, and only on Linux for now. Give other work to Claude, \
+                 Codex or Kimi",
+                profile.name
+            )));
+        }
+        let id = of.id.clone();
+        let home = crate::clock::blocking(move |b| {
+            let env = runstav::paths::Env::process();
+            let homes = runstav::paths::data_dir(&env).join(plock::AGENT_HOMES);
+            let home = homes.join(id);
+            runstav::paths::private_dir(b, &homes)
+                .and_then(|()| runstav::paths::private_dir(b, &home))
+                .map(|()| home)
+        })
+        .await
+        .map_err(|e| internal(format!("the agent's folder: {e}")))?
+        .map_err(|e| internal(format!("the agent's folder: {e}")))?;
+        plan.own_home = Some(home);
+    }
     // and gives it the trace supervisor's socket when its shell steps' opens are seen
     let trace = trace_mode(front, profile);
     plan.trace = trace.scope();
