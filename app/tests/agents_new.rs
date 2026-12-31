@@ -361,6 +361,26 @@ fn a_window_that_leaves_a_shared_project_leaves_the_conversation_of_the_other(b)
     t
 }
 
+// Proves: a message that was not sent stays when the only window goes to another project: it is in the field again when
+// the window comes back.
+fn an_unsent_message_is_there_when_the_window_comes_back_to_its_project(b) {
+    let mut t = Bench::start(b, WIDE, &[agent("a", "Claude", &json!({}))]);
+    // as the editor does at its start: a message has its journal
+    t.app.keep_unsaved(b).unwrap();
+    t.says("1 running");
+    t.click(1, "Claude");
+    t.until("its field", |app| app.agents_draft("a").is_some());
+    t.turn();
+    typed(&mut t, 1, "and test it");
+    t.goes_to(1, "other");
+    assert_eq!(t.app.agents_draft("a"), None);
+    t.goes_to(1, "proj");
+    t.says("1 running");
+    t.click(1, "Claude");
+    t.until("its text", |app| app.agents_draft("a").as_deref() == Some("and test it"));
+    t
+}
+
 // Proves: the keys that a user presses before the text of a field is read are all in it, in their order, and none of them
 // is in the file.
 fn keys_before_the_draft_is_read_are_not_lost(b) {
