@@ -117,25 +117,6 @@ fn read_turn(fd: impl std::os::fd::AsFd, buf: &mut [u8], mut take: impl FnMut(&[
     true
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Catches: a turn that does not end while the program writes without a stop.
-    #[test]
-    fn a_turn_ends_at_its_limit_when_the_output_has_no_end() {
-        use rustix::fs::{Mode, OFlags, open};
-        let zero = open("/dev/zero", OFlags::RDONLY, Mode::empty()).unwrap();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut read = 0;
-        let open = read_turn(&zero, &mut buf, |output| {
-            read += output.len();
-            assert!(read <= READ_PER_TURN, "the turn goes on");
-        });
-        assert_eq!((open, read), (true, READ_PER_TURN));
-    }
-}
-
 /// The loop of [`run`].
 fn serve(
     b2: &saman::Blocking,
@@ -372,4 +353,23 @@ fn serve(
         tracing::info!(error = %e, "the hub left before the exit was told");
     }
     Ok(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches: a turn that does not end while the program writes without a stop.
+    #[test]
+    fn a_turn_ends_at_its_limit_when_the_output_has_no_end() {
+        use rustix::fs::{Mode, OFlags, open};
+        let zero = open("/dev/zero", OFlags::RDONLY, Mode::empty()).unwrap();
+        let mut buf = vec![0u8; 64 * 1024];
+        let mut read = 0;
+        let open = read_turn(&zero, &mut buf, |output| {
+            read += output.len();
+            assert!(read <= READ_PER_TURN, "the turn goes on");
+        });
+        assert_eq!((open, read), (true, READ_PER_TURN));
+    }
 }

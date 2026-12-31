@@ -14,13 +14,6 @@ const CLOSE: &str = "colours/close";
 
 /// The languages with `demo`, whose parser is not ours, at the version HASH, and the views coloured.
 fn foreign(app: &mut App, hash: &str) {
-    app.take_languages_for_test(demo(hash));
-    app.colour_now(skald::registry::Grammars::default(), 1 << 20)
-        .unwrap();
-}
-
-/// The languages with `demo`, whose parser is not ours, at the version HASH.
-fn demo(hash: &str) -> Arc<skald::builtin::Languages> {
     let top = "schema = 1\nid = \"demo\"\nname = \"Demo\"\nversion = \"1\"\nlicense = \"MIT\"\n\
                [parts]\nlanguage = \"pack.toml\"\n";
     let part = format!(
@@ -32,7 +25,9 @@ fn demo(hash: &str) -> Arc<skald::builtin::Languages> {
     let languages = skald::builtin::Languages::first()
         .with_foreign(&[("demo", &files)])
         .with_hash("demo", hash);
-    Arc::new(languages)
+    app.take_languages_for_test(Arc::new(languages));
+    app.colour_now(skald::registry::Grammars::default(), 1 << 20)
+        .unwrap();
 }
 
 /// Turns the app until the stub has a request of METHOD, and takes it.
@@ -197,8 +192,9 @@ fn a_new_version_opens_a_drawn_file_again() {
         let (mut stub, mut app) = opened(b, &rt, dir.path(), "normal");
         asked(b, &rt, &mut app, &mut stub, OPEN);
         asked(b, &rt, &mut app, &mut stub, ROWS);
-        // the new version with no new colouring: the document stays drawn
-        app.take_languages_for_test(demo("hash-newer"));
+        // the frame with the new colouring is drawn before the next turn, so at that turn the file is drawn still
+        foreign(&mut app, "hash-newer");
+        common::configure(&mut app, 1, (1440, 900));
         common::draw(&mut app, b, 1);
         asked(b, &rt, &mut app, &mut stub, CLOSE);
         let open = asked(b, &rt, &mut app, &mut stub, OPEN);
