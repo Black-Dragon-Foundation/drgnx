@@ -125,8 +125,9 @@ fn is_other(r: &Value) -> bool {
         "git/changes",
         "git/log",
         "term/list",
-        // the debugger's launch files and the extensions that a project misses
-        "debug/configs",
+        // the breakpoints and sessions of the project, and the extensions that it misses. `debug/configs` is not here:
+        // a change of the root must not ask for it while Run and Debug is closed
+        "debug/state",
         "extensions/missing",
     ];
     others.iter().any(|m| r["method"] == *m)
@@ -243,6 +244,38 @@ fn the_state_carries_the_typed_pause_reason(b) {
         IndexState::Paused { why: PauseWhy::Battery, text: "On battery".into() }
     );
     assert_eq!((v.files, v.chunks), (3, 9));
+    (stub, app, rt)
+}
+
+fn f5_with_no_session_reads_the_configurations_then_starts_the_first(b) {
+    // Catches: F5 that answers "No debug session runs", and a start that sends before the configurations are read
+    let rt = pool();
+    let dir = tempfile::tempdir().unwrap();
+    let mut stub = rt.block_on(Stub::start(false));
+    let one = json!({"id": "launch:0", "name": "Run", "source": "launch", "type": "mock",
+        "request": "launch", "needs_trust": false});
+    stub.answer("debug/configs", json!({"configs": [one]}));
+    let (mut app, _root) = opened(b, &rt, &mut stub, dir.path(), json!({"kind": "idle"}));
+    app.run_id(b, W, "debug.continue", json!({}));
+    // the start goes out only after the UI thread took the configurations: both sides run in turn
+    let sent = rt.block_on(async {
+        let tick = std::time::Duration::from_millis(50);
+        stund::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if stund::timeout(tick, woken(&app)).await.is_ok() {
+                    let _told = app.poll_hub_told(b).unwrap();
+                }
+                if let Ok(r) = stund::timeout(tick, stub.next()).await
+                    && r["method"] == "debug/start"
+                {
+                    break r;
+                }
+            }
+        })
+        .await
+        .expect("the start never reached the hub")
+    });
+    assert_eq!(sent["params"]["config"], "launch:0");
     (stub, app, rt)
 }
 
