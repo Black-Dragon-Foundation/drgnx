@@ -18,7 +18,6 @@ fn language(id: &str, name: &str, about: &str, stands: Stands, files: u32) -> La
         address: format!("{HOME}{id}"),
         signed: true,
         stands,
-        on_here: stands != Stands::Available,
         files,
         license: "MIT".to_owned(),
         commit: "4f1c2ab".to_owned(),
@@ -208,8 +207,37 @@ impl App {
             _ => "",
         }
         .to_owned();
-        x.adding = state == "add";
         x.offer = offer(state);
+        // picture 6: the card of a newer version that asks for more
+        x.card = (state == "more").then(|| {
+            let download = super::card::Reach {
+                kind: "download".to_owned(),
+                name: "vtsls".to_owned(),
+                value: "registry.example.org".to_owned(),
+            };
+            super::card::Card {
+                id: "typescript".to_owned(),
+                name: "TypeScript".to_owned(),
+                summary: "Colours, folding, definitions and vtsls.".to_owned(),
+                version: "1.3".to_owned(),
+                license: "MIT".to_owned(),
+                commit: "4f1c2ab".to_owned(),
+                address: format!("{HOME}typescript"),
+                hash: "made".to_owned(),
+                ours: true,
+                installed: Some("1.2".to_owned()),
+                reach: vec![
+                    super::card::Reach {
+                        kind: "program".to_owned(),
+                        name: "vtsls".to_owned(),
+                        value: "vtsls --stdio".to_owned(),
+                    },
+                    download.clone(),
+                ],
+                added: vec![download],
+                ..super::card::Card::default()
+            }
+        });
         Ok(())
     }
 }

@@ -2,6 +2,7 @@
 //! one has and can reach (docs/guide/extensions.md). This module holds what the hub said, one writer, and makes the
 //! rows of it.
 
+mod card;
 mod live;
 mod made;
 mod page;
@@ -33,8 +34,6 @@ pub(crate) struct Extensions {
     picked: String,
     folded: BTreeSet<String>,
     error: String,
-    /// The field for an address is there.
-    adding: bool,
     /// The question over the page, if there is one.
     offer: Option<sheet::Offer>,
     items: Vec<(u64, Obj<sheet::Item>)>,
@@ -53,6 +52,14 @@ pub(crate) struct Extensions {
     installing: Vec<String>,
     /// The project that was asked about.
     asked_of: Option<std::path::PathBuf>,
+    /// The card that a yes is asked with, over the page.
+    card: Option<card::Card>,
+    /// The picked one's page: the id and what the hub said of it.
+    page: Option<(String, card::PageOf)>,
+    /// What is turned off in the project; none: the hub has no such setting.
+    off: Option<Vec<String>>,
+    /// The field for an address is there.
+    adding: bool,
     /// What the open project lacks, as the hub said.
     lacking: Option<runstav::methods::shelf::Missing>,
     /// The user said "Not now" over a file: no strip until the next start.
@@ -71,10 +78,14 @@ fn head_of(x: &Extensions) -> page::Head {
         updates: count(Tab::Updates),
         available: count(Tab::Available),
         source: x.source.clone(),
-        adding: x.adding,
         error: x.error.clone(),
+        adding: x.adding,
         ..page::Head::default()
     };
+    if let Some(c) = &x.card {
+        head_of_card(&mut head, c);
+        return head;
+    }
     let Some(l) = x.all.iter().find(|l| l.id == x.picked) else {
         return head;
     };
@@ -87,25 +98,27 @@ fn head_of(x: &Extensions) -> page::Head {
         format!("{} runs \u{b7} {} waits", l.version, l.next)
     };
     head.about = l.about.clone();
-    let files = (l.files > 0).then(|| format!("{} files here", l.files));
-    let commit = (!l.commit.is_empty()).then(|| format!("commit {}", l.commit));
-    head.meta = [Some(l.license.clone()), commit, files]
-        .into_iter()
-        .flatten()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("   ");
+    head.meta = meta_of(&l.license, &l.commit, l.files);
     head.address = l.address.clone();
+    if let Some((_, page)) = x.page.as_ref().filter(|(id, _)| *id == l.id)
+        && let Some(c) = &page.card
+    {
+        head.about.clone_from(&c.summary);
+        head.meta = meta_of(&c.license, &c.commit, l.files);
+    }
     if head.error.is_empty() {
         head.error.clone_from(&l.reason);
     }
     head.signed = l.signed;
-    head.trust = if l.signed {
-        "Signed by drgnx. It is exactly the file that drgnx checked and signed.".to_owned()
-    } else {
-        "We did not check this. It is not in the signed list of drgnx. It runs apart from the editor, in a sandbox."
-            .to_owned()
+    head.updates_run = l.asks == Some(false);
+    // only what is here can be turned off, and only where the hub has the setting
+    let here = !matches!(l.stands, Stands::Available) && !l.version.is_empty();
+    head.off_words = match &x.off {
+        Some(off) if here && off.contains(&l.id) => "Turn on in this project".to_owned(),
+        Some(_) if here => "Turn off in this project".to_owned(),
+        _ => String::new(),
     };
+    head.trust = trust_words(l.signed);
     head.stands = match l.stands {
         Stands::Available => "available",
         Stands::Installed => "installed",
@@ -117,8 +130,58 @@ fn head_of(x: &Extensions) -> page::Head {
         Stands::Withdrawn => "withdrawn",
     }
     .to_owned();
-    head.on_here = l.on_here;
     head
+}
+
+/// The head while card C is asked.
+fn head_of_card(head: &mut page::Head, c: &card::Card) {
+    head.picked = true;
+    head.mark = rows::mark_of(&c.name);
+    head.name.clone_from(&c.name);
+    head.version = match &c.installed {
+        Some(here) => format!("{here} \u{2192} {}", c.version),
+        None => c.version.clone(),
+    };
+    head.about.clone_from(&c.summary);
+    head.meta = meta_of(&c.license, &c.commit, 0);
+    head.address.clone_from(&c.address);
+    head.signed = c.ours;
+    head.trust = trust_words(c.ours);
+    head.stands = "card".to_owned();
+    if let Some(why) = &c.refused {
+        head.error.clone_from(why);
+    }
+    head.primary = match (&c.refused, &c.installed) {
+        (Some(_), _) => "",
+        (None, None) => "Add",
+        (None, Some(_)) if c.added.is_empty() => "Update",
+        (None, Some(_)) => "Allow and update",
+    }
+    .to_owned();
+    head.other = match &c.installed {
+        Some(here) => format!("Keep {here}"),
+        None => "Cancel".to_owned(),
+    };
+}
+
+fn trust_words(signed: bool) -> String {
+    if signed {
+        "Signed by drgnx. It is exactly the file that drgnx checked and signed.".to_owned()
+    } else {
+        "We did not check this. It is not in the signed list of drgnx. It runs apart from the editor, in a sandbox."
+            .to_owned()
+    }
+}
+
+fn meta_of(license: &str, commit: &str, files: u32) -> String {
+    let commit = (!commit.is_empty()).then(|| format!("commit {commit}"));
+    let files = (files > 0).then(|| format!("{files} files here"));
+    [Some(license.to_owned()), commit, files]
+        .into_iter()
+        .flatten()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
 /// LIST holds WANT, keeping the object of each id that it held.
@@ -179,9 +242,9 @@ impl App {
                     rows: e.list::<Row>(),
                     lines: e.list::<Line>(),
                     head: e.write(Origin::Model, |w| w.insert(page::Head::default())),
-                    address: e.durable(slab, String::new()),
                     sheet: e.write(Origin::Model, |w| w.insert(sheet::Sheet::default())),
                     items: e.list::<sheet::Item>(),
+                    address: e.durable(slab, String::new()),
                 };
                 self.extensions.core = Some(core);
                 core
@@ -197,8 +260,17 @@ impl App {
     pub(crate) fn extensions_told(&mut self, told: &ExtMsg) -> bool {
         let x = &mut self.extensions;
         match told {
-            ExtMsg::Shelf(Ok(shelf)) => {
+            ExtMsg::Shelf(Ok((shelf, said))) => {
                 x.all = shelf.rows.iter().map(live::language).collect();
+                for l in &mut x.all {
+                    let Some((asks, got)) = said.get(&l.id) else {
+                        continue;
+                    };
+                    (l.asks, l.got) = (*asks, *got);
+                    if l.stands == Stands::Update && l.asks == Some(true) {
+                        l.stands = Stands::AsksMore;
+                    }
+                }
                 x.source = match &shelf.list {
                     Some(l) if l.from_release => {
                         format!("List of {}, came with drgnx", l.date)
@@ -222,13 +294,33 @@ impl App {
                 }
                 x.lacking = Some(missing.clone());
             }
-            ExtMsg::Shelf(Err(e)) | ExtMsg::Missing(Err(e)) => x.error.clone_from(&e.1),
+            ExtMsg::Card(Ok(said)) => {
+                x.card = card::card(said);
+                if x.card.is_none() {
+                    "The hub gave no card.".clone_into(&mut x.error);
+                }
+            }
+            ExtMsg::Page(id, Ok(said)) => x.page = Some((id.clone(), card::page(said))),
+            // a hub with no such method shows the page without these
+            ExtMsg::Page(_, Err(e)) => tracing::debug!("extensions/page: {}", e.1),
+            ExtMsg::Off(off) => x.off.clone_from(off),
+            ExtMsg::OffSet(Ok(_)) => self.read_off(),
+            ExtMsg::Shelf(Err(e))
+            | ExtMsg::Missing(Err(e))
+            | ExtMsg::Card(Err(e))
+            | ExtMsg::OffSet(Err(e)) => x.error.clone_from(&e.1),
         }
+        let x = &self.extensions;
+        if matches!(told, ExtMsg::Shelf(Ok(_))) && !x.picked.is_empty() && !x.open.is_empty() {
+            let id = x.picked.clone();
+            self.read_page(id);
+        }
+        let x = &mut self.extensions;
         // only the project's question knows how many files each language has
         if let Some(missing) = &x.lacking {
             for l in &mut x.all {
                 let of = missing.languages.iter().find(|m| m.id == l.id);
-                l.files = of.map_or(0, |m| u32::try_from(m.files).unwrap_or(u32::MAX));
+                l.files = of.map_or(0, |m| m.files);
             }
         }
         self.draw_extensions();
@@ -278,7 +370,10 @@ impl App {
     }
 
     /// The strip over the text of the file PATH while its project lacks languages.
-    pub(crate) fn languages_strip(&self, path: &std::path::Path) -> Option<crate::models::Strip> {
+    pub(crate) fn languages_strip(
+        &self,
+        path: &std::path::Path,
+    ) -> Option<crate::models::chrome::Strip> {
         let x = &self.extensions;
         let missing = x.lacking.as_ref().filter(|_| !x.later)?;
         let root = self.project.as_ref()?.root();
@@ -287,10 +382,10 @@ impl App {
             .iter()
             .filter(|l| !self.offers.refused.contains(&l.id))
             .count();
-        (n > 0 && path.starts_with(root)).then(|| crate::models::Strip {
+        (n > 0 && path.starts_with(root)).then(|| crate::models::chrome::Strip {
             ask: "languages".to_owned(),
             name: n.to_string(),
-            ..crate::models::Strip::default()
+            ..crate::models::chrome::Strip::default()
         })
     }
 
@@ -332,7 +427,18 @@ impl App {
         let rows = rows::list(&x.all, x.tab, &x.asked, &x.picked, &x.folded);
         x.keys = rows.iter().map(|r| (r.id, r.key.clone())).collect();
         let rows: Vec<(u64, Row)> = rows.into_iter().map(|r| (r.id, r)).collect();
-        let lines = x.all.iter().find(|l| l.id == x.picked).map(rows::lines);
+        let lines = match &x.card {
+            Some(c) => Some(card::card_lines(c)),
+            None => x.all.iter().find(|l| l.id == x.picked).map(|l| {
+                match x.page.as_ref().filter(|(id, _)| *id == l.id) {
+                    Some((_, page)) => {
+                        let off = x.off.as_ref().is_some_and(|off| off.contains(&l.id));
+                        card::page_lines(page, !off)
+                    }
+                    None => rows::lines(l),
+                }
+            }),
+        };
         let lines: Vec<(u64, Line)> = (0u64..).zip(lines.unwrap_or_default()).collect();
         let head = head_of(x);
         let (asked, items) = sheet::parts(x.offer.as_ref());
@@ -410,12 +516,60 @@ impl App {
         let row = arg.and_then(|a| x.shown.iter().find(|(_, o)| o.erase() == a));
         let key = row.and_then(|(id, _)| x.keys.get(id)).cloned();
         x.error = String::new();
+        // the row under the press, else the picked one: a kept version's line is of that one
+        let id_of = key.clone().unwrap_or_else(|| x.picked.clone());
         match id {
             "extensions.installed" => x.tab = Tab::Installed,
             "extensions.updates" => x.tab = Tab::Updates,
             "extensions.available" => x.tab = Tab::Available,
-            "extensions.back" => x.picked = String::new(),
-            "extensions.pick" => x.picked = key.unwrap_or_default(),
+            "extensions.back" => {
+                x.picked = String::new();
+                x.card = None;
+            }
+            "extensions.pick" => {
+                x.picked = key.unwrap_or_default();
+                x.card = None;
+                let id = x.picked.clone();
+                if !id.is_empty() {
+                    self.read_page(id);
+                }
+            }
+            "extensions.review" => {
+                x.picked.clone_from(&id_of);
+                x.card = None;
+                self.inspect(json!({ "id": id_of }))?;
+            }
+            "extensions.add" => x.adding = !x.adding,
+            "extensions.add-go" => {
+                // only the press looks at the address
+                let typed = x.core.map(|c| self.engine.peek(c.address));
+                let address = typed.unwrap_or_default().trim().to_owned();
+                if !address.starts_with("https://") {
+                    return Err(villa::Error::invalid(
+                        "Type the address of a repository: it starts with https://.",
+                    ));
+                }
+                self.inspect(json!({ "address": address }))?;
+            }
+            "extensions.card-close" => x.card = None,
+            "extensions.card-go" => {
+                let Some(c) = x.card.take().filter(|c| c.refused.is_none()) else {
+                    return Ok(Changed::Nothing);
+                };
+                x.adding = false;
+                if c.installed.is_some() {
+                    self.shelf_call("extensions/update", json!({ "id": c.id, "hash": c.hash }))?;
+                } else {
+                    self.shelf_call(
+                        "extensions/add",
+                        json!({ "address": c.address, "commit": c.commit, "hash": c.hash }),
+                    )?;
+                }
+            }
+            "extensions.go-back" => {
+                self.shelf_call("extensions/back", json!({ "id": id_of }))?;
+            }
+            "extensions.turn-off-here" => self.turn_off_here(&id_of)?,
             "extensions.fold" => {
                 if let Some(section) = key
                     && !x.folded.remove(&section)
@@ -423,7 +577,6 @@ impl App {
                     x.folded.insert(section);
                 }
             }
-            "extensions.add" => x.adding = !x.adding,
             "extensions.tick" | "extensions.tick-server" => {
                 if let (Some(offer), Some(line)) = (x.offer.as_mut(), item) {
                     offer.tick(line, id == "extensions.tick-server");
@@ -441,7 +594,6 @@ impl App {
                 self.sync_chrome();
             }
             "extensions.install" | "extensions.update" | "extensions.remove" => {
-                let id_of = key.unwrap_or_else(|| x.picked.clone());
                 if id_of.is_empty() {
                     return Err(villa::Error::invalid("Pick an extension first."));
                 }
@@ -449,18 +601,19 @@ impl App {
                     "extensions.install" => {
                         self.shelf_call("extensions/install", json!({ "ids": [id_of] }))?;
                     }
+                    // an update that may ask for more goes by its card
                     "extensions.update" => {
-                        self.shelf_call("extensions/update", json!({ "id": id_of }))?;
+                        if x.all.iter().any(|l| l.id == id_of && l.asks == Some(false)) {
+                            self.shelf_call("extensions/update", json!({ "id": id_of }))?;
+                        } else {
+                            self.inspect(json!({ "id": id_of }))?;
+                        }
                     }
                     _ => self.shelf_call("extensions/remove", json!({ "id": id_of }))?,
                 }
             }
             "extensions.stop" => self.shelf_call("extensions/stop", json!({}))?,
             "extensions.refresh" => self.shelf_call("extensions/refresh", json!({}))?,
-            // the hub has no method for these two
-            "extensions.add-go" | "extensions.turn-off-here" => {
-                x.error = "The hub cannot do this yet.".to_owned();
-            }
             _ => return Ok(Changed::Nothing),
         }
         self.draw_extensions();
@@ -489,8 +642,38 @@ extensions_command!(
 );
 extensions_command!(
     "extensions.add-go",
-    "Add",
-    "Get the extension at the typed address.",
+    "Look at it",
+    "Get the card of what is at the typed address. Nothing is installed.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.review",
+    "What it asks for",
+    "Show what the newer version has and can reach, before a yes.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.card-go",
+    "Say yes",
+    "Install what the card shows.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.card-close",
+    "Keep what is here",
+    "Close the card and install nothing.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.go-back",
+    "Go back",
+    "Use the version that is kept on this machine.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.turn-off-here",
+    "Turn off in this project",
+    "Turn the extension off or on for this project.",
     KeyOnly
 );
 extensions_command!(
@@ -593,12 +776,6 @@ extensions_command!(
     "extensions.remove",
     "Remove",
     "Remove the extension from this machine.",
-    KeyOnly
-);
-extensions_command!(
-    "extensions.turn-off-here",
-    "Turn off in this project",
-    "Turn the extension off or on for this project.",
     KeyOnly
 );
 extensions_command!(

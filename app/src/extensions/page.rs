@@ -29,8 +29,6 @@ tafl::model! {
         pub available: u32,
         /// The footer's words: which list this is.
         pub source: String,
-        /// The field for an address is there.
-        pub adding: bool,
         /// The picked one's repository.
         pub address: String,
         /// A language is picked.
@@ -42,9 +40,17 @@ tafl::model! {
         pub meta: String,
         pub trust: String,
         pub signed: bool,
+        /// An update can run with no card.
+        pub updates_run: bool,
+        /// The words of "turn off in this project"; empty: no such button.
+        pub off_words: String,
+        /// The card's two buttons; an empty primary: nothing can be said yes to.
+        pub primary: String,
+        pub other: String,
+        /// The field for an address is there.
+        pub adding: bool,
         /// `available`, `installed`, `update` or `asks-more`.
         pub stands: String,
-        pub on_here: bool,
         /// Why the last action did not go.
         pub error: String,
     }
@@ -133,6 +139,7 @@ fn language(ui: &mut Ui, row: Obj<Row>, picked: bool) {
                     "" => return,
                     "Install" => "extensions.install",
                     "Update" => "extensions.update",
+                    "Review\u{2026}" => "extensions.review",
                     "Stop" => "extensions.stop",
                     "Try again" => "extensions.install",
                     _ => "extensions.pick",
@@ -164,6 +171,7 @@ impl mynd::Present for Line {
                     .pad(Pad::xy(size::S2, size::S1));
                     return;
                 }
+                let kept = kind == "kept";
                 ui.row(move |ui| {
                     ui.row(move |ui| {
                         ui.text(move |r| line.get(r).name).cut();
@@ -173,9 +181,19 @@ impl mynd::Present for Line {
                         ui.text(move |r| line.get(r).words).style(Style::Muted);
                     })
                     .width(Size::Fill(1.0));
-                    ui.text(move |r| line.get(r).state)
-                        .style(Style::Small)
-                        .colour(T::Ok);
+                    ui.switch(
+                        move |r| line.get(r).state == "new",
+                        move |ui, new| {
+                            ui.text(move |r| line.get(r).state)
+                                .style(Style::Small)
+                                .colour(if *new { T::Warn } else { T::Ok });
+                        },
+                    );
+                    if kept {
+                        ui.button("extensions.go-back", line)
+                            .words("Go back")
+                            .small();
+                    }
                 })
                 .gap(Lp(size::S2))
                 .pad(Pad::xy(size::S2, size::S1));
@@ -190,9 +208,9 @@ pub(super) struct Core {
     pub rows: List<Row>,
     pub lines: List<Line>,
     pub query: State<String>,
-    pub address: State<String>,
     pub sheet: Obj<Sheet>,
     pub items: List<Item>,
+    pub address: State<String>,
 }
 
 fn list_side(ui: &mut Ui, core: Core, beside: bool) {
@@ -277,23 +295,30 @@ fn buttons(ui: &mut Ui, h: Obj<Head>) {
     ui.switch(
         move |r| {
             let h = h.get(r);
-            (h.stands, h.on_here)
+            (h.stands, h.updates_run, h.off_words, h.primary, h.other)
         },
-        |ui, (stands, on_here)| {
-            let on_here = *on_here;
+        |ui, (stands, updates_run, off_words, primary, other)| {
+            let updates_run = *updates_run;
             ui.row(move |ui| {
                 match stands.as_str() {
+                    "card" => {
+                        if !primary.is_empty() {
+                            ui.command_button("extensions.card-go")
+                                .words(primary)
+                                .primary();
+                        }
+                        ui.command_button("extensions.card-close").words(other);
+                        return;
+                    }
                     "available" => {
                         ui.command_button("extensions.install").primary();
                         return;
                     }
-                    "update" => {
+                    "update" if updates_run => {
                         ui.command_button("extensions.update").primary();
                     }
-                    "asks-more" => {
-                        ui.command_button("extensions.update")
-                            .words("Allow and update")
-                            .primary();
+                    "update" | "asks-more" => {
+                        ui.command_button("extensions.review").primary();
                     }
                     "working" => {
                         ui.command_button("extensions.stop").words("Stop");
@@ -313,12 +338,10 @@ fn buttons(ui: &mut Ui, h: Obj<Head>) {
                     }
                     _ => {}
                 }
-                ui.command_button("extensions.turn-off-here")
-                    .words(if on_here {
-                        "Turn off in this project"
-                    } else {
-                        "Turn on in this project"
-                    });
+                if !off_words.is_empty() {
+                    ui.command_button("extensions.turn-off-here")
+                        .words(off_words);
+                }
                 ui.command_button("extensions.remove");
             })
             .gap(Lp(size::S1));

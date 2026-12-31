@@ -34,8 +34,13 @@ pub(crate) struct Language {
     /// drgnx checked and signed this file.
     pub signed: bool,
     pub stands: Stands,
-    /// On in this project.
-    pub on_here: bool,
+    /// The hub said that the newer version asks for more (`Some(true)`) or nothing more; none: it did not say. Only
+    /// `Some(false)` lets an update run with no card: the signature of the list is not the user's yes to a new program
+    /// or a new download address.
+    pub asks: Option<bool>,
+    /// The bytes of `size` that are on the disk while it is fetched.
+    pub got: Option<u64>,
+    pub size: u64,
     /// The files of the open project that are in this language.
     pub files: u32,
     pub license: String,
@@ -137,7 +142,8 @@ fn language_row(l: &Language, picked: &str) -> Row {
     };
     let button = match l.stands {
         Stands::Available => "Install",
-        Stands::Update => "Update",
+        Stands::Update if l.asks == Some(false) => "Update",
+        Stands::Update => "Review\u{2026}",
         Stands::AsksMore => "Review\u{2026}",
         Stands::Installed | Stands::Withdrawn => "",
         Stands::Working => "Stop",
