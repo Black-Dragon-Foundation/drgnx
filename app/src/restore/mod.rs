@@ -379,7 +379,7 @@ impl App {
     /// The open project of window OS; none: the window shows the start page, or looks for its folder. New code reads the
     /// project of a window with this call, not the one project of the app. Today the editor opens one project, so each
     /// window that has one has that one.
-    pub fn project_of(&self, os: u64) -> Option<&Project> {
+    pub fn project_at(&self, os: u64) -> Option<&Project> {
         let waits = self.restore.projects.contains_key(&os);
         self.project.as_ref().filter(|_| !waits)
     }
