@@ -249,6 +249,7 @@ of them. Three cases are not found this way: the listed name was deleted or repl
 clone's copy; and a file in a checkout that git does not list. drgnx looks before it reads a file, so a program that can
 write the folder can put a second name in its place in between. When a listed folder cannot be read, or holds more than
 100,000 names, drgnx cannot tell, and keeps out each file that has a second name; the reason names the entry.
+A second name of a file in the org folder or in a folder of sessions is not looked for.
 
 **What was not searched.** An answer with no results says when files were left out, and so does an answer for a file
 that `path` names: `not searched: files that rules leave out` (`code op=why` on a path names the rule), or `not
