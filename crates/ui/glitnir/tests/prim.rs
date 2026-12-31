@@ -265,6 +265,72 @@ fn gradient_quad_two_stops() {
     assert!((0..W - 1).all(|x| alpha(x) >= alpha(x + 1)), "monotone");
 }
 
+/// A picture larger than its pages can hold evicts only its own tiles: the glyph stays where it was, the memory stops at
+/// the picture pages, and it goes when no picture is in view.
+#[test]
+fn a_large_picture_takes_no_page_from_the_glyphs_and_has_a_limit() {
+    let mut a = Atlases::default();
+    let glyph = GlyphId {
+        font: 1,
+        glyph: 1,
+        size_px: 16,
+        scale120: 120,
+    };
+    let mask = |w: u32, h: u32| Mask {
+        w,
+        h,
+        bearing_x: 0,
+        bearing_y: 0,
+        data: MaskData::Bgra(vec![0xff00_0000; (w * h) as usize]),
+    };
+    let was = a.bgra.get_or_insert(glyph, || Some(mask(16, 16))).unwrap();
+    let one = PAGE as usize * PAGE as usize * 4;
+    for n in 0..40 {
+        let tile = GlyphId {
+            font: PICTURE_FONT,
+            glyph: n,
+            size_px: PICTURE_TILE,
+            scale120: 120,
+        };
+        let slot = a
+            .bgra
+            .get_or_insert(tile, || Some(mask(PICTURE_TILE, PICTURE_TILE)))
+            .unwrap();
+        assert_ne!(slot.page, was.page, "tile {n}");
+    }
+    assert_eq!(a.bgra.get(&glyph), Some(was), "the glyph was pushed out");
+    assert_eq!(a.bgra.bytes(), (1 + PICTURE_PAGES) * one);
+    a.bgra.release_pictures();
+    assert_eq!(a.bgra.bytes(), one, "the pictures keep memory");
+    assert_eq!(a.bgra.get(&glyph), Some(was));
+    assert_eq!(a.bgra.len(), 1);
+}
+
+/// A JPEG is read, and a picture over the limit of pixels is refused from its header.
+#[test]
+fn a_jpeg_picture_is_decoded_and_the_limit_of_pixels_holds() {
+    // 16 by 8 pixels of red, made with ImageMagick
+    const RED: &str = "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706\
+080c0a0c0c0b0a0b0b0d0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb00430103040405040509050509140d0b0d\
+1414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414141414ffc00011080008\
+001003011100021101031101ffc40015000101000000000000000000000000000000 0008ffc4001410010000000000000000000000000000\
+0000ffc40016010101010000000000000000000000000000 0709ffc40014110100000000000000000000000000000000ffda000c030100021103\
+1100 3f009d10c6a980ffd9";
+    let hex: Vec<u8> = RED.bytes().filter(u8::is_ascii_hexdigit).collect();
+    let data: Vec<u8> = hex
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| u8::from_str_radix(std::str::from_utf8(c).unwrap(), 16).unwrap())
+        .collect();
+    let p = glitnir::images::picture(&data, 128, 0).unwrap();
+    assert_eq!((p.width, p.height, p.argb.len()), (16, 8, 128));
+    let [_, r, g, b] = p.argb[0].to_be_bytes();
+    assert!(r > 240 && g < 16 && b < 16, "{r} {g} {b}");
+    let refused = glitnir::images::picture(&data, 127, 0);
+    assert_eq!(refused, Err(glitnir::images::Unshown::TooLarge));
+}
+
 fn evict_case<T: Texel>(atlas: &mut Atlas<T>, mask: impl Fn() -> Mask) {
     // a mask that fills most of a page: one per page
     let big = |i| GlyphId {

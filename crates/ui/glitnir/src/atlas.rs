@@ -36,6 +36,12 @@ pub const PAGE: u32 = 1024;
 pub const PAGES: usize = 4;
 /// The font id of the icon masks (Lucide, rasterised once per size and scale).
 pub const ICON_FONT: u32 = u32::MAX;
+/// The font id of the tiles of a picture. They go to pages of their own, so a picture takes no page from a glyph.
+pub const PICTURE_FONT: u32 = u32::MAX - 1;
+/// The most pages an atlas holds for the tiles of pictures, beside its [`PAGES`] for glyphs: 4 MiB texels each.
+pub const PICTURE_PAGES: usize = 4;
+/// The side of a tile of a picture: four fit a page, with the texel of padding.
+pub const PICTURE_TILE: u32 = PAGE / 2 - 1;
 
 /// One mask's key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -172,6 +178,8 @@ struct Page<T> {
     top: u32,
     /// The newest use of any entry on the page.
     used: u64,
+    /// The page holds the tiles of pictures.
+    picture: bool,
 }
 
 impl<T: Texel> Page<T> {
@@ -181,6 +189,7 @@ impl<T: Texel> Page<T> {
             shelves: Vec::new(),
             top: 0,
             used: 0,
+            picture: false,
         }
     }
 
@@ -325,22 +334,35 @@ impl<T: Texel> Atlas<T> {
             return None;
         }
         self.tick += 1;
+        // glyphs and the tiles of pictures have pages of their own, and each kind evicts only its own
+        let picture = key.font == PICTURE_FONT;
+        let most = if picture { PICTURE_PAGES } else { PAGES };
         let mut at = None;
         for (i, p) in self.pages.iter_mut().enumerate() {
+            if p.picture != picture {
+                continue;
+            }
+            // a page that was given back gets memory again
+            if p.texels.is_empty() {
+                p.texels = blank_page();
+            }
             if let Some(xy) = p.place(m.w, m.h) {
                 at = Some((i, xy));
                 break;
             }
         }
-        if at.is_none() && self.pages.len() < PAGES {
+        if at.is_none() && self.pages.iter().filter(|p| p.picture == picture).count() < most {
             let mut p = Page::new();
+            p.picture = picture;
             let xy = p.place(m.w, m.h)?;
             self.pages.push(p);
             at = Some((self.pages.len() - 1, xy));
         }
         if at.is_none() {
-            // every page full: the least recently used page goes
-            let lru = (0..self.pages.len()).min_by_key(|i| self.pages[*i].used)?;
+            // every page full: the least recently used page of the kind goes
+            let lru = (0..self.pages.len())
+                .filter(|i| self.pages[*i].picture == picture)
+                .min_by_key(|i| self.pages[*i].used)?;
             self.pages[lru].clear();
             self.slots.retain(|_, s| s.page != lru);
             self.evictions += 1;
@@ -370,6 +392,32 @@ impl<T: Texel> Atlas<T> {
         };
         self.slots.insert(key, slot);
         Some(slot)
+    }
+
+    /// The tiles of pictures go and their pages give their memory back: no picture is in view. A picture that shows again
+    /// puts its tiles in anew.
+    pub fn release_pictures(&mut self) {
+        let mut gone = 0u8;
+        for (n, p) in self.pages.iter_mut().enumerate() {
+            if p.picture && !p.texels.is_empty() {
+                gone |= 1 << n;
+                p.texels = Arc::new(Vec::new());
+                p.shelves.clear();
+                p.top = 0;
+            }
+        }
+        if gone != 0 {
+            self.slots.retain(|_, s| gone >> s.page & 1 == 0);
+            self.epoch = new_epoch();
+        }
+    }
+
+    /// The bytes that the pages hold now.
+    pub fn bytes(&self) -> usize {
+        self.pages
+            .iter()
+            .map(|p| p.texels.len() * size_of::<T>())
+            .sum()
     }
 
     /// The texel at (X, Y) of SLOT's mask.

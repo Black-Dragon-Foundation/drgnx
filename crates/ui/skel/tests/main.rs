@@ -28,6 +28,8 @@ mod ime;
 mod keyboard;
 #[cfg(feature = "wayland")]
 mod layer;
+#[cfg(target_os = "linux")]
+mod less_motion;
 #[cfg(feature = "wayland")]
 mod pacer;
 #[cfg(feature = "wayland")]

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The desktop's ask for less motion, read from a mock portal on a socket pair (never the user's session bus).
-#![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
 

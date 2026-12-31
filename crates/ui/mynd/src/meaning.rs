@@ -122,7 +122,7 @@ impl Documents {
             Kind::View(_) => AkRole::MultilineTextInput,
             Kind::Text { heading: true, .. } => AkRole::Heading,
             Kind::Text { .. } => AkRole::Label,
-            Kind::Icon(_) => AkRole::Image,
+            Kind::Icon(_) | Kind::Picture(_) => AkRole::Image,
             Kind::Button { .. } => AkRole::Button,
             Kind::Input { .. } => AkRole::TextInput,
             Kind::Canvas { .. } => AkRole::Canvas,

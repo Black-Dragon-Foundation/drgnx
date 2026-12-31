@@ -624,6 +624,13 @@ impl<'a> Ui<'a> {
         b
     }
 
+    /// A decoded picture. Its width is its place's at most; the host reads which pictures a frame drew
+    /// ([`crate::Documents::pictures_drawn`]).
+    pub fn picture(&mut self, f: impl Fn(&Rd) -> crate::picture::Shown + 'static) -> BlockRef<'_> {
+        let v = self.formula(f);
+        self.add(Kind::Picture(v))
+    }
+
     pub fn icon(&mut self, f: impl Fn(&Rd) -> Icon + 'static) -> BlockRef<'_> {
         let v = self.formula(f);
         self.add(Kind::Icon(v))

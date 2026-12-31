@@ -79,6 +79,7 @@ fn a_text_has_the_tab_width_of_its_project_and_an_outside_file_the_users() {
         for file in [&inside, &outside] {
             eitri::fs::write(b, file, "\tx\n").unwrap();
             app.open_now(b, file).unwrap();
+            app.open_named_file(W).unwrap();
         }
         common::settle(&mut app, b);
         assert_eq!(app.tab_width(&inside), Some(4));
@@ -102,6 +103,7 @@ fn a_markdown_file_shows_as_a_page_in_its_tab_and_follows_the_text() {
         let file = dir.path().join("one").join("a.md");
         eitri::fs::write(b, &file, "# One\n\ntwo\n").unwrap();
         app.open_now(b, &file).unwrap();
+        app.open_named_file(W).unwrap();
         common::settle(&mut app, b);
         common::draw(&mut app, b, W);
         assert_eq!(app.page_lines(W), None);
@@ -132,6 +134,7 @@ fn a_link_in_a_heading_and_in_a_table_is_followed_and_the_copy_button_takes_the_
         );
         eitri::fs::write(b, &file, text).unwrap();
         app.open_now(b, &file).unwrap();
+        app.open_named_file(W).unwrap();
         app.keep_outside();
         common::settle(&mut app, b);
         common::draw(&mut app, b, W);

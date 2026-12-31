@@ -43,6 +43,8 @@ pub(crate) struct Emit<'a> {
     pub scale: &'a Scale,
     /// The content layer's items.
     pub out: Vec<Prim>,
+    /// The pictures that are in view, and how wide.
+    pub drawn: Vec<crate::picture::Drawn>,
     /// Each floating layer's items, in drawing order (`crate::layers`): an overlay card's, or a `place`d child's. Each
     /// with its origin (device px): its items are in its own coordinates, so a move is the layer's position only.
     pub floats: Vec<Float>,
@@ -1079,6 +1081,7 @@ impl Emit<'_> {
                 }
             }
             Kind::Canvas { .. } => self.canvas(b2, b, r, clip)?,
+            Kind::Picture(_) => self.picture(name.item(0), b, r, clip),
             Kind::View(_) => self.view(b2, b, r, clip)?,
             Kind::Minimap { view } => self.minimap(b2, b, *view, r, clip)?,
             _ => {}
@@ -1586,6 +1589,25 @@ impl Emit<'_> {
         run.color = self.ink(colour);
         run.clip = r.intersect(&clip);
         Ok(Prim::Text { id, run })
+    }
+
+    /// The picture of block B at R (device px), inside CLIP: its tiles that show, as item ID.
+    fn picture(&mut self, id: u64, b: BlockId, r: Rect, clip: Rect) {
+        let Some(shown) = self.lay.pictured.get(&b) else {
+            return;
+        };
+        if r.intersect(&clip).is_empty() {
+            return;
+        }
+        self.drawn.push(crate::picture::Drawn {
+            key: shown.key,
+            width: u32::try_from(r.w).unwrap_or(0),
+        });
+        if let Some(pixels) = shown.pixels.clone() {
+            for run in crate::picture::runs(self.atlases, &pixels, r, clip) {
+                self.push(Prim::Text { id, run });
+            }
+        }
     }
 
     /// Icon NAME as item ID, SIZE logical px, centred in R, tinted with COLOUR.

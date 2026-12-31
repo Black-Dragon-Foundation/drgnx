@@ -330,7 +330,10 @@ count; the count is taken then.
 - **`is measured`** in `drgnx runner disk` stands where the runner has not read a size yet. The limits on what drgnx keeps
   are judged with the sizes that are known.
 - **Below `clean-below`, the cleaning goes first.** The runner starts no new job until its cleaning pass is done, and a
-  removal does not wait for a quiet disk. Over that floor a removal waits while the disk is busy.
+  removal does not wait for a quiet disk. Over that floor a removal waits while the disk is busy, but not while drgnx keeps
+  more than the limit you set (`total`): then it removes down to the limit at once, also while jobs run. It never removes what
+  a job uses, what a queued job needs, what you pinned or what was used in the last 15 minutes; if the rest cannot meet
+  the limit, the report names what holds it.
 - **A build result that is stuck** has a line of its own in `drgnx runner disk`, with the reason: until it is repaired, a build
   there may start from an older result.
 
