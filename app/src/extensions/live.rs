@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use super::Language;
 use super::rows::Stands;
-use super::sheet::{Offer, Offered};
+use super::sheet::{Offer, Offered, READY};
 use crate::frame::App;
 use crate::link::Msg;
 
@@ -244,7 +244,7 @@ pub(super) fn progress(all: &[Language], ids: &[String]) -> Option<Offer> {
             state: match l.stands {
                 Stands::Working => l.doing.clone(),
                 Stands::Failed => l.reason.clone(),
-                _ => "ready".to_owned(),
+                _ => READY.to_owned(),
             },
             warn: l.stands == Stands::Failed,
             done: kilobytes(l.got.filter(|_| l.stands == Stands::Working).unwrap_or(0)),

@@ -457,6 +457,15 @@ impl App {
         }
     }
 
+    /// Window OS shows a page with a question over it.
+    pub(crate) fn extensions_asks(&mut self, os: u64) -> bool {
+        if self.extensions.offer.is_none() {
+            return false;
+        }
+        let tab = self.current_tab(os);
+        tab.is_some_and(|t| self.extensions.pages.contains_key(&t.0))
+    }
+
     pub(crate) fn extensions_tabs(&self) -> Vec<u64> {
         self.extensions.pages.keys().copied().collect()
     }
@@ -687,6 +696,8 @@ impl App {
                     self.shelf_call("extensions/stop", json!({}))?;
                 }
             }
+            // an installation goes on: only its button stops it
+            "extensions.sheet-hide" => x.offer = None,
             "extensions.sheet-go" => self.extensions_go()?,
             "extensions.not-now" => {
                 x.offer = None;
@@ -819,6 +830,12 @@ extensions_command!(
     "extensions.sheet-close",
     "Close the question",
     "Close the question and install nothing.",
+    KeyOnly
+);
+extensions_command!(
+    "extensions.sheet-hide",
+    "Hide the question",
+    "Take the question away; an installation that runs goes on.",
     KeyOnly
 );
 extensions_command!(

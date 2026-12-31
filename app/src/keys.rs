@@ -144,7 +144,7 @@ impl App {
 
     /// `C-g` of the Emacs keys cancels, as Esc does: it closes a menu and the card and ends a chord. A row of the keys
     /// that has `C-g` for itself where it is typed (one cursor, back in the Clipboard) wins.
-    fn cancel_key(&self, os: u64, ev: KeyEvent) -> KeyEvent {
+    fn cancel_key(&mut self, os: u64, ev: KeyEvent) -> KeyEvent {
         let emacs = self
             .keymap
             .bindings_of("cursor.single")
@@ -378,7 +378,8 @@ impl App {
     /// text has them; `history`, a History view has them, also in its older text; `agents`, the Agents panel or a conversation
     /// in a tab has them (the field of a message is a text too), and `agentAsk`, the question in the panel; `review`, the
     /// review of an agent's changes has them, `reviewChange`, its text does, and `undoCard`, the card of an undo has them.
-    pub(crate) fn key_context(&self, os: u64) -> KeyContext {
+    pub(crate) fn key_context(&mut self, os: u64) -> KeyContext {
+        let asks = self.extensions_asks(os);
         let docs = self.docs.docs();
         let free = self.palette.at.is_none() && !self.covered(os);
         let view = docs.keys_view(os);
@@ -413,6 +414,7 @@ impl App {
             .with_flag("debugging", free && self.debugging(os))
             .with_flag("clipboardEdit", free && edit)
             .with_flag("forget", free && forget)
+            .with_flag("extensionsQuestion", free && asks)
             .with_flag("history", free && history)
             .with_flag("review", free && keys.in_review())
             .with_flag("reviewChange", free && keys == crate::review::Keys::Change)

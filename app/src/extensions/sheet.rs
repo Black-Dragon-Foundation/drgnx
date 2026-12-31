@@ -12,6 +12,9 @@ use kvardi::Lp;
 const NAME: f32 = 120.0;
 const NUMBER: f32 = 80.0;
 
+/// How a language stands that is there; its line has a check.
+pub(super) const READY: &str = "ready";
+
 /// One line of a question: a language, a server, or a group of them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Offered {
@@ -215,12 +218,31 @@ impl mynd::Present for Item {
                     },
                 );
                 ui.switch(
-                    move |r| row.get(r).warn,
-                    move |ui, warn| {
-                        ui.text(move |r| row.get(r).state)
-                            .style(Style::Small)
-                            .colour(if *warn { T::Warn } else { T::Muted })
-                            .cut();
+                    move |r| {
+                        let i = row.get(r);
+                        (i.warn, i.state == READY)
+                    },
+                    move |ui, (warn, ready)| {
+                        let tone = match (*warn, *ready) {
+                            (true, _) => T::Warn,
+                            (_, true) => T::Ok,
+                            _ => T::Muted,
+                        };
+                        let ready = *ready;
+                        ui.row(move |ui| {
+                            if ready {
+                                ui.icon(|_| mynd::Icon("check"))
+                                    .width(Lp(size::CHEVRON))
+                                    .height(Lp(size::CHEVRON))
+                                    .colour(tone);
+                            }
+                            ui.text(move |r| row.get(r).state)
+                                .style(Style::Small)
+                                .colour(tone)
+                                .cut();
+                        })
+                        .gap(Lp(size::S1))
+                        .centre();
                     },
                 );
             })
@@ -255,10 +277,11 @@ pub(super) fn dialog(ui: &mut Ui, head: Obj<Sheet>, items: List<Item>) {
     ui.switch(
         move |r| head.get(r).title,
         move |ui, title| {
-            ui.dialog(
+            ui.dialog_with_x(
                 "extensions.sheet",
                 title,
                 size::DIALOG_TOP,
+                "extensions.sheet-hide",
                 move |ui| {
                     ui.text(move |r| head.get(r).lead)
                         .style(Style::Label)

@@ -876,6 +876,31 @@ impl Ui<'_> {
         body: impl Fn(&mut Ui) + 'static,
         buttons: impl Fn(&mut Ui) + 'static,
     ) {
+        self.dialog_over(tag, title, top, None, body, buttons);
+    }
+
+    /// [`Ui::dialog`] with an x at the end of its title, which runs CLOSE.
+    pub fn dialog_with_x(
+        &mut self,
+        tag: &str,
+        title: &str,
+        top: f32,
+        close: &'static str,
+        body: impl Fn(&mut Ui) + 'static,
+        buttons: impl Fn(&mut Ui) + 'static,
+    ) {
+        self.dialog_over(tag, title, top, Some(close), body, buttons);
+    }
+
+    fn dialog_over(
+        &mut self,
+        tag: &str,
+        title: &str,
+        top: f32,
+        close: Option<&'static str>,
+        body: impl Fn(&mut Ui) + 'static,
+        buttons: impl Fn(&mut Ui) + 'static,
+    ) {
         let (tag, title) = (tag.to_owned(), title.to_owned());
         let parts = std::rc::Rc::new((body, buttons));
         self.room(&[size::DIALOG + 2.0 * size::S4], &[], move |ui, now| {
@@ -894,10 +919,23 @@ impl Ui<'_> {
                             ui.spacer();
                         }
                         ui.card(crate::Level::Modal, move |ui| {
-                            ui.label(&title)
-                                .style(Style::State)
-                                .width(Size::Fill(1.0))
-                                .wrap();
+                            let head = |ui: &mut Ui| {
+                                ui.label(&title)
+                                    .style(Style::State)
+                                    .width(Size::Fill(1.0))
+                                    .wrap();
+                            };
+                            match close {
+                                None => head(ui),
+                                Some(close) => {
+                                    ui.row(|ui| {
+                                        head(ui);
+                                        ui.icon_button(Icon("x"), "Close", close);
+                                    })
+                                    .width(Size::Fill(1.0))
+                                    .centre();
+                                }
+                            }
                             (parts.0)(ui);
                             ui.row(|ui| (parts.1)(ui))
                                 .gap(Lp(size::S2))
