@@ -4167,6 +4167,9 @@ again only for a folder that an Explorer watches. The intake of the editors' jou
 keeps any text ([the streams](streams.md), "Files that the hub keeps no text of"). Equal questions to git that run at the
 same moment (one repository, the same names) are one question (`holl::private::Questions`).
 
+A chat in a project is held to the same words by its sandbox: on Linux it reads the project through a view that refuses
+what is `denied` here ([gleipnir](gleipnir.md), "The private view"). It does not refuse what is only `ignored`.
+
 #### Saved conversations of agents
 
 The transcript of a session (`<state>/hub/transcripts/<id>.jsonl`, mode 0600) holds no text of a private file. The

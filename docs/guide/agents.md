@@ -322,6 +322,19 @@ A name with an accent can be stored in two ways in Unicode (one letter, or a let
 holds for both. An entry that is too long for a macOS sandbox stops the start, and drgnx names it: shorten the name, or
 list its folder.
 
+On Linux a chat in a project reads the project through a view that keeps these files back from every program that the
+chat starts: the name and the size are there, and opening one says `Permission denied`. A file that git ignores is not
+private by itself: put it on your deny list to hide it. The chat needs `/dev/fuse` and `fusermount3` (the package
+`fuse3`); without them it does not start.
+
+What stays open:
+
+- git's history and objects: `git log -p`, `git show` and a stash give the text of a private file that was committed once;
+- a hard link with a normal name, and a copy of a secret under a normal name, also in a build's output;
+- the names and sizes of private files;
+- what an agent has read before a file became private;
+- a worker of a plan sees a private file that is committed.
+
 ## What an agent's command can reach
 
 A command that an agent runs is in the same sandbox as the agent program. So it can read what that program reads to
@@ -377,6 +390,17 @@ drgnx transcripts clean --apply --count N    # N: the number that the first run 
 ```
 
 The text that is taken out cannot come back. No conversation is deleted.
+
+## What drgnx keeps of your answers
+
+When drgnx asks you about a step, it keeps the question with the command, your answer and its time, on your computer
+only. No agent can read it. A command with private text (a key, a password, the name of a private file, or a file
+that drgnx cannot judge) is not kept: the row says "a command with private text". The card on the screen shows you the
+full command in all cases.
+
+After 30 days the command, the paths and the folder are removed; the answer and its time stay. `retention.answer-days`
+can make this longer, not shorter. When you delete a conversation, the same is removed from its questions at once. A
+copy of the store that was made before still has the text.
 
 ## Running a scripted session
 

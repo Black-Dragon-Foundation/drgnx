@@ -865,6 +865,24 @@ fn other_commands_do_not_ask() {
 }
 
 #[test]
+fn the_card_of_git_show_says_that_history_can_hold_private_text() {
+    let warns = |words: &[&str]| {
+        let words = words.iter().map(|w| w.to_string()).collect();
+        Rule::Exact { words }.warns().join(" ")
+    };
+    for command in ["show", "log", "diff"] {
+        assert!(
+            warns(&["git", command]).contains("in git's history"),
+            "{command}"
+        );
+    }
+    // where a view keeps private files from a chat, a search of the folder says nothing of them
+    if cfg!(target_os = "linux") {
+        assert!(!warns(&["rg", "word"]).contains("private"));
+    }
+}
+
+#[test]
 fn a_read_has_only_the_listed_flags() {
     for c in [
         "rg --hostname-bin=x --hyperlink-format=default word",
