@@ -171,12 +171,15 @@ fn renders_at_s1_and_s2(n: usize) {
                     "file-names",
                     "file-narrow",
                     "file-lose-secret-narrow",
+                    // the Markdown page beside its text
+                    "markdown-side",
+                    "markdown-long",
                 ]
                 .iter()
                 .any(|p| name.starts_with(p))
                 {
                     4
-                } else if ["explorer", "file", "goto-line"]
+                } else if ["explorer", "file", "goto-line", "work", "markdown-page", "cards"]
                     .iter()
                     .any(|p| name.starts_with(p))
                     // the closed Explorer: the file and the panel

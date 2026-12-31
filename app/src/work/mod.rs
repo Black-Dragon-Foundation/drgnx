@@ -1313,6 +1313,8 @@ impl App {
         }
         let selected = s.selected.clone();
         s.version += 1;
+        // what the view keeps for the next start may have changed
+        self.mark_places(false);
         if let Some((params, undo)) = write {
             self.write_task(key, params, undo);
         }

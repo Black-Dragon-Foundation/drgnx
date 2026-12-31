@@ -115,12 +115,22 @@ pub struct Win {
     /// The question of an agent in the same two frames: an answer is only for the one that is on the screen.
     pub(crate) ask_drawn: Option<crate::agents::AskKey>,
     pub(crate) ask_seen: Option<crate::agents::AskKey>,
+    /// When the screen first showed that question: a key right after that answers nothing.
+    pub(crate) ask_seen_at: Option<stund::Instant>,
     /// The number of what the reviews showed in the same two frames ([`crate::review`]).
     pub(crate) review_drawn: u64,
     pub(crate) review_seen: u64,
 }
 
 impl Win {
+    /// The screen has the drawn frame: the question of the card in it is seen from now on.
+    pub(crate) fn ask_shows(&mut self) {
+        if self.ask_seen != self.ask_drawn {
+            self.ask_seen.clone_from(&self.ask_drawn);
+            self.ask_seen_at = Some(stund::Instant::now());
+        }
+    }
+
     /// The compositor says it is maximised.
     pub fn maximised(&self) -> bool {
         self.states & NHSHELL_STATE_MAXIMIZED != 0
@@ -1432,6 +1442,7 @@ impl App {
                 recent_seen: Vec::new(),
                 ask_drawn: None,
                 ask_seen: None,
+                ask_seen_at: None,
                 review_drawn: 0,
                 review_seen: 0,
                 commits: 0,
@@ -1778,7 +1789,7 @@ impl App {
                     w.flight = Flight::Free;
                     let shown = w.commits;
                     w.recent_seen.clone_from(&w.recent_drawn);
-                    w.ask_seen.clone_from(&w.ask_drawn);
+                    w.ask_shows();
                     w.review_seen = w.review_drawn;
                     self.docs.documents().shown(ev.window);
                     self.restore.shown(ev.window, shown);
@@ -2088,7 +2099,7 @@ impl App {
             if !asked {
                 // nothing of the picture changed, so what it holds is on the screen already
                 w.recent_seen.clone_from(&w.recent_drawn);
-                w.ask_seen.clone_from(&w.ask_drawn);
+                w.ask_shows();
                 w.review_seen = w.review_drawn;
             }
         }

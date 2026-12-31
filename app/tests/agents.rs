@@ -496,6 +496,18 @@ fn another_copy_needs_the_open_card(b) {
 // Proves: a key that comes right after the card appeared gives nothing.
 fn a_key_right_after_the_card_appears_gives_nothing(b) {
     let mut t = at_again(b, None);
+    // another question of the same agent, so that its card is new on the screen when the keys come
+    let ask = json!({"id": 2, "title": "cargo test -p skra", "kind": "execute", "options": [
+        {"id": "yes", "name": "Yes", "kind": "allow_once"},
+        {"id": "chat", "name": "Allow in this chat", "kind": "allow_always"},
+        {"id": "no", "name": "No", "kind": "reject_once"},
+    ]});
+    t.becomes(&[agent(
+        "a",
+        "Claude",
+        &json!({"needs_you": true, "requests": [ask]}),
+    )]);
+    t.says("cargo test -p skra");
     t.app.queue_key(1, allow());
     t.app.queue_key(1, allow_again());
     t.turn();

@@ -759,10 +759,11 @@ impl App {
             return Ok(());
         }
         // a key that answers waits until the card is seen
+        let shown = self.windows.get(&os).and_then(|w| w.ask_seen_at);
         let view = self.team.views.get(&os);
         let young = view
             .and_then(|v| v.asked.as_ref())
-            .is_some_and(super::again::Asked::young);
+            .is_some_and(|a| a.young(shown));
         if self.team.press.is_some() && young && id != "agent.deny" {
             return Ok(());
         }
