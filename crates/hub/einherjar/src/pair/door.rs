@@ -556,24 +556,59 @@ impl Door {
         kind: WriteKind,
         record: Option<super::disk::Record>,
     ) -> Result<String, Refusal> {
+        let mut way = "refused: the user holds the wheel";
+        let written = self
+            .write_way(session, step, root, eff, path, kind, record, &mut way)
+            .await;
+        // one line for each write, with no text and no name of a file
+        tracing::info!(
+            way,
+            ok = written.is_ok(),
+            "an agent's write at the pair door"
+        );
+        written
+    }
+
+    /// [`Door::write_with`], which puts into WAY how far the write got.
+    #[allow(clippy::too_many_arguments)]
+    async fn write_way(
+        self: &Arc<Self>,
+        session: &str,
+        step: i64,
+        root: &Path,
+        eff: &Effective,
+        path: &str,
+        kind: WriteKind,
+        record: Option<super::disk::Record>,
+        way: &mut &'static str,
+    ) -> Result<String, Refusal> {
         if lock(&self.st).sessions.get(session).is_some_and(|s| s.held) {
             return Err(Refusal(HELD.into()));
         }
         // the chat's cell is seen first: a never cell refuses also a write that was allowed one time
         let paired = self.paired(session, eff);
         let once = self.take_once(session, path, &kind);
+        *way = "refused: pair off";
         if !paired && !once {
             // the gate's own refusal (a never cell, a protected path) says more than "off"
             gate_async(eff, root, Path::new(path)).await?;
             return Err(Refusal(PAIR_OFF.into()));
         }
+        *way = "refused: the gate";
         let real = gate_async(eff, root, Path::new(path)).await?;
         let conn = match self.route(&real) {
             Route::Editor(conn) => conn,
-            Route::Refused(why) => return Err(Refusal(why.into())),
+            Route::Refused(why) => {
+                *way = "refused: the editor cannot take it";
+                return Err(Refusal(why.into()));
+            }
             // open nowhere: the disk, atomically, over the session's read
-            Route::Disk => return self.disk(session, root, real, kind, record, once).await,
+            Route::Disk => {
+                *way = "to the disk, no editor has the file open";
+                return self.disk(session, root, real, kind, record, once).await;
+            }
         };
+        *way = "refused: no plan for the editor";
         // the file's text on disk, for a session with no served read of it: read before the lock, never under it
         let served = lock(&self.st)
             .served
@@ -660,6 +695,7 @@ impl Door {
             self.run(&mut st, &real, fx);
             (rx, id, range)
         };
+        *way = "through the editor";
         let (outcome, answer) = rx.await.unwrap_or((Outcome::Lost, None));
         self.landed(session, id, &real, range, outcome == Outcome::Applied)
             .await;

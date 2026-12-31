@@ -264,6 +264,11 @@ A notice says why, one time for each tab:
 
 ## When a different program changes the file
 
+When an agent asks drgnx to write a file that you have open, drgnx does not write the disk under your text. A chat in
+your project makes the change in the editor. Any other agent is told that the file is open, and nothing is written.
+This also holds when you changed nothing in it: close the file to let the agent write it. A program that writes files
+itself, also one that an agent starts, is a different program:
+
 With no unsaved text of yours, the editor shows the new text. An undo still takes back only what you typed.
 
 With unsaved text, the editor compares the lines:

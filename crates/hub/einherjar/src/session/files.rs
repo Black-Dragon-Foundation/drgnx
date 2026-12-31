@@ -273,7 +273,14 @@ impl Session {
         if !self.project_chat() {
             return Err("only a chat in your project edits your checkout through drgnx".into());
         }
-        let eff = self.cells_now().await?;
+        // a write that stops before the door has its own line: the door writes one for each write that reaches it
+        let stopped = |way: &'static str| {
+            tracing::info!(way, ok = false, "an agent's write before the pair door");
+        };
+        let eff = self
+            .cells_now()
+            .await
+            .inspect_err(|_| stopped("refused: the matrix cells"))?;
         // the step the write is made in: the editor's change, and the disk's record, carry it into the history
         let step = self.current_step().unwrap_or(0);
         // an open buffer's editor applies the write and names only this session and step: the history keeps the
@@ -297,10 +304,13 @@ impl Session {
         if let Some(front) = self.front() {
             let full = resolve_async(&self.cwd).await.join(&path);
             if let Some((_, why)) = self.write_refusal(&*front, &full).await {
+                stopped("refused: a file that no agent writes");
                 return Err(why);
             }
         }
-        self.pair_after_edit(&path, &mut kind).await?;
+        self.pair_after_edit(&path, &mut kind)
+            .await
+            .inspect_err(|_| stopped("refused: an after-edit hook"))?;
         self.pair
             .write_with(
                 &self.id,
@@ -512,6 +522,27 @@ impl Session {
                 content = new;
                 self.told_of_change(&hook, path).await;
             }
+        }
+        // the hub never writes the disk behind a file that an editor has open, or had open when it went away: a session
+        // whose writes do not go through the pair door is refused here, whatever it is and wherever the file lies
+        let route = self.pair.route(&real);
+        if route != crate::pair::open_set::Route::Disk {
+            tracing::info!(
+                way = "refused: open in an editor, past the pair door",
+                ok = false,
+                "an agent's write to a file that an editor has open"
+            );
+            let why = match route {
+                crate::pair::open_set::Route::Refused(why) => why,
+                _ => "the user has this file open in the editor",
+            };
+            return Err((
+                -32000,
+                format!(
+                    "{path}: {why}: nothing is written under the user's text. Ask the user to close the file, or to \
+                     make the change there"
+                ),
+            ));
         }
         // the edit steps closed since the last write hold the tree as it is now, before this one (after the hooks:
         // a refused write leaves them for the next)

@@ -1332,7 +1332,10 @@ impl Agent {
                     "fs/write_text_file",
                     json!({"sessionId": sid, "path": abs, "content": new}),
                 );
-                self.response(b2, rid);
+                let answer = self.response(b2, rid);
+                // what the hub said to the write: the message of a refusal, never the text that was written
+                let refused = answer.and_then(|r| r["error"]["message"].as_str().map(String::from));
+                self.log("write", json!({"refused": refused}));
                 self.update(
                     sid,
                     completed_diffs(&tid, &path, &[(old.as_str(), new.as_str())]),
