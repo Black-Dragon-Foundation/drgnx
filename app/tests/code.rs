@@ -164,8 +164,8 @@ fn editorconfig_gives_an_empty_file_its_indent() {
             press(&mut app, b, Named::Tab);
             key(&mut app, b, KeyEvent::ch('b'));
             key(&mut app, b, KeyEvent::ctrl('s'));
-            app.settle_saves();
-            common::turn(&mut app, b, 1);
+            // until the app took the save's end: the tab is marked not saved until then, and Format says to save first
+            until_app(b, &rt, &mut app, |app| app.saves_pending() == 0);
             assert_eq!(
                 eitri::fs::read_to_string(b, &file).unwrap(),
                 wrote,

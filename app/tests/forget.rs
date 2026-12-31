@@ -121,6 +121,8 @@ fn used(b: &saman::Blocking, rt: &saman::Executor, at: &mut Bench) {
 /// The editor shows Source Control, which has one changed file.
 fn source_control(b: &saman::Blocking, rt: &saman::Executor, app: &mut App) {
     command(app, b, "scm.focus");
+    // the changes were read when the project opened, before this test gave the hub its answer
+    command(app, b, "scm.refresh");
     common::draw(app, b, 1);
     until_app(b, rt, app, |app| {
         app.window_text(1).contains("Commit all 1")
@@ -161,6 +163,10 @@ fn a_commit_message_is_deleted_and_does_not_come_back() {
         let of_message = |all: &[String]| all.iter().any(|r| r.contains("A message that is not sent"));
         let all = look_for_first_line(b, &rt, &mut at.app);
         assert!(of_message(&all), "{all:#?}");
+        // what goes only as a whole is not selected at first: its row is the first one
+        common::type_keys(&mut at.app, b, 1, " ");
+        let all = rows(b, &rt, &mut at.app);
+        assert!(all[0].starts_with("[x] A message"), "{all:#?}");
         keys(&mut at.app, b, &["ctrl+enter"]);
         let left = rows(b, &rt, &mut at.app);
         assert!(!of_message(&left), "{left:#?}");
@@ -171,6 +177,8 @@ fn a_commit_message_is_deleted_and_does_not_come_back() {
         at.app.keep_unsaved(b).unwrap();
         let Bench { stub, app, file } = at;
         drop(app);
+        // a call of the old editor that no one answers holds its connection: the stub serves one at a time
+        stub.drop_connection();
         let files = Files {
             pieces: Some(dir.join("pieces")),
             backups: Some(dir.join("backup")),

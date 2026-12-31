@@ -3,7 +3,7 @@
 //! It answers "can the index speak about these files" before a question is asked. A path is a file or a folder of the view,
 //! relative to its root; no path at all is the whole view.
 
-use crate::files::PathGlobs;
+use crate::files::{Caller, PathGlobs, visible_name};
 use crate::store::{CodeStore, StoreError};
 use crate::tree::View;
 use rusqlite::{Connection, params};
@@ -51,8 +51,9 @@ pub async fn held(store: &CodeStore, view: View, paths: Vec<String>) -> Result<H
         .await?)
 }
 
-/// For each of EACH, whether it keeps a file of VIEW or one that waits for a pass. All true for a view that has no file
-/// yet: of an index that is being built nothing is known. It reads the file rows until each one has a file.
+/// For each of EACH, whether it keeps a file of VIEW, or one that waits for a pass, that a search with no
+/// `include_ignored` reads: the rows of dot paths and of secret-looking names count for nothing, so the answer about
+/// such a file is the one about a file that is not there. All true for a view that has no file yet: of an index that is being built nothing is known. It reads the file rows until each one has a file.
 pub async fn kept(
     store: &CodeStore,
     view: View,
@@ -91,6 +92,9 @@ pub async fn kept(
 
 /// Marks in FOUND each of EACH that keeps PATH. Whether all are marked.
 fn mark(found: &mut [bool], each: &[PathGlobs], path: &str) -> bool {
+    if !visible_name(path, false, Caller::Agent) {
+        return false;
+    }
     for (found, globs) in found.iter_mut().zip(each) {
         *found = *found || globs.allows(path);
     }
