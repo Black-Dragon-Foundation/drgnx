@@ -159,10 +159,17 @@ pub fn check_dir(b: &saman::Blocking, dir: &Path, source: Source, claims: &Claim
                 file(b, dir, rel, at, &mut problems);
             }
         }
-        let generic = m.mode.as_ref().is_some_and(|m| m.generic);
+        // A folder with no grammar gives a name, endings and an icon only: it has no text that a query can read.
+        let generic = !m.grammars.is_empty() && m.mode.as_ref().is_some_and(|m| m.generic);
         let hl = "queries/highlights.scm";
         let present = eitri::fs::symlink_metadata(b, dir.join(hl)).is_ok();
-        if (generic || present)
+        if present && m.grammars.is_empty() {
+            problems.push(p(
+                ProblemKind::Highlights,
+                hl,
+                "the pack pins no grammar, so nothing reads this query",
+            ));
+        } else if (generic || present)
             && let Some(text) = file(b, dir, hl, hl, &mut problems)
         {
             for why in highlights::check(&text) {

@@ -127,7 +127,7 @@ drgnx packs check DIR [--builtin] [--other DIR]… [--sources DIR]
 ```
 
 Reads `pack.toml`, every file it names,
-`queries/highlights.scm` (required for a generic mode), and refuses a symlink leaving the folder. `--builtin` runs only
+`queries/highlights.scm` (required for a generic mode with a grammar; an error in a pack that pins no grammar), and refuses a symlink leaving the folder. `--builtin` runs only
 the schema rules; `--other` adds the packs whose claims count. Exit 0 when it passes, 1 with a line per problem, 2 for
 bad arguments.
 
